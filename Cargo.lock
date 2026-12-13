@@ -757,6 +757,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "texture-compressor"
+version = "0.1.0"
+dependencies = [
+ "ue-core",
+]
+
+[[package]]
 name = "texture-editor"
 version = "0.1.0"
 dependencies = [
@@ -913,6 +920,7 @@ dependencies = [
  "image-wrapper",
  "mesh-description",
  "render-assets",
+ "texture-compressor",
  "ue-core",
 ]
 

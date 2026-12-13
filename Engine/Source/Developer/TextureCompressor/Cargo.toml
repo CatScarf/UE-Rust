@@ -1,0 +1,18 @@
+[package]
+name = "texture-compressor"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/TextureCompressorModule.rs"
+test = false
+doctest = false
+
+[dependencies]
+ue-core = { path = "../../Runtime/Core" }
+
+[lints]
+workspace = true

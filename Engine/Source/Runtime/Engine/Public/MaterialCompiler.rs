@@ -17,6 +17,51 @@ pub struct FMaterialProgram {
     pub color: Register,
 }
 
+impl FMaterialProgram {
+    /// Append tightly packed mip levels with a dimensions and gamma header per level.
+    pub fn append_texture(
+        &mut self,
+        width: usize,
+        height: usize,
+        pixels: &[[u8; 4]],
+        srgb: bool,
+    ) -> Result<usize, String> {
+        let index = self.textures.len();
+        if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
+            return Err(format!("Invalid texture extent {width}x{height}"));
+        }
+        let levels = width.max(height).ilog2();
+        let mut end = index;
+        for level in 0..=levels {
+            let count = (width >> level).max(1) * (height >> level).max(1);
+            end = end.saturating_add(1 + count.div_ceil(4));
+            if end > 2_097_152 {
+                return Err("Texture upload exceeds per-material limit".into());
+            }
+        }
+        self.textures.reserve(end - index);
+        texture_compressor::FTextureCompressorModule::generate_mip_chain(
+            width,
+            height,
+            pixels,
+            srgb,
+            |w, h, level| {
+                self.textures
+                    .push([w as f32, h as f32, f32::from(srgb), w.max(h).ilog2() as f32]);
+                for chunk in level.chunks(4) {
+                    let mut packed = [0.; 4];
+                    for (slot, pixel) in packed.iter_mut().zip(chunk) {
+                        *slot = f32::from_le_bytes(*pixel);
+                    }
+                    self.textures.push(packed);
+                }
+            },
+        )
+        .map_err(|e| format!("Build material texture: {e}"))?;
+        Ok(index)
+    }
+}
+
 struct Scope<'a> {
     bytes: &'a [u8],
     package: &'a FPackage,
@@ -273,19 +318,10 @@ impl<'a> FMaterialCompiler<'a> {
             .map_err(|e| format!("{path} source failed: {e}"))?;
         let image = image_wrapper::FImage::decode(&source)
             .map_err(|e| format!("{path} image failed: {e}"))?;
-        let rows = &mut self.program.textures;
-        let index = rows.len();
-        if index + image.pixels.len().div_ceil(4) + 1 > 2_097_152 {
-            return Err("Texture upload exceeds per-material limit".into());
-        }
-        rows.push([image.width as f32, image.height as f32, f32::from(srgb), 0.]);
-        for chunk in image.pixels.chunks(4) {
-            let mut packed = [0.; 4];
-            for (slot, pixel) in packed.iter_mut().zip(chunk) {
-                *slot = f32::from_le_bytes(*pixel);
-            }
-            rows.push(packed);
-        }
+        let index = self
+            .program
+            .append_texture(image.width, image.height, &image.pixels, srgb)
+            .map_err(|e| format!("Prepare {path} mip levels: {e}"))?;
         self.textures.insert(path.into(), index);
         Ok(index)
     }

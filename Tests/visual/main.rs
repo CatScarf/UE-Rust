@@ -591,6 +591,36 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
     slate[4..8].fill(0);
     use ue_engine::ESceneTextureId as Channel;
+    view.buffer = Channel::BaseColor;
+    for (scale, expected) in [(0.001, 255_u8), (10., 137)] {
+        let mut program = ue_engine::material_compiler::FMaterialProgram::default();
+        let mut pixels = [[0, 0, 0, 255]; 4];
+        pixels[0][2] = 255;
+        let start = program
+            .append_texture(2, 2, &pixels, false)
+            .map_err(|e| format!("Upload mip fixture: {e}"))?;
+        program.instructions = vec![
+            [1., 0., 0., 0.],
+            [3., 0., 0., 2.],
+            [0., scale, scale, scale],
+            [6., 1., 2., 0.],
+            [0., 0.25, 0.25, 0.25],
+            [4., 3., 4., 0.],
+            [11., 5., 0., start as f32],
+        ];
+        program.color = 6;
+        view.preview_program = Some(std::sync::Arc::new(program));
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Inspect texture footprint: {e}"))?
+            .ok_or("Missing texture capture")?;
+        assert!(
+            frame[center + 2].abs_diff(expected) <= 2,
+            "Scale {scale} returned {} expected {expected}",
+            frame[center + 2]
+        );
+    }
+    view.preview_program = None;
     for channel in Channel::CHANNELS {
         view.buffer = channel;
         let expected = match channel {

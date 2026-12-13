@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+texture-compressor = { path = "../../Developer/TextureCompressor" }
 image-wrapper = { path = "../ImageWrapper" }
 geometry-core = { path = "../GeometryCore" }
 core-uobject-macros = { path = "../CoreUObjectMacros" }

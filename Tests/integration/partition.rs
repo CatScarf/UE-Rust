@@ -170,6 +170,13 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .project([100., 200., 10.])
         .ok_or("Collision center hidden")?;
     assert_eq!(view.pick(&editor.world, pixel), Some(0));
+    editor.execute(Action::Projection(level_editor::ELevelViewportType::Top));
+    editor.orbit(81, 64);
+    let top = editor.view(1920, 1080);
+    let pixel = top
+        .project([100., 200., 10.])
+        .ok_or("Parallel mesh center hidden")?;
+    assert_eq!(top.pick(&editor.world, pixel), Some(0));
     editor.execute(Action::Collision);
     assert!(editor.world.geometry.is_none());
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);

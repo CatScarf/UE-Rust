@@ -1,5 +1,25 @@
-use slate::{ACCENT, FG, HEADER, MUTED, PANEL, RECESSED, SCanvas};
+#[path = "SAssetView.rs"]
+mod asset;
+#[path = "HistoryManager.rs"]
+mod history;
+#[path = "SPathView.rs"]
+mod path;
+pub use asset::FAssetView;
+pub use path::{PathAction, SPathView};
+use slate::{ACCENT, FG, HEADER, MUTED, SCanvas};
 use slate_core::{Point, Rect};
+pub struct BrowserCommands<A> {
+    pub select: fn(usize) -> A,
+    pub page: fn(usize) -> A,
+    pub shapes: fn(bool) -> A,
+    pub search: [A; 2],
+    pub navigate: fn(PathAction) -> A,
+}
+
+pub enum BrowserWheel {
+    Tree(PathAction),
+    Page(usize),
+}
 pub struct SContentBrowser {
     pub bounds: Rect,
 }
@@ -10,7 +30,7 @@ impl SContentBrowser {
         let left = r.min.x - 5;
         let y = r.min.y;
         ui.draw.set_clip(r);
-        ui.draw.fill(r, PANEL);
+        ui.draw.fill(r, slate::PANEL);
 
         ui.button(
             Rect::new(left + 14, y + 35, left + 96, y + 60),
@@ -22,7 +42,7 @@ impl SContentBrowser {
             .text(left + 120, y + 53, "Content    /    Basic Shapes", 14, FG);
         ui.draw.fill(
             Rect::new(left + 10, y + 67, left + 216, r.max.y - 4),
-            RECESSED,
+            slate::RECESSED,
         );
         ui.draw.text(left + 22, y + 89, "▾   Content", 14, FG);
         ui.draw
@@ -44,7 +64,7 @@ impl SContentBrowser {
             );
             let h = (tile.height() - 29).max(4);
             ui.draw
-                .fill(Rect::new(x + 3, top + 3, x + 108, top + h), RECESSED);
+                .fill(Rect::new(x + 3, top + 3, x + 108, top + h), slate::RECESSED);
             Self::icon(
                 ui,
                 x + 55,
@@ -83,61 +103,59 @@ impl SContentBrowser {
     }
 }
 
-pub struct FAssetView<'a> {
-    pub filtered: &'a [usize],
-    pub search: &'a slate::SSearchBox,
-    pub project: &'a str,
-    pub assets: &'a [asset_registry::FAssetData],
-    pub selected: Option<usize>,
-    pub page: usize,
-    pub shapes: bool,
-}
-
-impl FAssetView<'_> {
-    /// Keep source registry indices stable while matching all whitespace-separated terms.
-    pub fn filter(assets: &[asset_registry::FAssetData], query: &str) -> Vec<usize> {
-        let query = query.to_lowercase();
-        let terms = query.split_whitespace().collect::<Vec<_>>();
-        if terms.is_empty() {
-            return (0..assets.len()).collect();
-        }
-        assets
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| {
-                let fields = format!("{} {} {}", a.name, a.package_name, a.class).to_lowercase();
-                terms.iter().all(|term| fields.contains(term)).then_some(i)
-            })
-            .collect()
-    }
-}
-
 impl SContentBrowser {
+    /// Interpret wheel input over the folder pane or the paged tile grid.
+    pub fn wheel(&self, p: Point, page: usize, total: usize, delta: i32) -> BrowserWheel {
+        let r = self.bounds;
+        if p.x < r.min.x + 215 {
+            return BrowserWheel::Tree(PathAction::Scroll(
+                delta,
+                ((r.height() - 149) / 23).max(1) as usize,
+            ));
+        }
+        let capacity = Self::capacity(r);
+        let last = total.saturating_sub(1) / capacity;
+        BrowserWheel::Page(
+            page.min(last)
+                .saturating_add_signed(delta as isize)
+                .min(last),
+        )
+    }
+
+    /// Count complete rows and columns with a fallback to one clipped tile.
+    fn capacity(r: Rect) -> usize {
+        ((r.width() - 225) / 147).max(1) as usize * ((r.height() - 61) / 163).max(1) as usize
+    }
+
     /// Page through the indexed project or switch to the local shape palette.
     pub fn project<A: Copy>(
         &self,
         ui: &mut SCanvas<A>,
         view: FAssetView<'_>,
-        select: fn(usize) -> A,
-        page: fn(usize) -> A,
-        shapes: fn(bool) -> A,
-        search: [A; 2],
+        commands: BrowserCommands<A>,
     ) {
+        let BrowserCommands {
+            select,
+            page,
+            shapes,
+            search,
+            navigate,
+        } = commands;
         let r = self.bounds;
         let left = r.min.x - 5;
         let (y, end) = (r.min.y, r.max.x);
         ui.draw.set_clip(r);
         if !view.shapes {
-            ui.draw.fill(r, PANEL);
+            ui.draw.fill(r, slate::PANEL);
 
             ui.draw.fill(
                 Rect::new(left + 10, y + 67, left + 216, r.max.y - 4),
-                RECESSED,
+                slate::RECESSED,
             );
             ui.draw.text(left + 22, y + 89, "▾   Content", 14, FG);
             let cols = ((end - left - 230) / 147).max(1) as usize;
             let rows = ((r.height() - 61) / 163).max(1) as usize;
-            let count = cols * rows;
+            let count = Self::capacity(r);
             let pages = view.filtered.len().div_ceil(count).max(1);
             let index = view.page.min(pages - 1);
             let start = index * count;
@@ -167,19 +185,25 @@ impl SContentBrowser {
             );
             let field = (end - 510).max(left + 12);
             if field > left + 110 {
-                ui.draw
-                    .set_clip(Rect::new(r.min.x, y + 30, field - 5, y + 64));
-                let caption = if field - left >= 340 {
-                    format!(
-                        "{}    /    Content      •      {} packages",
-                        view.project,
-                        view.filtered.len()
-                    )
+                let trail_end = if field - left >= 340 {
+                    field - 127
                 } else {
-                    format!("{} packages", view.filtered.len())
+                    field - 5
                 };
-                ui.draw.text(left + 21, y + 52, caption, 14, FG);
-                ui.draw.set_clip(r);
+                view.paths.trail(
+                    ui,
+                    Rect::new(left + 12, y + 34, trail_end, y + 60),
+                    navigate,
+                );
+                if field - left >= 340 {
+                    ui.draw.text(
+                        field - 119,
+                        y + 52,
+                        format!("{} packages", view.filtered.len()),
+                        13,
+                        MUTED,
+                    );
+                }
             }
             let box_left = if field > left + 110 { field } else { left + 12 };
             view.search.paint(
@@ -219,11 +243,19 @@ impl SContentBrowser {
                 false,
             );
         }
-        ui.button(
+        ui.tool(
             Rect::new(left + 11, y + 122, left + 215, y + 145),
-            &format!("     {}", view.project),
+            slate::Icon::Folder,
+            view.project,
             shapes(false),
-            !view.shapes,
+            !view.shapes && view.paths.prefix().is_empty(),
+            false,
+        );
+        ui.icon(left + 25, y + 109, slate::Icon::Box, FG);
+        view.paths.paint(
+            ui,
+            Rect::new(left + 13, y + 145, left + 215, r.max.y - 4),
+            navigate,
         );
         ui.draw.set_clip(ui.draw.bounds);
     }
@@ -261,7 +293,7 @@ impl SContentBrowser {
         clip.clip(self.bounds);
         ui.draw.set_clip(clip);
         ui.draw
-            .fill(Rect::new(x + 3, y + 3, x + 134, b - 47), RECESSED);
+            .fill(Rect::new(x + 3, y + 3, x + 134, b - 47), slate::RECESSED);
         ui.draw
             .fill(Rect::new(x + 3, b - 47, x + 134, b - 44), color);
         if let Some(image) = &asset.thumbnail {

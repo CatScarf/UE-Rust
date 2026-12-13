@@ -1,5 +1,7 @@
 #[path = "../../Private/Fonts/SlateFontRenderer.rs"]
 pub mod font;
+#[path = "../../Private/Styling/StyleColors.rs"]
+pub mod style;
 pub use ue_core::{FIntPoint as Point, FIntRect as Rect};
 
 pub use ue_core::thumbnail::FObjectThumbnail;
@@ -9,6 +11,7 @@ pub enum FSlateDrawElement {
     Viewport(Rect),
     Image(Rect, std::sync::Arc<FObjectThumbnail>),
     Box(Rect, Color),
+    RoundedBox(Rect, Color, u16),
     Line(Point, Point, Color),
     Text(Point, String, u16, Color),
     Triangle([Point; 3], Color),
@@ -53,6 +56,14 @@ impl FSlateWindowElementList {
     pub fn fill(&mut self, rect: Rect, color: Color) {
         self.elements
             .push((self.clip, FSlateDrawElement::Box(rect, color)));
+    }
+
+    /// Append a rounded brush with its corner radius in physical pixels.
+    pub fn rounded(&mut self, rect: Rect, color: Color, radius: u16) {
+        self.elements.push((
+            self.clip,
+            FSlateDrawElement::RoundedBox(rect, color, radius),
+        ));
     }
 
     /// Append a single text run positioned by its baseline.

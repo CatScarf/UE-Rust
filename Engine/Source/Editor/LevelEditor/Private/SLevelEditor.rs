@@ -10,11 +10,13 @@ use slate::{BACKGROUND, SCanvas};
 use slate_core::{Point, Rect};
 use ue_engine::{UWorld, mesh::EMeshView};
 use viewport::Camera;
+pub use viewport::ELevelViewportType;
 
 pub type Canvas = SCanvas<Action>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
+    Path(content_browser::PathAction),
     Search,
     ClearSearch,
     OutlinerSearch,
@@ -35,8 +37,10 @@ pub enum Action {
     Drawer,
     ResetView,
     Grid,
-    Lighting,
+    ViewMode(ue_engine::EViewModeIndex),
+    MeshEdges,
     Orbit,
+    Projection(ELevelViewportType),
     Menu(usize),
     Dismiss,
     Exit,
@@ -81,6 +85,7 @@ pub struct SLevelEditor {
     asset: Option<usize>,
     page: usize,
     shapes: bool,
+    paths: content_browser::SPathView,
     filtered: Vec<usize>,
     search: slate::SSearchBox,
     actor_search: slate::SSearchBox,
@@ -108,6 +113,7 @@ impl SLevelEditor {
             asset: None,
             page: 0,
             shapes: true,
+            paths: Default::default(),
             filtered: Vec::new(),
             search: Default::default(),
             actor_search: Default::default(),
@@ -209,6 +215,7 @@ impl SLevelEditor {
         });
         self.project = Some(name);
         self.mounts = None;
+        self.paths = content_browser::SPathView::new(&registry.assets);
         self.registry = registry;
         self.search = Default::default();
         self.refilter();
@@ -294,8 +301,15 @@ impl SLevelEditor {
 
     /// Fit visible static mesh actor bounds when opening a map.
     fn reset_view(&mut self) {
-        self.camera = Camera::default();
-        if self.world.partition.is_some() {
+        let projection = self.camera.projection;
+        self.camera = Camera {
+            projection,
+            grid: self.camera.grid,
+            mode: self.camera.mode,
+            mesh_edges: self.camera.mesh_edges,
+            ..Default::default()
+        };
+        if self.world.partition.is_some() || projection != ELevelViewportType::Perspective {
             self.camera.tilt = 0.66;
             self.camera.frame = self.world.frame(None);
         }
@@ -335,7 +349,24 @@ impl SLevelEditor {
     /// Rebuild the result list only when the registry or query changes.
     fn refilter(&mut self) {
         self.page = 0;
-        self.filtered = content_browser::FAssetView::filter(self.assets(), self.search.text());
+        self.filtered = content_browser::FAssetView::filter(
+            self.assets(),
+            self.search.text(),
+            self.paths.prefix(),
+        );
+    }
+
+    /// Route Content Browser wheel events through the active dock geometry.
+    pub fn scroll_content(&mut self, bounds: Rect, p: Point, delta: i32) {
+        use content_browser::BrowserWheel;
+        let browser = content_browser::SContentBrowser { bounds };
+        if self.project.is_none() {
+            return;
+        }
+        match browser.wheel(p, self.page, self.filtered.len(), delta) {
+            BrowserWheel::Tree(action) => self.execute(Action::Path(action)),
+            BrowserWheel::Page(n) => self.page = n,
+        }
     }
 
     /// Send text input to the active browser field.
@@ -457,10 +488,15 @@ impl SLevelEditor {
                     }
                 }
             }
+            Action::Projection(view) => {
+                self.camera.projection = view;
+                self.reset_view();
+            }
             Action::FrameSelection => {
                 if let Some(i) = row
                     && let Some(frame) = self.world.frame(Some(i))
                 {
+                    self.camera.pan = [0.; 2];
                     self.camera.frame = Some(frame);
                     self.camera.zoom = 1.;
                 }
@@ -469,8 +505,17 @@ impl SLevelEditor {
             Action::Shapes(shapes) => {
                 if shapes {
                     self.restore();
+                } else {
+                    self.paths.apply(content_browser::PathAction::Visit(0));
+                    self.refilter();
                 }
                 self.shapes = shapes;
+            }
+            Action::Path(cmd) => {
+                if self.paths.apply(cmd) {
+                    self.shapes = false;
+                    self.refilter();
+                }
             }
             Action::Toggle(i) => {
                 if self.world.has_bounds(i)
@@ -518,7 +563,8 @@ impl SLevelEditor {
             }
             Action::ResetView => self.reset_view(),
             Action::Grid => self.camera.grid = !self.camera.grid,
-            Action::Lighting => self.camera.lit = !self.camera.lit,
+            Action::ViewMode(mode) => self.camera.mode = mode,
+            Action::MeshEdges => self.camera.mesh_edges = !self.camera.mesh_edges,
             Action::New => {
                 self.restore();
                 self.world = UWorld::basic();
@@ -562,6 +608,11 @@ impl SLevelEditor {
 
     /// Orbit the camera while keeping its elevation above the ground.
     pub fn orbit(&mut self, dx: i32, dy: i32) {
+        if self.camera.projection != ELevelViewportType::Perspective {
+            self.camera.pan[0] += dx as f32;
+            self.camera.pan[1] += dy as f32;
+            return;
+        }
         self.camera.yaw += dx as f32 * 0.008;
         self.camera.tilt = (self.camera.tilt + dy as f32 * 0.005).clamp(0.08, 1.5);
     }
@@ -590,6 +641,11 @@ impl SLevelEditor {
             && axis < 3
         {
             let a = &mut self.world.actors[i];
+            if view.parallel {
+                a.location[axis] +=
+                    (dx as f32 * view.right[axis] - dy as f32 * view.up[axis]) / view.focal;
+                return;
+            }
             let mut end = a.location;
             end[axis] += 10.;
             if let (Some(p), Some(q)) = (view.project(a.location), view.project(end)) {
@@ -650,6 +706,7 @@ impl SLevelEditor {
                     }
                     if let Some(project) = &self.project {
                         let data = content_browser::FAssetView {
+                            paths: &self.paths,
                             project,
                             search: &self.search,
                             filtered: &self.filtered,
@@ -661,10 +718,13 @@ impl SLevelEditor {
                         browser.project(
                             &mut ui,
                             data,
-                            Action::Asset,
-                            Action::Page,
-                            Action::Shapes,
-                            [Action::Search, Action::ClearSearch],
+                            content_browser::BrowserCommands {
+                                select: Action::Asset,
+                                page: Action::Page,
+                                shapes: Action::Shapes,
+                                search: [Action::Search, Action::ClearSearch],
+                                navigate: Action::Path,
+                            },
                         );
                     }
                 }

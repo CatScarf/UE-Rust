@@ -1,0 +1,253 @@
+use crate::history::FHistoryManager;
+use slate::{FG, Icon, MUTED, SCanvas};
+use slate_core::{Point, Rect};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum PathAction {
+    Visit(usize),
+    Expand(usize),
+    History(isize),
+    Scroll(i32, usize),
+}
+
+struct Folder {
+    prefix: String,
+    name: String,
+    parent: usize,
+    depth: usize,
+    expanded: bool,
+    children: bool,
+}
+
+#[derive(Default)]
+pub struct SPathView {
+    folders: Vec<Folder>,
+    history: FHistoryManager,
+    first: usize,
+    reveal: bool,
+}
+
+impl SPathView {
+    /// Index each package directory once and preserve segment boundaries in lookups.
+    pub fn new(assets: &[asset_registry::FAssetData]) -> Self {
+        let mut paths = std::collections::BTreeSet::new();
+        for asset in assets {
+            if let Some((folder, _)) = asset.package_name.rsplit_once('/')
+                && let Some(relative) = folder.strip_prefix("/Game/")
+            {
+                let mut path = Vec::new();
+                for part in relative.split('/').filter(|s| !s.is_empty()) {
+                    path.push(part);
+                    paths.insert(path.clone());
+                }
+            }
+        }
+        let mut folders = vec![Folder {
+            prefix: String::new(),
+            name: "Content".into(),
+            parent: 0,
+            depth: 0,
+            expanded: true,
+            children: !paths.is_empty(),
+        }];
+        let mut stack = vec![0];
+        for path in paths {
+            let depth = path.len();
+            stack.truncate(depth);
+            let parent = stack[depth - 1];
+            folders[parent].children = true;
+            stack.push(folders.len());
+            folders.push(Folder {
+                prefix: format!("/Game/{}/", path.join("/")),
+                name: path[depth - 1].to_owned(),
+                parent,
+                depth,
+                expanded: false,
+                children: false,
+            });
+        }
+        Self {
+            folders,
+            ..Self::default()
+        }
+    }
+
+    /// Return the active recursive package filter.
+    pub fn prefix(&self) -> &str {
+        self.folders
+            .get(self.history.current())
+            .map_or("", |f| f.prefix.as_str())
+    }
+
+    /// Skip the descendants of collapsed rows in depth-first order.
+    fn rows(&self) -> Vec<usize> {
+        let mut limit = usize::MAX;
+        self.folders
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(i, f)| {
+                if f.depth > limit {
+                    return None;
+                }
+                limit = if f.expanded { usize::MAX } else { f.depth };
+                Some(i)
+            })
+            .collect()
+    }
+
+    /// Scroll only as far as needed to keep a newly selected row on screen.
+    fn offset(&self, rows: &[usize], capacity: usize) -> usize {
+        let start = self.first.min(rows.len().saturating_sub(capacity));
+        if self.reveal
+            && let Some(i) = rows.iter().position(|&i| i == self.history.current())
+        {
+            return start.clamp((i + 1).saturating_sub(capacity.max(1)), i);
+        }
+        start
+    }
+
+    /// Update path history, reveal its ancestors and report a change of source.
+    pub fn apply(&mut self, action: PathAction) -> bool {
+        match action {
+            PathAction::Scroll(n, capacity) => {
+                let rows = self.rows();
+                let end = rows.len().saturating_sub(capacity);
+                self.first = self
+                    .offset(&rows, capacity)
+                    .saturating_add_signed(n as isize)
+                    .min(end);
+                self.reveal = false;
+                return false;
+            }
+            PathAction::Expand(i) => {
+                if let Some(f) = self.folders.get_mut(i) {
+                    f.expanded = !f.expanded;
+                }
+                self.first = self.first.min(self.rows().len().saturating_sub(1));
+                return false;
+            }
+            PathAction::Visit(i) if i < self.folders.len() => self.history.add(i),
+            PathAction::History(step) if self.history.available(step) => self.history.step(step),
+            _ => return false,
+        }
+        let selected = self.history.current();
+        let mut index = selected;
+        while index != 0 {
+            self.folders[index].expanded = true;
+            index = self.folders[index].parent;
+        }
+        self.reveal = true;
+        if selected == 0 {
+            self.first = 0;
+        }
+        true
+    }
+
+    /// Paint the selected path and clickable parent links in the toolbar.
+    pub fn trail<A: Copy>(&self, ui: &mut SCanvas<A>, bounds: Rect, command: fn(PathAction) -> A) {
+        let saved = ui.draw.clip;
+        let mut clip = bounds;
+        clip.clip(saved);
+        ui.draw.set_clip(clip);
+        let (mut x, y) = (bounds.min.x, bounds.min.y);
+        for (step, label) in [(-1, "←"), (1, "→")] {
+            if self.history.available(step) {
+                ui.button(
+                    Rect::new(x, y, x + 30, y + 26),
+                    label,
+                    command(PathAction::History(step)),
+                    false,
+                );
+            } else {
+                ui.draw.text(x + 8, y + 18, label, 14, 0x626262);
+            }
+            x += 31;
+        }
+        let mut links = Vec::new();
+        let mut i = self.history.current();
+        while let Some(f) = self.folders.get(i) {
+            let width = 16 + 8 * f.name.chars().count() as i32;
+            links.push((i, &f.name, width));
+            if i == 0 {
+                break;
+            }
+            i = f.parent;
+        }
+        let mut length = links.iter().map(|(_, _, w)| w + 14).sum::<i32>();
+        while links.len() > 1 && x + length > bounds.max.x {
+            if let Some((_, _, w)) = links.pop() {
+                length -= w + 14;
+            }
+        }
+        for (i, label, w) in links.into_iter().rev() {
+            ui.button(
+                Rect::new(x, y, x + w, y + 26),
+                label,
+                command(PathAction::Visit(i)),
+                false,
+            );
+            x += w;
+            if i != self.history.current() {
+                ui.draw.text(x + 2, y + 18, "›", 16, MUTED);
+                x += 14;
+            }
+        }
+        ui.draw.set_clip(saved);
+    }
+
+    /// Draw the visible tree below its pinned root and bind expander hit regions.
+    pub fn paint<A: Copy>(&self, ui: &mut SCanvas<A>, bounds: Rect, command: fn(PathAction) -> A) {
+        let saved = ui.draw.clip;
+        let mut clip = bounds;
+        clip.clip(saved);
+        ui.draw.set_clip(clip);
+        let capacity = (bounds.height().max(0) / 23) as usize;
+        let rows = self.rows();
+        let first = self.offset(&rows, capacity);
+        for (row, &i) in rows.iter().skip(first).take(capacity).enumerate() {
+            let f = &self.folders[i];
+            let y = bounds.min.y + 23 * row as i32;
+            let x = bounds.min.x + 14 * (f.depth.min(6) as i32 - 1);
+            let r = Rect::new(x, y, bounds.max.x, y + 23);
+            let selected = i == self.history.current();
+            ui.tool(
+                Rect::new(x + 17, y, r.max.x, y + 23),
+                Icon::Folder,
+                &f.name,
+                command(PathAction::Visit(i)),
+                selected,
+                false,
+            );
+            if f.children {
+                ui.hit(
+                    Rect::new(x, y, x + 17, y + 23),
+                    command(PathAction::Expand(i)),
+                );
+                let p = |a, b| Point { x: x + a, y: y + b };
+                let tri = if f.expanded {
+                    [p(4, 9), p(12, 9), p(8, 14)]
+                } else {
+                    [p(6, 7), p(6, 15), p(11, 11)]
+                };
+                ui.draw
+                    .triangle(tri, if r.contains(ui.pointer) { 0xffffff } else { FG });
+            }
+        }
+        if capacity > 0 && rows.len() > capacity {
+            let scale = bounds.height() as f32 / rows.len() as f32;
+            let y = bounds.min.y + (first as f32 * scale) as i32;
+            ui.draw.rounded(
+                Rect::new(
+                    bounds.max.x - 4,
+                    y,
+                    bounds.max.x,
+                    y + (capacity as f32 * scale).ceil() as i32,
+                ),
+                MUTED,
+                2,
+            );
+        }
+        ui.draw.set_clip(saved);
+    }
+}

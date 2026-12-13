@@ -1,3 +1,6 @@
+#[path = "../../Private/Framework/MultiBox/SToolBarButtonBlock.rs"]
+mod tools;
+pub use tools::Icon;
 #[path = "../../Private/Widgets/Input/SSearchBox.rs"]
 mod search;
 pub use search::SSearchBox;
@@ -13,12 +16,13 @@ pub use stack::{SDockTab, SDockingTabStack};
 
 use slate_core::{Color, FSlateWindowElementList, Point, Rect};
 
-pub const PANEL: Color = 0x242424;
-pub const HEADER: Color = 0x2f2f2f;
-pub const BACKGROUND: Color = 0x151515;
-pub const RECESSED: Color = 0x1a1a1a;
-pub const FG: Color = 0xc0c0c0;
-pub const ACCENT: Color = 0x0070e0;
+use slate_core::style::FStyleColors as Style;
+pub const PANEL: Color = Style::PANEL;
+pub const HEADER: Color = Style::HEADER;
+pub const BACKGROUND: Color = Style::BACKGROUND;
+pub const RECESSED: Color = Style::RECESSED;
+pub const FG: Color = Style::FOREGROUND;
+pub const ACCENT: Color = Style::PRIMARY;
 pub const MUTED: Color = 0x969696;
 
 pub struct SCanvas<A> {
@@ -58,7 +62,7 @@ impl<A: Copy> SCanvas<A> {
         let hovered = rect.contains(self.pointer);
         if selected || hovered {
             self.draw
-                .fill(rect, if selected { ACCENT } else { 0x424242 });
+                .rounded(rect, if selected { ACCENT } else { Style::HOVER }, 3);
         }
         let clip = self.draw.clip;
         let mut text_bounds = rect;

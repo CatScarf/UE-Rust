@@ -6,12 +6,14 @@ pub struct FSceneView {
     pub rect: FIntRect,
     pub center: [f32; 2],
     pub focal: f32,
+    pub parallel: bool,
     pub origin: [f32; 3],
     pub right: [f32; 3],
     pub up: [f32; 3],
     pub forward: [f32; 3],
     pub grid: bool,
-    pub lit: bool,
+    pub mode: crate::EViewModeIndex,
+    pub mesh_edges: bool,
     pub selected: Option<usize>,
 }
 
@@ -28,13 +30,15 @@ impl FSceneView {
         Self {
             rect,
             center,
-            focal: rect.width() as f32 * 0.82 * zoom,
+            parallel: false,
+            focal: rect.width().max(1) as f32 * 0.82 * zoom,
             origin: forward.map(|x| -1200. * x),
             right: [c, -s, 0.],
             up: [s * st, c * st, ct],
             forward,
             grid: true,
-            lit: true,
+            mode: Default::default(),
+            mesh_edges: false,
             selected: None,
         }
     }
@@ -60,6 +64,31 @@ impl FSceneView {
         self.origin = std::array::from_fn(|i| center[i] - distance * self.forward[i]);
     }
 
+    /// Fit a parallel projection using the horizontal and vertical extents of the box.
+    pub fn orthographic(
+        &mut self,
+        basis: [[f32; 3]; 3],
+        center: [f32; 3],
+        size: [f32; 3],
+        zoom: f32,
+    ) {
+        let extent = |axis: [f32; 3]| (0..3).map(|i| axis[i].abs() * size[i]).sum::<f32>().max(1.);
+        let [right, up, forward] = basis;
+        let w = self.rect.width().max(1) as f32;
+        let h = self.rect.height().max(1) as f32;
+        self.parallel = true;
+        self.right = right;
+        self.up = up;
+        self.forward = forward;
+        self.center = [
+            self.rect.min.x as f32 + w * 0.5,
+            self.rect.min.y as f32 + h * 0.52,
+        ];
+        self.focal = 0.8 * zoom * (w / extent(right)).min(h / extent(up));
+        let depth = extent(forward) * 0.5 + size.iter().sum::<f32>().max(1000.);
+        self.origin = std::array::from_fn(|i| center[i] - depth * forward[i]);
+    }
+
     /// Project a point through the same basis used by the GPU.
     pub fn project(&self, p: [f32; 3]) -> Option<FIntPoint> {
         let dot = |d: [f32; 3]| (0..3).map(|i| (p[i] - self.origin[i]) * d[i]).sum::<f32>();
@@ -67,6 +96,7 @@ impl FSceneView {
         if z <= 1. {
             return None;
         }
+        let z = if self.parallel { 1. } else { z };
         let x = self.center[0] + dot(self.right) * self.focal / z;
         let y = self.center[1] - dot(self.up) * self.focal / z;
         Some(FIntPoint {
@@ -76,11 +106,11 @@ impl FSceneView {
     }
 
     /// Intersect the three slabs of one world-space box.
-    fn distance(&self, actor: &AActor, ray: [f32; 3]) -> Option<f32> {
+    fn distance(origin: [f32; 3], actor: &AActor, ray: [f32; 3]) -> Option<f32> {
         let mut near = f32::NEG_INFINITY;
         let mut far = f32::INFINITY;
         for (i, &d) in ray.iter().enumerate() {
-            let center = actor.location[i] - self.origin[i];
+            let center = actor.location[i] - origin[i];
             let half = actor.size[i] * 0.5;
             if d.abs() < 1e-8 {
                 if center.abs() > half {
@@ -129,7 +159,18 @@ impl FSceneView {
         }
         let x = (point.x as f32 + 0.5 - self.center[0]) / self.focal;
         let y = (self.center[1] - point.y as f32 - 0.5) / self.focal;
-        let ray = std::array::from_fn(|i| self.forward[i] + x * self.right[i] + y * self.up[i]);
+        let offset = |i: usize| x * self.right[i] + y * self.up[i];
+        let (origin, ray) = if self.parallel {
+            (
+                std::array::from_fn(|i| self.origin[i] + offset(i)),
+                self.forward,
+            )
+        } else {
+            (
+                self.origin,
+                std::array::from_fn(|i| self.forward[i] + offset(i)),
+            )
+        };
         if let Some(scene) = &world.geometry {
             return scene
                 .components
@@ -141,7 +182,7 @@ impl FSceneView {
                         .as_ref()?
                         .faces
                         .iter()
-                        .filter_map(|&f| Self::triangle(self.origin, ray, f))
+                        .filter_map(|&f| Self::triangle(origin, ray, f))
                         .min_by(f32::total_cmp)
                         .map(|t| (i, t))
                 })
@@ -153,7 +194,7 @@ impl FSceneView {
             .iter()
             .enumerate()
             .filter(|(_, a)| a.visible)
-            .filter_map(|(i, a)| self.distance(a, ray).map(|t| (i, t)))
+            .filter_map(|(i, a)| Self::distance(origin, a, ray).map(|t| (i, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }

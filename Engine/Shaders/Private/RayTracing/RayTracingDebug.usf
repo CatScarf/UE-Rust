@@ -11,11 +11,16 @@ float4 MainVS(uint id : SV_VertexID) : SV_Position
 float3 TraceScene(float2 pixel)
 {
     float3 origin = Scene[0].xyz;
-    float2 delta = float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
-    float3 ray = normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
+    bool parallel = Scene[0].w < 0;
+    float focal = abs(Scene[0].w);
+    float2 delta = float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/focal;
+    float3 offset = Scene[1].xyz*delta.x+Scene[2].xyz*delta.y;
+    if(parallel) origin += offset;
+    float3 ray = parallel ? Scene[3].xyz : normalize(Scene[3].xyz+offset);
     float3 invRay = (step(0.0,ray)*2.0-1.0)/max(abs(ray),1e-7);
     uint end = 5 + 3*(uint)Scene[4].x;
     uint hit = 0;
+    uint face = 0;
     float3 faceNormal = 0;
     float2 uv = 0;
     float depth = 1e9;
@@ -23,10 +28,22 @@ float3 TraceScene(float2 pixel)
     {
         float3 candidate;
         float2 texcoord;
-        float t = TraceInstance(origin,ray,invRay,i,depth,candidate,texcoord);
-        if(t>0 && t<depth) { hit=i; depth=t; faceNormal=candidate; uv=texcoord; }
+        uint primitive;
+        float t = TraceInstance(origin,ray,invRay,i,depth,candidate,texcoord,primitive);
+        if(t>0 && t<depth) { hit=i; face=primitive; depth=t; faceNormal=candidate; uv=texcoord; }
     }
-    if(hit==0) return Sky(ray);
+    if(hit==0)
+    {
+        if(!parallel) return Sky(ray);
+        float3 ground = float3(0.12,0.12,0.12);
+        if(Scene[4].y<0.5) return ground;
+        float2 plane = float2(dot(origin,Scene[1].xyz),dot(origin,Scene[2].xyz));
+        float spacing = exp2(ceil(log2(18.0/focal)));
+        float2 minorLines = abs(frac(plane/spacing+0.5)-0.5)*spacing*focal;
+        float2 major = abs(frac(plane/(spacing*8)+0.5)-0.5)*spacing*focal*8;
+        float grid = 0.09*saturate(1-min(minorLines.x,minorLines.y))+0.1*saturate(1-min(major.x,major.y));
+        return ground + grid + 0.22*saturate(1-min(abs(plane.x),abs(plane.y))*focal);
+    }
     float3 p = origin+depth*ray;
     float3 local = p-Scene[hit].xyz;
     float4 size = Scene[hit+1];
@@ -35,7 +52,7 @@ float3 TraceScene(float2 pixel)
     bool mesh = Scene[4].w>0.5;
     float3 normal = mesh ? faceNormal : normalize(sign(local)*step(gap,closest));
     float edge = max(min(gap.x,gap.y),min(max(gap.x,gap.y),gap.z));
-    float footprint = max(0.01,depth/Scene[0].w);
+    float footprint = max(0.01,(parallel ? 1.0 : depth)/focal);
     if(!mesh && Scene[hit].w>0.5 && edge<footprint*1.65) return float3(1.0,0.55,0.035);
     float3 albedo = mesh ? float3(0.38,0.76,0.79) : float3(0.80,0.82,0.85);
     if(Scene[hit+2].z==5)
@@ -57,7 +74,14 @@ float3 TraceScene(float2 pixel)
         }
     }
     if(mesh && Scene[hit].w>0.5 && Scene[hit+2].z!=5) albedo=float3(1,0.61,0.12);
-    if(Scene[3].w<0.5) return albedo;
+    uint mode=(uint)Scene[3].w;
+    float outline=0;
+    if(Scene[hit+2].w>0.5)
+        outline=mesh ? MeshEdge(face,delta*focal) : saturate(1-edge/footprint);
+    float3 ink=Scene[hit].w>0.5 ? float3(1.0,0.55,0.035) : float3(0.025,0.03,0.04);
+    if(mode==12) return lerp(normal*0.5+0.5,ink,outline);
+    if(mode==2) return lerp(albedo,ink,outline);
+    if(mode==5) albedo=0.72;
     float3 light = normalize(float3(-0.85,-0.35,1.0));
     float occlusion = 1;
     float visibility = 1;
@@ -66,12 +90,14 @@ float3 TraceScene(float2 pixel)
         if(j==hit)continue;
         float3 shadowNormal;
         float2 shadowUV;
-        if(TraceInstance(p+normal*0.025,light,1.0/light,j,1e9,shadowNormal,shadowUV)>0)visibility=0;
+        uint shadowFace;
+        if(TraceInstance(p+normal*0.025,light,1.0/light,j,1e9,shadowNormal,shadowUV,shadowFace)>0)visibility=0;
         float3 separation = max(abs(p-Scene[j].xyz)-Scene[j+1].xyz,0.0);
         occlusion = min(occlusion,1.0-0.34*exp(-length(separation)*0.07));
     }
     float3 ambient = float3(0.27,0.33,0.42)*(0.92+0.18*normal.z)*occlusion;
-    return albedo*sqrt(ambient+float3(0.92,0.85,0.75)*saturate(dot(normal,light))*visibility);
+    float3 shaded=albedo*sqrt(ambient+float3(0.92,0.85,0.75)*saturate(dot(normal,light))*visibility);
+    return lerp(shaded,ink,outline);
 }
 
 // Blend the Slate upload over four subpixel rays in the editor viewport.

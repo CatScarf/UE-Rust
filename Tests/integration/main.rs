@@ -1,5 +1,7 @@
 mod docking;
 mod partition;
+mod paths;
+mod viewport;
 use level_editor::{Action, SLevelEditor};
 use ue_core::FIntPoint;
 
@@ -50,6 +52,8 @@ fn main() -> Result<(), String> {
     assert!(editor.preview);
     let full = editor.paint(960, 600, point);
     assert!(full.at(FIntPoint { x: 25, y: 20 }) == Some(Action::Preview));
+    paths::run().map_err(|e| format!("Browser navigation: {e}"))?;
+    viewport::run().map_err(|e| format!("Viewport: {e}"))?;
     docking::run().map_err(|e| format!("Docking: {e}"))?;
     partition::run().map_err(|e| format!("Partition preview: {e}"))?;
     browser().map_err(|e| format!("Content Browser: {e}"))

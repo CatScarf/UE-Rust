@@ -1,7 +1,9 @@
+use super::ELevelViewportType;
 use super::{Action, Canvas, Panel, SLevelEditor};
-use slate::{ACCENT, FG, HEADER, MUTED, PANEL, RECESSED};
+use slate::{FG, Icon, MUTED, PANEL, RECESSED};
 use slate_core::Rect;
-use ue_engine::mesh::EMeshView;
+use slate_core::style::FStyleColors as Style;
+use ue_engine::{EViewModeIndex as Mode, mesh::EMeshView};
 
 const MENUS: [(&str, i32); 6] = [
     ("File", 48),
@@ -16,7 +18,9 @@ impl SLevelEditor {
     /// Lay out the native caption controls and docked level tab.
     pub(super) fn toolbar(&self, ui: &mut Canvas, w: i32, right: i32) {
         ui.hit(Rect::new(0, 0, w, 55), Action::DragWindow);
-        ui.draw.fill(Rect::new(9, 8, 40, 39), HEADER);
+        ui.draw
+            .rounded(Rect::new(7, 7, 41, 41), Style::FOREGROUND, 17);
+        ui.draw.rounded(Rect::new(9, 9, 39, 39), Style::INPUT, 15);
         ui.draw.text(17, 31, "R", 22, 0xf1f1f1);
         for (i, (label, x)) in MENUS.iter().enumerate() {
             let end = MENUS.get(i + 1).map_or(*x + 64, |(_, v)| *v);
@@ -27,8 +31,16 @@ impl SLevelEditor {
                 self.menu == Some(i),
             );
         }
-        ui.draw
-            .text(w - 303, 18, "UE-Rust    |    Unreal Editor", 13, MUTED);
+        let name = self.project.as_deref().unwrap_or("UE-Rust");
+        ui.draw.set_clip(Rect::new(w - 365, 0, w - 121, 25));
+        ui.draw.text(
+            w - 363,
+            18,
+            format!("{name}   |   Unreal Editor"),
+            13,
+            MUTED,
+        );
+        ui.draw.set_clip(ui.draw.bounds);
         for (i, (label, cmd)) in [
             ("—", Action::Minimize),
             ("□", Action::Maximize),
@@ -40,8 +52,8 @@ impl SLevelEditor {
             let x = w - 114 + i as i32 * 38;
             ui.button(Rect::new(x, 0, x + 38, 26), label, cmd, false);
         }
-        ui.draw.fill(Rect::new(48, 28, 282, 57), PANEL);
-        ui.draw.text(61, 49, "◆", 14, 0xe7a453);
+        ui.draw.rounded(Rect::new(48, 28, 282, 62), PANEL, 5);
+        ui.icon(68, 43, Icon::Map, 0xe7a453);
         ui.draw.text(
             87,
             49,
@@ -58,88 +70,143 @@ impl SLevelEditor {
 
     /// Expose object creation, editing, and preview actions.
     fn tools(&self, ui: &mut Canvas, w: i32) {
-        let mut x = 8;
-        let commands: &[(&str, i32, Action)] = if self.session.is_some() {
+        let mut x = 10;
+        let actions: &[(Icon, &str, i32, Action)] = if self.session.is_some() {
             &[
-                ("←   Return to Level", 147, Action::ReturnToLevel),
-                ("Content Drawer", 130, Action::Drawer),
-                ("Frame Selected    F", 148, Action::FrameSelection),
-                ("Reset View", 104, Action::ResetView),
+                (Icon::Back, "Return to Level", 135, Action::ReturnToLevel),
+                (Icon::Folder, "Content", 89, Action::Drawer),
+                (Icon::Focus, "Frame Selected", 137, Action::FrameSelection),
+                (Icon::Reset, "Reset View", 108, Action::ResetView),
             ]
         } else {
             &[
-                ("+   Add   ▾", 97, Action::Menu(6)),
-                ("Content Drawer", 130, Action::Drawer),
-                ("Duplicate", 94, Action::Duplicate),
-                ("Delete", 74, Action::Remove),
-                ("Reset View", 104, Action::ResetView),
+                (Icon::Add, "Add", 78, Action::Menu(6)),
+                (Icon::Folder, "Content", 92, Action::Drawer),
+                (Icon::Copy, "Duplicate", 105, Action::Duplicate),
+                (Icon::Remove, "Delete", 82, Action::Remove),
+                (Icon::Reset, "Reset View", 108, Action::ResetView),
             ]
         };
-        for &(label, width, cmd) in commands {
-            ui.button(Rect::new(x, 60, x + width, 90), label, cmd, false);
-            x += width + 3;
-            ui.draw.fill(Rect::new(x, 64, x + 1, 86), 0x424242);
-            x += 7;
+        for &(icon, label, width, action) in actions {
+            let menu = matches!(action, Action::Menu(_));
+            ui.tool(
+                Rect::new(x, 61, x + width, 89),
+                icon,
+                label,
+                action,
+                menu && self.menu == Some(6),
+                menu,
+            );
+            x += width + 5;
+            ui.draw.fill(Rect::new(x, 65, x + 1, 85), Style::OUTLINE);
+            x += 6;
         }
-        let mid = (w / 2 - 47).max(x);
-        ui.draw.fill(Rect::new(mid, 60, mid + 110, 90), RECESSED);
-        ui.draw.text(mid + 9, 80, "▶", 15, 0x58d280);
-        ui.button(
-            Rect::new(mid + 27, 60, mid + 110, 90),
-            "Preview",
-            Action::Preview,
-            false,
-        );
-        ui.button(
-            Rect::new(w - 132, 60, w - 6, 90),
-            "Toggle Panels",
-            Action::Sidebar,
-            false,
-        );
+        let mid = (w / 2 - 50).max(x);
+        if mid + 102 < w - 124 {
+            let preview = Rect::new(mid, 61, mid + 101, 89);
+            ui.draw.rounded(preview, RECESSED, 5);
+            ui.tool(
+                preview,
+                Icon::Play,
+                "Preview",
+                Action::Preview,
+                false,
+                false,
+            );
+        }
+        if w > x + 116 {
+            ui.tool(
+                Rect::new(w - 115, 61, w - 8, 89),
+                Icon::Settings,
+                "Settings",
+                Action::Menu(9),
+                self.menu == Some(9),
+                true,
+            );
+        }
     }
 
     /// Draw floating controls over the live viewport.
     fn viewport_bar(&self, ui: &mut Canvas, right: i32) {
+        let tool = |ui: &mut Canvas, x, w, icon, label: &str, cmd, active| {
+            let r = Rect::new(x, 108, x + w, 136);
+            ui.draw.rounded(r, PANEL, 5);
+            ui.tool(r, icon, label, cmd, active, matches!(cmd, Action::Menu(_)));
+        };
+        tool(
+            ui,
+            14,
+            129,
+            Icon::Camera,
+            self.camera.projection.caption(),
+            Action::Menu(7),
+            self.menu == Some(7),
+        );
+        tool(
+            ui,
+            148,
+            134,
+            Icon::Light,
+            self.camera.mode.caption(),
+            Action::Menu(10),
+            self.menu == Some(10),
+        );
+        tool(
+            ui,
+            287,
+            85,
+            Icon::Eye,
+            "Show",
+            Action::Menu(8),
+            self.menu == Some(8),
+        );
         if let Some(partition) = &self.world.partition {
-            let area = Rect::new(300, 108, (right - 110).min(579), 135);
-            let label = if partition.runtime_bounds {
-                "Runtime"
-            } else {
-                "Editor"
-            };
-            ui.draw.fill(area, 0x262b30);
-            ui.button(
-                area,
-                &format!("World Partition    /    {label} Bounds    ⇄"),
-                Action::SwitchBounds,
-                false,
-            );
-            let toggle = Rect::new(585, 108, (right - 110).min(735), 135);
-            ui.draw.fill(toggle, 0x262b30);
             let mode = self.world.geometry.as_ref().map(|s| s.mode);
-            ui.button(
-                toggle,
-                "Simple Collision",
-                Action::Collision,
-                mode == Some(EMeshView::Collision),
-            );
-            if right >= 975 {
-                let source = Rect::new(741, 108, 860, 135);
-                ui.draw.fill(source, 0x262b30);
-                ui.button(
-                    source,
+            let label = if partition.runtime_bounds {
+                "Runtime Bounds"
+            } else {
+                "Editor Bounds"
+            };
+            if right >= 685 {
+                tool(
+                    ui,
+                    377,
+                    151,
+                    Icon::Map,
+                    label,
+                    Action::SwitchBounds,
+                    mode.is_none(),
+                );
+            }
+            if right >= 840 {
+                tool(
+                    ui,
+                    532,
+                    156,
+                    Icon::Box,
+                    "Simple Collision",
+                    Action::Collision,
+                    mode == Some(EMeshView::Collision),
+                );
+            }
+            if right >= 974 {
+                tool(
+                    ui,
+                    692,
+                    128,
+                    Icon::Grid,
                     "Source Mesh",
                     Action::SourceMesh,
                     mode == Some(EMeshView::Source),
                 );
             }
             if let Some(scene) = &self.world.geometry
-                && right >= 1190
+                && right >= 1200
             {
-                ui.draw.fill(Rect::new(866, 108, 1074, 135), 0x262b30);
+                ui.draw.rounded(Rect::new(828, 108, 1038, 136), PANEL, 5);
                 ui.draw.text(
-                    877,
-                    126,
+                    839,
+                    127,
                     format!(
                         "{} meshes  /  {} tris",
                         scene.components.iter().flatten().count(),
@@ -150,32 +217,17 @@ impl SLevelEditor {
                 );
             }
         }
-        for (x, w, label, cmd) in [
-            (14, 110, "Perspective  ▾", Action::Menu(7)),
-            (
-                130,
-                73,
-                if self.camera.lit {
-                    "Lit   ▾"
-                } else {
-                    "Unlit   ▾"
-                },
-                Action::Lighting,
-            ),
-            (209, 85, "Show   ▾", Action::Menu(8)),
-            (
-                right - 105,
-                90,
-                if self.camera.grid {
-                    "Grid   On"
-                } else {
-                    "Grid   Off"
-                },
+        if right >= 511 {
+            tool(
+                ui,
+                right - 126,
+                72,
+                Icon::Grid,
+                "Grid",
                 Action::Grid,
-            ),
-        ] {
-            ui.draw.fill(Rect::new(x, 108, x + w, 135), 0x262b30);
-            ui.button(Rect::new(x, 108, x + w, 135), label, cmd, false);
+                self.camera.grid,
+            );
+            tool(ui, right - 49, 32, Icon::Expand, "", Action::Preview, false);
         }
     }
 
@@ -184,8 +236,11 @@ impl SLevelEditor {
         let (x, y) = match n {
             6 => (8, 90),
             7 => (14, 136),
-            8 => (209, 136),
-            _ => (MENUS[n].1, 25),
+            8 => (287, 136),
+            10 => (148, 136),
+            9 => (ui.draw.bounds.max.x - 215, 90),
+            0..=5 => (MENUS[n].1, 25),
+            _ => return,
         };
         let items: &[(&str, Action)] = match n {
             0 => &[("New Level", Action::New), ("Exit", Action::Exit)],
@@ -201,7 +256,7 @@ impl SLevelEditor {
                 ("Details", Action::Tab(Panel::Details)),
                 ("Reset Layout", Action::ResetLayout),
             ],
-            3 | 7 => &[
+            3 => &[
                 ("Reset Camera", Action::ResetView),
                 ("Full Viewport", Action::Preview),
             ],
@@ -210,31 +265,61 @@ impl SLevelEditor {
                 ("Add Column", Action::Spawn(1)),
                 ("Add Platform", Action::Spawn(2)),
             ],
-            5 => &[],
+            5 | 7 => &[],
+            10 => &[
+                ("Lit", Action::ViewMode(Mode::Lit)),
+                ("Unlit", Action::ViewMode(Mode::Unlit)),
+                ("Lighting Only", Action::ViewMode(Mode::LightingOnly)),
+                ("World Normal", Action::ViewMode(Mode::VisualizeBuffer)),
+            ],
+            9 => &[
+                ("Toggle Panels", Action::Sidebar),
+                ("Reset Layout", Action::ResetLayout),
+                ("Reset View", Action::ResetView),
+            ],
             8 if self.session.is_some() => &[
                 ("Source Mesh", Action::SourceMesh),
                 ("Simple Collision", Action::Collision),
-                ("Toggle Grid", Action::Grid),
-                ("Toggle Lighting", Action::Lighting),
+                ("Grid", Action::Grid),
+                ("Mesh Edges", Action::MeshEdges),
             ],
-            _ => &[
-                ("Toggle Grid", Action::Grid),
-                ("Toggle Lighting", Action::Lighting),
-            ],
+            _ => &[("Grid", Action::Grid), ("Mesh Edges", Action::MeshEdges)],
         };
         ui.hit(ui.draw.bounds, Action::Dismiss);
-        let rows = if n == 5 {
+        let rows = if n == 7 {
+            ELevelViewportType::VIEWS.len()
+        } else if n == 5 {
             self.world.actors.len().max(1)
         } else {
             items.len()
         };
-        ui.draw
-            .fill(Rect::new(x, y, x + 205, y + 8 + rows as i32 * 27), 0x383838);
+        ui.draw.rounded(
+            Rect::new(x - 1, y - 1, x + 206, y + 9 + rows as i32 * 27),
+            Style::INPUT,
+            6,
+        );
+        ui.draw.rounded(
+            Rect::new(x, y, x + 205, y + 8 + rows as i32 * 27),
+            Style::DROPDOWN,
+            5,
+        );
         let mut add = |i: usize, label: &str, cmd| {
             let top = y + 4 + i as i32 * 27;
-            ui.button(Rect::new(x + 4, top, x + 201, top + 27), label, cmd, false);
+            ui.button(
+                Rect::new(x + 4, top, x + 201, top + 27),
+                label,
+                cmd,
+                cmd == Action::Projection(self.camera.projection)
+                    || cmd == Action::ViewMode(self.camera.mode)
+                    || (cmd == Action::MeshEdges && self.camera.mesh_edges)
+                    || (cmd == Action::Grid && self.camera.grid),
+            );
         };
-        if n == 5 {
+        if n == 7 {
+            for (i, view) in ELevelViewportType::VIEWS.into_iter().enumerate() {
+                add(i, view.caption(), Action::Projection(view));
+            }
+        } else if n == 5 {
             for (i, a) in self.world.actors.iter().enumerate() {
                 add(i, &a.label, Action::Select(i));
             }
@@ -248,12 +333,14 @@ impl SLevelEditor {
     /// Report actual backend and selection state in the lower status strip.
     pub(super) fn status(&self, ui: &mut Canvas, w: i32, y: i32) {
         ui.draw.fill(Rect::new(0, y, w, y + 30), PANEL);
-        ui.draw.fill(Rect::new(4, y + 3, 167, y + 27), RECESSED);
-        ui.draw.text(13, y + 20, "▣", 15, ACCENT);
-        ui.button(
-            Rect::new(30, y + 2, 167, y + 28),
+        let drawer = Rect::new(5, y + 2, 165, y + 28);
+        ui.draw.rounded(drawer, RECESSED, 4);
+        ui.tool(
+            drawer,
+            Icon::Folder,
             "Content Drawer",
             Action::Drawer,
+            false,
             false,
         );
         if let Some(error) = &self.error {
@@ -274,10 +361,15 @@ impl SLevelEditor {
         } else {
             "Delete to remove"
         };
+        let motion = if self.camera.projection == ELevelViewportType::Perspective {
+            "orbit"
+        } else {
+            "pan"
+        };
         ui.draw.text(
             184,
             y + 20,
-            format!("Drag to orbit    •    Wheel to zoom    •    {mode}"),
+            format!("Drag to {motion}    •    Wheel to zoom    •    {mode}"),
             13,
             MUTED,
         );

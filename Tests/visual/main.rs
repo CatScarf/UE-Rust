@@ -12,6 +12,7 @@ fn main() -> Result<(), String> {
         visual::difference(&a, &b).map_err(|e| format!("Pixel comparison failed: {e}"))?;
     assert_eq!(count, 2);
     assert_eq!(b, diff);
+    rounded().map_err(|e| format!("Rounded brush: {e}"))?;
     docking().map_err(|e| format!("Docking regression: {e}"))?;
     thumbnail().map_err(|e| format!("Thumbnail regression: {e}"))
 }
@@ -83,5 +84,25 @@ fn docking() -> Result<(), String> {
     assert_eq!(&frame[tab..tab + 4], &accent);
     let scene = offset(900, 900);
     assert_eq!(frame[scene + 3], 0);
+    Ok(())
+}
+
+/// Check clipped rounded corners and premultiplied coverage over a transparent viewport.
+fn rounded() -> Result<(), String> {
+    let mut list = slate_core::FSlateWindowElementList::new(12, 10);
+    list.viewport(list.bounds);
+    list.set_clip(slate_core::Rect::new(0, 0, 11, 10));
+    list.rounded(list.bounds, 0xff0000, 20);
+    let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let frame = renderer
+        .draw(&list)
+        .map_err(|e| format!("Brush raster failed: {e}"))?;
+    let pixel = |x: usize, y: usize| &frame[4 * (x + y * 12)..4 * (x + y * 12 + 1)];
+    assert_eq!(pixel(0, 0), &[0; 4]);
+    assert_eq!(pixel(5, 0), &[0, 0, 255, 255]);
+    assert_eq!(pixel(11, 5), &[0; 4]);
+    assert_eq!(pixel(2, 0), pixel(2, 9));
+    assert!((1..255).contains(&pixel(2, 0)[3]));
+    assert_eq!(pixel(2, 0)[2], pixel(2, 0)[3]);
     Ok(())
 }

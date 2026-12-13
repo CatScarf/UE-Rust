@@ -1,3 +1,6 @@
+#[path = "EngineBaseTypes.rs"]
+mod types;
+pub use types::EViewModeIndex;
 #[path = "../../Private/PhysicsEngine/BodySetup.rs"]
 pub mod body;
 #[path = "../PhysicsEngine/BoxElem.rs"]

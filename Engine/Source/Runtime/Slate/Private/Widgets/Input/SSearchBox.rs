@@ -1,4 +1,4 @@
-use crate::{ACCENT, FG, HEADER, MUTED, RECESSED, SCanvas};
+use crate::{ACCENT, FG, HEADER, MUTED, SCanvas};
 use slate_core::Rect;
 
 #[derive(Default)]
@@ -74,7 +74,7 @@ impl SSearchBox {
         let saved = ui.draw.clip;
         ui.hit(r, focus);
         let (x, y) = (r.min.x, r.min.y);
-        ui.draw.fill(
+        ui.draw.rounded(
             r,
             if self.focused {
                 ACCENT
@@ -83,14 +83,19 @@ impl SSearchBox {
             } else {
                 HEADER
             },
+            5,
         );
-        ui.draw
-            .fill(Rect::new(x + 1, y + 1, r.max.x - 1, r.max.y - 1), RECESSED);
-        let mut clip = Rect::new(x + 6, y + 1, r.max.x - 24, r.max.y - 1);
+        ui.draw.rounded(
+            Rect::new(x + 1, y + 1, r.max.x - 1, r.max.y - 1),
+            slate_core::style::FStyleColors::INPUT,
+            4,
+        );
+        ui.icon(x + 13, y + 12, crate::Icon::Search, MUTED);
+        let mut clip = Rect::new(x + 24, y + 1, r.max.x - 24, r.max.y - 1);
         clip.clip(saved);
         ui.draw.set_clip(clip);
         if self.value.is_empty() && !self.focused {
-            ui.draw.text(x + 8, y + 17, placeholder, 13, MUTED);
+            ui.draw.text(x + 26, y + 17, placeholder, 13, MUTED);
         } else {
             let mut display = self.value.clone();
             if self.focused {
@@ -102,7 +107,7 @@ impl SSearchBox {
                     .saturating_sub(capacity.saturating_sub(1));
                 display = display.chars().skip(skip).collect();
             }
-            ui.draw.text(x + 8, y + 17, display, 14, FG);
+            ui.draw.text(x + 26, y + 17, display, 14, FG);
         }
         ui.draw.set_clip(saved);
         if !self.value.is_empty() {

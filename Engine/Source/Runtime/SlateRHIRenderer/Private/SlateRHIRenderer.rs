@@ -37,6 +37,7 @@ impl FSlateRHIRenderer {
                     .image(*r, source)
                     .map_err(|e| format!("Thumbnail rendering failed: {e}"))?,
                 Draw::Viewport(r) => self.fill(*r, 0),
+                Draw::RoundedBox(r, c, radius) => self.rounded(*r, *c, i32::from(*radius)),
                 Draw::Box(r, c) => self.fill(*r, *c | 0xff000000),
                 Draw::Line(a, b, c) => self.line(*a, *b, *c),
                 Draw::Text(p, s, h, c) => self
@@ -135,6 +136,43 @@ impl FSlateRHIRenderer {
         for row in 1..r.height() as usize {
             self.pixels
                 .copy_within(offset..end, offset + row * self.stride);
+        }
+    }
+
+    /// Fill the rectangular spans and composite partial corner pixels against the existing layer.
+    fn rounded(&mut self, r: Rect, c: Color, radius: i32) {
+        if r.width() <= 0 || r.height() <= 0 {
+            return;
+        }
+        let radius = radius.min(r.width() / 2).min(r.height() / 2);
+        let opaque = c | 0xff000000;
+        self.fill(
+            Rect::new(r.min.x, r.min.y + radius, r.max.x, r.max.y - radius),
+            opaque,
+        );
+        let color = opaque.to_le_bytes();
+        for dy in 0..radius {
+            let v = radius as f32 - dy as f32 - 0.5;
+            let edge = radius as f32 - ((radius as f32).powi(2) - v * v).sqrt();
+            let span = edge.ceil() as i32;
+            let coverage = ((span as f32 - edge) * 255.).round() as u32;
+            for y in [r.min.y + dy, r.max.y - 1 - dy] {
+                self.fill(Rect::new(r.min.x + span, y, r.max.x - span, y + 1), opaque);
+                if span == 0 {
+                    continue;
+                }
+                for x in [r.min.x + span - 1, r.max.x - span] {
+                    if !self.clip.contains(Point { x, y }) {
+                        continue;
+                    }
+                    let at = y as usize * self.stride + x as usize * 4;
+                    for (dst, src) in self.pixels[at..at + 4].iter_mut().zip(color) {
+                        *dst =
+                            ((u32::from(src) * coverage + u32::from(*dst) * (255 - coverage) + 127)
+                                / 255) as u8;
+                    }
+                }
+            }
         }
     }
 

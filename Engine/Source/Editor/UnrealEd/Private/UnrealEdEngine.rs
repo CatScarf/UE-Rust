@@ -276,6 +276,13 @@ impl EditorWindow {
                 {
                     self.editor
                         .execute(Action::OutlinerScroll((-n.signum() * 3.) as i32));
+                } else if let Some(r) =
+                    self.editor
+                        .panel(bounds.width(), bounds.height(), Panel::Content)
+                    && r.contains(self.pointer)
+                {
+                    self.editor
+                        .scroll_content(r, self.pointer, -n.signum() as i32);
                 }
             }
             Event::Character(ch) => self.editor.character(ch),

@@ -1,0 +1,90 @@
+use level_editor::{Action, Panel, SLevelEditor};
+use ue_core::FIntPoint as Point;
+
+/// Resolve a browser widget inside its live dock.
+fn hit(e: &SLevelEditor, x: i32, y: i32) -> Option<Action> {
+    let p = Point { x, y };
+    e.paint(1920, 1080, p).at(p)
+}
+
+/// Navigate by clicking visible path controls.
+fn click(e: &mut SLevelEditor, x: i32, y: i32) -> Result<(), String> {
+    let action = hit(e, x, y).ok_or_else(|| format!("No browser command at {x},{y}"))?;
+    e.execute(action);
+    Ok(())
+}
+
+/// Verify recursive path scoping, history branching and stable asset indices.
+pub fn run() -> Result<(), String> {
+    let mut registry = asset_registry::FAssetRegistry::default();
+    for (i, dir) in [
+        "Artistic",
+        "Art",
+        "Art/Tiles",
+        "Art/Wood",
+        "Art/Wood/Trim",
+        "Audio",
+        "B",
+        "C",
+        "D",
+        "E",
+        "F",
+        "G",
+    ]
+    .iter()
+    .enumerate()
+    {
+        registry.assets.push(asset_registry::FAssetData {
+            path: format!("Item{i}.uasset").into(),
+            name: format!("Item{i}"),
+            package_name: format!("/Game/{dir}/Item{i}"),
+            class: "Texture2D".into(),
+            records: Vec::new(),
+            thumbnail: None,
+            names: 1,
+            imports: 0,
+            exports: 0,
+        });
+    }
+    let mut e = SLevelEditor::new("Headless".into());
+    e.set_content("Project".into(), registry, None);
+    let bounds = e
+        .panel(1920, 1080, Panel::Content)
+        .ok_or("Missing Content dock")?;
+    let tiles = |e: &SLevelEditor| {
+        (0..8)
+            .filter_map(|i| match hit(e, 250 + i * 147, 900) {
+                Some(Action::Asset(j)) => Some(j),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    e.scroll_content(bounds, Point { x: 400, y: 900 }, 1);
+    assert_eq!(tiles(&e), [8, 9, 10, 11]);
+    click(&mut e, 90, 936).map_err(|e| format!("Art folder: {e}"))?;
+    assert_eq!(tiles(&e), [1, 2, 3, 4]);
+    click(&mut e, 89, 982).map_err(|e| format!("Wood folder: {e}"))?;
+    assert_eq!(tiles(&e), [3, 4]);
+    click(&mut e, 25, 826).map_err(|e| format!("Back: {e}"))?;
+    assert_eq!(tiles(&e), [1, 2, 3, 4]);
+    click(&mut e, 56, 826).map_err(|e| format!("Forward: {e}"))?;
+    assert_eq!(tiles(&e), [3, 4]);
+    click(&mut e, 93, 826).map_err(|e| format!("Root breadcrumb: {e}"))?;
+    assert_eq!(tiles(&e), (0..8).collect::<Vec<_>>());
+    click(&mut e, 25, 826).map_err(|e| format!("Return to Wood: {e}"))?;
+    click(&mut e, 92, 936).map_err(|e| format!("New branch: {e}"))?;
+    assert!(hit(&e, 56, 826).is_none());
+    click(&mut e, 1100, 825).map_err(|e| format!("Scoped search: {e}"))?;
+    for ch in "trim".chars() {
+        e.character(ch);
+    }
+    assert_eq!(tiles(&e), [4]);
+    e.execute(Action::ClearSearch);
+    click(&mut e, 21, 936).map_err(|e| format!("Collapse Art: {e}"))?;
+    click(&mut e, 86, 959).map_err(|e| format!("Artistic: {e}"))?;
+    assert_eq!(tiles(&e), [0]);
+    e.scroll_content(bounds, Point { x: 60, y: 960 }, 80);
+    click(&mut e, 80, 1029).map_err(|e| format!("Last path: {e}"))?;
+    assert_eq!(tiles(&e), [11]);
+    Ok(())
+}

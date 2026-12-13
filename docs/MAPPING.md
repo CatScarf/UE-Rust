@@ -43,5 +43,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Core/Private/Compression/CompressedBuffer.cpp` | Same path with `.rs` extension | Compressed payloads | Network-order headers, block ranges, header CRC and content digest verification. |
 | `Runtime/OodleDataCompression/Sdks/2.9.16/src` | `Runtime/OodleDataCompression/Sdks/2.9.16/src/oodle2/core/{newlz,newlz_offsets}.rs` | Cargo module paths mirror the archived module layout | Independent safe Rust implementation of a Kraken packet subset. No SDK files, binary codec or build-time extraction. |
 | `Runtime/MeshDescription/Private/{MeshDescription,MeshAttributeArray}.cpp` | Matching Rust stems under MeshDescription | Independent runtime crate | Dense element maps and checked attribute channels. |
+| `Runtime/SlateCore/Private/Styling/StyleColors.cpp` | Same path with `.rs` extension | FStyleColors | Central sRGB palette for the active dark theme. |
+| `Runtime/Slate/Private/Framework/MultiBox/SToolBarButtonBlock.cpp` | Same path with `.rs` extension | Toolbar button drawing on SCanvas | Original vector icons, hover and menu affordances. |
+| `Runtime/Engine/Classes/Engine/EngineBaseTypes.h` | Matching Rust stem under Classes/Engine | EViewModeIndex | Supported display modes use the native numeric indices. |
+| `Editor/ContentBrowser/Private/{HistoryManager,SPathView,SAssetView}.cpp` | Matching Rust stems under ContentBrowser/Private | Path navigation and asset filtering | SContentBrowser coordinates the path tree, visits, search and tile grid. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

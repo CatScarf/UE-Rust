@@ -16,8 +16,9 @@ float HitBox(float3 origin, float3 invRay, uint id)
 }
 
 // Trace a two-sided triangle list after testing the instance bounds.
-float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float limit, out float3 normal, out float2 uv)
+float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float limit, out float3 normal, out float2 uv, out uint triangleStart)
 {
+    triangleStart = 0;
     normal = 0;
     uv = 0;
     float entry = HitBox(origin,invRay,id);
@@ -43,6 +44,7 @@ float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float lim
         if(t>0.001 && t<nearest)
         {
             nearest=t;
+            triangleStart=i;
             if(range.z==5)
             {
                 float4 ab=Scene[i+3];
@@ -79,4 +81,30 @@ float3 Sky(float3 ray)
     float2 uv = ray.xy * 5.0 / max(0.14,h+0.05);
     float density = Clouds(uv)*0.56 + Clouds(uv*2.7)*0.28 + Clouds(uv*7.3)*0.16;
     return lerp(base, float3(0.97,0.98,1.0), smoothstep(0.48,0.79,density)*h);
+}
+
+
+// Project relative triangle vertices around the active ray's screen origin.
+float2 ScreenOffset(float3 position)
+{
+    float3 d=position-Scene[0].xyz;
+    float scale=abs(Scene[0].w);
+    if(Scene[0].w>0) scale/=max(0.001,dot(d,Scene[3].xyz));
+    return float2(dot(d,Scene[1].xyz),dot(d,Scene[2].xyz))*scale;
+}
+
+// Measure the pixel distance to one projected edge.
+float EdgeDistance(float2 a, float2 b)
+{
+    return abs(a.x*b.y-a.y*b.x)/max(1e-6,length(b-a));
+}
+
+// Antialias the nearest visible triangle's edges in physical pixels.
+float MeshEdge(uint start, float2 pixel)
+{
+    float3 a=Scene[start].xyz;
+    float2 p=ScreenOffset(a)-pixel;
+    float2 q=ScreenOffset(a+Scene[start+1].xyz)-pixel;
+    float2 r=ScreenOffset(a+Scene[start+2].xyz)-pixel;
+    return saturate(1-min(EdgeDistance(p,q),min(EdgeDistance(q,r),EdgeDistance(r,p))));
 }

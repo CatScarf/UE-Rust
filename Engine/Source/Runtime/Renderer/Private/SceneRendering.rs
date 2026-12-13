@@ -13,10 +13,17 @@ impl FSceneRenderer {
         width: u32,
     ) -> Result<FShaderParameters, String> {
         let mut data = FShaderParameters::default();
-        data.push(view.origin, view.focal);
+        data.push(
+            view.origin,
+            if view.parallel {
+                -view.focal
+            } else {
+                view.focal
+            },
+        );
         data.push(view.right, view.center[0]);
         data.push(view.up, view.center[1]);
-        data.push(view.forward, f32::from(view.lit));
+        data.push(view.forward, view.mode as i32 as f32);
         let visible = world.actors.iter().enumerate().filter(|(_, a)| a.visible);
         let count = visible.clone().count();
         let mut offset = 5 + count * 3;
@@ -46,7 +53,10 @@ impl FSceneRenderer {
             if offset + n * stride > 16_777_216 {
                 return Err("Scene exceeds exact shader address range".into());
             }
-            data.push([offset as f32, n as f32, stride as f32], 0.);
+            data.push(
+                [offset as f32, n as f32, stride as f32],
+                f32::from(view.mesh_edges),
+            );
             offset += stride * n;
         }
         if let Some(scene) = &world.geometry {

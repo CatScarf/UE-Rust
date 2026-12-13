@@ -1188,6 +1188,12 @@ impl SLevelEditor {
             })
             .collect();
             hierarchy.push(SMenuEntryBlock {
+                label: FText::localized(ns, "ShowHierarchy", "Stack Hierarchy Headers").to_owned(),
+                kind: Entry::ToggleButton(self.stack_headers),
+                command: Action::StackHierarchy,
+                submenu: None,
+            });
+            hierarchy.push(SMenuEntryBlock {
                 label: FText::localized(ns, "ShowHeading", "Show").to_owned(),
                 kind: Entry::Heading,
                 command: Action::Dismiss,

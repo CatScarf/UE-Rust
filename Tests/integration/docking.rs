@@ -110,6 +110,16 @@ pub fn run() -> Result<(), String> {
 
 /// Keep scroll position, partial rows and captured drags aligned with the outliner hit grid.
 fn scroll_tree() -> Result<(), String> {
+    let tree = |start, slots| {
+        slate::STreeView::arrange(&[0, 1, 2, 3, 4, 4, 4, 4, 0], start, slots, |d| *d)
+    };
+    assert!(tree(0, 5).pinned.is_empty());
+    assert_eq!(tree(1, 5).pinned, [Some(0), Some(1), Some(2), Some(3)]);
+    assert_eq!(tree(2, 4).pinned, [Some(0), None, Some(3)]);
+    assert_eq!(tree(6, 5).first, 7);
+    assert_eq!(tree(6, 5).pinned, [Some(3)]);
+    assert!(tree(8, 5).pinned.is_empty());
+    assert!(tree(2, 1).pinned.is_empty());
     let mut editor = SLevelEditor::new("Tree".into());
     for _ in 0..32 {
         editor.execute(Action::Spawn(0));
@@ -136,6 +146,18 @@ fn scroll_tree() -> Result<(), String> {
     assert_eq!(clipped.min.y, first.min.y);
     assert_eq!(clipped.height(), first.height() * 2 - 32);
     assert!(moved.at(pointer) == Some(Action::Select(1)));
+    assert!(moved.anchor(Action::Collapse).is_some());
+    editor.execute(Action::StackHierarchy);
+    let flat = frame(&editor);
+    assert!(flat.anchor(Action::Collapse).is_none());
+    assert_eq!(
+        flat.anchor(Action::Select(0))
+            .ok_or("Unpinned first row")?
+            .min
+            .y,
+        track.min.y
+    );
+    editor.execute(Action::StackHierarchy);
     let grab = editor
         .begin_panel_scroll(&moved, Panel::Outliner, track.min)
         .ok_or("Missing track capture")?;

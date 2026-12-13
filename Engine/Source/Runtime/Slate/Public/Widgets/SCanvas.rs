@@ -29,7 +29,10 @@ mod sizing;
 mod splitter;
 pub use border::SBorder;
 pub use header::SHeaderRow;
+#[path = "../../Private/Widgets/Views/STreeView.rs"]
+mod tree;
 pub use scroll_bar::SScrollBar;
+pub use tree::STreeView;
 #[path = "../../Private/Widgets/Text/SlateTextBlockLayout.rs"]
 mod text_layout;
 pub use sizing::SBox;

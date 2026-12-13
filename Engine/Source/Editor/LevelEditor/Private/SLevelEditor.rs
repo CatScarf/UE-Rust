@@ -61,6 +61,7 @@ pub enum Action {
     Collapse,
     DrawableOnly,
     SelectedOnly,
+    StackHierarchy,
     ExpandHierarchy(bool),
     Tab(Panel),
     Close(Panel),
@@ -211,6 +212,7 @@ pub struct SLevelEditor {
     collapsed: bool,
     drawable_only: bool,
     selected_only: bool,
+    stack_headers: bool,
 }
 
 impl SLevelEditor {
@@ -271,6 +273,7 @@ impl SLevelEditor {
             collapsed: false,
             drawable_only: false,
             selected_only: false,
+            stack_headers: true,
         }
     }
 
@@ -833,6 +836,7 @@ impl SLevelEditor {
             collapsed: self.collapsed,
             drawable_only: self.drawable_only,
             selected_only: self.selected_only,
+            stack_headers: self.stack_headers,
         }
     }
 
@@ -1177,6 +1181,7 @@ impl SLevelEditor {
                 self.hierarchy.set_expanded(expanded);
                 self.scroll = Default::default();
             }
+            Action::StackHierarchy => self.stack_headers = !self.stack_headers,
             Action::SelectedOnly => {
                 self.selected_only = !self.selected_only;
                 self.scroll = Default::default();

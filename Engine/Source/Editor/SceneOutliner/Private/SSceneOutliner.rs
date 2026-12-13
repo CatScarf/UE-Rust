@@ -37,6 +37,7 @@ pub struct SSceneOutliner<'a> {
     pub collapsed: bool,
     pub drawable_only: bool,
     pub selected_only: bool,
+    pub stack_headers: bool,
 }
 
 impl SSceneOutliner<'_> {
@@ -132,7 +133,7 @@ impl SSceneOutliner<'_> {
         );
     }
 
-    /// Arrange a pinned world row and a vertically clipped tree independent of filter results.
+    /// Reveal a selected item below any ancestor rows pinned above it.
     fn arrange(
         &self,
         r: Rect,
@@ -177,9 +178,18 @@ impl SSceneOutliner<'_> {
         if let Some(id) = self.scroll.reveal
             && let Some(index) = rows.iter().position(|row| row.item == Item::Actor(id))
         {
-            let top = index as i32 * row_height;
-            if top < offset || top + row_height > offset + body.height() {
-                offset = top - (body.height() - row_height).max(0) / 2;
+            let world = if self.stack_headers { 0 } else { row_height };
+            let height = body.height() + world;
+            let top = index as i32 * row_height + world;
+            let slots = (height / row_height).saturating_sub(1).max(0);
+            let depth = if self.stack_headers {
+                rows[index].depth.min(slots)
+            } else {
+                0
+            };
+            let reserve = depth * row_height;
+            if top < offset + reserve || top + row_height > offset + height {
+                offset = top - reserve.max((height - row_height).max(0) / 2);
             }
         }
         let mut tree = body;
@@ -333,55 +343,90 @@ impl SSceneOutliner<'_> {
             slate::RECESSED,
         );
         row.paint_handle(ui, actions.resize);
-        let title = self.world.map_name.as_deref().unwrap_or("Untitled");
-        let root = Rect::new(x, start_y - row_height, right, start_y);
-        ui.hit(root, actions.collapse);
+        let tree_top = start_y - row_height;
+        let world_scroll = if self.stack_headers {
+            0
+        } else {
+            bar.offset.min(row_height)
+        };
+        let start_y = start_y - world_scroll;
         ui.draw
-            .fill(root, Self::row_color(0, false, root.contains(ui.pointer)));
-        ui.icon(
-            x + pad + 15,
-            start_y - row_height / 2,
-            slate::Icon::TreeArrow(!self.collapsed),
-            FG,
-        );
-        ui.icon(x + pad + 31, start_y - row_height / 2, slate::Icon::Map, FG);
-        let name = format!(
-            "{title} {}",
-            FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
-        );
-        ui.label(
-            Rect::new(x + pad + 44, root.min.y, divider, start_y),
-            &name,
-            font,
-            FG,
-        );
-        if extra {
-            ui.label(
-                Rect::new(type_start + 8, root.min.y, right, start_y),
-                FText::localized("SceneOutlinerActorInfoColumn", "WorldTypeName", "World"),
-                font,
-                MUTED,
+            .set_clip(Rect::new(x, tree_top, right, bar.track.max.y));
+        if start_y > tree_top {
+            let title = self.world.map_name.as_deref().unwrap_or("Untitled");
+            let root = Rect::new(x, start_y - row_height, right, start_y);
+            ui.hit(root, actions.collapse);
+            ui.draw
+                .fill(root, Self::row_color(0, false, root.contains(ui.pointer)));
+            ui.icon(
+                x + pad + 15,
+                start_y - row_height / 2,
+                slate::Icon::TreeArrow(!self.collapsed),
+                FG,
             );
+            ui.icon(x + pad + 31, start_y - row_height / 2, slate::Icon::Map, FG);
+            let name = format!(
+                "{title} {}",
+                FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
+            );
+            ui.label(
+                Rect::new(x + pad + 44, root.min.y, divider, start_y),
+                &name,
+                font,
+                FG,
+            );
+            if extra {
+                ui.label(
+                    Rect::new(type_start + 8, root.min.y, right, start_y),
+                    FText::localized("SceneOutlinerActorInfoColumn", "WorldTypeName", "World"),
+                    font,
+                    MUTED,
+                );
+            }
         }
-        let start = (bar.offset / row_height) as usize;
-        let remainder = bar.offset % row_height;
-        let capacity = ((bands[4].height() + remainder + row_height - 1) / row_height) as usize;
-        let clip = Rect::new(x, start_y, right, bar.track.max.y);
-        ui.draw.set_clip(clip);
-        for (row, entry) in rows
-            .iter()
-            .skip(start)
+        let offset = bar.offset - world_scroll;
+        let start = (offset / row_height) as usize;
+        let remainder = offset % row_height;
+        let body_top = start_y.max(tree_top);
+        let available = (bar.track.max.y - body_top).max(0);
+        let slots = if self.stack_headers {
+            (available / row_height) as usize
+        } else {
+            0
+        };
+        let tree = slate::STreeView::arrange(&rows, start, slots, |row| row.depth as usize);
+        let pinned = tree.pinned.len();
+        let clip_top = body_top + pinned as i32 * row_height;
+        let capacity = ((available + remainder + row_height - 1) / row_height) as usize;
+        let visible = (tree.first..rows.len()).map(Some);
+        for (row, index) in tree
+            .pinned
+            .into_iter()
+            .chain(visible)
             .take(if self.collapsed { 0 } else { capacity })
             .enumerate()
         {
-            let top = start_y + row as i32 * row_height - remainder;
+            let fixed = row < pinned;
+            let top = body_top + row as i32 * row_height - if fixed { 0 } else { remainder };
+            ui.draw.set_clip(Rect::new(
+                x,
+                if fixed { body_top } else { clip_top },
+                right,
+                bar.track.max.y,
+            ));
+            let Some(index) = index else {
+                let gap = Rect::new(left, top, divider, top + row_height);
+                ui.label(gap, "…", font, MUTED);
+                continue;
+            };
+            let entry = &rows[index];
             let mid = top + row_height / 2;
             let bottom = top + row_height;
             let body = Rect::new(x, top, right, bottom);
             let selected = matches!(entry.item,Item::Actor(i) if self.is_selected(i));
             ui.draw.fill(
                 body,
-                Self::row_color(start + row + 1, selected, body.contains(ui.pointer)),
+                Self::row_color(index + 1, selected, body.contains(ui.pointer)),
             );
             if extra && let Some(p) = &self.world.partition {
                 let badge = match entry.item {

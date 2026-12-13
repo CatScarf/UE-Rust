@@ -43,6 +43,10 @@ impl FToolBarStyle {
         separator_padding: FMargin::symmetric(4, -5),
         viewport: false,
     };
+    pub const VIEWPORT_LAYOUT: Self = Self {
+        icon: 32,
+        ..Self::SLIM
+    };
     pub const VIEWPORT: Self = Self {
         icon: 16,
         background: FMargin::symmetric(4, 4),

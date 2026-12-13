@@ -594,14 +594,16 @@ impl SLevelEditor {
             false,
             false,
         );
-        bar.styled_button(
-            slate::EToolBarBlock::MaximizeRestore,
-            Some(Icon::MaximizeViewport(!self.panes.split)),
-            "",
-            Some(Action::ToggleMaximize),
-            false,
-            !self.panes.split,
-        );
+        if self.panes.config != super::EViewportConfig::OnePane || self.immersive() {
+            bar.styled_button(
+                slate::EToolBarBlock::MaximizeRestore,
+                Some(Icon::MaximizeViewport(!self.panes.split)),
+                "",
+                Some(Action::ToggleMaximize),
+                false,
+                !self.panes.split,
+            );
+        }
         bar
     }
 
@@ -1171,7 +1173,42 @@ impl SLevelEditor {
             } else {
                 ("MaximizeRestoreLabel_Restore", "Restore All Viewports")
             };
-            let entries = vec![
+            use super::EViewportConfig as Config;
+            let toolbar = |items: &[(Config, Icon)]| {
+                let mut bar = slate::SMultiBoxWidget::new(
+                    slate::FToolBarStyle::VIEWPORT_LAYOUT,
+                    ui.transform,
+                );
+                for &(layout, icon) in items {
+                    bar.button(
+                        Some(icon),
+                        "",
+                        Some(Action::ViewportConfig(layout)),
+                        false,
+                        self.panes.config == layout,
+                    );
+                }
+                bar
+            };
+            let label = |key, caption| FText::localized("LevelEditorViewportToolbar", key, caption);
+            let bars = [
+                (
+                    label("OnePaneConfigHeader", "One Pane"),
+                    toolbar(&[(Config::OnePane, Icon::OnePane)]),
+                ),
+                (
+                    label("TwoPaneConfigHeader", "Two Panes"),
+                    toolbar(&[
+                        (Config::TwoPanesHoriz, Icon::TwoPanesH),
+                        (Config::TwoPanesVert, Icon::TwoPanesV),
+                    ]),
+                ),
+                (
+                    label("FourPaneConfigHeader", "Four Panes"),
+                    toolbar(&[(Config::FourPanes2x2, Icon::FourPanes2x2)]),
+                ),
+            ];
+            let mut entries = vec![
                 SMenuEntryBlock {
                     command: Action::Preview,
                     label: FText::localized(
@@ -1190,7 +1227,16 @@ impl SLevelEditor {
                     submenu: None,
                 },
             ];
-            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            if self.panes.config == Config::OnePane && !self.immersive() {
+                entries.pop();
+            }
+            SMenuEntryBlock::popup_with_toolbars(
+                ui,
+                anchor,
+                Action::Dismiss,
+                &[("", entries)],
+                &bars,
+            );
             return;
         }
         if n == 27 {

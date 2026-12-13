@@ -254,6 +254,64 @@ fn scale_preference() -> Result<(), String> {
             assert_eq!(entries.len(), 2);
             assert!(entries.iter().all(|s| s.contains("FOVAngle=87.0")));
             assert!(entries[1].contains("ViewportType=LVT_OrthoNegativeYZ"));
+            use level_editor::EViewportConfig as Layout;
+            let mut editor = restored;
+            for (layout, axis) in [(Layout::TwoPanesHoriz, 0), (Layout::TwoPanesVert, 1)] {
+                editor.execute(Action::ViewportConfig(layout));
+                let views = editor.views(1280, 720);
+                assert_eq!(views.len(), 2);
+                assert!(!views[0].parallel && views[1].parallel);
+                let edge = views[1].rect.max;
+                let cursor = if axis == 0 {
+                    assert!(edge.x < views[0].rect.min.x);
+                    Point {
+                        x: edge.x + 1,
+                        y: edge.y - 1,
+                    }
+                } else {
+                    assert!(edge.y < views[0].rect.min.y);
+                    Point {
+                        x: edge.x - 1,
+                        y: edge.y + 1,
+                    }
+                };
+                let frame = editor.paint(1280, 720, cursor);
+                let drag = Action::Resize(3 + axis);
+                assert!(frame.at(cursor) == Some(drag));
+                editor.begin_dock(bounds, cursor, drag);
+                editor.end_dock(
+                    bounds,
+                    Point {
+                        x: cursor.x + 41,
+                        y: cursor.y + 41,
+                    },
+                );
+                let changed = editor.views(1280, 720)[1].rect;
+                assert_ne!(changed, views[1].rect);
+                editor.focus_viewport(bounds, changed.min);
+                editor.execute(Action::Projection(View::Bottom));
+                editor
+                    .save_layout()
+                    .map_err(|e| format!("Save {layout:?}: {e}"))?;
+                editor = reopen().map_err(|e| format!("Restore {layout:?}: {e}"))?;
+                let restored = editor.views(1280, 720);
+                assert_eq!(restored.len(), 2);
+                assert_eq!(restored[1].rect, changed);
+                assert_eq!(restored[1].forward, [0., 0., 1.]);
+            }
+            editor.execute(Action::ViewportConfig(Layout::OnePane));
+            editor
+                .save_layout()
+                .map_err(|e| format!("Save single pane: {e}"))?;
+            let mut single = reopen().map_err(|e| format!("Reopen single pane: {e}"))?;
+            single.execute(Action::ToggleMaximize);
+            assert_eq!(single.views(1280, 720).len(), 1);
+            assert!(
+                single
+                    .paint(1280, 720, bounds.min)
+                    .anchor(Action::ToggleMaximize)
+                    .is_none()
+            );
         }
         {
             use slate_core::Point;

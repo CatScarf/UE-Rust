@@ -30,7 +30,57 @@ impl SDockTab for Panel {
     }
 }
 
-pub(super) struct FEditorViewportLayout2x2 {
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum EViewportConfig {
+    OnePane,
+    TwoPanesHoriz,
+    TwoPanesVert,
+    #[default]
+    FourPanes2x2,
+}
+
+impl EViewportConfig {
+    /// Keep the perspective camera in the same slot across layout changes.
+    pub(super) fn slots(self) -> &'static [usize] {
+        match self {
+            Self::OnePane => &[2],
+            Self::TwoPanesHoriz | Self::TwoPanesVert => &[0, 2],
+            Self::FourPanes2x2 => &[0, 1, 2, 3],
+        }
+    }
+
+    /// Resolve the native layout type used by the viewport tab.
+    fn key(self) -> &'static str {
+        match self {
+            Self::OnePane => "OnePane",
+            Self::TwoPanesHoriz => "TwoPanesHoriz",
+            Self::TwoPanesVert => "TwoPanesVert",
+            Self::FourPanes2x2 => "FourPanes2x2",
+        }
+    }
+
+    /// Select the axis of the single divider in a two-pane viewport.
+    fn axis(self) -> Option<usize> {
+        match self {
+            Self::TwoPanesHoriz => Some(0),
+            Self::TwoPanesVert => Some(1),
+            _ => None,
+        }
+    }
+
+    /// Address the per-instance configuration by its native viewport index.
+    fn name(self, index: usize) -> String {
+        let id = match self {
+            Self::OnePane => 0,
+            Self::TwoPanesHoriz | Self::TwoPanesVert => usize::from(index == 2),
+            Self::FourPanes2x2 => [3, 0, 1, 2][index],
+        };
+        format!("{}.Viewport 1.Viewport{id}", self.key())
+    }
+}
+
+pub(super) struct FAssetEditorViewportLayout {
+    pub config: EViewportConfig,
     pub split: bool,
     pub cameras: [super::Camera; 4],
     pub active: usize,
@@ -41,11 +91,12 @@ pub(super) struct FEditorViewportLayout2x2 {
     ratio: [f32; 2],
 }
 
-impl Default for FEditorViewportLayout2x2 {
+impl Default for FAssetEditorViewportLayout {
     /// Start with the perspective pane maximized.
     fn default() -> Self {
         use super::ELevelViewportType as View;
         Self {
+            config: EViewportConfig::default(),
             split: false,
             cameras: [View::Top, View::Front, View::Perspective, View::Right].map(|projection| {
                 super::Camera {
@@ -86,6 +137,9 @@ impl SLevelEditor {
             self.preview = false;
             return;
         }
+        if self.panes.config == EViewportConfig::OnePane {
+            return;
+        }
         self.panes.dirty = true;
         self.panes.split = !self.panes.split;
         if self.panes.split {
@@ -114,7 +168,7 @@ impl SLevelEditor {
         if !self.panes.split {
             return (g.viewport_tools, g.viewport);
         }
-        let pane = slate::SSplitter2x2::arrange(g.client(), self.panes.ratio).panes[index];
+        let pane = self.panes.arrange(g.client()).panes[index];
         let mut tools = pane;
         tools.max.y = (pane.min.y + g.viewport_tools.height()).min(pane.max.y);
         let mut scene = pane;
@@ -136,7 +190,7 @@ impl SLevelEditor {
             return;
         }
         let g = self.layout.geometry(bounds.width(), bounds.height());
-        let split = slate::SSplitter2x2::arrange(g.client(), self.panes.ratio);
+        let split = self.panes.arrange(g.client());
         if let Some(i) = split.panes.iter().position(|r| r.contains(p))
             && i != self.panes.active
         {
@@ -159,13 +213,21 @@ impl SLevelEditor {
     pub(super) fn paint_panes(&self, ui: &mut Canvas, g: &Geometry) {
         let active = self.panes.active;
         if self.panes.split {
-            let split = slate::SSplitter2x2::arrange(g.client(), self.panes.ratio);
+            let split = self.panes.arrange(g.client());
             for (i, r) in split.handles.into_iter().enumerate() {
+                if r.width() <= 0 || r.height() <= 0 {
+                    continue;
+                }
                 ui.draw.fill(r, slate::BACKGROUND);
                 ui.hit(r, Action::Resize(3 + i));
             }
         }
-        for i in (0..4)
+        for i in self
+            .panes
+            .config
+            .slots()
+            .iter()
+            .copied()
             .filter(|&i| self.panes.split && i != active)
             .chain([active])
         {
@@ -201,7 +263,7 @@ impl SLevelEditor {
         let mut views = vec![self.view(width, height)];
         if self.panes.split && !self.preview {
             let g = self.layout.geometry(width, height);
-            for i in 0..4 {
+            for &i in self.panes.config.slots() {
                 let (_, r) = self.pane_rect(&g, i);
                 if i == self.panes.active || r.width() <= 0 || r.height() <= 0 {
                     continue;
@@ -272,15 +334,30 @@ pub(super) struct Geometry {
     handles: [Option<SSplitter>; 3],
 }
 
-impl FEditorViewportLayout2x2 {
+impl FAssetEditorViewportLayout {
     const SECTION: &'static str = "SlateAdditionalLayoutConfig";
-    const ROOT: &'static str = "FourPanes2x2.Viewport 1";
     const SETTINGS: &'static str = "/Script/UnrealEd.LevelEditorViewportSettings";
     const INSTANCES: &'static str = "PerInstanceSettings";
 
-    /// Map the Slate column order to the editor's configuration indices.
-    fn name(index: usize) -> String {
-        format!("{}.Viewport{}", Self::ROOT, [3, 0, 1, 2][index])
+    /// Arrange the visible clients and expose handles by drag axis.
+    fn arrange(&self, area: Rect) -> slate::SSplitter2x2 {
+        let Some(axis) = self.config.axis() else {
+            return slate::SSplitter2x2::arrange(area, self.ratio);
+        };
+        let orientation = [EOrientation::Horizontal, EOrientation::Vertical][axis];
+        let span = SSplitter::child_space([area.width(), area.height()][axis]);
+        let split = SSplitter::arrange(
+            area,
+            orientation,
+            (span as f32 * self.ratio[axis]).round() as i32,
+            [20; 2],
+        );
+        let mut handles = [Rect::default(); 2];
+        handles[axis] = split.handle;
+        slate::SSplitter2x2 {
+            panes: [split.first, Rect::default(), split.second, Rect::default()],
+            handles,
+        }
     }
 
     /// Match only a named viewport in the current level editor tab.
@@ -333,7 +410,7 @@ impl FEditorViewportLayout2x2 {
             View::Right => "LVT_OrthoNegativeXZ",
             View::Perspective => "LVT_Perspective",
         };
-        let name = Self::name(index);
+        let name = self.config.name(index);
         let current = Self::instance(&file.repeated(Self::SETTINGS, Self::INSTANCES), &name)
             .map(str::to_owned);
         let source = current.as_ref().or(self.instances[index].as_ref());
@@ -364,21 +441,63 @@ impl FEditorViewportLayout2x2 {
 }
 
 impl SLevelEditor {
+    /// Replace the viewport arrangement while preserving the current perspective camera.
+    pub(super) fn set_viewport_config(&mut self, config: EViewportConfig) -> Result<(), String> {
+        if self.project.is_none() || self.panes.config == config {
+            return Ok(());
+        }
+        self.save_panes()
+            .map_err(|e| format!("Save previous layout: {e}"))?;
+        let mut layers = Vec::new();
+        if let Some(path) = &self.settings
+            && let Some(file) =
+                FConfigFile::optional(path).map_err(|e| format!("Read pane preferences: {e}"))?
+        {
+            layers.push(file);
+        }
+        self.preview = false;
+        self.activate_pane(2);
+        self.panes = Default::default();
+        self.load_panes(&layers, Some(config));
+        self.panes.dirty = true;
+        Ok(())
+    }
+
     /// Restore the native splitter, maximize target and per-pane projection settings.
     pub(super) fn restore_panes(&mut self, layers: &[FConfigFile]) {
-        use FEditorViewportLayout2x2 as Layout;
+        self.load_panes(layers, None);
+    }
+
+    /// Apply stored camera settings and avoid maximizing a newly selected layout.
+    fn load_panes(&mut self, layers: &[FConfigFile], replacement: Option<EViewportConfig>) {
+        use FAssetEditorViewportLayout as Layout;
         let setting = |key: &str| {
             layers
                 .iter()
                 .rev()
                 .find_map(|f| f.values(Layout::SECTION, key).last().copied())
         };
-        if setting("Viewport 1.LayoutType").is_some_and(|s| s != "FourPanes2x2") {
+        let config = replacement.or_else(|| match setting("Viewport 1.LayoutType") {
+            Some("OnePane") => Some(EViewportConfig::OnePane),
+            Some("TwoPanesHoriz") => Some(EViewportConfig::TwoPanesHoriz),
+            Some("TwoPanesVert") => Some(EViewportConfig::TwoPanesVert),
+            Some("FourPanes2x2") | None => Some(EViewportConfig::FourPanes2x2),
+            _ => None,
+        });
+        let Some(config) = config else {
             self.panes.supported = false;
             return;
-        }
-        let key = |suffix: &str| format!("{}.{suffix}", Layout::ROOT);
-        if let Some(vector) = setting(&key("Percentages0")) {
+        };
+        self.panes.config = config;
+        let key = |suffix: &str| format!("{}.Viewport 1.{suffix}", config.key());
+        if let Some(axis) = config.axis() {
+            if let Some(share) = setting(&key("Percentage"))
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| (0.0..=1.0).contains(v))
+            {
+                self.panes.ratio[axis] = share;
+            }
+        } else if let Some(vector) = setting(&key("Percentages0")) {
             for (axis, prefix) in ["X=", "Y="].into_iter().enumerate() {
                 if let Some(n) = vector
                     .split_whitespace()
@@ -394,8 +513,8 @@ impl SLevelEditor {
         for file in layers {
             file.apply_array(Layout::SETTINGS, Layout::INSTANCES, &mut entries);
         }
-        for i in 0..4 {
-            let entry = Layout::instance(&entries, &Layout::name(i));
+        for &i in self.panes.config.slots() {
+            let entry = Layout::instance(&entries, &config.name(i));
             self.panes.instances[i] = entry.map(str::to_owned);
             if let Some(projection) = entry.and_then(Layout::projection) {
                 let camera = if i == self.panes.active {
@@ -420,9 +539,13 @@ impl SLevelEditor {
             .find_map(|f| f.get_bool(Layout::SECTION, &key("bIsMaximized")))
             .unwrap_or(true);
         self.toggle_maximize();
-        if maximized {
+        if maximized && replacement.is_none() {
             if let Some(name) = setting(&key("MaximizedViewport"))
-                && let Some(i) = (0..4).find(|&i| Layout::name(i) == name)
+                && let Some(i) = config
+                    .slots()
+                    .iter()
+                    .copied()
+                    .find(|&i| config.name(i) == name)
             {
                 self.activate_pane(i);
             }
@@ -433,7 +556,7 @@ impl SLevelEditor {
 
     /// Merge completed pane changes into the latest per-project user settings.
     fn save_panes(&mut self) -> Result<(), String> {
-        use FEditorViewportLayout2x2 as Layout;
+        use FAssetEditorViewportLayout as Layout;
         let Some(path) = &self.settings else {
             return Ok(());
         };
@@ -444,34 +567,42 @@ impl SLevelEditor {
             .map_err(|e| format!("Read viewport layout: {e}"))?
             .unwrap_or_default();
         if self.panes.dirty {
-            file.set_string(Layout::SECTION, "Viewport 1.LayoutType", "FourPanes2x2")
+            let config = self.panes.config;
+            file.set_string(Layout::SECTION, "Viewport 1.LayoutType", config.key())
                 .map_err(|e| format!("Set layout type: {e}"))?;
             let mut set = |suffix: &str, value: &str| {
                 file.set_string(
                     Layout::SECTION,
-                    &format!("{}.{suffix}", Layout::ROOT),
+                    &format!("{}.Viewport 1.{suffix}", config.key()),
                     value,
                 )
                 .map_err(|e| format!("Set viewport {suffix}: {e}"))
             };
-            set(
-                "bIsMaximized",
-                if self.panes.split { "False" } else { "True" },
-            )
-            .map_err(|e| format!("Save maximize flag: {e}"))?;
-            let name = Layout::name(self.panes.active);
-            set(
-                "MaximizedViewport",
-                if self.panes.split { "None" } else { &name },
-            )
-            .map_err(|e| format!("Save maximize target: {e}"))?;
-            let [x, y] = self.panes.ratio;
-            for (i, [w, h]) in [[x, y], [x, 1. - y], [1. - x, y], [1. - x, 1. - y]]
-                .into_iter()
-                .enumerate()
-            {
-                set(&format!("Percentages{i}"), &format!("X={w:.3} Y={h:.3}"))
-                    .map_err(|e| format!("Save pane {i}: {e}"))?;
+            if config != EViewportConfig::OnePane {
+                set(
+                    "bIsMaximized",
+                    if self.panes.split { "False" } else { "True" },
+                )
+                .map_err(|e| format!("Save maximize flag: {e}"))?;
+                let name = config.name(self.panes.active);
+                set(
+                    "MaximizedViewport",
+                    if self.panes.split { "None" } else { &name },
+                )
+                .map_err(|e| format!("Save maximize target: {e}"))?;
+            }
+            if let Some(axis) = config.axis() {
+                set("Percentage", &format!("{:.6}", self.panes.ratio[axis]))
+                    .map_err(|e| format!("Save split ratio: {e}"))?;
+            } else if config == EViewportConfig::FourPanes2x2 {
+                let [x, y] = self.panes.ratio;
+                for (i, [w, h]) in [[x, y], [x, 1. - y], [1. - x, y], [1. - x, 1. - y]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    set(&format!("Percentages{i}"), &format!("X={w:.3} Y={h:.3}"))
+                        .map_err(|e| format!("Save pane {i}: {e}"))?;
+                }
             }
         }
         for (i, &changed) in self.panes.changed.iter().enumerate() {

@@ -453,6 +453,17 @@ fn check_viewport_layout(editor: &mut SLevelEditor) -> Result<(), String> {
     assert!(origin.max.x < button.min.x);
     editor.execute(sizing);
     let popup = editor.paint(1920, 1080, origin.min);
+    use level_editor::EViewportConfig as Layout;
+    for config in [
+        Layout::OnePane,
+        Layout::TwoPanesHoriz,
+        Layout::TwoPanesVert,
+        Layout::FourPanes2x2,
+    ] {
+        let pick = Action::ViewportConfig(config);
+        let r = popup.anchor(pick).ok_or("Missing viewport layout button")?;
+        assert!(popup.at(r.min) == Some(pick));
+    }
     let restore = popup.anchor(toggle).ok_or("Missing restore command")?;
     assert!(restore.min.y >= origin.max.y && popup.at(restore.min) == Some(toggle));
     let immersive = popup

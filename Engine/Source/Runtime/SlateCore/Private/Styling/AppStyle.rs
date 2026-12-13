@@ -6,6 +6,26 @@ impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
             (
+                "LevelViewport.ViewportConfig_OnePane",
+                "Editor/Slate/Starship/ViewportLayout/Layouts1Pane.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_TwoPanesH",
+                "Editor/Slate/Starship/ViewportLayout/Layouts2Panes.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_TwoPanesV",
+                "Editor/Slate/Starship/ViewportLayout/Layouts2PanesStacked.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_FourPanes2x2",
+                "Editor/Slate/Starship/ViewportLayout/Layouts4Panes.svg",
+                37,
+            ),
+            (
                 "TableView.Header.SortPrimaryAscending",
                 "Slate/Starship/CoreWidgets/TableView/sort-up-arrow.svg",
                 12,

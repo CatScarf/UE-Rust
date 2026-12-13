@@ -207,6 +207,17 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
         dismiss: A,
         columns: &[(&str, Vec<Self>)],
     ) {
+        Self::popup_with_toolbars(ui, origin, dismiss, columns, &[]);
+    }
+
+    /// Measure embedded toolbars before choosing a popup placement.
+    pub fn popup_with_toolbars(
+        ui: &mut SCanvas<A>,
+        origin: crate::SMenuAnchor,
+        dismiss: A,
+        columns: &[(&str, Vec<Self>)],
+        bars: &[(&str, crate::SMultiBoxWidget<A>)],
+    ) {
         let mut width = 0;
         let mut height = 0;
         let mut layouts = Vec::new();
@@ -243,7 +254,21 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
             height = height.max(size.y);
             layouts.push(rows);
         }
-        let size = width * columns.len() as i32 + 8;
+        let mut tools = Vec::new();
+        for (title, bar) in bars {
+            let (w, h, _) = ui.transform.measure(title, Self::HEADING).unwrap_or((
+                title.chars().count() as i32 * 6,
+                12,
+                0,
+            ));
+            let mut header = Slot::auto(w, h);
+            header.padding = heading;
+            let extent = bar.compute_desired_size();
+            tools.extend([header, Slot::auto(extent.x, extent.y)]);
+        }
+        let extent = SVerticalBox::compute_desired_size(&tools);
+        let size = (width * columns.len() as i32).max(extent.x) + 8;
+        height += extent.y;
         let panel = origin.arrange(ui.draw.bounds, size, height + 8);
         if origin.placement == crate::EMenuPlacement::MenuRight {
             ui.hit(panel, dismiss);
@@ -253,7 +278,13 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
         let saved = ui.draw.clip;
         ui.draw.set_clip(panel);
         ui.draw.rounded(panel, Style::DROPDOWN, 4);
-        let inner = FMargin::symmetric(4, 4).inset(panel);
+        let mut inner = FMargin::symmetric(4, 4).inset(panel);
+        let slots = SVerticalBox::on_arrange_children(inner, &tools);
+        for ((title, bar), row) in bars.iter().zip(slots.as_chunks::<2>().0) {
+            ui.label(row[0], title, Self::HEADING, crate::MUTED);
+            bar.paint(ui, row[1]);
+        }
+        inner.min.y += extent.y;
         let rects = SHorizontalBox::on_arrange_children(inner, &vec![Slot::fill(1); columns.len()]);
         for ((rect, layout), (title, entries)) in rects.into_iter().zip(layouts).zip(columns) {
             let mut rows = SVerticalBox::on_arrange_children(rect, &layout).into_iter();

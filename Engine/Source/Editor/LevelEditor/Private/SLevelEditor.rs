@@ -1,6 +1,6 @@
 #[path = "LevelEditor.rs"]
 mod layout;
-pub use layout::Panel;
+pub use layout::{EViewportConfig, Panel};
 pub use property_editor::EDetailCategory;
 pub use scene_outliner::EOutlinerColumn;
 #[path = "../../UnrealEd/Private/Subsystems/GridAlignmentSubsystem.rs"]
@@ -113,6 +113,7 @@ pub enum Action {
     Dismiss,
     Exit,
     Sidebar,
+    ViewportConfig(EViewportConfig),
     ToggleMaximize,
     New,
     Preview,
@@ -139,7 +140,7 @@ struct EditingSession {
     transactions: transaction::UTransBuffer,
     world: UWorld,
     camera: Camera,
-    panes: layout::FEditorViewportLayout2x2,
+    panes: layout::FAssetEditorViewportLayout,
     selected: Option<usize>,
     selection: ActorSelection,
     scroll: scene_outliner::FOutlinerScroll,
@@ -162,7 +163,7 @@ pub struct SLevelEditor {
     pub selected: Option<usize>,
     selection: ActorSelection,
     camera: Camera,
-    panes: layout::FEditorViewportLayout2x2,
+    panes: layout::FAssetEditorViewportLayout,
     post_process: ue_engine::FPostProcessSettings,
     layout: layout::LevelLayout,
     layout_store: Option<(
@@ -1181,6 +1182,11 @@ impl SLevelEditor {
             Action::Drawer => {
                 let active = (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content));
                 self.layout.tabs.show(Panel::Content, !active);
+            }
+            Action::ViewportConfig(config) => {
+                if let Err(e) = self.set_viewport_config(config) {
+                    self.error = Some(e);
+                }
             }
             Action::ToggleMaximize => self.toggle_maximize(),
             Action::Sidebar => {

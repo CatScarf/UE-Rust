@@ -262,9 +262,12 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
         else color=base*float3(0.16,0.19,0.23)*(0.75+0.25*normal.z);
         if(ProbeSpacing>0)
         {
-            float4 gathered=GatherIndirect(pixel,p,normal,depth);
+            float3 roughSpecular;
+            float4 gathered=GatherIndirect(pixel,p,normal,depth,roughSpecular);
             if(hasSkyLight) color*=1-gathered.w;
             color+=base*(1-metallic)*gathered.rgb;
+            float3 f0=lerp(0.04,base,metallic);
+            color+=roughSpecular*EnvBRDFApprox(f0,roughness,dot(normal,-ray));
         }
         for(uint k=lights;k<first;k+=2)
         {

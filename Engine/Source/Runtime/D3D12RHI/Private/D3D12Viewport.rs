@@ -67,7 +67,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 ));
             }
             if frame.screen_probes {
-                let size = x.div_ceil(16) as usize * y.div_ceil(16) as usize * (5 + 2 * 64) * 8;
+                let size = x.div_ceil(16) as usize * y.div_ceil(16) as usize * (6 + 2 * 64) * 8;
                 if self
                     .probes
                     .as_ref()

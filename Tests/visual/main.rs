@@ -739,6 +739,25 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         scale: [1.; 3],
     });
     scene.lights[0].indirect_lighting_intensity = 0.;
+    scene.lights[0].direction = [0., 0., 1.];
+    scene.lights[0].atmosphere_sun_light = true;
+    let mut metals = Vec::new();
+    for albedo in [0., 0.9] {
+        view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
+            base_color: [albedo; 3],
+            roughness: 0.7,
+            metallic: 1.,
+        });
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Render sky reflection: {e}"))?
+            .ok_or("Missing metal capture")?;
+        metals.push(frame[center]);
+    }
+    assert!(
+        metals[1] > metals[0],
+        "Missing indirect metal reflection: {metals:?}"
+    );
     view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
         base_color: [0.6; 3],
         roughness: 1.,

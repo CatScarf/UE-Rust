@@ -33,6 +33,18 @@ float3 DirectSurface(float3 n,float3 v,float3 light,float3 baseColor,float rough
     return (specular+diffuse)*nl;
 }
 
+// Approximate the split-sum environment response with the Lazarov fit.
+float3 EnvBRDFApprox(float3 f0,float perceptual,float nv)
+{
+    float r=saturate(perceptual);
+    float width=1-r;
+    float grazing=min(exp2(-9.28*saturate(nv)),width*width);
+    float bias=1.04*(grazing*width+0.0425-0.0275*r);
+    float scale=1.04-0.572*r-bias;
+    float offset=bias+0.022*r-0.04;
+    return max(0,scale*f0+offset*saturate(f0.g*50));
+}
+
 // Illuminate the standalone preview with a key light and hemisphere fill.
 float3 ShadeSurface(float3 n,float3 v,float3 light,float3 baseColor,float roughness,float metal,float visibility)
 {

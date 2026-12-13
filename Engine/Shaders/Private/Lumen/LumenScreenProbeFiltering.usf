@@ -1,7 +1,7 @@
 // Read a world-space probe center from the input atlas.
 float3 ProbeCenter(uint id)
 {
-    return asfloat(uint3(SceneInput[id*5],SceneInput[id*5+1].x));
+    return asfloat(uint3(SceneInput[id*ProbeHeaderSize],SceneInput[id*ProbeHeaderSize+1].x));
 }
 
 // Filter a single direction using four depth and hit-angle weighted neighbors.
@@ -40,12 +40,13 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lan
 {
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
     uint probe=tile.y*size.x+tile.x;
-    uint index=5*probe;
+    uint index=ProbeHeaderSize*probe;
     if(lane<3)SceneOutput[index+lane]=SceneInput[index+lane];
     float3 direction=ProbeDirection(local.xy);
     float4 filtered=FilterRay(size,int2(tile.xy),lane,direction);
     if(!IntegrateProbes)
     {
+        if(lane==3)SceneOutput[index+3]=SceneInput[index+3];
         uint address=ProbeRayIndex(size,probe,lane);
         SceneOutput[address]=asuint(filtered.xy);
         SceneOutput[address+1]=asuint(filtered.zw);
@@ -54,10 +55,23 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lan
     float3 normal=asfloat(uint3(SceneInput[index+1].y,SceneInput[index+2]));
     float cosine=saturate(dot(normal,direction));
     ProbeSamples[lane]=float4(filtered.rgb,1)*cosine;
+    // Evaluate irradiance along the roughness-dependent dominant reflection direction.
+    float3 incident=ProbeCenter(probe)-Scene[0].xyz;
+    float r=asfloat(SceneInput[index+3].x);
+    float remaining=1-r*r;
+    float shift=remaining*(sqrt(remaining)+r*r);
+    float3 reflected=reflect(incident*rsqrt(max(1e-8,dot(incident,incident))),normal);
+    float3 axis=lerp(normal,reflected,shift);
+    float alignment=max(0,dot(direction,axis))*rsqrt(max(1e-8,dot(axis,axis)));
+    ProbeReflection[lane]=float4(filtered.rgb,1)*alignment;
     GroupMemoryBarrierWithGroupSync();
     [unroll] for(uint stepSize=32;stepSize>0;stepSize>>=1)
     {
-        if(lane<stepSize)ProbeSamples[lane]+=ProbeSamples[lane+stepSize];
+        if(lane<stepSize)
+        {
+            ProbeSamples[lane]+=ProbeSamples[lane+stepSize];
+            ProbeReflection[lane]+=ProbeReflection[lane+stepSize];
+        }
         GroupMemoryBarrierWithGroupSync();
     }
     if(lane==0)
@@ -65,6 +79,8 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lan
         float4 sum=ProbeSamples[0];
         float3 rgb=sum.xyz/max(sum.w,1e-6);
         SceneOutput[index+3]=asuint(rgb.xy);
-        SceneOutput[index+4]=asuint(float2(rgb.z,0));
+        float3 gloss=ProbeReflection[0].rgb/max(ProbeReflection[0].w,1e-6);
+        SceneOutput[index+4]=asuint(float2(rgb.z,gloss.x));
+        SceneOutput[index+5]=asuint(gloss.yz);
     }
 }

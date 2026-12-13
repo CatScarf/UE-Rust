@@ -1,3 +1,6 @@
+static const uint ProbeHeaderSize=6;
+groupshared float ProbeRoughness;
+groupshared float4 ProbeReflection[64];
 groupshared float3 ProbePosition;
 groupshared float3 ProbeNormal;
 groupshared float4 ProbeSamples[64];
@@ -87,7 +90,7 @@ float3 ProbeDirection(uint2 texel)
 // Keep per-direction radiance and distance after the compact interpolation records.
 uint ProbeRayIndex(uint2 size,uint probe,uint lane)
 {
-    return 5*size.x*size.y+2*(64*probe+lane);
+    return ProbeHeaderSize*size.x*size.y+2*(64*probe+lane);
 }
 
 // Gather visible atmosphere radiance without counting the directional solar disk twice.
@@ -118,7 +121,8 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
         float2 pixel=ViewMin+coord*ViewExtent/PrimaryExtent;
         float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
         float3 ray=normalize(Scene[3].xyz+delta.x*Scene[1].xyz+delta.y*Scene[2].xyz);
-        ProbeHit(first,end,Scene[0].xyz,ray,ProbePosition,ProbeNormal);
+        uint hit=ProbeHit(first,end,Scene[0].xyz,ray,ProbePosition,ProbeNormal);
+        ProbeRoughness=hit!=0 && Scene[hit+4].w>0 ? saturate(Scene[hit+3].w) : 1;
     }
     GroupMemoryBarrierWithGroupSync();
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
@@ -134,7 +138,8 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
     SceneOutput[address+1]=asuint(float2(color.z,distanceToHit));
     if(lane==0)
     {
-        uint index=probe*5;
+        uint index=probe*ProbeHeaderSize;
+        SceneOutput[index+3]=asuint(float2(ProbeRoughness,0));
         SceneOutput[index]=asuint(ProbePosition.xy);
         SceneOutput[index+1]=asuint(float2(ProbePosition.z,ProbeNormal.x));
         SceneOutput[index+2]=asuint(ProbeNormal.yz);
@@ -144,17 +149,18 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
 #include "LumenScreenProbeFiltering.usf"
 
 // Reject probes across depth discontinuities and interpolate on the receiver plane.
-float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth)
+float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,out float3 roughSpecular)
 {
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
     float2 grid=((pixel-ViewMin)*PrimaryExtent/ViewExtent)/ProbeSpacing-0.5;
     float2 f=(frac(grid)*ProbeSpacing+1)/(ProbeSpacing+2);
     float4 total=0;
+    roughSpecular=0;
     [unroll] for(uint i=0;i<4;++i)
     {
         int2 stepXY=int2(i&1,i>>1);
         uint2 tile=clamp(int2(floor(grid))+stepXY,0,int2(size)-1);
-        uint index=(tile.y*size.x+tile.x)*5;
+        uint index=(tile.y*size.x+tile.x)*ProbeHeaderSize;
         float2 pair=asfloat(SceneInput[index+1]);
         float3 center=float3(asfloat(SceneInput[index]),pair.x);
         float3 normal=float3(pair.y,asfloat(SceneInput[index+2]));
@@ -163,6 +169,8 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth)
         float2 weights=lerp(1-f,f,float2(stepXY));
         float weight=weights.x*weights.y*saturate(dot(n,normal))*exp2(-10000*separation*separation);
         total+=float4(light,1)*weight;
+        roughSpecular+=asfloat(uint3(SceneInput[index+4].y,SceneInput[index+5]))*weight;
     }
+    roughSpecular/=max(total.a,1e-4);
     return total/max(total.a,1e-4);
 }

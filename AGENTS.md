@@ -38,7 +38,7 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 - **No Stubs or Fake Implementations**:
   - Do not commit empty placeholder files, skeletal structs with unimplemented methods, `todo!()`, `unimplemented!()`, hardcoded outputs, or mock-only logic.
   - Work depth-first by vertical slices: build complete, verifiable layers (`ubt` -> `Core` -> `CoreUObject` -> `ApplicationCore`/`RHI` -> `SlateCore`/`Slate` -> `RenderCore`/`Renderer` -> `Engine` -> `UnrealEd`) and reach a live runnable editor early.
-- **Clean-Room Copyright Discipline**: Never copy upstream UE C++ source code, copyright headers, proprietary comments, or unlicensed proprietary assets into this repository.
+- **Clean-Room Copyright Discipline**: Never copy upstream UE C++ source code, copyright headers, proprietary comments, or unlicensed proprietary assets into this repository. All project code is dual-licensed under `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`), and workspace crates declare `license = "MIT OR Apache-2.0"` via `[workspace.package]`.
 
 ## 3. Rust Build Tooling (`ubt`)
 

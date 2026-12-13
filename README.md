@@ -18,7 +18,7 @@ cargo ubt launch editor
 | | `Projects` (`.uproject` / `.uplugin`) | 8.0% | `.uproject` and template project parsing implemented; `.uplugin` and plugin graph pending |
 | | `ConfigCacheIni` (`.ini`) | 4.1% | INI hierarchy, editor startup and runtime default map selection |
 | | UAT / Cook / Pak / IoStore | 0.0% | Not started |
-| Core Runtime & Native Assets | `Core` | 0.8% | Math, archives, compressed buffers, OS culture, FText and native localization tables |
+| Core Runtime & Native Assets | `Core` | 0.9% | Math, `SHMath` (3rd-order SH), archives, compressed buffers, OS culture, `FText` and `.locres` tables |
 | | `CoreUObject` | 1.3% | Package tables, property tags, editor bulk data, trailer payloads and typed field access |
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
@@ -29,18 +29,18 @@ cargo ubt launch editor
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.8% | DXC virtual includes, external UE 6 ClearPS permutation and content-checked shader cache |
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.6% | Stackless triangle traversal, perspective and parallel rays, GGX lighting and map-driven directional shadows |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.9% | Stackless BVH ray tracing, GGX direct lighting, directional shadows, SkyLight SH diffuse and ACES film response |
 | | Static/Skeletal Render Geometry & Textures | 0.4% | Native mesh positions, corner UVs, indexed material slots and Kraken RLE and Huffman decoding |
-| | Material Graph & Material Compilation | 0.3% | Native function calls, static branches, projected PNG samples and per-pixel base color |
-| | Virtual Shadow Maps (VSM) / Sky / TSR | 0.0% | Not started |
+| | Material Graph & Material Compilation | 0.4% | Native function calls, static branches, projected PNG samples, sky luminance and 55/55 map surfaces |
+| | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 3.3% | DPI-aware input, CJK glyphs, localized controls, vector icons, docking, splitters and Unicode search |
-| | `LevelEditor` + `UnrealEd` | 3.9% | Saved perspective cameras, native project geometry, Output Log, seven projections and axis drag |
+| | `LevelEditor` + `UnrealEd` | 4.1% | Saved perspective cameras, native project geometry, Output Log, EV100 exposure controls, seven projections and axis drag |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.9% | Actor folders, subtree visibility, attachment hierarchy, scoped search, thumbnails and mesh details |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
-| World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
+| World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
 | | **Blueprint VM / Kismet** | 0.0% | Not started |
 | | **Verse** | 0.0% | Not started |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 114 engine source files / 17,250 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |
+| **Total** | **UE-Rust Overall** | **~0.25%** | 120 engine source files / 18,527 lines across Rust and HLSL, with 55/55 TP_FirstPersonBP surfaces lit by native sky, fog and ACES exposure |

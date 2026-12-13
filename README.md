@@ -36,8 +36,8 @@ cargo ubt launch editor
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 7.9% | `FCompositeFont` SDR glyphs, `FAppStyle` SVGs, `SWindow`, `STreeView`, `SHeaderRow`, `SlateEditableTextLayout` (clipboard/local undo/selection), `SMultiBoxWidget` and `LayoutService` |
-| | `LevelEditor` + `UnrealEd` | 8.8% | Full 1/2/3/4-pane D3D12 viewports, independent Modes/Assets/Play toolbars, `stat unit` HUD, console autocomplete, `MainFrame`, `ShowFlags`, snapping and Undo/Redo |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 8.4% | `FCompositeFont` SDR glyphs, `FAppStyle` SVGs, `SlateRHIRenderingPolicy` mip billboards, `SToolTip`, `SWindow`, `STreeView`, `SHeaderRow`, `SlateEditableTextLayout`, hover/keyboard submenus and `LayoutService` |
+| | `LevelEditor` + `UnrealEd` | 9.2% | 1/2/3/4-pane D3D12 viewports, `ArrowComponent` & alpha hit-proxy billboards, Show sprite categories, `stat unit` HUD, console autocomplete, `MainFrame`, snapping and Undo/Redo |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 7.8% | `STreeView` ancestor stacking, Outliner view options & resizable `SHeaderRow` columns, `ToolWidgets` history, Content Browser sync/filter, fixed Details filter and multi-select |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.50%** | 160 engine source files / 31,597 lines across Rust and HLSL, with full Slate text/clipboard/tree/window widgets, `SceneViewState`, Lumen probes and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.52%** | 163 engine source files / 32,480 lines across Rust and HLSL, with `ArrowComponent`, mip-filtered alpha-picked billboards, `SToolTip`/hover submenus, Lumen probes and 55/55 TP_FirstPersonBP surfaces |

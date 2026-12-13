@@ -114,5 +114,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Private/Widgets/Text/SlateEditableTextLayout.cpp` | Matching Rust stem | FSlateEditableTextLayout | DPI caret hit testing, drag/Shift selection, UTF-8 replacement and local text undo/redo. |
 | `Runtime/Slate/Private/Widgets/Views/STreeView.cpp` | Matching Rust stem | STreeView | Sticky Outliner ancestor stacking and alternating tree row rendering. |
 | `Runtime/SlateCore/Private/Widgets/SWindow.cpp` | Matching Rust stem | SWindow | Starship window border geometry and chrome framing. |
+| `Runtime/Engine/Private/Components/ArrowComponent.cpp` | Matching Rust stem | UArrowComponent | Projects directional editor arrows for PlayerStart, DirectionalLight and SkyAtmosphere actors. |
+| `Runtime/Slate/Private/Widgets/SToolTip.cpp` | Matching Rust stem | SToolTip | Localized delayed Slate tooltip layout and compositing. |
+| `Runtime/SlateRHIRenderer/Private/SlateRHIRenderingPolicy.cpp` | Matching Rust stem | FSlateRHIRenderingPolicy | Linear-light mipmap filtering and alpha hit-proxy sampling for masked editor billboards. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

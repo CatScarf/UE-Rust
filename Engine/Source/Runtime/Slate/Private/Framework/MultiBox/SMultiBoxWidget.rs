@@ -23,6 +23,7 @@ pub enum EToolBarBlock {
     Middle,
     Settings,
     EndSettings,
+    ViewportSizing,
     MaximizeRestore,
     Raised,
     RaisedSpace,
@@ -138,12 +139,23 @@ impl FToolBarStyle {
                 6,
                 24,
             ),
+            B::ViewportSizing => (
+                FMargin::symmetric(5, 2),
+                FMargin {
+                    left: 4,
+                    right: 1,
+                    ..zero
+                },
+                6,
+                20,
+            ),
             B::MaximizeRestore => (
                 FMargin {
-                    right: 3,
-                    ..FMargin::symmetric(4, 4)
+                    left: 7,
+                    right: 6,
+                    ..FMargin::symmetric(0, 4)
                 },
-                zero,
+                FMargin { right: 4, ..zero },
                 self.icon,
                 self.icon,
             ),
@@ -367,8 +379,13 @@ impl<A: Copy> SMultiBoxWidget<A> {
         let mut candidates = Vec::new();
         for (index, block) in self.blocks.iter().enumerate() {
             let size = block.slot.compute_desired_size().x;
-            if matches!(block.kind, EToolBarBlock::Warning | EToolBarBlock::Wrap)
-                || block.slot.stretch != 0
+            if matches!(
+                block.kind,
+                EToolBarBlock::Warning
+                    | EToolBarBlock::Wrap
+                    | EToolBarBlock::ViewportSizing
+                    | EToolBarBlock::MaximizeRestore
+            ) || block.slot.stretch != 0
             {
                 total += size;
             } else {
@@ -478,7 +495,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
             use EToolBarBlock as B;
             let grouped = matches!(
                 block.kind,
-                B::Start | B::Middle | B::EndSettings | B::MaximizeRestore
+                B::Start | B::Middle | B::EndSettings | B::ViewportSizing | B::MaximizeRestore
             );
             if hovered
                 || matches!(block.kind, B::Warning | B::Wrap)
@@ -492,10 +509,10 @@ impl<A: Copy> SMultiBoxWidget<A> {
                     Style::DROPDOWN
                 };
                 let mut background = rect;
-                if matches!(block.kind, B::Start | B::Middle) {
+                if matches!(block.kind, B::Start | B::Middle | B::ViewportSizing) {
                     background.max.x += 4;
                 }
-                if matches!(block.kind, B::Middle | B::EndSettings) {
+                if matches!(block.kind, B::Middle | B::EndSettings | B::MaximizeRestore) {
                     background.min.x -= 4;
                 }
                 if block.kind == B::Warning {

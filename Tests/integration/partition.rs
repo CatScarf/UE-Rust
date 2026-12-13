@@ -445,6 +445,20 @@ fn check_viewport_layout(editor: &mut SLevelEditor) -> Result<(), String> {
         .anchor(toggle)
         .ok_or("Missing viewport toggle")?;
     assert!(editor.paint(1920, 1080, button.min).at(button.min) == Some(toggle));
+    let sizing = Action::Menu(29);
+    let origin = editor
+        .paint(1920, 1080, b.min)
+        .anchor(sizing)
+        .ok_or("Missing viewport sizing")?;
+    assert!(origin.max.x < button.min.x);
+    editor.execute(sizing);
+    let popup = editor.paint(1920, 1080, origin.min);
+    let restore = popup.anchor(toggle).ok_or("Missing restore command")?;
+    assert!(restore.min.y >= origin.max.y && popup.at(restore.min) == Some(toggle));
+    let immersive = popup
+        .anchor(Action::Preview)
+        .ok_or("Missing immersive command")?;
+    assert!(immersive.min.y >= origin.max.y && popup.at(immersive.min) == Some(Action::Preview));
     editor.execute(toggle);
     let views = editor.views(1920, 1080);
     assert_eq!(views.len(), 4);

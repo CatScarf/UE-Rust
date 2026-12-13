@@ -587,10 +587,10 @@ impl SLevelEditor {
         }
         bar.button(Some(Icon::Settings), "", Some(Action::Menu(9)), true, false);
         bar.styled_button(
-            slate::EToolBarBlock::Settings,
+            slate::EToolBarBlock::ViewportSizing,
             Some(Icon::More),
             "",
-            Some(Action::Menu(11)),
+            Some(Action::Menu(29)),
             false,
             false,
         );
@@ -1165,6 +1165,34 @@ impl SLevelEditor {
                 slate::EMenuPlacement::BelowAnchor
             },
         };
+        if n == 29 {
+            let (key, caption) = if self.panes.split {
+                ("MaximizeRestoreLabel_Maximize", "Maximize Viewport")
+            } else {
+                ("MaximizeRestoreLabel_Restore", "Restore All Viewports")
+            };
+            let entries = vec![
+                SMenuEntryBlock {
+                    command: Action::Preview,
+                    label: FText::localized(
+                        "UICommands.LevelViewportActions",
+                        "ToggleImmersive",
+                        "Immersive View",
+                    )
+                    .to_owned(),
+                    kind: Entry::ToggleButton(self.preview),
+                    submenu: None,
+                },
+                SMenuEntryBlock {
+                    command: Action::ToggleMaximize,
+                    label: FText::localized("LevelEditorViewportToolbar", key, caption).to_owned(),
+                    kind: Entry::ToggleButton(!self.panes.split),
+                    submenu: None,
+                },
+            ];
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            return;
+        }
         if n == 27 {
             let entries = self.overflow_entries(ui);
             if !entries.is_empty() {

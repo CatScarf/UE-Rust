@@ -137,8 +137,24 @@ fn check_field_drag() -> Result<(), String> {
     );
     assert!(editor.restore_text(true));
     let after = editor.paint(1920, 1080, point);
+    editor.select_text(65);
+    assert!(editor.copy_text(true, |_| Err("Busy".into())).is_err());
+    let mut copied = String::new();
+    editor
+        .copy_text(true, |s| {
+            copied = s.to_owned();
+            Ok(())
+        })
+        .map_err(|e| format!("Cut command: {e}"))?;
+    assert_eq!(copied, "测");
+    editor
+        .paste_text(|| Ok(Some(copied)))
+        .map_err(|e| format!("Restore command: {e}"))?;
     editor.blur();
     assert!(!editor.restore_text(false));
+    editor
+        .paste_text(|| Err("Unfocused clipboard read".into()))
+        .map_err(|e| format!("Clipboard focus check: {e}"))?;
     assert!(
         after
             .draw

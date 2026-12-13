@@ -84,6 +84,28 @@ impl SSearchBox {
                 .restore(redo, &mut self.value, &mut self.cursor, &mut self.anchor)
     }
 
+    /// Return the selected slice in source order regardless of drag direction.
+    pub fn selected_text(&self) -> Option<&str> {
+        let start = self.anchor?;
+        (start != self.cursor).then(|| &self.value[start.min(self.cursor)..start.max(self.cursor)])
+    }
+
+    /// Insert a single-line clipboard payload as one undoable text transaction.
+    pub fn paste(&mut self, text: &str) -> bool {
+        if !self.focused {
+            return false;
+        }
+        let value: String = text.chars().filter(|ch| !ch.is_control()).collect();
+        if value.is_empty() {
+            return false;
+        }
+        self.history.push(&self.value, self.cursor, self.anchor);
+        self.delete_selection();
+        self.value.insert_str(self.cursor, &value);
+        self.cursor += value.len();
+        true
+    }
+
     /// Consume the selected bytes in either direction and leave the caret at their start.
     fn delete_selection(&mut self) -> bool {
         let Some(start) = self.anchor.take() else {

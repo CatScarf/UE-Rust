@@ -171,6 +171,24 @@ pub fn run() -> Result<(), String> {
         )
     };
     check("stacked splitter", stacked_geometry).map_err(|e| format!("Stacked splitter: {e}"))?;
+    check("clipboard editing", || {
+        let mut input = slate::SSearchBox::default();
+        input.focused = true;
+        input.set_text("A中🙂B");
+        input.key(37);
+        input.edit_key(37, true);
+        input.edit_key(37, true);
+        assert_eq!(input.selected_text(), Some("中🙂"));
+        assert!(!input.paste("\r\n"));
+        assert_eq!(input.selected_text(), Some("中🙂"));
+        assert!(input.paste("测\r\n试"));
+        assert_eq!(input.text(), "A测试B");
+        assert!(input.restore_edit(false));
+        assert_eq!(input.selected_text(), Some("中🙂"));
+        assert!(input.restore_edit(true));
+        assert_eq!(input.text(), "A测试B");
+    })
+    .map_err(|e| format!("Clipboard editing failed: {e}"))?;
     check("local text history", || {
         let mut input = slate::SSearchBox::default();
         input.focused = true;

@@ -1,3 +1,5 @@
+#[path = "WindowsPlatformApplicationMisc.rs"]
+mod misc;
 #[path = "WindowsWindow.rs"]
 mod native;
 pub use native::FWindowsWindow;

@@ -1003,25 +1003,64 @@ impl SLevelEditor {
 
     /// Consume undo and redo in focused fields even when their history is empty.
     pub fn restore_text(&mut self, redo: bool) -> bool {
+        self.edit_text(|field| field.restore_edit(redo))
+    }
+
+    /// Copy a selected range and remove it only after the platform accepts the text.
+    pub fn copy_text(
+        &mut self,
+        cut: bool,
+        publish: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut result = Ok(());
+        self.edit_text(|field| {
+            let Some(text) = field.selected_text() else {
+                return false;
+            };
+            result = publish(text).map_err(|e| format!("Copy selected text: {e}"));
+            cut && result.is_ok() && field.key(46)
+        });
+        result
+    }
+
+    /// Request clipboard data only when an editable widget has focus.
+    pub fn paste_text(
+        &mut self,
+        read: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<(), String> {
+        let mut result = Ok(());
+        self.edit_text(|field| match read() {
+            Ok(Some(text)) => field.paste(&text),
+            Ok(None) => false,
+            Err(e) => {
+                result = Err(format!("Paste selected text: {e}"));
+                false
+            }
+        });
+        result
+    }
+
+    /// Rebuild the matching field's results after a local edit.
+    fn edit_text(&mut self, edit: impl FnOnce(&mut slate::SSearchBox) -> bool) -> bool {
         if self.status_bar.log.input.focused {
-            if self.status_bar.log.input.restore_edit(redo) {
+            if edit(&mut self.status_bar.log.input) {
                 self.suggest_commands();
             }
         } else if self.actor_search.input.focused {
-            if self.actor_search.input.restore_edit(redo) {
+            if edit(&mut self.actor_search.input) {
                 self.scroll = Default::default();
                 self.collapsed = false;
             }
         } else if self.detail_search.focused {
-            if self.detail_search.restore_edit(redo) {
+            if edit(&mut self.detail_search) {
                 self.details_changed();
             }
         } else if self.paths.search.focused {
-            if self.paths.search.restore_edit(redo) {
+            if edit(&mut self.paths.search) {
                 self.paths.filter_updated();
             }
         } else if self.search.focused {
-            if self.search.restore_edit(redo) {
+            if edit(&mut self.search) {
                 self.refilter();
             }
         } else {

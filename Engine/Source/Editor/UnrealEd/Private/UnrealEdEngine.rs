@@ -658,6 +658,17 @@ impl EditorWindow {
                         .scroll_content(r, self.pointer, -n.signum() as i32);
                 }
             }
+            Event::ControlKey(key @ (67 | 86 | 88)) if !self.captured => {
+                let result = if key == 86 {
+                    self.editor.paste_text(|| window.clipboard_paste())
+                } else {
+                    self.editor
+                        .copy_text(key == 88, |text| window.clipboard_copy(text))
+                };
+                if let Err(error) = result {
+                    tracing::warn!(%error, "Text clipboard operation failed");
+                }
+            }
             Event::ControlKey(65) if !self.captured => self.editor.select_text(65),
             Event::ShiftNavigation(key) => self.editor.select_text(key),
             Event::ControlKey(key @ 48..=57) if !self.captured && !self.editor.search_key(key) => {

@@ -1,6 +1,6 @@
 # UE-Rust Engineering Guidelines
 
-This repository hosts **UE-Rust**, a pure safe Rust rewrite of **Unreal Engine 5.9 (latest preview baseline)**. All contributors and autonomous agents working in this repository must follow these rules without exception.
+This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 5.9 (latest preview baseline)**. All contributors and autonomous agents working in this repository must follow these rules without exception.
 
 ## 1. Mission & Parity Requirements
 
@@ -16,29 +16,22 @@ This repository hosts **UE-Rust**, a pure safe Rust rewrite of **Unreal Engine 5
 
 ## 2. Safety, Dependency, and Anti-Stub Rules
 
-- **Zero `unsafe` in Project Code**: Enforce `unsafe_code = "forbid"` at the Cargo workspace level across all project-authored crates.
+- **Minimal `unsafe` Policy**: Enforce `unsafe_code = "deny"` at the Cargo workspace level. Avoid `unsafe` by default and permit it only when strictly necessary (such as unavoidable OS/GPU/FFI boundaries or low-level primitives with no safe equivalent), isolated to minimal blocks with localized `#[allow(unsafe_code)]` and a concise `// SAFETY:` comment justifying every invariant.
 - **Zero UE C++ Linking**: Never link against, bind to, or shell out to original Unreal Engine C++ source, static libraries, or DLLs.
 - **Permitted External Dependencies**:
-  - Mature, safe Rust crates for OS, windowing, threading, and GPU abstraction (e.g., `winit`, `wgpu`, `parking_lot`, `rayon`, `tracing`, `bytemuck`).
-  - Pure Rust equivalents or safe bindings solely for libraries that are already third-party in upstream UE (`Engine/Source/ThirdParty`, such as zlib, FreeType, HarfBuzz, libpng, libjpeg, DXC/SPIR-V tooling).
-  - Epic-authored modules (`Core`, `CoreUObject`, `RHI`, `SlateCore`, `Slate`, `RenderCore`, `Renderer`, `Engine`, `Chaos`, `UnrealEd`, etc.) must be rewritten in pure safe Rust.
+  - Mature Rust crates for OS, windowing, threading, and GPU abstraction (e.g., `winit`, `wgpu`, `parking_lot`, `rayon`, `tracing`, `bytemuck`).
+  - Rust equivalents or bindings solely for libraries that are already third-party in upstream UE (`Engine/Source/ThirdParty`, such as zlib, FreeType, HarfBuzz, libpng, libjpeg, DXC/SPIR-V tooling).
+  - Epic-authored modules (`Core`, `CoreUObject`, `RHI`, `SlateCore`, `Slate`, `RenderCore`, `Renderer`, `Engine`, `Chaos`, `UnrealEd`, etc.) must be rewritten in Rust.
 - **No Stubs or Fake Implementations**:
   - Do not commit empty placeholder files, skeletal structs with unimplemented methods, `todo!()`, `unimplemented!()`, hardcoded outputs, or mock-only logic.
   - Work depth-first by vertical slices: build complete, verifiable layers (`ubt` -> `Core` -> `CoreUObject` -> `ApplicationCore`/`RHI` -> `SlateCore`/`Slate` -> `RenderCore`/`Renderer` -> `Engine` -> `UnrealEd`) and reach a live runnable editor early.
 - **Clean-Room Copyright Discipline**: Never copy upstream UE C++ source code, copyright headers, proprietary comments, or unlicensed proprietary assets into this repository.
 
-## 3. Rust Build Infrastructure & Unified `ubt` CLI Workflow
+## 3. Rust Build Tooling (`ubt`)
 
-- **Rust Replacement for UE Build Tooling**: Replace Unreal Engine build, reflection-generation, and automation infrastructure — including **UBT (UnrealBuildTool)**, **UHT (UnrealHeaderTool)**, **UAT (UnrealAutomationTool)**, target/module dependency orchestration, and asset/shader build automation — with pure safe Rust tools. Do not invoke original C#/.NET UBT/UAT binaries or rely on ad-hoc shell/batch scripts for core workflows.
-- **Single Authoritative Entry Point (`ubt`)**: Maintain the Rust `ubt` workspace crate under `Engine/Source/Programs/UnrealBuildTool` (Cargo package `ubt`, with `.cargo/config.toml` alias `ubt = "run --package ubt --"`). Every compilation/build, test run, acceptance verification, visual diff, and Editor/Runtime launch must be executed through `cargo ubt <subcommand>` (equivalently `cargo run -p ubt -- <subcommand>`), never through ad-hoc binary paths or manual command chains.
-- **Required `ubt` Subcommands**:
-  - `cargo ubt build [--release] [--target <editor|runtime|all>]`: Rust-native target and module build orchestration (UBT replacement).
-  - `cargo ubt test [--unit | --integration | --visual]`: Runs independent test suites under `Tests/` and enforces fast-test latency targets.
-  - `cargo ubt verify`: Full pre-commit and acceptance gate — executes `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, repository compliance audits (zero `unsafe`, zero `.unwrap()`, crate <= 100 files, module <= 15 entries, file <= 500 lines, zero tests inside `Engine/`), and the fast non-visual `Tests/` suite with latency budget verification.
-  - `cargo ubt launch <editor|runtime> [--release] [-- <args>...]`: Single reproducible entry point to build and launch the UE-Rust Editor or Runtime.
-  - `cargo ubt codegen`: Rust-native reflection/metadata generation pipeline (UHT replacement) as reflection modules come online.
-  - `cargo ubt visual-diff`: Captures `1920x1080` (`100%` DPI) Editor renders and computes pixel-level diffs against UE 5.9 Editor reference baselines.
-- **Foundation First**: Build a clean, functional `ubt` workspace foundation before scaling out engine modules so every subsequent build, test, acceptance check, and launch runs through `cargo ubt`.
+- **Rust Replacement**: Replace UE build and automation tools (UBT, UHT, UAT) with Rust under `Engine/Source/Programs/UnrealBuildTool` (Cargo package `ubt`, `.cargo/config.toml` alias `ubt = "run --package ubt --"`).
+- **Unified Entry Point**: All compilation, testing, acceptance verification, visual diff, and Editor/Runtime launch workflows must run through `cargo ubt` (`build`, `test`, `verify`, `launch`, `codegen`, `visual-diff`) rather than ad-hoc scripts or direct binary invocation.
+- **Foundation First**: Stand up a minimal working `ubt` crate early so every subsequent build, test, acceptance check, and launch runs through `cargo ubt`.
 
 ## 4. Coding Standards
 

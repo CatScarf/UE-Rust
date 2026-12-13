@@ -575,6 +575,33 @@ fn check_viewport_layout(editor: &mut SLevelEditor) -> Result<(), String> {
     assert_eq!(views[3].rect.min.x, views[0].rect.min.x);
     editor.focus_viewport(b, top.min);
     assert_eq!(editor.view(1920, 1080).forward, views[1].forward);
+    editor.execute(Action::Menu(7));
+    editor.execute(Action::SubMenu(33));
+    let movement = editor.paint(1920, 1080, top.min);
+    assert!(movement.anchor(Action::OrthoZoomToCursor).is_some());
+    assert!(movement.anchor(Action::LinkOrthographicViewports).is_some());
+    editor.execute(Action::LinkOrthographicViewports);
+    editor.zoom(&views[1], Some(top.min), 1.);
+    let linked = editor.views(1920, 1080);
+    assert_eq!(linked[0].origin, views[0].origin);
+    assert_eq!(linked[0].focal, views[0].focal);
+    assert!(linked[1..].iter().all(|v| v.focal == linked[1].focal));
+    editor.orbit(&linked[1], 21, 35);
+    let panned = editor.views(1920, 1080);
+    for (old, new) in linked[1..].iter().zip(&panned[1..]) {
+        for axis in 0..3 {
+            let distance =
+                (-21. * linked[1].right[axis] + 35. * linked[1].up[axis]) / linked[1].focal;
+            assert!((new.origin[axis] - old.origin[axis] - distance).abs() < 0.01);
+        }
+    }
+    editor.execute(Action::LinkOrthographicViewports);
+    editor.execute(Action::OrthoZoomToCursor);
+    editor.zoom(&panned[1], Some(top.min), -1.);
+    let separate = editor.views(1920, 1080);
+    assert_eq!(separate[2].focal, panned[2].focal);
+    assert_ne!(separate[1].focal, separate[2].focal);
+    editor.execute(Action::OrthoZoomToCursor);
     let frame = editor.paint(1920, 1080, top.min);
     let indicators: Vec<_> = frame
         .draw
@@ -712,7 +739,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .ok_or("Collision center hidden")?;
     assert_eq!(view.pick(&editor.world, pixel), Some(0));
     editor.execute(Action::Projection(level_editor::ELevelViewportType::Top));
-    editor.orbit(81, 64);
+    editor.orbit(&editor.view(1920, 1080), 81, 64);
     let top = editor.view(1920, 1080);
     let pixel = top
         .project([100., 200., 10.])

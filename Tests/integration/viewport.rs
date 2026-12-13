@@ -189,7 +189,7 @@ pub fn run() -> Result<(), String> {
         editor.execute(Action::Toggle(1));
         editor.select_actor(Some(index));
         editor.execute(Action::Remove);
-        editor.orbit(32, -54);
+        editor.orbit(&view, 32, -54);
         let moved = editor.view(1920, 1080);
         let after = Point {
             x: at.x + 32,
@@ -453,7 +453,7 @@ fn saved_pose() -> Result<(), String> {
         .project([110., 120., 30.])
         .ok_or("Expected camera edge")?;
     assert_eq!(edge.x, view.rect.max.x);
-    editor.orbit(360, 0);
+    editor.orbit(&view, 360, 0);
     let rotated = editor.view(1920, 1080);
     assert!((rotated.forward[1] - 1.).abs() < 0.0001);
     editor.execute(Action::JumpBookmark(7));

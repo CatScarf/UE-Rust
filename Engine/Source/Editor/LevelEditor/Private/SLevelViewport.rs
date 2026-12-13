@@ -72,7 +72,7 @@ pub struct Camera {
     pub ev100: f32,
     pub pose: Option<ue_engine::FLevelViewportInfo>,
     pub projection: ELevelViewportType,
-    pub pan: [f32; 2],
+    pub ortho: Option<([f32; 3], f32)>,
     pub frame: Option<([f32; 3], [f32; 3])>,
     pub yaw: f32,
     pub tilt: f32,
@@ -94,7 +94,7 @@ impl Default for Camera {
             fixed_exposure: false,
             ev100: 0.,
             pose: None,
-            pan: [0.; 2],
+            ortho: None,
             projection: ELevelViewportType::Perspective,
             frame: None,
             yaw: 0.63,
@@ -132,9 +132,11 @@ impl Camera {
         let mut view = FSceneView::orbit(rect, self.yaw, self.tilt, self.zoom);
         if let Some(basis) = self.projection.basis() {
             let (center, size) = self.frame.unwrap_or(([0.; 3], [1000.; 3]));
-            view.orthographic(basis, center, size, self.zoom);
-            view.center[0] += self.pan[0];
-            view.center[1] += self.pan[1];
+            let location = self.ortho.map_or(center, |(location, _)| location);
+            view.orthographic(basis, location, size, self.zoom);
+            if let Some((_, scale)) = self.ortho {
+                view.focal = scale;
+            }
         } else if let Some(pose) = self.pose {
             view.perspective(pose, self.zoom);
         } else if let Some((center, size)) = self.frame {

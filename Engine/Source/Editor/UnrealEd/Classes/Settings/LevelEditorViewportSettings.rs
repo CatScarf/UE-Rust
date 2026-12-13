@@ -17,6 +17,7 @@ pub struct ULevelEditorViewportSettings {
     pub divided: bool,
     pub intervals: Vec<f32>,
     pub power_of_two: bool,
+    pub linked_orthographic_viewports: bool,
     pub center_zoom_around_cursor: bool,
     pub mouse_scroll_camera_speed: i32,
     pub minimum_orthographic_zoom: f32,
@@ -40,6 +41,7 @@ impl Default for ULevelEditorViewportSettings {
             divided: false,
             intervals: vec![10., 5., 10., 5., 10., 5., 10., 5., 10.],
             power_of_two: false,
+            linked_orthographic_viewports: false,
             center_zoom_around_cursor: true,
             mouse_scroll_camera_speed: 5,
             minimum_orthographic_zoom: 250.,
@@ -59,6 +61,9 @@ impl ULevelEditorViewportSettings {
         let mut result = Self::default();
         let mut power = false;
         for layer in layers {
+            result.linked_orthographic_viewports = layer
+                .get_bool(SECTION, "bUseLinkedOrthographicViewports")
+                .unwrap_or(result.linked_orthographic_viewports);
             result.center_zoom_around_cursor = layer
                 .get_bool(SECTION, "bCenterZoomAroundCursor")
                 .unwrap_or(result.center_zoom_around_cursor);

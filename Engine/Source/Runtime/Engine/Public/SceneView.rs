@@ -155,7 +155,7 @@ impl FSceneView {
         self.forward = forward;
         self.center = [
             self.rect.min.x as f32 + w * 0.5,
-            self.rect.min.y as f32 + h * 0.52,
+            self.rect.min.y as f32 + h * 0.5,
         ];
         self.focal = 0.8 * zoom * (w / extent(right)).min(h / extent(up));
         let depth = extent(forward) * 0.5 + size.iter().sum::<f32>().max(1000.);

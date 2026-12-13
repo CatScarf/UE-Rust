@@ -1366,6 +1366,54 @@ impl SLevelEditor {
             }
             return;
         }
+        if n == 33 {
+            let ns = "LevelEditorViewportToolbar";
+            let mut entries = vec![
+                SMenuEntryBlock {
+                    label: FText::localized(
+                        "UICommands.EditorViewportCommands",
+                        "FocusViewportToSelection",
+                        "Frame Selected",
+                    )
+                    .to_owned(),
+                    command: Action::FrameSelection,
+                    kind: Entry::Button,
+                    submenu: None,
+                },
+                SMenuEntryBlock {
+                    label: FText::localized(ns, "OrthographicSectionLabel", "Orthographic")
+                        .to_owned(),
+                    command: Action::Dismiss,
+                    kind: Entry::Heading,
+                    submenu: None,
+                },
+            ];
+            for (key, source, command, enabled) in [
+                (
+                    "LinkOrthographicViewports",
+                    "Link Ortho Camera Movement",
+                    Action::LinkOrthographicViewports,
+                    self.grids.linked_orthographic_viewports,
+                ),
+                (
+                    "OrthoZoomToCursor",
+                    "Ortho Zoom to Cursor",
+                    Action::OrthoZoomToCursor,
+                    self.grids.center_zoom_around_cursor,
+                ),
+            ] {
+                entries.push(SMenuEntryBlock {
+                    label: FText::localized("UICommands.LevelEditorActions", key, source)
+                        .to_owned(),
+                    command,
+                    kind: Entry::ToggleButton(enabled),
+                    submenu: None,
+                });
+            }
+            let title = FText::localized(ns, "CameraMovementLabel", "Camera Movement");
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[(title, entries)]);
+            return;
+        }
         if n == 7 {
             let mut entries: Vec<_> = ELevelViewportType::VIEWS
                 .into_iter()
@@ -1376,6 +1424,17 @@ impl SLevelEditor {
                     submenu: None,
                 })
                 .collect();
+            entries.push(SMenuEntryBlock {
+                label: FText::localized(
+                    "LevelEditorViewportToolbar",
+                    "CameraMovementSubmenu",
+                    "Camera Movement",
+                )
+                .to_owned(),
+                command: Action::SubMenu(33),
+                kind: Entry::Button,
+                submenu: Some(Action::SubMenu(33)),
+            });
             if self.camera.projection == ELevelViewportType::Perspective
                 || self.world.bookmarks.iter().any(Option::is_some)
             {

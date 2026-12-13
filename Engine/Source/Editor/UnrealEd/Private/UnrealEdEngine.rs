@@ -657,7 +657,9 @@ impl EditorWindow {
                 } else if let Some(a) = self.anchor {
                     self.dragging |= (x - a.x).abs() + (y - a.y).abs() > 3;
                     if self.dragging {
-                        self.editor.orbit(dx, dy);
+                        let bounds = self.canvas.draw.bounds;
+                        let view = self.editor.view(bounds.width(), bounds.height());
+                        self.editor.orbit(&view, dx, dy);
                     }
                 } else {
                     self.editor.hover_menu(

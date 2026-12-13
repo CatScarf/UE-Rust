@@ -85,6 +85,8 @@ pub enum Action {
     ResetView,
     Grid,
     GameView,
+    LinkOrthographicViewports,
+    OrthoZoomToCursor,
     ToggleRealtime,
     DisableRealtimeOverride,
     ToggleScreenPercentage,
@@ -1522,6 +1524,13 @@ impl SLevelEditor {
                 self.submenu = child;
             }
             Action::DisableRealtimeOverride => self.remote_realtime_override = false,
+            Action::LinkOrthographicViewports => {
+                self.grids.linked_orthographic_viewports =
+                    !self.grids.linked_orthographic_viewports;
+            }
+            Action::OrthoZoomToCursor => {
+                self.grids.center_zoom_around_cursor = !self.grids.center_zoom_around_cursor;
+            }
             Action::GameView => self.camera.set_game_view(!self.camera.game_view),
             Action::Projection(view) => {
                 self.panes.changed[self.panes.active] = true;
@@ -1537,7 +1546,7 @@ impl SLevelEditor {
                 {
                     self.camera.offset = [0.; 3];
                     self.camera.controller.reset();
-                    self.camera.pan = [0.; 2];
+                    self.camera.ortho = None;
                     self.camera.pose = None;
                     self.camera.frame = Some(frame);
                     self.camera.zoom = 1.;
@@ -1818,11 +1827,37 @@ impl SLevelEditor {
         self.select_actor(Some(id));
     }
 
-    /// Orbit the camera while keeping its elevation above the ground.
-    pub fn orbit(&mut self, dx: i32, dy: i32) {
-        if self.camera.projection != ELevelViewportType::Perspective {
-            self.camera.pan[0] += dx as f32;
-            self.camera.pan[1] += dy as f32;
+    /// Share a world-space center and pixels per unit across orthographic clients of this scene.
+    fn move_ortho(&mut self, view: &ue_engine::FSceneView, x: f32, y: f32, focal: f32) {
+        let center = self
+            .camera
+            .ortho
+            .map(|state| state.0)
+            .or_else(|| self.camera.frame.map(|frame| frame.0))
+            .unwrap_or_default();
+        let location = std::array::from_fn(|i| center[i] + view.right[i] * x - view.up[i] * y);
+        self.camera.ortho = Some((location, focal));
+        if self.grids.linked_orthographic_viewports {
+            for &index in self.panes.config.slots() {
+                let camera = &mut self.panes.cameras[index];
+                if index != self.panes.active
+                    && camera.projection != ELevelViewportType::Perspective
+                {
+                    camera.ortho = self.camera.ortho;
+                }
+            }
+        }
+    }
+
+    /// Orbit the camera or pan in the active orthographic basis.
+    pub fn orbit(&mut self, view: &ue_engine::FSceneView, dx: i32, dy: i32) {
+        if view.parallel {
+            self.move_ortho(
+                view,
+                -(dx as f32) / view.focal,
+                -(dy as f32) / view.focal,
+                view.focal,
+            );
             return;
         }
         if let Some(pose) = &mut self.camera.pose {
@@ -1845,7 +1880,7 @@ impl SLevelEditor {
     pub fn navigate(&mut self, bounds: Rect, dx: i32, dy: i32, pan: bool) {
         let view = self.view(bounds.width(), bounds.height());
         if view.parallel {
-            self.orbit(dx, dy);
+            self.orbit(&view, dx, dy);
             return;
         }
         if pan {
@@ -1862,7 +1897,7 @@ impl SLevelEditor {
                 (view.up[i] * dy as f32 - view.right[i] * dx as f32) * depth / view.focal
             }));
         } else if self.camera.pose.is_some() {
-            self.orbit(dx, dy);
+            self.orbit(&view, dx, dy);
         } else {
             self.camera.yaw += dx as f32 * 0.25_f32.to_radians();
             self.camera.tilt =
@@ -1928,7 +1963,7 @@ impl SLevelEditor {
         let old_zoom = units / view.focal;
         let new_zoom =
             (old_zoom * 1.125_f32.powf(-steps)).clamp(self.grids.minimum_orthographic_zoom, 1e25);
-        let ratio = old_zoom / new_zoom;
+        let delta = (old_zoom - new_zoom) / units;
         let center = [
             view.rect.min.x + view.rect.width() / 2,
             view.rect.min.y + view.rect.height() / 2,
@@ -1936,10 +1971,12 @@ impl SLevelEditor {
         let anchor = cursor
             .filter(|_| self.grids.center_zoom_around_cursor)
             .map_or(center, |point| [point.x, point.y]);
-        for (i, pixel) in anchor.into_iter().enumerate() {
-            self.camera.pan[i] += (pixel as f32 - view.center[i]) * (1. - ratio);
-        }
-        self.camera.zoom *= ratio;
+        self.move_ortho(
+            view,
+            (anchor[0] as f32 - view.center[0]) * delta,
+            (anchor[1] as f32 - view.center[1]) * delta,
+            units / new_zoom,
+        );
     }
 
     /// Keep project viewports interactive while the surrounding docks are hidden.

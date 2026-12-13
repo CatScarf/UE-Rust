@@ -103,6 +103,45 @@ fn main() -> Result<(), String> {
         assert!(cfg.replace_scalar("S","Value","old").is_ok());
         assert_eq!(Ok(cfg),FConfigFile::parse(raw));
     }).map_err(|e|format!("Configuration checks: {e}"))?;
+    check("registry dependency boundary", registry).map_err(|e| format!("Registry reader: {e}"))?;
+    check("metadata base64", || {
+        use ue_core::base64::FBase64;
+        for (text, expected) in [("TWFu", "Man"), ("TWE=", "Ma"), ("TQ==", "M"), ("TQ", "M")] {
+            assert_eq!(FBase64::decode(text), Ok(expected.as_bytes().to_vec()));
+        }
+        for invalid in ["AA=A", "A", "TQ=", "TZ==", "----", "TQ==="] {
+            assert!(FBase64::decode(invalid).is_err());
+        }
+    })
+    .map_err(|e| format!("Metadata decoding: {e}"))?;
+    check("relative bounds", || {
+        use ue_core::transform::{FQuat, FTransform};
+        use ue_engine::partition::FWorldPartitionRelativeBounds;
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        let parent = FTransform {
+            rotation: FQuat([0., 0., r, r]),
+            scale: [2., 3., 4.],
+            translation: [10., 20., 30.],
+        };
+        let bounds = FWorldPartitionRelativeBounds {
+            rotation: FQuat([0., 0., 0., 1.]),
+            center: [2., 1., 0.],
+            extents: [1., 2., 3.],
+        };
+        let (center, size) = bounds.world_box(parent);
+        for (got, want) in center
+            .into_iter()
+            .chain(size)
+            .zip([7., 24., 30., 12., 4., 24.])
+        {
+            assert!((got - want).abs() < 1e-10);
+        }
+        let absolute = parent.child(parent, [true, true, true]);
+        assert_eq!(absolute.translation, parent.translation);
+        assert_eq!(absolute.scale, parent.scale);
+        assert_eq!(absolute.rotation.0, parent.rotation.0);
+    })
+    .map_err(|e| format!("World transforms: {e}"))?;
     check("time limits", || {
         for limit in [Duration::from_millis(10), Duration::from_secs(5)] {
             assert!(test_mode::budget("case", limit, limit).is_err());
@@ -140,5 +179,49 @@ fn package_access() {
     assert!(FPackage::read(&bytes).is_err());
     for len in [0, 8, 24, 48, 128, 255] {
         assert!(FPackage::read(&bytes[..len]).is_err());
+    }
+}
+
+/// Verify that a tag value cannot consume bytes from the dependency table.
+fn registry() {
+    use asset_registry::FPackageReader;
+    use core_uobject::package::{FPackageFileSummary, Table};
+    let mut data = vec![0; 12];
+    data.extend(1i32.to_le_bytes());
+    for text in ["Asset", "/Script/Test.Type", "Key", "Value"] {
+        if text == "Key" {
+            data.extend(1i32.to_le_bytes());
+        }
+        data.extend(((text.len() + 1) as i32).to_le_bytes());
+        data.extend(text.as_bytes());
+        data.push(0);
+    }
+    let end = data.len() as i64;
+    data[4..12].copy_from_slice(&end.to_le_bytes());
+    let empty = Table {
+        count: 0,
+        offset: 0,
+    };
+    let summary = FPackageFileSummary {
+        ue4: 522,
+        ue5: 1018,
+        name: "/Game/Test".into(),
+        flags: 0,
+        flags_offset: 0,
+        header: data.len(),
+        thumbnails: 0,
+        asset_registry: 4,
+        names: empty,
+        imports: empty,
+        exports: empty,
+    };
+    let Ok(rows) = FPackageReader::records(&data, &summary) else {
+        panic!("Valid registry rejected");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].tags["Key"], "Value");
+    for offset in [end - 1, end + 1, 0, i64::MAX] {
+        data[4..12].copy_from_slice(&offset.to_le_bytes());
+        assert!(FPackageReader::records(&data, &summary).is_err());
     }
 }

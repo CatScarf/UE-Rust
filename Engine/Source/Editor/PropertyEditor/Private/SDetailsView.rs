@@ -1,6 +1,7 @@
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::Rect;
 pub struct SDetailsView<'a> {
+    pub partition: Option<&'a ue_engine::partition::UWorldPartition>,
     pub asset: Option<&'a asset_registry::FAssetData>,
     pub actor: Option<(usize, &'a ue_engine::AActor)>,
 }
@@ -47,6 +48,68 @@ impl SDetailsView<'_> {
                     FG,
                 );
             }
+            if let Some(p) = self.partition
+                && asset.class == "World"
+            {
+                let count = p
+                    .actors
+                    .iter()
+                    .filter(|a| {
+                        if p.runtime_bounds {
+                            a.runtime.is_some()
+                        } else {
+                            a.editor.is_some()
+                        }
+                    })
+                    .count();
+                let kind = if p.runtime_bounds {
+                    "runtime"
+                } else {
+                    "editor"
+                };
+                ui.draw.fill(Rect::new(x, y + 313, right, y + 339), HEADER);
+                ui.draw.text(x + 10, y + 331, "▾   World Partition", 14, FG);
+                ui.draw.text(
+                    x + 16,
+                    y + 363,
+                    format!(
+                        "{} external actors    •    {count} {kind} bounds",
+                        p.actors.len()
+                    ),
+                    14,
+                    FG,
+                );
+            } else if let Some(record) =
+                asset.records.iter().find(|r| r.object_name() == asset.name)
+            {
+                let mut top = y + 300 + path.len().div_ceil(count) as i32 * 20;
+                ui.draw.fill(Rect::new(x, top, right, top + 26), HEADER);
+                ui.draw.text(
+                    x + 10,
+                    top + 18,
+                    format!("▾   Registry Tags   ({})", record.tags.len()),
+                    14,
+                    FG,
+                );
+                top += 46;
+                for (key, value) in record
+                    .tags
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != "ActorMetaData")
+                {
+                    if top >= r.max.y {
+                        break;
+                    }
+                    let value = value.chars().take(count).collect::<String>();
+                    ui.draw
+                        .text(x + 16, top, format!("{key}    {value}"), 13, FG);
+                    top += 22;
+                }
+            }
+        } else if let Some((index, actor)) = self.actor
+            && let Some(p) = self.partition
+        {
+            self.bounds(ui, r, index, actor, p, toggle);
         } else if let Some((index, actor)) = self.actor {
             ui.draw.text(
                 x + 16,
@@ -116,5 +179,83 @@ impl SDetailsView<'_> {
             );
         }
         ui.draw.set_clip(ui.draw.bounds);
+    }
+
+    /// Show actual actor pivots independently of the centers of their editor bounds.
+    fn bounds<A: Copy>(
+        &self,
+        ui: &mut SCanvas<A>,
+        r: Rect,
+        index: usize,
+        actor: &ue_engine::AActor,
+        p: &ue_engine::partition::UWorldPartition,
+        toggle: fn(usize) -> A,
+    ) {
+        let (x, y, right) = (r.min.x, r.min.y, r.max.x);
+        let desc = &p.actors[index];
+        let t = p.transforms[index];
+        ui.draw.text(x + 16, y + 58, &actor.label, 16, 0xe1e1e1);
+        ui.draw.text(x + 16, y + 80, &desc.class, 14, MUTED);
+        ui.draw.fill(Rect::new(x, y + 95, right, y + 121), HEADER);
+        ui.draw.text(x + 10, y + 113, "▾   World Transform", 14, FG);
+        let fields = [
+            ("Location", t.translation),
+            ("Scale", t.scale),
+            ("Center", actor.location.map(f64::from)),
+            ("Size", actor.size.map(f64::from)),
+        ];
+        for (i, (key, values)) in fields.into_iter().enumerate() {
+            if i >= 2
+                && (if p.runtime_bounds {
+                    desc.runtime.is_none()
+                } else {
+                    desc.editor.is_none()
+                })
+            {
+                break;
+            }
+            let top = y + 130 + i as i32 * 33 + if i >= 2 { 35 } else { 0 };
+            ui.draw.text(x + 14, top + 18, key, 14, FG);
+            let w = (r.width() - 105) / 3;
+            for (j, val) in values.iter().enumerate() {
+                let left = x + 95 + j as i32 * w;
+                ui.draw
+                    .fill(Rect::new(left, top, left + w - 3, top + 25), RECESSED);
+                ui.draw.fill(
+                    Rect::new(left, top, left + 3, top + 25),
+                    [0xea5159, 0x83c744, 0x318ee8][j],
+                );
+                ui.draw
+                    .text(left + 9, top + 18, format!("{val:.2}"), 13, FG);
+            }
+        }
+        ui.draw.fill(Rect::new(x, y + 198, right, y + 224), HEADER);
+        let label = if p.runtime_bounds {
+            "Runtime"
+        } else {
+            "Editor"
+        };
+        ui.draw.text(
+            x + 10,
+            y + 216,
+            format!("▾   {label} Bounds   (cm)"),
+            14,
+            FG,
+        );
+        if actor.size.iter().all(|&v| v > 0.) {
+            ui.button(
+                Rect::new(x + 10, y + 306, x + 185, y + 332),
+                if actor.visible {
+                    "☑   Visible"
+                } else {
+                    "☐   Visible"
+                },
+                toggle(index),
+                false,
+            );
+        } else {
+            ui.draw
+                .text(x + 16, y + 326, "No drawable bounds", 14, MUTED);
+        }
     }
 }

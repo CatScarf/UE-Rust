@@ -23,6 +23,7 @@ cargo ubt verify
 cargo ubt launch editor|runtime [--release] [-- ARGS...]
 cargo ubt codegen
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
+cargo ubt inspect CONTENT --world /Game/Map
 cargo ubt inspect PATH [--save-as PATH [--description TEXT|--startup-map PATH|--access private|public]]
 cargo ubt fmt";
 
@@ -86,7 +87,8 @@ impl Mode {
             ["test", "--unit"] => Ok(Self::Test(Suite::Unit)),
             ["test", "--integration"] => Ok(Self::Test(Suite::Integration)),
             ["test", "--visual"] => Ok(Self::Test(Suite::Visual)),
-            ["inspect", _]
+            ["inspect", _, "--world", _]
+            | ["inspect", _]
             | ["inspect", _, "--save-as", _]
             | [
                 "inspect",

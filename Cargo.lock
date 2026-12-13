@@ -551,6 +551,7 @@ version = "0.1.0"
 name = "ue-engine"
 version = "0.1.0"
 dependencies = [
+ "asset-registry",
  "core-uobject",
  "ue-core",
 ]
@@ -575,6 +576,7 @@ dependencies = [
  "slate-rhi-renderer",
  "ubt",
  "ue-core",
+ "ue-engine",
  "ue-projects",
 ]
 

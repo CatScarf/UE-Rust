@@ -5,6 +5,9 @@ use ue_projects::FProjectDescriptor;
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
+    if args.get(1).is_some_and(|s| s == "--world") {
+        return world(path, &args[2]).map_err(|e| format!("Map inspection failed: {e}"));
+    }
     let is_ini = path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("ini"));
@@ -88,6 +91,33 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
                 jpeg += usize::from(t.jpeg);
             }
         }
+        for map in registry
+            .assets
+            .iter()
+            .filter(|a| a.class == "World" && a.package_name.starts_with("/Game/"))
+        {
+            let partition =
+                ue_engine::partition::UWorldPartition::load(&registry.assets, &map.package_name)
+                    .map_err(|e| format!("World Partition {} failed: {e}", map.name))?;
+            let bounded = partition
+                .actors
+                .iter()
+                .filter(|a| a.editor.is_some())
+                .count();
+            eprintln!(
+                "{}: {} actors, {bounded} editor bounds",
+                map.name,
+                partition.actors.len()
+            );
+        }
+        let objects: usize = registry.assets.iter().map(|a| a.records.len()).sum();
+        let tags: usize = registry
+            .assets
+            .iter()
+            .flat_map(|a| &a.records)
+            .map(|r| r.tags.len())
+            .sum();
+        eprintln!("{objects} registry objects with {tags} tags");
         eprintln!(
             "{} packages loaded, {n} rejected, {images} thumbnails ({jpeg} JPEG)",
             registry.assets.len()
@@ -102,5 +132,31 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
         let data = FAssetData::read(path).map_err(|e| format!("Package query failed: {e}"))?;
         eprintln!("{data:#?}");
     }
+    Ok(())
+}
+
+/// Print original actor pivots and derived editor bounds for one map.
+fn world(path: &Path, name: &str) -> crate::Outcome<()> {
+    let registry = FAssetRegistry::scan(path).map_err(|e| format!("World scan failed: {e}"))?;
+    if let Some(first) = registry.errors.first() {
+        return Err(format!("Invalid package: {first}"));
+    }
+    if !registry
+        .assets
+        .iter()
+        .any(|a| a.class == "World" && a.package_name == name)
+    {
+        return Err(format!("Unknown map {name}"));
+    }
+    let world = ue_engine::partition::UWorldPartition::load(&registry.assets, name)
+        .map_err(|e| format!("Partition load failed: {e}"))?;
+    for (a, &t) in world.actors.iter().zip(&world.transforms) {
+        let bounds = a.editor.as_ref().map(|b| b.world_box(t));
+        eprintln!(
+            "{} {} pivot={:.2?} bounds={bounds:.2?}",
+            a.class, a.label, t.translation
+        );
+    }
+    eprintln!("{} external actors in {name}", world.actors.len());
     Ok(())
 }

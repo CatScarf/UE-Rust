@@ -1,0 +1,86 @@
+#[path = "WorldPartitionActorDescArchive.rs"]
+mod archive;
+#[path = "WorldPartitionActorDesc.rs"]
+mod desc;
+use archive::Guid;
+use asset_registry::FAssetData;
+pub use desc::{FWorldPartitionActorDesc, FWorldPartitionRelativeBounds};
+use std::collections::{BTreeMap, BTreeSet};
+use ue_core::transform::FTransform;
+
+#[derive(Default)]
+pub struct UWorldPartition {
+    pub actors: Vec<FWorldPartitionActorDesc>,
+    pub runtime_bounds: bool,
+    pub transforms: Vec<FTransform>,
+    pub source: Vec<usize>,
+}
+
+impl UWorldPartition {
+    /// Collect instance descriptors in the selected map's external actor namespace.
+    pub fn load(assets: &[FAssetData], package: &str) -> Result<Self, String> {
+        let path = package
+            .strip_prefix("/Game/")
+            .ok_or_else(|| format!("Invalid game map path {package}"))?;
+        let prefix = format!("/Game/__ExternalActors__/{path}/");
+        let mut result = Self::default();
+        for (i, a) in assets
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.package_name.starts_with(&prefix))
+        {
+            for record in &a.records {
+                if let Some(text) = record.tags.get("ActorMetaData") {
+                    let mut desc = FWorldPartitionActorDesc::decode(text, record.object_name())
+                        .map_err(|e| format!("Invalid descriptor {}: {e}", a.package_name))?;
+                    if let Some(label) = record.tags.get("ActorLabel") {
+                        desc.label.clone_from(label);
+                    }
+                    result.actors.push(desc);
+                    result.source.push(i);
+                }
+            }
+        }
+        result.transforms = Self::resolve(&result.actors)
+            .map_err(|e| format!("Map {package} attachments failed: {e}"))?;
+        Ok(result)
+    }
+
+    /// Compose parent transforms iteratively and reject missing or cyclic references.
+    pub fn resolve(actors: &[FWorldPartitionActorDesc]) -> Result<Vec<FTransform>, String> {
+        let mut ids = BTreeMap::<Guid, usize>::new();
+        for (i, a) in actors.iter().enumerate() {
+            if a.guid == [0; 4] || ids.insert(a.guid, i).is_some() {
+                return Err(format!("Invalid or repeated actor ID {:x?}", a.guid));
+            }
+        }
+        let mut computed = vec![false; actors.len()];
+        let mut transforms: Vec<_> = actors.iter().map(|a| a.relative).collect();
+        for i in 0..actors.len() {
+            let mut visited = BTreeSet::new();
+            let mut chain = Vec::new();
+            let mut current = i;
+            while !computed[current] {
+                if !visited.insert(current) {
+                    return Err(format!("Cycle at {}", actors[current].label));
+                }
+                let a = &actors[current];
+                if a.parent == [0; 4] {
+                    computed[current] = true;
+                    break;
+                }
+                chain.push(current);
+                current = *ids
+                    .get(&a.parent)
+                    .ok_or_else(|| format!("Missing parent of {}", a.label))?;
+            }
+            for child in chain.into_iter().rev() {
+                transforms[child] =
+                    transforms[current].child(actors[child].relative, actors[child].absolute);
+                computed[child] = true;
+                current = child;
+            }
+        }
+        Ok(transforms)
+    }
+}

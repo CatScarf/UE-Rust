@@ -12,6 +12,7 @@ doctest = false
 
 
 [dependencies]
+asset-registry = { path = "../AssetRegistry" }
 ue-core = { path = "../Core" }
 core-uobject = { path = "../CoreUObject" }
 

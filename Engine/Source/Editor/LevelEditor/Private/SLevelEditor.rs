@@ -33,13 +33,25 @@ pub enum Action {
     Maximize,
     Minimize,
     DragWindow,
+    ReturnToLevel,
+    SwitchBounds,
+    FrameSelection,
     OutlinerScroll(i32),
     Asset(usize),
     Page(usize),
     Shapes(bool),
 }
 
+struct EditingSession {
+    world: UWorld,
+    camera: Camera,
+    selected: Option<usize>,
+    scroll: usize,
+}
+
 pub struct SLevelEditor {
+    session: Option<EditingSession>,
+    error: Option<String>,
     pub world: UWorld,
     pub selected: Option<usize>,
     camera: Camera,
@@ -60,6 +72,8 @@ impl SLevelEditor {
     /// Open a new editable scene with the content drawer visible.
     pub fn new(backend: String) -> Self {
         Self {
+            session: None,
+            error: None,
             world: UWorld::basic(),
             selected: Some(1),
             camera: Camera::default(),
@@ -78,7 +92,11 @@ impl SLevelEditor {
     }
 
     /// Validate a project and index its local packages before changing the active browser.
-    pub fn open_project(&mut self, path: &std::path::Path) -> Result<(), String> {
+    pub fn open_project(
+        &mut self,
+        path: &std::path::Path,
+        map: Option<&str>,
+    ) -> Result<(), String> {
         if !path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("uproject"))
@@ -120,11 +138,28 @@ impl SLevelEditor {
                 registry.errors.len()
             ));
         }
+        if let Some(target) = map
+            && !registry
+                .assets
+                .iter()
+                .any(|a| a.class == "World" && a.package_name == target)
+        {
+            return Err(format!("Unknown map {target}"));
+        }
         self.set_content(
             name.into(),
             registry,
-            config.as_ref().and_then(|c| c.startup_map()),
+            map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
+        if let Some(i) = self.asset {
+            self.show_map(i)
+                .map_err(|e| format!("Startup map failed: {e}"))?;
+        }
+        if let Some(target) = map
+            && self.world.partition.is_none()
+        {
+            return Err(format!("No external actor descriptors for {target}"));
+        }
         Ok(())
     }
 
@@ -135,12 +170,13 @@ impl SLevelEditor {
         mut registry: asset_registry::FAssetRegistry,
         startup: Option<&str>,
     ) {
+        self.restore();
         let target = startup.map(|s| s.split_once('.').map_or(s, |(path, _)| path));
         registry.assets.sort_by_key(|a| {
             (
                 Some(a.package_name.as_str()) != target,
-                a.thumbnail.is_none(),
                 a.class != "World",
+                a.thumbnail.is_none(),
             )
         });
         self.project = Some(name);
@@ -158,6 +194,57 @@ impl SLevelEditor {
         }
     }
 
+    /// Open a separate read-only view of a native map and preserve the current editing session.
+    pub fn show_map(&mut self, index: usize) -> Result<(), String> {
+        let asset = self
+            .assets()
+            .get(index)
+            .ok_or_else(|| format!("Invalid map index {index}"))?;
+        if asset.class != "World" {
+            return Ok(());
+        }
+        let Some(world) =
+            UWorld::bounds(self.assets(), asset).map_err(|e| format!("Map bounds failed: {e}"))?
+        else {
+            self.restore();
+            return Ok(());
+        };
+        let old = std::mem::replace(&mut self.world, world);
+        if self.session.is_none() {
+            self.session = Some(EditingSession {
+                world: old,
+                camera: std::mem::take(&mut self.camera),
+                selected: self.selected,
+                scroll: self.scroll,
+            });
+        }
+        self.selected = None;
+        self.asset = Some(index);
+        self.scroll = 0;
+        self.reset_view();
+        Ok(())
+    }
+
+    /// Resume the original level and camera after inspecting partition bounds.
+    fn restore(&mut self) {
+        if let Some(state) = self.session.take() {
+            self.world = state.world;
+            self.camera = state.camera;
+            self.selected = state.selected;
+            self.scroll = state.scroll;
+            self.asset = None;
+        }
+    }
+
+    /// Fit visible static mesh actor bounds when opening a map.
+    fn reset_view(&mut self) {
+        self.camera = Camera::default();
+        if self.world.partition.is_some() {
+            self.camera.tilt = 0.66;
+            self.camera.frame = self.world.frame(None);
+        }
+    }
+
     /// Return the active project's ordered native package metadata.
     pub fn assets(&self) -> &[asset_registry::FAssetData] {
         &self.registry.assets
@@ -167,25 +254,73 @@ impl SLevelEditor {
     pub fn select_actor(&mut self, actor: Option<usize>) {
         self.asset = None;
         self.selected = actor.filter(|&i| i < self.world.actors.len());
+        if let Some(i) = self.selected
+            && !(self.scroll..self.scroll + 6).contains(&i)
+        {
+            self.scroll = i.saturating_sub(2);
+        }
     }
 
     /// Resolve commands against the current selection and scene.
     pub fn execute(&mut self, action: Action) {
         let open = self.menu.take();
+        self.error = None;
+        if self.session.is_some()
+            && matches!(
+                action,
+                Action::Remove
+                    | Action::Move(..)
+                    | Action::Spawn(_)
+                    | Action::Duplicate
+                    | Action::Axis(_)
+            )
+        {
+            self.error =
+                Some("World Partition bounds are read-only. Return to the level to edit.".into());
+            return;
+        }
         let row = self.selected;
         match action {
             Action::Menu(n) => self.menu = Some(n).filter(|v| Some(*v) != open),
             Action::Select(i) => self.select_actor(Some(i)),
             Action::Asset(i) => {
                 if i < self.assets().len() {
-                    self.asset = Some(i);
-                    self.selected = None;
+                    if let Err(e) = self.show_map(i) {
+                        self.error = Some(e);
+                    } else {
+                        self.asset = Some(i);
+                        self.selected = None;
+                    }
+                }
+            }
+            Action::ReturnToLevel => self.restore(),
+            Action::SwitchBounds => {
+                if let Some(p) = &self.world.partition {
+                    match self.world.set_runtime_bounds(!p.runtime_bounds) {
+                        Ok(()) => self.reset_view(),
+                        Err(e) => self.error = Some(format!("Failed to change bounds: {e}")),
+                    }
+                }
+            }
+            Action::FrameSelection => {
+                if let Some(i) = row
+                    && let Some(frame) = self.world.frame(Some(i))
+                {
+                    self.camera.frame = Some(frame);
+                    self.camera.zoom = 1.;
                 }
             }
             Action::Page(i) => self.page = i,
-            Action::Shapes(shapes) => self.shapes = shapes,
+            Action::Shapes(shapes) => {
+                if shapes {
+                    self.restore();
+                }
+                self.shapes = shapes;
+            }
             Action::Toggle(i) => {
-                if let Some(actor) = self.world.actors.get_mut(i) {
+                if self.world.has_bounds(i)
+                    && let Some(actor) = self.world.actors.get_mut(i)
+                {
                     actor.visible = !actor.visible;
                 }
             }
@@ -213,10 +348,11 @@ impl SLevelEditor {
             }
             Action::Drawer => self.drawer = !self.drawer,
             Action::Sidebar => self.sidebar = !self.sidebar,
-            Action::ResetView => self.camera = Camera::default(),
+            Action::ResetView => self.reset_view(),
             Action::Grid => self.camera.grid = !self.camera.grid,
             Action::Lighting => self.camera.lit = !self.camera.lit,
             Action::New => {
+                self.restore();
                 self.world = UWorld::basic();
                 self.select_actor(Some(1));
                 self.camera = Camera::default();
@@ -290,6 +426,9 @@ impl SLevelEditor {
 
     /// Convert screen-space movement to a constrained world-axis translation.
     pub fn drag_axis(&mut self, width: i32, height: i32, axis: usize, dx: i32, dy: i32) {
+        if self.session.is_some() {
+            return;
+        }
         let view = self.view(width, height);
         if let Some(i) = self.selected
             && axis < 3
@@ -344,6 +483,7 @@ impl SLevelEditor {
                 Action::OutlinerScroll,
             );
             property_editor::SDetailsView {
+                partition: self.world.partition.as_ref(),
                 asset: self.asset.and_then(|i| self.assets().get(i)),
                 actor: self.selected.map(|i| (i, &self.world.actors[i])),
             }

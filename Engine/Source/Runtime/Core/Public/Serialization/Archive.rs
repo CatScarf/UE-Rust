@@ -54,6 +54,48 @@ impl<'a> FArchive<'a> {
         usize::try_from(n).map_err(|e| format!("Invalid {field} value {n}: {e}"))
     }
 
+    /// Read a native GUID as four little-endian words.
+    pub fn guid(&mut self) -> Result<[u32; 4], String> {
+        let mut value = [0; 4];
+        for field in &mut value {
+            *field = self
+                .i32("GUID word")
+                .map_err(|e| format!("GUID failed: {e}"))? as u32;
+        }
+        Ok(value)
+    }
+
+    /// Decode finite double-precision coordinates from a persistent archive.
+    pub fn doubles<const N: usize>(&mut self) -> Result<[f64; N], String> {
+        let mut result = [0.; N];
+        for (index, n) in result.iter_mut().enumerate() {
+            let bytes = self
+                .take(8)
+                .map_err(|e| format!("Double {index} failed: {e}"))?;
+            *n = f64::from_le_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|e| format!("Invalid double field: {e}"))?,
+            );
+            if !n.is_finite() {
+                return Err(format!("Non-finite coordinate at index {index}"));
+            }
+        }
+        Ok(result)
+    }
+
+    /// Read a 32-bit persistent boolean.
+    pub fn boolean(&mut self) -> Result<bool, String> {
+        match self
+            .i32("boolean")
+            .map_err(|e| format!("Boolean read failed: {e}"))?
+        {
+            0 => Ok(false),
+            1 => Ok(true),
+            n => Err(format!("Invalid boolean {n}")),
+        }
+    }
+
     /// Decode a length-prefixed ANSI or little-endian UTF-16 string.
     pub fn string(&mut self) -> Result<String, String> {
         let n = self

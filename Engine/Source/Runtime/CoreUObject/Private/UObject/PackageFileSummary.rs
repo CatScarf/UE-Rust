@@ -39,12 +39,52 @@ pub struct FPackageFileSummary {
     pub flags_offset: usize,
     pub header: usize,
     pub thumbnails: usize,
+    pub asset_registry: usize,
     pub names: Table,
     pub imports: Table,
     pub exports: Table,
 }
 
 impl FPackageFileSummary {
+    /// Skip native version records and locate the embedded asset registry in this header.
+    fn registry(ar: &mut FArchive<'_>, ue5: i32, flags: u32) -> Result<usize, String> {
+        let hierarchy = 8 * usize::from(ue5 >= 1018);
+        let identifiers = 16 * (usize::from(ue5 < 1016) + usize::from(flags & 0x80000000 == 0));
+        ar.take(hierarchy + identifiers)
+            .map_err(|e| format!("Package identifiers failed: {e}"))?;
+        let count = ar
+            .count("generations")
+            .map_err(|e| format!("Invalid generation count: {e}"))?;
+        ar.take(count * 8)
+            .map_err(|e| format!("Generation entries failed: {e}"))?;
+        for version in ["saved", "compatible"] {
+            ar.take(10)
+                .map_err(|e| format!("Missing {version} engine version: {e}"))?;
+            ar.string()
+                .map_err(|e| format!("Invalid {version} branch: {e}"))?;
+        }
+        ar.take(4)
+            .map_err(|e| format!("Compression flags failed: {e}"))?;
+        if ar
+            .count("compressed chunks")
+            .map_err(|e| format!("Chunk table failed: {e}"))?
+            != 0
+        {
+            return Err("Legacy compressed chunks are unsupported".into());
+        }
+        ar.take(4)
+            .map_err(|e| format!("Package source failed: {e}"))?;
+        let extra = ar
+            .count("additional packages")
+            .map_err(|e| format!("Additional package count failed: {e}"))?;
+        for i in 0..extra {
+            ar.string()
+                .map_err(|e| format!("Additional package {i} failed: {e}"))?;
+        }
+        ar.count("asset registry offset")
+            .map_err(|e| format!("Asset registry offset failed: {e}"))
+    }
+
     /// Parse versioned UE editor package summaries through the import table.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let mut ar = FArchive::new(bytes);
@@ -125,6 +165,11 @@ impl FPackageFileSummary {
         if thumbnails > header {
             return Err("Thumbnail index outside header".into());
         }
+        let asset_registry = Self::registry(&mut ar, ue5, flags)
+            .map_err(|e| format!("Registry location failed: {e}"))?;
+        if asset_registry > header {
+            return Err("Asset registry outside header".into());
+        }
         if ar.position > header {
             return Err("Summary extends past header".into());
         }
@@ -136,6 +181,7 @@ impl FPackageFileSummary {
             flags_offset,
             header,
             thumbnails,
+            asset_registry,
             names,
             imports,
             exports,

@@ -1,11 +1,15 @@
 #[path = "../Serialization/Archive.rs"]
 pub mod archive;
+#[path = "../../Private/Misc/Base64.rs"]
+pub mod base64;
 #[path = "../../Private/Misc/ConfigCacheIni.rs"]
 pub mod config;
 #[path = "IntPoint.rs"]
 mod int_point;
 #[path = "../../Private/Misc/ObjectThumbnail.rs"]
 pub mod thumbnail;
+#[path = "TransformNonVectorized.rs"]
+pub mod transform;
 pub use int_point::FIntPoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

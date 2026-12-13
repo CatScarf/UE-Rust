@@ -8,6 +8,8 @@ use std::{env, path::PathBuf};
 struct Options {
     capture: Option<PathBuf>,
     project: Option<PathBuf>,
+    map: Option<String>,
+    actor: Option<String>,
     exit_after_frame: bool,
     diagnostic: bool,
 }
@@ -20,6 +22,12 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--map" if options.map.is_none() => {
+                    options.map = Some(args.next().ok_or("Missing map package")?)
+                }
+                "--select-actor" if options.actor.is_none() => {
+                    options.actor = Some(args.next().ok_or("Missing actor label")?)
+                }
                 "--project" if options.project.is_none() => {
                     options.project =
                         Some(PathBuf::from(args.next().ok_or("Missing project path")?))
@@ -34,6 +42,9 @@ impl Options {
                 "--exit-after-frame" => options.exit_after_frame = true,
                 _ => return Err(format!("Unknown editor argument {arg}")),
             }
+        }
+        if options.map.is_some() && options.project.is_none() {
+            return Err("--map requires a project".into());
         }
         Ok(options)
     }
@@ -61,13 +72,18 @@ impl EditorWindow {
         let mut editor = SLevelEditor::new("D3D12".into());
         if let Some(path) = &options.project {
             editor
-                .open_project(path)
+                .open_project(path, options.map.as_deref())
                 .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
-            tracing::info!(
-                ?path,
-                count = editor.assets().len(),
-                "Indexed project packages"
-            );
+            tracing::info!(?path,count=editor.assets().len(),map=?editor.world.map_name,actors=editor.world.actors.len(),"Indexed project packages");
+        }
+        if let Some(label) = &options.actor {
+            let i = editor
+                .world
+                .actors
+                .iter()
+                .position(|a| a.label == *label)
+                .ok_or_else(|| format!("Unknown actor {label}"))?;
+            editor.select_actor(Some(i));
         }
         let pointer = Point { x: -1, y: -1 };
         let canvas = editor.paint(1920, 1080, pointer);
@@ -176,9 +192,22 @@ impl EditorWindow {
                 }
                 self.pointer = Point { x, y };
             }
-            Event::Wheel(n) => self.editor.zoom(n),
+            Event::Wheel(n) => {
+                let bounds = self.canvas.draw.bounds;
+                let view = self.editor.view(bounds.width(), bounds.height());
+                if view.rect.contains(self.pointer) {
+                    self.editor.zoom(n);
+                } else if self.pointer.x >= view.rect.max.x + 4
+                    && self.pointer.y >= 98
+                    && self.pointer.y < 98 + ((bounds.height() - 132) * 2 / 5).max(180)
+                {
+                    self.editor
+                        .execute(Action::OutlinerScroll((-n.signum() * 3.) as i32));
+                }
+            }
             Event::Key(27) if self.editor.preview => self.editor.execute(Action::Preview),
             Event::Key(27) => self.editor.execute(Action::Dismiss),
+            Event::Key(70) => self.editor.execute(Action::FrameSelection),
             Event::Key(46) => self.editor.execute(Action::Remove),
             Event::Key(122) => self.editor.execute(Action::Preview),
             Event::Key(_) => {}

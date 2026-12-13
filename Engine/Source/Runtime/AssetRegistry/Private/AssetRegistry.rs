@@ -1,4 +1,7 @@
+#[path = "PackageReader.rs"]
+mod reader;
 use core_uobject::package::FPackage;
+pub use reader::{FAssetDataTagMap, FPackageReader};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -10,6 +13,7 @@ pub struct FAssetData {
     pub package_name: String,
     pub name: String,
     pub class: String,
+    pub records: Vec<FAssetDataTagMap>,
     pub thumbnail: Option<std::sync::Arc<ue_core::thumbnail::FObjectThumbnail>>,
     pub names: usize,
     pub imports: usize,
@@ -65,6 +69,8 @@ impl FAssetData {
             _ => None,
         };
         let name = asset.map_or_else(|| stem.to_owned(), |a| a.name.clone());
+        let records = FPackageReader::records(&bytes, &package.summary)
+            .map_err(|e| format!("{} registry failed: {e}", path.display()))?;
         let thumbnail = ue_core::thumbnail::FObjectThumbnail::find(
             &bytes[..package.summary.header],
             package.summary.thumbnails,
@@ -77,6 +83,7 @@ impl FAssetData {
             package_name: package.summary.name,
             name,
             thumbnail,
+            records,
             class: class.unwrap_or_else(|| "Package".into()),
             names: package.names.0.len(),
             imports: package.imports.len(),

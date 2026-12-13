@@ -41,7 +41,13 @@ impl SLevelEditor {
         }
         ui.draw.fill(Rect::new(48, 28, 282, 57), PANEL);
         ui.draw.text(61, 49, "◆", 14, 0xe7a453);
-        ui.draw.text(87, 49, "Untitled", 14, 0xeeeeee);
+        ui.draw.text(
+            87,
+            49,
+            self.world.map_name.as_deref().unwrap_or("Untitled"),
+            14,
+            0xeeeeee,
+        );
         ui.draw.fill(Rect::new(0, 56, w, 94), PANEL);
         self.tools(ui, w);
         self.viewport_bar(ui, right);
@@ -50,13 +56,23 @@ impl SLevelEditor {
     /// Expose object creation, editing, and preview actions.
     fn tools(&self, ui: &mut Canvas, w: i32) {
         let mut x = 8;
-        for (label, width, cmd) in [
-            ("+   Add   ▾", 97, Action::Menu(6)),
-            ("Content Drawer", 130, Action::Drawer),
-            ("Duplicate", 94, Action::Duplicate),
-            ("Delete", 74, Action::Remove),
-            ("Reset View", 104, Action::ResetView),
-        ] {
+        let commands: &[(&str, i32, Action)] = if self.session.is_some() {
+            &[
+                ("←   Return to Level", 147, Action::ReturnToLevel),
+                ("Content Drawer", 130, Action::Drawer),
+                ("Frame Selected    F", 148, Action::FrameSelection),
+                ("Reset View", 104, Action::ResetView),
+            ]
+        } else {
+            &[
+                ("+   Add   ▾", 97, Action::Menu(6)),
+                ("Content Drawer", 130, Action::Drawer),
+                ("Duplicate", 94, Action::Duplicate),
+                ("Delete", 74, Action::Remove),
+                ("Reset View", 104, Action::ResetView),
+            ]
+        };
+        for &(label, width, cmd) in commands {
             ui.button(Rect::new(x, 60, x + width, 90), label, cmd, false);
             x += width + 3;
             ui.draw.fill(Rect::new(x, 64, x + 1, 86), 0x424242);
@@ -81,6 +97,21 @@ impl SLevelEditor {
 
     /// Draw floating controls over the live viewport.
     fn viewport_bar(&self, ui: &mut Canvas, right: i32) {
+        if let Some(partition) = &self.world.partition {
+            let area = Rect::new(300, 108, 579, 135);
+            let label = if partition.runtime_bounds {
+                "Runtime"
+            } else {
+                "Editor"
+            };
+            ui.draw.fill(area, 0x262b30);
+            ui.button(
+                area,
+                &format!("World Partition    /    {label} Bounds    ⇄"),
+                Action::SwitchBounds,
+                false,
+            );
+        }
         for (x, w, label, cmd) in [
             (14, 110, "Perspective  ▾", Action::Menu(7)),
             (
@@ -120,6 +151,11 @@ impl SLevelEditor {
         };
         let items: &[(&str, Action)] = match n {
             0 => &[("New Level", Action::New), ("Exit", Action::Exit)],
+            1 if self.session.is_some() => &[
+                ("Frame Selected", Action::FrameSelection),
+                ("Return to Level", Action::ReturnToLevel),
+            ],
+            4 if self.session.is_some() => &[("Return to Level", Action::ReturnToLevel)],
             1 => &[("Duplicate", Action::Duplicate), ("Delete", Action::Remove)],
             2 => &[
                 ("Content Drawer", Action::Drawer),
@@ -174,10 +210,19 @@ impl SLevelEditor {
             Action::Drawer,
             false,
         );
+        if let Some(error) = &self.error {
+            ui.draw.text(184, y + 20, error, 13, 0xff9966);
+            return;
+        }
+        let mode = if self.session.is_some() {
+            "Read-only bounds    •    F to frame selection"
+        } else {
+            "Delete to remove"
+        };
         ui.draw.text(
             184,
             y + 20,
-            "Drag to orbit    •    Wheel to zoom    •    Delete to remove",
+            format!("Drag to orbit    •    Wheel to zoom    •    {mode}"),
             13,
             MUTED,
         );

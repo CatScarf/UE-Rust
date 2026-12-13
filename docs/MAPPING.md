@@ -30,5 +30,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/CoreUObject/Private/UObject/{PackageFileSummary,ObjectResource,PackageTrailer,SavePackage2}.cpp` | Matching Rust stems under CoreUObject | Separate format readers and writer | The existing crate root exposes these modules. |
 | `Runtime/{Projects/Private/ProjectDescriptor,AssetRegistry/Private/AssetRegistry,ImageWrapper/Private/ImageWrapperModule}.cpp` | Matching paths with `.rs` extension | Separate crates | Descriptor JSON, package indexing and thumbnail decoding remain independent of the editor window. |
 | `Programs/UnrealBuildTool/Modes/QueryMode.cs` | Same path with `.rs` extension | UBT query dispatch | The inspect command exposes native file checks and save-as operations. |
+| `Runtime/Core/Private/Misc/Base64.cpp`, `Runtime/Core/Public/Math/TransformNonVectorized.h` | Matching Rust stems under Core | Shared primitive types | Standard Base64 and double-precision transforms used by descriptor readers. |
+| `Runtime/AssetRegistry/Private/PackageReader.cpp` | Same path with `.rs` extension | Embedded registry reader | Object paths, classes and tag maps from the package header. |
+| `Runtime/Engine/Private/WorldPartition/{WorldPartition,WorldPartitionActorDesc,WorldPartitionActorDescArchive}.cpp` | Matching Rust stems under WorldPartition | Engine submodules | Descriptor archive, custom version gates, relative bounds and attachment resolution. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

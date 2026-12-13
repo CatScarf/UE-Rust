@@ -39,6 +39,27 @@ impl FSceneView {
         }
     }
 
+    /// Fit every corner of a world box inside the orbit camera with room for viewport controls.
+    pub fn frame(&mut self, center: [f32; 3], size: [f32; 3]) {
+        let w = self.rect.width().max(1) as f32;
+        let h = self.rect.height().max(1) as f32;
+        self.center = [
+            self.rect.min.x as f32 + w * 0.5,
+            self.rect.min.y as f32 + h * 0.52,
+        ];
+        let mut distance = 10_f32;
+        for corner in 0..8 {
+            let dot = |axis: [f32; 3]| {
+                (0..3)
+                    .map(|i| axis[i] * size[i] * if corner & (1 << i) == 0 { -0.5 } else { 0.5 })
+                    .sum::<f32>()
+            };
+            let required = (dot(self.right).abs() / w).max(dot(self.up).abs() / h);
+            distance = distance.max(2.05 * w * required - dot(self.forward) + 2.);
+        }
+        self.origin = std::array::from_fn(|i| center[i] - distance * self.forward[i]);
+    }
+
     /// Project a point through the same basis used by the GPU.
     pub fn project(&self, p: [f32; 3]) -> Option<FIntPoint> {
         let dot = |d: [f32; 3]| (0..3).map(|i| (p[i] - self.origin[i]) * d[i]).sum::<f32>();
@@ -56,7 +77,7 @@ impl FSceneView {
 
     /// Intersect the three slabs of one world-space box.
     fn distance(&self, actor: &AActor, ray: [f32; 3]) -> Option<f32> {
-        let mut near = 0.001_f32;
+        let mut near = f32::NEG_INFINITY;
         let mut far = f32::INFINITY;
         for (i, &d) in ray.iter().enumerate() {
             let center = actor.location[i] - self.origin[i];
@@ -72,7 +93,7 @@ impl FSceneView {
             near = near.max(a.min(b));
             far = far.min(a.max(b));
         }
-        (near <= far).then_some(near)
+        (near > 0.001 && near <= far).then_some(near)
     }
 
     /// Pick the closest visible actor through a physical pixel center.

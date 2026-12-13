@@ -1,3 +1,4 @@
+mod partition;
 use level_editor::{Action, SLevelEditor};
 use ue_core::FIntPoint;
 
@@ -48,6 +49,7 @@ fn main() -> Result<(), String> {
     assert!(editor.preview);
     let full = editor.paint(960, 600, point);
     assert!(full.at(FIntPoint { x: 25, y: 20 }) == Some(Action::Preview));
+    partition::run().map_err(|e| format!("Partition preview: {e}"))?;
     browser().map_err(|e| format!("Content Browser: {e}"))
 }
 
@@ -61,6 +63,7 @@ fn browser() -> Result<(), String> {
             name: format!("Map{index}"),
             package_name: format!("/Game/Map{index}"),
             class: "World".into(),
+            records: Vec::new(),
             thumbnail: None,
             names: 1,
             imports: 2,

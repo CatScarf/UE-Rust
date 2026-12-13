@@ -124,25 +124,13 @@ impl EditorWindow {
             }
             tracing::info!(?path,count=editor.assets().len(),map=?editor.world.map_name,actors=editor.world.actors.len(),"Indexed project packages");
         }
-        if window.is_remote_session() {
-            let mut settings = Vec::new();
-            if let Some(engine) = std::env::var_os("UE_ENGINE_DIR").filter(|p| !p.is_empty()) {
-                let engine = std::path::PathBuf::from(engine);
-                settings.push(engine.join("Config/BaseEditorSettings.ini"));
-                settings.push(engine.join("Saved/Config/WindowsEditor/EditorSettings.ini"));
-            }
-            if let Some(dir) = options.project.as_deref().and_then(|p| p.parent()) {
-                settings.push(dir.join("Config/DefaultEditorSettings.ini"));
-                settings.push(dir.join("Saved/Config/WindowsEditor/EditorSettings.ini"));
-            }
-            editor
-                .apply_remote_settings(settings)
-                .map_err(|e| format!("Apply remote desktop performance settings: {e}"))?;
-            tracing::info!(
-                locked = editor.realtime_overridden(),
-                "Applied remote desktop viewport settings"
-            );
-        }
+        editor
+            .apply_performance_settings(window.is_remote_session(), options.project.as_deref())
+            .map_err(|e| format!("Apply viewport settings: {e}"))?;
+        tracing::info!(
+            locked = editor.realtime_overridden(),
+            "Applied viewport performance settings"
+        );
         if let Some(mode) = options
             .mode
             .or_else(|| editor.world.partition.as_ref().map(|_| EMeshView::Source))
@@ -234,6 +222,8 @@ impl EditorWindow {
         let slate_time = start.elapsed();
         let mut view = self.editor.view(width, height);
         view.rect = transform.rect(view.rect);
+        self.editor
+            .configure_resolution(&mut view, transform.scale());
         view.center = view.center.map(|x| x * transform.scale());
         view.focal *= transform.scale();
         if let Some(preview) = &mut view.material_preview {
@@ -255,7 +245,7 @@ impl EditorWindow {
         if options.diagnostic
             && (options.capture.is_some() || self.presented_frames.is_multiple_of(10))
         {
-            tracing::info!(frame=self.presented_frames,slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,readback=options.capture.is_some(),"Frame timings");
+            tracing::info!(frame=self.presented_frames,primary=?view.primary_extent(),slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,readback=options.capture.is_some(),"Frame timings");
         }
         if let Some(path) = options.capture.take() {
             if (w, h) != (1920, 1080) || (!options.diagnostic && window.dpi() != 96) {
@@ -462,6 +452,10 @@ impl EditorWindow {
                         | Action::Axis(_)
                         | Action::Scrub(..)),
                     ) => {
+                        if axis == Action::ScreenPercentage {
+                            self.editor
+                                .begin_resolution_drag(self.canvas.draw.bounds, transform);
+                        }
                         self.editor.begin_axis();
                         self.axis = Some(axis);
                     }

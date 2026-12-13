@@ -4,6 +4,8 @@ pub mod actor_folder;
 pub mod billboard;
 #[path = "BookMark.rs"]
 mod bookmark;
+#[path = "../../Private/LegacyScreenPercentageDriver.rs"]
+pub mod screen_percentage;
 pub use bookmark::UBookMark;
 #[path = "../../Private/Components/DirectionalLightComponent.rs"]
 pub mod directional_light;

@@ -990,6 +990,113 @@ impl SLevelEditor {
         SMenuEntryBlock::popup(ui, origin, Action::Dismiss, &[(title, entries)]);
     }
 
+    /// Report the same physical view size and resolution fraction submitted to the renderer.
+    fn resolution_summary(&self, ui: &Canvas) -> Vec<SMenuEntryBlock<Action>> {
+        use ue_engine::screen_percentage::EScreenPercentageMode as Mode;
+        let bounds = ui.draw.bounds;
+        let mut view = self.view(bounds.width(), bounds.height());
+        view.rect = ui.transform.rect(view.rect);
+        self.configure_resolution(&mut view, ui.transform.scale());
+        let [x, y] = view.primary_extent();
+        let (w, h) = (view.rect.width(), view.rect.height());
+        let realtime = self.realtime();
+        let index = usize::from(realtime);
+        let ns = "UnrealEdViewportToolbar";
+        let supported = self.supports_resolution_fraction();
+        let manual = self.camera.preview_resolution;
+        let percentage = if !supported {
+            100.
+        } else {
+            view.resolution_fraction
+                .map_or(view.screen_percentage as f32, |v| 100. * v)
+        };
+        let (key, fallback) = if !supported {
+            (
+                "ScreenPercentage_SettingSource_UnsupportedByViewMode",
+                "Unsupported by View mode",
+            )
+        } else if manual {
+            (
+                "ScreenPercentage_SettingSource_ViewportOverride",
+                "Viewport Override",
+            )
+        } else if self.resolution.preference[index] {
+            (
+                "ScreenPercentage_SettingSource_EditorPreferences",
+                "Editor Preferences",
+            )
+        } else {
+            (
+                "ScreenPercentage_SettingSource_ProjectSettigns",
+                "Project Settings",
+            )
+        };
+        let source = FText::localized(ns, key, fallback);
+        let mode = if manual || !supported {
+            Mode::Manual
+        } else {
+            self.resolution.mode[index]
+        };
+        let setting = match mode {
+            Mode::Manual => FText::localized(ns, "ScreenPercentage_Setting_Manual", "Manual"),
+            Mode::BasedOnDPIScale => FText::localized(
+                ns,
+                "ScreenPercentage_Setting_BasedOnDPIScale",
+                "Based on OS's DPI scale",
+            ),
+            Mode::BasedOnDisplayResolution => FText::localized(
+                ns,
+                "ScreenPercentage_Setting_BasedOnDisplayResolution",
+                "Based on display resolution",
+            ),
+        };
+        let viewport = if realtime {
+            FText::localized(
+                "UObjectDisplayNames",
+                "EViewStatusForScreenPercentage.Desktop",
+                "Desktop Rendered",
+            )
+        } else {
+            FText::localized(
+                "UObjectDisplayNames",
+                "EViewStatusForScreenPercentage.NonRealtime",
+                "Non-Realtime",
+            )
+        };
+        [
+            FText::localized(
+                ns,
+                "ScreenPercentageCurrent_Display",
+                "Current Screen Percentage: {CurrentScreenPercentage}",
+            )
+            .replace("{CurrentScreenPercentage}", &format!("{percentage:.1}")),
+            FText::localized(
+                ns,
+                "ScreenPercentageResolutions",
+                "Resolution: {ResolutionFromTo}",
+            )
+            .replace("{ResolutionFromTo}", &format!("{x}x{y} -> {w}x{h}")),
+            FText::localized(
+                ns,
+                "ScreenPercentageActiveViewport",
+                "Active Viewport: {ViewportMode}",
+            )
+            .replace("{ViewportMode}", viewport),
+            FText::localized(ns, "ScreenPercentageSetFrom", "Set From: {SettingSource}")
+                .replace("{SettingSource}", source),
+            FText::localized(ns, "ScreenPercentageSetting", "Setting: {Setting}")
+                .replace("{Setting}", setting),
+        ]
+        .into_iter()
+        .map(|label| SMenuEntryBlock {
+            label,
+            kind: Entry::Summary,
+            command: Action::Dismiss,
+            submenu: None,
+        })
+        .collect()
+    }
+
     /// Route drop-down choices through the same editor command handlers.
     pub(super) fn popup(&self, ui: &mut Canvas, n: usize) {
         let nested = self.menu != Some(n);
@@ -1142,13 +1249,37 @@ impl SLevelEditor {
                 entries.push(SMenuEntryBlock {
                     label: FText::localized(ns, "ScreenPercentage", "Screen Percentage").to_owned(),
                     command: Action::ScreenPercentage,
-                    kind: Entry::Numeric(self.camera.screen_percentage as f32),
+                    kind: Entry::Integer(self.camera.screen_percentage.unwrap_or_else(|| {
+                        let b = ui.draw.bounds;
+                        let rect = ui
+                            .transform
+                            .rect(self.layout.geometry(b.width(), b.height()).viewport);
+                        (self.resolution.resolve(
+                            [rect.width(), rect.height()],
+                            ui.transform.scale(),
+                            self.realtime(),
+                        ) * 100.)
+                            .round() as u32
+                    })),
                     submenu: None,
                 });
             }
             let title =
                 FText::localized(ns, "ScreenPercentage_ViewportOverride", "Viewport Override");
-            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[(title, entries)]);
+            let mut summary = self.resolution_summary(ui);
+            summary.push(SMenuEntryBlock {
+                label: title.to_owned(),
+                command: Action::Dismiss,
+                kind: Entry::Heading,
+                submenu: None,
+            });
+            summary.extend(entries);
+            SMenuEntryBlock::popup(
+                ui,
+                anchor,
+                Action::Dismiss,
+                &[(FText::localized(ns, "Summary", "Summary"), summary)],
+            );
             return;
         }
         if n == 25 {

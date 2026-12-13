@@ -2,6 +2,35 @@ mod collision;
 mod compression;
 mod culling;
 mod light;
+
+/// Cover native resolution budgets, aspect ratios and layered user preferences.
+fn screen_percentage() -> Result<(), String> {
+    use ue_core::config::FConfigFile;
+    use ue_engine::screen_percentage::FStaticResolutionFractionHeuristic;
+    let mut driver = FStaticResolutionFractionHeuristic::default();
+    assert_eq!(driver.resolve([1280, 720], 2., false), 1.);
+    assert_eq!(driver.resolve([2560, 1440], 2., false), 0.5);
+    assert_eq!(driver.resolve([3840, 2160], 1., true), 0.5);
+    assert!((driver.resolve([7680, 4320], 1., true) - 1. / 3.).abs() < 1e-6);
+    let scale = driver.resolve([1920, 1080], 1., true);
+    assert!(scale > 0.5 && scale < 1.);
+    assert_eq!(driver.resolve([1080, 1920], 1., true), scale);
+    let project=FConfigFile::parse(b"[/Script/UnrealEd.EditorPerformanceProjectSettings]\nNonRealtimeScreenPercentageMode=Manual\nManualScreenPercentage=75\n").map_err(|e|format!("Parse project scale: {e}"))?;
+    driver
+        .apply_settings(&[project], false)
+        .map_err(|e| format!("Load project scale: {e}"))?;
+    assert_eq!(driver.resolve([1920, 1080], 2., false), 0.75);
+    let user=FConfigFile::parse(b"[/Script/UnrealEd.EditorPerformanceSettings]\nNonRealtimeScreenPercentageMode=ProjectDefault\nManualScreenPercentage=50\nbOverrideManualScreenPercentage=True\n").map_err(|e|format!("Parse user scale: {e}"))?;
+    driver
+        .apply_settings(&[user], true)
+        .map_err(|e| format!("Load user scale: {e}"))?;
+    assert_eq!(driver.resolve([1920, 1080], 2., false), 2. / 3.);
+    let curve = FConfigFile::parse(b"[Rendering.AutoScreenPercentage]\nMidDisplayResolution=720\n")
+        .map_err(|e| format!("Parse invalid curve: {e}"))?;
+    assert!(driver.apply_curve(&curve).is_err());
+    assert_eq!(driver.resolve([1920, 1080], 1., true), scale);
+    Ok(())
+}
 mod localization;
 mod material;
 mod mesh;
@@ -343,6 +372,12 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Material overrides failed: {e}"))?;
     check("native material graph", material::graph)
         .map_err(|e| format!("Material graph failed: {e}"))?;
+    let mut resolution_result = Ok(());
+    check("screen percentage", || {
+        resolution_result = screen_percentage()
+    })
+    .map_err(|e| format!("Time resolution fraction: {e}"))?;
+    resolution_result.map_err(|e| format!("Resolution fraction failed: {e}"))?;
     check("film curve", light::film).map_err(|e| format!("Film curve failed: {e}"))?;
     check("sky irradiance", light::sky_light).map_err(|e| format!("Sky irradiance failed: {e}"))?;
     check("directional light", light::component)

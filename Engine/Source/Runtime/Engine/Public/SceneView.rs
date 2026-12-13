@@ -12,6 +12,7 @@ pub struct FMaterialPreview {
 #[derive(Clone)]
 pub struct FSceneView {
     pub screen_percentage: u32,
+    pub resolution_fraction: Option<f32>,
     pub post_process: crate::FPostProcessSettings,
     pub preview_program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
     pub surface_override: Option<crate::material_input::FMaterialInputs>,
@@ -43,6 +44,10 @@ impl FSceneView {
         let percent = if self.mesh_edges || self.mode == crate::EViewModeIndex::VisualizeBuffer {
             100
         } else {
+            if let Some(scale) = self.resolution_fraction {
+                return [self.rect.width(), self.rect.height()]
+                    .map(|n| (n.max(0) as f32 * scale.clamp(0.25, 2.)).ceil() as u32);
+            }
             self.screen_percentage.clamp(25, 200)
         };
         [self.rect.width(), self.rect.height()]
@@ -65,6 +70,7 @@ impl FSceneView {
         ];
         Self {
             screen_percentage: 100,
+            resolution_fraction: None,
             post_process: Default::default(),
             preview_program: None,
             surface_override: None,

@@ -250,7 +250,18 @@ pub fn run() -> Result<(), String> {
         .ok_or("Missing screen percentage spin box")?;
     assert!(input.at(spin.min) == Some(Action::ScreenPercentage));
     let native = editor.view(1920, 1080);
-    editor.adjust_screen_percentage(-50);
+    let dpi = slate_core::FSlateLayoutTransform::new(144)
+        .map_err(|e| format!("Scale viewport test: {e}"))?;
+    let mut display = native.clone();
+    display.rect = dpi.rect(display.rect);
+    editor.configure_resolution(&mut display, dpi.scale());
+    let initial = (display
+        .resolution_fraction
+        .ok_or("No initial automatic scale")?
+        * 100.)
+        .round() as i32;
+    editor.begin_resolution_drag(input.draw.bounds, dpi);
+    editor.adjust_screen_percentage(50 - initial);
     editor.execute(Action::ResetView);
     let scaled = editor.view(1920, 1080);
     assert_eq!(scaled.screen_percentage, 50);

@@ -174,6 +174,7 @@ pub struct SLevelEditor {
     pub backend: String,
     project: Option<String>,
     settings: Option<std::path::PathBuf>,
+    resolution: ue_engine::screen_percentage::FStaticResolutionFractionHeuristic,
     remote_realtime_override: bool,
     grids: ULevelEditorViewportSettings,
     mounts: Option<game_project_generation::UTemplateProjectDefs>,
@@ -225,6 +226,7 @@ impl SLevelEditor {
             backend,
             project: None,
             settings: None,
+            resolution: Default::default(),
             remote_realtime_override: false,
             grids: Default::default(),
             mounts: None,
@@ -1525,20 +1527,57 @@ impl SLevelEditor {
         self.camera.widget.begin();
     }
 
-    /// Load the ordered editor settings layers for a remote session.
-    pub fn apply_remote_settings(
+    /// Resolve performance settings in native engine, project and user order.
+    pub fn apply_performance_settings(
         &mut self,
-        settings: Vec<std::path::PathBuf>,
+        remote: bool,
+        project: Option<&std::path::Path>,
     ) -> Result<(), String> {
         let mut layers = Vec::new();
-        for path in settings {
+        let mut settings = Vec::new();
+        let mut defaults = Vec::new();
+        let mut curves = Vec::new();
+        if let Some(engine) = std::env::var_os("UE_ENGINE_DIR").filter(|p| !p.is_empty()) {
+            let engine = std::path::PathBuf::from(engine);
+            curves.push(engine.join("Config/BaseEngine.ini"));
+            defaults.push(engine.join("Config/BaseEditor.ini"));
+            settings.push(engine.join("Config/BaseEditorSettings.ini"));
+            settings.push(engine.join("Saved/Config/WindowsEditor/EditorSettings.ini"));
+        }
+        if let Some(dir) = project.and_then(|path| path.parent()) {
+            curves.push(dir.join("Config/DefaultEngine.ini"));
+            defaults.push(dir.join("Config/DefaultEditor.ini"));
+            settings.push(dir.join("Config/DefaultEditorSettings.ini"));
+            settings.push(dir.join("Saved/Config/WindowsEditor/EditorSettings.ini"));
+        }
+        let mut resolution =
+            ue_engine::screen_percentage::FStaticResolutionFractionHeuristic::default();
+        for path in curves {
+            if let Some(config) = ue_core::config::FConfigFile::optional(&path)
+                .map_err(|e| format!("Read {}: {e}", path.display()))?
+            {
+                resolution.apply_curve(&config).map_err(|e| {
+                    format!(
+                        "Load automatic viewport resolution from {}: {e}",
+                        path.display()
+                    )
+                })?;
+            }
+        }
+        for path in defaults.into_iter().chain(settings) {
             if let Some(file) = ue_core::config::FConfigFile::optional(&path)
                 .map_err(|e| format!("Read performance settings {}: {e}", path.display()))?
             {
                 layers.push(file);
             }
         }
-        self.set_remote_session(true, &layers);
+        for user in [false, true] {
+            resolution
+                .apply_settings(&layers, user)
+                .map_err(|e| format!("Load viewport performance settings: {e}"))?;
+        }
+        self.resolution = resolution;
+        self.set_remote_session(remote, &layers);
         Ok(())
     }
 
@@ -1567,20 +1606,54 @@ impl SLevelEditor {
         self.camera.realtime && !self.realtime_overridden()
     }
 
+    /// Resolve the automatic scale only after Slate has converted the rectangle to device pixels.
+    pub fn configure_resolution(&self, view: &mut ue_engine::FSceneView, dpi: f32) {
+        view.resolution_fraction = ((!self.camera.preview_resolution
+            || self.camera.screen_percentage.is_none())
+            && self.supports_resolution_fraction())
+        .then(|| {
+            self.resolution.resolve(
+                [view.rect.width(), view.rect.height()],
+                dpi,
+                self.realtime(),
+            )
+        });
+    }
+
     /// Buffer inspection and mesh edges require a native pixel grid.
     pub fn supports_resolution_fraction(&self) -> bool {
         !self.camera.flags.mesh_edges
             && self.camera.mode != ue_engine::EViewModeIndex::VisualizeBuffer
     }
 
+    /// Start the first drag from the effective automatic percentage of this viewport.
+    pub fn begin_resolution_drag(
+        &mut self,
+        bounds: Rect,
+        transform: slate_core::FSlateLayoutTransform,
+    ) {
+        if self.camera.screen_percentage.is_none()
+            && self.camera.preview_resolution
+            && self.supports_resolution_fraction()
+        {
+            let mut view = self.view(bounds.width(), bounds.height());
+            view.rect = transform.rect(view.rect);
+            self.configure_resolution(&mut view, transform.scale());
+            self.camera.screen_percentage =
+                view.resolution_fraction.map(|v| (v * 100.).round() as u32);
+        }
+    }
+
     /// Scrub the viewport override within the scene view resolution limits.
     pub fn adjust_screen_percentage(&mut self, dx: i32) {
         if self.camera.preview_resolution && self.supports_resolution_fraction() {
-            self.camera.screen_percentage = self
-                .camera
-                .screen_percentage
-                .saturating_add_signed(dx)
-                .clamp(25, 200);
+            self.camera.screen_percentage = Some(
+                self.camera
+                    .screen_percentage
+                    .unwrap_or(100)
+                    .saturating_add_signed(dx)
+                    .clamp(25, 200),
+            );
         }
     }
 

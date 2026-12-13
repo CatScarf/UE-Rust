@@ -9,6 +9,9 @@ pub enum EUserInterfaceActionType {
     DisabledToggle(bool),
     RadioButton(bool),
     Numeric(f32),
+    Integer(u32),
+    Heading,
+    Summary,
 }
 
 pub struct SMenuEntryBlock<A> {
@@ -36,11 +39,31 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
         mark.padding.left = 2;
         mark.padding.right = 8;
         mark.vertical = Align::Center;
+        let heading = matches!(self.kind, EUserInterfaceActionType::Heading);
         let (w, h, _) = ui
             .transform
-            .measure(&self.label, FSlateFontInfo::NORMAL)
+            .measure(
+                &self.label,
+                if heading {
+                    Self::HEADING
+                } else {
+                    FSlateFontInfo::NORMAL
+                },
+            )
             .unwrap_or((self.label.chars().count() as i32 * 8, 16, 0));
-        if matches!(self.kind, EUserInterfaceActionType::Numeric(_)) {
+        if heading || matches!(self.kind, EUserInterfaceActionType::Summary) {
+            let mut slot = Slot::auto(w, h);
+            slot.padding = if heading {
+                FMargin::symmetric(12, 6)
+            } else {
+                FMargin::symmetric(26, 3)
+            };
+            return [slot, Slot::auto(0, 0), Slot::auto(0, 0)];
+        }
+        if matches!(
+            self.kind,
+            EUserInterfaceActionType::Numeric(_) | EUserInterfaceActionType::Integer(_)
+        ) {
             let mut label = Slot::auto(w, h);
             label.padding.left = 2;
             label.padding.right = 3;
@@ -64,7 +87,11 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
         let center = rect.min.x + rect.width() / 2;
         let mid = rect.min.y + rect.height() / 2;
         match self.kind {
-            EUserInterfaceActionType::Button | EUserInterfaceActionType::Numeric(_) => {}
+            EUserInterfaceActionType::Button
+            | EUserInterfaceActionType::Numeric(_)
+            | EUserInterfaceActionType::Integer(_)
+            | EUserInterfaceActionType::Heading
+            | EUserInterfaceActionType::Summary => {}
             EUserInterfaceActionType::ToggleButton(on)
             | EUserInterfaceActionType::DisabledToggle(on) => {
                 ui.draw.rounded(rect, Style::HOVER, 3);
@@ -89,7 +116,32 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
 
     /// Give the submenu arrow a separate hit target from its toggle.
     pub fn paint(&self, ui: &mut SCanvas<A>, row: Rect) {
-        if let EUserInterfaceActionType::Numeric(value) = self.kind {
+        use EUserInterfaceActionType as Kind;
+        if matches!(self.kind, Kind::Summary | Kind::Heading) {
+            let heading = matches!(self.kind, Kind::Heading);
+            let slot = self.slots(ui)[0];
+            ui.label(
+                slot.padding.inset(row),
+                &self.label,
+                if heading {
+                    Self::HEADING
+                } else {
+                    FSlateFontInfo::NORMAL
+                },
+                if heading {
+                    crate::MUTED
+                } else {
+                    Style::FOREGROUND
+                },
+            );
+            return;
+        }
+        let number = match self.kind {
+            Kind::Numeric(value) => Some(format!("{value:.1}")),
+            Kind::Integer(value) => Some(value.to_string()),
+            _ => None,
+        };
+        if let Some(number) = number {
             let cells =
                 SHorizontalBox::on_arrange_children(Self::PADDING.inset(row), &self.slots(ui));
             ui.label(
@@ -105,7 +157,7 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
             }
             .inset(cells[1]);
             ui.draw.rounded(input, Style::INPUT, 3);
-            ui.button(input, &format!("{value:.1}"), self.command, false);
+            ui.button(input, &number, self.command, false);
             return;
         }
         let disabled = matches!(self.kind, EUserInterfaceActionType::DisabledToggle(_));
@@ -173,7 +225,14 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
             }
             for entry in entries {
                 let size = SHorizontalBox::compute_desired_size(&entry.slots(ui));
-                let pad = Self::PADDING;
+                let pad = if matches!(
+                    entry.kind,
+                    EUserInterfaceActionType::Summary | EUserInterfaceActionType::Heading
+                ) {
+                    FMargin::default()
+                } else {
+                    Self::PADDING
+                };
                 rows.push(Slot::auto(
                     size.x + pad.left + pad.right,
                     size.y + pad.top + pad.bottom,

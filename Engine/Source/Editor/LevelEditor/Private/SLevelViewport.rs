@@ -60,7 +60,7 @@ pub struct Camera {
     pub game_view: bool,
     pub realtime: bool,
     pub preview_resolution: bool,
-    pub screen_percentage: u32,
+    pub screen_percentage: Option<u32>,
     pub flags: ue_engine::FEngineShowFlags,
     pub last_flags: ue_engine::FEngineShowFlags,
     pub widget: super::widget::FWidget,
@@ -103,7 +103,7 @@ impl Default for Camera {
             game_view: false,
             realtime: false,
             preview_resolution: false,
-            screen_percentage: 100,
+            screen_percentage: None,
             flags: ue_engine::FEngineShowFlags::new(true),
             last_flags: ue_engine::FEngineShowFlags::new(false),
             alignment: Default::default(),
@@ -150,8 +150,10 @@ impl Camera {
         view.grid_transform = self.alignment.offset();
         view.grid_size = self.widget.increments[0];
         view.mode = self.mode;
-        if self.preview_resolution {
-            view.screen_percentage = self.screen_percentage;
+        if self.preview_resolution
+            && let Some(percent) = self.screen_percentage
+        {
+            view.screen_percentage = percent;
         }
         view.buffer = self.buffer;
         view.mesh_edges = self.flags.mesh_edges;

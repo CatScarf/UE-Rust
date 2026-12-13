@@ -188,8 +188,17 @@ impl FSceneRenderer {
                 (Some(proxy), Some((light, z))) if terms & 1 != 0 => proxy.capture(light, z),
                 _ => ue_engine::sky_light::FSHVectorRGB3::default(),
             };
-            for rgb in sh.coefficients {
-                data.push(rgb, 0.);
+            let mut capture = [0.; 9];
+            if let Some((light, _)) = sky_light
+                && terms & 1 != 0
+                && atmosphere.is_some()
+            {
+                capture[..3].copy_from_slice(&light.radiance(1., [1.; 3]));
+                capture[3..6].copy_from_slice(&light.radiance(-1., [0.; 3]));
+                capture[6] = f32::from(light.lower_solid);
+            }
+            for (rgb, channel) in sh.coefficients.into_iter().zip(capture) {
+                data.push(rgb, channel);
             }
         }
         for [r, g, b, a] in film {
@@ -403,12 +412,15 @@ impl FSceneRenderer {
                 ue_engine::EViewModeIndex::Lit | ue_engine::EViewModeIndex::LightingOnly
             )
             && world.partition.as_ref().is_some_and(|p| {
-                p.lights.iter().any(|l| {
-                    l.visible
-                        && l.affects_world
-                        && l.intensity > 0.
-                        && l.indirect_lighting_intensity > 0.
-                })
+                p.sky_lights
+                    .iter()
+                    .any(|s| s.visible && s.affects_world && s.captured_scene)
+                    || p.lights.iter().any(|l| {
+                        l.visible
+                            && l.affects_world
+                            && l.intensity > 0.
+                            && l.indirect_lighting_intensity > 0.
+                    })
             });
         let submit = std::time::Instant::now();
         let result = self

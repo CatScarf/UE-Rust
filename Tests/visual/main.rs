@@ -521,6 +521,52 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         samples[3].abs_diff(samples[0]) <= 1,
         "Hidden reflector still contributes: {samples:?}"
     );
+    let scene = world.partition.as_mut().ok_or("Missing sky test scene")?;
+    scene.atmospheres.push(
+        ue_engine::sky_atmosphere::USkyAtmosphereComponent::from_fields(&[], 0)
+            .map_err(|e| format!("Probe atmosphere: {e}"))?,
+    );
+    scene.sky_lights.push(
+        ue_engine::sky_light::USkyLightComponent::from_fields(&[], 0)
+            .map_err(|e| format!("Probe sky light: {e}"))?,
+    );
+    scene.transforms.push(ue_core::transform::FTransform {
+        translation: [0.; 3],
+        rotation: ue_core::transform::FQuat::from_rotator([0.; 3]),
+        scale: [1.; 3],
+    });
+    scene.lights[0].indirect_lighting_intensity = 0.;
+    view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
+        base_color: [0.6; 3],
+        roughness: 1.,
+        metallic: 0.,
+    });
+    let roof = world.spawn_box("Sky blocker", [0., -200., 95.], [3000., 3000., 10.]);
+    let mut samples = Vec::new();
+    for (visible, direction) in [
+        (false, [0., 0., 1.]),
+        (true, [0., 0., 1.]),
+        (true, [0., -1., 0.]),
+    ] {
+        world.actors[roof].visible = visible;
+        let sun = &mut world
+            .partition
+            .as_mut()
+            .ok_or("Missing probe light")?
+            .lights[0];
+        sun.direction = direction;
+        sun.atmosphere_sun_light = direction[2] > 0.;
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Probe sky lighting: {e}"))?
+            .ok_or("Missing sky lighting readback")?;
+        samples.push(frame[center]);
+    }
+    assert!(samples[0] > samples[1], "Sky blocker failed: {samples:?}");
+    assert!(
+        samples[2] > samples[1],
+        "Direct light lost under occlusion: {samples:?}"
+    );
     Ok(())
 }
 

@@ -30,7 +30,8 @@ pub struct FD3D12DynamicRHI {
     pipeline: ID3D12PipelineState,
     primary_pipeline: ID3D12PipelineState,
     probe_pipeline: ID3D12PipelineState,
-    probes: Option<(ID3D12Resource, usize)>,
+    filter_pipeline: ID3D12PipelineState,
+    probes: Option<([ID3D12Resource; 2], usize)>,
     primary: Option<(ID3D12Resource, usize)>,
     visibility_clear: Option<ID3D12PipelineState>,
     root: ID3D12RootSignature,
@@ -113,6 +114,8 @@ impl FD3D12DynamicRHI {
             drop(ManuallyDrop::into_inner(compute_desc.pRootSignature));
             result
         };
+        let filter_pipeline =
+            make_compute(&shaders.filter).map_err(|e| format!("Probe filter PSO failed: {e}"))?;
         let probe_pipeline =
             make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
         let primary_pipeline =
@@ -133,6 +136,7 @@ impl FD3D12DynamicRHI {
             pipeline,
             primary_pipeline,
             probe_pipeline,
+            filter_pipeline,
             probes: None,
             primary: None,
             visibility_clear,

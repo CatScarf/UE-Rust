@@ -1,0 +1,70 @@
+// Read a world-space probe center from the input atlas.
+float3 ProbeCenter(uint id)
+{
+    return asfloat(uint3(SceneInput[id*5],SceneInput[id*5+1].x));
+}
+
+// Filter a single direction using four depth and hit-angle weighted neighbors.
+float4 FilterRay(uint2 size,int2 tile,uint lane,float3 direction)
+{
+    uint id=tile.y*size.x+tile.x;
+    uint start=ProbeRayIndex(size,id,lane);
+    float4 source=asfloat(uint4(SceneInput[start],SceneInput[start+1]));
+    if(source.w<0)return source;
+    float3 p=ProbeCenter(id);
+    float depth=max(1e-4,dot(p-Scene[0].xyz,Scene[3].xyz));
+    float4 sum=float4(source.rgb,1);
+    [unroll] for(uint i=0;i<4;++i)
+    {
+        int signStep=(i&1)?1:-1;
+        int2 neighbor=tile+(i<2?int2(signStep,0):int2(0,signStep));
+        if(any(neighbor<0) || any(neighbor>=int2(size)))continue;
+        uint other=neighbor.y*size.x+neighbor.x;
+        uint base=ProbeRayIndex(size,other,lane);
+        float4 sampleRay=asfloat(uint4(SceneInput[base],SceneInput[base+1]));
+        if(sampleRay.w<0)continue;
+        float3 delta=ProbeCenter(other)-p;
+        float relative=dot(delta,Scene[3].xyz)/depth;
+        float3 displacement=delta+min(sampleRay.w,source.w)*direction;
+        float cosine=dot(displacement,direction)*rsqrt(max(1e-10,dot(displacement,displacement)));
+        float angular=saturate(1-acos(clamp(cosine,-1,1))/radians(10));
+        sum+=float4(sampleRay.rgb,1)*(angular*exp2(-1000*relative*relative));
+    }
+    return float4(sum.rgb/sum.w,source.w);
+}
+
+// Alternate the input and output atlases, integrating only on the last pass.
+[RootSignature(SCENE_ROOT)]
+[numthreads(8,8,1)]
+void SpatialFilterCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
+{
+    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    uint probe=tile.y*size.x+tile.x;
+    uint index=5*probe;
+    if(lane<3)SceneOutput[index+lane]=SceneInput[index+lane];
+    float3 direction=ProbeDirection(local.xy);
+    float4 filtered=FilterRay(size,int2(tile.xy),lane,direction);
+    if(!IntegrateProbes)
+    {
+        uint address=ProbeRayIndex(size,probe,lane);
+        SceneOutput[address]=asuint(filtered.xy);
+        SceneOutput[address+1]=asuint(filtered.zw);
+        return;
+    }
+    float3 normal=asfloat(uint3(SceneInput[index+1].y,SceneInput[index+2]));
+    float cosine=saturate(dot(normal,direction));
+    ProbeSamples[lane]=float4(filtered.rgb,1)*cosine;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for(uint stepSize=32;stepSize>0;stepSize>>=1)
+    {
+        if(lane<stepSize)ProbeSamples[lane]+=ProbeSamples[lane+stepSize];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0)
+    {
+        float4 sum=ProbeSamples[0];
+        float3 rgb=sum.xyz/max(sum.w,1e-6);
+        SceneOutput[index+3]=asuint(rgb.xy);
+        SceneOutput[index+4]=asuint(float2(rgb.z,0));
+    }
+}

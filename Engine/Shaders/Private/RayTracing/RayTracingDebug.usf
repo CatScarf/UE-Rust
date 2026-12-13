@@ -74,7 +74,7 @@ float4 MainVS(uint id : SV_VertexID) : SV_Position
 }
 
 // Reconstruct single scattering and the angular solar disk from the view table.
-float3 AtmosphereView(uint start,uint rows,float3 ray)
+float3 AtmosphereView(uint start,uint rows,float3 ray,bool diskVisible)
 {
     float4 sun=Scene[start];
     float4 disk=Scene[start+1];
@@ -88,7 +88,7 @@ float3 AtmosphereView(uint start,uint rows,float3 ray)
     float g=disk.w;
     float molecular=3.0*(1.0+mu*mu)/(16.0*3.14159265);
     float aerosol=(1.0-g*g)/(4.0*3.14159265*pow(max(1.0+g*g-2.0*g*mu,1e-6),1.5));
-    return air*molecular+dust*aerosol+(mu>=sun.w ? disk.rgb : 0);
+    return air*molecular+dust*aerosol+(diskVisible && mu>=sun.w ? disk.rgb : 0);
 }
 
 #include "../TonemapCommon.ush"
@@ -197,7 +197,7 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
         if((uint)Scene[3].w==12) return 0;
         if(!parallel && skyRows>0)
         {
-            float3 background=AtmosphereView(skyStart,skyRows,ray);
+            float3 background=AtmosphereView(skyStart,skyRows,ray,true);
             if(hasFog) background=HeightFog(background,fog,ray.z,depth);
             return FilmDisplay(film,background,pixel);
         }
@@ -260,6 +260,12 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
         float3 color=0;
         if(hasSkyLight) color=base*(1-metallic)*SkyDiffuse(film-9,normal);
         else color=base*float3(0.16,0.19,0.23)*(0.75+0.25*normal.z);
+        if(ProbeSpacing>0)
+        {
+            float4 gathered=GatherIndirect(pixel,p,normal,depth);
+            if(hasSkyLight) color*=1-gathered.w;
+            color+=base*(1-metallic)*gathered.rgb;
+        }
         for(uint k=lights;k<first;k+=2)
         {
             float3 sun=normalize(Scene[k].xyz);
@@ -287,7 +293,6 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
             }
             color+=DirectSurface(normal,-ray,sun,base,roughness,metallic)*energy;
         }
-        if(ProbeSpacing>0) color+=base*(1-metallic)*GatherIndirect(pixel,p,normal,depth);
         if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
         float3 display=FilmDisplay(film,color,pixel);
         return lerp(display,ink,outline);

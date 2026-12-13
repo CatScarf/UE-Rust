@@ -16,6 +16,11 @@ path = "UnrealBuildTool.rs"
 test = false
 
 [dependencies]
+image-wrapper = { path = "../../Runtime/ImageWrapper" }
+ue-core = { path = "../../Runtime/Core" }
+core-uobject = { path = "../../Runtime/CoreUObject" }
+ue-projects = { path = "../../Runtime/Projects" }
+asset-registry = { path = "../../Runtime/AssetRegistry" }
 shader-format-d3d = { path = "../../Developer/Windows/ShaderFormatD3D" }
 ue-engine = { path = "../../Runtime/Engine" }
 serde_json = "1"

@@ -48,5 +48,45 @@ fn main() -> Result<(), String> {
     assert!(editor.preview);
     let full = editor.paint(960, 600, point);
     assert!(full.at(FIntPoint { x: 25, y: 20 }) == Some(Action::Preview));
+    browser().map_err(|e| format!("Content Browser: {e}"))
+}
+
+/// Select a configured startup asset, page across the registry and switch to actor editing.
+fn browser() -> Result<(), String> {
+    let mut editor = SLevelEditor::new("Headless".into());
+    let mut registry = asset_registry::FAssetRegistry::default();
+    for index in 0..12 {
+        registry.assets.push(asset_registry::FAssetData {
+            path: format!("Map{index}.umap").into(),
+            name: format!("Map{index}"),
+            package_name: format!("/Game/Map{index}"),
+            class: "World".into(),
+            thumbnail: None,
+            names: 1,
+            imports: 2,
+            exports: 3,
+        });
+    }
+    editor.set_content("Project".into(), registry, Some("/Game/Map9.Map9"));
+    assert_eq!(editor.assets()[0].name, "Map9");
+    assert_eq!(editor.selected, None);
+    let hit = |e: &SLevelEditor, x, y| {
+        let p = FIntPoint { x, y };
+        e.paint(1920, 1080, p)
+            .at(p)
+            .ok_or_else(|| format!("No action at {x},{y}"))
+    };
+    let next = hit(&editor, 1435, 825).map_err(|e| format!("Next page: {e}"))?;
+    assert!(next == Action::Page(1));
+    editor.execute(next);
+    let item = hit(&editor, 250, 900).map_err(|e| format!("Package: {e}"))?;
+    assert!(item == Action::Asset(8));
+    editor.execute(item);
+    editor.execute(Action::New);
+    assert_eq!(editor.assets().len(), 12);
+    let shapes = hit(&editor, 45, 890).map_err(|e| format!("Shapes: {e}"))?;
+    assert!(shapes == Action::Shapes(true));
+    editor.execute(shapes);
+    assert!(hit(&editor, 250, 900).map_err(|e| format!("Cube: {e}"))? == Action::Spawn(0));
     Ok(())
 }

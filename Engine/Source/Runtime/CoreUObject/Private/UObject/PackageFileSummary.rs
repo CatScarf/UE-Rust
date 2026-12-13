@@ -1,0 +1,173 @@
+use super::resource::{FNameMap, FObjectExport, FObjectImport};
+use ue_core::archive::FArchive;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Table {
+    pub count: usize,
+    pub offset: usize,
+}
+
+impl Table {
+    /// Reject implausible counts before allocating table entries.
+    fn read(
+        ar: &mut FArchive<'_>,
+        label: &str,
+        bound: usize,
+        min_size: usize,
+    ) -> Result<Self, String> {
+        let count = ar
+            .count(label)
+            .map_err(|e| format!("Invalid table count: {e}"))?;
+        let offset = ar
+            .count(label)
+            .map_err(|e| format!("Invalid table offset: {e}"))?;
+        if offset > bound || count > (bound - offset) / min_size || (count != 0 && offset == 0) {
+            return Err(format!(
+                "{label} table outside header: count={count}, offset={offset}, bound={bound}"
+            ));
+        }
+        Ok(Self { count, offset })
+    }
+}
+
+#[derive(Debug)]
+pub struct FPackageFileSummary {
+    pub ue4: i32,
+    pub ue5: i32,
+    pub name: String,
+    pub flags: u32,
+    pub flags_offset: usize,
+    pub header: usize,
+    pub thumbnails: usize,
+    pub names: Table,
+    pub imports: Table,
+    pub exports: Table,
+}
+
+impl FPackageFileSummary {
+    /// Parse versioned UE editor package summaries through the import table.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let mut ar = FArchive::new(bytes);
+        let tag = ar
+            .i32("package tag")
+            .map_err(|e| format!("Missing magic: {e}"))? as u32;
+        if tag != 0x9e2a83c1 {
+            return Err(format!("Unsupported package tag {tag:#x}"));
+        }
+        let packed = ar
+            .i32("legacy version")
+            .map_err(|e| format!("Version prefix failed: {e}"))?;
+        let legacy = packed as i8;
+        if !(packed < 0 || packed == 247) || !matches!(legacy, -9 | -8) {
+            return Err(format!("Unsupported legacy version {packed}"));
+        }
+        ar.take(4)
+            .map_err(|e| format!("Legacy UE3 version missing: {e}"))?;
+        let ue4 = ar
+            .i32("UE4 version")
+            .map_err(|e| format!("UE4 package version failed: {e}"))?;
+        let ue5 = ar
+            .i32("UE5 version")
+            .map_err(|e| format!("UE5 package version failed: {e}"))?;
+        if ue4 != 522 || !(1000..=1018).contains(&ue5) {
+            return Err(format!("Unsupported package versions {ue4}/{ue5}"));
+        }
+        ar.take(4)
+            .map_err(|e| format!("Licensee version missing: {e}"))?;
+        let mut header = 0;
+        if ue5 >= 1016 {
+            ar.take(20).map_err(|e| format!("Saved hash failed: {e}"))?;
+            header = ar
+                .count("header size")
+                .map_err(|e| format!("Missing hashed header size: {e}"))?;
+        }
+        let custom = ar
+            .count("custom versions")
+            .map_err(|e| format!("Version map failed: {e}"))?;
+        ar.take(custom * 20)
+            .map_err(|e| format!("Truncated custom versions: {e}"))?;
+        if ue5 < 1016 {
+            header = ar
+                .count("header size")
+                .map_err(|e| format!("Missing header size: {e}"))?;
+        }
+        if header > bytes.len() || header < ar.position {
+            return Err(format!("Invalid header length {header}"));
+        }
+        let name = ar
+            .string()
+            .map_err(|e| format!("Package name failed: {e}"))?;
+        let flags_offset = ar.position;
+        let flags = ar
+            .i32("flags")
+            .map_err(|e| format!("Package flags failed: {e}"))? as u32;
+        let names = Table::read(&mut ar, "names", header, 8)
+            .map_err(|e| format!("Name map failed: {e}"))?;
+        if ue5 >= 1008 {
+            ar.take(8)
+                .map_err(|e| format!("Soft-object table failed: {e}"))?;
+        }
+        if flags & 0x80000000 == 0 {
+            ar.string()
+                .map_err(|e| format!("Localization ID failed: {e}"))?;
+        }
+        ar.take(8).map_err(|e| format!("Text table failed: {e}"))?;
+        let exports = Table::read(&mut ar, "exports", header, 44)
+            .map_err(|e| format!("Export map failed: {e}"))?;
+        let imports = Table::read(&mut ar, "imports", header, 36)
+            .map_err(|e| format!("Import map failed: {e}"))?;
+        let extra = 16 * usize::from(ue5 >= 1015) + 4 * usize::from(ue5 >= 1014);
+        ar.take(extra + 16)
+            .map_err(|e| format!("Missing dependency and metadata fields: {e}"))?;
+        let thumbnails = ar
+            .count("thumbnail table")
+            .map_err(|e| format!("Missing thumbnail offset: {e}"))?;
+        if thumbnails > header {
+            return Err("Thumbnail index outside header".into());
+        }
+        if ar.position > header {
+            return Err("Summary extends past header".into());
+        }
+        Ok(Self {
+            ue4,
+            ue5,
+            name,
+            flags,
+            flags_offset,
+            header,
+            thumbnails,
+            names,
+            imports,
+            exports,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct FPackage {
+    pub summary: FPackageFileSummary,
+    pub names: FNameMap,
+    pub imports: Vec<FObjectImport>,
+    pub exports: Vec<FObjectExport>,
+}
+
+impl FPackage {
+    /// Resolve the name and resource tables without loading native objects.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let summary = FPackageFileSummary::read(bytes)
+            .map_err(|e| format!("Invalid package summary: {e}"))?;
+        let mut ar = FArchive::new(&bytes[..summary.header]);
+        let names = FNameMap::read(&mut ar, summary.names)
+            .map_err(|e| format!("Invalid name table: {e}"))?;
+        let imports = FObjectImport::read(&mut ar, &summary, &names)
+            .map_err(|e| format!("Invalid imports: {e}"))?;
+        let exports = FObjectExport::read(&mut ar, &summary, &names)
+            .map_err(|e| format!("Invalid exports: {e}"))?;
+        Ok(Self {
+            summary,
+            names,
+            imports,
+            exports,
+        })
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "ue-projects"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/ProjectDescriptor.rs"
+test = false
+doctest = false
+
+[dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

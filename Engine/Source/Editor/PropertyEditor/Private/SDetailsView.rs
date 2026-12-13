@@ -1,6 +1,7 @@
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::Rect;
 pub struct SDetailsView<'a> {
+    pub asset: Option<&'a asset_registry::FAssetData>,
     pub actor: Option<(usize, &'a ue_engine::AActor)>,
 }
 impl SDetailsView<'_> {
@@ -15,7 +16,38 @@ impl SDetailsView<'_> {
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
         ui.draw.set_clip(r);
         ui.tab(Rect::new(x, y, right, y + 30), "Details", "☰");
-        if let Some((index, actor)) = self.actor {
+        if let Some(asset) = self.asset {
+            ui.draw.text(x + 16, y + 57, &asset.name, 16, 0xe1e1e1);
+            ui.draw.fill(Rect::new(x, y + 72, right, y + 98), HEADER);
+            ui.draw.text(x + 10, y + 90, "▾   Package", 14, FG);
+            for (i, (key, value)) in [
+                ("Class", asset.class.clone()),
+                ("Names", asset.names.to_string()),
+                ("Imports", asset.imports.to_string()),
+                ("Exports", asset.exports.to_string()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let top = y + 105 + i as i32 * 31;
+                ui.draw.text(x + 16, top + 19, key, 14, FG);
+                ui.draw
+                    .fill(Rect::new(x + 120, top, right - 10, top + 25), RECESSED);
+                ui.draw.text(x + 130, top + 18, value, 14, FG);
+            }
+            ui.draw.text(x + 16, y + 254, "Package path", 14, MUTED);
+            let path = asset.package_name.chars().collect::<Vec<_>>();
+            let count = ((r.width() - 35) / 9).max(1) as usize;
+            for (i, part) in path.chunks(count).enumerate() {
+                ui.draw.text(
+                    x + 16,
+                    y + 278 + i as i32 * 20,
+                    part.iter().collect::<String>(),
+                    14,
+                    FG,
+                );
+            }
+        } else if let Some((index, actor)) = self.actor {
             ui.draw.text(
                 x + 16,
                 y + 57,

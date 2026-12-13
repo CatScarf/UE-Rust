@@ -11,5 +11,9 @@ test = false
 doctest = false
 
 
+[dependencies]
+blake3 = { version = "1", features = ["pure"] }
+ue-core = { path = "../Core" }
+
 [lints]
 workspace = true

@@ -26,5 +26,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Public/SceneView.h`, `Runtime/Renderer/Private/SceneRendering.cpp` | Same relative paths with `.rs` | Camera and frame submission | Camera basis and picking are independent of platform bindings. |
 | `Developer/ShaderCompilerCommon/Private/ShaderCompilerCommon.cpp`, `Developer/Windows/ShaderFormatD3D/Private/D3DShaderCompiler.cpp` | Matching `.rs` files | DXC build integration | Shader metadata and compiler code have no window dependency. |
 | `Engine/Shaders/Private/RayTracing/{RayTracingCommon.ush,RayTracingDebug.usf}` | Same paths | Native HLSL sources | Original analytic box shader, without a dependency on hardware ray tracing. |
+| `Runtime/Core/Public/Serialization/Archive.h`, `Runtime/Core/Private/Misc/{ConfigCacheIni,ObjectThumbnail}.cpp` | Matching Rust stems under Core | Core module exports | Bounded archive, configuration layer and thumbnail data. |
+| `Runtime/CoreUObject/Private/UObject/{PackageFileSummary,ObjectResource,PackageTrailer,SavePackage2}.cpp` | Matching Rust stems under CoreUObject | Separate format readers and writer | The existing crate root exposes these modules. |
+| `Runtime/{Projects/Private/ProjectDescriptor,AssetRegistry/Private/AssetRegistry,ImageWrapper/Private/ImageWrapperModule}.cpp` | Matching paths with `.rs` extension | Separate crates | Descriptor JSON, package indexing and thumbnail decoding remain independent of the editor window. |
+| `Programs/UnrealBuildTool/Modes/QueryMode.cs` | Same path with `.rs` extension | UBT query dispatch | The inspect command exposes native file checks and save-as operations. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

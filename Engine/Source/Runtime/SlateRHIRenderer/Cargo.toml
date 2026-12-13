@@ -11,6 +11,7 @@ test = false
 doctest = false
 
 [dependencies]
+image-wrapper = { path = "../ImageWrapper" }
 slate-core = { path = "../SlateCore" }
 png = "0.18"
 

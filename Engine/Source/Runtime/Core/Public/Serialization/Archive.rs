@@ -1,0 +1,88 @@
+pub struct FArchive<'a> {
+    bytes: &'a [u8],
+    pub position: usize,
+}
+
+impl<'a> FArchive<'a> {
+    /// Start at the first byte of a borrowed archive.
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, position: 0 }
+    }
+
+    /// Seek only within the current archive, including the end marker.
+    pub fn seek(&mut self, offset: usize) -> Result<(), String> {
+        if offset > self.bytes.len() {
+            return Err(format!(
+                "Offset {offset} exceeds {} bytes",
+                self.bytes.len()
+            ));
+        }
+        self.position = offset;
+        Ok(())
+    }
+
+    /// Consume a bounded byte range without allocating.
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let end = self
+            .position
+            .checked_add(n)
+            .ok_or("Archive offset overflow")?;
+        let data = self
+            .bytes
+            .get(self.position..end)
+            .ok_or_else(|| format!("Truncated range {}..{end}", self.position))?;
+        self.position = end;
+        Ok(data)
+    }
+
+    /// Decode a named signed 32-bit little-endian field.
+    pub fn i32(&mut self, field: &str) -> Result<i32, String> {
+        let data = self
+            .take(4)
+            .map_err(|e| format!("Failed to read {field}: {e}"))?;
+        Ok(i32::from_le_bytes(
+            data.try_into()
+                .map_err(|e| format!("Invalid {field}: {e}"))?,
+        ))
+    }
+
+    /// Read a nonnegative signed count or table offset.
+    pub fn count(&mut self, field: &str) -> Result<usize, String> {
+        let n = self
+            .i32(field)
+            .map_err(|e| format!("Count unavailable: {e}"))?;
+        usize::try_from(n).map_err(|e| format!("Invalid {field} value {n}: {e}"))
+    }
+
+    /// Decode a length-prefixed ANSI or little-endian UTF-16 string.
+    pub fn string(&mut self) -> Result<String, String> {
+        let n = self
+            .i32("FString length")
+            .map_err(|e| format!("String prefix failed: {e}"))?;
+        if n == 0 {
+            return Ok(String::new());
+        }
+        if n > 0 {
+            let bytes = self
+                .take(n as usize)
+                .map_err(|e| format!("Narrow string failed: {e}"))?;
+            let contents = bytes.strip_suffix(&[0]).ok_or("Unterminated ANSI string")?;
+            return Ok(contents.iter().copied().map(char::from).collect());
+        }
+        let bytes = self
+            .take(n.unsigned_abs() as usize * 2)
+            .map_err(|e| format!("Wide string failed: {e}"))?;
+        let contents = bytes
+            .strip_suffix(&[0, 0])
+            .ok_or("Unterminated UTF-16 string")?;
+        let units = contents
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes);
+        char::decode_utf16(units)
+            .collect::<Result<String, _>>()
+            .map_err(|e| format!("Invalid UTF-16 string: {e}"))
+    }
+}

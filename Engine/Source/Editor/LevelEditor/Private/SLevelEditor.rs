@@ -34,6 +34,9 @@ pub enum Action {
     Minimize,
     DragWindow,
     OutlinerScroll(i32),
+    Asset(usize),
+    Page(usize),
+    Shapes(bool),
 }
 
 pub struct SLevelEditor {
@@ -46,6 +49,11 @@ pub struct SLevelEditor {
     pub preview: bool,
     scroll: usize,
     pub backend: String,
+    project: Option<String>,
+    registry: asset_registry::FAssetRegistry,
+    asset: Option<usize>,
+    page: usize,
+    shapes: bool,
 }
 
 impl SLevelEditor {
@@ -61,7 +69,104 @@ impl SLevelEditor {
             preview: false,
             scroll: 0,
             backend,
+            project: None,
+            registry: Default::default(),
+            asset: None,
+            page: 0,
+            shapes: true,
         }
+    }
+
+    /// Validate a project and index its local packages before changing the active browser.
+    pub fn open_project(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("uproject"))
+        {
+            return Err("Expected a .uproject descriptor".into());
+        }
+        ue_projects::FProjectDescriptor::read(path)
+            .map_err(|e| format!("Project descriptor failed: {e}"))?;
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid project filename")?;
+        let dir = path.parent().ok_or("Missing project folder")?;
+        let ini = dir.join("Config/DefaultEngine.ini");
+        let config = if ini
+            .try_exists()
+            .map_err(|e| format!("Failed to check project config: {e}"))?
+        {
+            Some(
+                ue_core::config::FConfigFile::read(&ini)
+                    .map_err(|e| format!("Project settings failed: {e}"))?,
+            )
+        } else {
+            None
+        };
+        let content = dir.join("Content");
+        let registry = if content
+            .try_exists()
+            .map_err(|e| format!("Failed to locate content: {e}"))?
+        {
+            asset_registry::FAssetRegistry::scan(&content)
+                .map_err(|e| format!("Project asset scan failed: {e}"))?
+        } else {
+            Default::default()
+        };
+        if let Some(first) = registry.errors.first() {
+            return Err(format!(
+                "Rejected {} project packages: {first}",
+                registry.errors.len()
+            ));
+        }
+        self.set_content(
+            name.into(),
+            registry,
+            config.as_ref().and_then(|c| c.startup_map()),
+        );
+        Ok(())
+    }
+
+    /// Sort the configured startup package first without loading actors into the transient level.
+    pub fn set_content(
+        &mut self,
+        name: String,
+        mut registry: asset_registry::FAssetRegistry,
+        startup: Option<&str>,
+    ) {
+        let target = startup.map(|s| s.split_once('.').map_or(s, |(path, _)| path));
+        registry.assets.sort_by_key(|a| {
+            (
+                Some(a.package_name.as_str()) != target,
+                a.thumbnail.is_none(),
+                a.class != "World",
+            )
+        });
+        self.project = Some(name);
+        self.registry = registry;
+        self.page = 0;
+        self.shapes = false;
+        self.asset = self
+            .registry
+            .assets
+            .first()
+            .filter(|a| Some(a.package_name.as_str()) == target)
+            .map(|_| 0);
+        if self.asset.is_some() {
+            self.selected = None;
+        }
+    }
+
+    /// Return the active project's ordered native package metadata.
+    pub fn assets(&self) -> &[asset_registry::FAssetData] {
+        &self.registry.assets
+    }
+
+    /// Switch from package details to a live actor selection.
+    pub fn select_actor(&mut self, actor: Option<usize>) {
+        self.asset = None;
+        self.selected = actor.filter(|&i| i < self.world.actors.len());
     }
 
     /// Resolve commands against the current selection and scene.
@@ -70,7 +175,15 @@ impl SLevelEditor {
         let row = self.selected;
         match action {
             Action::Menu(n) => self.menu = Some(n).filter(|v| Some(*v) != open),
-            Action::Select(i) => self.selected = Some(i).filter(|&i| i < self.world.actors.len()),
+            Action::Select(i) => self.select_actor(Some(i)),
+            Action::Asset(i) => {
+                if i < self.assets().len() {
+                    self.asset = Some(i);
+                    self.selected = None;
+                }
+            }
+            Action::Page(i) => self.page = i,
+            Action::Shapes(shapes) => self.shapes = shapes,
             Action::Toggle(i) => {
                 if let Some(actor) = self.world.actors.get_mut(i) {
                     actor.visible = !actor.visible;
@@ -103,7 +216,12 @@ impl SLevelEditor {
             Action::ResetView => self.camera = Camera::default(),
             Action::Grid => self.camera.grid = !self.camera.grid,
             Action::Lighting => self.camera.lit = !self.camera.lit,
-            Action::New => *self = Self::new(self.backend.clone()),
+            Action::New => {
+                self.world = UWorld::basic();
+                self.select_actor(Some(1));
+                self.camera = Camera::default();
+                self.scroll = 0;
+            }
             Action::Preview => self.preview = !self.preview,
             Action::OutlinerScroll(delta) => {
                 self.scroll = self
@@ -123,6 +241,7 @@ impl SLevelEditor {
 
     /// Place a primitive with its bottom on the construction plane.
     fn spawn(&mut self, kind: usize) {
+        self.asset = None;
         let (name, size) = match kind {
             1 => ("Column", [60., 60., 220.]),
             2 => ("Platform", [240., 160., 24.]),
@@ -225,6 +344,7 @@ impl SLevelEditor {
                 Action::OutlinerScroll,
             );
             property_editor::SDetailsView {
+                asset: self.asset.and_then(|i| self.assets().get(i)),
                 actor: self.selected.map(|i| (i, &self.world.actors[i])),
             }
             .paint(
@@ -235,10 +355,22 @@ impl SLevelEditor {
             );
         }
         if self.drawer {
-            content_browser::SContentBrowser {
+            let browser = content_browser::SContentBrowser {
                 bounds: Rect::new(5, split, right - 4, bottom - 4),
+            };
+            if self.shapes {
+                browser.paint(&mut ui, Action::Spawn, Action::Menu(6));
             }
-            .paint(&mut ui, Action::Spawn, Action::Menu(6));
+            if let Some(project) = &self.project {
+                let data = content_browser::FAssetView {
+                    project,
+                    assets: self.assets(),
+                    selected: self.asset,
+                    page: self.page,
+                    shapes: self.shapes,
+                };
+                browser.project(&mut ui, data, Action::Asset, Action::Page, Action::Shapes);
+            }
         }
         self.status(&mut ui, width, bottom);
         if let Some(n) = self.menu {

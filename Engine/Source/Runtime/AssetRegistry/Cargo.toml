@@ -1,0 +1,18 @@
+[package]
+name = "asset-registry"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/AssetRegistry.rs"
+test = false
+doctest = false
+
+[dependencies]
+ue-core = { path = "../Core" }
+core-uobject = { path = "../CoreUObject" }
+
+[lints]
+workspace = true

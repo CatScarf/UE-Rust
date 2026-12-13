@@ -62,10 +62,83 @@ fn main() -> Result<(), String> {
         assert_eq!((rect.width(), rect.height()), (0, 25));
     })
     .map_err(|e| format!("Rectangle checks: {e}"))?;
+    check("archive", || {
+        use ue_core::archive::FArchive;
+        let input = [254, 255, 255, 255, 0x2d, 0x4e, 0, 0, 2, 0, 0, 0, b'A', 0];
+        let mut ar = FArchive::new(&input);
+        assert_eq!(ar.string(), Ok("中".into()));
+        assert_eq!(ar.string(), Ok("A".into()));
+        assert!(ar.take(usize::MAX).is_err());
+        assert!(ar.seek(input.len() + 1).is_err());
+        assert!(FArchive::new(&[2, 0, 0, 0, 1, 2]).string().is_err());
+        assert!(FArchive::new(&i32::MIN.to_le_bytes()).string().is_err());
+    })
+    .map_err(|e| format!("Archive bounds: {e}"))?;
+    check("package access and hash", package_access).map_err(|e| format!("Package checks: {e}"))?;
+    check("descriptor", || {
+        use ue_projects::FProjectDescriptor;
+        let raw = b"\xef\xbb\xbf{\"FileVersion\":3,\"Plugins\":[],\"Custom\":{\"v\":123}}";
+        let Ok(mut descriptor) = FProjectDescriptor::parse(raw) else {
+            panic!("Valid descriptor rejected");
+        };
+        descriptor.set_description("Line\nTwo".into());
+        let Ok(bytes) = descriptor.encode() else {
+            panic!("Descriptor encoding failed");
+        };
+        assert_eq!(FProjectDescriptor::parse(&bytes), Ok(descriptor));
+        assert!(FProjectDescriptor::parse(br#"{"FileVersion":3,"Plugins":0}"#).is_err());
+        assert!(parse("inspect a.umap --save-as b.umap --access other").is_err());
+        assert!(parse("inspect a.ini --save-as b.ini --startup-map /Game/Map").is_ok());
+    })
+    .map_err(|e| format!("Descriptor checks: {e}"))?;
+    check("config operations",||{
+        use ue_core::config::FConfigFile;
+        let raw=b"\xef\xbb\xbf[S]\r\n+K=A\r\n+K=A\r\n.K=A\r\n-K=A\r\n+K=B\r\n!X=ClearArray\r\nValue=old\r\n";
+        let Ok(mut cfg)=FConfigFile::parse(raw) else{panic!("Valid config rejected");};
+        assert_eq!(cfg.values("S","k"),["A","B"]);
+        assert!(cfg.values("S","X").is_empty());
+        assert!(cfg.replace_scalar("S","Value","new").is_ok());
+        assert_eq!(cfg.values("S","Value"),["new"]);
+        assert!(cfg.replace_scalar("S","Value","bad\nkey").is_err());
+        assert!(cfg.replace_scalar("S","Value","old").is_ok());
+        assert_eq!(Ok(cfg),FConfigFile::parse(raw));
+    }).map_err(|e|format!("Configuration checks: {e}"))?;
     check("time limits", || {
         for limit in [Duration::from_millis(10), Duration::from_secs(5)] {
             assert!(test_mode::budget("case", limit, limit).is_err());
             assert!(test_mode::budget("case", limit - Duration::from_nanos(1), limit).is_ok());
         }
     })
+}
+
+/// Exercise fixed-width edits against an independently hashed, empty resource table.
+fn package_access() {
+    use core_uobject::{package::FPackage, save::FSavePackage};
+    let mut bytes = vec![0u8; 260];
+    for (offset, value) in [
+        (0, 0x9e2a83c1u32),
+        (4, (-9i32) as u32),
+        (12, 522),
+        (16, 1018),
+        (44, 256),
+        (256, 0x9e2a83c1),
+    ] {
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let digest = blake3::hash(&bytes);
+    bytes[24..44].copy_from_slice(&digest.as_bytes()[..20]);
+    let original = bytes.clone();
+    assert!(FSavePackage::set_private(&mut bytes, true).is_ok());
+    assert_eq!(FPackage::read(&bytes).map(|p| p.summary.flags), Ok(0x800));
+    assert_ne!(bytes[24..44], original[24..44]);
+    assert!(FSavePackage::set_private(&mut bytes, false).is_ok());
+    assert_eq!(bytes, original);
+    bytes[200] ^= 1;
+    assert!(FSavePackage::set_private(&mut bytes, true).is_err());
+    assert_eq!(bytes[56..60], [0; 4]);
+    bytes[60..64].copy_from_slice(&i32::MAX.to_le_bytes());
+    assert!(FPackage::read(&bytes).is_err());
+    for len in [0, 8, 24, 48, 128, 255] {
+        assert!(FPackage::read(&bytes[..len]).is_err());
+    }
 }

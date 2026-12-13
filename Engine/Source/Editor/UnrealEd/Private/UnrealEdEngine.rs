@@ -7,6 +7,7 @@ use std::{env, path::PathBuf};
 #[derive(Default)]
 struct Options {
     capture: Option<PathBuf>,
+    project: Option<PathBuf>,
     exit_after_frame: bool,
     diagnostic: bool,
 }
@@ -19,6 +20,10 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--project" if options.project.is_none() => {
+                    options.project =
+                        Some(PathBuf::from(args.next().ok_or("Missing project path")?))
+                }
                 "--capture" | "--dump-frame" => {
                     if options.capture.is_some() {
                         return Err("Multiple capture paths".into());
@@ -47,13 +52,23 @@ struct EditorWindow {
 
 impl EditorWindow {
     /// Bind the compiled global shaders to the native viewport.
-    fn open(window: &FWindowsWindow) -> Result<Self, String> {
+    fn open(window: &FWindowsWindow, options: &Options) -> Result<Self, String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let shaders = render_core::shader::FShaderMap::load(&root)
             .map_err(|e| format!("Missing shader map: {e}"))?;
         let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
             .map_err(|e| format!("Native D3D12 failed: {e}"))?;
-        let editor = SLevelEditor::new("D3D12".into());
+        let mut editor = SLevelEditor::new("D3D12".into());
+        if let Some(path) = &options.project {
+            editor
+                .open_project(path)
+                .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+            tracing::info!(
+                ?path,
+                count = editor.assets().len(),
+                "Indexed project packages"
+            );
+        }
         let pointer = Point { x: -1, y: -1 };
         let canvas = editor.paint(1920, 1080, pointer);
         tracing::info!(dpi = window.dpi(), "Native Win32 and D3D12 initialized");
@@ -142,7 +157,7 @@ impl EditorWindow {
                 {
                     let b = self.canvas.draw.bounds;
                     let view = self.editor.view(b.width(), b.height());
-                    self.editor.selected = view.pick(&self.editor.world, p);
+                    self.editor.select_actor(view.pick(&self.editor.world, p));
                 }
                 self.axis = None;
                 self.dragging = false;
@@ -186,8 +201,8 @@ fn main() -> Result<(), String> {
     let mut options = Options::parse().map_err(|e| format!("Editor options failed: {e}"))?;
     let app =
         FWindowsApplication::new().map_err(|e| format!("Win32 initialization failed: {e}"))?;
-    let mut editor =
-        EditorWindow::open(&app.window).map_err(|e| format!("Editor startup failed: {e}"))?;
+    let mut editor = EditorWindow::open(&app.window, &options)
+        .map_err(|e| format!("Editor startup failed: {e}"))?;
     app.run(|event| editor.event(&app.window, &mut options, event))
         .map_err(|e| format!("Editor stopped: {e}"))
 }

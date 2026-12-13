@@ -1,5 +1,11 @@
+#[path = "../Serialization/Archive.rs"]
+pub mod archive;
+#[path = "../../Private/Misc/ConfigCacheIni.rs"]
+pub mod config;
 #[path = "IntPoint.rs"]
 mod int_point;
+#[path = "../../Private/Misc/ObjectThumbnail.rs"]
+pub mod thumbnail;
 pub use int_point::FIntPoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

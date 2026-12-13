@@ -1,0 +1,19 @@
+[package]
+name = "image-wrapper"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/ImageWrapperModule.rs"
+test = false
+doctest = false
+
+[dependencies]
+ue-core = { path = "../Core" }
+png = "0.18"
+jpeg-decoder = { version = "0.3", default-features = false }
+
+[lints]
+workspace = true

@@ -11,6 +11,7 @@ test = false
 doctest = false
 
 [dependencies]
+asset-registry = { path = "../../Runtime/AssetRegistry" }
 slate-core = { path = "../../Runtime/SlateCore" }
 slate = { path = "../../Runtime/Slate" }
 

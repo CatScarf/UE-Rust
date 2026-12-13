@@ -184,15 +184,14 @@ impl SLevelEditor {
         let selection = self
             .selected
             .map_or("None", |i| self.world.actors[i].label.as_str());
-        ui.draw.text(
-            w - 257,
-            y + 20,
+        let label = if let Some(a) = self.asset.and_then(|i| self.assets().get(i)) {
+            format!("Asset: {}", a.name)
+        } else {
             format!(
                 "Selected: {selection}     |     {} actors",
                 self.world.actors.len()
-            ),
-            13,
-            FG,
-        );
+            )
+        };
+        ui.draw.text(w - 257, y + 20, label, 13, FG);
     }
 }

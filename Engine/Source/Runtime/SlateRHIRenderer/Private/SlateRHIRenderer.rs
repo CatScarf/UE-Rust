@@ -2,10 +2,19 @@ use slate_core::font;
 use slate_core::{Color, FSlateDrawElement as Draw, FSlateWindowElementList, Point, Rect};
 use std::{collections::HashMap, fs, path::Path};
 
+use std::sync::Arc;
+
+struct CachedImage {
+    source: Arc<slate_core::FObjectThumbnail>,
+    image: image_wrapper::FImage,
+    visible: bool,
+}
+
 #[derive(Default)]
 
 pub struct FSlateRHIRenderer {
     pixels: Vec<u8>,
+    images: Vec<CachedImage>,
     stride: usize,
     clip: Rect,
     glyphs: HashMap<(char, u16), font::Glyph>,
@@ -18,9 +27,15 @@ impl FSlateRHIRenderer {
         self.pixels
             .resize(self.stride * list.bounds.height() as usize, 0);
         self.pixels.fill(0);
+        for image in &mut self.images {
+            image.visible = false;
+        }
         for (clip, element) in &list.elements {
             self.clip = *clip;
             match element {
+                Draw::Image(r, source) => self
+                    .image(*r, source)
+                    .map_err(|e| format!("Thumbnail rendering failed: {e}"))?,
                 Draw::Viewport(r) => self.fill(*r, 0),
                 Draw::Box(r, c) => self.fill(*r, *c | 0xff000000),
                 Draw::Line(a, b, c) => self.line(*a, *b, *c),
@@ -30,7 +45,50 @@ impl FSlateRHIRenderer {
                 Draw::Triangle(points, c) => self.triangle(*points, *c),
             }
         }
+        self.images.retain(|image| image.visible);
         Ok(&self.pixels)
+    }
+
+    /// Composite a cached thumbnail inside the visible part of its original destination.
+    fn image(&mut self, r: Rect, source: &Arc<slate_core::FObjectThumbnail>) -> Result<(), String> {
+        let mut visible = r;
+        visible.clip(self.clip);
+        if visible.width() <= 0 || visible.height() <= 0 {
+            return Ok(());
+        }
+        let index = if let Some(i) = self
+            .images
+            .iter()
+            .position(|c| Arc::ptr_eq(source, &c.source))
+        {
+            i
+        } else {
+            let image = image_wrapper::FImage::decode(source)
+                .map_err(|e| format!("Failed to decompress thumbnail: {e}"))?;
+            self.images.push(CachedImage {
+                source: Arc::clone(source),
+                image,
+                visible: true,
+            });
+            self.images.len() - 1
+        };
+        self.images[index].visible = true;
+        let image = &self.images[index].image;
+        for y in visible.min.y..visible.max.y {
+            let row = (y - r.min.y) as usize * image.height / r.height() as usize;
+            for x in visible.min.x..visible.max.x {
+                let column = (x - r.min.x) as usize * image.width / r.width() as usize;
+                let sample = image.pixels[row * image.width + column];
+                let offset = y as usize * self.stride + x as usize * 4;
+                let alpha = u32::from(sample[3]);
+                for (d, s) in self.pixels[offset..offset + 3].iter_mut().zip(sample) {
+                    *d = ((u32::from(*d) * (255 - alpha) + u32::from(s) * alpha + 127) / 255) as u8;
+                }
+                let a = u32::from(self.pixels[offset + 3]);
+                self.pixels[offset + 3] = (a + (255 - a) * alpha / 255) as u8;
+            }
+        }
+        Ok(())
     }
 
     /// Write the exact RGB channels sent for presentation.

@@ -11,6 +11,9 @@ test = false
 doctest = false
 
 [dependencies]
+asset-registry = { path = "../../Runtime/AssetRegistry" }
+ue-core = { path = "../../Runtime/Core" }
+ue-projects = { path = "../../Runtime/Projects" }
 scene-outliner = { path = "../SceneOutliner" }
 property-editor = { path = "../PropertyEditor" }
 content-browser = { path = "../ContentBrowser" }

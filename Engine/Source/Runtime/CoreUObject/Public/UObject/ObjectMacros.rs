@@ -1,3 +1,11 @@
+#[path = "../../Private/UObject/PackageFileSummary.rs"]
+pub mod package;
+#[path = "../../Private/UObject/ObjectResource.rs"]
+pub mod resource;
+#[path = "../../Private/UObject/SavePackage2.rs"]
+pub mod save;
+#[path = "../../Private/UObject/PackageTrailer.rs"]
+pub mod trailer;
 pub struct FProperty {
     pub name: &'static str,
     pub rust_type: &'static str,

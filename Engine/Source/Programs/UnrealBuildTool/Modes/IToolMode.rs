@@ -12,6 +12,9 @@ pub mod visual;
 #[path = "UnrealHeaderToolMode.rs"]
 pub mod header;
 
+#[path = "QueryMode.rs"]
+mod query;
+
 pub type Outcome<T> = Result<T, String>;
 
 const USAGE: &str = "cargo ubt build [--release] [--target all|editor|runtime]
@@ -20,6 +23,7 @@ cargo ubt verify
 cargo ubt launch editor|runtime [--release] [-- ARGS...]
 cargo ubt codegen
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
+cargo ubt inspect PATH [--save-as PATH [--description TEXT|--startup-map PATH|--access private|public]]
 cargo ubt fmt";
 
 #[derive(Debug, PartialEq)]
@@ -36,6 +40,7 @@ pub enum Mode {
     },
     Codegen,
     Visual(Vec<String>),
+    Inspect(Vec<String>),
     Verify,
     Format,
     Help,
@@ -81,6 +86,24 @@ impl Mode {
             ["test", "--unit"] => Ok(Self::Test(Suite::Unit)),
             ["test", "--integration"] => Ok(Self::Test(Suite::Integration)),
             ["test", "--visual"] => Ok(Self::Test(Suite::Visual)),
+            ["inspect", _]
+            | ["inspect", _, "--save-as", _]
+            | [
+                "inspect",
+                _,
+                "--save-as",
+                _,
+                "--description" | "--startup-map",
+                _,
+            ]
+            | [
+                "inspect",
+                _,
+                "--save-as",
+                _,
+                "--access",
+                "private" | "public",
+            ] => Ok(Self::Inspect(args[1..].to_vec())),
             ["verify"] => Ok(Self::Verify),
             ["fmt"] => Ok(Self::Format),
             ["codegen"] => Ok(Self::Codegen),
@@ -142,6 +165,7 @@ impl Mode {
             }
             Self::Build { target, release } => build::compile(target, release),
             Self::Test(suite) => test_mode::run(suite),
+            Self::Inspect(args) => query::inspect(&args),
             Self::Verify => build::verify(),
             Self::Format => build::cargo(&["fmt", "--all"]),
             Self::Launch {

@@ -2,10 +2,12 @@
 pub mod font;
 pub use ue_core::{FIntPoint as Point, FIntRect as Rect};
 
+pub use ue_core::thumbnail::FObjectThumbnail;
 pub type Color = u32;
 
 pub enum FSlateDrawElement {
     Viewport(Rect),
+    Image(Rect, std::sync::Arc<FObjectThumbnail>),
     Box(Rect, Color),
     Line(Point, Point, Color),
     Text(Point, String, u16, Color),
@@ -39,6 +41,12 @@ impl FSlateWindowElementList {
     pub fn viewport(&mut self, rect: Rect) {
         self.elements
             .push((self.clip, FSlateDrawElement::Viewport(rect)));
+    }
+
+    /// Reference a native thumbnail while the display list is in flight.
+    pub fn image(&mut self, rect: Rect, image: std::sync::Arc<FObjectThumbnail>) {
+        self.elements
+            .push((self.clip, FSlateDrawElement::Image(rect, image)));
     }
 
     /// Append a solid rectangular brush.

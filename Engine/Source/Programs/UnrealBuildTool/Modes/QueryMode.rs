@@ -1,0 +1,106 @@
+use asset_registry::{FAssetData, FAssetRegistry};
+use std::path::Path;
+use ue_projects::FProjectDescriptor;
+
+/// Inspect native UE descriptors, package tables or an entire content directory.
+pub fn inspect(args: &[String]) -> crate::Outcome<()> {
+    let path = Path::new(&args[0]);
+    let is_ini = path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("ini"));
+    if is_ini {
+        let mut config = ue_core::config::FConfigFile::read(path)
+            .map_err(|e| format!("INI inspection failed: {e}"))?;
+        if let Some(output) = args.get(2) {
+            let destination = Path::new(output);
+            if destination.extension() != path.extension() {
+                return Err("Expected a matching INI extension".into());
+            }
+            if let Some(text) = args.get(4) {
+                if args[3] != "--startup-map" {
+                    return Err("Expected --startup-map".into());
+                }
+                config
+                    .replace_scalar(
+                        "/Script/EngineSettings.GameMapsSettings",
+                        "EditorStartupMap",
+                        text,
+                    )
+                    .map_err(|e| format!("Failed to edit startup map: {e}"))?;
+            }
+            config
+                .save_as(destination)
+                .map_err(|e| format!("INI save failed: {e}"))?;
+        }
+        eprintln!("EditorStartupMap = {:?}", config.startup_map());
+        return Ok(());
+    }
+    if args.get(3).is_some_and(|s| s == "--startup-map") {
+        return Err("Expected an INI file".into());
+    }
+    if args.get(3).is_some_and(|s| s == "--access") {
+        let destination = Path::new(&args[2]);
+        core_uobject::save::FSavePackage::save_as(path, destination, args[4] == "private")
+            .map_err(|e| format!("Failed to save {}: {e}", destination.display()))?;
+        eprintln!("Verified native package {}", destination.display());
+        return Ok(());
+    }
+    if matches!(
+        path.extension().and_then(|s| s.to_str()),
+        Some("uproject" | "uplugin")
+    ) {
+        let mut descriptor = FProjectDescriptor::read(path)
+            .map_err(|e| format!("Descriptor inspection failed: {e}"))?;
+        eprintln!(
+            "{} file version {:?}",
+            path.display(),
+            descriptor.field("FileVersion")
+        );
+        if let Some(output) = args.get(2) {
+            let destination = Path::new(output);
+            if destination.extension() != path.extension() {
+                return Err("Expected a matching native extension".into());
+            }
+            if let Some(text) = args.get(4) {
+                descriptor.set_description(text.clone());
+            }
+            descriptor
+                .save_as(destination)
+                .map_err(|e| format!("Save failed: {e}"))?;
+            eprintln!("Verified {}", destination.display());
+        }
+        return Ok(());
+    }
+    if args.len() != 1 {
+        return Err("Package save-as requires --access private or public".into());
+    }
+    if path.is_dir() {
+        let registry =
+            FAssetRegistry::scan(path).map_err(|e| format!("Content scan failed: {e}"))?;
+        let n = registry.errors.len();
+        let mut images = 0;
+        let mut jpeg = 0;
+        for asset in &registry.assets {
+            if let Some(t) = &asset.thumbnail {
+                image_wrapper::FImage::decode(t)
+                    .map_err(|e| format!("{} thumbnail failed: {e}", asset.path.display()))?;
+                images += 1;
+                jpeg += usize::from(t.jpeg);
+            }
+        }
+        eprintln!(
+            "{} packages loaded, {n} rejected, {images} thumbnails ({jpeg} JPEG)",
+            registry.assets.len()
+        );
+        for e in &registry.errors {
+            eprintln!("{e}");
+        }
+        if n > 0 {
+            return Err(format!("{n} packages failed validation"));
+        }
+    } else {
+        let data = FAssetData::read(path).map_err(|e| format!("Package query failed: {e}"))?;
+        eprintln!("{data:#?}");
+    }
+    Ok(())
+}

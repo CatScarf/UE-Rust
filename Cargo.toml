@@ -20,6 +20,9 @@ members = [
     "Engine/Source/Developer/ShaderCompilerCommon",
     "Engine/Source/Developer/Windows/ShaderFormatD3D",
     "Engine/Source/Runtime/D3D12RHI",
+    "Engine/Source/Runtime/AssetRegistry",
+    "Engine/Source/Runtime/Projects",
+    "Engine/Source/Runtime/ImageWrapper",
 ]
 resolver = "3"
 

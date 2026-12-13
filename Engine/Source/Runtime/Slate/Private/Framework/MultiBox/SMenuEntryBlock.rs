@@ -16,7 +16,7 @@ pub struct SMenuEntryBlock<A> {
     pub submenu: Option<A>,
 }
 
-impl<A: Copy> SMenuEntryBlock<A> {
+impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
     const PADDING: FMargin = FMargin {
         left: 12,
         top: 1,
@@ -86,17 +86,21 @@ impl<A: Copy> SMenuEntryBlock<A> {
         let mut action = row;
         if let Some(child) = self.submenu {
             let arrow = cells[2];
-            action.max.x = arrow.min.x;
+            if child != self.command {
+                action.max.x = arrow.min.x;
+            }
             ui.icon(
                 arrow.min.x + arrow.width() / 2,
                 arrow.min.y + arrow.height() / 2,
                 Icon::SubMenuIndicator,
                 color,
             );
-            ui.hit(
-                Rect::new(action.max.x, row.min.y, row.max.x, row.max.y),
-                child,
-            );
+            if child != self.command {
+                ui.hit(
+                    Rect::new(action.max.x, row.min.y, row.max.x, row.max.y),
+                    child,
+                );
+            }
         }
         ui.hit(action, self.command);
     }

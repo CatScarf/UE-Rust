@@ -221,8 +221,43 @@ fn saved_pose() -> Result<(), String> {
     assert_eq!(view.up, [0., 0., 1.]);
     assert_eq!(view.focal, view.rect.width() as f32 / 2.);
     let bounds = ue_core::FIntRect::new(0, 0, 1920, 1080);
-    editor.execute(Action::SetBookmark(7, bounds));
+    for action in [
+        Action::Menu(7),
+        Action::SubMenu(16),
+        Action::SubMenu(22),
+        Action::SetBookmark(7, bounds),
+    ] {
+        camera_entry(&mut editor, action).map_err(|e| format!("Record bookmark: {e}"))?;
+    }
     editor.execute(Action::SetBookmark(8, bounds));
+    for action in [
+        Action::Menu(7),
+        Action::SubMenu(16),
+        Action::SubMenu(23),
+        Action::CompactBookmarks,
+    ] {
+        camera_entry(&mut editor, action).map_err(|e| format!("Compact slots: {e}"))?;
+    }
+    assert!(editor.world.bookmarks[..2].iter().all(Option::is_some));
+    assert!(editor.world.bookmarks[2..].iter().all(Option::is_none));
+    editor.execute(Action::CompactBookmarks);
+    editor.execute(Action::ClearAllBookmarks);
+    assert!(editor.world.bookmarks.iter().all(Option::is_none));
+    editor.execute(Action::Undo);
+    assert!(editor.world.bookmarks[..2].iter().all(Option::is_some));
+    editor.execute(Action::Undo);
+    assert!(editor.world.bookmarks[7..9].iter().all(Option::is_some));
+    for action in [
+        Action::Menu(7),
+        Action::SubMenu(16),
+        Action::SubMenu(23),
+        Action::SubMenu(24),
+        Action::ClearBookmark(8),
+    ] {
+        camera_entry(&mut editor, action).map_err(|e| format!("Clear slot: {e}"))?;
+    }
+    assert!(editor.world.bookmarks[8].is_none());
+    editor.execute(Action::Undo);
     assert_eq!(editor.unsaved_packages(), 1);
     editor.execute(Action::Undo);
     assert_eq!(editor.unsaved_packages(), 1);

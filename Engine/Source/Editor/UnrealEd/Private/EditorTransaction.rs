@@ -6,6 +6,7 @@ type Poses = std::collections::BTreeMap<usize, FTransform>;
 enum FTransaction {
     Transform(Poses),
     Bookmark(usize, Option<UBookMark>),
+    Bookmarks(Box<[Option<UBookMark>; UBookMark::MAPPED]>),
 }
 
 #[derive(Default)]
@@ -95,6 +96,28 @@ impl UTransBuffer {
         true
     }
 
+    /// Change all affected slots in one undo step while preserving bookmark order.
+    pub fn manage_bookmarks(&mut self, world: &mut UWorld, compact: bool) {
+        let mut next = [None; UBookMark::MAPPED];
+        if compact {
+            for (dest, mark) in next.iter_mut().zip(world.bookmarks.iter().flatten()) {
+                *dest = Some(*mark);
+            }
+        }
+        if world
+            .bookmarks
+            .iter()
+            .zip(&next)
+            .all(|(a, b)| a.is_some() == b.is_some())
+        {
+            return;
+        }
+        let saved = std::mem::replace(&mut world.bookmarks, next);
+        self.map_edits += 1;
+        self.record(FTransaction::Bookmarks(Box::new(saved)));
+        world.modified = true;
+    }
+
     /// Discard the redo branch once the user has made a new edit.
     fn record(&mut self, change: FTransaction) {
         self.entries.truncate(self.cursor);
@@ -150,6 +173,7 @@ impl UTransBuffer {
     /// Swap the saved state with its live counterpart, including derived bounds.
     fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
         match change {
+            FTransaction::Bookmarks(saved) => std::mem::swap(saved.as_mut(), &mut world.bookmarks),
             FTransaction::Bookmark(i, saved) => {
                 let slot = world
                     .bookmarks

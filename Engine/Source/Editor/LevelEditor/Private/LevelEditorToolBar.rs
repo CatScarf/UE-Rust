@@ -263,13 +263,7 @@ impl SLevelEditor {
             false,
         );
         bar.button(Some(Icon::Blueprint), "", None, true, false);
-        bar.button(
-            Some(Icon::Cinematic),
-            "",
-            Some(Action::Menu(16)),
-            true,
-            false,
-        );
+        bar.button(Some(Icon::Cinematic), "", None, true, false);
         bar.button(Some(Icon::Panels), "", Some(Action::Menu(12)), true, false);
         bar.styled_button(
             slate::EToolBarBlock::Settings,
@@ -735,9 +729,96 @@ impl SLevelEditor {
         );
     }
 
+    /// Resolve the parent entry for each level below the camera popup.
+    pub(super) fn menu_parent(id: usize) -> Option<usize> {
+        match id {
+            22 | 23 => Some(16),
+            24 => Some(23),
+            _ => None,
+        }
+    }
+
+    /// Arrange ancestors first so each child can use its current row as an anchor.
+    pub(super) fn paint_submenus(&self, ui: &mut Canvas, id: usize) {
+        if let Some(parent) = Self::menu_parent(id) {
+            self.paint_submenus(ui, parent);
+        }
+        self.popup(ui, id);
+    }
+
+    /// Offer all mapped slots for recording and only occupied slots for recall or deletion.
+    fn bookmark_menu(&self, ui: &mut Canvas, origin: slate::SMenuAnchor, id: usize) {
+        let label = |key, source| FText::localized("LevelEditorViewportToolbar", key, source);
+        let button = |label: String, command| SMenuEntryBlock {
+            label,
+            command,
+            kind: Entry::Button,
+            submenu: matches!(command, Action::SubMenu(_)).then_some(command),
+        };
+        let mut entries = Vec::new();
+        let marks = &self.world.bookmarks;
+        if id == 16 {
+            if self.camera.projection == ELevelViewportType::Perspective {
+                entries.push(button(
+                    label("SetBookmarkSubMenu", "Set Bookmark").to_owned(),
+                    Action::SubMenu(22),
+                ));
+            }
+            if marks.iter().any(Option::is_some) {
+                entries.push(button(
+                    label("ManageBookmarksSubMenu", "Manage Bookmarks").to_owned(),
+                    Action::SubMenu(23),
+                ));
+            }
+        }
+        if id == 23 {
+            entries.push(button(
+                label("ClearBookmarkSubMenu", "Clear Bookmark").to_owned(),
+                Action::SubMenu(24),
+            ));
+            for (key, source, action) in [
+                (
+                    "CompactBookmarks",
+                    "Compact Bookmarks",
+                    Action::CompactBookmarks,
+                ),
+                (
+                    "ClearAllBookmarks",
+                    "Clear All Bookmarks",
+                    Action::ClearAllBookmarks,
+                ),
+            ] {
+                entries.push(button(
+                    FText::localized("UICommands.LevelViewportActions", key, source).to_owned(),
+                    action,
+                ));
+            }
+        } else {
+            for (i, mark) in marks.iter().enumerate() {
+                let action = match id {
+                    22 => Action::SetBookmark(i, ui.draw.bounds),
+                    _ if mark.is_none() => continue,
+                    24 => Action::ClearBookmark(i),
+                    _ => Action::JumpBookmark(i),
+                };
+                entries.push(button(
+                    FText::localized("Bookmarks", "Bookmark", "Bookmark {0}")
+                        .replace("{0}", &i.to_string()),
+                    action,
+                ));
+            }
+        }
+        let title = match id {
+            22 => label("SetBookmarkSectionName", "Set Bookmark"),
+            24 => label("ClearBookmarkSubMenu", "Clear Bookmark"),
+            _ => label("ManageBookmarkSectionName", "Manage Bookmarks"),
+        };
+        SMenuEntryBlock::popup(ui, origin, Action::Dismiss, &[(title, entries)]);
+    }
+
     /// Route drop-down choices through the same editor command handlers.
     pub(super) fn popup(&self, ui: &mut Canvas, n: usize) {
-        let nested = self.submenu == Some(n);
+        let nested = self.menu != Some(n);
         let anchor = if nested {
             ui.anchor(Action::SubMenu(n))
         } else {
@@ -766,17 +847,21 @@ impl SLevelEditor {
                     submenu: None,
                 })
                 .collect();
-            entries.push(SMenuEntryBlock {
-                label: FText::localized(
-                    "LevelEditorViewportToolbar",
-                    "BookmarksSubMenu",
-                    "Bookmarks",
-                )
-                .to_owned(),
-                command: Action::Menu(16),
-                kind: Entry::Button,
-                submenu: None,
-            });
+            if self.camera.projection == ELevelViewportType::Perspective
+                || self.world.bookmarks.iter().any(Option::is_some)
+            {
+                entries.push(SMenuEntryBlock {
+                    label: FText::localized(
+                        "LevelEditorViewportToolbar",
+                        "BookmarksSubMenu",
+                        "Bookmarks",
+                    )
+                    .to_owned(),
+                    command: Action::SubMenu(16),
+                    kind: Entry::Button,
+                    submenu: Some(Action::SubMenu(16)),
+                });
+            }
             if self.camera.projection == ELevelViewportType::Perspective {
                 entries.push(SMenuEntryBlock {
                     label: FText::localized(
@@ -847,39 +932,8 @@ impl SLevelEditor {
             self.grid_popup(ui, anchor, n - 17);
             return;
         }
-        if n == 16 {
-            let x = left(252);
-            let bounds = ui.draw.bounds;
-            ui.hit(bounds, Action::Dismiss);
-            ui.draw
-                .rounded(Rect::new(x, top, x + 252, top + 282), Style::DROPDOWN, 5);
-            for (i, slot) in self.world.bookmarks.iter().enumerate() {
-                let y = top + 5 + i as i32 * 27;
-                if slot.is_some() {
-                    ui.button(
-                        Rect::new(x + 4, y, x + 116, y + 26),
-                        &format!("Bookmark {i}"),
-                        Action::JumpBookmark(i),
-                        false,
-                    );
-                    ui.button(
-                        Rect::new(x + 180, y, x + 247, y + 26),
-                        "Clear",
-                        Action::ClearBookmark(i),
-                        false,
-                    );
-                } else {
-                    ui.draw.text(x + 14, y + 18, format!("{i}    —"), 14, FG);
-                }
-                if self.camera.projection == ELevelViewportType::Perspective {
-                    ui.button(
-                        Rect::new(x + 118, y, x + 178, y + 26),
-                        "Set",
-                        Action::SetBookmark(i, bounds),
-                        false,
-                    );
-                }
-            }
+        if matches!(n, 16 | 22..=24) {
+            self.bookmark_menu(ui, anchor, n);
             return;
         }
         if n == 15 {

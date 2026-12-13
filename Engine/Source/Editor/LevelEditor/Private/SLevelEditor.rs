@@ -88,6 +88,8 @@ pub enum Action {
     SetBookmark(usize, Rect),
     JumpBookmark(usize),
     ClearBookmark(usize),
+    CompactBookmarks,
+    ClearAllBookmarks,
     SpeedSlider(i32),
     SpeedReset,
     SpeedStep(i8),
@@ -905,7 +907,7 @@ impl SLevelEditor {
         self.actor_search.open = action == Action::OutlinerHistory && !self.actor_search.open;
         let open = self.menu.take();
         let child = self.submenu.take();
-        self.menu_origin = None;
+        let anchor = self.menu_origin.take();
         self.error = None;
         if self.session.is_some()
             && matches!(
@@ -1002,7 +1004,12 @@ impl SLevelEditor {
             }
             Action::SubMenu(n) => {
                 self.menu = open;
-                self.submenu = Some(n).filter(|v| Some(*v) != child);
+                self.menu_origin = anchor;
+                self.submenu = if child == Some(n) {
+                    Self::menu_parent(n)
+                } else {
+                    Some(n)
+                };
             }
             Action::Menu(n) => {
                 self.menu = Some(n).filter(|v| Some(*v) != open);
@@ -1169,6 +1176,9 @@ impl SLevelEditor {
                     tracing::info!(index,location=?view.origin,"Set viewport bookmark");
                 }
             }
+            Action::CompactBookmarks | Action::ClearAllBookmarks => self
+                .transactions
+                .manage_bookmarks(&mut self.world, action == Action::CompactBookmarks),
             Action::ClearBookmark(index) => {
                 if let Some(slot) = self.world.bookmarks.get_mut(index) {
                     self.world.modified |= self.transactions.bookmark(index, slot, None);
@@ -1740,7 +1750,7 @@ impl SLevelEditor {
         if let Some(n) = self.menu {
             self.popup(&mut ui, n);
             if let Some(child) = self.submenu {
-                self.popup(&mut ui, child);
+                self.paint_submenus(&mut ui, child);
             }
         }
         ui

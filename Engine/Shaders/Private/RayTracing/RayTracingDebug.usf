@@ -168,6 +168,7 @@ float3 TraceScene(float2 pixel, out uint selected)
     float3 ray = parallel ? Scene[3].xyz : normalize(Scene[3].xyz+offset);
     float3 invRay = (step(0.0,ray)*2.0-1.0)/max(abs(ray),1e-7);
     uint end = first + 5*(uint)Scene[4].x;
+    bool mesh = ((uint)Scene[4].w & 1)!=0;
     uint hit = 0;
     uint face = 0;
     float3 faceNormal = 0;
@@ -178,9 +179,12 @@ float3 TraceScene(float2 pixel, out uint selected)
         float3 candidate;
         float2 texcoord;
         uint primitive;
-        float t = TraceInstance(origin,ray,invRay,i,depth,candidate,texcoord,primitive);
+        bool track = mesh && Scene[i].w > 0.5;
+        float t = TraceInstance(origin,ray,invRay,i,track ? 1e9 : depth,candidate,texcoord,primitive);
+        if(track && t>0) selected = i;
         if(t>0 && t<depth) { hit=i; face=primitive; depth=t; faceNormal=candidate; uv=texcoord; }
     }
+    if(selected != 0 && selected != hit) selected |= HIDDEN_SELECTION;
     if(hit==0)
     {
         if(!parallel && skyRows>0)
@@ -204,8 +208,6 @@ float3 TraceScene(float2 pixel, out uint selected)
     float4 size = Scene[hit+1];
     float3 gap = abs(size.xyz-abs(local));
     float closest = min(gap.x,min(gap.y,gap.z));
-    bool mesh = ((uint)Scene[4].w & 1)!=0;
-    if(mesh && Scene[hit].w>0.5) selected=hit;
     float3 normal = mesh ? faceNormal : normalize(sign(local)*step(gap,closest));
     float edge = max(min(gap.x,gap.y),min(max(gap.x,gap.y),gap.z));
     float footprint = max(0.01,(parallel ? 1.0 : depth)/focal);

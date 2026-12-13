@@ -1,3 +1,6 @@
+// Instance offsets fit in 24 bits, leaving the top bit for visibility.
+static const uint HIDDEN_SELECTION = 0x80000000u;
+
 // Query selection coverage at a neighboring sample without evaluating its material.
 bool CoversSelection(uint instance, float2 pixel)
 {
@@ -13,10 +16,11 @@ bool CoversSelection(uint instance, float2 pixel)
     return TraceInstance(eye, direction, reciprocal, instance, 1e9, normal, uv, face) > 0;
 }
 
-// Restrict the highlight to the visible inner silhouette of the selected mesh.
+// Blend a low-contrast pattern over hidden edges of the selected mesh.
 float3 SelectionOutline(float3 color, float2 pixel, uint4 samples)
 {
-    uint instance = max(max(samples.x, samples.y), max(samples.z, samples.w));
+    bool visible = any((samples != 0) & (samples < HIDDEN_SELECTION));
+    uint instance = max(max(samples.x, samples.y), max(samples.z, samples.w)) & ~HIDDEN_SELECTION;
     if (instance == 0) return color;
     float alpha = dot(float4(samples != 0), 0.25.xxxx);
     if (alpha == 1)
@@ -27,6 +31,11 @@ float3 SelectionOutline(float3 color, float2 pixel, uint4 samples)
             CoversSelection(instance, pixel + radius.yx) &&
             CoversSelection(instance, pixel - radius.yx))
             return color;
+    }
+    if (!visible)
+    {
+        uint2 cell = uint2(pixel * 0.5);
+        alpha *= ((cell.x ^ cell.y) & 1u) ? 0.68 : 0.2;
     }
     return lerp(color, float3(1, 0.55, 0.035), alpha);
 }

@@ -80,5 +80,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Core/Public/Math/SHMath.h` | `Runtime/Core/Public/Math/SHMath.rs` | FSHVectorRGB3 | Projects diffuse lighting into nine real basis functions with cosine convolution. |
 | `Runtime/Engine/Private/Components/SkyLightComponent.cpp` | `Runtime/Engine/Private/Components/SkyLightComponent.rs` | USkyLightComponent | Resolves capture settings and the lower hemisphere from native properties. |
 | `Runtime/Engine/Private/Scene.cpp` | `Runtime/Engine/Private/Scene.rs` | FPostProcessSettings | Builds the exposure and film response table consumed by the diagnostic scene shader. |
+| `Editor/EditorViewport/Private/{CameraController,EditorViewportCameraSpeedSettings}.cpp` | Matching Rust stems under `Editor/EditorViewport` | Dedicated viewport camera crate | Encapsulates flight velocity, camera speed settings and pan/orbit responsiveness. |
+| `Runtime/Engine/Classes/Engine/BookMark.h` | `Runtime/Engine/Classes/Engine/BookMark.rs` | UBookMark | Reads and updates serialized `.umap` camera bookmark slots. |
+| `Editor/UnrealEd/Private/{UnrealWidget,EditorTransaction}.cpp` | Matching Rust stems | FWidget and FEditorTransaction | Snapped transform manipulation and grouped undo/redo transaction history. |
+| `Shaders/Private/PostProcessSelectionOutline.usf` | `Engine/Shaders/Private/PostProcessSelectionOutline.usf` | Selection silhouette helper | Draws selected-actor outline without tinting underlying mesh shading. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

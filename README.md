@@ -16,7 +16,7 @@ cargo ubt launch editor
 | --- | --- | :---: | --- |
 | Build & Project Infrastructure | `UnrealBuildTool` (`ubt`) | 5.4% | Timed Release verification, linker detection, editor and runtime launch, visual diff and inspection |
 | | `Projects` (`.uproject` / `.uplugin`) | 8.0% | `.uproject` and template project parsing implemented; `.uplugin` and plugin graph pending |
-| | `ConfigCacheIni` (`.ini`) | 4.1% | INI hierarchy, editor startup and runtime default map selection |
+| | `ConfigCacheIni` (`.ini`) | 4.5% | INI hierarchy, editor startup, runtime default map and per-project editor settings persistence |
 | | UAT / Cook / Pak / IoStore | 0.0% | Not started |
 | Core Runtime & Native Assets | `Core` | 0.9% | Math, `SHMath` (3rd-order SH), archives, compressed buffers, OS culture, `FText` and `.locres` tables |
 | | `CoreUObject` | 1.3% | Package tables, property tags, editor bulk data, trailer payloads and typed field access |
@@ -37,8 +37,8 @@ cargo ubt launch editor
 | | **Lumen** | 0.0% | Not started |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 3.3% | DPI-aware input, CJK glyphs, localized controls, vector icons, docking, splitters and Unicode search |
-| | `LevelEditor` + `UnrealEd` | 4.1% | Saved perspective cameras, native project geometry, Output Log, EV100 exposure controls, seven projections and axis drag |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.9% | Actor folders, subtree visibility, attachment hierarchy, scoped search, thumbnails and mesh details |
+| | `LevelEditor` + `UnrealEd` | 4.8% | `EditorViewport` flight/speed/bookmarks, `UnrealWidget` snapped transforms, `EditorTransaction` Undo/Redo, EV100 and selection silhouette |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 5.2% | Actor folders, subtree visibility, Details transform/locked-scale editing, scoped search and thumbnails |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.25%** | 120 engine source files / 18,527 lines across Rust and HLSL, with 55/55 TP_FirstPersonBP surfaces lit by native sky, fog and ACES exposure |
+| **Total** | **UE-Rust Overall** | **~0.3%** | 126 engine source files / 20,343 lines across Rust and HLSL, with 55/55 TP_FirstPersonBP surfaces, flight/bookmarks, Undo/Redo and snapped editing |

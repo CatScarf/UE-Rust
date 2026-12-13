@@ -87,6 +87,23 @@ fn toolbar_geometry() {
         combos.compute_desired_size().x,
         8 + 55 + 20 + 16 + 16 + 2 + 16 + 2
     );
+    let mut options = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
+    options.styled_button(
+        B::WithOptions,
+        Some(Icon::QuickRender),
+        "",
+        Some(3),
+        false,
+        false,
+    );
+    options.styled_button(B::Settings, Some(Icon::More), "", Some(4), false, false);
+    assert_eq!(options.compute_desired_size().x, 8 + 36 + 16);
+    let origin = combos.compute_desired_size().x;
+    let groups = [combos, options];
+    let mut grouped = SCanvas::new(400, 40, Point { x: 0, y: 0 });
+    SMultiBoxWidget::paint_groups(&mut grouped, Rect::new(0, 0, 400, 40), &groups);
+    assert_eq!(grouped.anchor(3).map(|r| r.min.x), Some(origin + 4));
+    assert_eq!(grouped.anchor(4).map(|r| r.min.x), Some(origin + 4 + 36));
     bar.styled_button(B::Start, Some(Icon::Play), "", Some(1), false, false);
     bar.styled_button(B::Middle, Some(Icon::Stop), "", None, false, false);
     bar.styled_button(B::EndSettings, Some(Icon::More), "", Some(2), false, false);

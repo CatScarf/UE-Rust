@@ -248,17 +248,17 @@ impl SLevelEditor {
 
     /// Keep project navigation and viewport commands grouped around the mode switcher.
     fn project_tools(&self, ui: &mut Canvas, rect: Rect) {
-        let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
-        bar.button(Some(Icon::Save), "", None, false, false);
+        let mut modes = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
+        modes.button(Some(Icon::Save), "", None, false, false);
         let browse = self
             .world
             .map_package
             .as_ref()
             .filter(|name| !name.starts_with("/Temp/"))
             .map(|_| Action::BrowseLevel);
-        bar.button(Some(Icon::Browse), "", browse, false, false);
-        bar.divider(false);
-        bar.styled_button(
+        modes.button(Some(Icon::Browse), "", browse, false, false);
+        modes.divider(false);
+        modes.styled_button(
             slate::EToolBarBlock::Mode,
             Some(Icon::SelectMode),
             FText::localized(
@@ -270,12 +270,20 @@ impl SLevelEditor {
             true,
             false,
         );
-        bar.divider(false);
-        bar.button(Some(Icon::PlaceActors), "", None, true, false);
-        bar.button(Some(Icon::Blueprint), "", None, true, false);
-        bar.button(Some(Icon::Cinematic), "", None, true, false);
-        bar.button(Some(Icon::QuickRender), "", None, false, false);
-        bar.styled_button(
+        modes.divider(false);
+        let mut assets = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
+        assets.button(Some(Icon::PlaceActors), "", None, true, false);
+        assets.button(Some(Icon::Blueprint), "", None, true, false);
+        assets.button(Some(Icon::Cinematic), "", None, true, false);
+        assets.styled_button(
+            slate::EToolBarBlock::WithOptions,
+            Some(Icon::QuickRender),
+            "",
+            None,
+            false,
+            false,
+        );
+        assets.styled_button(
             slate::EToolBarBlock::Settings,
             Some(Icon::More),
             "",
@@ -283,8 +291,9 @@ impl SLevelEditor {
             false,
             false,
         );
-        bar.divider(false);
-        bar.styled_button(
+        let mut play = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
+        play.divider(false);
+        play.styled_button(
             slate::EToolBarBlock::Start,
             Some(Icon::Play),
             "",
@@ -293,7 +302,7 @@ impl SLevelEditor {
             self.preview,
         );
         for icon in [Icon::SingleFrameAdvance, Icon::Stop, Icon::PlaySimulate] {
-            bar.styled_button(
+            play.styled_button(
                 slate::EToolBarBlock::Middle,
                 Some(icon),
                 "",
@@ -302,7 +311,7 @@ impl SLevelEditor {
                 false,
             );
         }
-        bar.styled_button(
+        play.styled_button(
             slate::EToolBarBlock::EndSettings,
             Some(Icon::More),
             "",
@@ -310,7 +319,7 @@ impl SLevelEditor {
             false,
             false,
         );
-        bar.paint(ui, rect);
+        slate::SMultiBoxWidget::paint_groups(ui, rect, &[modes, assets, play]);
     }
 
     /// Lay out the snapping command group and expose its individual submenus.

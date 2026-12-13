@@ -18,6 +18,7 @@ pub struct FToolBarStyle {
 #[derive(Clone, Copy, PartialEq)]
 pub enum EToolBarBlock {
     Standard,
+    WithOptions,
     Mode,
     Start,
     Middle,
@@ -185,6 +186,7 @@ impl FToolBarStyle {
                 self.icon,
                 self.icon,
             ),
+            B::WithOptions => (self.button, zero, self.icon, self.icon),
             B::Standard if menu => (self.button, zero, self.icon, self.icon),
             B::Standard => (self.button, self.slot, self.icon, self.icon),
         }
@@ -453,6 +455,27 @@ impl<A: Copy> SMultiBoxWidget<A> {
         let mut outer = Slot::auto(size.x, size.y);
         outer.padding = self.style.background;
         outer.compute_desired_size()
+    }
+
+    /// Arrange independent auto-width toolbars with their own background padding.
+    pub fn paint_groups(ui: &mut SCanvas<A>, area: Rect, bars: &[Self]) {
+        let slots: Vec<_> = bars
+            .iter()
+            .map(|bar| {
+                let size = bar.compute_desired_size();
+                Slot::auto(size.x, size.y)
+            })
+            .collect();
+        for (bar, mut rect) in bars
+            .iter()
+            .zip(SHorizontalBox::on_arrange_children(area, &slots))
+        {
+            if rect.min.x >= area.max.x {
+                break;
+            }
+            rect.max.x = rect.max.x.min(area.max.x);
+            bar.paint(ui, rect);
+        }
     }
 
     /// Paint and register each command from its arranged child geometry.

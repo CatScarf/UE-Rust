@@ -490,49 +490,32 @@ impl SLevelEditor {
         );
         bar.raised_children_space(true);
         bar.button(Some(Icon::Magnet), "", Some(Action::Menu(21)), true, false);
-        bar.button(
-            Some(Icon::SnapSurface(widget.surface.rotate)),
-            "",
-            Some(Action::SnapSurface),
-            false,
-            widget.surface.enabled,
-        );
-        bar.styled_button(
-            slate::EToolBarBlock::Raised,
-            None,
+        bar.raised_split(
+            Icon::SnapSurface(widget.surface.rotate),
             &widget.surface.offset.to_string(),
-            Some(Action::Menu(20)),
-            true,
-            false,
+            Action::SnapSurface,
+            Action::Menu(20),
+            widget.surface.enabled,
         );
         for (i, icon) in [Icon::SnapLocation, Icon::SnapRotation, Icon::SnapScale]
             .into_iter()
             .enumerate()
         {
-            bar.button(
-                Some(icon),
-                "",
-                Some(Action::Snap(i)),
-                false,
-                widget.snapping[i],
-            );
             let suffix = if i == 1 { "°" } else { "" };
-            bar.styled_button(
-                slate::EToolBarBlock::Raised,
-                None,
+            bar.raised_split(
+                icon,
                 &format!("{}{suffix}", widget.increments[i]),
-                Some(Action::Menu(17 + i)),
-                true,
-                false,
+                Action::Snap(i),
+                Action::Menu(17 + i),
+                widget.snapping[i],
             );
         }
         bar.divider(false);
-        bar.styled_button(
-            slate::EToolBarBlock::Raised,
-            Some(Icon::AlignGrid(camera.alignment.enabled)),
+        bar.raised_split(
+            Icon::AlignGrid(camera.alignment.enabled),
             "",
-            Some(Action::Menu(13)),
-            true,
+            Action::ToggleGridAlignment,
+            Action::Menu(13),
             camera.alignment.enabled,
         );
         bar.raised_children_space(false);
@@ -670,6 +653,9 @@ impl SLevelEditor {
                     Action::Menu(9) => FText::localized(level, "SettingsSubmenuLabel", "Settings"),
                     Action::Menu(10) => Self::view_label(&self.camera),
                     Action::Menu(11) => "Geometry",
+                    Action::ToggleGridAlignment => {
+                        FText::localized(ns, "GridAlignmentLabel", "Grid Alignment")
+                    }
                     Action::Menu(13) => FText::localized(ns, "AlignGridToActorLabel", "Align Grid"),
                     Action::Menu(15) => FText::localized(ns, "CameraSpeedLabel", "Camera Speed"),
                     Action::Menu(17) => FText::localized(ns, "LocationSnapText", "Snap Sizes"),
@@ -695,9 +681,10 @@ impl SLevelEditor {
                 };
                 let kind = match command {
                     Action::Widget(_) => Entry::RadioButton(on),
-                    Action::Snap(_) | Action::SnapSurface | Action::LocalAxes => {
-                        Entry::ToggleButton(on)
-                    }
+                    Action::Snap(_)
+                    | Action::SnapSurface
+                    | Action::LocalAxes
+                    | Action::ToggleGridAlignment => Entry::ToggleButton(on),
                     _ => Entry::Button,
                 };
                 Some(SMenuEntryBlock {

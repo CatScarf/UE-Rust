@@ -67,6 +67,18 @@ fn toolbar_geometry() {
         viewport.clip_horizontal(commands - 1, 3, |_| 0),
         [(2, false)]
     );
+    let mut split = SMultiBoxWidget::new(FToolBarStyle::VIEWPORT, FSlateLayoutTransform::IDENTITY);
+    split.raised_split(Icon::AlignGrid(false), "", 1, 2, true);
+    let size = split.compute_desired_size();
+    assert_eq!(size.x, 8 + 2 + 24 + 14 + 4);
+    let mut ui = SCanvas::new(size.x, size.y, Point { x: 0, y: 0 });
+    split.paint(&mut ui, Rect::new(0, 0, size.x, size.y));
+    assert_eq!(ui.at(Point { x: 29, y: 12 }), Some(1));
+    assert_eq!(ui.at(Point { x: 30, y: 12 }), Some(2));
+    assert_eq!(
+        split.clip_horizontal(size.x - 1, 3, |_| 0),
+        [(1, true), (2, true)]
+    );
     let mut combos = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
     combos.button(Some(Icon::Blueprint), "", Some(1), true, false);
     assert_eq!(combos.compute_desired_size().x, 8 + 16 + 20 + 1 + 16 + 2);

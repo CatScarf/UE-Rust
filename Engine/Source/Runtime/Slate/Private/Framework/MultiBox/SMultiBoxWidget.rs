@@ -47,16 +47,26 @@ impl FToolBarStyle {
         background: FMargin::symmetric(4, 4),
         button: FMargin::symmetric(4, 4),
         slot: FMargin::symmetric(0, 0),
-        arrow: 10,
+        arrow: 6,
         separator: 1,
         separator_padding: FMargin::symmetric(4, 0),
         viewport: true,
     };
 
     /// Account for the standard combo style and its slim toolbar override.
-    fn arrow_padding(self, kind: EToolBarBlock) -> FMargin {
+    fn arrow_padding(self, kind: EToolBarBlock, split: bool, label: bool) -> FMargin {
         if self.viewport {
-            FMargin::default()
+            let left = if split && !label {
+                0
+            } else if kind == EToolBarBlock::Raised && !split {
+                2
+            } else {
+                4
+            };
+            FMargin {
+                left,
+                ..FMargin::default()
+            }
         } else if kind == EToolBarBlock::Mode {
             FMargin::symmetric(2, 2)
         } else {
@@ -175,6 +185,7 @@ struct Block<A> {
     icon: Option<Icon>,
     label: String,
     action: Option<A>,
+    toggle: Option<A>,
     menu: bool,
     active: bool,
 }
@@ -238,7 +249,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 .map_or(0, |m| m.0);
         }
         if menu {
-            let margin = self.style.arrow_padding(kind);
+            let margin = self.style.arrow_padding(kind, false, !label.is_empty());
             width += self.style.arrow + margin.left + margin.right;
         }
         let mut slot = Slot::auto(
@@ -256,7 +267,40 @@ impl<A: Copy> SMultiBoxWidget<A> {
             icon,
             label: label.into(),
             action,
+            toggle: None,
             menu,
+            active,
+        });
+    }
+
+    /// Place the toggle and its combo in a single clipping slot with separate hit targets.
+    pub fn raised_split(&mut self, icon: Icon, label: &str, toggle: A, menu: A, active: bool) {
+        let kind = EToolBarBlock::Raised;
+        let (padding, margin, w, h) = self.style.metrics(kind, true);
+        let arrow = self.style.arrow_padding(kind, true, !label.is_empty());
+        let gap = padding.right + padding.left;
+        let text = if label.is_empty() {
+            0
+        } else {
+            self.transform
+                .measure(label, FSlateFontInfo::NORMAL)
+                .map_or(0, |m| m.0)
+        };
+        let width = w + 2 * gap + text + arrow.left + self.style.arrow + arrow.right;
+        let mut slot = Slot::auto(width, h + padding.top + padding.bottom);
+        slot.padding = margin;
+        self.blocks.push(Block {
+            slot,
+            kind,
+            padding,
+            icon_width: w,
+            icon_height: h,
+            gap,
+            icon: Some(icon),
+            label: label.into(),
+            action: Some(menu),
+            toggle: Some(toggle),
+            menu: true,
             active,
         });
     }
@@ -291,6 +335,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
             icon: None,
             label: String::new(),
             action: None,
+            toggle: None,
             menu: false,
             active: false,
         });
@@ -359,15 +404,21 @@ impl<A: Copy> SMultiBoxWidget<A> {
         self.blocks.retain(|block| {
             let clip = hidden[index];
             index += 1;
-            if clip
-                && let Some(action) = block.action
-                && !overflow.iter().any(|(a, _)| *a == action)
-            {
-                overflow.push((action, block.active));
+            if clip {
+                for action in [block.toggle, block.action].into_iter().flatten() {
+                    if !overflow.iter().any(|(a, _)| *a == action) {
+                        overflow.push((action, block.active));
+                    }
+                }
             }
             !clip
         });
-        overflow.retain(|(a, _)| !self.blocks.iter().any(|block| block.action == Some(*a)));
+        overflow.retain(|(a, _)| {
+            !self
+                .blocks
+                .iter()
+                .any(|block| block.action == Some(*a) || block.toggle == Some(*a))
+        });
         if overflow.is_empty() {
             self.blocks.pop();
         }
@@ -413,6 +464,14 @@ impl<A: Copy> SMultiBoxWidget<A> {
             clip.clip(saved);
             ui.draw.set_clip(clip);
             let hovered = block.action.is_some() && clip.contains(ui.pointer);
+            if let Some(toggle) = block.toggle {
+                let mut left = rect;
+                left.max.x =
+                    left.min.x + block.padding.left + block.icon_width + block.padding.right;
+                clip.min.x = clip.min.x.max(left.max.x);
+                left.clip(saved);
+                ui.hit(left, toggle);
+            }
             if let Some(action) = block.action {
                 ui.hit(clip, action);
             }
@@ -510,11 +569,15 @@ impl<A: Copy> SMultiBoxWidget<A> {
             }
             let mut end = rect.max.x;
             if block.menu {
-                let pad = self.style.arrow_padding(block.kind);
+                let pad = self.style.arrow_padding(
+                    block.kind,
+                    block.toggle.is_some(),
+                    !block.label.is_empty(),
+                );
                 end -= block.padding.right + pad.right;
                 let small = self.style.viewport;
                 ui.icon(
-                    end - if small { 3 } else { self.style.arrow / 2 },
+                    end - self.style.arrow / 2,
                     center,
                     if small {
                         Icon::SmallChevron

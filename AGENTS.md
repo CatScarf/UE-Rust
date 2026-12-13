@@ -6,7 +6,7 @@ This repository hosts **UE-Rust**, a pure safe Rust rewrite of **Unreal Engine 5
 
 - **Reference Baseline**: Unreal Engine 5.9 latest preview (`5.9.0-preview-2` / `5.9` branch).
 - **1:1 Structure & Naming Parity**: Replicate the UE 5.9 directory hierarchy, module boundaries, and core conceptual naming 1:1.
-  - Structural adjustments are allowed only when required to satisfy the Rust/module size limits in Section 3.
+  - Structural adjustments are allowed only when required to satisfy the Rust/module size limits in Section 4.
   - Any split or renamed path must remain unmistakably traceable to its original UE path and must be recorded in `docs/MAPPING.md`.
 - **Feature Parity**: Implement real, complete behavior matching UE 5.9 semantics rather than superficial approximations.
 - **Pixel-Aligned Editor UI**: Reimplement the editor UI using a pure Rust `SlateCore` / `Slate` architecture (layout, styling, docking, tabs, splitters, typography) and verify pixel alignment against UE 5.9 Editor reference screenshots at fixed `1920x1080` (`100%` DPI).
@@ -24,10 +24,23 @@ This repository hosts **UE-Rust**, a pure safe Rust rewrite of **Unreal Engine 5
   - Epic-authored modules (`Core`, `CoreUObject`, `RHI`, `SlateCore`, `Slate`, `RenderCore`, `Renderer`, `Engine`, `Chaos`, `UnrealEd`, etc.) must be rewritten in pure safe Rust.
 - **No Stubs or Fake Implementations**:
   - Do not commit empty placeholder files, skeletal structs with unimplemented methods, `todo!()`, `unimplemented!()`, hardcoded outputs, or mock-only logic.
-  - Work depth-first by vertical slices: build complete, verifiable layers (`Core` -> `CoreUObject` -> `ApplicationCore`/`RHI` -> `SlateCore`/`Slate` -> `RenderCore`/`Renderer` -> `Engine` -> `UnrealEd`) and reach a live runnable editor early.
+  - Work depth-first by vertical slices: build complete, verifiable layers (`ubt` -> `Core` -> `CoreUObject` -> `ApplicationCore`/`RHI` -> `SlateCore`/`Slate` -> `RenderCore`/`Renderer` -> `Engine` -> `UnrealEd`) and reach a live runnable editor early.
 - **Clean-Room Copyright Discipline**: Never copy upstream UE C++ source code, copyright headers, proprietary comments, or unlicensed proprietary assets into this repository.
 
-## 3. Coding Standards
+## 3. Rust Build Infrastructure & Unified `ubt` CLI Workflow
+
+- **Rust Replacement for UE Build Tooling**: Replace Unreal Engine build, reflection-generation, and automation infrastructure — including **UBT (UnrealBuildTool)**, **UHT (UnrealHeaderTool)**, **UAT (UnrealAutomationTool)**, target/module dependency orchestration, and asset/shader build automation — with pure safe Rust tools. Do not invoke original C#/.NET UBT/UAT binaries or rely on ad-hoc shell/batch scripts for core workflows.
+- **Single Authoritative Entry Point (`ubt`)**: Maintain the Rust `ubt` workspace crate under `Engine/Source/Programs/UnrealBuildTool` (Cargo package `ubt`, with `.cargo/config.toml` alias `ubt = "run --package ubt --"`). Every compilation/build, test run, acceptance verification, visual diff, and Editor/Runtime launch must be executed through `cargo ubt <subcommand>` (equivalently `cargo run -p ubt -- <subcommand>`), never through ad-hoc binary paths or manual command chains.
+- **Required `ubt` Subcommands**:
+  - `cargo ubt build [--release] [--target <editor|runtime|all>]`: Rust-native target and module build orchestration (UBT replacement).
+  - `cargo ubt test [--unit | --integration | --visual]`: Runs independent test suites under `Tests/` and enforces fast-test latency targets.
+  - `cargo ubt verify`: Full pre-commit and acceptance gate — executes `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, repository compliance audits (zero `unsafe`, zero `.unwrap()`, crate <= 100 files, module <= 15 entries, file <= 500 lines, zero tests inside `Engine/`), and the fast non-visual `Tests/` suite with latency budget verification.
+  - `cargo ubt launch <editor|runtime> [--release] [-- <args>...]`: Single reproducible entry point to build and launch the UE-Rust Editor or Runtime.
+  - `cargo ubt codegen`: Rust-native reflection/metadata generation pipeline (UHT replacement) as reflection modules come online.
+  - `cargo ubt visual-diff`: Captures `1920x1080` (`100%` DPI) Editor renders and computes pixel-level diffs against UE 5.9 Editor reference baselines.
+- **Foundation First**: Build a clean, functional `ubt` workspace foundation before scaling out engine modules so every subsequent build, test, acceptance check, and launch runs through `cargo ubt`.
+
+## 4. Coding Standards
 
 ### General Code Rules
 
@@ -48,7 +61,7 @@ This repository hosts **UE-Rust**, a pure safe Rust rewrite of **Unreal Engine 5
 - Use `tracing` with timestamps for all engine and editor logging; avoid raw `println!` outside CLI entrypoints or explicit diagnostic tools.
 - Configure fast build defaults early (workspace crate layering, fast linker such as `lld-link` where available, and clean feature gates) to prevent incremental compile times from degrading.
 
-## 4. Testing Standards
+## 5. Testing Standards
 
 - **Independent Test Tree**: Place all unit tests, integration tests, and visual regression tests outside `Engine/` under the top-level `Tests/` directory. Do not place test suites inside `Engine/`.
 - **Blazing-Fast Execution**:
@@ -57,7 +70,7 @@ This repository hosts **UE-Rust**, a pure safe Rust rewrite of **Unreal Engine 5
   - Avoid sleeps, network access, large disk scans, and live GPU initialization in standard unit tests.
 - **Visual Regression Tests**: Isolate offscreen/windowed pixel-comparison tests for editor UI parity under `Tests/visual/` behind a dedicated test target or feature so standard `cargo test` remains instant.
 
-## 5. Git & Commit Workflow
+## 6. Git & Commit Workflow
 
 - **Pre-Commit Review**: Inspect `git status`, `git diff`, and untracked files before every commit. Never blindly batch-commit unreviewed changes.
 - **Artifact Hygiene**: Never commit build outputs, caches, or temporary files (`target/`, `Binaries/`, `Intermediate/`, `Saved/`, `DerivedDataCache/`, logs, crash dumps, temporary archives, or scratch probes). Update `.gitignore` whenever new generated artifact patterns appear.

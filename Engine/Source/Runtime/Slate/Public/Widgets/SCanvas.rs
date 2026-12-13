@@ -1,6 +1,9 @@
 #[path = "../../Private/Framework/MultiBox/SToolBarButtonBlock.rs"]
 mod tools;
 pub use tools::Icon;
+#[path = "../../Private/Framework/MultiBox/SMultiBoxWidget.rs"]
+mod multibox;
+pub use multibox::{FToolBarStyle, SMultiBoxWidget};
 #[path = "../../Private/Widgets/Input/SSearchBox.rs"]
 mod search;
 pub use search::SSearchBox;
@@ -41,6 +44,55 @@ impl<A: Copy> SCanvas<A> {
         }
     }
 
+    /// Align a point-sized text run to its measured baseline inside the assigned slot.
+    pub fn label(
+        &mut self,
+        bounds: Rect,
+        label: &str,
+        info: slate_core::font::FSlateFontInfo,
+        color: Color,
+    ) {
+        let prev = self.draw.clip;
+        let mut clip = bounds;
+        clip.clip(prev);
+        self.draw.set_clip(clip);
+        let baseline = slate_core::font::FSlateFontRenderer::measure(label, info)
+            .map_or(bounds.max.y, |(_, height, ascent)| {
+                bounds.min.y + (bounds.height() - height) / 2 + ascent
+            });
+        self.draw.styled_text(
+            Point {
+                x: bounds.min.x,
+                y: baseline,
+            },
+            label,
+            info,
+            color,
+        );
+        self.draw.set_clip(prev);
+    }
+
+    /// Find the most recently arranged clickable region for this command.
+    pub fn anchor(&self, action: A) -> Option<Rect>
+    where
+        A: PartialEq,
+    {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(_, a)| *a == action)
+            .map(|(r, _)| *r)
+    }
+
+    /// Capture the precise invoking slot when a command has multiple toolbar entries.
+    pub fn anchor_at(&self, point: Point) -> Option<Rect> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(point))
+            .map(|(r, _)| *r)
+    }
+
     /// Register the visible part of a widget.
     pub fn hit(&mut self, mut rect: Rect, action: A) {
         rect.clip(self.draw.clip);
@@ -64,17 +116,11 @@ impl<A: Copy> SCanvas<A> {
             self.draw
                 .rounded(rect, if selected { ACCENT } else { Style::HOVER }, 3);
         }
-        let clip = self.draw.clip;
-        let mut text_bounds = rect;
-        text_bounds.clip(clip);
-        self.draw.set_clip(text_bounds);
-        self.draw.text(
-            rect.min.x + 8,
-            rect.min.y + rect.height() / 2 + 5,
+        self.label(
+            slate_core::layout::FMargin::symmetric(8, 0).inset(rect),
             label,
-            14,
+            slate_core::font::FSlateFontInfo::NORMAL,
             if hovered || selected { 0xffffff } else { FG },
         );
-        self.draw.set_clip(clip);
     }
 }

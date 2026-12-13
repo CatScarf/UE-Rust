@@ -12,6 +12,7 @@ fn main() -> Result<(), String> {
         external_clear().map_err(|e| format!("Upstream visibility clear: {e}"))?;
     }
     scale_preference().map_err(|e| format!("Project scale preference: {e}"))?;
+    slate_resources().map_err(|e| format!("Slate resources: {e}"))?;
     cjk().map_err(|e| format!("CJK glyphs failed: {e}"))?;
     dpi().map_err(|e| format!("DPI validation failed: {e}"))?;
     let a = vec![0; (visual::WIDTH * visual::HEIGHT * 3) as usize];
@@ -33,6 +34,36 @@ fn main() -> Result<(), String> {
     rounded().map_err(|e| format!("Rounded brush: {e}"))?;
     docking().map_err(|e| format!("Docking regression: {e}"))?;
     thumbnail().map_err(|e| format!("Thumbnail regression: {e}"))
+}
+
+/// Verify external faces and every registered Starship image at desktop scale.
+fn slate_resources() -> Result<(), String> {
+    use slate_core::font::{FCompositeFont, FSlateFontInfo, FSlateFontRenderer};
+    FCompositeFont::initialize().map_err(|e| format!("Load typefaces: {e}"))?;
+    let regular = FSlateFontInfo::NORMAL;
+    assert_eq!(regular.pixels(), 13);
+    assert_eq!(
+        FSlateFontInfo {
+            dpi: 144,
+            ..regular
+        }
+        .pixels(),
+        20
+    );
+    let measure = |s| FSlateFontRenderer::measure(s, regular).map(|m| m.0);
+    assert!(measure("WW") > measure("ii"));
+    if std::env::var_os("UE_ENGINE_DIR").is_some_and(|v| !v.is_empty()) {
+        use slate_core::app_style::FAppStyle;
+        for &(key, _, size) in FAppStyle::STARSHIP.brushes {
+            let brush = FAppStyle::brush(key).ok_or_else(|| format!("Missing {key}"))?;
+            let px = (size * 3 / 2) as u32;
+            let pixels = brush
+                .rasterize(px, px, 0xffffff)
+                .map_err(|e| format!("Brush {key}: {e}"))?;
+            assert!(pixels.iter().any(|p| p[3] != 0), "Empty brush {key}");
+        }
+    }
+    Ok(())
 }
 
 /// Reopen a project to exercise settings persistence outside the fast test suite.

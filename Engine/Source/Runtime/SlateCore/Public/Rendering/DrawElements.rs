@@ -2,10 +2,16 @@ pub use ue_core::internationalization::{FText, FTextLocalizationManager};
 #[path = "SlateLayoutTransform.rs"]
 mod transform;
 pub use transform::FSlateLayoutTransform;
+#[path = "../../Private/Styling/AppStyle.rs"]
+pub mod app_style;
 #[path = "../../Private/Fonts/SlateFontRenderer.rs"]
 pub mod font;
+#[path = "../../Private/Widgets/SBoxPanel.rs"]
+pub mod layout;
 #[path = "../../Private/Styling/StyleColors.rs"]
 pub mod style;
+#[path = "../../Private/Styling/SlateStyleSet.rs"]
+pub mod style_set;
 pub use ue_core::{FIntPoint as Point, FIntRect as Rect};
 
 pub use ue_core::thumbnail::FObjectThumbnail;
@@ -37,11 +43,13 @@ impl EImageChannel {
 
 pub enum FSlateDrawElement {
     Viewport(Rect),
+    Brush(Rect, style_set::FSlateVectorImageBrush, Color),
     Image(Rect, std::sync::Arc<FObjectThumbnail>, EImageChannel),
     Box(Rect, Color),
     RoundedBox(Rect, Color, u16),
     Line(Point, Point, Color),
     Text(Point, String, u16, Color),
+    Font(Point, String, font::FSlateFontInfo, Color),
     Triangle([Point; 3], Color),
 }
 
@@ -101,6 +109,20 @@ impl FSlateWindowElementList {
         self.elements.push((
             self.clip,
             FSlateDrawElement::RoundedBox(rect, color, radius),
+        ));
+    }
+
+    /// Retain a point-sized font until the monitor scale is known.
+    pub fn styled_text(
+        &mut self,
+        pos: Point,
+        text: impl Into<String>,
+        info: font::FSlateFontInfo,
+        color: Color,
+    ) {
+        self.elements.push((
+            self.clip,
+            FSlateDrawElement::Font(pos, text.into(), info, color),
         ));
     }
 

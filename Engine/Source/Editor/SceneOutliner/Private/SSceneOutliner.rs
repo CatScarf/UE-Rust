@@ -3,7 +3,8 @@ use slate_core::FText;
 mod hierarchy;
 pub use hierarchy::{FActorHierarchy, Item, Row};
 use slate::{FG, HEADER, MUTED, PANEL, SCanvas};
-use slate_core::{Point, Rect};
+use slate_core::Rect;
+use slate_core::layout::{FMargin, SHorizontalBox, SVerticalBox, Slot};
 
 pub struct SSceneOutliner<'a> {
     pub hierarchy: &'a FActorHierarchy,
@@ -30,39 +31,18 @@ impl SSceneOutliner<'_> {
             .rows(self.world, self.search.text(), self.drawable_only)
     }
 
-    /// Draw the visibility control using line segments and a central pupil.
+    /// Choose the style brush matching the actor's visibility state.
     fn eye<A: Copy>(ui: &mut SCanvas<A>, x: i32, y: i32, visible: bool) {
-        let c = if visible { FG } else { MUTED };
-        for s in [-1, 1] {
-            ui.draw.line(x - 7, y, x - 3, y + s * 4, c);
-            ui.draw.line(x - 3, y + s * 4, x + 3, y + s * 4, c);
-            ui.draw.line(x + 3, y + s * 4, x + 7, y, c);
-        }
-        if visible {
-            ui.draw.fill(Rect::new(x - 2, y - 2, x + 3, y + 3), c);
-        } else {
-            ui.draw.line(x - 6, y + 6, x + 6, y - 6, c);
-        }
-    }
-
-    /// Paint a mesh silhouette with independent top and side faces.
-    fn cube<A: Copy>(ui: &mut SCanvas<A>, x: i32, y: i32) {
-        let p = |dx, dy| Point {
-            x: x + dx,
-            y: y + dy,
-        };
-        let a = p(-7, -3);
-        let b = p(7, -3);
-        let c = p(0, 0);
-        let d = p(0, 8);
-        for (q, r, s, t, color) in [
-            (a, p(0, -7), b, c, 0xd2d7de),
-            (a, c, d, p(-7, 4), 0x939ca5),
-            (c, b, p(7, 4), d, 0x636f7d),
-        ] {
-            ui.draw.triangle([q, r, s], color);
-            ui.draw.triangle([q, s, t], color);
-        }
+        ui.icon(
+            x,
+            y,
+            if visible {
+                slate::Icon::Eye
+            } else {
+                slate::Icon::Hidden
+            },
+            if visible { FG } else { MUTED },
+        );
     }
 
     /// Arrange the filter bar and paint visible hierarchy rows inside the dock.
@@ -75,38 +55,57 @@ impl SSceneOutliner<'_> {
         actions: [A; 4],
         branch: [fn(Item) -> A; 2],
     ) {
-        let (x, y, right, split) = (r.min.x, r.min.y, r.max.x, r.max.y);
+        let (x, right, split) = (r.min.x, r.max.x, r.max.y);
         let column = (r.width() / 4).clamp(54, 125);
         let rows = self.rows();
         let compact = self.world.partition.is_some();
         let row_height = if compact { 21 } else { 23 };
-        let start_y = y + if compact { 107 } else { 110 };
         let footer = if compact { 28 } else { 30 };
-        let header = if compact { y + 62 } else { y + 64 };
+        let mut filters = Slot::auto(0, 24);
+        filters.padding = FMargin {
+            left: 8,
+            top: 8,
+            right: 8,
+            bottom: 4,
+        };
+        let bands = SVerticalBox::on_arrange_children(
+            r,
+            &[
+                Slot::auto(0, 24),
+                filters,
+                Slot::auto(0, 24),
+                Slot::auto(0, row_height),
+                Slot::fill(1),
+                Slot::auto(0, footer),
+            ],
+        );
+        let header = bands[2].min.y;
+        let start_y = bands[4].min.y;
         ui.draw.set_clip(r);
         ui.draw.fill(r, PANEL);
-        ui.button(
-            Rect::new(x + 5, y + 33, x + 42, y + 58),
-            "",
-            actions[3],
-            self.drawable_only,
-        );
-        ui.icon(x + 18, y + 42, slate::Icon::Filter, FG);
-        ui.draw.text(x + 29, y + 46, "⌄", 12, FG);
         let extra = compact && r.width() > 210;
+        let mut toggle_slot = Slot::auto(16 + 4 + 6 + 8, 24);
+        toggle_slot.padding.right = 2;
+        let mut slots = vec![toggle_slot, Slot::fill(1)];
         if extra {
-            ui.icon(right - 42, y + 42, slate::Icon::Folder, MUTED);
-            ui.icon(right - 15, y + 42, slate::Icon::Settings, FG);
-            ui.hit(Rect::new(right - 27, y + 28, right, y + 55), actions[3]);
+            let mut folder = Slot::auto(24, 24);
+            folder.padding.left = 4;
+            slots.extend([folder, Slot::auto(24, 24)]);
+        }
+        let controls = SHorizontalBox::on_arrange_children(bands[1], &slots);
+        let mid = bands[1].min.y + bands[1].height() / 2;
+        ui.button(controls[0], "", actions[3], self.drawable_only);
+        ui.icon(controls[0].min.x + 12, mid, slate::Icon::Filter, FG);
+        ui.icon(controls[0].max.x - 7, mid, slate::Icon::SmallChevron, FG);
+        if extra {
+            ui.icon(controls[2].min.x + 12, mid, slate::Icon::NewFolder, MUTED);
+            ui.icon(controls[3].min.x + 12, mid, slate::Icon::Settings, FG);
+            ui.hit(controls[3], actions[3]);
         }
         self.search.paint(
             ui,
-            Rect::new(x + 48, y + 31, right - if extra { 61 } else { 7 }, y + 54),
-            if r.width() < 320 {
-                FText::localized("SSceneOutliner", "FilterSearch", "Search...")
-            } else {
-                "Search Outliner"
-            },
+            controls[1],
+            FText::localized("SSceneOutliner", "FilterSearch", "Search..."),
             actions[0],
             actions[1],
         );
@@ -115,10 +114,8 @@ impl SSceneOutliner<'_> {
         let pad = if extra { 71 } else { 32 };
         Self::eye(ui, x + 13, header + 11, true);
         if extra {
-            ui.draw.text(x + 28, header + 17, "✱", 13, FG);
-            ui.draw
-                .rounded(Rect::new(x + 55, header + 4, x + 61, header + 12), FG, 3);
-            ui.draw.line(x + 58, header + 12, x + 58, header + 18, FG);
+            ui.icon(x + 36, header + 12, slate::Icon::Modified, FG);
+            ui.icon(x + 58, header + 12, slate::Icon::Pinned, FG);
             for offset in [24, 47] {
                 ui.draw.fill(
                     Rect::new(x + offset, header, x + offset + 1, header + 23),
@@ -149,13 +146,17 @@ impl SSceneOutliner<'_> {
                 .fill(Rect::new(sx, header + 2, sx + 1, header + 20), 0x414141);
         }
         let title = self.world.map_name.as_deref().unwrap_or("Untitled");
-        let marker = if self.collapsed { "▸" } else { "▾" };
         let root = Rect::new(x + 27, start_y - row_height, right, start_y);
         ui.hit(root, actions[2]);
         if root.contains(ui.pointer) {
             ui.draw.fill(root, 0x363636);
         }
-        ui.draw.text(x + pad + 9, start_y - 5, marker, 13, FG);
+        ui.icon(
+            x + pad + 15,
+            start_y - row_height / 2,
+            slate::Icon::TreeArrow(!self.collapsed),
+            FG,
+        );
         ui.icon(x + pad + 31, start_y - row_height / 2, slate::Icon::Map, FG);
         ui.draw
             .set_clip(Rect::new(x, start_y - row_height, right - column, start_y));
@@ -206,7 +207,7 @@ impl SSceneOutliner<'_> {
                     ui.hit(body, select(i));
                     let kind = self.kind(i);
                     if matches!(kind, "StaticMeshActor" | "Box") {
-                        Self::cube(ui, icon, mid);
+                        ui.icon(icon, mid, slate::Icon::Box, FG);
                     } else if kind.ends_with("Light") {
                         ui.icon(icon, mid, slate::Icon::Light, 0xf3c655);
                     } else {
@@ -266,13 +267,7 @@ impl SSceneOutliner<'_> {
                     Rect::new(icon - 26, top, icon - 8, bottom),
                     branch[0](entry.item),
                 );
-                ui.draw.text(
-                    icon - 22,
-                    mid + 5,
-                    if entry.open { "▾" } else { "▸" },
-                    13,
-                    FG,
-                );
+                ui.icon(icon - 16, mid, slate::Icon::TreeArrow(entry.open), FG);
             }
             ui.draw
                 .set_clip(Rect::new(icon + 10, top, right - column, bottom));

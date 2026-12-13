@@ -373,6 +373,9 @@ impl EditorWindow {
                         self.editor.begin_axis();
                         self.axis = Some(axis);
                     }
+                    Some(Action::Menu(n)) => self
+                        .editor
+                        .open_menu(n, self.canvas.anchor_at(self.pointer)),
                     Some(action) => self.editor.execute(action),
                     None => self.editor.execute(Action::Dismiss),
                 }
@@ -538,6 +541,7 @@ fn main() -> Result<(), String> {
         .with_ansi(false)
         .try_init()
         .map_err(|e| format!("Tracing initialization failed: {e}"))?;
+    slate_core::font::FCompositeFont::initialize().map_err(|e| format!("Editor typefaces: {e}"))?;
     match slate_core::FTextLocalizationManager::initialize(true) {
         Ok(manager) => {
             tracing::info!(culture=%manager.culture.name,resources=manager.resources.len(),"Loaded localization")

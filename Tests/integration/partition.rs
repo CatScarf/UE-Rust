@@ -114,23 +114,30 @@ pub fn run() -> Result<(), String> {
     editor.execute(Action::Asset(0));
     assert_eq!(editor.world.actors.len(), 1);
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
-    for (x, action) in [
-        (69, Action::Widget(level_editor::EWidgetMode::Select)),
-        (93, Action::Widget(level_editor::EWidgetMode::Translate)),
-        (117, Action::Widget(level_editor::EWidgetMode::Rotate)),
-        (141, Action::Widget(level_editor::EWidgetMode::Scale)),
-        (329, Action::Snap(0)),
-        (352, Action::Menu(17)),
-        (384, Action::Snap(1)),
+    let canvas = editor.paint(1920, 1080, ue_core::FIntPoint { x: 0, y: 0 });
+    let mut previous = 0;
+    for action in [
+        Action::Widget(level_editor::EWidgetMode::Select),
+        Action::Widget(level_editor::EWidgetMode::Translate),
+        Action::Widget(level_editor::EWidgetMode::Rotate),
+        Action::Widget(level_editor::EWidgetMode::Scale),
+        Action::Snap(0),
+        Action::Menu(17),
+        Action::Snap(1),
     ] {
-        let p = ue_core::FIntPoint { x, y: 122 };
-        assert!(
-            editor.paint(1920, 1080, p).at(p) == Some(action),
-            "Missing viewport action at {x}"
-        );
+        let rect = canvas.anchor(action).ok_or("Missing viewport control")?;
+        assert!(rect.min.x >= previous && rect.width() > 0);
+        previous = rect.max.x;
+        assert!(canvas.at(rect.min) == Some(action));
     }
-    editor.execute(Action::Menu(11));
-    let p = ue_core::FIntPoint { x: 300, y: 139 };
+    let origin = canvas
+        .anchor(Action::Menu(11))
+        .ok_or("Missing geometry menu")?;
+    editor.open_menu(11, Some(origin));
+    let p = ue_core::FIntPoint {
+        x: origin.min.x.min(1920 - 205) + 8,
+        y: origin.max.y + 38,
+    };
     assert!(editor.paint(1920, 1080, p).at(p) == Some(Action::SwitchBounds));
     editor.execute(Action::SwitchBounds);
     assert_eq!(editor.world.actors[0].location, [100., 200., 60.]);

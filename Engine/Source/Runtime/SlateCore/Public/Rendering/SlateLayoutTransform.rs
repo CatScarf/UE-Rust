@@ -72,12 +72,17 @@ impl FSlateLayoutTransform {
             *clip = self.rect(*clip);
             clip.clip(out.bounds);
             match element {
-                Element::Viewport(r) | Element::Image(r, ..) | Element::Box(r, _) => {
-                    *r = self.rect(*r)
-                }
+                Element::Viewport(r)
+                | Element::Brush(r, ..)
+                | Element::Image(r, ..)
+                | Element::Box(r, _) => *r = self.rect(*r),
                 Element::RoundedBox(r, _, radius) => {
                     *r = self.rect(*r);
                     *radius = size(*radius);
+                }
+                Element::Font(p, _, info, _) => {
+                    *p = self.point(*p);
+                    info.dpi = self.dpi;
                 }
                 Element::Text(p, _, height, _) => {
                     *p = self.point(*p);

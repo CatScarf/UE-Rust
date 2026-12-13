@@ -12,7 +12,8 @@ test = false
 doctest = false
 
 [dependencies]
-windows = { version = "0.58", features = ["Win32_Graphics_Gdi"] }
+fontdue = { version = "0.9", default-features = false, features = ["std"] }
+resvg = { version = "0.45", default-features = false }
 ue-core = { path = "../Core" }
 
 [lints]

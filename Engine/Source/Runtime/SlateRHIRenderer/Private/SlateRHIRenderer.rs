@@ -10,14 +10,22 @@ struct CachedImage {
     visible: bool,
 }
 
-#[derive(Default)]
+#[derive(Hash, PartialEq, Eq)]
+struct BrushKey {
+    source: slate_core::style_set::FSlateVectorImageBrush,
+    width: u32,
+    height: u32,
+    tint: Color,
+}
 
+#[derive(Default)]
 pub struct FSlateRHIRenderer {
+    brushes: HashMap<BrushKey, Vec<[u8; 4]>>,
     pixels: Vec<u8>,
     images: Vec<CachedImage>,
     stride: usize,
     clip: Rect,
-    glyphs: HashMap<(char, u16), font::Glyph>,
+    glyphs: HashMap<(char, u16, bool), font::Glyph>,
 }
 
 impl FSlateRHIRenderer {
@@ -36,18 +44,68 @@ impl FSlateRHIRenderer {
                 Draw::Image(r, source, channel) => self
                     .image(*r, source, *channel)
                     .map_err(|e| format!("Thumbnail rendering failed: {e}"))?,
+                Draw::Brush(r, source, tint) => self
+                    .brush(*r, *source, *tint)
+                    .map_err(|e| format!("Slate brush {}: {e}", source.path))?,
                 Draw::Viewport(r) => self.fill(*r, 0),
                 Draw::RoundedBox(r, c, radius) => self.rounded(*r, *c, i32::from(*radius)),
                 Draw::Box(r, c) => self.fill(*r, *c | 0xff000000),
                 Draw::Line(a, b, c) => self.line(*a, *b, *c),
+                Draw::Font(p, s, info, c) => self
+                    .text(*p, s, info.pixels(), *c, info.bold)
+                    .map_err(|e| format!("Failed to draw styled text {s}: {e}"))?,
                 Draw::Text(p, s, h, c) => self
-                    .text(*p, s, *h, *c)
+                    .text(*p, s, *h, *c, false)
                     .map_err(|e| format!("Failed to draw {s}: {e}"))?,
                 Draw::Triangle(points, c) => self.triangle(*points, *c),
             }
         }
         self.images.retain(|image| image.visible);
         Ok(&self.pixels)
+    }
+
+    /// Composite cached premultiplied Starship pixels at the physical brush size.
+    fn brush(
+        &mut self,
+        r: Rect,
+        source: slate_core::style_set::FSlateVectorImageBrush,
+        tint: Color,
+    ) -> Result<(), String> {
+        let mut visible = r;
+        visible.clip(self.clip);
+        if visible.width() <= 0
+            || visible.height() <= 0
+            || std::env::var_os("UE_ENGINE_DIR").is_none_or(|s| s.is_empty())
+        {
+            return Ok(());
+        }
+        let width = r.width() as u32;
+        let height = r.height() as u32;
+        let key = BrushKey {
+            source,
+            width,
+            height,
+            tint,
+        };
+        let pixels = match self.brushes.entry(key) {
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                source
+                    .rasterize(width, height, tint)
+                    .map_err(|e| format!("Rasterize: {e}"))?,
+            ),
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+        };
+        for y in visible.min.y..visible.max.y {
+            for x in visible.min.x..visible.max.x {
+                let src = pixels[((y - r.min.y) * r.width() + x - r.min.x) as usize];
+                let start = y as usize * self.stride + x as usize * 4;
+                let inv = 255 - u16::from(src[3]);
+                for (dst, s) in self.pixels[start..start + 4].iter_mut().zip(src) {
+                    *dst = s.saturating_add(((u16::from(*dst) * inv + 127) / 255) as u8);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Composite a cached thumbnail inside the visible part of its original destination.
@@ -245,13 +303,25 @@ impl FSlateRHIRenderer {
     }
 
     /// Blend coverage masks onto the current background at fractional advances.
-    fn text(&mut self, p: Point, text: &str, size: u16, color: Color) -> Result<(), String> {
+    fn text(
+        &mut self,
+        p: Point,
+        text: &str,
+        size: u16,
+        color: Color,
+        bold: bool,
+    ) -> Result<(), String> {
         let mut x = p.x * 4;
         let rgb = color.to_le_bytes();
+        let fonts = font::FCompositeFont::initialize().map_err(|e| format!("Resolve run: {e}"))?;
+        let mut prev = None;
         for ch in text.chars() {
-            let m = match self.glyphs.entry((ch, size)) {
+            x += font::FSlateFontRenderer::kerning(fonts, prev, ch, size, bold);
+            prev = Some(ch);
+            let m = match self.glyphs.entry((ch, size, bold)) {
                 std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                    font::rasterize(ch, size).map_err(|e| format!("Failed to cache {ch}: {e}"))?,
+                    font::FSlateFontRenderer::rasterize(ch, size, bold)
+                        .map_err(|e| format!("Failed to cache {ch}: {e}"))?,
                 ),
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             };

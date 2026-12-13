@@ -1,9 +1,24 @@
 use crate::{FG, SCanvas};
-use slate_core::{Color, Point, Rect, style::FStyleColors as Style};
+use slate_core::{Color, Rect, style::FStyleColors as Style};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    AppIcon,
+    TreeArrow(bool),
+    NewFolder,
+    Hidden,
+    Pinned,
+    Modified,
+    Diagnostics,
+    ContentBrowser,
     Lock(bool),
+    Chevron,
+    SmallChevron,
+    SnapLocation,
+    SnapRotation,
+    SnapScale,
+    CameraSpeed,
+    SelectMode,
     Save,
     Browse,
     Blueprint,
@@ -81,367 +96,94 @@ impl<A: Copy> SCanvas<A> {
         };
         self.icon(x, center, icon, tint);
         if !title.is_empty() {
-            self.draw.text(x + 13, center + 5, title, 14, fg);
-        }
-        if menu {
-            let x = r.max.x - 10;
-            self.draw.triangle(
-                [
-                    Point {
-                        x: x - 4,
-                        y: center - 1,
-                    },
-                    Point {
-                        x: x + 4,
-                        y: center - 1,
-                    },
-                    Point { x, y: center + 3 },
-                ],
+            self.label(
+                Rect::new(x + 14, r.min.y, r.max.x, r.max.y),
+                title,
+                slate_core::font::FSlateFontInfo::NORMAL,
                 fg,
             );
+        }
+        if menu {
+            self.icon(r.max.x - 10, center, Icon::Chevron, fg);
         }
         self.draw.set_clip(saved);
     }
 
-    /// Draw small vector marks in the toolbar's local pixel grid.
+    /// Resolve the shared Starship brush before DPI-dependent rasterization.
     pub fn icon(&mut self, x: i32, y: i32, icon: Icon, c: Color) {
-        let p = |dx, dy| Point {
-            x: x + dx,
-            y: y + dy,
+        self.brush(x, y, icon, c, None);
+    }
+
+    /// Allow the active toolbar style to override the brush's desired size.
+    pub(super) fn brush(&mut self, x: i32, y: i32, icon: Icon, c: Color, size: Option<i32>) {
+        let key = match icon {
+            Icon::AppIcon => "AppIcon",
+            Icon::TreeArrow(true) => "TreeArrow_Expanded",
+            Icon::TreeArrow(false) => "TreeArrow_Collapsed",
+            Icon::NewFolder => "SceneOutliner.NewFolderIcon",
+            Icon::Hidden => "Icons.Hidden",
+            Icon::Pinned => "Icons.Pinned",
+            Icon::Modified => "Icons.Modified",
+            Icon::Diagnostics => "EditorDiagnostics.StatusBar.Icon",
+            Icon::ContentBrowser => "Icons.ContentBrowser",
+            Icon::Lock(true) => "Icons.Lock",
+            Icon::Lock(false) => "Icons.Unlock",
+            Icon::Save => "Icons.Save",
+            Icon::Browse => "Icons.BrowseContent",
+            Icon::Blueprint => "LevelEditor.CreateBlankBlueprintClass",
+            Icon::Cinematic => "LevelEditor.OpenCinematic",
+            Icon::Pause => "Icons.Toolbar.Pause",
+            Icon::Stop => "Icons.Toolbar.Stop",
+            Icon::Eject => "PlayWorld.Eject",
+            Icon::More => "Icons.Ellipsis",
+            Icon::Rotate => "ViewportToolbar.TransformRotate",
+            Icon::Scale => "ViewportToolbar.TransformScale",
+            Icon::World => "Icons.World",
+            Icon::Magnet => "ViewportToolbar.Snap",
+            Icon::Filter => "Icons.Filter",
+            Icon::Branch => "SourceControl.Status",
+            Icon::Monitor => "Icons.Monitor",
+            Icon::Server => "Icons.Server",
+            Icon::Timer => "Insights.Timer",
+            Icon::Pencil => "Icons.Edit",
+            Icon::Camera => "EditorViewport.Perspective",
+            Icon::Light => "EditorViewport.LitMode",
+            Icon::Eye => "Icons.Visible",
+            Icon::Grid => "ViewportToolbar.SetShowGrid",
+            Icon::Folder => "ContentBrowser.AssetTreeFolderClosed",
+            Icon::Add => "Icons.Plus",
+            Icon::Remove => "Icons.Delete",
+            Icon::Copy => "Icons.Copy",
+            Icon::Back => "Icons.Back",
+            Icon::Focus => "LevelEditor.FrameActor",
+            Icon::Reset => "Icons.Refresh",
+            Icon::Play => "Icons.Toolbar.Play",
+            Icon::Panels => "Icons.Layout",
+            Icon::Expand => "EditorViewport.Maximize",
+            Icon::Search => "Icons.Search",
+            Icon::Map => "ClassIcon.World",
+            Icon::Box => "Icons.Box",
+            Icon::Arrow => "ViewportToolbar.TransformSelect",
+            Icon::Move => "ViewportToolbar.TransformTranslate",
+            Icon::Settings => "Icons.Settings",
+            Icon::Home => "Icons.Home",
+            Icon::Terminal => "Icons.Console",
+            Icon::Chevron => "Icons.ChevronDown",
+            Icon::SmallChevron => "ViewportToolbar.DownArrow",
+            Icon::SnapLocation => "ViewportToolbar.SnapLocation",
+            Icon::SnapRotation => "ViewportToolbar.SnapRotation",
+            Icon::SnapScale => "ViewportToolbar.SnapScale",
+            Icon::CameraSpeed => "ViewportToolbar.CameraSpeed",
+            Icon::SelectMode => "LevelEditor.SelectMode",
         };
-        let r = |l, t, u, b| Rect::new(x + l, y + t, x + u, y + b);
-        let lines = |ui: &mut Self, vertices: &[(i32, i32)]| {
-            for segment in vertices.windows(2) {
-                let (a, b) = segment[0];
-                let (u, v) = segment[1];
-                ui.draw.line(x + a, y + b, x + u, y + v, c);
-            }
-        };
-        match icon {
-            Icon::Lock(locked) => {
-                let end = if locked { -1 } else { -4 };
-                lines(
-                    self,
-                    &[(-4, -1), (-4, -6), (-2, -8), (2, -8), (4, -6), (4, end)],
-                );
-                self.draw.rounded(r(-6, -1, 7, 8), c, 2);
-                self.draw.fill(r(0, 1, 2, 5), Style::PANEL);
-            }
-            Icon::Save => {
-                self.draw.fill(r(-8, -8, 6, 9), c);
-                self.draw.fill(r(6, -5, 9, 9), c);
-                self.draw.fill(r(-5, -8, 5, -1), Style::PANEL);
-                self.draw.fill(r(2, -7, 4, -2), c);
-                self.draw.fill(r(-5, 3, 6, 9), Style::PANEL);
-            }
-            Icon::Browse => {
-                self.icon(x - 2, y - 1, Icon::Folder, c);
-                self.draw.rounded(r(-1, -3, 10, 8), Style::PANEL, 6);
-                self.draw.rounded(r(0, -2, 9, 7), c, 5);
-                self.draw.rounded(r(1, -1, 8, 6), Style::PANEL, 4);
-                lines(self, &[(1, 6), (-3, 10), (-2, 10), (2, 6)]);
-            }
-            Icon::Blueprint | Icon::Branch => {
-                for (dx, dy) in [(-6, 0), (6, -5), (6, 5)] {
-                    self.draw.rounded(r(dx - 3, dy - 2, dx + 3, dy + 3), c, 1);
-                }
-                lines(self, &[(-5, 0), (0, 0), (0, -5), (6, -5)]);
-                lines(self, &[(0, 0), (0, 5), (6, 5)]);
-            }
-            Icon::Cinematic => {
-                self.draw.fill(r(-8, 0, 9, 8), c);
-                self.draw.fill(r(-6, 2, 7, 6), Style::PANEL);
-                for i in 0..5 {
-                    self.draw.fill(r(-9 + i * 4, -4 - i, -6 + i * 4, -1 - i), c);
-                }
-            }
-            Icon::Pause => {
-                self.draw.fill(r(-7, -8, -4, 8), c);
-                self.draw.triangle([p(-2, -8), p(7, 0), p(-2, 8)], c);
-            }
-            Icon::Stop => self.draw.fill(r(-7, -8, 7, 8), c),
-            Icon::Eject => {
-                self.draw.triangle([p(-6, -8), p(8, -2), p(-6, 5)], c);
-                self.draw.fill(r(-9, 6, 9, 9), c);
-            }
-            Icon::More => {
-                for j in [-5, 0, 5] {
-                    self.draw.rounded(r(-1, j - 1, 2, j + 2), c, 2);
-                }
-            }
-            Icon::Rotate => {
-                lines(
-                    self,
-                    &[
-                        (-3, -6),
-                        (-6, -3),
-                        (-6, 3),
-                        (-3, 6),
-                        (3, 6),
-                        (6, 3),
-                        (6, -3),
-                        (3, -6),
-                        (0, -6),
-                    ],
-                );
-                self.draw.triangle([p(-7, -7), p(-1, -7), p(-2, -2)], c);
-            }
-            Icon::Scale => {
-                self.draw.rounded(r(-6, -6, 7, 7), c, 2);
-                self.draw.fill(r(-5, -5, 6, 6), Style::PANEL);
-                self.draw.rounded(r(-8, 1, -1, 8), c, 1);
-            }
-            Icon::World => {
-                self.draw.rounded(r(-7, -7, 7, 7), c, 7);
-                self.draw.rounded(r(-6, -6, 6, 6), Style::PANEL, 6);
-                lines(self, &[(-7, 0), (7, 0)]);
-                for a in [-1, 1] {
-                    lines(self, &[(0, -7), (3 * a, -3), (3 * a, 3), (0, 7)]);
-                }
-            }
-            Icon::Magnet => {
-                for j in 0..3 {
-                    lines(
-                        self,
-                        &[
-                            (-7 + j, -1 - j),
-                            (-1 + j, 5 - j),
-                            (3, 5 - j),
-                            (6 - j, 2),
-                            (6 - j, -2),
-                            (1 - j, -7 + j),
-                        ],
-                    );
-                }
-            }
-            Icon::Filter => {
-                for i in 0..3 {
-                    self.draw
-                        .rounded(r(-7 + i * 2, -5 + i * 5, 7 - i * 2, -3 + i * 5), c, 1);
-                }
-            }
-            Icon::Monitor => {
-                self.draw.fill(r(-8, -6, 8, 7), c);
-                lines(self, &[(-8, 2), (-4, 2), (-2, -4), (0, 5), (2, 1), (7, 1)]);
-                self.draw.fill(r(-3, -1, 1, 2), Style::PANEL);
-            }
-            Icon::Server => {
-                for i in [-6, 1] {
-                    self.draw.rounded(r(-8, i, 8, i + 6), c, 1);
-                    self.draw.fill(r(-6, i + 2, -4, i + 4), Style::PANEL);
-                }
-            }
-            Icon::Timer => {
-                self.draw.rounded(r(-7, -6, 7, 8), c, 7);
-                self.draw.rounded(r(-6, -5, 6, 7), Style::PANEL, 6);
-                lines(self, &[(0, -3), (0, 1), (3, 3)]);
-                self.draw.fill(r(-3, -9, 3, -7), c);
-            }
-            Icon::Pencil => {
-                for j in 0..3 {
-                    lines(self, &[(-7, 5 + j), (5, -7 + j)]);
-                }
-                self.draw.fill(r(-3, 6, 8, 8), c);
-            }
-            Icon::Play => self.draw.triangle([p(-5, -8), p(8, 0), p(-5, 8)], c),
-            Icon::Camera => {
-                self.draw.rounded(r(-8, -5, 3, 6), c, 2);
-                self.draw.triangle([p(2, 0), p(8, -5), p(8, 6)], c);
-            }
-            Icon::Folder => {
-                self.draw.rounded(r(-8, -6, 0, 0), c, 2);
-                self.draw.rounded(r(-8, -4, 8, 7), c, 2);
-                self.draw.fill(r(-7, -2, 7, -1), Style::PANEL);
-            }
-            Icon::Light | Icon::Settings => {
-                let settings = matches!(icon, Icon::Settings);
-                self.draw.rounded(r(-4, -4, 5, 5), c, 4);
-                if settings {
-                    self.draw.rounded(r(-2, -2, 3, 3), Style::PANEL, 2);
-                }
-                for (dx, dy) in [
-                    (1, 1),
-                    (-1, 1),
-                    (-1, -1),
-                    (1, -1),
-                    (1, 0),
-                    (-1, 0),
-                    (0, 1),
-                    (0, -1),
-                ] {
-                    let m = if dx * dy == 0 { 8 } else { 6 };
-                    let n = m - if settings { 4 } else { 2 };
-                    self.draw
-                        .line(x + dx * n, y + dy * n, x + dx * m, y + dy * m, c);
-                }
-            }
-            Icon::Eye => {
-                lines(
-                    self,
-                    &[
-                        (-8, 0),
-                        (-4, -4),
-                        (0, -5),
-                        (4, -4),
-                        (8, 0),
-                        (4, 4),
-                        (0, 5),
-                        (-4, 4),
-                        (-8, 0),
-                    ],
-                );
-                self.draw.rounded(r(-2, -2, 3, 3), c, 2);
-            }
-            Icon::Search => {
-                lines(
-                    self,
-                    &[
-                        (-6, -1),
-                        (-5, -4),
-                        (-2, -6),
-                        (1, -6),
-                        (4, -3),
-                        (4, 0),
-                        (1, 4),
-                        (-2, 4),
-                        (-5, 2),
-                        (-6, -1),
-                    ],
-                );
-                lines(self, &[(3, 3), (7, 7), (7, 6), (4, 3)]);
-            }
-            Icon::Grid => {
-                for n in [-6, -2, 2, 6] {
-                    self.draw.line(x + n, y - 6, x + n, y + 6, c);
-                    self.draw.line(x - 6, y + n, x + 6, y + n, c);
-                }
-            }
-            Icon::Copy | Icon::Panels => {
-                if matches!(icon, Icon::Copy) {
-                    lines(self, &[(-4, 3), (-7, 3), (-7, -7), (3, -7), (3, -4)]);
-                    lines(self, &[(-3, -3), (7, -3), (7, 7), (-3, 7), (-3, -3)]);
-                } else {
-                    lines(self, &[(-7, -6), (7, -6), (7, 6), (-7, 6), (-7, -6)]);
-                    self.draw.fill(r(2, -5, 6, 6), c);
-                }
-            }
-            Icon::Focus | Icon::Expand => {
-                for (i, j) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] {
-                    lines(self, &[(3 * i, 7 * j), (7 * i, 7 * j), (7 * i, 3 * j)]);
-                }
-                if matches!(icon, Icon::Focus) {
-                    self.draw.rounded(r(-3, -3, 4, 4), c, 3);
-                }
-            }
-            Icon::Back => {
-                lines(self, &[(-2, -6), (-8, 0), (-2, 6)]);
-                self.draw.fill(r(-7, 0, 8, 2), c);
-            }
-            Icon::Reset => {
-                lines(
-                    self,
-                    &[
-                        (-6, -1),
-                        (-3, -5),
-                        (2, -6),
-                        (6, -3),
-                        (7, 1),
-                        (4, 5),
-                        (0, 6),
-                        (-4, 5),
-                        (-6, 3),
-                    ],
-                );
-                self.draw.triangle([p(-8, -6), p(-8, 0), p(-2, 0)], c);
-            }
-            Icon::Remove => {
-                self.draw.fill(r(-7, -6, 8, -4), c);
-                self.draw.fill(r(-2, -8, 3, -6), c);
-                lines(self, &[(-5, -3), (-4, 7), (4, 7), (5, -3)]);
-                for i in [-2, 2] {
-                    self.draw.fill(r(i, -2, i + 1, 5), c);
-                }
-            }
-            Icon::Add => {
-                self.draw.fill(r(-7, -1, 8, 2), c);
-                self.draw.fill(r(-1, -7, 2, 8), c);
-            }
-            Icon::Box => {
-                lines(
-                    self,
-                    &[(0, -8), (7, -4), (7, 4), (0, 8), (-7, 4), (-7, -4), (0, -8)],
-                );
-                lines(self, &[(-7, -4), (0, 0), (7, -4)]);
-                lines(self, &[(0, 0), (0, 8)]);
-            }
-            Icon::Map => {
-                lines(
-                    self,
-                    &[
-                        (-8, -4),
-                        (-3, -7),
-                        (3, -4),
-                        (8, -7),
-                        (8, 4),
-                        (3, 7),
-                        (-3, 4),
-                        (-8, 7),
-                        (-8, -4),
-                    ],
-                );
-                lines(self, &[(-3, -7), (-3, 4)]);
-                lines(self, &[(3, -4), (3, 7)]);
-            }
-            Icon::Arrow => {
-                self.draw.triangle([p(-5, -8), p(-4, 6), p(5, 0)], c);
-                self.draw.line(x - 2, y - 1, x + 3, y + 7, c);
-                self.draw.line(x - 1, y - 1, x + 4, y + 7, c);
-            }
-            Icon::Home => {
-                lines(
-                    self,
-                    &[
-                        (-6, 6),
-                        (-6, -2),
-                        (0, -7),
-                        (6, -2),
-                        (6, 6),
-                        (2, 6),
-                        (2, 1),
-                        (-2, 1),
-                        (-2, 6),
-                        (-6, 6),
-                    ],
-                );
-            }
-            Icon::Terminal => {
-                lines(self, &[(-7, -4), (-3, 0), (-7, 4)]);
-                self.draw.fill(r(-1, 4, 7, 6), c);
-            }
-            Icon::Move => {
-                for sign in [-1, 1] {
-                    lines(
-                        self,
-                        &[
-                            (0, 0),
-                            (8 * sign, 0),
-                            (5 * sign, -3),
-                            (8 * sign, 0),
-                            (5 * sign, 3),
-                        ],
-                    );
-                    lines(
-                        self,
-                        &[
-                            (0, 0),
-                            (0, 8 * sign),
-                            (-3, 5 * sign),
-                            (0, 8 * sign),
-                            (3, 5 * sign),
-                        ],
-                    );
-                }
-            }
+        if let Some(brush) = slate_core::app_style::FAppStyle::brush(key) {
+            let size = size.unwrap_or(brush.size);
+            let half = size / 2;
+            let bounds = Rect::new(x - half, y - half, x - half + size, y - half + size);
+            self.draw.elements.push((
+                self.draw.clip,
+                slate_core::FSlateDrawElement::Brush(bounds, brush, c),
+            ));
         }
     }
 }

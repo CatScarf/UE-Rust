@@ -1,86 +1,121 @@
 use super::ELevelViewportType;
 use super::{Action, Canvas, Panel, SLevelEditor};
-use slate::{BACKGROUND, FG, Icon, PANEL, RECESSED};
+use slate::{FG, Icon, PANEL, RECESSED};
 use slate_core::FText;
 use slate_core::Rect;
 use slate_core::style::FStyleColors as Style;
 use ue_engine::{EViewModeIndex as Mode, mesh::EMeshView};
 
-const MENUS: [(usize, &str, i32, &str, &str); 9] = [
-    (0, "File", 48, "MainMenu", "FileMenu"),
-    (1, "Edit", 97, "MainMenu", "EditMenu"),
-    (2, "Window", 147, "MainMenu", "WindowMenu"),
-    (3, "Tools", 222, "MainMenu", "ToolsMenu"),
-    (4, "Build", 281, "LevelEditorMenu", "BuildMenu"),
-    (
-        12,
-        "Platforms",
-        335,
-        "FTurnkeySupportModule",
-        "PlatformMenu",
-    ),
-    (5, "Select", 416, "LevelEditorMenu", "SelectMenu"),
+use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+use slate_core::layout::{FMargin, SHorizontalBox, Slot};
+
+const MENUS: [(usize, &str, &str, &str); 9] = [
+    (0, "File", "MainMenu", "FileMenu"),
+    (1, "Edit", "MainMenu", "EditMenu"),
+    (2, "Window", "MainMenu", "WindowMenu"),
+    (3, "Tools", "MainMenu", "ToolsMenu"),
+    (4, "Build", "LevelEditorMenu", "BuildMenu"),
+    (12, "Platforms", "FTurnkeySupportModule", "PlatformMenu"),
+    (5, "Select", "LevelEditorMenu", "SelectMenu"),
     (
         13,
         "Actor",
-        479,
         "LevelViewportContextMenu",
         "ActorContextMenuTitle",
     ),
-    (14, "Help", 535, "MainMenu", "HelpMenu"),
+    (14, "Help", "MainMenu", "HelpMenu"),
 ];
 
 impl SLevelEditor {
-    /// Share caption spacing between localized labels and their popup anchors.
-    fn menu_left(index: usize) -> i32 {
-        if slate_core::FTextLocalizationManager::current()
-            .is_some_and(|m| m.culture.name.starts_with("zh"))
-        {
-            62 + 51 * index as i32 + if index > 7 { 5 } else { 0 }
-        } else {
-            MENUS[index].2
-        }
+    const MENU_PADDING: FMargin = FMargin::symmetric(12, 4);
+    const APP_PADDING: FMargin = FMargin::symmetric(5, 5);
+
+    /// Compute the menu geometry from the active culture and the title bar's leading brush.
+    fn menu_slots(width: i32) -> Vec<Rect> {
+        let app = slate_core::app_style::FAppStyle::brush("AppIcon").map_or(0, |b| b.size);
+        let x = app + Self::APP_PADDING.left + Self::APP_PADDING.right;
+        let slots = MENUS.map(|(_, source, ns, key)| {
+            let text = FText::localized(ns, key, source);
+            let (width, height, _) =
+                FSlateFontRenderer::measure(text, FSlateFontInfo::NORMAL).unwrap_or_default();
+            let mut slot = Slot::auto(width, height);
+            slot.padding = Self::MENU_PADDING;
+            let size = slot.compute_desired_size();
+            Slot::auto(size.x, size.y)
+        });
+        let size = SHorizontalBox::compute_desired_size(&slots);
+        SHorizontalBox::on_arrange_children(Rect::new(x, 0, width, size.y), &slots)
     }
 
     /// Lay out the native caption controls and docked level tab.
     pub(super) fn toolbar(&self, ui: &mut Canvas, w: i32, right: i32) {
         ui.hit(Rect::new(0, 0, w, 55), Action::DragWindow);
-        ui.draw
-            .rounded(Rect::new(7, 7, 41, 41), Style::FOREGROUND, 17);
-        ui.draw.rounded(Rect::new(9, 9, 39, 39), Style::INPUT, 15);
-        ui.draw.text(17, 31, "R", 22, 0xf1f1f1);
-        for (i, &(id, source, _, ns, key)) in MENUS.iter().enumerate() {
-            let label = FText::localized(ns, key, source);
-            let x = Self::menu_left(i);
-            let end = if i + 1 < MENUS.len() {
-                Self::menu_left(i + 1)
-            } else {
-                x + 54
-            };
-            if end > w - 120 {
+        if let Some(brush) = slate_core::app_style::FAppStyle::brush("AppIcon") {
+            let p = Self::APP_PADDING;
+            ui.icon(
+                p.left + brush.size / 2,
+                p.top + brush.size / 2,
+                Icon::AppIcon,
+                0xffffff,
+            );
+        }
+        let menus = Self::menu_slots(w);
+        for ((id, source, ns, key), &rect) in MENUS.into_iter().zip(&menus) {
+            if rect.max.x > w - 3 * 42 {
                 break;
             }
-            ui.button(
-                Rect::new(x, 2, end, 27),
+            let label = FText::localized(ns, key, source);
+            ui.hit(rect, Action::Menu(id));
+            let hover = rect.contains(ui.pointer);
+            if self.menu == Some(id) || hover {
+                ui.draw.fill(
+                    rect,
+                    if self.menu == Some(id) {
+                        Style::PRIMARY
+                    } else {
+                        Style::HOVER
+                    },
+                );
+            }
+            ui.label(
+                Self::MENU_PADDING.inset(rect),
                 label,
-                Action::Menu(id),
-                self.menu == Some(id),
+                FSlateFontInfo::NORMAL,
+                if hover { 0xffffff } else { FG },
             );
         }
         let name = self.project.as_deref().unwrap_or("UE-Rust");
-        ui.draw.set_clip(Rect::new(w - 365, 0, w - 121, 25));
-        ui.draw.text(w - 280, 20, name, 14, FG);
-        ui.draw.set_clip(ui.draw.bounds);
-        for (i, (label, cmd)) in [
-            ("—", Action::Minimize),
-            ("□", Action::Maximize),
-            ("×", Action::Exit),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = w - 114 + i as i32 * 38;
-            ui.button(Rect::new(x, 0, x + 38, 26), label, cmd, false);
+        let controls = [
+            ("Window.Minimize", Action::Minimize, "—"),
+            ("Window.Maximize", Action::Maximize, "□"),
+            ("Window.Close", Action::Exit, "×"),
+        ];
+        let mut caption = Slot::fill(1);
+        caption.horizontal = slate_core::layout::Align::End;
+        caption.desired.x =
+            FSlateFontRenderer::measure(name, FSlateFontInfo::NORMAL).map_or(0, |m| m.0);
+        caption.padding = Self::MENU_PADDING;
+        let button = Slot::auto(42, 23);
+        let title = SHorizontalBox::on_arrange_children(
+            Rect::new(0, 0, w, menus[0].height().max(23)),
+            &[caption, button, button, button],
+        );
+        if title[0].min.x >= menus[MENUS.len() - 1].max.x {
+            ui.label(title[0], name, FSlateFontInfo::NORMAL, FG);
+        }
+        for ((key, cmd, label), &r) in controls.into_iter().zip(&title[1..]) {
+            if std::env::var_os("UE_ENGINE_DIR").is_some_and(|s| !s.is_empty())
+                && let Some(brush) = slate_core::app_style::FAppStyle::brush(key)
+            {
+                ui.hit(r, cmd);
+                let tint = if r.contains(ui.pointer) { 0xffffff } else { FG };
+                ui.draw.elements.push((
+                    ui.draw.clip,
+                    slate_core::FSlateDrawElement::Brush(r, brush, tint),
+                ));
+            } else {
+                ui.button(r, label, cmd, false);
+            }
         }
         let start = if self.project.is_some() {
             ui.tool(
@@ -97,11 +132,7 @@ impl SLevelEditor {
         };
         ui.draw
             .rounded(Rect::new(start, 28, start + 210, 63), PANEL, 5);
-        let peak = |x, y| slate_core::Point { x: start + x, y };
-        ui.draw
-            .triangle([peak(8, 50), peak(14, 37), peak(20, 50)], 0xe7a453);
-        ui.draw
-            .triangle([peak(15, 50), peak(20, 40), peak(24, 50)], 0xf39911);
+        ui.icon(start + 16, 44, Icon::Map, 0xe7a453);
         ui.draw.text(
             start + 33,
             49,
@@ -185,54 +216,47 @@ impl SLevelEditor {
 
     /// Keep project navigation and viewport commands grouped around the mode switcher.
     fn project_tools(&self, ui: &mut Canvas, w: i32) {
-        let command = |ui: &mut Canvas, x, width, icon, title: &str, action| {
-            let menu = matches!(action, Action::Menu(_));
-            ui.tool(
-                Rect::new(x, 64, x + width, 93),
-                icon,
-                title,
-                action,
-                menu && Some(action) == self.menu.map(Action::Menu),
-                menu,
-            );
-        };
-        ui.icon(29, 78, Icon::Save, 0x929292);
-        command(ui, 52, 40, Icon::Browse, "", Action::Drawer);
-        for x in [99, 241, 484] {
-            ui.draw.fill(Rect::new(x, 59, x + 2, 98), BACKGROUND);
-        }
-        ui.draw
-            .rounded(Rect::new(115, 64, 227, 93), Style::DROPDOWN, 4);
-        ui.draw
-            .rounded(Rect::new(116, 65, 226, 92), Style::INPUT, 4);
-        command(
-            ui,
-            116,
-            110,
-            Icon::Arrow,
+        let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM);
+        bar.button(Some(Icon::Save), "", None, false, false);
+        bar.button(Some(Icon::Browse), "", Some(Action::Drawer), false, false);
+        bar.divider(false);
+        bar.button(
+            Some(Icon::SelectMode),
             FText::localized(
                 "UICommands.EditorViewportCommands",
                 "SelectMode",
                 "Select Mode",
             ),
-            Action::Menu(5),
+            Some(Action::Menu(5)),
+            true,
+            false,
         );
-        command(ui, 257, 44, Icon::Box, "", Action::Menu(11));
-        ui.icon(277, 83, Icon::Add, Style::ACCENT_GREEN);
-        ui.icon(327, 78, Icon::Blueprint, 0x888888);
-        command(ui, 368, 44, Icon::Cinematic, "", Action::Menu(16));
-        command(ui, 421, 34, Icon::Panels, "", Action::Menu(12));
-        command(ui, 454, 22, Icon::More, "", Action::Menu(9));
-        if w > 645 {
-            ui.draw
-                .rounded(Rect::new(499, 64, 641, 93), Style::DROPDOWN, 5);
-            command(ui, 500, 32, Icon::Play, "", Action::Preview);
-            for (x, icon) in [(546, Icon::Pause), (573, Icon::Stop), (601, Icon::Eject)] {
-                ui.icon(x, 78, icon, 0x787878);
-            }
-            ui.draw.fill(Rect::new(617, 65, 619, 92), PANEL);
-            command(ui, 619, 21, Icon::More, "", Action::Menu(14));
+        bar.divider(false);
+        bar.button(Some(Icon::Box), "", Some(Action::Menu(11)), true, false);
+        bar.button(Some(Icon::Blueprint), "", None, true, false);
+        bar.button(
+            Some(Icon::Cinematic),
+            "",
+            Some(Action::Menu(16)),
+            true,
+            false,
+        );
+        bar.button(Some(Icon::Panels), "", Some(Action::Menu(12)), true, false);
+        bar.button(Some(Icon::More), "", Some(Action::Menu(9)), false, false);
+        bar.divider(false);
+        bar.button(
+            Some(Icon::Play),
+            "",
+            Some(Action::Preview),
+            false,
+            self.preview,
+        );
+        for icon in [Icon::Pause, Icon::Stop, Icon::Eject] {
+            bar.button(Some(icon), "", None, false, false);
         }
+        bar.button(Some(Icon::More), "", Some(Action::Menu(14)), false, false);
+        let size = bar.compute_desired_size();
+        bar.paint(ui, Rect::new(3, 59, w - 3, 59 + size.y));
     }
 
     pub(super) const SNAP_VALUES: [[f32; 6]; 3] = [
@@ -243,146 +267,97 @@ impl SLevelEditor {
 
     /// Reserve a separate toolbar above the scene so widgets never hide picked geometry.
     fn project_bar(&self, ui: &mut Canvas, right: i32) {
-        let limit = right - 4;
-        ui.draw.fill(Rect::new(7, 105, limit, 137), PANEL);
-        ui.draw.fill(Rect::new(7, 136, limit, 137), slate::ACCENT);
-        let tool = |ui: &mut Canvas, x, width, icon, label: &str, cmd, active| {
-            let r = Rect::new(x, 109, x + width, 133);
-            let menu = matches!(cmd, Action::Menu(_));
-            if menu {
-                ui.draw.rounded(r, Style::DROPDOWN, 4);
-            }
-            ui.tool(
-                r,
-                icon,
-                label,
-                cmd,
-                active || menu && self.menu.map(Action::Menu) == Some(cmd),
-                menu,
-            );
-        };
         use super::EWidgetMode as Mode;
         let widget = &self.camera.widget;
-        tool(ui, 15, 38, Icon::Box, "", Action::Menu(5), false);
-        for (i, (icon, mode)) in [
+        let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::VIEWPORT);
+        bar.button(Some(Icon::Box), "", Some(Action::Menu(5)), true, false);
+        for (icon, mode) in [
             (Icon::Arrow, Mode::Select),
             (Icon::Move, Mode::Translate),
             (Icon::Rotate, Mode::Rotate),
             (Icon::Scale, Mode::Scale),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 58 + i as i32 * 24;
-            let rect = Rect::new(x, 109, x + 23, 133);
-            ui.hit(rect, Action::Widget(mode));
-            if rect.contains(ui.pointer) {
-                ui.draw.rounded(rect, Style::HOVER, 4);
-            }
-            ui.icon(
-                x + 11,
-                121,
-                icon,
-                if widget.mode == mode { 0x00bcff } else { FG },
+        ] {
+            bar.button(
+                Some(icon),
+                "",
+                Some(Action::Widget(mode)),
+                false,
+                widget.mode == mode,
             );
         }
-        ui.draw.fill(Rect::new(157, 109, 158, 133), Style::OUTLINE);
-        tool(
-            ui,
-            161,
-            24,
-            Icon::World,
+        bar.divider(false);
+        bar.button(
+            Some(Icon::World),
             "",
-            Action::LocalAxes,
+            Some(Action::LocalAxes),
+            false,
             widget.local,
         );
-        tool(ui, 184, 18, Icon::More, "", Action::Menu(11), false);
-        let left = limit - 426;
-        if left >= 570 {
-            tool(ui, 222, 38, Icon::Magnet, "", Action::Menu(17), false);
-            tool(ui, 264, 48, Icon::Focus, "", Action::Menu(8), false);
-            for (i, (x, width, icon)) in [
-                (317, 61, Icon::Grid),
-                (378, 64, Icon::Rotate),
-                (444, 73, Icon::Scale),
-            ]
+        bar.button(Some(Icon::More), "", Some(Action::Menu(11)), false, false);
+        bar.divider(false);
+        bar.button(Some(Icon::Magnet), "", Some(Action::Menu(17)), true, false);
+        bar.button(Some(Icon::Focus), "", Some(Action::Menu(8)), true, false);
+        for (i, icon) in [Icon::SnapLocation, Icon::SnapRotation, Icon::SnapScale]
             .into_iter()
             .enumerate()
-            {
-                ui.hit(Rect::new(x, 109, x + 25, 133), Action::Snap(i));
-                ui.icon(
-                    x + 12,
-                    121,
-                    icon,
-                    if widget.snapping[i] { 0x00bcff } else { FG },
-                );
-                let suffix = if i == 1 { "°" } else { "" };
-                ui.draw.text(
-                    x + 29,
-                    125,
-                    format!("{}{suffix}", widget.increments[i]),
-                    13,
-                    FG,
-                );
-                ui.hit(Rect::new(x + 25, 109, x + width, 133), Action::Menu(17 + i));
-                ui.draw.text(x + width - 11, 125, "⌄", 11, FG);
-            }
-            ui.draw.fill(Rect::new(519, 109, 520, 133), Style::OUTLINE);
-            tool(ui, 525, 39, Icon::Focus, "", Action::Menu(13), false);
-        }
-        if left >= 214 {
-            tool(
-                ui,
-                left,
-                69,
-                Icon::Camera,
-                self.camera.projection.caption(),
-                Action::Menu(7),
-                false,
-            );
-            tool(
-                ui,
-                left + 74,
-                48,
-                Icon::Camera,
-                format!("{:.2}", self.camera_speed())
-                    .trim_end_matches('0')
-                    .trim_end_matches('.'),
-                Action::Menu(15),
-                false,
-            );
-            tool(
-                ui,
-                left + 126,
-                69,
-                Icon::Light,
-                self.camera.mode.caption(),
-                Action::Menu(10),
-                false,
-            );
-            tool(ui, left + 202, 38, Icon::Eye, "", Action::Menu(8), false);
-            tool(ui, left + 247, 38, Icon::Timer, "", Action::Menu(12), false);
-            tool(
-                ui,
-                left + 291,
-                25,
-                Icon::Grid,
+        {
+            bar.button(
+                Some(icon),
                 "",
-                Action::Grid,
-                self.camera.grid,
+                Some(Action::Snap(i)),
+                false,
+                widget.snapping[i],
             );
-            tool(
-                ui,
-                left + 323,
-                38,
-                Icon::Settings,
-                "",
-                Action::Menu(9),
+            let suffix = if i == 1 { "°" } else { "" };
+            bar.button(
+                None,
+                &format!("{}{suffix}", widget.increments[i]),
+                Some(Action::Menu(17 + i)),
+                true,
                 false,
             );
-            tool(ui, left + 368, 22, Icon::More, "", Action::Menu(11), false);
-            tool(ui, left + 391, 32, Icon::Panels, "", Action::Sidebar, false);
         }
+        bar.divider(false);
+        bar.button(Some(Icon::Focus), "", Some(Action::Menu(13)), true, false);
+        bar.divider(true);
+        bar.button(
+            Some(Icon::Camera),
+            self.camera.projection.caption(),
+            Some(Action::Menu(7)),
+            true,
+            false,
+        );
+        let speed = format!("{:.2}", self.camera_speed());
+        bar.button(
+            Some(Icon::CameraSpeed),
+            speed.trim_end_matches('0').trim_end_matches('.'),
+            Some(Action::Menu(15)),
+            true,
+            false,
+        );
+        bar.button(
+            Some(Icon::Light),
+            self.camera.mode.caption(),
+            Some(Action::Menu(10)),
+            true,
+            false,
+        );
+        bar.button(Some(Icon::Eye), "", Some(Action::Menu(8)), true, false);
+        bar.button(Some(Icon::Timer), "", Some(Action::Menu(12)), true, false);
+        bar.button(
+            Some(Icon::Grid),
+            "",
+            Some(Action::Grid),
+            false,
+            self.camera.grid,
+        );
+        bar.button(Some(Icon::Settings), "", Some(Action::Menu(9)), true, false);
+        bar.button(Some(Icon::More), "", Some(Action::Menu(11)), false, false);
+        bar.button(Some(Icon::Panels), "", Some(Action::Sidebar), false, false);
+        let size = bar.compute_desired_size();
+        let rect = Rect::new(7, 105, right - 4, 105 + size.y);
+        ui.draw.fill(rect, PANEL);
+        bar.paint(ui, rect);
     }
 
     /// Draw floating controls over the live viewport.
@@ -555,18 +530,19 @@ impl SLevelEditor {
 
     /// Route drop-down choices through the same editor command handlers.
     pub(super) fn popup(&self, ui: &mut Canvas, n: usize) {
-        let viewport = self
-            .layout
-            .geometry(ui.draw.bounds.width(), ui.draw.bounds.height())
-            .viewport;
+        let Some(origin) = self.menu_origin.or_else(|| ui.anchor(Action::Menu(n))) else {
+            return;
+        };
+        let left = |width: i32| origin.min.x.min((ui.draw.bounds.width() - width).max(0));
+        let top = origin.max.y;
         if (17..=19).contains(&n) {
             let axis = n - 17;
-            let x = [317, 378, 444][axis];
+            let x = left(135);
             ui.hit(ui.draw.bounds, Action::Dismiss);
             ui.draw
-                .rounded(Rect::new(x, 135, x + 135, 303), Style::DROPDOWN, 4);
+                .rounded(Rect::new(x, top, x + 135, top + 168), Style::DROPDOWN, 4);
             for (i, v) in Self::SNAP_VALUES[axis].iter().enumerate() {
-                let y = 139 + i as i32 * 26;
+                let y = top + 4 + i as i32 * 26;
                 ui.button(
                     Rect::new(x + 4, y, x + 131, y + 26),
                     &v.to_string(),
@@ -577,12 +553,7 @@ impl SLevelEditor {
             return;
         }
         if n == 16 {
-            let x = if self.project.is_some() {
-                (viewport.max.x - 385).max(0)
-            } else {
-                14
-            };
-            let top = 136;
+            let x = left(252);
             let bounds = ui.draw.bounds;
             ui.hit(bounds, Action::Dismiss);
             ui.draw
@@ -617,27 +588,10 @@ impl SLevelEditor {
             return;
         }
         if n == 15 {
-            let left = viewport.max.x - if self.project.is_some() { 352 } else { 225 };
-            self.speed_popup(ui, left.max(0), 136);
+            self.speed_popup(ui, left(208), top);
             return;
         }
-        let (x, y) = match n {
-            5 if self.session.is_some() => (112, 94),
-            11 => (252, 94),
-            7 if self.project.is_some() => (viewport.max.x - 426, 134),
-            10 if self.project.is_some() => (viewport.max.x - 300, 134),
-            8 if self.project.is_some() => ((viewport.max.x - 205).max(0), 134),
-            9 if self.session.is_some() => (410, 94),
-            6 => (8, 90),
-            7 => (14, 136),
-            8 => (287, 136),
-            10 => (148, 136),
-            9 => (ui.draw.bounds.max.x - 215, 90),
-            _ => match MENUS.iter().position(|v| v.0 == n) {
-                Some(i) => (Self::menu_left(i), 25),
-                None => return,
-            },
-        };
+        let (x, y) = (left(205), top);
         let items: &[(&str, Action)] = match n {
             0 => &[("New Level", Action::New), ("Exit", Action::Exit)],
             1 if self.session.is_some() => &[

@@ -196,6 +196,28 @@ pub fn run() -> Result<(), String> {
         assert!(layer.set_bool("S","Bad\nKey",true).is_err());
         assert_eq!(Ok(layer),FConfigFile::parse(b"\xef\xbb\xbf[S]\n;Note\nK=Yes\nFlag=True\n"));
     }).map_err(|e|format!("Configuration checks: {e}"))?;
+    check("Slate layout", || {
+        use slate_core::Rect;
+        use slate_core::layout::{Align, FMargin, SHorizontalBox, SVerticalBox, Slot};
+        let mut child = Slot::auto(20, 16);
+        child.padding = FMargin::symmetric(2, 1);
+        child.vertical = Align::Center;
+        let slots = [child, Slot::fill(1), Slot::fill(2)];
+        let bounds = Rect::new(0, 0, 125, 42);
+        let size = SHorizontalBox::compute_desired_size(&slots);
+        assert_eq!((size.x, size.y), (24, 18));
+        let rows = SHorizontalBox::on_arrange_children(bounds, &slots);
+        assert_eq!(rows[0], Rect::new(2, 13, 22, 29));
+        assert_eq!(rows[1], Rect::new(24, 0, 58, 42));
+        assert_eq!(rows[2], Rect::new(58, 0, 125, 42));
+        let column = SVerticalBox::on_arrange_children(bounds, &slots);
+        assert_eq!(column[1], Rect::new(0, 18, 125, 26));
+        assert_eq!(column[2], Rect::new(0, 26, 125, 42));
+        let small = SHorizontalBox::on_arrange_children(Rect::new(0, 0, 20, 12), &slots);
+        assert_eq!(small[1].width(), 0);
+        assert_eq!(small[2].width(), 0);
+    })
+    .map_err(|e| format!("Slot layout: {e}"))?;
     check("registry dependency boundary", registry).map_err(|e| format!("Registry reader: {e}"))?;
     check("game package mount", || {
         use asset_registry::FAssetRegistry;

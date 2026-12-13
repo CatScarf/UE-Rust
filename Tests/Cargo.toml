@@ -24,7 +24,7 @@ asset-registry = { path = "../Engine/Source/Runtime/AssetRegistry" }
 core-uobject = { path = "../Engine/Source/Runtime/CoreUObject" }
 ue-projects = { path = "../Engine/Source/Runtime/Projects" }
 blake3 = { version = "1", features = ["pure"] }
-slate-core = { path = "../Engine/Source/Runtime/SlateCore", optional = true }
+slate-core = { path = "../Engine/Source/Runtime/SlateCore" }
 slate-rhi-renderer = { path = "../Engine/Source/Runtime/SlateRHIRenderer", optional = true }
 png = { version = "0.18", optional = true }
 ue-core = { path = "../Engine/Source/Runtime/Core" }
@@ -43,7 +43,7 @@ harness = false
 required-features = ["visual"]
 
 [features]
-visual = ["dep:windows","dep:application-core","dep:d3d12-rhi","dep:render-core","dep:slate-core","dep:slate-rhi-renderer","dep:png"]
+visual = ["dep:windows","dep:application-core","dep:d3d12-rhi","dep:render-core","dep:slate-rhi-renderer","dep:png"]
 
 [lints]
 workspace = true

@@ -121,6 +121,7 @@ pub struct SLevelEditor {
     post_process: ue_engine::FPostProcessSettings,
     layout: layout::LevelLayout,
     menu: Option<usize>,
+    menu_origin: Option<Rect>,
     actor_menu_start: usize,
     pub preview: bool,
     scroll: usize,
@@ -160,6 +161,7 @@ impl SLevelEditor {
             post_process: Default::default(),
             layout: Default::default(),
             menu: None,
+            menu_origin: None,
             actor_menu_start: 0,
             preview: false,
             scroll: 0,
@@ -613,11 +615,18 @@ impl SLevelEditor {
             .map_err(|e| format!("Save scale lock: {e}"))
     }
 
+    /// Retain the invoking widget while the pointer moves into the popup.
+    pub fn open_menu(&mut self, n: usize, origin: Option<Rect>) {
+        self.execute(Action::Menu(n));
+        self.menu_origin = origin;
+    }
+
     /// Resolve commands against the current selection and scene.
     pub fn execute(&mut self, action: Action) {
         self.end_axis();
         self.blur();
         let open = self.menu.take();
+        self.menu_origin = None;
         self.error = None;
         if self.session.is_some()
             && matches!(

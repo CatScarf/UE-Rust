@@ -26,53 +26,100 @@ impl SStatusBar {
             self.log
                 .paint(ui, SOutputLog::bounds(w, h), toggle, clear_log, focus);
         }
-        let button = |ui: &mut SCanvas<A>, x, right, icon, title: &str, action, active| {
-            let r = Rect::new(x, y, right, y + 32);
-            ui.draw.fill(r, PANEL);
-            ui.tool(r, icon, title, action, active, false);
+        use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+        use slate_core::layout::{FMargin, SHorizontalBox, Slot};
+        let normal = FSlateFontInfo::NORMAL;
+        let measure = |s: &str| FSlateFontRenderer::measure(s, normal).map_or(0, |m| m.0);
+        let slot = |s: &str| {
+            let mut item = Slot::auto(16 + 12 + if s.is_empty() { 0 } else { 6 + measure(s) }, 32);
+            item.padding = FMargin::symmetric(1, 0);
+            item
         };
-        button(
-            ui,
-            4,
-            130,
-            Icon::Folder,
-            FText::localized(
-                "StatusBar",
-                "StatusBar_ContentBrowserButton",
-                "Content Drawer",
+        let content = FText::localized(
+            "StatusBar",
+            "StatusBar_ContentBrowserButton",
+            "Content Drawer",
+        );
+        let output = FText::localized("StatusBar", "StatusBar_OutputLogButton", "Output Log");
+        let cmd = FText::localized("SOutputLog", "ConsoleCommandExecutorDisplayName", "Cmd");
+        let modified = project == Some(true);
+        let info = [
+            (
+                Icon::Diagnostics,
+                FText::localized("EditorPerformance", "Diagnostics", "Diagnostics"),
+                Some(diagnose),
             ),
+            (
+                Icon::Terminal,
+                FText::localized("InsightsEditor", "Trace", "Trace"),
+                Some(toggle),
+            ),
+            (Icon::Timer, "", None),
+            (Icon::Monitor, "", None),
+            (
+                Icon::Server,
+                FText::localized("ZenStatusBar", "ZenStatusBarName", "Zen Server"),
+                None,
+            ),
+            (
+                Icon::Save,
+                if modified {
+                    "Unsaved"
+                } else {
+                    FText::localized("UnsavedAssetsTracker", "All_Saved", "All Saved")
+                },
+                None,
+            ),
+            (
+                Icon::Branch,
+                FText::localized(
+                    "SourceControlCommands",
+                    "SourceControlStatus_Error_Off",
+                    "Revision Control",
+                ),
+                None,
+            ),
+        ];
+        let mut slots = vec![
+            slot(content),
+            slot(output),
+            slot(cmd),
+            Slot::auto(300, 32),
+            Slot::fill(1),
+        ];
+        let mut show = project.is_some() && message.is_empty();
+        if show {
+            slots.extend(info.iter().map(|(_, text, _)| slot(text)));
+            if SHorizontalBox::compute_desired_size(&slots).x > w - 8 {
+                slots.truncate(5);
+                show = false;
+            }
+        }
+        if !show && !summary.is_empty() {
+            slots.push(Slot::auto(measure(summary) + 12, 32));
+        }
+        let overflow = SHorizontalBox::compute_desired_size(&slots).x - (w - 8);
+        if overflow > 0 {
+            slots[3].desired.x = (300 - overflow).max(0);
+        }
+        let cells = SHorizontalBox::on_arrange_children(Rect::new(4, y, w - 4, h - 2), &slots);
+        for &r in &cells {
+            ui.draw.fill(r, PANEL);
+        }
+        ui.tool(
+            cells[0],
+            Icon::ContentBrowser,
+            content,
             drawer,
             false,
+            false,
         );
-        if w >= 248 {
-            button(
-                ui,
-                132,
-                240,
-                Icon::Panels,
-                FText::localized("StatusBar", "StatusBar_OutputLogButton", "Output Log"),
-                toggle,
-                self.log.open,
-            );
-        }
-        if w >= 460 {
-            let end = if project.is_some() && w >= 1110 {
-                (w - 660).clamp(446, 620)
-            } else {
-                (w - 165).clamp(446, 655)
-            };
-            ui.draw.fill(Rect::new(242, y, end, y + 32), PANEL);
-            ui.tool(
-                Rect::new(244, y, 309, y + 32),
-                Icon::Terminal,
-                FText::localized("SOutputLog", "ConsoleCommandExecutorDisplayName", "Cmd"),
-                focus,
-                false,
-                false,
-            );
+        ui.tool(cells[1], Icon::Panels, output, toggle, self.log.open, false);
+        ui.tool(cells[2], Icon::Terminal, cmd, focus, false, false);
+        if cells[3].width() > 32 {
             self.log.input.paint(
                 ui,
-                Rect::new(310, y + 3, end - 5, y + 29),
+                FMargin::symmetric(4, 3).inset(cells[3]),
                 FText::localized(
                     "SOutputLog",
                     "ConsoleCommandExecutorHintText",
@@ -81,81 +128,40 @@ impl SStatusBar {
                 focus,
                 clear_input,
             );
-            if let Some(modified) = project
-                && w >= 1110
-                && message.is_empty()
-            {
-                let x = w - 615;
-                ui.draw.fill(Rect::new(end + 2, y, x - 2, y + 32), PANEL);
-                button(
-                    ui,
-                    x,
-                    x + 80,
-                    Icon::Monitor,
-                    FText::localized("EditorPerformance", "Diagnostics", "Diagnostics"),
-                    diagnose,
-                    false,
-                );
-                button(
-                    ui,
-                    x + 82,
-                    x + 165,
-                    Icon::Terminal,
-                    FText::localized("InsightsEditor", "Trace", "Trace"),
-                    toggle,
-                    self.log.open,
-                );
-                for (a, b, icon, text) in [
-                    (167, 189, Icon::Timer, ""),
-                    (191, 218, Icon::Monitor, ""),
-                    (
-                        220,
-                        362,
-                        Icon::Server,
-                        FText::localized("ZenStatusBar", "ZenStatusBarName", "Zen Server"),
-                    ),
-                    (
-                        364,
-                        485,
-                        Icon::Save,
-                        if modified {
-                            "Unsaved"
-                        } else {
-                            FText::localized("UnsavedAssetsTracker", "All_Saved", "All Saved")
-                        },
-                    ),
-                    (
-                        487,
-                        612,
-                        Icon::Branch,
-                        FText::localized(
-                            "SourceControlCommands",
-                            "SourceControlStatus_Error_Off",
-                            "Revision Control",
-                        ),
-                    ),
-                ] {
-                    let r = Rect::new(x + a, y, x + b, y + 32);
-                    ui.draw.set_clip(r);
-                    ui.draw.fill(r, PANEL);
-                    let tint = if modified && a == 364 { 0xf1b752 } else { FG };
-                    ui.icon(x + a + 12, y + 16, icon, tint);
-                    ui.draw.text(x + a + 26, y + 21, text, 13, tint);
+        }
+        if show {
+            for ((icon, text, action), &r) in info.into_iter().zip(&cells[5..]) {
+                if let Some(action) = action {
+                    ui.tool(r, icon, text, action, false, false);
+                } else {
+                    let tint = if modified && matches!(icon, Icon::Save) {
+                        0xf1b752
+                    } else {
+                        FG
+                    };
+                    ui.icon(r.min.x + 14, r.min.y + r.height() / 2, icon, tint);
+                    if !text.is_empty() {
+                        ui.label(
+                            Rect::new(r.min.x + 28, r.min.y, r.max.x, r.max.y),
+                            text,
+                            normal,
+                            tint,
+                        );
+                    }
                 }
-                ui.draw.set_clip(saved);
-                return;
             }
-            let left = (w - 244).max(end + 2);
-            if left > end + 5 {
-                let r = Rect::new(end + 2, y, left - 2, y + 32);
-                ui.draw.fill(r, PANEL);
-                ui.draw.set_clip(r);
-                ui.draw.text(end + 10, y + 21, message, 13, MUTED);
+        } else {
+            if cells[4].width() > 12 {
+                ui.label(
+                    FMargin::symmetric(6, 0).inset(cells[4]),
+                    message,
+                    normal,
+                    MUTED,
+                );
             }
-            let r = Rect::new(left, y, w - 4, y + 32);
-            ui.draw.set_clip(r);
-            ui.draw.fill(r, PANEL);
-            ui.draw.text(left + 10, y + 21, summary, 13, FG);
+            if let Some(&r) = cells.get(5) {
+                ui.label(FMargin::symmetric(6, 0).inset(r), summary, normal, FG);
+            }
         }
         ui.draw.set_clip(saved);
     }

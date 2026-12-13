@@ -117,5 +117,6 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Private/Components/ArrowComponent.cpp` | Matching Rust stem | UArrowComponent | Projects directional editor arrows for PlayerStart, DirectionalLight and SkyAtmosphere actors. |
 | `Runtime/Slate/Private/Widgets/SToolTip.cpp` | Matching Rust stem | SToolTip | Localized delayed Slate tooltip layout and compositing. |
 | `Runtime/SlateRHIRenderer/Private/SlateRHIRenderingPolicy.cpp` | Matching Rust stem | FSlateRHIRenderingPolicy | Linear-light mipmap filtering and alpha hit-proxy sampling for masked editor billboards. |
+| `Runtime/Engine/Private/Components/CapsuleComponent.cpp` | Matching Rust stem | UCapsuleComponent | Reads PlayerStart capsule dimensions and projects depth-tested selection wireframes. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

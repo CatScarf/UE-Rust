@@ -42,8 +42,9 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 
 ## 3. Rust Build Tooling (`ubt`)
 
-- **Rust Replacement**: Replace UE build and automation tools (UBT, UHT, UAT) with Rust under `Engine/Source/Programs/UnrealBuildTool` (Cargo package `ubt`, `.cargo/config.toml` alias `ubt = "run --package ubt --"`).
+- **Rust Replacement**: Replace UE build and automation tools (UBT, UHT, UAT) with Rust under `Engine/Source/Programs/UnrealBuildTool` (Cargo package `ubt`, `.cargo/config.toml` alias `ubt = "run --release --package ubt --"`).
 - **Unified Entry Point**: All compilation, testing, acceptance verification, visual diff, and Editor/Runtime launch workflows must run through `cargo ubt` (`build`, `test`, `verify`, `launch`, `codegen`, `visual-diff`) rather than ad-hoc scripts or direct binary invocation.
+- **Release by Default**: Build, launch, test and verify use one optimized Cargo target cache. Only build and launch accept an explicit `--debug` opt-in. The dependency-free bootstrap chooses the Win64 linker before compiling the tool modes and engine. Respect an explicit target linker, prefer LLVM LLD when installed, then Rust-bundled LLD, then the platform default.
 - **Continuous Maintenance**: Keep `ubt` fast, minimal, and up to date as new engine crates, shaders, codegen steps, and visual tests are added.
 
 ## 4. Coding Standards
@@ -57,10 +58,11 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 ### Rust Rules
 
 - Format all code with `rustfmt` and verify with `cargo fmt --all -- --check`.
-- Pass strict linting with `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
+- Pass strict linting with `cargo clippy --release --workspace --all-targets --all-features -- -D warnings`.
 - Never use `.unwrap()`. Propagate errors upward with contextual wrapping (e.g., `Failed to <operation>: <inner error>`) so failures preserve a clear causal chain. `.unwrap_or` / `.unwrap_or_else` may be used for expected default fallbacks.
 - When a single `use` statement would import more than 5 items from a module, import the parent module instead and qualify calls with `::`.
 - Use `tracing` with timestamps for all engine and editor logging; avoid raw `println!` outside CLI entrypoints or explicit diagnostic tools.
+- Use incremental Release builds with optimization level 2, 256 codegen units, no debug info and no LTO. Compile external dependencies at level 3 without incremental compilation. Track clean and single-file rebuild timings, report each verify stage and reuse compiled shaders only for matching inputs and bytecode.
 - **Fast Compile Times**: Actively maintain fast full and incremental compilation speed. Use a fast linker (such as `lld-link`), lean crate dependency graphs, clean feature gates, and split large UE modules into smaller focused sub-crates whenever compile times degrade, keeping each split clearly traceable to its original UE module path in `docs/MAPPING.md`.
 
 ## 5. Testing Standards

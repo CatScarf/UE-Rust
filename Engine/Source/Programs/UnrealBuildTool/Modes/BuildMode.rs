@@ -68,7 +68,9 @@ fn packages(target: Target) -> Outcome<Vec<String>> {
             Target::Editor => base.join("Editor"),
             Target::All => base.clone(),
         };
-        if manifest.starts_with(category) {
+        if manifest.starts_with(category)
+            && !manifest.starts_with(base.join("Programs/UnrealBuildTool"))
+        {
             selected.push(
                 package["name"]
                     .as_str()
@@ -97,7 +99,7 @@ pub fn compile(target: Target, release: bool) -> Outcome<()> {
     for name in &names {
         args.extend(["--package", name]);
     }
-    cargo(&args)
+    cargo(&args).map_err(|e| format!("{target:?} compilation failed: {e}"))
 }
 
 /// Build and run one application, preserving application arguments verbatim.
@@ -117,20 +119,32 @@ pub fn launch(target: Target, release: bool, forwarded: &[String]) -> Outcome<()
     cargo(&args)
 }
 
-/// Stop at the first failed acceptance gate.
+/// Record the wall time of every attempted gate, including failures.
+fn stage(name: &str, run: impl FnOnce() -> Outcome<()>) -> Outcome<()> {
+    let start = std::time::Instant::now();
+    let result = run();
+    eprintln!("[verify] {name} {:.3}s", start.elapsed().as_secs_f64());
+    result.map_err(|e| format!("{name} failed: {e}"))
+}
+
+/// Verify one optimized dependency graph and fail on the first rejected gate.
 pub fn verify() -> Outcome<()> {
-    cargo(&["fmt", "--all", "--", "--check"]).map_err(|e| format!("Formatting failed: {e}"))?;
-    cargo(&[
-        "clippy",
-        "--workspace",
-        "--all-targets",
-        "--all-features",
-        "--",
-        "-D",
-        "warnings",
-    ])
-    .map_err(|e| format!("Linting failed: {e}"))?;
-    audit::workspace(&root()).map_err(|e| format!("Compliance audit failed: {e}"))?;
-    compile(Target::All, false).map_err(|e| format!("Workspace build failed: {e}"))?;
-    crate::test_mode::run(crate::Suite::Fast)
+    stage("total", || {
+        stage("format", || cargo(&["fmt", "--all", "--", "--check"]))?;
+        stage("clippy", || {
+            cargo(&[
+                "clippy",
+                "--release",
+                "--workspace",
+                "--all-targets",
+                "--all-features",
+                "--",
+                "-D",
+                "warnings",
+            ])
+        })?;
+        stage("audit", || audit::workspace(&root()))?;
+        stage("build", || compile(Target::All, true))?;
+        stage("test", || crate::test_mode::run(crate::Suite::Fast))
+    })
 }

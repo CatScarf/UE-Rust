@@ -15,7 +15,8 @@ pub struct FWindowsWindow {
 
 impl FWindowsWindow {
     /// Register an application-owned Win32 class and open its physical client area.
-    pub fn create(width: i32, height: i32) -> Result<Self, String> {
+    pub fn create(width: i32, height: i32, title: &str) -> Result<Self, String> {
+        let caption = windows::core::HSTRING::from(title);
         #[allow(unsafe_code)]
         // SAFETY: The class name and callback are static and the window stays on this UI thread.
         unsafe {
@@ -38,7 +39,7 @@ impl FWindowsWindow {
             let handle = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 class.lpszClassName,
-                w!("UE-Rust | Unreal Editor"),
+                &caption,
                 WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
                 0,
                 0,

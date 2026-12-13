@@ -94,6 +94,14 @@ impl FConfigFile {
         .filter(|s| !s.is_empty())
     }
 
+    /// Resolve the game map package independently of the editor's startup level.
+    pub fn game_default_map(&self) -> Option<&str> {
+        self.values("/Script/EngineSettings.GameMapsSettings", "GameDefaultMap")
+            .last()
+            .and_then(|value| value.split('.').next())
+            .filter(|s| !s.is_empty())
+    }
+
     /// Replace a single unambiguous scalar without reformatting any other line.
     pub fn replace_scalar(&mut self, section: &str, key: &str, value: &str) -> Result<(), String> {
         if value.contains(['\r', '\n', '\0']) {

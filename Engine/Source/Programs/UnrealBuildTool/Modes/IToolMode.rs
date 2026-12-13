@@ -17,10 +17,10 @@ mod query;
 
 pub type Outcome<T> = Result<T, String>;
 
-const USAGE: &str = "cargo ubt build [--release] [--target all|editor|runtime]
+const USAGE: &str = "Release is the default for builds, launches, tests and verification.\ncargo ubt build [--debug|--release] [--target all|editor|runtime]
 cargo ubt test [--unit|--integration|--visual]
 cargo ubt verify
-cargo ubt launch editor|runtime [--release] [-- ARGS...]
+cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt codegen
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
 cargo ubt inspect PACKAGE --properties|--payloads
@@ -117,8 +117,12 @@ impl Mode {
             ["launch", name, options @ ..] => {
                 let target =
                     Target::parse(name).map_err(|e| format!("Invalid launch target: {e}"))?;
-                let release = options.first() == Some(&"--release");
-                let args = match &options[usize::from(release)..] {
+                let (release, tail) = match options {
+                    ["--debug", tail @ ..] => (false, tail),
+                    ["--release", tail @ ..] => (true, tail),
+                    _ => (true, options),
+                };
+                let args = match tail {
                     [] => Vec::new(),
                     ["--", rest @ ..] => rest.iter().map(|s| s.to_string()).collect(),
                     _ => return Err(format!("Expected -- before application arguments\n{USAGE}")),
@@ -138,12 +142,12 @@ impl Mode {
 
     /// Accept each build option once in either order.
     fn build_options(mut words: &[&str]) -> Outcome<Self> {
-        let mut release = false;
+        let mut profile = None;
         let mut target = None;
         while !words.is_empty() {
             words = match words {
-                ["--release", rest @ ..] if !release => {
-                    release = true;
+                [flag @ ("--debug" | "--release"), rest @ ..] if profile.is_none() => {
+                    profile = Some(*flag == "--release");
                     rest
                 }
                 ["--target", name, rest @ ..] if target.is_none() => {
@@ -156,7 +160,7 @@ impl Mode {
         }
         Ok(Self::Build {
             target: target.unwrap_or(Target::All),
-            release,
+            release: profile.unwrap_or(true),
         })
     }
 
@@ -185,5 +189,5 @@ impl Mode {
 
 /// Locate the checkout independently of the invoking working directory.
 pub fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../..")
 }

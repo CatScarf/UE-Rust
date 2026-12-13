@@ -1,5 +1,2 @@
 [alias]
-ubt = "run --package ubt --"
-
-[target.x86_64-pc-windows-msvc]
-linker = "rust-lld.exe"
+ubt = "run --release --package ubt --"

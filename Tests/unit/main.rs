@@ -23,7 +23,43 @@ pub fn run() -> Result<(), String> {
                 .collect::<Vec<_>>(),
         )
     };
+    check("game default map",||{
+        let Ok(ini)=ue_core::config::FConfigFile::parse(b"[/Script/EngineSettings.GameMapsSettings]\nEditorStartupMap=/Game/Test\nGameDefaultMap=/Game/Play.Play\n")else{panic!("Invalid map configuration");};
+        assert_eq!(ini.game_default_map(),Some("/Game/Play"));
+        assert_eq!(ini.startup_map(),Some("/Game/Test"));
+        assert_eq!(parse("launch runtime"),Ok(Mode::Launch{target:Target::Runtime,release:true,args:vec![]}));
+    }).map_err(|e|format!("Runtime dispatch failed: {e}"))?;
+    check("shader cache", || {
+        let mut input = shader_compiler_common::FShaderCompilerInput::default();
+        input.append(b"VS");
+        input.append(b"60");
+        let original = input.signature(b"DXIL");
+        assert_ne!(original, input.signature(b"DXI!"));
+        let mut other = shader_compiler_common::FShaderCompilerInput::default();
+        other.append(b"VS6");
+        other.append(b"0");
+        assert_ne!(original, other.signature(b"DXIL"));
+        input.append(b"include");
+        assert_ne!(original, input.signature(b"DXIL"));
+    })
+    .map_err(|e| format!("Shader cache validation failed: {e}"))?;
     check("build", || {
+        assert_eq!(
+            parse("build"),
+            Ok(Mode::Build {
+                target: Target::All,
+                release: true
+            })
+        );
+        assert_eq!(
+            parse("build --debug --target editor"),
+            Ok(Mode::Build {
+                target: Target::Editor,
+                release: false
+            })
+        );
+        assert!(parse("build --debug --release").is_err());
+        assert!(parse("build --debug --debug").is_err());
         assert_eq!(
             parse("build --target runtime --release"),
             Ok(Mode::Build {
@@ -43,8 +79,25 @@ pub fn run() -> Result<(), String> {
             parse("launch editor -- --release"),
             Ok(Mode::Launch {
                 target: Target::Editor,
-                release: false,
+                release: true,
                 args: vec!["--release".into()]
+            })
+        );
+        assert_eq!(
+            parse("launch runtime --debug -- --dx12"),
+            Ok(Mode::Launch {
+                target: Target::Runtime,
+                release: false,
+                args: vec!["--dx12".into()]
+            })
+        );
+        assert!(parse("launch runtime --debug --release").is_err());
+        assert_eq!(
+            parse("launch editor --release"),
+            Ok(Mode::Launch {
+                target: Target::Editor,
+                release: true,
+                args: vec![]
             })
         );
     })

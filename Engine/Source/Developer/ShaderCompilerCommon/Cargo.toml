@@ -11,6 +11,8 @@ path = "Private/ShaderCompilerCommon.rs"
 test = false
 doctest = false
 
+[dependencies]
+blake3 = { version = "1", features = ["pure"] }
 
 [lints]
 workspace = true

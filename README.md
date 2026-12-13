@@ -6,9 +6,9 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 
 | Category | Module | Progress | Summary |
 | --- | --- | :---: | --- |
-| Build & Project Infrastructure | `UnrealBuildTool` (`ubt`) | 5.0% | `build`, `test`, `verify`, `launch`, `codegen`, `visual-diff`, and `inspect` workflows operational |
+| Build & Project Infrastructure | `UnrealBuildTool` (`ubt`) | 5.4% | Timed Release verification, linker detection, editor and runtime launch, codegen, visual diff and inspection |
 | | `Projects` (`.uproject` / `.uplugin`) | 8.0% | `.uproject` and template project parsing implemented; `.uplugin` and plugin graph pending |
-| | `ConfigCacheIni` (`.ini`) | 4.0% | Basic INI hierarchy reading and path resolution implemented |
+| | `ConfigCacheIni` (`.ini`) | 4.1% | INI hierarchy, editor startup and runtime default map selection |
 | | UHT Reflection Codegen (`codegen`) | 1.0% | Minimal actor schema export implemented; full reflection codegen pending |
 | | UAT / Cook / Pak / IoStore | 0.0% | Not started |
 | Core Runtime & Native Assets | `Core` | 0.6% | Basic math, archives, Base64, thumbnails and compressed buffer verification |
@@ -18,7 +18,7 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | Platform, Input & Windowing | `ApplicationCore` | 3.5% | Native Win32 window, DPI handling, mouse capture, keyboard and UTF-16 character input |
 | | `InputCore` / `EnhancedInput` | 0.0% | Not started |
 | RHI & Shader Foundation | `RHI` + `D3D12RHI` | 0.8% | Native DXGI flip chain, D3D12 queues, fences, barriers, and readback; Bindless/PSO/RTAS pending |
-| | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.5% | Windows SDK DXC compiling `.usf`/`.ush` shaders; full preprocessor/permutations/DDC pending |
+| | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.6% | DXC with content-checked shader caching; full preprocessor/permutations/DDC pending |
 | | `RenderCore` | 0.5% | Minimal `GlobalShader`, `VertexFactory`, and parameter structs; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.5% | Perspective and parallel rays, triangle edges, face normals, GGX lighting and directional shadows |
@@ -33,6 +33,7 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.5% | Folder tree, history, scoped search, native thumbnails, actor filters and mesh details |
 | | Dedicated Asset Editors (Material / BP / Anim) | 0.2% | Material instance inspection, GPU preview sphere and temporary surface controls |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
+| | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
 | | **Blueprint VM / Kismet** | 0.0% | Not started |
 | | **Verse** | 0.0% | Not started |
 | | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 0.0% | Not started |
@@ -40,4 +41,4 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 87 engine source files / 11,923 lines across Rust and HLSL, with partial material evaluation in TP_FirstPersonBP |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 90 engine source files / 12,300 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |

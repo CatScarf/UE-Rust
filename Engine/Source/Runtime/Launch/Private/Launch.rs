@@ -1,0 +1,117 @@
+#[path = "LaunchLoop.rs"]
+mod launch_loop;
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
+use ue_core::config::FConfigFile;
+use ue_engine::{UWorld, mesh};
+
+#[derive(Default)]
+struct Options {
+    project: Option<PathBuf>,
+    map: Option<String>,
+    capture: Option<PathBuf>,
+    exit_after_frame: bool,
+}
+
+impl Options {
+    /// Validate runtime launch options before opening a window.
+    fn parse() -> Result<Self, String> {
+        let mut result = Self::default();
+        let mut args = env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--dx12" => {}
+                "--project" if result.project.is_none() => {
+                    result.project = Some(args.next().ok_or("Missing project")?.into())
+                }
+                "--map" if result.map.is_none() => {
+                    result.map = Some(args.next().ok_or("Missing map")?)
+                }
+                "--dump-frame" if result.capture.is_none() => {
+                    result.capture = Some(args.next().ok_or("Missing frame path")?.into())
+                }
+                "--exit-after-frame" => result.exit_after_frame = true,
+                _ => return Err(format!("Invalid game argument {arg}")),
+            }
+        }
+        if result.map.is_some() && result.project.is_none() {
+            return Err("--map requires --project".into());
+        }
+        Ok(result)
+    }
+}
+
+/// Resolve a game package from the project registry without loading editor modules.
+fn load(path: &Path, map: Option<&str>) -> Result<UWorld, String> {
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("uproject"))
+    {
+        return Err("Expected a .uproject descriptor".into());
+    }
+    ue_projects::FProjectDescriptor::read(path).map_err(|e| format!("Project read failed: {e}"))?;
+    let dir = path.parent().ok_or("Missing project directory")?;
+    let config;
+    let package = if let Some(name) = map {
+        name
+    } else {
+        config = FConfigFile::read(&dir.join("Config/DefaultEngine.ini"))
+            .map_err(|e| format!("Game config failed: {e}"))?;
+        config.game_default_map().ok_or("No GameDefaultMap found")?
+    };
+    let registry = asset_registry::FAssetRegistry::scan(&dir.join("Content"))
+        .map_err(|e| format!("Content indexing failed: {e}"))?;
+    for error in &registry.errors {
+        tracing::warn!(%error,"Skipped package");
+    }
+    let level = registry
+        .assets
+        .iter()
+        .find(|a| a.class == "World" && a.package_name == package)
+        .ok_or_else(|| format!("Missing game map {package}"))?;
+    let mut world = UWorld::bounds(&registry.assets, level)
+        .map_err(|e| format!("Map load failed: {e}"))?
+        .ok_or("World Partition descriptors required")?;
+    world
+        .set_runtime_bounds(true)
+        .map_err(|e| format!("Runtime bounds failed: {e}"))?;
+    let partition = world
+        .partition
+        .as_ref()
+        .ok_or("Missing runtime partition")?;
+    let scene = mesh::FStaticMeshScene::load(
+        mesh::EMeshView::Source,
+        partition,
+        &registry.assets,
+        |key| {
+            Ok(registry
+                .assets
+                .iter()
+                .find(|a| a.package_name == key)
+                .map(|a| a.path.clone()))
+        },
+    )
+    .map_err(|e| format!("Static mesh load failed: {e}"))?;
+    tracing::info!(package,actors=world.actors.len(),triangles=scene.triangles(),unresolved=?scene.unresolved,"Game world loaded");
+    world
+        .show_geometry(scene)
+        .map_err(|e| format!("Game scene failed: {e}"))?;
+    Ok(world)
+}
+
+/// Start a standalone D3D12 viewport with a project world or the basic scene.
+fn main() -> Result<(), String> {
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .try_init()
+        .map_err(|e| format!("Runtime tracing failed: {e}"))?;
+    let options = Options::parse().map_err(|e| format!("Runtime arguments failed: {e}"))?;
+    let world = match &options.project {
+        Some(path) => load(path, options.map.as_deref())
+            .map_err(|e| format!("Failed to start {}: {e}", path.display()))?,
+        None => UWorld::basic(),
+    };
+    launch_loop::run(world, options).map_err(|e| format!("Game loop failed: {e}"))
+}

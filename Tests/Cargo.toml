@@ -7,6 +7,7 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+shader-compiler-common = { path = "../Engine/Source/Developer/ShaderCompilerCommon" }
 material-editor = { path = "../Engine/Source/Editor/MaterialEditor" }
 game-project-generation = { path = "../Engine/Source/Editor/GameProjectGeneration" }
 ue-engine = { path = "../Engine/Source/Runtime/Engine" }
@@ -19,7 +20,7 @@ slate-rhi-renderer = { path = "../Engine/Source/Runtime/SlateRHIRenderer", optio
 png = { version = "0.18", optional = true }
 ue-core = { path = "../Engine/Source/Runtime/Core" }
 level-editor = { path = "../Engine/Source/Editor/LevelEditor" }
-ubt = { path = "../Engine/Source/Programs/UnrealBuildTool" }
+ubt = { package = "ubt-modes", path = "../Engine/Source/Programs/UnrealBuildTool/Modes" }
 
 [[test]]
 name = "fast"

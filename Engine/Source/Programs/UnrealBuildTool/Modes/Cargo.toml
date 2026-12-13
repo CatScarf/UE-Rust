@@ -1,0 +1,33 @@
+[package]
+name = "ubt-modes"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+name = "ubt"
+path = "IToolMode.rs"
+test = false
+doctest = false
+
+[[bin]]
+name = "ubt-modes"
+path = "ModeRunner.rs"
+test = false
+
+[dependencies]
+game-project-generation = { path = "../../../Editor/GameProjectGeneration" }
+image-wrapper = { path = "../../../Runtime/ImageWrapper" }
+ue-core = { path = "../../../Runtime/Core" }
+core-uobject = { path = "../../../Runtime/CoreUObject" }
+ue-projects = { path = "../../../Runtime/Projects" }
+asset-registry = { path = "../../../Runtime/AssetRegistry" }
+shader-format-d3d = { path = "../../../Developer/Windows/ShaderFormatD3D" }
+ue-engine = { path = "../../../Runtime/Engine" }
+serde_json = "1"
+png = "0.18"
+
+[lints]
+workspace = true

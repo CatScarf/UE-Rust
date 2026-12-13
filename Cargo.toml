@@ -1,8 +1,10 @@
 [workspace]
 members = [
     "Engine/Source/Programs/UnrealBuildTool",
+    "Engine/Source/Programs/UnrealBuildTool/Modes",
     "Tests",
     "Engine/Source/Runtime/Core",
+    "Engine/Source/Runtime/Launch",
     "Engine/Source/Runtime/OodleDataCompression",
     "Engine/Source/Runtime/ApplicationCore",
     "Engine/Source/Runtime/RHI",
@@ -34,6 +36,17 @@ resolver = "3"
 [profile.dev]
 debug = 1
 incremental = true
+
+[profile.release]
+opt-level = 2
+debug = 0
+incremental = true
+codegen-units = 256
+lto = false
+
+[profile.release.package."*"]
+opt-level = 3
+incremental = false
 
 [workspace.package]
 license = "MIT OR Apache-2.0"

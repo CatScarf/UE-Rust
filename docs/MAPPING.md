@@ -52,5 +52,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Classes/Engine/StaticMesh.h` | Matching Rust stem in Classes/Engine | FStaticMaterial | Slot names, interface imports and component overrides. |
 | `Editor/MaterialEditor/Private/{MaterialInstanceEditor,SMaterialEditorViewport}.cpp` | Matching Rust stems in MaterialEditor/Private | MaterialEditor crate | Docked material inspection, local adjustments and preview light. |
 | `Engine/Shaders/Private/{BRDF,MaterialTemplate}.ush` | Same virtual shader paths | Shader includes | Original Rust-engine HLSL for GGX shading and the material preview sphere. |
+| `Programs/UnrealBuildTool/{UnrealBuildTool,Modes/IToolMode}.cs` | `Programs/UnrealBuildTool/{UnrealBuildTool.rs,Modes/{Cargo.toml,ModeRunner.rs,IToolMode.rs}}` | ubt and ubt-modes | The small bootstrap selects the linker before Cargo resolves shared Rust dependencies. A separate dispatch binary keeps the tool and tests on the same Release graph. |
+| `Runtime/Launch/Private/{Launch,LaunchLoop}.cpp` | Matching Rust stems under Launch/Private | UnrealGame | Standalone project startup, game map selection, interactive D3D12 viewport and frame readback without editor dependencies. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

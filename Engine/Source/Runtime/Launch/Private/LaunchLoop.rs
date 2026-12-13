@@ -1,0 +1,79 @@
+use crate::Options;
+use application_core::{Event, FWindowsApplication};
+use slate_core::FSlateWindowElementList;
+use slate_rhi_renderer::FSlateRHIRenderer;
+use ue_engine::{FSceneView, UWorld};
+
+/// Present the runtime scene on demand and control the camera with drag and wheel.
+pub fn run(world: UWorld, mut options: Options) -> Result<(), String> {
+    let app = FWindowsApplication::with_title("UE-Rust | UnrealGame")
+        .map_err(|e| format!("Game window creation failed: {e}"))?;
+    let window = &app.window;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let shaders = render_core::shader::FShaderMap::load(&root)
+        .map_err(|e| format!("Game shaders missing: {e}"))?;
+    let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
+        .map_err(|e| format!("D3D12 runtime initialization failed: {e}"))?;
+    let mut scene = renderer::FSceneRenderer {
+        backend: Box::new(backend),
+    };
+    let mut slate = FSlateRHIRenderer::default();
+    let (center, extent) = world.frame(None).ok_or("No visible actors")?;
+    let (mut yaw, mut pitch, mut zoom) = (0.62_f32, 0.63_f32, 1_f32);
+    let mut drag = None;
+    app.run(|event| {
+        match event {
+            Event::Paint => {
+                let (w, h) = window
+                    .size()
+                    .map_err(|e| format!("Runtime size failed: {e}"))?;
+                if w == 0 || h == 0 {
+                    return Ok(true);
+                }
+                let mut list = FSlateWindowElementList::new(w as i32, h as i32);
+                list.viewport(list.bounds);
+                let mut view = FSceneView::orbit(list.bounds, yaw, pitch, zoom);
+                view.grid = false;
+                view.frame(center, extent);
+                let ui = slate
+                    .draw(&list)
+                    .map_err(|e| format!("Runtime viewport failed: {e}"))?;
+                let frame = scene
+                    .render(&view, &world, (w, h), ui, options.capture.is_some())
+                    .map_err(|e| format!("Game render failed: {e}"))?;
+                if let Some(path) = options.capture.take() {
+                    slate
+                        .capture(&path, &frame.ok_or("Missing runtime readback")?)
+                        .map_err(|e| format!("Game capture failed: {e}"))?;
+                    tracing::info!(?path, w, h, dpi = window.dpi(), "Saved game viewport");
+                }
+                return Ok(!options.exit_after_frame);
+            }
+            Event::Button(true, x, y) => {
+                window
+                    .capture()
+                    .map_err(|e| format!("Game pointer capture failed: {e}"))?;
+                drag = Some((x, y));
+            }
+            Event::Button(false, _, _) | Event::Blur => {
+                drag = None;
+                if window.has_capture() {
+                    window
+                        .release_capture()
+                        .map_err(|e| format!("Game capture release failed: {e}"))?;
+                }
+            }
+            Event::Pointer(x, y) if window.has_capture() => {
+                if let Some((a, b)) = drag.replace((x, y)) {
+                    yaw += (x - a) as f32 * 0.008;
+                    pitch = (pitch + (y - b) as f32 * 0.008).clamp(-1.54, 1.54);
+                }
+            }
+            Event::Wheel(n) => zoom = (zoom * 1.12_f32.powf(n)).clamp(0.1, 20.),
+            Event::Key(27) => return Ok(false),
+            _ => {}
+        }
+        Ok(true)
+    })
+    .map_err(|e| format!("Game window stopped: {e}"))
+}

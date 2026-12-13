@@ -24,6 +24,7 @@ pub fn run(suite: Suite) -> Outcome<()> {
     };
     let mut args = vec![
         "test",
+        "--release",
         "-p",
         "ue-tests",
         "--no-run",

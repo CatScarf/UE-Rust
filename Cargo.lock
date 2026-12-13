@@ -19,6 +19,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "UnrealGame"
+version = "0.1.0"
+dependencies = [
+ "application-core",
+ "asset-registry",
+ "d3d12-rhi",
+ "render-core",
+ "renderer",
+ "slate-core",
+ "slate-rhi-renderer",
+ "tracing",
+ "tracing-subscriber",
+ "ue-core",
+ "ue-engine",
+ "ue-projects",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -419,6 +437,9 @@ dependencies = [
 [[package]]
 name = "shader-compiler-common"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+]
 
 [[package]]
 name = "shader-format-d3d"
@@ -569,6 +590,10 @@ dependencies = [
 [[package]]
 name = "ubt"
 version = "0.1.0"
+
+[[package]]
+name = "ubt-modes"
+version = "0.1.0"
 dependencies = [
  "asset-registry",
  "core-uobject",
@@ -619,9 +644,10 @@ dependencies = [
  "level-editor",
  "material-editor",
  "png",
+ "shader-compiler-common",
  "slate-core",
  "slate-rhi-renderer",
- "ubt",
+ "ubt-modes",
  "ue-core",
  "ue-engine",
  "ue-projects",

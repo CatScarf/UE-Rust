@@ -17,21 +17,53 @@ pub fn resolve(root: &Path, virtual_path: &str) -> Result<PathBuf, String> {
     Ok(root.join("Engine/Shaders").join(relative))
 }
 
-/// Check a compiled shader and every declared input for incremental builds.
-pub fn stale(output: &Path, inputs: &[&Path]) -> Result<bool, String> {
-    let stamp = |p: &Path| {
-        fs::metadata(p)
-            .and_then(|m| m.modified())
-            .map_err(|e| format!("Failed to stat {}: {e}", p.display()))
-    };
-    if !output.is_file() {
-        return Ok(true);
+#[derive(Clone, Default)]
+pub struct FShaderCompilerInput(blake3::Hasher);
+
+impl FShaderCompilerInput {
+    /// Frame each input to distinguish adjacent argument and file boundaries.
+    pub fn append(&mut self, data: &[u8]) {
+        self.0
+            .update(&(data.len() as u64).to_le_bytes())
+            .update(data);
     }
-    let built = stamp(output).map_err(|e| format!("Shader output check failed: {e}"))?;
-    for input in inputs {
-        if stamp(input).map_err(|e| format!("Shader dependency check failed: {e}"))? > built {
-            return Ok(true);
+
+    /// Include both the dependency identity and its content in the permutation.
+    pub fn file(&mut self, path: &Path) -> Result<(), String> {
+        let bytes = fs::read(path)
+            .map_err(|e| format!("Failed to read shader input {}: {e}", path.display()))?;
+        self.append(path.as_os_str().as_encoded_bytes());
+        self.append(&bytes);
+        Ok(())
+    }
+
+    /// Bind cached bytecode to its exact input permutation.
+    pub fn signature(&self, bytecode: &[u8]) -> [u8; 32] {
+        let mut hash = self.clone();
+        hash.append(bytecode);
+        *hash.0.finalize().as_bytes()
+    }
+
+    /// Rebuild missing, stale or damaged shader objects.
+    pub fn matches(&self, output: &Path) -> Result<bool, String> {
+        let key = output.with_extension("blake3");
+        if !output.is_file() || !key.is_file() {
+            return Ok(false);
         }
+        let saved = fs::read(&key).map_err(|e| format!("Failed to read {}: {e}", key.display()))?;
+        let code =
+            fs::read(output).map_err(|e| format!("Failed to read {}: {e}", output.display()))?;
+        Ok(!code.is_empty() && saved == self.signature(&code))
     }
-    Ok(false)
+
+    /// Publish a cache signature only after a successful compiler invocation.
+    pub fn save(&self, output: &Path) -> Result<(), String> {
+        let code = fs::read(output)
+            .map_err(|e| format!("Failed to read DXIL {}: {e}", output.display()))?;
+        if code.is_empty() {
+            return Err(format!("Empty shader object {}", output.display()));
+        }
+        fs::write(output.with_extension("blake3"), self.signature(&code))
+            .map_err(|e| format!("Failed to sign {}: {e}", output.display()))
+    }
 }

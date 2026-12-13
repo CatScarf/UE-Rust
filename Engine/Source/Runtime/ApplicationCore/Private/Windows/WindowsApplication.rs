@@ -18,16 +18,21 @@ pub struct FWindowsApplication {
 }
 
 impl FWindowsApplication {
-    /// Choose per-monitor coordinates before registering any window.
+    /// Open the standard editor client area.
     pub fn new() -> Result<Self, String> {
+        Self::with_title("UE-Rust | Unreal Editor")
+    }
+
+    /// Choose per-monitor coordinates before registering any window.
+    pub fn with_title(title: &str) -> Result<Self, String> {
         #[allow(unsafe_code)]
         // SAFETY: Process DPI awareness is set once before creating the first HWND.
         unsafe {
             HiDpi::SetProcessDpiAwarenessContext(HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         }
         .map_err(|e| format!("Failed to set process DPI: {e}"))?;
-        let window = FWindowsWindow::create(1920, 1080)
-            .map_err(|e| format!("Failed to open editor: {e}"))?;
+        let window = FWindowsWindow::create(1920, 1080, title)
+            .map_err(|e| format!("Failed to create window: {e}"))?;
         Ok(Self { window })
     }
 

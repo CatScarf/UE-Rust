@@ -1,0 +1,29 @@
+[package]
+name = "UnrealGame"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[[bin]]
+name = "UnrealGame"
+path = "Private/Launch.rs"
+test = false
+
+[dependencies]
+ue-engine = { path = "../Engine" }
+renderer = { path = "../Renderer" }
+application-core = { path = "../ApplicationCore" }
+slate-core = { path = "../SlateCore" }
+slate-rhi-renderer = { path = "../SlateRHIRenderer" }
+d3d12-rhi = { path = "../D3D12RHI" }
+render-core = { path = "../RenderCore" }
+asset-registry = { path = "../AssetRegistry" }
+ue-projects = { path = "../Projects" }
+ue-core = { path = "../Core" }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[lints]
+workspace = true

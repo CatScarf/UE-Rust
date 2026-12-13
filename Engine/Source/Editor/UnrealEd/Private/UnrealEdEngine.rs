@@ -124,6 +124,25 @@ impl EditorWindow {
             }
             tracing::info!(?path,count=editor.assets().len(),map=?editor.world.map_name,actors=editor.world.actors.len(),"Indexed project packages");
         }
+        if window.is_remote_session() {
+            let mut settings = Vec::new();
+            if let Some(engine) = std::env::var_os("UE_ENGINE_DIR").filter(|p| !p.is_empty()) {
+                let engine = std::path::PathBuf::from(engine);
+                settings.push(engine.join("Config/BaseEditorSettings.ini"));
+                settings.push(engine.join("Saved/Config/WindowsEditor/EditorSettings.ini"));
+            }
+            if let Some(dir) = options.project.as_deref().and_then(|p| p.parent()) {
+                settings.push(dir.join("Config/DefaultEditorSettings.ini"));
+                settings.push(dir.join("Saved/Config/WindowsEditor/EditorSettings.ini"));
+            }
+            editor
+                .apply_remote_settings(settings)
+                .map_err(|e| format!("Apply remote desktop performance settings: {e}"))?;
+            tracing::info!(
+                locked = editor.realtime_overridden(),
+                "Applied remote desktop viewport settings"
+            );
+        }
         if let Some(mode) = options
             .mode
             .or_else(|| editor.world.partition.as_ref().map(|_| EMeshView::Source))

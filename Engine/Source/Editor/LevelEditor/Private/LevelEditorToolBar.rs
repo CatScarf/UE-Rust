@@ -543,9 +543,13 @@ impl SLevelEditor {
         if !self.camera.realtime && self.camera.projection == ELevelViewportType::Perspective {
             bar.styled_button(
                 slate::EToolBarBlock::Warning,
-                Some(Icon::RealTimeReset),
+                Some(if self.realtime_overridden() {
+                    Icon::RealTimeLocked
+                } else {
+                    Icon::RealTimeReset
+                }),
                 "",
-                Some(Action::ToggleRealtime),
+                (!self.realtime_overridden()).then_some(Action::ToggleRealtime),
                 false,
                 false,
             );
@@ -1020,10 +1024,28 @@ impl SLevelEditor {
             let entry = SMenuEntryBlock {
                 label: label.to_owned(),
                 command: Action::ToggleRealtime,
-                kind: Entry::ToggleButton(self.camera.realtime),
+                kind: if self.realtime_overridden() {
+                    Entry::DisabledToggle(self.realtime())
+                } else {
+                    Entry::ToggleButton(self.realtime())
+                },
                 submenu: None,
             };
-            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", vec![entry])]);
+            let mut entries = vec![entry];
+            if self.realtime_overridden() {
+                entries.push(SMenuEntryBlock {
+                    label: FText::localized(
+                        "UnrealEdViewportToolbar",
+                        "DisableRealtimeOverride",
+                        "Disable Realtime Override",
+                    )
+                    .to_owned(),
+                    command: Action::DisableRealtimeOverride,
+                    kind: Entry::Button,
+                    submenu: None,
+                });
+            }
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
             return;
         }
         if n == 21 || n == 13 {

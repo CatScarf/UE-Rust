@@ -6,6 +6,7 @@ use slate_core::{Rect, font::FSlateFontInfo, style::FStyleColors as Style};
 pub enum EUserInterfaceActionType {
     Button,
     ToggleButton(bool),
+    DisabledToggle(bool),
     RadioButton(bool),
     Numeric(f32),
 }
@@ -64,7 +65,8 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
         let mid = rect.min.y + rect.height() / 2;
         match self.kind {
             EUserInterfaceActionType::Button | EUserInterfaceActionType::Numeric(_) => {}
-            EUserInterfaceActionType::ToggleButton(on) => {
+            EUserInterfaceActionType::ToggleButton(on)
+            | EUserInterfaceActionType::DisabledToggle(on) => {
                 ui.draw.rounded(rect, Style::HOVER, 3);
                 ui.draw
                     .rounded(FMargin::symmetric(1, 1).inset(rect), Style::PANEL, 2);
@@ -106,14 +108,24 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
             ui.button(input, &format!("{value:.1}"), self.command, false);
             return;
         }
-        let hover = row.contains(ui.pointer);
+        let disabled = matches!(self.kind, EUserInterfaceActionType::DisabledToggle(_));
+        let hover = !disabled && row.contains(ui.pointer);
         if hover {
             ui.draw.rounded(row, Style::PRIMARY, 3);
         }
         let cells = SHorizontalBox::on_arrange_children(Self::PADDING.inset(row), &self.slots(ui));
         self.indicator(ui, cells[0]);
-        let color = if hover { 0xffffff } else { Style::FOREGROUND };
+        let color = if disabled {
+            Style::disabled(Style::FOREGROUND, Style::DROPDOWN)
+        } else if hover {
+            0xffffff
+        } else {
+            Style::FOREGROUND
+        };
         ui.label(cells[1], &self.label, FSlateFontInfo::NORMAL, color);
+        if disabled {
+            return;
+        }
         let mut action = row;
         if let Some(child) = self.submenu {
             let arrow = cells[2];

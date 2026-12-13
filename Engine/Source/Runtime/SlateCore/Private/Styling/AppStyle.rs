@@ -360,6 +360,11 @@ impl FAppStyle {
                 20,
             ),
             (
+                "EditorViewport.ToggleRealTimeLocked",
+                "Editor/Slate/Starship/Common/RealtimeOff_16.svg",
+                16,
+            ),
+            (
                 "EditorViewport.RealTimeReset",
                 "Editor/Slate/Starship/Common/RealtimeReset_16.svg",
                 16,

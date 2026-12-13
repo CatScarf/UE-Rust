@@ -14,6 +14,15 @@ pub struct FWindowsWindow {
 }
 
 impl FWindowsWindow {
+    /// Query the desktop session of the calling application.
+    pub fn is_remote_session(&self) -> bool {
+        #[allow(unsafe_code)]
+        // SAFETY: SM_REMOTESESSION is a scalar metric with no pointer arguments.
+        unsafe {
+            GetSystemMetrics(SM_REMOTESESSION) != 0
+        }
+    }
+
     /// Register an application-owned Win32 class and open its physical client area.
     pub fn create(width: i32, height: i32, title: &str) -> Result<Self, String> {
         let caption = windows::core::HSTRING::from(title);

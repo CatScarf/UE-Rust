@@ -3,6 +3,15 @@ use crate::Color;
 pub struct FStyleColors;
 
 impl FStyleColors {
+    /// Composite Slate's disabled draw opacity over an opaque sRGB surface.
+    pub fn disabled(color: Color, background: Color) -> Color {
+        let mut rgb = color.to_le_bytes();
+        for (value, base) in rgb.iter_mut().zip(background.to_le_bytes()).take(3) {
+            *value = (0.45 * f32::from(*value) + 0.55 * f32::from(base)).round() as u8;
+        }
+        Color::from_le_bytes(rgb)
+    }
+
     pub const BACKGROUND: Color = 0x151515;
     pub const PANEL: Color = 0x242424;
     pub const HEADER: Color = 0x2f2f2f;

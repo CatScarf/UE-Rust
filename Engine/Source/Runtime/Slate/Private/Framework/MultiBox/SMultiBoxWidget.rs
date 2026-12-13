@@ -312,6 +312,11 @@ impl<A: Copy> SMultiBoxWidget<A> {
                     } else {
                         Style::WARNING
                     };
+                    let tint = if block.action.is_none() {
+                        Style::disabled(tint, Style::PANEL)
+                    } else {
+                        tint
+                    };
                     ui.draw.rounded(background, tint, 5);
                 } else if block.kind == B::Mode {
                     ui.draw.rounded(
@@ -330,7 +335,14 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 }
             }
             let fg = if block.kind == B::Warning {
-                Style::FOREGROUND_INVERTED
+                if block.action.is_none() {
+                    Style::disabled(
+                        Style::FOREGROUND_INVERTED,
+                        Style::disabled(Style::WARNING, Style::PANEL),
+                    )
+                } else {
+                    Style::FOREGROUND_INVERTED
+                }
             } else if block.action.is_none() {
                 MUTED
             } else if hovered {

@@ -74,6 +74,7 @@ pub enum Action {
     Grid,
     GameView,
     ToggleRealtime,
+    DisableRealtimeOverride,
     Fog,
     Vignette,
     BillboardSprites,
@@ -171,6 +172,7 @@ pub struct SLevelEditor {
     pub backend: String,
     project: Option<String>,
     settings: Option<std::path::PathBuf>,
+    remote_realtime_override: bool,
     grids: ULevelEditorViewportSettings,
     mounts: Option<game_project_generation::UTemplateProjectDefs>,
     registry: asset_registry::FAssetRegistry,
@@ -221,6 +223,7 @@ impl SLevelEditor {
             backend,
             project: None,
             settings: None,
+            remote_realtime_override: false,
             grids: Default::default(),
             mounts: None,
             registry: Default::default(),
@@ -1063,7 +1066,12 @@ impl SLevelEditor {
                     }
                 }
             }
-            Action::ToggleRealtime => self.camera.realtime ^= true,
+            Action::ToggleRealtime => {
+                if !self.realtime_overridden() {
+                    self.camera.realtime ^= true;
+                }
+            }
+            Action::DisableRealtimeOverride => self.remote_realtime_override = false,
             Action::GameView => self.camera.set_game_view(!self.camera.game_view),
             Action::Projection(view) => {
                 if view != ELevelViewportType::Perspective {
@@ -1505,9 +1513,46 @@ impl SLevelEditor {
         self.camera.widget.begin();
     }
 
+    /// Load the ordered editor settings layers for a remote session.
+    pub fn apply_remote_settings(
+        &mut self,
+        settings: Vec<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let mut layers = Vec::new();
+        for path in settings {
+            if let Some(file) = ue_core::config::FConfigFile::optional(&path)
+                .map_err(|e| format!("Read performance settings {}: {e}", path.display()))?
+            {
+                layers.push(file);
+            }
+        }
+        self.set_remote_session(true, &layers);
+        Ok(())
+    }
+
+    /// Apply the editor performance preference without changing the camera's saved choice.
+    pub fn set_remote_session(&mut self, remote: bool, layers: &[ue_core::config::FConfigFile]) {
+        self.remote_realtime_override = remote
+            && layers
+                .iter()
+                .rev()
+                .find_map(|file| {
+                    file.get_bool(
+                        "/Script/UnrealEd.EditorPerformanceSettings",
+                        "bDisableRealtimeViewportsInRemoteSessions",
+                    )
+                })
+                .unwrap_or(true);
+    }
+
+    /// Report whether a session policy currently owns the realtime toggle.
+    pub fn realtime_overridden(&self) -> bool {
+        self.remote_realtime_override
+    }
+
     /// Request another scene frame only while the viewport can present it.
     pub fn realtime(&self) -> bool {
-        self.camera.realtime
+        self.camera.realtime && !self.realtime_overridden()
     }
 
     /// Scrub EV100 in tenths of a stop and switch to fixed exposure on movement.

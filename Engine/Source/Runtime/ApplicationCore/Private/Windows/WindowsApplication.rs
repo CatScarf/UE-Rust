@@ -32,6 +32,7 @@ pub enum Event {
     Key(usize),
     Character(char),
     ControlKey(usize),
+    ShiftNavigation(usize),
     ToggleDrawer,
     Blur,
 }
@@ -67,6 +68,7 @@ impl FWindowsApplication {
         let mut msg = MSG::default();
         let mut high = None;
         let mut control = false;
+        let mut shift = false;
         loop {
             #[allow(unsafe_code)]
             // SAFETY: MSG is writable for the duration of the blocking call.
@@ -115,6 +117,13 @@ impl FWindowsApplication {
                             .map(Event::Character)
                     }
                 }
+                WM_KEYDOWN | WM_KEYUP if msg.wParam.0 == 0x10 => {
+                    shift = msg.message == WM_KEYDOWN;
+                    None
+                }
+                WM_KEYDOWN if shift && !control && matches!(msg.wParam.0, 35..=37 | 39) => {
+                    Some(Event::ShiftNavigation(msg.wParam.0))
+                }
                 WM_KEYDOWN | WM_KEYUP if msg.wParam.0 == 0x11 => {
                     control = msg.message == WM_KEYDOWN;
                     None
@@ -129,6 +138,7 @@ impl FWindowsApplication {
                 WM_KEYUP => Some(Event::KeyUp(msg.wParam.0)),
                 WM_KILLFOCUS => {
                     control = false;
+                    shift = false;
                     Some(Event::Blur)
                 }
                 _ => None,

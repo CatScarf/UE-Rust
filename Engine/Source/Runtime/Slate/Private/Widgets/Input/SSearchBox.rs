@@ -5,6 +5,7 @@ use slate_core::Rect;
 pub struct SSearchBox {
     value: String,
     cursor: usize,
+    anchor: Option<usize>,
     pub focused: bool,
 }
 
@@ -18,23 +19,61 @@ impl SSearchBox {
     pub fn set_text(&mut self, text: &str) {
         text.clone_into(&mut self.value);
         self.cursor = text.len();
+        self.anchor = None;
     }
 
     /// Clear the expression without changing keyboard focus.
     pub fn clear(&mut self) {
         self.value.clear();
+        self.anchor = None;
         self.cursor = 0;
     }
 
     /// Resolve a click against the scrolled text origin from the last painted frame.
-    pub fn place_cursor<A: Copy + PartialEq>(&mut self, ui: &SCanvas<A>, focus: A, x: i32) {
+    pub fn place_cursor<A: Copy + PartialEq>(
+        &mut self,
+        ui: &SCanvas<A>,
+        focus: A,
+        x: i32,
+        extend: bool,
+    ) {
         if let Some(&(_, origin, font)) = ui.edit_runs.iter().rev().find(|(a, ..)| *a == focus)
             && let Some(index) =
                 ui.transform
                     .character_at_offset(&self.value, font, x.saturating_sub(origin))
         {
+            self.begin_move(extend);
             self.cursor = index;
         }
+    }
+
+    /// Capture the initial cursor once when extending a range.
+    fn begin_move(&mut self, extend: bool) {
+        if extend {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+    }
+
+    /// Select the full UTF-8 buffer with the caret at its end.
+    pub fn select_all(&mut self) {
+        if self.focused {
+            self.anchor = Some(0);
+            self.cursor = self.value.len();
+        }
+    }
+
+    /// Consume the selected bytes in either direction and leave the caret at their start.
+    fn delete_selection(&mut self) -> bool {
+        let Some(start) = self.anchor.take() else {
+            return false;
+        };
+        let range = start.min(self.cursor)..start.max(self.cursor);
+        self.cursor = range.start;
+        let changed = !range.is_empty();
+        self.value.replace_range(range, "");
+        changed
     }
 
     /// Insert a scalar at the current UTF-8 boundary.
@@ -42,6 +81,7 @@ impl SSearchBox {
         if ch.is_control() || !self.focused {
             return false;
         }
+        self.delete_selection();
         self.value.insert(self.cursor, ch);
         self.cursor += ch.len_utf8();
         true
@@ -49,8 +89,19 @@ impl SSearchBox {
 
     /// Handle navigation and erasure without splitting multi-byte text.
     pub fn key(&mut self, key: usize) -> bool {
+        self.edit_key(key, false)
+    }
+
+    /// Extend the active range with Shift navigation or erase the selected text.
+    pub fn edit_key(&mut self, key: usize, extend: bool) -> bool {
         if !self.focused {
             return false;
+        }
+        if matches!(key, 8 | 46) && self.delete_selection() {
+            return true;
+        }
+        if matches!(key, 35..=37 | 39) {
+            self.begin_move(extend);
         }
         let left = self.value[..self.cursor]
             .char_indices()
@@ -221,6 +272,16 @@ impl SSearchBox {
             text.min.x -= (advance + width - text.width()).max(0);
         }
         ui.edit_runs.push((focus, text.min.x, font));
+        if self.focused
+            && let Some(anchor) = self.anchor
+            && let Some((other, _, _)) = ui.transform.measure(&self.value[..anchor], font)
+            && other != advance
+        {
+            let left = text.min.x + other.min(advance);
+            let right = text.min.x + other.max(advance);
+            ui.draw
+                .fill(Rect::new(left, text.min.y, right, text.max.y), ACCENT);
+        }
         ui.label(
             text,
             &self.value,

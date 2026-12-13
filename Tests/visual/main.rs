@@ -137,10 +137,18 @@ fn check_text_clicks() -> Result<(), String> {
                 .ok_or("Missing prefix metrics")?
                 .0;
         assert_eq!(ui.at(Point { x, y: 14 }), Some(1));
-        field.place_cursor(&ui, 1, x);
+        field.place_cursor(&ui, 1, x, false);
+        let before = origin
+            + ui.transform
+                .measure("WWWiii AVAV Outliner ", font)
+                .ok_or("Missing initial metrics")?
+                .0;
+        field.place_cursor(&ui, 1, before, true);
+        assert!(field.insert('中'));
+        assert_eq!(field.text(), format!("{prefix}文W"));
         assert!(field.insert('!'));
         assert_eq!(field.text(), format!("{prefix}!文W"));
-        field.place_cursor(&ui, 1, i32::MAX);
+        field.place_cursor(&ui, 1, i32::MAX, false);
         assert!(field.insert('?'));
         assert_eq!(field.text(), format!("{prefix}!文W?"));
     }

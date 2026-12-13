@@ -421,7 +421,8 @@ impl EditorWindow {
             Event::Button(true, x, y, modifiers) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
-                self.editor.place_cursor(&self.canvas, self.pointer);
+                self.editor
+                    .place_cursor(&self.canvas, self.pointer, modifiers.shift);
                 let popup = self
                     .canvas
                     .at(self.pointer)
@@ -625,6 +626,8 @@ impl EditorWindow {
                         .scroll_content(r, self.pointer, -n.signum() as i32);
                 }
             }
+            Event::ControlKey(65) if !self.captured => self.editor.select_text(65),
+            Event::ShiftNavigation(key) => self.editor.select_text(key),
             Event::ControlKey(key @ 48..=57) if !self.captured && !self.editor.search_key(key) => {
                 self.editor
                     .execute(Action::SetBookmark(key - 48, self.canvas.draw.bounds));

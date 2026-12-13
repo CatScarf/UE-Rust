@@ -171,6 +171,32 @@ pub fn run() -> Result<(), String> {
         )
     };
     check("stacked splitter", stacked_geometry).map_err(|e| format!("Stacked splitter: {e}"))?;
+    check("text selection", || {
+        let mut field = slate::SSearchBox::default();
+        field.focused = true;
+        field.set_text("A中🙂B");
+        field.key(37);
+        field.edit_key(37, true);
+        field.edit_key(37, true);
+        assert!(field.insert('文'));
+        assert_eq!(field.text(), "A文B");
+        field.edit_key(36, true);
+        assert!(field.key(46));
+        assert_eq!(field.text(), "B");
+        field.edit_key(35, true);
+        field.edit_key(37, true);
+        assert!(!field.key(8));
+        assert_eq!(field.text(), "B");
+        field.select_all();
+        assert!(field.key(8));
+        assert!(field.text().is_empty());
+        field.set_text("test");
+        field.select_all();
+        field.set_text("字");
+        assert!(field.insert('!'));
+        assert_eq!(field.text(), "字!");
+    })
+    .map_err(|e| format!("Text selection failed: {e}"))?;
     check("toolbar geometry", toolbar_geometry)
         .map_err(|e| format!("Toolbar layout failed: {e}"))?;
     check("natural comparison", || {

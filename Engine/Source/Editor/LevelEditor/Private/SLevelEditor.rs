@@ -983,6 +983,24 @@ impl SLevelEditor {
         }
     }
 
+    /// Route selection shortcuts exclusively to the active editable field.
+    pub fn select_text(&mut self, key: usize) {
+        let fields = [
+            &mut self.status_bar.log.input,
+            &mut self.actor_search.input,
+            &mut self.detail_search,
+            &mut self.paths.search,
+            &mut self.search,
+        ];
+        if let Some(field) = fields.into_iter().find(|field| field.focused) {
+            if key == 65 {
+                field.select_all();
+            } else {
+                field.edit_key(key, true);
+            }
+        }
+    }
+
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
         if self.status_bar.log.input.focused {
@@ -1096,7 +1114,7 @@ impl SLevelEditor {
     }
 
     /// Move the insertion point before focus changes invalidate the current text layout.
-    pub fn place_cursor(&mut self, canvas: &Canvas, point: Point) {
+    pub fn place_cursor(&mut self, canvas: &Canvas, point: Point, extend: bool) {
         let Some(action) = canvas.at(point) else {
             return;
         };
@@ -1108,7 +1126,7 @@ impl SLevelEditor {
             Action::DetailSearch => &mut self.detail_search,
             _ => return,
         };
-        field.place_cursor(canvas, action, point.x);
+        field.place_cursor(canvas, action, point.x, extend);
     }
 
     /// Resolve commands against the current selection and scene.

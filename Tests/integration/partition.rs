@@ -193,6 +193,29 @@ pub fn run() -> Result<(), String> {
         previous = rect.max.x;
         assert!(canvas.at(rect.min) == Some(action));
     }
+    assert!(canvas.anchor(Action::Menu(27)).is_none());
+    let narrow = editor.paint(800, 720, ue_core::FIntPoint { x: 0, y: 0 });
+    let expand = narrow
+        .anchor(Action::Menu(27))
+        .ok_or("Missing toolbar wrap button")?;
+    let lock = narrow
+        .anchor(Action::ToggleRealtime)
+        .ok_or("Clipped realtime warning")?;
+    assert!(lock.max.x <= expand.min.x && expand.max.x <= editor.view(800, 720).rect.max.x);
+    assert!(narrow.at(expand.min) == Some(Action::Menu(27)));
+    editor.open_menu(27, Some(expand));
+    let overflow = editor.paint(800, 720, expand.min);
+    let snap = [Action::Snap(2), Action::Snap(1), Action::Snap(0)]
+        .into_iter()
+        .find(|&a| narrow.anchor(a).is_none())
+        .ok_or("Expected a hidden snapping toggle")?;
+    let item = overflow
+        .anchor(snap)
+        .ok_or("Hidden toggle absent from wrap menu")?;
+    assert!(overflow.at(item.min) == Some(snap));
+    editor.execute(snap);
+    editor.execute(snap);
+    assert!(editor.paint(800, 720, expand.min).anchor(snap).is_none());
     let warning = canvas
         .anchor(Action::ToggleRealtime)
         .ok_or("Missing realtime warning")?;

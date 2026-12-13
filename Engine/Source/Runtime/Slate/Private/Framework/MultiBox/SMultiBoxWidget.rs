@@ -25,6 +25,7 @@ pub enum EToolBarBlock {
     EndSettings,
     Raised,
     Warning,
+    Wrap,
 }
 
 impl FToolBarStyle {
@@ -78,6 +79,17 @@ impl FToolBarStyle {
         use EToolBarBlock as B;
         let zero = FMargin::default();
         match kind {
+            B::Wrap => (
+                FMargin::symmetric(8, 4),
+                FMargin {
+                    left: 4,
+                    right: -4,
+                    top: -4,
+                    bottom: -4,
+                },
+                8,
+                8,
+            ),
             B::Mode => (FMargin::symmetric(8, 1), FMargin::symmetric(10, 0), 16, 16),
             B::Start => (
                 FMargin {
@@ -246,6 +258,67 @@ impl<A: Copy> SMultiBoxWidget<A> {
         });
     }
 
+    /// Reserve fixed controls and move lower priority commands into the wrap menu.
+    pub fn clip_horizontal(
+        &mut self,
+        width: i32,
+        wrap: A,
+        priority: impl Fn(A) -> i32,
+    ) -> Vec<(A, bool)>
+    where
+        A: PartialEq,
+    {
+        if self.compute_desired_size().x <= width {
+            return Vec::new();
+        }
+        let count = self.blocks.len();
+        self.styled_button(
+            EToolBarBlock::Wrap,
+            Some(Icon::ExpandToolbar),
+            "",
+            Some(wrap),
+            false,
+            false,
+        );
+        let mut total = self.style.background.left + self.style.background.right;
+        let mut candidates = Vec::new();
+        for (index, block) in self.blocks.iter().enumerate() {
+            let size = block.slot.compute_desired_size().x;
+            if matches!(block.kind, EToolBarBlock::Warning | EToolBarBlock::Wrap)
+                || block.slot.stretch != 0
+            {
+                total += size;
+            } else {
+                let rank = block.action.map_or(0, &priority);
+                candidates.push((std::cmp::Reverse(rank), index, size));
+            }
+        }
+        candidates.sort_by_key(|item| item.0);
+        let mut hidden = vec![false; count + 1];
+        for (_, index, size) in candidates {
+            total += size;
+            hidden[index] = total > width;
+        }
+        let mut overflow = Vec::new();
+        let mut index = 0;
+        self.blocks.retain(|block| {
+            let clip = hidden[index];
+            index += 1;
+            if clip
+                && let Some(action) = block.action
+                && !overflow.iter().any(|(a, _)| *a == action)
+            {
+                overflow.push((action, block.active));
+            }
+            !clip
+        });
+        overflow.retain(|(a, _)| !self.blocks.iter().any(|block| block.action == Some(*a)));
+        if overflow.is_empty() {
+            self.blocks.pop();
+        }
+        overflow
+    }
+
     /// Include the background border in the toolbar's natural extent.
     pub fn compute_desired_size(&self) -> slate_core::Point {
         let slots: Vec<_> = self.blocks.iter().map(|b| b.slot).collect();
@@ -265,7 +338,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
             .iter()
             .zip(SHorizontalBox::on_arrange_children(body, &slots))
         {
-            if rect.max.x > body.max.x {
+            if rect.max.x > body.max.x && block.kind != EToolBarBlock::Wrap {
                 break;
             }
             if block.icon.is_none() && block.label.is_empty() {
@@ -279,12 +352,12 @@ impl<A: Copy> SMultiBoxWidget<A> {
             ui.draw.set_clip(clip);
             let hovered = block.action.is_some() && clip.contains(ui.pointer);
             if let Some(action) = block.action {
-                ui.hit(rect, action);
+                ui.hit(clip, action);
             }
             use EToolBarBlock as B;
             let grouped = matches!(block.kind, B::Start | B::Middle | B::EndSettings);
             if hovered
-                || block.kind == B::Warning
+                || matches!(block.kind, B::Warning | B::Wrap)
                 || grouped
                 || block.kind == B::Mode
                 || block.menu && self.style.viewport && block.kind != B::Raised

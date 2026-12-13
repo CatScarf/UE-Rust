@@ -337,6 +337,11 @@ impl FAppStyle {
                 16,
             ),
             (
+                "ViewportToolbar.Expand",
+                "Slate/Starship/Common/chevron-wide-right.svg",
+                8,
+            ),
+            (
                 "Menu.SubMenuIndicator",
                 "Slate/Starship/Common/chevron-right.svg",
                 16,

@@ -415,6 +415,24 @@ impl SLevelEditor {
 
     /// Reserve a separate toolbar above the scene so widgets never hide picked geometry.
     fn project_bar(&self, ui: &mut Canvas, rect: Rect) {
+        let mut bar = self.viewport_commands(ui);
+        Self::clip_commands(&mut bar, rect.width());
+        ui.draw.fill(rect, PANEL);
+        bar.paint(ui, rect);
+    }
+
+    /// Rank the viewport submenus independently of their visual order.
+    fn clip_commands(bar: &mut slate::SMultiBoxWidget<Action>, width: i32) -> Vec<(Action, bool)> {
+        bar.clip_horizontal(width, Action::Menu(27), |action| match action {
+            Action::Menu(9 | 19) => 1000,
+            Action::Menu(21) => 900,
+            Action::Menu(7 | 8 | 10 | 25) => 800,
+            _ => 0,
+        })
+    }
+
+    /// Build one set of blocks for both the viewport and its overflow menu.
+    fn viewport_commands(&self, ui: &Canvas) -> slate::SMultiBoxWidget<Action> {
         use super::EWidgetMode as Mode;
         let widget = &self.camera.widget;
         let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::VIEWPORT, ui.transform);
@@ -564,8 +582,87 @@ impl SLevelEditor {
             false,
         );
         bar.button(Some(Icon::Panels), "", Some(Action::Sidebar), false, false);
-        ui.draw.fill(rect, PANEL);
-        bar.paint(ui, rect);
+        bar
+    }
+
+    /// Preserve command state and the source toolbar order in the overflow list.
+    fn overflow_entries(&self, ui: &Canvas) -> Vec<SMenuEntryBlock<Action>> {
+        use super::EWidgetMode as Mode;
+        let bounds = ui.draw.bounds;
+        let width = self
+            .layout
+            .geometry(bounds.width(), bounds.height())
+            .viewport_tools
+            .width();
+        let mut bar = self.viewport_commands(ui);
+        let ns = "UnrealEdViewportToolbar";
+        let cmd = "UICommands.EditorViewportCommands";
+        let level = "LevelEditorViewportToolbar";
+        Self::clip_commands(&mut bar, width)
+            .into_iter()
+            .filter_map(|(command, on)| {
+                let label = match command {
+                    Action::Widget(Mode::Select) => {
+                        FText::localized(cmd, "SelectMode", "Select Mode")
+                    }
+                    Action::Widget(Mode::Translate) => {
+                        FText::localized(cmd, "TranslateMode", "Translate Mode")
+                    }
+                    Action::Widget(Mode::Rotate) => {
+                        FText::localized(cmd, "RotateMode", "Rotate Mode")
+                    }
+                    Action::Widget(Mode::Scale) => FText::localized(cmd, "ScaleMode", "Scale Mode"),
+                    Action::LocalAxes => FText::localized(
+                        cmd,
+                        "CycleTransformGizmoCoordSystem",
+                        "Cycle Transform Coordinate System",
+                    ),
+                    Action::SnapSurface => FText::localized(ns, "SurfaceSnapLabel", "Surface"),
+                    Action::Snap(0) => FText::localized(ns, "LocationSnapLabel", "Location"),
+                    Action::Snap(1) => FText::localized(ns, "RotationSnapLabel", "Rotation"),
+                    Action::Snap(2) => FText::localized(ns, "ScaleSnapLabel", "Scale"),
+                    Action::Menu(5) => FText::localized("LevelEditorMenu", "SelectMenu", "Select"),
+                    Action::Menu(7) => self.camera.projection.caption(),
+                    Action::Menu(8) => FText::localized(ns, "ShowSubmenuLabel", "Show"),
+                    Action::Menu(9) => FText::localized(level, "SettingsSubmenuLabel", "Settings"),
+                    Action::Menu(10) => self.view_label(),
+                    Action::Menu(11) => "Geometry",
+                    Action::Menu(13) => FText::localized(ns, "AlignGridToActorLabel", "Align Grid"),
+                    Action::Menu(15) => FText::localized(ns, "CameraSpeedLabel", "Camera Speed"),
+                    Action::Menu(17) => FText::localized(ns, "LocationSnapText", "Snap Sizes"),
+                    Action::Menu(18) => {
+                        FText::localized(ns, "RotationCommonText", "Rotation Increment")
+                    }
+                    Action::Menu(19) => {
+                        FText::localized(ns, "ScaleSnapSizesSectionLabel", "Snap Sizes")
+                    }
+                    Action::Menu(20) => {
+                        FText::localized(ns, "SurfaceOffsetLabel", "Surface Offset")
+                    }
+                    Action::Menu(21) => FText::localized(ns, "SnappingLabel", "Snapping"),
+                    Action::Menu(25) => FText::localized(
+                        level,
+                        "PerformanceAndScalabilityLabel",
+                        "Performance & Scalability",
+                    ),
+                    Action::Sidebar => "Toggle Panels",
+                    _ => return None,
+                };
+                let kind = match command {
+                    Action::Widget(_) => Entry::RadioButton(on),
+                    Action::Snap(_) | Action::SnapSurface | Action::LocalAxes => {
+                        Entry::ToggleButton(on)
+                    }
+                    _ => Entry::Button,
+                };
+                Some(SMenuEntryBlock {
+                    label: label.to_owned(),
+                    kind,
+                    command,
+                    submenu: matches!(command, Action::Menu(_)).then_some(command),
+                })
+            })
+            .collect()
     }
 
     /// Draw floating controls over the live viewport.
@@ -914,6 +1011,13 @@ impl SLevelEditor {
                 slate::EMenuPlacement::BelowAnchor
             },
         };
+        if n == 27 {
+            let entries = self.overflow_entries(ui);
+            if !entries.is_empty() {
+                SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            }
+            return;
+        }
         if n == 7 {
             let mut entries: Vec<_> = ELevelViewportType::VIEWS
                 .into_iter()

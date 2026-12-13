@@ -1,6 +1,7 @@
 #[path = "LevelEditor.rs"]
 mod layout;
 pub use layout::Panel;
+pub use property_editor::EDetailCategory;
 #[path = "LevelEditorToolBar.rs"]
 mod toolbar;
 #[path = "../../UnrealEd/Private/EditorTransaction.rs"]
@@ -56,6 +57,8 @@ pub enum Action {
     Move(usize, i32),
     Axis(usize),
     Scrub(usize, usize),
+    DetailScroll,
+    DetailCategory(EDetailCategory),
     PreserveScaleRatio,
     Drawer,
     ResetView,
@@ -111,6 +114,8 @@ pub struct SLevelEditor {
     texture: Option<texture_editor::STextureEditorViewport>,
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
+    detail_offset: i32,
+    detail_expansion: property_editor::FDetailExpansion,
     preserve_scale_ratio: bool,
     spin: Option<(ue_core::transform::FTransform, f64)>,
     transactions: transaction::UTransBuffer,
@@ -157,6 +162,8 @@ impl SLevelEditor {
             material: None,
             session: None,
             spin: None,
+            detail_offset: 0,
+            detail_expansion: Default::default(),
             preserve_scale_ratio: false,
             transactions: Default::default(),
             error: None,
@@ -332,6 +339,7 @@ impl SLevelEditor {
 
     /// Resolve texture sources and material parents on asset activation outside the paint pass.
     pub fn activate(&mut self, index: usize) -> Result<(), String> {
+        self.detail_offset = 0;
         let asset = self
             .assets()
             .get(index)
@@ -493,8 +501,80 @@ impl SLevelEditor {
         &self.registry.assets
     }
 
+    /// Build the current inspector from the selected object and per-view state.
+    fn details(
+        &self,
+        transform: slate_core::FSlateLayoutTransform,
+    ) -> property_editor::SDetailsView<'_, Action> {
+        property_editor::SDetailsView {
+            transform,
+            expansion: &self.detail_expansion,
+            toggle_category: Action::DetailCategory,
+            offset: self.detail_offset,
+            scroll_action: Action::DetailScroll,
+            preserve_scale_ratio: self.preserve_scale_ratio,
+            geometry: self.world.geometry.as_ref(),
+            partition: self.world.partition.as_ref(),
+            asset: self.asset.and_then(|i| self.assets().get(i)),
+            actor: self.selected.map(|i| (i, &self.world.actors[i])),
+        }
+    }
+
+    /// Resolve a live property list without stealing input from asset editors.
+    fn details_track(&self, canvas: &Canvas) -> Option<slate::SScrollBar> {
+        if self.material.is_some() || self.texture.is_some() {
+            return None;
+        }
+        let b = canvas.draw.bounds;
+        let panel = self.panel(b.width(), b.height(), Panel::Details)?;
+        Some(self.details(canvas.transform).scrollbar(panel))
+    }
+
+    /// Route wheel input to the inspector under the pointer, clamped without overscroll.
+    pub fn scroll_details(&mut self, canvas: &Canvas, p: Point, delta: f32) -> bool {
+        let b = canvas.draw.bounds;
+        if !self
+            .panel(b.width(), b.height(), Panel::Details)
+            .is_some_and(|r| r.contains(p))
+        {
+            return false;
+        }
+        let Some(bar) = self.details_track(canvas) else {
+            return false;
+        };
+        if p.y < bar.track.min.y {
+            return false;
+        }
+        self.detail_offset = (bar
+            .offset
+            .saturating_sub((delta * slate::SScrollBar::WHEEL_STEP).round() as i32))
+        .clamp(0, bar.range);
+        true
+    }
+
+    /// Preserve the grab point on the thumb or jump to the clicked track position.
+    pub fn begin_detail_scroll(&mut self, canvas: &Canvas, p: Point) -> Option<i32> {
+        let bar = self.details_track(canvas)?;
+        if !bar.track.contains(p) || bar.range == 0 {
+            return None;
+        }
+        let grab = bar.grab(p);
+        if !bar.thumb.contains(p) {
+            self.detail_offset = bar.drag(p.y, grab);
+        }
+        Some(grab)
+    }
+
+    /// Follow a captured thumb outside the inspector until release.
+    pub fn drag_detail_scroll(&mut self, canvas: &Canvas, y: i32, grab: i32) {
+        if let Some(bar) = self.details_track(canvas) {
+            self.detail_offset = bar.drag(y, grab);
+        }
+    }
+
     /// Switch from package details to a live actor selection.
     pub fn select_actor(&mut self, actor: Option<usize>) {
+        self.detail_offset = 0;
         self.asset = None;
         self.material = None;
         self.texture = None;
@@ -923,6 +1003,8 @@ impl SLevelEditor {
                 self.flight_speed(f32::from(n));
                 self.menu = open;
             }
+            Action::DetailScroll => {}
+            Action::DetailCategory(key) => self.detail_expansion.toggle(key),
             Action::PreserveScaleRatio => {
                 self.preserve_scale_ratio = !self.preserve_scale_ratio;
                 if let Err(e) = self.save_scale_lock() {
@@ -1363,14 +1445,7 @@ impl SLevelEditor {
                         );
                     }
                 }
-                Some(Panel::Details) => property_editor::SDetailsView {
-                    preserve_scale_ratio: self.preserve_scale_ratio,
-                    geometry: self.world.geometry.as_ref(),
-                    partition: self.world.partition.as_ref(),
-                    asset: self.asset.and_then(|i| self.assets().get(i)),
-                    actor: self.selected.map(|i| (i, &self.world.actors[i])),
-                }
-                .paint(
+                Some(Panel::Details) => self.details(ui.transform).paint(
                     &mut ui,
                     r,
                     Action::Move,

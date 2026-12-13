@@ -363,6 +363,21 @@ fn dpi() -> Result<(), String> {
             .map_err(|e| format!("Layout transform failed: {e}"))?;
         let (w, h) = t.extent(1919, 1079);
         use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+        let path = "/Game/场景/LevelPrototyping/Meshes/SM_Cylinder8";
+        let lines = slate::FSlateTextBlockLayout::wrap(path, 85, t, FSlateFontInfo::NORMAL);
+        assert_eq!(lines.concat(), path);
+        assert!(lines.len() > 2);
+        for line in lines {
+            assert!(
+                !line.is_empty()
+                    && t.measure(line, FSlateFontInfo::NORMAL)
+                        .is_some_and(|m| m.0 <= 85)
+            );
+        }
+        assert_eq!(
+            slate::FSlateTextBlockLayout::wrap("字W", 0, t, FSlateFontInfo::NORMAL),
+            ["字", "W"]
+        );
         for label in ["Window", "编辑器", "AV 123.5"] {
             let info = FSlateFontInfo::NORMAL;
             let (width, height, _) = t

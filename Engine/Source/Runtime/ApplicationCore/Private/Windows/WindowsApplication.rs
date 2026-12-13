@@ -3,10 +3,28 @@ mod native;
 pub use native::FWindowsWindow;
 use windows::Win32::UI::{HiDpi, WindowsAndMessaging::*};
 
+#[derive(Clone, Copy)]
+pub struct FModifierKeysState {
+    pub shift: bool,
+    pub control: bool,
+}
+
+impl FModifierKeysState {
+    /// Decode the modifier flags recorded with the Win32 mouse message.
+    pub fn from_mouse_flags(flags: usize) -> Self {
+        const MK_SHIFT: usize = 0x0004;
+        const MK_CONTROL: usize = 0x0008;
+        Self {
+            shift: flags & MK_SHIFT != 0,
+            control: flags & MK_CONTROL != 0,
+        }
+    }
+}
+
 pub enum Event {
     Paint,
     Pointer(i32, i32),
-    Button(bool, i32, i32),
+    Button(bool, i32, i32, FModifierKeysState),
     RightButton(bool, i32, i32),
     MiddleButton(bool, i32, i32),
     KeyUp(usize),
@@ -67,9 +85,12 @@ impl FWindowsApplication {
             let input = match msg.message {
                 WM_PAINT => Some(Event::Paint),
                 WM_MOUSEMOVE => Some(Event::Pointer(x, y)),
-                WM_LBUTTONDOWN | WM_LBUTTONUP => {
-                    Some(Event::Button(msg.message == WM_LBUTTONDOWN, x, y))
-                }
+                WM_LBUTTONDOWN | WM_LBUTTONUP => Some(Event::Button(
+                    msg.message == WM_LBUTTONDOWN,
+                    x,
+                    y,
+                    FModifierKeysState::from_mouse_flags(msg.wParam.0),
+                )),
                 WM_RBUTTONDOWN | WM_RBUTTONUP => {
                     Some(Event::RightButton(msg.message == WM_RBUTTONDOWN, x, y))
                 }

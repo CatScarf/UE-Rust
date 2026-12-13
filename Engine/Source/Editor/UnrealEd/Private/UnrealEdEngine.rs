@@ -93,6 +93,7 @@ struct EditorWindow {
     pointer: Point,
     dragging: bool,
     captured: bool,
+    detail_grab: Option<i32>,
     slider: Option<i32>,
     axis: Option<Action>,
     anchor: Option<Point>,
@@ -179,6 +180,7 @@ impl EditorWindow {
             navigation: None,
             movement: None,
             captured: false,
+            detail_grab: None,
             slider: None,
             axis: None,
             anchor: None,
@@ -284,6 +286,7 @@ impl EditorWindow {
             }
             self.axis = None;
             self.slider = None;
+            self.detail_grab = None;
             self.dragging = false;
             window
                 .release_capture()
@@ -339,7 +342,7 @@ impl EditorWindow {
                 }
             }
             Event::Button(..) if self.navigation.is_some() => {}
-            Event::Button(true, x, y) => {
+            Event::Button(true, x, y, modifiers) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
                 self.editor.blur();
@@ -356,6 +359,7 @@ impl EditorWindow {
                             | Action::Orbit
                             | Action::Axis(_)
                             | Action::Scrub(..)
+                            | Action::DetailScroll
                             | Action::SpeedSlider(_)
                     )
                 ) {
@@ -369,6 +373,7 @@ impl EditorWindow {
                         self.editor
                             .begin_dock(self.canvas.draw.bounds, self.pointer, a)
                     }
+                    Some(Action::DetailCategory(_)) if modifiers.shift => {}
                     Some(Action::Exit) => return Ok(false),
                     Some(Action::Maximize) => window.maximize(),
                     Some(Action::Minimize) => window.minimize(),
@@ -376,6 +381,10 @@ impl EditorWindow {
                     Some(Action::Orbit) => {
                         self.anchor = Some(self.pointer);
                         self.dragging = false;
+                    }
+                    Some(Action::DetailScroll) => {
+                        self.detail_grab =
+                            self.editor.begin_detail_scroll(&self.canvas, self.pointer);
                     }
                     Some(Action::SpeedSlider(left)) => {
                         self.slider = Some(left);
@@ -392,7 +401,7 @@ impl EditorWindow {
                     None => self.editor.execute(Action::Dismiss),
                 }
             }
-            Event::Button(false, x, y) => {
+            Event::Button(false, x, y, _) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
                 if self.captured {
@@ -413,6 +422,7 @@ impl EditorWindow {
                 self.editor.end_axis();
                 self.axis = None;
                 self.slider = None;
+                self.detail_grab = None;
                 self.dragging = false;
             }
             Event::Pointer(x, y) => {
@@ -423,7 +433,9 @@ impl EditorWindow {
                 }
                 let dx = x - self.pointer.x;
                 let dy = y - self.pointer.y;
-                if let Some(left) = self.slider {
+                if let Some(grab) = self.detail_grab {
+                    self.editor.drag_detail_scroll(&self.canvas, y, grab);
+                } else if let Some(left) = self.slider {
                     self.editor.slide_speed(left, x);
                 } else if let Some(mode) = self.navigation {
                     self.update_flight();
@@ -452,6 +464,9 @@ impl EditorWindow {
                     .editor
                     .scroll_log(bounds, self.pointer, (-n.signum() * 3.) as i32)
                 {
+                    return Ok(true);
+                }
+                if self.editor.scroll_details(&self.canvas, self.pointer, n) {
                     return Ok(true);
                 }
                 if view.rect.contains(self.pointer) {
@@ -537,6 +552,7 @@ impl EditorWindow {
                 self.editor.end_axis();
                 self.axis = None;
                 self.slider = None;
+                self.detail_grab = None;
             }
         }
         Ok(true)

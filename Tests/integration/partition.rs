@@ -210,6 +210,19 @@ pub fn run() -> Result<(), String> {
         .ok_or("Missing sky partition")?
         .atmospheres
         .push(sky);
+    let atmosphere = Action::DetailCategory(level_editor::EDetailCategory::Atmosphere);
+    let canvas = editor.paint(1920, 1080, pixel);
+    let header = canvas
+        .anchor(atmosphere)
+        .ok_or("Missing atmosphere category")?;
+    let checkbox = canvas
+        .anchor(Action::Toggle(0))
+        .ok_or("Missing atmosphere visibility")?;
+    assert!(checkbox.min.y >= header.max.y);
+    editor.execute(atmosphere);
+    assert!(editor.paint(1920, 1080, pixel).at(checkbox.min) != Some(Action::Toggle(0)));
+    editor.execute(atmosphere);
+    assert!(editor.paint(1920, 1080, pixel).at(checkbox.min) == Some(Action::Toggle(0)));
     assert_eq!(editor.world.visibility(0), Some(true));
     editor.execute(Action::Toggle(0));
     assert_eq!(editor.world.visibility(0), Some(false));
@@ -227,6 +240,54 @@ pub fn run() -> Result<(), String> {
     editor.execute(Action::ReturnToLevel);
     assert_eq!(editor.selected, saved);
     assert_eq!(editor.world.actors.len(), 3);
+    Ok(())
+}
+
+/// Exercise the clipped inspector with the same wheel and capture path as the desktop.
+fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
+    use ue_core::{FIntPoint as Point, FIntRect as Rect};
+    let b = Rect::new(0, 0, 1280, 600);
+    let panel = editor
+        .panel(b.width(), b.height(), level_editor::Panel::Details)
+        .ok_or("No details well")?;
+    let p = Point {
+        x: panel.min.x + 40,
+        y: panel.min.y + 90,
+    };
+    let transform = Action::DetailCategory(level_editor::EDetailCategory::WorldTransform);
+    let header = |e: &SLevelEditor| e.paint(b.width(), b.height(), p).anchor(transform);
+    let first = header(editor).ok_or("Missing transform header")?;
+    let initial = editor.paint(b.width(), b.height(), p);
+    assert!(!editor.scroll_details(&initial, b.min, -1.));
+    assert!(editor.scroll_details(&initial, p, -1.));
+    let moved = header(editor).ok_or("Scrolled beyond transform header")?;
+    assert_eq!(first.min.y - moved.min.y, 32);
+    let canvas = editor.paint(b.width(), b.height(), p);
+    let track = canvas
+        .anchor(Action::DetailScroll)
+        .ok_or("No scroll track")?;
+    assert_eq!(
+        track.min.y,
+        panel.min.y + slate::SDockingTabStack::<level_editor::Panel>::MINOR_HEIGHT
+    );
+    let end = Point {
+        x: track.min.x,
+        y: track.max.y - 1,
+    };
+    assert!(canvas.at(end) == Some(Action::DetailScroll));
+    let grab = editor
+        .begin_detail_scroll(&canvas, end)
+        .ok_or("Scroll capture failed")?;
+    editor.drag_detail_scroll(&canvas, b.max.y + 100, grab);
+    assert!(header(editor).is_none());
+    let bottom = editor.paint(b.width(), b.height(), p);
+    assert!(
+        bottom
+            .anchor(Action::DetailCategory(level_editor::EDetailCategory::Mesh))
+            .is_some()
+    );
+    editor.drag_detail_scroll(&canvas, 0, grab);
+    assert_eq!(header(editor), Some(first));
     Ok(())
 }
 
@@ -285,7 +346,42 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         x: panel.min.x + 80,
         y: panel.min.y + 135,
     };
-    assert!(editor.paint(1920, 1080, field).at(field) == Some(Action::Scrub(0, 0)));
+    use level_editor::EDetailCategory as Category;
+    let transform = Action::DetailCategory(Category::WorldTransform);
+    let bounds = Action::DetailCategory(Category::Bounds);
+    let mesh = Action::DetailCategory(Category::Mesh);
+    let initial = editor.paint(1920, 1080, field);
+    let header = initial
+        .anchor(transform)
+        .ok_or("Missing world transform header")?;
+    assert!(initial.at(header.min) == Some(transform));
+    let original = initial.anchor(mesh).ok_or("Missing static mesh category")?;
+    check_detail_scroll(editor).map_err(|e| format!("Inspector scrolling: {e}"))?;
+    let visible = initial
+        .anchor(Action::Toggle(0))
+        .ok_or("Missing visibility checkbox")?;
+    assert!(panel.contains(visible.min));
+    editor.execute(transform);
+    let collapsed = editor.paint(1920, 1080, field);
+    assert!(collapsed.anchor(Action::Scrub(0, 0)).is_none());
+    assert!(collapsed.anchor(Action::PreserveScaleRatio).is_none());
+    assert!(collapsed.at(field) == Some(bounds));
+    editor.execute(bounds);
+    let compact = editor.paint(1920, 1080, field);
+    assert!(compact.at(visible.min) != Some(Action::Toggle(0)));
+    let compact_mesh = compact
+        .anchor(mesh)
+        .ok_or("Lost mesh while folding bounds")?;
+    assert_eq!(compact_mesh.min.y, header.max.y + header.height());
+    editor.execute(transform);
+    let partial = editor.paint(1920, 1080, field);
+    assert!(partial.at(visible.min) != Some(Action::Toggle(0)));
+    assert!(partial.at(field) == Some(Action::Scrub(0, 0)));
+    editor.execute(bounds);
+    let restored = editor.paint(1920, 1080, field);
+    assert_eq!(restored.anchor(mesh), Some(original));
+    assert!(restored.at(visible.min) == Some(Action::Toggle(0)));
+    assert!(restored.at(field) == Some(Action::Scrub(0, 0)));
     editor.begin_axis();
     editor.scrub(0, 0, 15);
     editor.end_axis();

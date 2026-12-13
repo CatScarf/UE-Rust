@@ -54,13 +54,13 @@ pub fn run(
                 }
                 return Ok(!options.exit_after_frame);
             }
-            Event::Button(true, x, y) => {
+            Event::Button(true, x, y, _) => {
                 window
                     .capture()
                     .map_err(|e| format!("Game pointer capture failed: {e}"))?;
                 drag = Some((x, y));
             }
-            Event::Button(false, _, _) | Event::Blur => {
+            Event::Button(false, ..) | Event::Blur => {
                 drag = None;
                 if window.has_capture() {
                     window

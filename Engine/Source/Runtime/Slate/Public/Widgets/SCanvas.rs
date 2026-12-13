@@ -13,12 +13,18 @@ mod border;
 pub mod layout_service;
 #[path = "../../Private/Framework/Docking/TabManager.rs"]
 mod manager;
+#[path = "../../Private/Widgets/Layout/SScrollBar.rs"]
+mod scroll_bar;
 #[path = "../../Private/Widgets/Layout/SBox.rs"]
 mod sizing;
 #[path = "../../Private/Widgets/Layout/SSplitter.rs"]
 mod splitter;
 pub use border::SBorder;
+pub use scroll_bar::SScrollBar;
+#[path = "../../Private/Widgets/Text/SlateTextBlockLayout.rs"]
+mod text_layout;
 pub use sizing::SBox;
+pub use text_layout::FSlateTextBlockLayout;
 #[path = "../../Private/Framework/Docking/SDockingTabStack.rs"]
 mod stack;
 pub use manager::FTabManager;

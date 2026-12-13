@@ -6,6 +6,62 @@ use slate_core::{FText, Rect, style::FStyleColors};
 pub(super) struct SDetailNameArea;
 
 impl SDetailNameArea {
+    /// Combine the icon, SimpleButton padding and its content margin.
+    fn lock_content() -> Slot {
+        let mut image = Slot::auto(16, 16);
+        image.padding = FMargin::symmetric(2 + 4, 1 + 2);
+        image
+    }
+
+    /// Allocate a fixed name row above the scrolling property tree.
+    pub(super) fn bounds(content: Rect, padding: FMargin) -> Rect {
+        let size = Self::lock_content().compute_desired_size();
+        let mut row = Slot::auto(size.x, size.y);
+        row.padding = padding;
+        let mut area = SVerticalBox::on_arrange_children(content, &[row])[0];
+        area.clip(content);
+        area
+    }
+
+    /// Keep the pin button reachable when a long actor label is clipped.
+    pub(super) fn actor<A: Copy>(
+        ui: &mut SCanvas<A>,
+        area: Rect,
+        title: &str,
+        (action, locked): (A, bool),
+    ) {
+        let image = Self::lock_content();
+        let size = image.compute_desired_size();
+        let mut button = Slot::auto(size.x, size.y);
+        button.vertical = Align::Center;
+        button.padding = FMargin::symmetric(4, 0);
+        let mut label = Slot::fill(1);
+        label.padding = FMargin {
+            left: 8,
+            right: 3,
+            ..Default::default()
+        };
+        let cells = SHorizontalBox::on_arrange_children(area, &[label, button]);
+        ui.label(cells[0], title, FSlateFontInfo::NORMAL, FG);
+        let mut hit = cells[1];
+        hit.clip(area);
+        if hit.width() < size.x || hit.height() < size.y {
+            return;
+        }
+        ui.hit(hit, action);
+        let hover = hit.contains(ui.pointer);
+        if hover {
+            ui.draw.rounded(hit, FStyleColors::HOVER, 4);
+        }
+        let icon = image.arrange(hit);
+        ui.icon(
+            icon.min.x + icon.width() / 2,
+            icon.min.y + icon.height() / 2,
+            slate::Icon::PropertyLock(locked),
+            if hover { 0xffffff } else { FG },
+        );
+    }
+
     /// Measure the empty selection row within the owning editor's name area slot.
     pub(super) fn selection_tip<A: Copy>(ui: &mut SCanvas<A>, bounds: Rect, padding: FMargin) {
         let tip = FText::localized(

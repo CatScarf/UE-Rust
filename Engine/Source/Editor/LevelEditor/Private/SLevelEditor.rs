@@ -54,6 +54,7 @@ pub enum Action {
     Search,
     ClearSearch,
     DetailSearch,
+    LockDetails,
     ClearDetailSearch,
     OutlinerSearch,
     ClearOutliner,
@@ -172,6 +173,7 @@ pub struct SLevelEditor {
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
     detail_offset: i32,
+    locked_details: Vec<usize>,
     detail_expansion: property_editor::FDetailExpansion,
     preserve_scale_ratio: bool,
     spin: Option<(ue_core::transform::FTransform, f64)>,
@@ -239,6 +241,7 @@ impl SLevelEditor {
             session: None,
             spin: None,
             detail_offset: 0,
+            locked_details: Vec::new(),
             detail_expansion: Default::default(),
             preserve_scale_ratio: false,
             transactions: Default::default(),
@@ -441,6 +444,7 @@ impl SLevelEditor {
                     .is_file()
             })
         });
+        self.locked_details.clear();
         self.project = Some(name);
         self.layout.use_project_frame();
         self.mounts = None;
@@ -497,6 +501,7 @@ impl SLevelEditor {
         }
         self.show_map(index)
             .map_err(|e| format!("Package activation failed: {e}"))?;
+        self.locked_details.clear();
         self.material = preview;
         self.texture = texture;
         self.asset = Some(index);
@@ -535,6 +540,7 @@ impl SLevelEditor {
         self.sprites = self.load_sprites(&world);
         self.hierarchy = scene_outliner::FActorHierarchy::load(&world);
         self.collapsed = false;
+        self.locked_details.clear();
         let old = std::mem::replace(&mut self.world, world);
         let transactions = std::mem::take(&mut self.transactions);
         if self.session.is_none() {
@@ -591,6 +597,7 @@ impl SLevelEditor {
     fn restore(&mut self) {
         if let Some(state) = self.session.take() {
             self.synced_asset = None;
+            self.locked_details.clear();
             self.world = state.world;
             self.transactions = state.transactions;
             self.sprites.clear();
@@ -644,12 +651,38 @@ impl SLevelEditor {
         &self.registry.assets
     }
 
+    /// Keep the inspector bound to its own ordered set while viewport selection changes.
+    fn detail_selection(&self) -> (Option<usize>, &[usize]) {
+        if let Some((&active, others)) = self.locked_details.split_last() {
+            (Some(active), others)
+        } else {
+            (self.selected, &self.selection.earlier)
+        }
+    }
+
+    /// Pin the displayed actors or reconnect Details to the current viewport selection.
+    fn toggle_details_lock(&mut self) {
+        if !self.locked_details.is_empty() {
+            self.locked_details.clear();
+            self.detail_offset = 0;
+        } else if self.world.partition.is_some()
+            && self.asset.is_none()
+            && let Some(active) = self.selected
+        {
+            self.locked_details
+                .extend_from_slice(&self.selection.earlier);
+            self.locked_details.push(active);
+        }
+    }
+
     /// Build the current inspector from the selected object and per-view state.
     fn details(
         &self,
         transform: slate_core::FSlateLayoutTransform,
     ) -> property_editor::SDetailsView<'_, Action> {
+        let (active, earlier) = self.detail_selection();
         property_editor::SDetailsView {
+            lock: (Action::LockDetails, !self.locked_details.is_empty()),
             name_area_padding: slate_core::layout::FMargin {
                 left: 10,
                 top: 4,
@@ -670,8 +703,8 @@ impl SLevelEditor {
             geometry: self.world.geometry.as_ref(),
             partition: self.world.partition.as_ref(),
             asset: self.asset.and_then(|i| self.assets().get(i)),
-            earlier: &self.selection.earlier,
-            actor: self.selected.map(|i| (i, &self.world.actors[i])),
+            earlier,
+            actor: active.map(|i| (i, &self.world.actors[i])),
         }
     }
 
@@ -758,7 +791,9 @@ impl SLevelEditor {
             anchor: actor,
             ..Default::default()
         };
-        self.detail_offset = 0;
+        if self.locked_details.is_empty() {
+            self.detail_offset = 0;
+        }
         self.asset = None;
         self.material = None;
         self.texture = None;
@@ -921,7 +956,7 @@ impl SLevelEditor {
     fn filtering_details(&self) -> bool {
         self.world.partition.is_some()
             && self.asset.is_none()
-            && self.selected.is_some()
+            && self.detail_selection().0.is_some()
             && !self.detail_search.text().trim().is_empty()
     }
 
@@ -1595,6 +1630,7 @@ impl SLevelEditor {
             }
             Action::Remove => {
                 if let Some(i) = self.selected.take() {
+                    self.locked_details.clear();
                     self.world.actors.remove(i);
                     self.selection = Default::default();
                     self.scroll.reveal = None;
@@ -1721,9 +1757,10 @@ impl SLevelEditor {
                 self.scroll = Default::default();
             }
             Action::ScrollBar(_) => {}
+            Action::LockDetails => self.toggle_details_lock(),
             Action::DetailSearch | Action::ClearDetailSearch => {
                 self.detail_search.focused = !self.preview
-                    && self.selected.is_some()
+                    && self.detail_selection().0.is_some()
                     && self.asset.is_none()
                     && self.world.partition.is_some()
                     && (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Details));
@@ -1779,6 +1816,7 @@ impl SLevelEditor {
             Action::MeshEdges => self.camera.flags.mesh_edges ^= true,
             Action::New => {
                 self.restore();
+                self.locked_details.clear();
                 self.world = UWorld::basic();
                 self.transactions = Default::default();
                 self.select_actor(Some(1));
@@ -2380,10 +2418,13 @@ impl SLevelEditor {
 
     /// Adjust a single world transform coordinate from a Details panel drag.
     pub fn scrub(&mut self, field: usize, axis: usize, dx: i32) {
-        let (Some(i), Some(p)) = (self.selected, &self.world.partition) else {
+        let (Some(i), []) = self.detail_selection() else {
             return;
         };
-        if !self.selection.earlier.is_empty() || axis >= 3 || dx == 0 {
+        let Some(p) = &self.world.partition else {
+            return;
+        };
+        if axis >= 3 || dx == 0 {
             return;
         }
         let (start, distance) = self.spin.get_or_insert((p.transforms[i], 0.));

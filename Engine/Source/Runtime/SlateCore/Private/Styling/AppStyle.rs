@@ -308,6 +308,16 @@ impl FAppStyle {
                 6,
             ),
             ("AppIcon", "Slate/Starship/Common/UELogo.svg", 45),
+            (
+                "PropertyWindow.Locked",
+                "Slate/Starship/Common/lock.svg",
+                16,
+            ),
+            (
+                "PropertyWindow.Unlocked",
+                "Slate/Starship/Common/lock-unlocked.svg",
+                16,
+            ),
             ("Icons.Lock", "Slate/Starship/Common/lock.svg", 16),
             (
                 "Icons.Unlock",

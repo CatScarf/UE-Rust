@@ -91,10 +91,27 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
         assert!(clip.max.x <= panel.max.x);
     }
     editor.select_actor(Some(0));
+    let pointer = ue_core::FIntPoint { x: 0, y: 0 };
+    let frame = editor.paint(1280, 720, pointer);
+    let lock = frame
+        .anchor(Action::LockDetails)
+        .ok_or("Missing actor lock")?;
+    assert!(frame.at(lock.min) == Some(Action::LockDetails));
+    editor.execute(Action::LockDetails);
+    editor.select_actor(None);
+    let pinned = editor.paint(1280, 720, pointer);
+    assert!(pinned.anchor(Action::Scrub(0, 0)).is_some());
+    assert_eq!(pinned.anchor(Action::LockDetails), Some(lock));
     editor.begin_axis();
     editor.scrub(0, 0, 15);
     editor.end_axis();
     assert_eq!(editor.world.pivot(0), [115., 200., 0.]);
+    assert!(editor.selected.is_none());
+    editor.execute(Action::LockDetails);
+    let empty = editor.paint(1280, 720, pointer);
+    assert!(empty.anchor(Action::LockDetails).is_none());
+    assert!(empty.anchor(Action::Scrub(0, 0)).is_none());
+    editor.select_actor(Some(0));
     assert!(!editor.world.has_bounds(0));
     editor.execute(Action::Undo);
     assert_eq!(editor.world.pivot(0), [100., 200., 0.]);

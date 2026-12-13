@@ -170,6 +170,7 @@ impl FDetailLayout {
 
 pub struct SDetailsView<'a, A> {
     pub name_area_padding: FMargin,
+    pub lock: (A, bool),
     pub transform: slate_core::FSlateLayoutTransform,
     pub offset: i32,
     pub scroll_action: A,
@@ -232,7 +233,7 @@ impl<A: Copy> SDetailsView<'_, A> {
         } else if let Some((index, _)) = self.actor
             && let Some(p) = self.partition
         {
-            layout.heading = 95;
+            layout.heading = Self::TAB_HEIGHT + 2 * 22;
             add(
                 Category::WorldTransform,
                 "World Transform".into(),
@@ -304,12 +305,18 @@ impl<A: Copy> SDetailsView<'_, A> {
         layout
     }
 
+    /// Place the name area before the filter and the scrollable category list.
+    fn actor_row(&self, mut r: Rect) -> Rect {
+        r.min.y = (r.min.y + Self::TAB_HEIGHT).min(r.max.y);
+        name_area::SDetailNameArea::bounds(r, self.name_area_padding)
+    }
+
     /// Reserve the search row only for connected world actor properties.
     fn filter_rect(&self, r: Rect) -> Option<Rect> {
         if self.asset.is_some() || self.partition.is_none() || self.actor.is_none() {
             return None;
         }
-        let top = r.min.y + Self::TAB_HEIGHT;
+        let top = self.actor_row(r).max.y;
         let mut slot = Slot::fill(1);
         slot.padding = FMargin {
             left: 6,
@@ -431,6 +438,19 @@ impl<A: Copy> SDetailsView<'_, A> {
             let mut clip = r;
             clip.clip(saved);
             ui.draw.set_clip(clip);
+            if let Some((_, actor)) = self.actor {
+                let title = if self.earlier.is_empty() {
+                    actor.label.clone()
+                } else {
+                    FText::localized(
+                        "PropertyView",
+                        "MultipleToLevelObjectsSelectedFmt",
+                        "{0} selected",
+                    )
+                    .replace("{0}", &(1 + self.earlier.len()).to_string())
+                };
+                name_area::SDetailNameArea::actor(ui, self.actor_row(r), &title, self.lock);
+            }
             self.search.paint(
                 ui,
                 rect,
@@ -621,17 +641,6 @@ impl<A: Copy> SDetailsView<'_, A> {
         let (x, y) = (r.min.x, r.min.y);
         let desc = &p.actors[index];
         let t = p.transforms[index];
-        let title = if self.earlier.is_empty() {
-            actor.label.clone()
-        } else {
-            FText::localized(
-                "PropertyView",
-                "MultipleToLevelObjectsSelectedFmt",
-                "{0} selected",
-            )
-            .replace("{0}", &(1 + self.earlier.len()).to_string())
-        };
-        ui.draw.text(x + 16, y + 58, title, 16, 0xe1e1e1);
         let class = if self
             .earlier
             .iter()
@@ -641,7 +650,17 @@ impl<A: Copy> SDetailsView<'_, A> {
         } else {
             "Actor"
         };
-        ui.draw.text(x + 16, y + 80, class, 14, MUTED);
+        ui.label(
+            FMargin::symmetric(6, 0).inset(Rect::new(
+                x,
+                y + Self::TAB_HEIGHT,
+                r.max.x,
+                y + layout.heading,
+            )),
+            class,
+            FSlateFontInfo::NORMAL,
+            MUTED,
+        );
         let transform = layout.body(Category::WorldTransform);
         let drawable = self.geometry.map_or_else(
             || actor.size.iter().all(|&v| v > 0.),

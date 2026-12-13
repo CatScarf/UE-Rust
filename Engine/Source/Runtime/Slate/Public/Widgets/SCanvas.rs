@@ -48,6 +48,22 @@ pub const FG: Color = Style::FOREGROUND;
 pub const ACCENT: Color = Style::PRIMARY;
 pub const MUTED: Color = 0x969696;
 
+pub struct SComplexGradient<'a> {
+    pub colors: &'a [Color],
+    pub orientation: EOrientation,
+}
+
+impl SComplexGradient<'_> {
+    /// Arrange the gradient stops perpendicular to the direction of color change.
+    pub fn paint(&self, draw: &mut FSlateWindowElementList, rect: Rect) {
+        draw.gradient(
+            rect,
+            self.colors,
+            self.orientation == EOrientation::Vertical,
+        );
+    }
+}
+
 pub struct SCanvas<A> {
     pub draw: FSlateWindowElementList,
     pub pointer: Point,

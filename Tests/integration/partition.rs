@@ -459,6 +459,19 @@ fn check_viewport_layout(editor: &mut SLevelEditor) -> Result<(), String> {
     assert_eq!(views[3].rect.min.x, views[0].rect.min.x);
     editor.focus_viewport(b, top.min);
     assert_eq!(editor.view(1920, 1080).forward, views[1].forward);
+    let frame = editor.paint(1920, 1080, top.min);
+    let indicators: Vec<_> = frame
+        .draw
+        .elements
+        .iter()
+        .filter_map(|(_, element)| match element {
+            slate_core::FSlateDrawElement::Gradient(rect, _) => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(indicators.len(), 1);
+    assert_eq!(indicators[0].min, top.min);
+    assert_eq!(indicators[0].width(), top.width());
     let handle = Point {
         x: top.max.x + 1,
         y: top.min.y,

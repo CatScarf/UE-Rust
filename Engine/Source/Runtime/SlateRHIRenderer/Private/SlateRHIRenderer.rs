@@ -47,6 +47,7 @@ impl FSlateRHIRenderer {
                 Draw::Brush(r, source, tint) => self
                     .brush(*r, *source, *tint)
                     .map_err(|e| format!("Slate brush {}: {e}", source.path))?,
+                Draw::Gradient(r, g) => self.gradient(*r, g),
                 Draw::Viewport(r) => self.fill(*r, 0),
                 Draw::RoundedBox(r, c, radius) => self.rounded(*r, *c, i32::from(*radius)),
                 Draw::Box(r, c) => self.fill(*r, *c | 0xff000000),
@@ -62,6 +63,39 @@ impl FSlateRHIRenderer {
         }
         self.images.retain(|image| image.visible);
         Ok(&self.pixels)
+    }
+
+    /// Sample along the full gradient axis even when a parent clips the visible region.
+    fn gradient(&mut self, r: Rect, g: &slate_core::FSlateGradientElement) {
+        let mut visible = r;
+        visible.clip(self.clip);
+        if visible.width() <= 0 || visible.height() <= 0 {
+            return;
+        }
+        let (start, end, origin, len) = if g.vertical_stops {
+            (visible.min.x, visible.max.x, r.min.x, r.width())
+        } else {
+            (visible.min.y, visible.max.y, r.min.y, r.height())
+        };
+        let ramp: Vec<_> = (start..end)
+            .map(|axis| g.sample(((axis - origin) as f32 + 0.5) / len as f32))
+            .collect();
+        for y in visible.min.y..visible.max.y {
+            for x in visible.min.x..visible.max.x {
+                let axis = if g.vertical_stops { x } else { y };
+                let src = ramp[(axis - start) as usize];
+                let at = y as usize * self.stride + x as usize * 4;
+                Self::over(&mut self.pixels[at..at + 4], src);
+            }
+        }
+    }
+
+    /// Composite a premultiplied BGRA sample over the existing Slate layer.
+    fn over(pixel: &mut [u8], src: [u8; 4]) {
+        let inv = 255 - u16::from(src[3]);
+        for (dst, s) in pixel.iter_mut().zip(src) {
+            *dst = s.saturating_add(((u16::from(*dst) * inv + 127) / 255) as u8);
+        }
     }
 
     /// Composite cached premultiplied Starship pixels at the physical brush size.
@@ -99,10 +133,7 @@ impl FSlateRHIRenderer {
             for x in visible.min.x..visible.max.x {
                 let src = pixels[((y - r.min.y) * r.width() + x - r.min.x) as usize];
                 let start = y as usize * self.stride + x as usize * 4;
-                let inv = 255 - u16::from(src[3]);
-                for (dst, s) in self.pixels[start..start + 4].iter_mut().zip(src) {
-                    *dst = s.saturating_add(((u16::from(*dst) * inv + 127) / 255) as u8);
-                }
+                Self::over(&mut self.pixels[start..start + 4], src);
             }
         }
         Ok(())

@@ -44,7 +44,33 @@ impl EImageChannel {
     }
 }
 
+pub struct FSlateGradientElement {
+    pub vertical_stops: bool,
+    colors: Vec<ue_core::color::FLinearColor>,
+}
+
+impl FSlateGradientElement {
+    /// Interpolate equally spaced stops in linear light and premultiply the output.
+    pub fn sample(&self, fraction: f32) -> [u8; 4] {
+        let last = self.colors.len() - 1;
+        let position = fraction.clamp(0., 1.) * last as f32;
+        let index = (position as usize).min(last - 1);
+        let t = position - index as f32;
+        let a = self.colors[index].0;
+        let b = self.colors[index + 1].0;
+        let mut pixel =
+            ue_core::color::FLinearColor(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
+                .to_bgra();
+        let alpha = u16::from(pixel[3]);
+        for c in &mut pixel[..3] {
+            *c = ((u16::from(*c) * alpha + 127) / 255) as u8;
+        }
+        pixel
+    }
+}
+
 pub enum FSlateDrawElement {
+    Gradient(Rect, FSlateGradientElement),
     Viewport(Rect),
     Brush(Rect, style_set::FSlateVectorImageBrush, Color),
     Image(Rect, std::sync::Arc<FObjectThumbnail>, EImageChannel),
@@ -63,6 +89,26 @@ pub struct FSlateWindowElementList {
 }
 
 impl FSlateWindowElementList {
+    /// Record a multicolor gradient with explicit alpha in every stop.
+    pub fn gradient(&mut self, rect: Rect, colors: &[Color], vertical_stops: bool) {
+        if colors.len() >= 2 {
+            let colors = colors
+                .iter()
+                .map(|c| ue_core::color::FLinearColor::from_bgra(c.to_le_bytes()))
+                .collect();
+            self.elements.push((
+                self.clip,
+                FSlateDrawElement::Gradient(
+                    rect,
+                    FSlateGradientElement {
+                        vertical_stops,
+                        colors,
+                    },
+                ),
+            ));
+        }
+    }
+
     /// Start an empty display list in physical client coordinates.
     pub fn new(width: i32, height: i32) -> Self {
         let bounds = Rect::new(0, 0, width, height);

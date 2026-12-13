@@ -167,6 +167,16 @@ impl SLevelEditor {
             if scene.width() > 0 && scene.height() > 0 {
                 camera.paint(ui, scene, &self.world, self.selected);
                 self.paint_sprites(ui, scene, camera);
+                if i == active && tools.height() > 0 {
+                    let mut indicator = scene;
+                    indicator.max.y = indicator.min.y + 1;
+                    let color = slate::ACCENT;
+                    slate::SComplexGradient {
+                        colors: &[color, color | 0xff000000, color],
+                        orientation: EOrientation::Vertical,
+                    }
+                    .paint(&mut ui.draw, indicator);
+                }
             }
             if tools.height() > 0 {
                 ui.draw.set_clip(tools);

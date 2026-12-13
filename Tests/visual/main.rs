@@ -33,6 +33,7 @@ fn main() -> Result<(), String> {
     assert!(visual::channel_errors(&[255]).is_err());
     rounded().map_err(|e| format!("Rounded brush: {e}"))?;
     docking().map_err(|e| format!("Docking regression: {e}"))?;
+    gradient().map_err(|e| format!("Gradient regression: {e}"))?;
     thumbnail().map_err(|e| format!("Thumbnail regression: {e}"))
 }
 
@@ -271,6 +272,31 @@ fn scale_preference() -> Result<(), String> {
     fs::remove_dir_all(&root)
         .map_err(|e| format!("Clean isolated project: {e}, check: {result:?}"))?;
     result
+}
+
+/// Exercise clipped and translucent gradient stops on both axes.
+fn gradient() -> Result<(), String> {
+    use slate_core::{FSlateWindowElementList, Rect};
+    let mut list = FSlateWindowElementList::new(5, 5);
+    list.viewport(list.bounds);
+    list.set_clip(Rect::new(1, 0, 4, 1));
+    list.gradient(
+        Rect::new(0, 0, 5, 1),
+        &[0xff0000, 0xffff0000, 0xff0000],
+        true,
+    );
+    list.set_clip(list.bounds);
+    list.gradient(Rect::new(4, 0, 5, 5), &[0xff000000, 0xffffffff], false);
+    let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let pixels = renderer
+        .draw(&list)
+        .map_err(|e| format!("Rasterize gradient: {e}"))?;
+    assert_eq!(pixels[..4], [0; 4]);
+    assert_eq!(pixels[4..8], [0, 0, 153, 153]);
+    assert_eq!(pixels[8..12], [0, 0, 255, 255]);
+    assert_eq!(pixels[12..16], pixels[4..8]);
+    assert_eq!(pixels[56..60], [188, 188, 188, 255]);
+    Ok(())
 }
 
 /// Decode a generated PNG and check scaled sampling, clip bounds and alpha blending.

@@ -92,6 +92,7 @@ impl FSlateLayoutTransform {
             clip.clip(out.bounds);
             match element {
                 Element::Viewport(r)
+                | Element::Gradient(r, _)
                 | Element::Brush(r, ..)
                 | Element::Image(r, ..)
                 | Element::Box(r, _) => *r = self.rect(*r),

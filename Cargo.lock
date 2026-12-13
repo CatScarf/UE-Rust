@@ -698,6 +698,8 @@ dependencies = [
  "image-wrapper",
  "png 0.18.1",
  "slate-core",
+ "texture-compressor",
+ "ue-core",
 ]
 
 [[package]]

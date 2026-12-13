@@ -683,6 +683,51 @@ fn thumbnail() -> Result<(), String> {
             &[0, 0, 0, 255, 0, 0, 255, 255, 128, 0, 0, 255, 0, 0, 0, 255]
         );
     }
+    let mut mask = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut mask, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("Mask header: {e}"))?;
+        writer
+            .write_image_data(&[255, 255, 255, 127, 255, 255, 255, 128])
+            .map_err(|e| format!("Mask coverage: {e}"))?;
+        writer.finish().map_err(|e| format!("Finish mask: {e}"))?;
+    }
+    let mut masked = slate_core::FSlateWindowElementList::new(2, 1);
+    masked.viewport(masked.bounds);
+    masked.sprite(
+        masked.bounds,
+        std::sync::Arc::new(slate_core::FObjectThumbnail {
+            width: 2,
+            height: 1,
+            jpeg: false,
+            swap_red_blue: false,
+            compressed: mask,
+        }),
+    );
+    assert_eq!(
+        renderer
+            .draw(&masked)
+            .map_err(|e| format!("Mask test: {e}"))?,
+        &[0, 0, 0, 0, 255, 255, 255, 255]
+    );
+    let mut sprites = slate_core::FSlateWindowElementList::new(4, 1);
+    sprites.sprite(slate_core::Rect::new(0, 0, 1, 1), swapped.clone());
+    sprites.sprite(slate_core::Rect::new(1, 0, 4, 1), swapped.clone());
+    for _ in 0..2 {
+        let pixels = renderer
+            .draw(&sprites)
+            .map_err(|e| format!("Filter sprite: {e}"))?;
+        for i in [0, 2] {
+            let pixel = &pixels[4 * i..4 * i + 4];
+            assert!((187..=189).contains(&pixel[0]));
+            assert!((187..=189).contains(&pixel[2]));
+            assert_eq!(pixel[3], 255);
+        }
+        assert_eq!(&pixels[12..16], &[0, 0, 255, 255]);
+    }
     use slate_core::EImageChannel as Channel;
     for (channel, expected) in [
         (Channel::Red, [0, 255]),

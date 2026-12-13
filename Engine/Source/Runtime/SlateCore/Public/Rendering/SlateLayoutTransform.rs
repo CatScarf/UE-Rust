@@ -107,6 +107,7 @@ impl FSlateLayoutTransform {
                 Element::Viewport(r)
                 | Element::Gradient(r, _)
                 | Element::Brush(r, ..)
+                | Element::Sprite(r, ..)
                 | Element::Image(r, ..)
                 | Element::Box(r, _) => *r = self.rect(*r),
                 Element::RoundedBox(r, _, radius) => {

@@ -404,7 +404,7 @@ impl super::SLevelEditor {
             {
                 arrow.project(&view, |points| ui.draw.triangle(points, arrow.color));
             }
-            ui.draw.image(r, s.sprite.clone());
+            ui.draw.sprite(r, s.sprite.clone());
             let mut area = r;
             area.clip(rect);
             ui.hit(area, Action::Select(s.owner));

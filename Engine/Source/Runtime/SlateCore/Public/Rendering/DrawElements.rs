@@ -77,6 +77,7 @@ pub enum FSlateDrawElement {
     Viewport(Rect),
     Brush(Rect, style_set::FSlateVectorImageBrush, Color),
     Image(Rect, std::sync::Arc<FObjectThumbnail>, EImageChannel),
+    Sprite(Rect, std::sync::Arc<FObjectThumbnail>),
     Box(Rect, Color),
     RoundedBox(Rect, Color, u16),
     Line(Point, Point, Color),
@@ -132,6 +133,12 @@ impl FSlateWindowElementList {
     pub fn viewport(&mut self, rect: Rect) {
         self.elements
             .push((self.clip, FSlateDrawElement::Viewport(rect)));
+    }
+
+    /// Submit a masked editor billboard separately from channel-inspection images.
+    pub fn sprite(&mut self, rect: Rect, image: std::sync::Arc<FObjectThumbnail>) {
+        self.elements
+            .push((self.clip, FSlateDrawElement::Sprite(rect, image)));
     }
 
     /// Reference a native thumbnail while the display list is in flight.

@@ -4,7 +4,11 @@ use std::{collections::HashMap, fs, path::Path};
 
 use std::sync::Arc;
 
+#[path = "SlateRHIRenderingPolicy.rs"]
+mod policy;
+
 struct CachedImage {
+    mips: Vec<image_wrapper::FImage>,
     source: Arc<slate_core::FObjectThumbnail>,
     image: image_wrapper::FImage,
     visible: bool,
@@ -42,8 +46,11 @@ impl FSlateRHIRenderer {
             self.clip = *clip;
             match element {
                 Draw::Image(r, source, channel) => self
-                    .image(*r, source, *channel)
+                    .image(*r, source, Some(*channel))
                     .map_err(|e| format!("Thumbnail rendering failed: {e}"))?,
+                Draw::Sprite(r, source) => self
+                    .image(*r, source, None)
+                    .map_err(|e| format!("Render billboard: {e}"))?,
                 Draw::Brush(r, source, tint) => self
                     .brush(*r, *source, *tint)
                     .map_err(|e| format!("Slate brush {}: {e}", source.path))?,
@@ -144,7 +151,7 @@ impl FSlateRHIRenderer {
         &mut self,
         r: Rect,
         source: &Arc<slate_core::FObjectThumbnail>,
-        channel: slate_core::EImageChannel,
+        channel: Option<slate_core::EImageChannel>,
     ) -> Result<(), String> {
         let mut visible = r;
         visible.clip(self.clip);
@@ -161,6 +168,7 @@ impl FSlateRHIRenderer {
             let image = image_wrapper::FImage::decode(source)
                 .map_err(|e| format!("Failed to decompress thumbnail: {e}"))?;
             self.images.push(CachedImage {
+                mips: Vec::new(),
                 source: Arc::clone(source),
                 image,
                 visible: true,
@@ -168,7 +176,24 @@ impl FSlateRHIRenderer {
             self.images.len() - 1
         };
         self.images[index].visible = true;
-        let image = &self.images[index].image;
+        let cached = &mut self.images[index];
+        let Some(channel) = channel else {
+            let lod = cached
+                .sprite_lod(r.width(), r.height())
+                .map_err(|e| format!("Select sprite level: {e}"))?;
+            for y in visible.min.y..visible.max.y {
+                let v = ((y - r.min.y) as f32 + 0.5) / r.height() as f32;
+                for x in visible.min.x..visible.max.x {
+                    let u = ((x - r.min.x) as f32 + 0.5) / r.width() as f32;
+                    if let Some(pixel) = cached.sprite([u, v], lod) {
+                        let offset = y as usize * self.stride + x as usize * 4;
+                        self.pixels[offset..offset + 4].copy_from_slice(&pixel);
+                    }
+                }
+            }
+            return Ok(());
+        };
+        let image = &cached.image;
         for y in visible.min.y..visible.max.y {
             let row = (y - r.min.y) as usize * image.height / r.height() as usize;
             for x in visible.min.x..visible.max.x {

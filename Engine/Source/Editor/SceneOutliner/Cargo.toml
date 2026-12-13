@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+ue-core={path = "../../Runtime/Core"}
 slate-core = { path = "../../Runtime/SlateCore" }
 slate = { path = "../../Runtime/Slate" }
 ue-engine = { path = "../../Runtime/Engine" }

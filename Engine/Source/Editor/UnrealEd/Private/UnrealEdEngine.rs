@@ -93,7 +93,7 @@ struct EditorWindow {
     pointer: Point,
     dragging: bool,
     captured: bool,
-    detail_grab: Option<i32>,
+    scroll_grab: Option<(Panel, i32)>,
     slider: Option<i32>,
     axis: Option<Action>,
     anchor: Option<Point>,
@@ -180,7 +180,7 @@ impl EditorWindow {
             navigation: None,
             movement: None,
             captured: false,
-            detail_grab: None,
+            scroll_grab: None,
             slider: None,
             axis: None,
             anchor: None,
@@ -286,7 +286,7 @@ impl EditorWindow {
             }
             self.axis = None;
             self.slider = None;
-            self.detail_grab = None;
+            self.scroll_grab = None;
             self.dragging = false;
             window
                 .release_capture()
@@ -359,7 +359,7 @@ impl EditorWindow {
                             | Action::Orbit
                             | Action::Axis(_)
                             | Action::Scrub(..)
-                            | Action::DetailScroll
+                            | Action::ScrollBar(_)
                             | Action::SpeedSlider(_)
                     )
                 ) {
@@ -382,9 +382,10 @@ impl EditorWindow {
                         self.anchor = Some(self.pointer);
                         self.dragging = false;
                     }
-                    Some(Action::DetailScroll) => {
-                        self.detail_grab =
-                            self.editor.begin_detail_scroll(&self.canvas, self.pointer);
+                    Some(Action::ScrollBar(panel)) => {
+                        self.scroll_grab =
+                            self.editor
+                                .begin_panel_scroll(&self.canvas, panel, self.pointer);
                     }
                     Some(Action::SpeedSlider(left)) => {
                         self.slider = Some(left);
@@ -422,7 +423,7 @@ impl EditorWindow {
                 self.editor.end_axis();
                 self.axis = None;
                 self.slider = None;
-                self.detail_grab = None;
+                self.scroll_grab = None;
                 self.dragging = false;
             }
             Event::Pointer(x, y) => {
@@ -433,8 +434,8 @@ impl EditorWindow {
                 }
                 let dx = x - self.pointer.x;
                 let dy = y - self.pointer.y;
-                if let Some(grab) = self.detail_grab {
-                    self.editor.drag_detail_scroll(&self.canvas, y, grab);
+                if let Some(grab) = self.scroll_grab {
+                    self.editor.drag_panel_scroll(&self.canvas, y, grab);
                 } else if let Some(left) = self.slider {
                     self.editor.slide_speed(left, x);
                 } else if let Some(mode) = self.navigation {
@@ -466,18 +467,11 @@ impl EditorWindow {
                 {
                     return Ok(true);
                 }
-                if self.editor.scroll_details(&self.canvas, self.pointer, n) {
+                if self.editor.scroll_panel(&self.canvas, self.pointer, n) {
                     return Ok(true);
                 }
                 if view.rect.contains(self.pointer) {
                     self.editor.zoom(n);
-                } else if self
-                    .editor
-                    .panel(bounds.width(), bounds.height(), Panel::Outliner)
-                    .is_some_and(|r| r.contains(self.pointer))
-                {
-                    self.editor
-                        .execute(Action::OutlinerScroll((-n.signum() * 3.) as i32));
                 } else if let Some(r) =
                     self.editor
                         .panel(bounds.width(), bounds.height(), Panel::Content)
@@ -552,7 +546,7 @@ impl EditorWindow {
                 self.editor.end_axis();
                 self.axis = None;
                 self.slider = None;
-                self.detail_grab = None;
+                self.scroll_grab = None;
             }
         }
         Ok(true)

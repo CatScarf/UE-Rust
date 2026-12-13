@@ -1,16 +1,22 @@
 use slate_core::FText;
 #[path = "ActorHierarchy.rs"]
 mod hierarchy;
-pub use hierarchy::{FActorHierarchy, Item, Row};
+pub use hierarchy::{EOutlinerColumn, FActorHierarchy, Item, Row};
 use slate::{FG, HEADER, MUTED, PANEL, SCanvas};
 use slate_core::Rect;
 use slate_core::layout::{FMargin, SHorizontalBox, SVerticalBox, Slot};
+
+#[derive(Clone, Copy, Default)]
+pub struct FOutlinerScroll {
+    pub offset: i32,
+    pub reveal: Option<usize>,
+}
 
 pub struct SSceneOutliner<'a> {
     pub hierarchy: &'a FActorHierarchy,
     pub world: &'a ue_engine::UWorld,
     pub selected: Option<usize>,
-    pub scroll: usize,
+    pub scroll: FOutlinerScroll,
     pub search: &'a slate::SSearchBox,
     pub collapsed: bool,
     pub drawable_only: bool,
@@ -31,6 +37,27 @@ impl SSceneOutliner<'_> {
             .rows(self.world, self.search.text(), self.drawable_only)
     }
 
+    /// Resolve native actor class brushes and use the common actor style for unregistered subclasses.
+    fn class_icon<A: Copy>(ui: &mut SCanvas<A>, kind: &str, x: i32, y: i32) {
+        use slate_core::app_style::FAppStyle;
+        let name = kind.rsplit('.').next().unwrap_or(kind);
+        let brush = FAppStyle::brush(&format!("ClassIcon.{name}"))
+            .or_else(|| FAppStyle::brush("ClassIcon.Actor"));
+        if let Some(brush) = brush {
+            let half = brush.size / 2;
+            let bounds = Rect::new(
+                x - half,
+                y - half,
+                x - half + brush.size,
+                y - half + brush.size,
+            );
+            ui.draw.elements.push((
+                ui.draw.clip,
+                slate_core::FSlateDrawElement::Brush(bounds, brush, FG),
+            ));
+        }
+    }
+
     /// Choose the style brush matching the actor's visibility state.
     fn eye<A: Copy>(ui: &mut SCanvas<A>, x: i32, y: i32, visible: bool) {
         ui.icon(
@@ -45,22 +72,22 @@ impl SSceneOutliner<'_> {
         );
     }
 
-    /// Arrange the filter bar and paint visible hierarchy rows inside the dock.
-    pub fn paint<A: Copy>(
+    /// Arrange a pinned world row and a vertically clipped tree independent of filter results.
+    fn arrange(
         &self,
-        ui: &mut SCanvas<A>,
         r: Rect,
-        [select, toggle]: [fn(usize) -> A; 2],
-        scroll: fn(i32) -> A,
-        actions: [A; 4],
-        branch: [fn(Item) -> A; 2],
-    ) {
-        let (x, right, split) = (r.min.x, r.max.x, r.max.y);
-        let column = (r.width() / 4).clamp(54, 125);
-        let rows = self.rows();
+        rows: &[Row],
+        transform: slate_core::FSlateLayoutTransform,
+    ) -> (Vec<Rect>, slate::SScrollBar) {
         let compact = self.world.partition.is_some();
         let row_height = if compact { 21 } else { 23 };
-        let footer = if compact { 28 } else { 30 };
+        let footer = transform
+            .measure("0", slate_core::font::FSlateFontInfo::NORMAL)
+            .map_or(
+                i32::from(slate_core::font::FSlateFontInfo::NORMAL.pixels()),
+                |m| m.1,
+            )
+            + 2 * 9;
         let mut filters = Slot::auto(0, 24);
         filters.padding = FMargin {
             left: 8,
@@ -79,6 +106,51 @@ impl SSceneOutliner<'_> {
                 Slot::auto(0, footer),
             ],
         );
+
+        let mut body = bands[4];
+        body.max.y = body.max.y.min(r.max.y).max(body.min.y);
+        let mut offset = self.scroll.offset;
+        let count = if self.collapsed { 0 } else { rows.len() };
+        if let Some(id) = self.scroll.reveal
+            && let Some(index) = rows.iter().position(|row| row.item == Item::Actor(id))
+        {
+            let top = index as i32 * row_height;
+            if top < offset || top + row_height > offset + body.height() {
+                offset = top - (body.height() - row_height).max(0) / 2;
+            }
+        }
+        let mut tree = body;
+        tree.min.y = bands[3].min.y;
+        let bar = slate::SScrollBar::vertical(tree, (1 + count as i32) * row_height, offset);
+        (bands, bar)
+    }
+
+    /// Resolve the current thumb after filtering, resizing or selecting an actor.
+    pub fn scrollbar(
+        &self,
+        r: Rect,
+        transform: slate_core::FSlateLayoutTransform,
+    ) -> slate::SScrollBar {
+        self.arrange(r, &self.rows(), transform).1
+    }
+
+    /// Arrange the filter bar and paint visible hierarchy rows inside the dock.
+    pub fn paint<A: Copy>(
+        &self,
+        ui: &mut SCanvas<A>,
+        r: Rect,
+        [select, toggle]: [fn(usize) -> A; 2],
+        scroll: A,
+        actions: [A; 6],
+        branch: [fn(Item) -> A; 2],
+    ) {
+        let (x, right) = (r.min.x, r.max.x);
+        let column = (r.width() / 4).clamp(54, 125);
+        let rows = self.rows();
+        let compact = self.world.partition.is_some();
+        let (bands, bar) = self.arrange(r, &rows, ui.transform);
+        let row_height = bands[3].height();
+
         let header = bands[2].min.y;
         let start_y = bands[4].min.y;
         ui.draw.set_clip(r);
@@ -123,24 +195,57 @@ impl SSceneOutliner<'_> {
                 );
             }
         }
-        ui.draw.text(
-            x + pad + 5,
-            header + 16,
-            FText::localized(
-                "SceneOutlinerPublicTypes",
-                "ItemLabelColumnName",
-                "Item Label",
+        let font = slate_core::font::FSlateFontInfo::NORMAL;
+        let right = if bar.range > 0 {
+            bar.track.min.x
+        } else {
+            right
+        };
+        for (key, action, title, edge, end) in [
+            (
+                EOutlinerColumn::Label,
+                actions[4],
+                FText::localized(
+                    "SceneOutlinerPublicTypes",
+                    "ItemLabelColumnName",
+                    "Item Label",
+                ),
+                x + pad,
+                right - column,
             ),
-            13,
-            FG,
-        );
-        ui.draw.text(
-            right - column + 8,
-            header + 16,
-            FText::localized("SceneOutlinerPublicTypes", "TypeColumnName", "Type"),
-            13,
-            FG,
-        );
+            (
+                EOutlinerColumn::Type,
+                actions[5],
+                FText::localized("SceneOutlinerPublicTypes", "TypeColumnName", "Type"),
+                right - column,
+                right,
+            ),
+        ] {
+            let bounds = Rect::new(edge, header, end, bands[2].max.y);
+            ui.hit(bounds, action);
+            if bounds.contains(ui.pointer) {
+                ui.draw.fill(bounds, slate_core::style::FStyleColors::HOVER);
+            }
+            let indicator = self.hierarchy.sort_indicator(key);
+            let mut label = Slot::fill(1);
+            label.padding.left = 4;
+            let slots = SHorizontalBox::on_arrange_children(
+                bounds,
+                &[
+                    label,
+                    Slot::auto(if indicator.is_some() { 12 } else { 0 }, 12),
+                ],
+            );
+            ui.label(slots[0], title, font, FG);
+            if let Some(descending) = indicator {
+                ui.icon(
+                    slots[1].min.x + slots[1].width() / 2,
+                    header + bounds.height() / 2,
+                    slate::Icon::SortDescending(descending),
+                    FG,
+                );
+            }
+        }
         for sx in [x + pad, right - column] {
             ui.draw
                 .fill(Rect::new(sx, header + 2, sx + 1, header + 20), 0x414141);
@@ -158,31 +263,28 @@ impl SSceneOutliner<'_> {
             FG,
         );
         ui.icon(x + pad + 31, start_y - row_height / 2, slate::Icon::Map, FG);
-        ui.draw
-            .set_clip(Rect::new(x, start_y - row_height, right - column, start_y));
-        ui.draw.text(
-            x + pad + 44,
-            start_y - 5,
-            format!(
-                "{title} {}",
-                FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
-            ),
-            13,
+        let name = format!(
+            "{title} {}",
+            FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
+        );
+        ui.label(
+            Rect::new(x + pad + 44, root.min.y, right - column, start_y),
+            &name,
+            font,
             FG,
         );
-        ui.draw.set_clip(r);
         if extra {
-            ui.draw.text(
-                right - column + 8,
-                start_y - 5,
+            ui.label(
+                Rect::new(right - column + 8, root.min.y, right, start_y),
                 FText::localized("SceneOutlinerActorInfoColumn", "WorldTypeName", "World"),
-                13,
+                font,
                 MUTED,
             );
         }
-        let capacity = ((split - footer - start_y) / row_height).max(0) as usize;
-        let start = self.scroll.min(rows.len().saturating_sub(capacity));
-        let clip = Rect::new(x, start_y, right, split - footer);
+        let start = (bar.offset / row_height) as usize;
+        let remainder = bar.offset % row_height;
+        let capacity = ((bands[4].height() + remainder + row_height - 1) / row_height) as usize;
+        let clip = Rect::new(x, start_y, right, bar.track.max.y);
         ui.draw.set_clip(clip);
         for (row, entry) in rows
             .iter()
@@ -190,7 +292,7 @@ impl SSceneOutliner<'_> {
             .take(if self.collapsed { 0 } else { capacity })
             .enumerate()
         {
-            let top = start_y + row as i32 * row_height;
+            let top = start_y + row as i32 * row_height - remainder;
             let mid = top + row_height / 2;
             let bottom = top + row_height;
             let body = Rect::new(x, top, right, bottom);
@@ -206,13 +308,7 @@ impl SSceneOutliner<'_> {
                     let actor = &self.world.actors[i];
                     ui.hit(body, select(i));
                     let kind = self.kind(i);
-                    if matches!(kind, "StaticMeshActor" | "Box") {
-                        ui.icon(icon, mid, slate::Icon::Box, FG);
-                    } else if kind.ends_with("Light") {
-                        ui.icon(icon, mid, slate::Icon::Light, 0xf3c655);
-                    } else {
-                        ui.draw.text(icon - 6, mid + 5, "◆", 12, 0x76a4cc);
-                    }
+                    Self::class_icon(ui, kind, icon, mid);
                     (
                         actor.label.as_str(),
                         kind,
@@ -232,7 +328,7 @@ impl SSceneOutliner<'_> {
                     ui.icon(
                         icon,
                         mid,
-                        slate::Icon::Folder,
+                        slate::Icon::TreeFolder(entry.open),
                         if entry.open { 0xdca95a } else { 0xb98945 },
                     );
                     let mut actors = self
@@ -269,25 +365,18 @@ impl SSceneOutliner<'_> {
                 );
                 ui.icon(icon - 16, mid, slate::Icon::TreeArrow(entry.open), FG);
             }
-            ui.draw
-                .set_clip(Rect::new(icon + 10, top, right - column, bottom));
-            ui.draw.text(
-                icon + 12,
-                mid + 5,
+            ui.label(
+                Rect::new(icon + 12, top, right - column, bottom),
                 label,
-                13,
+                font,
                 if selected { 0xffffff } else { FG },
             );
-            ui.draw
-                .set_clip(Rect::new(right - column + 1, top, right, bottom));
-            ui.draw.text(
-                right - column + 8,
-                mid + 5,
+            ui.label(
+                Rect::new(right - column + 8, top, right, bottom),
                 kind,
-                13,
+                font,
                 if selected { 0xffffff } else { MUTED },
             );
-            ui.draw.set_clip(clip);
         }
         ui.draw.set_clip(r);
         let total = self.world.actors.len();
@@ -319,37 +408,15 @@ impl SSceneOutliner<'_> {
                 .replace("{1}", &total.to_string())
         };
         if compact {
-            ui.draw
-                .fill(Rect::new(x, split - footer, right, split), HEADER);
-            if rows.len() > capacity && capacity > 0 {
-                let track = (split - footer - start_y).max(1);
-                let thumb = (track * capacity as i32 / rows.len() as i32)
-                    .max(5)
-                    .min(track);
-                let at = start_y + (track - thumb) * start as i32 / (rows.len() - capacity) as i32;
-                ui.draw.rounded(
-                    Rect::new(right - 10, at, right - 3, at + thumb),
-                    0x515151,
-                    4,
-                );
-            }
-            ui.draw.text(x + 14, split - 11, caption, 13, FG);
-            ui.draw.set_clip(ui.draw.bounds);
-            return;
+            ui.draw.fill(bands[5], HEADER);
         }
-        ui.draw.text(x + 10, split - 8, caption, 13, MUTED);
-        ui.button(
-            Rect::new(right - 62, split - footer, right - 33, split - 1),
-            "▲",
-            scroll(-1),
-            false,
+        ui.label(
+            FMargin::symmetric(14, 0).inset(bands[5]),
+            &caption,
+            slate_core::font::FSlateFontInfo::NORMAL,
+            if compact { FG } else { MUTED },
         );
-        ui.button(
-            Rect::new(right - 32, split - footer, right, split - 1),
-            "▼",
-            scroll(1),
-            false,
-        );
+        bar.paint(ui, scroll);
         ui.draw.set_clip(ui.draw.bounds);
     }
 }

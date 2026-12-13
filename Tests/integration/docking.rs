@@ -23,6 +23,7 @@ fn drag(editor: &mut SLevelEditor, start: Point, end: Point) -> Result<(), Strin
 
 /// Move a content tab between wells, switch siblings and verify picking after resize.
 pub fn run() -> Result<(), String> {
+    scroll_tree().map_err(|e| format!("Outliner scroll failed: {e}"))?;
     let mut e = SLevelEditor::new("Headless".into());
     let search = hit(&e, Point { x: 1550, y: 147 }).map_err(|e| format!("Outliner search: {e}"))?;
     assert!(search == Action::OutlinerSearch);
@@ -102,6 +103,58 @@ pub fn run() -> Result<(), String> {
     e.execute(Action::ResetLayout);
     assert_eq!(e.view(1920, 1080).rect, initial);
     splitters(&mut e).map_err(|e| format!("Divider behavior: {e}"))
+}
+
+/// Keep scroll position, partial rows and captured drags aligned with the outliner hit grid.
+fn scroll_tree() -> Result<(), String> {
+    let mut editor = SLevelEditor::new("Tree".into());
+    for _ in 0..32 {
+        editor.execute(Action::Spawn(0));
+    }
+    editor.select_actor(Some(0));
+    let target = Action::ScrollBar(Panel::Outliner);
+    let frame = |e: &SLevelEditor| e.paint(1280, 720, Point { x: 0, y: 0 });
+    let initial = frame(&editor);
+    let track = initial.anchor(target).ok_or("No tree scrollbar")?;
+    let first = initial
+        .anchor(Action::Select(0))
+        .ok_or("Missing first row")?;
+    assert_eq!(track.min.y + first.height(), first.min.y);
+    let pointer = Point {
+        x: first.min.x + 52,
+        y: first.min.y + 1,
+    };
+    assert!(editor.scroll_panel(&initial, pointer, -1.));
+    let moved = frame(&editor);
+    assert!(moved.anchor(Action::Select(0)).is_none());
+    let clipped = moved.anchor(Action::Select(1)).ok_or("Lost partial row")?;
+    assert_eq!(clipped.min.y, first.min.y);
+    assert_eq!(clipped.height(), first.height() * 2 - 32);
+    assert!(moved.at(pointer) == Some(Action::Select(1)));
+    let grab = editor
+        .begin_panel_scroll(&moved, Panel::Outliner, track.min)
+        .ok_or("Missing track capture")?;
+    editor.drag_panel_scroll(&moved, track.max.y + 80, grab);
+    let last = editor.world.actors.len() - 1;
+    let last_row = frame(&editor)
+        .anchor(Action::Select(last))
+        .ok_or("Last row not reachable")?;
+    assert_eq!(last_row.max.y, track.max.y);
+    editor.select_actor(Some(17));
+    let revealed = frame(&editor)
+        .anchor(Action::Select(17))
+        .ok_or("Selection not revealed")?;
+    assert_eq!(revealed.height(), first.height());
+    editor.execute(Action::Collapse);
+    assert!(frame(&editor).anchor(target).is_none());
+    editor.execute(Action::OutlinerSearch);
+    for ch in "NoSuchActor".chars() {
+        editor.character(ch);
+    }
+    assert!(frame(&editor).anchor(target).is_none());
+    editor.execute(Action::ClearOutliner);
+    assert_eq!(frame(&editor).anchor(Action::Select(0)), Some(first));
+    Ok(())
 }
 
 /// Verify minimum sizes, proportional sizing, Escape and invalid drops.

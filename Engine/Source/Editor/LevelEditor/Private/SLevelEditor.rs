@@ -2,6 +2,7 @@
 mod layout;
 pub use layout::Panel;
 pub use property_editor::EDetailCategory;
+pub use scene_outliner::EOutlinerColumn;
 #[path = "LevelEditorToolBar.rs"]
 mod toolbar;
 #[path = "../../UnrealEd/Private/EditorTransaction.rs"]
@@ -57,7 +58,8 @@ pub enum Action {
     Move(usize, i32),
     Axis(usize),
     Scrub(usize, usize),
-    DetailScroll,
+    ScrollBar(Panel),
+    SortOutliner(EOutlinerColumn),
     DetailCategory(EDetailCategory),
     PreserveScaleRatio,
     Drawer,
@@ -93,7 +95,6 @@ pub enum Action {
     Collision,
     SwitchBounds,
     FrameSelection,
-    OutlinerScroll(i32),
     Asset(usize),
     Page(usize),
     Shapes(bool),
@@ -104,7 +105,7 @@ struct EditingSession {
     world: UWorld,
     camera: Camera,
     selected: Option<usize>,
-    scroll: usize,
+    scroll: scene_outliner::FOutlinerScroll,
 }
 
 pub struct SLevelEditor {
@@ -134,7 +135,7 @@ pub struct SLevelEditor {
     menu_origin: Option<Rect>,
     actor_menu_start: usize,
     pub preview: bool,
-    scroll: usize,
+    scroll: scene_outliner::FOutlinerScroll,
     pub backend: String,
     project: Option<String>,
     settings: Option<std::path::PathBuf>,
@@ -178,7 +179,7 @@ impl SLevelEditor {
             menu_origin: None,
             actor_menu_start: 0,
             preview: false,
-            scroll: 0,
+            scroll: Default::default(),
             backend,
             project: None,
             settings: None,
@@ -425,7 +426,7 @@ impl SLevelEditor {
         self.material = None;
         self.texture = None;
         self.asset = Some(index);
-        self.scroll = 0;
+        self.scroll = Default::default();
         self.reset_view();
         Ok(())
     }
@@ -511,7 +512,7 @@ impl SLevelEditor {
             expansion: &self.detail_expansion,
             toggle_category: Action::DetailCategory,
             offset: self.detail_offset,
-            scroll_action: Action::DetailScroll,
+            scroll_action: Action::ScrollBar(Panel::Details),
             preserve_scale_ratio: self.preserve_scale_ratio,
             geometry: self.world.geometry.as_ref(),
             partition: self.world.partition.as_ref(),
@@ -520,55 +521,80 @@ impl SLevelEditor {
         }
     }
 
-    /// Resolve a live property list without stealing input from asset editors.
-    fn details_track(&self, canvas: &Canvas) -> Option<slate::SScrollBar> {
-        if self.material.is_some() || self.texture.is_some() {
-            return None;
-        }
+    /// Match the current panel contents to the track used in paint.
+    fn scroll_track(&self, canvas: &Canvas, panel: Panel) -> Option<slate::SScrollBar> {
         let b = canvas.draw.bounds;
-        let panel = self.panel(b.width(), b.height(), Panel::Details)?;
-        Some(self.details(canvas.transform).scrollbar(panel))
+        let r = self.panel(b.width(), b.height(), panel)?;
+        match panel {
+            Panel::Outliner => Some(self.outliner().scrollbar(r, canvas.transform)),
+            Panel::Details if self.material.is_none() && self.texture.is_none() => {
+                Some(self.details(canvas.transform).scrollbar(r))
+            }
+            _ => None,
+        }
     }
 
-    /// Route wheel input to the inspector under the pointer, clamped without overscroll.
-    pub fn scroll_details(&mut self, canvas: &Canvas, p: Point, delta: f32) -> bool {
-        let b = canvas.draw.bounds;
-        if !self
-            .panel(b.width(), b.height(), Panel::Details)
-            .is_some_and(|r| r.contains(p))
-        {
-            return false;
+    /// Cancel any pending reveal when the user explicitly scrolls a tree.
+    fn set_panel_offset(&mut self, panel: Panel, offset: i32) {
+        match panel {
+            Panel::Details => self.detail_offset = offset,
+            Panel::Outliner => {
+                self.scroll = scene_outliner::FOutlinerScroll {
+                    offset,
+                    reveal: None,
+                }
+            }
+            Panel::Content => {}
         }
-        let Some(bar) = self.details_track(canvas) else {
+    }
+
+    /// Apply the Slate wheel step to the pane under the pointer.
+    pub fn scroll_panel(&mut self, canvas: &Canvas, p: Point, delta: f32) -> bool {
+        let b = canvas.draw.bounds;
+        let Some(panel) = [Panel::Outliner, Panel::Details]
+            .into_iter()
+            .find(|&panel| {
+                self.panel(b.width(), b.height(), panel)
+                    .is_some_and(|r| r.contains(p))
+            })
+        else {
             return false;
         };
-        if p.y < bar.track.min.y {
+        let Some(bar) = self.scroll_track(canvas, panel) else {
+            return false;
+        };
+        if p.y < bar.track.min.y || p.y >= bar.track.max.y {
             return false;
         }
-        self.detail_offset = (bar
+        let next = bar
             .offset
-            .saturating_sub((delta * slate::SScrollBar::WHEEL_STEP).round() as i32))
-        .clamp(0, bar.range);
+            .saturating_sub((delta * slate::SScrollBar::WHEEL_STEP).round() as i32);
+        self.set_panel_offset(panel, next.clamp(0, bar.range));
         true
     }
 
-    /// Preserve the grab point on the thumb or jump to the clicked track position.
-    pub fn begin_detail_scroll(&mut self, canvas: &Canvas, p: Point) -> Option<i32> {
-        let bar = self.details_track(canvas)?;
-        if !bar.track.contains(p) || bar.range == 0 {
+    /// Acquire a thumb relative to its original grab point.
+    pub fn begin_panel_scroll(
+        &mut self,
+        canvas: &Canvas,
+        panel: Panel,
+        p: Point,
+    ) -> Option<(Panel, i32)> {
+        let bar = self.scroll_track(canvas, panel)?;
+        if bar.range == 0 || !bar.track.contains(p) {
             return None;
         }
         let grab = bar.grab(p);
         if !bar.thumb.contains(p) {
-            self.detail_offset = bar.drag(p.y, grab);
+            self.set_panel_offset(panel, bar.drag(p.y, grab));
         }
-        Some(grab)
+        Some((panel, grab))
     }
 
-    /// Follow a captured thumb outside the inspector until release.
-    pub fn drag_detail_scroll(&mut self, canvas: &Canvas, y: i32, grab: i32) {
-        if let Some(bar) = self.details_track(canvas) {
-            self.detail_offset = bar.drag(y, grab);
+    /// Keep the original target captured until mouse release.
+    pub fn drag_panel_scroll(&mut self, canvas: &Canvas, y: i32, (panel, grab): (Panel, i32)) {
+        if let Some(bar) = self.scroll_track(canvas, panel) {
+            self.set_panel_offset(panel, bar.drag(y, grab));
         }
     }
 
@@ -582,16 +608,7 @@ impl SLevelEditor {
         if let Some(i) = self.selected {
             self.collapsed = false;
             self.hierarchy.reveal(i);
-            let row = self
-                .outliner()
-                .rows()
-                .iter()
-                .position(|r| r.item == scene_outliner::Item::Actor(i));
-            if let Some(row) = row
-                && !(self.scroll..self.scroll + 2).contains(&row)
-            {
-                self.scroll = row;
-            }
+            self.scroll.reveal = Some(i);
         }
     }
 
@@ -640,7 +657,7 @@ impl SLevelEditor {
             self.refilter();
         }
         if self.actor_search.insert(ch) {
-            self.scroll = 0;
+            self.scroll = Default::default();
             self.collapsed = false;
         }
     }
@@ -656,7 +673,7 @@ impl SLevelEditor {
         }
         if self.actor_search.focused {
             if self.actor_search.key(key) {
-                self.scroll = 0;
+                self.scroll = Default::default();
             }
             if key == 13
                 && let Some(i) = self.outliner().rows().iter().find_map(|r| match r.item {
@@ -787,9 +804,7 @@ impl SLevelEditor {
             }
             Action::Branch(item) => {
                 self.hierarchy.toggle(item);
-                self.scroll = self
-                    .scroll
-                    .min(self.outliner().rows().len().saturating_sub(1));
+                self.scroll.reveal = None;
             }
             Action::BranchVisibility(item) => {
                 self.hierarchy.toggle_visibility(item, &mut self.world)
@@ -797,14 +812,14 @@ impl SLevelEditor {
             Action::Collapse => self.collapsed = !self.collapsed,
             Action::DrawableOnly => {
                 self.drawable_only = !self.drawable_only;
-                self.scroll = 0;
+                self.scroll = Default::default();
             }
             Action::OutlinerSearch | Action::ClearOutliner => {
                 self.actor_search.focused = !self.preview
                     && (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Outliner));
                 if action == Action::ClearOutliner {
                     self.actor_search.clear();
-                    self.scroll = 0;
+                    self.scroll = Default::default();
                 }
             }
             Action::Search | Action::ClearSearch => {
@@ -917,7 +932,7 @@ impl SLevelEditor {
             Action::Remove => {
                 if let Some(i) = self.selected.take() {
                     self.world.actors.remove(i);
-                    self.scroll = self.scroll.min(self.world.actors.len().saturating_sub(1));
+                    self.scroll.reveal = None;
                 }
             }
             Action::Tab(tab) => self.layout.tabs.show(tab, true),
@@ -1003,7 +1018,11 @@ impl SLevelEditor {
                 self.flight_speed(f32::from(n));
                 self.menu = open;
             }
-            Action::DetailScroll => {}
+            Action::SortOutliner(column) => {
+                self.hierarchy.sort(&self.world, column);
+                self.scroll = Default::default();
+            }
+            Action::ScrollBar(_) => {}
             Action::DetailCategory(key) => self.detail_expansion.toggle(key),
             Action::PreserveScaleRatio => {
                 self.preserve_scale_ratio = !self.preserve_scale_ratio;
@@ -1040,15 +1059,9 @@ impl SLevelEditor {
                 self.transactions = Default::default();
                 self.select_actor(Some(1));
                 self.camera = Camera::default();
-                self.scroll = 0;
+                self.scroll = Default::default();
             }
             Action::Preview => self.preview = !self.preview,
-            Action::OutlinerScroll(delta) => {
-                self.scroll = self
-                    .scroll
-                    .saturating_add_signed(delta as isize)
-                    .min(self.outliner().rows().len().saturating_sub(1))
-            }
             Action::Axis(_)
             | Action::Scrub(..)
             | Action::Dismiss
@@ -1418,12 +1431,14 @@ impl SLevelEditor {
                     &mut ui,
                     r,
                     [Action::Select, Action::Toggle],
-                    Action::OutlinerScroll,
+                    Action::ScrollBar(Panel::Outliner),
                     [
                         Action::OutlinerSearch,
                         Action::ClearOutliner,
                         Action::Collapse,
                         Action::DrawableOnly,
+                        Action::SortOutliner(EOutlinerColumn::Label),
+                        Action::SortOutliner(EOutlinerColumn::Type),
                     ],
                     [Action::Branch, Action::BranchVisibility],
                 ),

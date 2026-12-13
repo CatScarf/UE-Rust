@@ -55,6 +55,18 @@ pub fn run() -> Result<(), String> {
     };
     check("toolbar geometry", toolbar_geometry)
         .map_err(|e| format!("Toolbar layout failed: {e}"))?;
+    check("natural comparison", || {
+        use ue_core::comparison_utility::compare_natural_order as compare;
+        assert!(compare("Cube_2", "cube10").is_lt());
+        assert!(compare("H10_Part_012", "h10Part9").is_gt());
+        assert!(compare("Box_09", "BOX_9").is_gt());
+        assert!(compare("Box", "bOx").is_eq());
+        assert!(compare("山2", "山10").is_lt());
+        assert!(compare("x9223372036854775808", "x0").is_lt());
+        assert!(compare("x18446744073709551616", "x1").is_lt());
+        assert!(compare("A_B", "AB").is_gt());
+    })
+    .map_err(|e| format!("Object label sorting failed: {e}"))?;
     check("game default map",||{
         let Ok(ini)=ue_core::config::FConfigFile::parse(b"[/Script/EngineSettings.GameMapsSettings]\nEditorStartupMap=/Game/Test\nGameDefaultMap=/Game/Play.Play\n")else{panic!("Invalid map configuration");};
         assert_eq!(ini.game_default_map(),Some("/Game/Play"));

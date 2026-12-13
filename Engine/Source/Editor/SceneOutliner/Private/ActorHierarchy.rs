@@ -7,8 +7,18 @@ pub enum Item {
     Actor(usize),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum EOutlinerColumn {
+    #[default]
+    Label,
+    Type,
+}
+
 #[derive(Default)]
 pub struct FActorHierarchy {
+    column: EOutlinerColumn,
+    descending: bool,
+    manual: bool,
     children: BTreeMap<Option<Item>, Vec<Item>>,
     parents: BTreeMap<Item, Item>,
     collapsed: BTreeSet<Item>,
@@ -59,13 +69,59 @@ impl FActorHierarchy {
                 .or_else(|| folder(a.folder));
             tree.add(parent, Item::Actor(i));
         }
-        for items in tree.children.values_mut() {
-            items.sort_by_cached_key(|&item| match item {
-                Item::Actor(i) => (1, world.actors[i].label.to_lowercase()),
-                Item::Folder(id) => (0, partition.folders[&id].label.to_lowercase()),
+        tree.sort_children(world);
+        tree
+    }
+
+    /// Apply the current column to siblings while keeping descendant subtrees intact.
+    fn sort_children(&mut self, world: &UWorld) {
+        let Some(p) = &world.partition else {
+            return;
+        };
+        let label = |item: Item| match item {
+            Item::Actor(i) => (1, world.actors[i].label.as_str()),
+            Item::Folder(id) => (0, p.folders[&id].label.as_str()),
+        };
+        let kind = |item: Item| match item {
+            Item::Actor(i) => p.actors[i].class.as_str(),
+            Item::Folder(_) => slate_core::FText::localized(
+                "SceneOutlinerActorInfoColumn",
+                "FolderTypeName",
+                "Folder",
+            ),
+        };
+        for items in self.children.values_mut() {
+            items.sort_by(|&a, &b| {
+                let order = match self.column {
+                    EOutlinerColumn::Label => {
+                        let (first, x) = label(a);
+                        let (second, y) = label(b);
+                        first
+                            .cmp(&second)
+                            .then_with(|| ue_core::comparison_utility::compare_natural_order(x, y))
+                    }
+                    EOutlinerColumn::Type => kind(a).cmp(kind(b)),
+                };
+                if self.descending {
+                    order.reverse()
+                } else {
+                    order
+                }
             });
         }
-        tree
+    }
+
+    /// Reverse an active column or begin a newly selected column in ascending order.
+    pub fn sort(&mut self, world: &UWorld, column: EOutlinerColumn) {
+        self.descending = self.column == column && !self.descending;
+        self.column = column;
+        self.manual = true;
+        self.sort_children(world);
+    }
+
+    /// Expose the primary sort arrow only after a manual header click.
+    pub fn sort_indicator(&self, column: EOutlinerColumn) -> Option<bool> {
+        (self.manual && self.column == column).then_some(self.descending)
     }
 
     /// Keep a reverse edge for revealing selected actors and matching ancestors.
@@ -168,7 +224,7 @@ impl FActorHierarchy {
         let text = query.to_lowercase();
         let terms: Vec<_> = text.split_whitespace().collect();
         if world.partition.is_none() {
-            return world
+            let mut rows: Vec<_> = world
                 .actors
                 .iter()
                 .enumerate()
@@ -185,6 +241,23 @@ impl FActorHierarchy {
                     })
                 })
                 .collect();
+            if self.manual && self.column == EOutlinerColumn::Label {
+                rows.sort_by(|left, right| {
+                    let (Item::Actor(a), Item::Actor(b)) = (left.item, right.item) else {
+                        return left.item.cmp(&right.item);
+                    };
+                    let order = ue_core::comparison_utility::compare_natural_order(
+                        &world.actors[a].label,
+                        &world.actors[b].label,
+                    );
+                    if self.descending {
+                        order.reverse()
+                    } else {
+                        order
+                    }
+                });
+            }
+            return rows;
         }
         let filter =
             (!terms.is_empty() || drawable).then(|| self.filtered(world, &terms, drawable));

@@ -6,6 +6,86 @@ impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
             (
+                "TableView.Header.SortPrimaryAscending",
+                "Slate/Starship/CoreWidgets/TableView/sort-up-arrow.svg",
+                12,
+            ),
+            (
+                "TableView.Header.SortPrimaryDescending",
+                "Slate/Starship/CoreWidgets/TableView/sort-down-arrow.svg",
+                12,
+            ),
+            (
+                "ClassIcon.Actor",
+                "Editor/Slate/Starship/AssetIcons/Actor_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.CameraActor",
+                "Editor/Slate/Starship/AssetIcons/CameraActor_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.CineCameraActor",
+                "Editor/Slate/Starship/AssetIcons/CineCameraActor_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.DirectionalLight",
+                "Editor/Slate/Starship/AssetIcons/DirectionalLight_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.ExponentialHeightFog",
+                "Editor/Slate/Starship/AssetIcons/ExponentialHeightFog_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.PlayerStart",
+                "Editor/Slate/Starship/AssetIcons/PlayerStart_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.PointLight",
+                "Editor/Slate/Starship/AssetIcons/PointLight_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.PostProcessVolume",
+                "Editor/Slate/Starship/AssetIcons/PostProcessVolume_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.RectLight",
+                "Editor/Slate/Starship/AssetIcons/RectLight_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.SkyAtmosphere",
+                "Editor/Slate/Starship/AssetIcons/SkyAtmosphere_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.SkyLight",
+                "Editor/Slate/Starship/AssetIcons/SkyLight_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.SpotLight",
+                "Editor/Slate/Starship/AssetIcons/SpotLight_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.StaticMeshActor",
+                "Editor/Slate/Starship/AssetIcons/StaticMeshActor_16.svg",
+                16,
+            ),
+            (
+                "ClassIcon.VolumetricCloud",
+                "Editor/Slate/Starship/AssetIcons/VolumetricCloud_16.svg",
+                16,
+            ),
+            (
                 "LevelEditor.Tab",
                 "Editor/Slate/Starship/AssetIcons/World_16.svg",
                 16,
@@ -249,7 +329,21 @@ impl FAppStyle {
                 16,
             ),
             ("Icons.Search", "Slate/Starship/Common/search.svg", 16),
-            ("ClassIcon.World", "Slate/Starship/Common/world.svg", 16),
+            (
+                "ClassIcon.World",
+                "Editor/Slate/Starship/AssetIcons/World_16.svg",
+                16,
+            ),
+            (
+                "SceneOutliner.FolderClosed",
+                "Slate/Starship/Common/folder-closed.svg",
+                16,
+            ),
+            (
+                "SceneOutliner.FolderOpen",
+                "Slate/Starship/Common/folder-open.svg",
+                16,
+            ),
             ("Icons.Box", "Slate/Starship/Common/box-perspective.svg", 16),
             (
                 "ViewportToolbar.TransformSelect",

@@ -83,6 +83,7 @@ fn asset(path: &str, class: &str) -> FAssetData {
 
 /// Check hierarchy composition, failed references and editor state restoration.
 pub fn run() -> Result<(), String> {
+    sort_outliner().map_err(|e| format!("Outliner ordering: {e}"))?;
     folders().map_err(|e| format!("Folder tree failed: {e}"))?;
     let read = |id, parent| FWorldPartitionActorDesc::decode(&descriptor(id, parent), "Box");
     let mut list = vec![read(2, 1).map_err(|e| format!("Child failed: {e}"))?];
@@ -258,13 +259,13 @@ fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
     let header = |e: &SLevelEditor| e.paint(b.width(), b.height(), p).anchor(transform);
     let first = header(editor).ok_or("Missing transform header")?;
     let initial = editor.paint(b.width(), b.height(), p);
-    assert!(!editor.scroll_details(&initial, b.min, -1.));
-    assert!(editor.scroll_details(&initial, p, -1.));
+    assert!(!editor.scroll_panel(&initial, b.min, -1.));
+    assert!(editor.scroll_panel(&initial, p, -1.));
     let moved = header(editor).ok_or("Scrolled beyond transform header")?;
     assert_eq!(first.min.y - moved.min.y, 32);
     let canvas = editor.paint(b.width(), b.height(), p);
     let track = canvas
-        .anchor(Action::DetailScroll)
+        .anchor(Action::ScrollBar(level_editor::Panel::Details))
         .ok_or("No scroll track")?;
     assert_eq!(
         track.min.y,
@@ -274,11 +275,11 @@ fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
         x: track.min.x,
         y: track.max.y - 1,
     };
-    assert!(canvas.at(end) == Some(Action::DetailScroll));
+    assert!(canvas.at(end) == Some(Action::ScrollBar(level_editor::Panel::Details)));
     let grab = editor
-        .begin_detail_scroll(&canvas, end)
+        .begin_panel_scroll(&canvas, level_editor::Panel::Details, end)
         .ok_or("Scroll capture failed")?;
-    editor.drag_detail_scroll(&canvas, b.max.y + 100, grab);
+    editor.drag_panel_scroll(&canvas, b.max.y + 100, grab);
     assert!(header(editor).is_none());
     let bottom = editor.paint(b.width(), b.height(), p);
     assert!(
@@ -286,7 +287,7 @@ fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
             .anchor(Action::DetailCategory(level_editor::EDetailCategory::Mesh))
             .is_some()
     );
-    editor.drag_detail_scroll(&canvas, 0, grab);
+    editor.drag_panel_scroll(&canvas, 0, grab);
     assert_eq!(header(editor), Some(first));
     Ok(())
 }
@@ -499,6 +500,84 @@ fn folder(id: u32, parent: u32, expanded: bool) -> FAssetData {
         .into(),
     });
     a
+}
+
+/// Toggle both headers and confirm that only siblings reorder, retaining their actor identities.
+fn sort_outliner() -> Result<(), String> {
+    use level_editor::EOutlinerColumn;
+    use ue_core::FIntPoint as Point;
+    let mut assets = vec![asset("/Game/Demo", "World"), folder(1, 0, true)];
+    for (id, label, parent) in [(1, "Cube10", 0), (2, "Cube2", 0), (3, "Child", 2)] {
+        let mut a = asset(
+            &format!("/Game/__ExternalActors__/Demo/A/{id}"),
+            "StaticMeshActor",
+        );
+        a.records.push(FAssetDataTagMap {
+            object_path: format!("/Game/Demo.Demo:PersistentLevel.{label}"),
+            class_path: "/Script/Engine.StaticMeshActor".into(),
+            tags: [("ActorMetaData".into(), description(id, parent, 1))].into(),
+        });
+        assets.push(a);
+    }
+    let mut e = SLevelEditor::new("Tree".into());
+    e.set_content(
+        "Demo".into(),
+        FAssetRegistry {
+            assets,
+            errors: vec![],
+        },
+        None,
+    );
+    e.execute(Action::Asset(0));
+    let index = |name: &str| {
+        e.world
+            .actors
+            .iter()
+            .position(|a| a.label == name)
+            .ok_or_else(|| format!("Missing {name}"))
+    };
+    let small = index("Cube2")?;
+    let large = index("Cube10")?;
+    let child = index("Child")?;
+    let canvas = |e: &SLevelEditor| e.paint(1920, 1080, Point { x: 0, y: 0 });
+    let order = |e: &SLevelEditor| -> Result<Vec<usize>, String> {
+        let ui = canvas(e);
+        let mut rows = Vec::new();
+        for id in [small, large, child] {
+            let rect = ui.anchor(Action::Select(id)).ok_or("Actor not displayed")?;
+            rows.push((rect.min.y, id));
+        }
+        rows.sort();
+        Ok(rows.into_iter().map(|(_, id)| id).collect())
+    };
+    let click = |e: &mut SLevelEditor, column| -> Result<(), String> {
+        let ui = canvas(e);
+        let action = Action::SortOutliner(column);
+        let header = ui.anchor(action).ok_or("Missing sortable column")?;
+        assert!(ui.at(header.min) == Some(action));
+        e.execute(action);
+        Ok(())
+    };
+    assert_eq!(
+        order(&e).map_err(|e| format!("Initial sort: {e}"))?,
+        [small, child, large]
+    );
+    click(&mut e, EOutlinerColumn::Label).map_err(|e| format!("Reverse: {e}"))?;
+    assert_eq!(
+        order(&e).map_err(|e| format!("Reversed sort: {e}"))?,
+        [large, small, child]
+    );
+    click(&mut e, EOutlinerColumn::Label).map_err(|e| format!("Restore: {e}"))?;
+    assert_eq!(
+        order(&e).map_err(|e| format!("Restored sort: {e}"))?,
+        [small, child, large]
+    );
+    click(&mut e, EOutlinerColumn::Type).map_err(|e| format!("Type: {e}"))?;
+    assert_eq!(
+        order(&e).map_err(|e| format!("Stable type sort: {e}"))?,
+        [small, child, large]
+    );
+    Ok(())
 }
 
 /// Exercise native folder metadata, collapsed branches, filtering and descendant visibility.

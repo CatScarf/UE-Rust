@@ -562,6 +562,7 @@ version = "0.1.0"
 dependencies = [
  "slate",
  "slate-core",
+ "ue-core",
  "ue-engine",
 ]
 

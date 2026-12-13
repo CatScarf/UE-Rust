@@ -3,6 +3,7 @@ name = "ue-core"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 autotests = false
 
 [lib]
@@ -10,6 +11,10 @@ path = "Public/Math/IntRect.rs"
 test = false
 doctest = false
 
+
+[dependencies]
+oodle-data-compression = { path = "../OodleDataCompression" }
+blake3 = { version = "1", features = ["pure"] }
 
 [lints]
 workspace = true

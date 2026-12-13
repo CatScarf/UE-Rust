@@ -1,7 +1,8 @@
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::Rect;
+use ue_engine::mesh::EMeshView;
 pub struct SDetailsView<'a> {
-    pub collision: Option<&'a ue_engine::mesh::FCollisionScene>,
+    pub geometry: Option<&'a ue_engine::mesh::FStaticMeshScene>,
     pub partition: Option<&'a ue_engine::partition::UWorldPartition>,
     pub asset: Option<&'a asset_registry::FAssetData>,
     pub actor: Option<(usize, &'a ue_engine::AActor)>,
@@ -80,15 +81,12 @@ impl SDetailsView<'_> {
                     14,
                     FG,
                 );
-                if let Some(scene) = self.collision {
+                if let Some(scene) = self.geometry {
                     let instances = scene.components.iter().flatten().count();
                     ui.draw.text(
                         x + 16,
                         y + 393,
-                        format!(
-                            "{instances} collision meshes    •    {} triangles",
-                            scene.triangles()
-                        ),
+                        format!("{instances} meshes    •    {} triangles", scene.triangles()),
                         14,
                         0x8ce0d5,
                     );
@@ -221,7 +219,7 @@ impl SDetailsView<'_> {
         ui.draw.text(x + 16, y + 80, &desc.class, 14, MUTED);
         ui.draw.fill(Rect::new(x, y + 95, right, y + 121), HEADER);
         ui.draw.text(x + 10, y + 113, "▾   World Transform", 14, FG);
-        let drawable = self.collision.map_or_else(
+        let drawable = self.geometry.map_or_else(
             || actor.size.iter().all(|&v| v > 0.),
             |c| c.components[index].is_some(),
         );
@@ -251,8 +249,12 @@ impl SDetailsView<'_> {
             }
         }
         ui.draw.fill(Rect::new(x, y + 198, right, y + 224), HEADER);
-        let label = if self.collision.is_some() {
-            "Collision"
+        let label = if let Some(s) = self.geometry {
+            if s.mode == EMeshView::Source {
+                "Source"
+            } else {
+                "Collision"
+            }
         } else if p.runtime_bounds {
             "Runtime"
         } else {
@@ -265,11 +267,20 @@ impl SDetailsView<'_> {
             14,
             FG,
         );
-        if let Some(scene) = self.collision {
+        if let Some(scene) = self.geometry {
             if let Some(mesh) = &scene.components[index] {
                 ui.draw.fill(Rect::new(x, y + 344, right, y + 370), HEADER);
-                ui.draw
-                    .text(x + 10, y + 362, "▾   Simple Collision", 14, FG);
+                ui.draw.text(
+                    x + 10,
+                    y + 362,
+                    if scene.mode == EMeshView::Source {
+                        "▾   Mesh Description"
+                    } else {
+                        "▾   Simple Collision"
+                    },
+                    14,
+                    FG,
+                );
                 ui.draw.text(x + 16, y + 395, &mesh.package, 14, FG);
                 ui.draw.text(
                     x + 16,
@@ -278,9 +289,18 @@ impl SDetailsView<'_> {
                     14,
                     0x8ce0d5,
                 );
+                if !mesh.slots.is_empty() {
+                    ui.draw.text(
+                        x + 16,
+                        y + 442,
+                        format!("Material slots    {}", mesh.slots.join(", ")),
+                        14,
+                        FG,
+                    );
+                }
             } else {
                 ui.draw
-                    .text(x + 16, y + 252, "No supported simple collision", 14, MUTED);
+                    .text(x + 16, y + 252, "No supported geometry", 14, MUTED);
                 return;
             }
         }

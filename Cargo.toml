@@ -3,12 +3,14 @@ members = [
     "Engine/Source/Programs/UnrealBuildTool",
     "Tests",
     "Engine/Source/Runtime/Core",
+    "Engine/Source/Runtime/OodleDataCompression",
     "Engine/Source/Runtime/ApplicationCore",
     "Engine/Source/Runtime/RHI",
     "Engine/Source/Runtime/SlateCore",
     "Engine/Source/Runtime/Slate",
     "Engine/Source/Runtime/SlateRHIRenderer",
     "Engine/Source/Runtime/Engine",
+    "Engine/Source/Runtime/MeshDescription",
     "Engine/Source/Editor/LevelEditor",
     "Engine/Source/Editor/UnrealEd",
     "Engine/Source/Editor/SceneOutliner",
@@ -32,6 +34,7 @@ debug = 1
 incremental = true
 
 [workspace.package]
+license = "MIT OR Apache-2.0"
 edition = "2024"
 publish = false
 

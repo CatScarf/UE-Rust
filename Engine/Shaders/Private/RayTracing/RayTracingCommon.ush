@@ -16,15 +16,16 @@ float HitBox(float3 origin, float3 invRay, uint id)
 }
 
 // Trace a two-sided triangle list after testing the instance bounds.
-float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float limit, out float3 normal)
+float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float limit, out float3 normal, out float2 uv)
 {
     normal = 0;
+    uv = 0;
     float entry = HitBox(origin,invRay,id);
-    uint2 range = (uint2)Scene[id+2].xy;
+    uint3 range = (uint3)Scene[id+2].xyz;
     if(range.y==0) return entry;
     if(entry>=limit || (entry<0 && any(abs(origin-Scene[id].xyz)>Scene[id+1].xyz))) return -1;
     float nearest = limit;
-    [loop] for(uint i=range.x; i<range.x+3*range.y; i+=3)
+    [loop] for(uint i=range.x; i<range.x+range.z*range.y; i+=range.z)
     {
         float3 a = Scene[i].xyz;
         float3 e1 = Scene[i+1].xyz;
@@ -42,6 +43,11 @@ float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float lim
         if(t>0.001 && t<nearest)
         {
             nearest=t;
+            if(range.z==5)
+            {
+                float4 ab=Scene[i+3];
+                uv=ab.xy*(1.0-u-v)+ab.zw*u+Scene[i+4].xy*v;
+            }
             normal=sign(det)*normalize(cross(e1,e2));
         }
     }

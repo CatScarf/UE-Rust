@@ -3,6 +3,7 @@ use level_editor::{Action, Canvas, Panel, SLevelEditor};
 use slate_core::Point;
 use slate_rhi_renderer::FSlateRHIRenderer;
 use std::{env, path::PathBuf};
+use ue_engine::mesh::EMeshView;
 
 #[derive(Default)]
 struct Options {
@@ -13,7 +14,7 @@ struct Options {
     actor: Option<String>,
     exit_after_frame: bool,
     diagnostic: bool,
-    collision: bool,
+    mode: Option<EMeshView>,
 }
 
 impl Options {
@@ -24,7 +25,10 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
-                "--collision" => options.collision = true,
+                "--collision" if options.mode.is_none() => {
+                    options.mode = Some(EMeshView::Collision)
+                }
+                "--source-mesh" if options.mode.is_none() => options.mode = Some(EMeshView::Source),
                 "--map" if options.map.is_none() => {
                     options.map = Some(args.next().ok_or("Missing map package")?)
                 }
@@ -94,12 +98,12 @@ impl EditorWindow {
                 .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
             tracing::info!(?path,count=editor.assets().len(),map=?editor.world.map_name,actors=editor.world.actors.len(),"Indexed project packages");
         }
-        if options.collision {
+        if let Some(mode) = options.mode {
             editor
-                .toggle_collision()
-                .map_err(|e| format!("Collision mode failed: {e}"))?;
-            if let Some(scene) = &editor.world.collision {
-                tracing::info!(triangles=scene.triangles(),unresolved=?scene.unresolved,"Loaded simple collision");
+                .toggle_mesh(mode)
+                .map_err(|e| format!("Geometry mode failed: {e}"))?;
+            if let Some(scene) = &editor.world.geometry {
+                tracing::info!(?mode,components=scene.components.iter().flatten().count(),triangles=scene.triangles(),unresolved=?scene.unresolved,"Loaded mesh geometry");
             }
         }
         if let Some(label) = &options.actor {

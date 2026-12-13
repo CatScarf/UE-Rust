@@ -3,6 +3,7 @@ name = "UnrealEditor"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 autotests = false
 
 [[bin]]
@@ -11,6 +12,7 @@ path = "Private/UnrealEdEngine.rs"
 test = false
 
 [dependencies]
+ue-engine = { path = "../../Runtime/Engine" }
 renderer = { path = "../../Runtime/Renderer" }
 application-core = { path = "../../Runtime/ApplicationCore" }
 slate-core = { path = "../../Runtime/SlateCore" }

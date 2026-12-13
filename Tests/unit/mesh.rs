@@ -1,0 +1,139 @@
+use core_uobject::trailer::FPackageTrailer;
+use ue_core::compressed::FCompressedBuffer;
+use ue_engine::mesh::FMeshDescription;
+
+/// Construct an independent match packet and a local package trailer.
+fn package() -> Vec<u8> {
+    let seed = b"abcdefgh";
+    let raw = seed.repeat(8);
+    let hash = blake3::hash(&raw);
+    let mut stream = vec![0x8c, 6, 0, 0, 25, 0x88, 0, 23];
+    stream.extend(seed);
+    stream.extend([0, 0, 0, 0, 0, 1, 60, 0, 0, 0, 0, 0, 1, 39, 128]);
+    let size = 68 + stream.len() as u64;
+    let mut buffer = vec![0xb7, 0x75, 0x63, 0x62, 0, 0, 0, 0, 3, 3, 3, 18, 0, 0, 0, 1];
+    buffer.extend(64u64.to_be_bytes());
+    buffer.extend(size.to_be_bytes());
+    buffer.extend(hash.as_bytes());
+    buffer.extend((stream.len() as u32).to_be_bytes());
+    let crc = FCompressedBuffer::header_crc(&buffer[8..]);
+    buffer[4..8].copy_from_slice(&crc.to_be_bytes());
+    buffer.extend(stream);
+    let mut bytes = 0xd1c43b2e80a5f697u64.to_le_bytes().to_vec();
+    bytes.extend(2u32.to_le_bytes());
+    bytes.extend(77u32.to_le_bytes());
+    bytes.extend(size.to_le_bytes());
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(&hash.as_bytes()[..20]);
+    bytes.extend(0u64.to_le_bytes());
+    bytes.extend(size.to_le_bytes());
+    bytes.extend(64u64.to_le_bytes());
+    bytes.extend([0; 5]);
+    bytes.extend(buffer);
+    bytes.extend(0x29bfca045138de76u64.to_le_bytes());
+    bytes.extend((size + 97).to_le_bytes());
+    bytes.extend(0x9e2a83c1u32.to_le_bytes());
+    bytes
+}
+
+/// Check the CRC independently, enforce the output cap and detect malformed packet data.
+pub fn compressed() {
+    assert_eq!(FCompressedBuffer::header_crc(b"123456789"), 0xcbf43926);
+    let mut file = package();
+    let Ok(entries) = FPackageTrailer::local_payloads(&file) else {
+        panic!("Valid trailer rejected")
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].decompress(64), Ok(b"abcdefgh".repeat(8)));
+    assert!(entries[0].decompress(63).is_err());
+    for cut in [8, 27, 76, 100, file.len() - 1] {
+        assert!(FPackageTrailer::local_payloads(&file[..cut]).is_err());
+    }
+    for i in [28, 48, 56, 64, 76, 81, 143] {
+        file[i] ^= 8;
+        assert!(FPackageTrailer::local_payloads(&file).is_err());
+        file[i] ^= 8;
+    }
+    for i in [145, 153, 168] {
+        file[i] ^= 1;
+        let Ok(list) = FPackageTrailer::local_payloads(&file) else {
+            panic!("Payload edit affected header")
+        };
+        assert!(list[0].decompress(64).is_err());
+        file[i] ^= 1;
+    }
+}
+
+/// Serialize test keys using the persistent string proxy representation.
+fn key(data: &mut Vec<u8>, name: &str) {
+    data.extend((name.len() as i32 + 1).to_le_bytes());
+    data.extend(name.as_bytes());
+    data.push(0);
+}
+
+/// Write a compact occupied element channel with a single attribute.
+fn channel(
+    data: &mut Vec<u8>,
+    group: &str,
+    field: &str,
+    n: u32,
+    kind: u32,
+    extent: u32,
+    values: &[u32],
+) {
+    key(data, group);
+    let stride = if kind == 1 { 12 } else { 4 };
+    key_fields(data, &[1, n, (1 << n) - 1, 0, n, 1]);
+    key(data, field);
+    key_fields(data, &[kind, extent, n, 1, extent, stride, n * extent]);
+    key_fields(data, values);
+    data.resize(data.len() + stride as usize + 4, 0);
+}
+
+/// Append scalar words to the test archive.
+fn key_fields(data: &mut Vec<u8>, values: &[u32]) {
+    for &v in values {
+        data.extend(v.to_le_bytes());
+    }
+}
+
+/// Validate corner remapping and reject an out-of-range instance ID.
+pub fn description() {
+    let mut data = 3u32.to_le_bytes().to_vec();
+    channel(
+        &mut data,
+        "Vertices",
+        "Position ",
+        3,
+        1,
+        1,
+        &[0, 0, 0, 1f32.to_bits(), 0, 0, 0, 1f32.to_bits(), 0],
+    );
+    channel(
+        &mut data,
+        "VertexInstances",
+        "VertexIndex",
+        3,
+        4,
+        1,
+        &[1, 2, 0],
+    );
+    channel(
+        &mut data,
+        "Triangles",
+        "VertexInstanceIndex",
+        1,
+        4,
+        3,
+        &[1, 0, 2],
+    );
+    let Ok(mesh) = FMeshDescription::read(&data) else {
+        panic!("Triangle rejected")
+    };
+    assert_eq!(mesh.triangles, [[2, 1, 0]]);
+    assert_eq!(mesh.positions[2], [0., 1., 0.]);
+    let n = data.len();
+    data[n - 12] = 3;
+    assert!(FMeshDescription::read(&data).is_err());
+    assert!(FMeshDescription::read(&data[..n - 13]).is_err());
+}

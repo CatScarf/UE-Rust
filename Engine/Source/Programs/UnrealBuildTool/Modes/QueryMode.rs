@@ -5,6 +5,46 @@ use ue_projects::FProjectDescriptor;
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
+    if args.get(1).is_some_and(|s| s == "--payloads") {
+        let bytes = std::fs::read(path).map_err(|e| format!("Package read failed: {e}"))?;
+        let package = core_uobject::package::FPackage::read(&bytes)
+            .map_err(|e| format!("Package header failed: {e}"))?;
+        let mut mesh_asset = false;
+        for export in package.exports.iter().filter(|e| e.asset) {
+            if package
+                .object(export.class)
+                .map_err(|e| format!("Asset class failed: {e}"))?
+                == "StaticMesh"
+            {
+                mesh_asset = true;
+            }
+        }
+        let buffers = core_uobject::trailer::FPackageTrailer::local_payloads(&bytes)
+            .map_err(|e| format!("Payload lookup failed: {e}"))?;
+        eprintln!("{} local payloads", buffers.len());
+        for (i, buffer) in buffers.iter().enumerate() {
+            let raw = buffer
+                .decompress(256 << 20)
+                .map_err(|e| format!("Payload {i} failed: {e}"))?;
+            if mesh_asset && buffers.len() == 1 {
+                let mesh = ue_engine::mesh::FMeshDescription::read(&raw)
+                    .map_err(|e| format!("Mesh payload {i} failed: {e}"))?;
+                eprintln!(
+                    "Mesh: {} vertices, {} triangles, {} UV faces, slots {:?}",
+                    mesh.positions.len(),
+                    mesh.triangles.len(),
+                    mesh.uv0.len(),
+                    mesh.materials
+                );
+            }
+            eprintln!(
+                "Payload {i}: {} verified bytes, compression {}",
+                raw.len(),
+                buffer.method
+            );
+        }
+        return Ok(());
+    }
     if args.get(1).is_some_and(|s| s == "--properties") {
         return properties(path).map_err(|e| format!("{} failed: {e}", path.display()));
     }
@@ -155,16 +195,18 @@ fn world(path: &Path, name: &str) -> crate::Outcome<()> {
         .map_err(|e| format!("Partition load failed: {e}"))?;
     let mounts = game_project_generation::UTemplateProjectDefs::read(path)
         .map_err(|e| format!("Mount lookup failed: {e}"))?;
-    let collision = ue_engine::mesh::FCollisionScene::load(&world, &registry.assets, |name| {
-        mounts.resolve(name)
-    })
-    .map_err(|e| format!("Collision view failed: {e}"))?;
-    eprintln!(
-        "Collision: {} components, {} triangles, unresolved {:?}",
-        collision.components.iter().flatten().count(),
-        collision.triangles(),
-        collision.unresolved
-    );
+    use ue_engine::mesh::{EMeshView, FStaticMeshScene};
+    for mode in [EMeshView::Collision, EMeshView::Source] {
+        let scene =
+            FStaticMeshScene::load(mode, &world, &registry.assets, |name| mounts.resolve(name))
+                .map_err(|e| format!("{mode:?} view failed: {e}"))?;
+        eprintln!(
+            "{mode:?}: {} components, {} triangles, unresolved {:?}",
+            scene.components.iter().flatten().count(),
+            scene.triangles(),
+            scene.unresolved
+        );
+    }
     for (a, &t) in world.actors.iter().zip(&world.transforms) {
         let bounds = a.editor.as_ref().map(|b| b.world_box(t));
         eprintln!(

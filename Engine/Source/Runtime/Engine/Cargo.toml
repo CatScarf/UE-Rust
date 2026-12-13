@@ -3,6 +3,7 @@ name = "ue-engine"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 autotests = false
 
 [lib]
@@ -12,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+mesh-description = { path = "../MeshDescription" }
 asset-registry = { path = "../AssetRegistry" }
 ue-core = { path = "../Core" }
 core-uobject = { path = "../CoreUObject" }

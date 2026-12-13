@@ -24,6 +24,27 @@ fn drag(editor: &mut SLevelEditor, start: Point, end: Point) -> Result<(), Strin
 /// Move a content tab between wells, switch siblings and verify picking after resize.
 pub fn run() -> Result<(), String> {
     let mut e = SLevelEditor::new("Headless".into());
+    let search = hit(&e, Point { x: 1550, y: 147 }).map_err(|e| format!("Outliner search: {e}"))?;
+    assert!(search == Action::OutlinerSearch);
+    e.execute(search);
+    for ch in "missing".chars() {
+        e.character(ch);
+    }
+    assert!(hit(&e, Point { x: 1550, y: 225 }).is_err());
+    assert!(e.search_key(27));
+    for ch in "cube box".chars() {
+        e.character(ch);
+    }
+    assert!(
+        hit(&e, Point { x: 1550, y: 225 }).map_err(|e| format!("Outliner result: {e}"))?
+            == Action::Select(1)
+    );
+    assert!(e.search_key(13));
+    assert_eq!(e.selected, Some(1));
+    e.execute(Action::ClearOutliner);
+    e.execute(Action::Collapse);
+    assert!(hit(&e, Point { x: 1550, y: 225 }).is_err());
+    e.execute(Action::Collapse);
     let initial = e.view(1920, 1080).rect;
     assert_eq!(initial, Rect::new(5, 100, 1461, 776));
     drag(&mut e, Point { x: 1463, y: 404 }, Point { x: 1263, y: 404 })

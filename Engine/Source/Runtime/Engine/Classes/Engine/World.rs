@@ -22,7 +22,7 @@ pub struct UWorld {
     pub actors: Vec<AActor>,
     serial: usize,
     pub partition: Option<partition::UWorldPartition>,
-    pub collision: Option<mesh::FCollisionScene>,
+    pub geometry: Option<mesh::FStaticMeshScene>,
     pub map_name: Option<String>,
 }
 
@@ -79,19 +79,26 @@ impl UWorld {
             }
         }
         partition.runtime_bounds = runtime;
-        self.collision = None;
+        self.geometry = None;
         self.actors = actors;
         self.hide_enclosure();
         Ok(())
     }
 
-    /// Display only decoded collision triangles with their own broad-phase extents.
-    pub fn show_collision(&mut self, scene: mesh::FCollisionScene) -> Result<(), String> {
+    /// Display only decoded triangles with their own broad-phase extents.
+    pub fn show_geometry(&mut self, scene: mesh::FStaticMeshScene) -> Result<(), String> {
         if self.partition.is_none() || scene.components.len() != self.actors.len() {
-            return Err("Collision rows do not match the current map".into());
+            return Err("Geometry rows do not match the current map".into());
         }
         if scene.triangles() == 0 {
-            return Err("No supported collision geometry was found for this map".into());
+            return Err(format!(
+                "No supported {:?} geometry. {}",
+                scene.mode,
+                scene
+                    .unresolved
+                    .first()
+                    .map_or("No mesh references", String::as_str)
+            ));
         }
         for (a, component) in self.actors.iter_mut().zip(&scene.components) {
             if let Some(shape) = component {
@@ -103,7 +110,7 @@ impl UWorld {
                 a.visible = false;
             }
         }
-        self.collision = Some(scene);
+        self.geometry = Some(scene);
         Ok(())
     }
 
@@ -128,7 +135,7 @@ impl UWorld {
 
     /// Test whether a row has geometry that can be displayed and picked.
     pub fn has_bounds(&self, index: usize) -> bool {
-        if let Some(scene) = &self.collision {
+        if let Some(scene) = &self.geometry {
             return scene.components.get(index).is_some_and(Option::is_some);
         }
         self.actors

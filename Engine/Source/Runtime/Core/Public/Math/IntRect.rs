@@ -2,6 +2,8 @@
 pub mod archive;
 #[path = "../../Private/Misc/Base64.rs"]
 pub mod base64;
+#[path = "../../Private/Compression/CompressedBuffer.rs"]
+pub mod compressed;
 #[path = "../../Private/Misc/ConfigCacheIni.rs"]
 pub mod config;
 #[path = "IntPoint.rs"]

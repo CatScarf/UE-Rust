@@ -1,6 +1,7 @@
 use super::{Action, Canvas, Panel, SLevelEditor};
 use slate::{ACCENT, FG, HEADER, MUTED, PANEL, RECESSED};
 use slate_core::Rect;
+use ue_engine::mesh::EMeshView;
 
 const MENUS: [(&str, i32); 6] = [
     ("File", 48),
@@ -115,20 +116,35 @@ impl SLevelEditor {
             );
             let toggle = Rect::new(585, 108, (right - 110).min(735), 135);
             ui.draw.fill(toggle, 0x262b30);
+            let mode = self.world.geometry.as_ref().map(|s| s.mode);
             ui.button(
                 toggle,
                 "Simple Collision",
                 Action::Collision,
-                self.world.collision.is_some(),
+                mode == Some(EMeshView::Collision),
             );
-            if let Some(scene) = &self.world.collision
-                && right >= 1040
+            if right >= 975 {
+                let source = Rect::new(741, 108, 860, 135);
+                ui.draw.fill(source, 0x262b30);
+                ui.button(
+                    source,
+                    "Source Mesh",
+                    Action::SourceMesh,
+                    mode == Some(EMeshView::Source),
+                );
+            }
+            if let Some(scene) = &self.world.geometry
+                && right >= 1190
             {
-                ui.draw.fill(Rect::new(741, 108, 929, 135), 0x262b30);
+                ui.draw.fill(Rect::new(866, 108, 1074, 135), 0x262b30);
                 ui.draw.text(
-                    752,
+                    877,
                     126,
-                    format!("{} triangles", scene.triangles()),
+                    format!(
+                        "{} meshes  /  {} tris",
+                        scene.components.iter().flatten().count(),
+                        scene.triangles()
+                    ),
                     14,
                     0x8ce0d5,
                 );
@@ -195,6 +211,12 @@ impl SLevelEditor {
                 ("Add Platform", Action::Spawn(2)),
             ],
             5 => &[],
+            8 if self.session.is_some() => &[
+                ("Source Mesh", Action::SourceMesh),
+                ("Simple Collision", Action::Collision),
+                ("Toggle Grid", Action::Grid),
+                ("Toggle Lighting", Action::Lighting),
+            ],
             _ => &[
                 ("Toggle Grid", Action::Grid),
                 ("Toggle Lighting", Action::Lighting),
@@ -238,7 +260,14 @@ impl SLevelEditor {
             ui.draw.text(184, y + 20, error, 13, 0xff9966);
             return;
         }
-        let mode = if self.world.collision.is_some() {
+        let mode = if self
+            .world
+            .geometry
+            .as_ref()
+            .is_some_and(|s| s.mode == EMeshView::Source)
+        {
+            "Source geometry    •    UV0 checker    •    F to frame"
+        } else if self.world.geometry.is_some() {
             "Simple collision    •    F to frame selection"
         } else if self.session.is_some() {
             "Read-only bounds    •    F to frame selection"

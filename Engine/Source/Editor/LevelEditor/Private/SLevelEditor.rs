@@ -8,7 +8,7 @@ mod viewport;
 
 use slate::{BACKGROUND, SCanvas};
 use slate_core::{Point, Rect};
-use ue_engine::UWorld;
+use ue_engine::{UWorld, mesh::EMeshView};
 use viewport::Camera;
 
 pub type Canvas = SCanvas<Action>;
@@ -17,6 +17,10 @@ pub type Canvas = SCanvas<Action>;
 pub enum Action {
     Search,
     ClearSearch,
+    OutlinerSearch,
+    ClearOutliner,
+    Collapse,
+    DrawableOnly,
     Tab(Panel),
     Close(Panel),
     Resize(usize),
@@ -43,6 +47,7 @@ pub enum Action {
     Minimize,
     DragWindow,
     ReturnToLevel,
+    SourceMesh,
     Collision,
     SwitchBounds,
     FrameSelection,
@@ -78,6 +83,9 @@ pub struct SLevelEditor {
     shapes: bool,
     filtered: Vec<usize>,
     search: slate::SSearchBox,
+    actor_search: slate::SSearchBox,
+    collapsed: bool,
+    drawable_only: bool,
 }
 
 impl SLevelEditor {
@@ -102,6 +110,9 @@ impl SLevelEditor {
             shapes: true,
             filtered: Vec::new(),
             search: Default::default(),
+            actor_search: Default::default(),
+            collapsed: false,
+            drawable_only: false,
         }
     }
 
@@ -244,26 +255,27 @@ impl SLevelEditor {
         Ok(())
     }
 
-    /// Load native collision geometry or return to the previous descriptor view.
-    pub fn toggle_collision(&mut self) -> Result<(), String> {
+    /// Load native source or collision geometry or return to the previous descriptor view.
+    pub fn toggle_mesh(&mut self, mode: EMeshView) -> Result<(), String> {
         let partition = self
             .world
             .partition
             .as_ref()
             .ok_or("Open a World Partition map first")?;
-        if self.world.collision.is_some() {
+        if self.world.geometry.as_ref().is_some_and(|s| s.mode == mode) {
             self.world
                 .set_runtime_bounds(partition.runtime_bounds)
                 .map_err(|e| format!("Failed to restore bounds: {e}"))?;
         } else {
             let mounts = self.mounts.as_ref().ok_or("No project content mounts")?;
-            let scene = ue_engine::mesh::FCollisionScene::load(partition, self.assets(), |name| {
-                mounts.resolve(name)
-            })
-            .map_err(|e| format!("Failed to resolve collision geometry: {e}"))?;
+            let scene =
+                ue_engine::mesh::FStaticMeshScene::load(mode, partition, self.assets(), |name| {
+                    mounts.resolve(name)
+                })
+                .map_err(|e| format!("Failed to resolve geometry: {e}"))?;
             self.world
-                .show_collision(scene)
-                .map_err(|e| format!("Collision visualization failed: {e}"))?;
+                .show_geometry(scene)
+                .map_err(|e| format!("Geometry visualization failed: {e}"))?;
         }
         self.reset_view();
         Ok(())
@@ -298,10 +310,25 @@ impl SLevelEditor {
     pub fn select_actor(&mut self, actor: Option<usize>) {
         self.asset = None;
         self.selected = actor.filter(|&i| i < self.world.actors.len());
-        if let Some(i) = self.selected
-            && !(self.scroll..self.scroll + 6).contains(&i)
-        {
-            self.scroll = i.saturating_sub(2);
+        if let Some(i) = self.selected {
+            let row = self.outliner().rows().iter().position(|&id| id == i);
+            if let Some(row) = row
+                && !(self.scroll..self.scroll + 6).contains(&row)
+            {
+                self.scroll = row.saturating_sub(2);
+            }
+        }
+    }
+
+    /// Share the same filtered order between selection, scrolling and paint.
+    fn outliner(&self) -> scene_outliner::SSceneOutliner<'_> {
+        scene_outliner::SSceneOutliner {
+            world: &self.world,
+            selected: self.selected,
+            scroll: self.scroll,
+            search: &self.actor_search,
+            collapsed: self.collapsed,
+            drawable_only: self.drawable_only,
         }
     }
 
@@ -316,10 +343,25 @@ impl SLevelEditor {
         if self.search.insert(ch) {
             self.refilter();
         }
+        if self.actor_search.insert(ch) {
+            self.scroll = 0;
+            self.collapsed = false;
+        }
     }
 
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
+        if self.actor_search.focused {
+            if self.actor_search.key(key) {
+                self.scroll = 0;
+            }
+            if key == 13
+                && let Some(&i) = self.outliner().rows().first()
+            {
+                self.select_actor(Some(i));
+            }
+            return true;
+        }
         if !self.search.focused {
             return false;
         }
@@ -332,6 +374,7 @@ impl SLevelEditor {
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
         self.search.focused = false;
+        self.actor_search.focused = false;
     }
 
     /// Resolve commands against the current selection and scene.
@@ -355,6 +398,19 @@ impl SLevelEditor {
         }
         let row = self.selected;
         match action {
+            Action::Collapse => self.collapsed = !self.collapsed,
+            Action::DrawableOnly => {
+                self.drawable_only = !self.drawable_only;
+                self.scroll = 0;
+            }
+            Action::OutlinerSearch | Action::ClearOutliner => {
+                self.actor_search.focused = !self.preview
+                    && (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Outliner));
+                if action == Action::ClearOutliner {
+                    self.actor_search.clear();
+                    self.scroll = 0;
+                }
+            }
             Action::Search | Action::ClearSearch => {
                 self.search.focused = !self.shapes
                     && !self.preview
@@ -377,8 +433,13 @@ impl SLevelEditor {
                 }
             }
             Action::ReturnToLevel => self.restore(),
+            Action::SourceMesh => {
+                if let Err(e) = self.toggle_mesh(EMeshView::Source) {
+                    self.error = Some(e);
+                }
+            }
             Action::Collision => {
-                if let Err(e) = self.toggle_collision() {
+                if let Err(e) = self.toggle_mesh(EMeshView::Collision) {
                     self.error = Some(e);
                 }
             }
@@ -386,7 +447,7 @@ impl SLevelEditor {
                 if let Some(p) = &self.world.partition {
                     match self
                         .world
-                        .set_runtime_bounds(if self.world.collision.is_some() {
+                        .set_runtime_bounds(if self.world.geometry.is_some() {
                             p.runtime_bounds
                         } else {
                             !p.runtime_bounds
@@ -470,7 +531,7 @@ impl SLevelEditor {
                 self.scroll = self
                     .scroll
                     .saturating_add_signed(delta as isize)
-                    .min(self.world.actors.len().saturating_sub(1))
+                    .min(self.outliner().rows().len().saturating_sub(1))
             }
             Action::Axis(_)
             | Action::Dismiss
@@ -562,20 +623,21 @@ impl SLevelEditor {
         self.toolbar(&mut ui, width, rect.max.x + 4);
         for (i, &r) in g.wells.iter().enumerate() {
             match self.layout.tabs.active(i) {
-                Some(Panel::Outliner) => scene_outliner::SSceneOutliner {
-                    world: &self.world,
-                    selected: self.selected,
-                    scroll: self.scroll,
-                }
-                .paint(
+                Some(Panel::Outliner) => self.outliner().paint(
                     &mut ui,
                     r,
                     Action::Select,
                     Action::Toggle,
                     Action::OutlinerScroll,
+                    [
+                        Action::OutlinerSearch,
+                        Action::ClearOutliner,
+                        Action::Collapse,
+                        Action::DrawableOnly,
+                    ],
                 ),
                 Some(Panel::Details) => property_editor::SDetailsView {
-                    collision: self.world.collision.as_ref(),
+                    geometry: self.world.geometry.as_ref(),
                     partition: self.world.partition.as_ref(),
                     asset: self.asset.and_then(|i| self.assets().get(i)),
                     actor: self.selected.map(|i| (i, &self.world.actors[i])),

@@ -17,12 +17,14 @@ float3 TraceScene(float2 pixel)
     uint end = 5 + 3*(uint)Scene[4].x;
     uint hit = 0;
     float3 faceNormal = 0;
+    float2 uv = 0;
     float depth = 1e9;
     for(uint i=5; i<end; i+=3)
     {
         float3 candidate;
-        float t = TraceInstance(origin,ray,invRay,i,depth,candidate);
-        if(t>0 && t<depth) { hit=i; depth=t; faceNormal=candidate; }
+        float2 texcoord;
+        float t = TraceInstance(origin,ray,invRay,i,depth,candidate,texcoord);
+        if(t>0 && t<depth) { hit=i; depth=t; faceNormal=candidate; uv=texcoord; }
     }
     if(hit==0) return Sky(ray);
     float3 p = origin+depth*ray;
@@ -36,7 +38,14 @@ float3 TraceScene(float2 pixel)
     float footprint = max(0.01,depth/Scene[0].w);
     if(!mesh && Scene[hit].w>0.5 && edge<footprint*1.65) return float3(1.0,0.55,0.035);
     float3 albedo = mesh ? float3(0.38,0.76,0.79) : float3(0.80,0.82,0.85);
-    if(size.w>0.5)
+    if(Scene[hit+2].z==5)
+    {
+        float2 cell=floor(uv*8.0);
+        float tile=frac((cell.x+cell.y)*0.5)*2;
+        albedo=lerp(float3(0.38,0.41,0.46),float3(0.74,0.78,0.84),tile);
+        if(Scene[hit].w>0.5)albedo*=float3(1.4,0.84,0.18);
+    }
+    else if(size.w>0.5)
     {
         float2 cell = floor(local.xy/100.0);
         float checker = frac((cell.x+cell.y)*0.5);
@@ -47,7 +56,7 @@ float3 TraceScene(float2 pixel)
             albedo *= 0.78+0.22*smoothstep(0.1,0.95,min(lines.x,lines.y)/footprint);
         }
     }
-    if(mesh && Scene[hit].w>0.5) albedo=float3(1,0.61,0.12);
+    if(mesh && Scene[hit].w>0.5 && Scene[hit+2].z!=5) albedo=float3(1,0.61,0.12);
     if(Scene[3].w<0.5) return albedo;
     float3 light = normalize(float3(-0.85,-0.35,1.0));
     float occlusion = 1;
@@ -56,7 +65,8 @@ float3 TraceScene(float2 pixel)
     {
         if(j==hit)continue;
         float3 shadowNormal;
-        if(TraceInstance(p+normal*0.025,light,1.0/light,j,1e9,shadowNormal)>0)visibility=0;
+        float2 shadowUV;
+        if(TraceInstance(p+normal*0.025,light,1.0/light,j,1e9,shadowNormal,shadowUV)>0)visibility=0;
         float3 separation = max(abs(p-Scene[j].xyz)-Scene[j+1].xyz,0.0);
         occlusion = min(occlusion,1.0-0.34*exp(-length(separation)*0.07));
     }

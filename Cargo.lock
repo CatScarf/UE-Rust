@@ -15,6 +15,7 @@ dependencies = [
  "slate-rhi-renderer",
  "tracing",
  "tracing-subscriber",
+ "ue-engine",
 ]
 
 [[package]]
@@ -228,6 +229,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "mesh-description"
+version = "0.1.0"
+dependencies = [
+ "ue-core",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -261,6 +269,10 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "oodle-data-compression"
+version = "0.1.0"
 
 [[package]]
 name = "pin-project-lite"
@@ -555,6 +567,10 @@ dependencies = [
 [[package]]
 name = "ue-core"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "oodle-data-compression",
+]
 
 [[package]]
 name = "ue-engine"
@@ -562,6 +578,7 @@ version = "0.1.0"
 dependencies = [
  "asset-registry",
  "core-uobject",
+ "mesh-description",
  "ue-core",
 ]
 

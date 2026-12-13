@@ -11,8 +11,8 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | `ConfigCacheIni` (`.ini`) | 4.0% | Basic INI hierarchy reading and path resolution implemented |
 | | UHT Reflection Codegen (`codegen`) | 1.0% | Minimal actor schema export implemented; full reflection codegen pending |
 | | UAT / Cook / Pak / IoStore | 0.0% | Not started |
-| Core Runtime & Native Assets | `Core` | 0.5% | Basic math, `FArchive`, `Base64`, thumbnails implemented; full containers/TaskGraph/HAL pending |
-| | `CoreUObject` | 1.0% | Package summary, `ObjectResource`, `PropertyTag`, and `SavePackage2` basics; full `UObject` graph & GC pending |
+| Core Runtime & Native Assets | `Core` | 0.6% | Basic math, archives, Base64, thumbnails and compressed buffer verification |
+| | `CoreUObject` | 1.1% | Package tables, property tags, local trailer payloads and save-as operations |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 3.5% | Native Win32 window, DPI handling, mouse capture, keyboard and UTF-16 character input |
@@ -21,8 +21,8 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.5% | Windows SDK DXC compiling `.usf`/`.ush` shaders; full preprocessor/permutations/DDC pending |
 | | `RenderCore` | 0.5% | Minimal `GlobalShader`, `VertexFactory`, and parameter structs; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.2% | Analytic boxes, collision triangles, and directional shadows; deferred/PBR/post-processing pending |
-| | Static/Skeletal Render Geometry & Textures | 0.0% | Not started (viewport currently renders simple collision geometry) |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.3% | Source and collision triangles, UV interpolation, analytic boxes and directional shadows |
+| | Static/Skeletal Render Geometry & Textures | 0.2% | Dense static mesh source data, corner UVs, slot names and a UV checker for supported Kraken packets |
 | | Material Graph & Material Compilation | 0.0% | Not started |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.0% | Not started |
 | | **Nanite** | 0.0% | Not started |
@@ -30,7 +30,7 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 2.5% | GDI glyph cache, canvas, buttons, tab stacks, splitters and a Unicode search box |
 | | `LevelEditor` + `UnrealEd` | 3.0% | 3D viewport, picking, axis drag, three resizable dock wells, tab grouping and layout reset |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 3.5% | Multi-row native thumbnail grid, name/path/class search, dockable Outliner and Details |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.0% | Searchable native asset grid, actor search and visibility filters, dockable inspectors and mesh details |
 | | Dedicated Asset Editors (Material / BP / Anim) | 0.0% | Not started |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
 | | **Blueprint VM / Kismet** | 0.0% | Not started |
@@ -40,4 +40,4 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 68 engine source files / 8,337 lines across Rust and HLSL, with live D3D12 project inspection and dockable panels |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 73 engine source files / 9,501 lines across Rust and HLSL, with partial source geometry inspection in TP_FirstPersonBP |

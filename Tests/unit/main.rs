@@ -1,4 +1,5 @@
 mod collision;
+mod mesh;
 use std::time::{Duration, Instant};
 use ubt::{Mode, Suite, Target, audit, test_mode};
 
@@ -146,6 +147,8 @@ fn main() -> Result<(), String> {
     check("typed properties", collision::tags).map_err(|e| format!("Property headers: {e}"))?;
     check("collision surfaces", collision::shapes)
         .map_err(|e| format!("Collision geometry: {e}"))?;
+    check("compressed payload", mesh::compressed).map_err(|e| format!("Compressed buffer: {e}"))?;
+    check("mesh description", mesh::description).map_err(|e| format!("Mesh description: {e}"))?;
     check("template packs", collision::packs).map_err(|e| format!("Content roots: {e}"))?;
     check("time limits", || {
         for limit in [Duration::from_millis(10), Duration::from_secs(5)] {

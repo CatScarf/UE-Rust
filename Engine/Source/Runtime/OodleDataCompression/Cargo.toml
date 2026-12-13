@@ -1,0 +1,15 @@
+[package]
+name = "oodle-data-compression"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Sdks/2.9.16/src/oodle2/core/newlz.rs"
+test = false
+doctest = false
+
+[lints]
+workspace = true

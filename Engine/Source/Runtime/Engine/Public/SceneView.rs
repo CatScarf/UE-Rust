@@ -96,7 +96,7 @@ impl FSceneView {
         (near > 0.001 && near <= far).then_some(near)
     }
 
-    /// Intersect one two-sided collision triangle with the same barycentric test as the shader.
+    /// Intersect one two-sided triangle with the same barycentric test as the shader.
     pub fn triangle(origin: [f32; 3], ray: [f32; 3], face: crate::mesh::Triangle) -> Option<f32> {
         let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
         let cross = |a: [f32; 3], b: [f32; 3]| {
@@ -130,7 +130,7 @@ impl FSceneView {
         let x = (point.x as f32 + 0.5 - self.center[0]) / self.focal;
         let y = (self.center[1] - point.y as f32 - 0.5) / self.focal;
         let ray = std::array::from_fn(|i| self.forward[i] + x * self.right[i] + y * self.up[i]);
-        if let Some(scene) = &world.collision {
+        if let Some(scene) = &world.geometry {
             return scene
                 .components
                 .iter()

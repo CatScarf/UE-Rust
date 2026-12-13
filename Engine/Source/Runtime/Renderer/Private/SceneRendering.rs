@@ -22,7 +22,7 @@ impl FSceneRenderer {
         let mut offset = 5 + count * 3;
         data.push(
             [count as f32, f32::from(view.grid), width as f32],
-            f32::from(world.collision.is_some()),
+            f32::from(world.geometry.is_some()),
         );
         for (i, actor) in visible.clone() {
             data.push(actor.location, f32::from(view.selected == Some(i)));
@@ -30,32 +30,38 @@ impl FSceneRenderer {
                 actor.size.map(|v| v * 0.5),
                 f32::from(actor.label.starts_with("Floor")),
             );
-            let n = if let Some(scene) = &world.collision {
-                scene
+            let (n, stride) = if let Some(scene) = &world.geometry {
+                let c = scene
                     .components
                     .get(i)
                     .and_then(Option::as_ref)
-                    .ok_or_else(|| format!("Missing geometry for row {i}"))?
-                    .faces
-                    .len()
+                    .ok_or_else(|| format!("Missing geometry for row {i}"))?;
+                if !c.uv0.is_empty() && c.uv0.len() != c.faces.len() {
+                    return Err(format!("UV count mismatch on row {i}"));
+                }
+                (c.faces.len(), if c.uv0.is_empty() { 3 } else { 5 })
             } else {
-                0
+                (0, 3)
             };
-            if offset + n * 3 > 16_777_216 {
+            if offset + n * stride > 16_777_216 {
                 return Err("Scene exceeds exact shader address range".into());
             }
-            data.push([offset as f32, n as f32, 0.], 0.);
-            offset += 3 * n;
+            data.push([offset as f32, n as f32, stride as f32], 0.);
+            offset += stride * n;
         }
-        if let Some(scene) = &world.collision {
+        if let Some(scene) = &world.geometry {
             for (i, _) in visible {
                 let component = scene.components[i]
                     .as_ref()
-                    .ok_or("Missing collision component")?;
-                for &[a, b, c] in &component.faces {
+                    .ok_or("Missing mesh component")?;
+                for (face, &[a, b, c]) in component.faces.iter().enumerate() {
                     data.push(a, 0.);
                     data.push(std::array::from_fn(|axis| b[axis] - a[axis]), 0.);
                     data.push(std::array::from_fn(|axis| c[axis] - a[axis]), 0.);
+                    if let Some([p, q, r]) = component.uv0.get(face) {
+                        data.push([p[0], p[1], q[0]], q[1]);
+                        data.push([r[0], r[1], 0.], 0.);
+                    }
                 }
             }
         }

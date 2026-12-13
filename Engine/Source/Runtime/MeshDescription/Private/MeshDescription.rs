@@ -1,0 +1,159 @@
+#[path = "MeshAttributeArray.rs"]
+mod attributes;
+use attributes::Attribute;
+use std::collections::BTreeMap;
+use ue_core::archive::FArchive;
+
+struct Elements<'a> {
+    count: usize,
+    attrs: BTreeMap<String, Attribute<'a>>,
+}
+
+impl<'a> Elements<'a> {
+    /// Check the element occupancy mask before loading its fixed-width attributes.
+    fn read(ar: &mut FArchive<'a>) -> Result<Self, String> {
+        let count = ar
+            .count("capacity")
+            .map_err(|e| format!("Element capacity failed: {e}"))?;
+        let bits = ar
+            .take(4 * count.div_ceil(32))
+            .map_err(|e| format!("Element bitmap failed: {e}"))?;
+        let holes = ar
+            .count("holes")
+            .map_err(|e| format!("Hole count failed: {e}"))?;
+        let rows = ar
+            .count("rows")
+            .map_err(|e| format!("Row count failed: {e}"))?;
+        if holes != 0
+            || count != rows
+            || count > 4_000_000
+            || bits.iter().map(|b| b.count_ones() as usize).sum::<usize>() != count
+        {
+            return Err(format!(
+                "Unsupported sparse or invalid element array of {count} rows"
+            ));
+        }
+        let fields = ar
+            .count("attributes")
+            .map_err(|e| format!("Attribute count failed: {e}"))?;
+        let mut attrs = BTreeMap::new();
+        for _ in 0..fields {
+            let name = ar
+                .string()
+                .map_err(|e| format!("Attribute key failed: {e}"))?;
+            let attr =
+                Attribute::read(ar, count).map_err(|e| format!("Attribute {name} failed: {e}"))?;
+            if attrs.insert(name, attr).is_some() {
+                return Err("Duplicate mesh attribute".into());
+            }
+        }
+        Ok(Self { count, attrs })
+    }
+
+    /// Require a named field from the serialized element map.
+    fn field(&self, name: &str) -> Result<&Attribute<'a>, String> {
+        self.attrs
+            .get(name)
+            .ok_or_else(|| format!("Missing mesh attribute {name}"))
+    }
+}
+
+pub struct FMeshDescription {
+    pub positions: Vec<[f32; 3]>,
+    pub triangles: Vec<[usize; 3]>,
+    pub uv0: Vec<[[f32; 2]; 3]>,
+    pub materials: Vec<String>,
+}
+
+impl FMeshDescription {
+    /// Read modern dense element maps and resolve vertex instances to indexed triangles.
+    pub fn read(raw: &[u8]) -> Result<Self, String> {
+        let mut ar = FArchive::new(raw);
+        let groups = ar
+            .count("element types")
+            .map_err(|e| format!("Element map failed: {e}"))?;
+        let mut data = BTreeMap::new();
+        for _ in 0..groups {
+            let key = ar
+                .string()
+                .map_err(|e| format!("Element key failed: {e}"))?;
+            let n = ar
+                .count("channels")
+                .map_err(|e| format!("{key} channel count failed: {e}"))?;
+            for i in 0..n {
+                let e = Elements::read(&mut ar)
+                    .map_err(|e| format!("{key} channel {i} failed: {e}"))?;
+                if i == 0 && data.insert(key.clone(), e).is_some() {
+                    return Err(format!("Duplicate element {key}"));
+                }
+            }
+        }
+        if ar.position != raw.len() {
+            return Err(format!("Trailing mesh bytes: {}", raw.len() - ar.position));
+        }
+        let vertices = data.get("Vertices").ok_or("Missing Vertices")?;
+        let instances = data
+            .get("VertexInstances")
+            .ok_or("Missing VertexInstances")?;
+        let faces = data.get("Triangles").ok_or("Missing Triangles")?;
+        let position = vertices
+            .field("Position ")
+            .map_err(|e| format!("Vertex positions failed: {e}"))?;
+        let vertex = instances
+            .field("VertexIndex")
+            .map_err(|e| format!("Vertex references failed: {e}"))?;
+        let uv = instances
+            .attrs
+            .get("TextureCoordinate")
+            .filter(|a| a.first.is_some());
+        let corners = faces
+            .field("VertexInstanceIndex")
+            .map_err(|e| format!("Triangle references failed: {e}"))?;
+        let mut positions = Vec::new();
+        for i in 0..vertices.count {
+            positions.push(
+                position
+                    .vector::<3>(1, i)
+                    .map_err(|e| format!("Position {i} failed: {e}"))?,
+            );
+        }
+        let mut triangles = Vec::new();
+        let mut uv0 = Vec::new();
+        for i in 0..faces.count {
+            let row = corners
+                .row::<12>(4, 3, i)
+                .map_err(|e| format!("Triangle {i} failed: {e}"))?;
+            let mut indices = [0; 3];
+            let mut tex = [[0.; 2]; 3];
+            for (j, word) in row.as_chunks::<4>().0.iter().enumerate() {
+                let index = u32::from_le_bytes(*word) as usize;
+                let value = vertex
+                    .row::<4>(4, 1, index)
+                    .map_err(|e| format!("Triangle {i} corner {j} failed: {e}"))?;
+                indices[j] = u32::from_le_bytes(value) as usize;
+                if indices[j] >= positions.len() {
+                    return Err(format!("Triangle {i} references a missing vertex"));
+                }
+                if let Some(channel) = uv {
+                    tex[j] = channel
+                        .vector::<2>(2, index)
+                        .map_err(|e| format!("UV {index} failed: {e}"))?;
+                }
+            }
+            triangles.push(indices);
+            if uv.is_some() {
+                uv0.push(tex);
+            }
+        }
+        let materials = data
+            .remove("PolygonGroups")
+            .and_then(|mut g| g.attrs.remove("ImportedMaterialSlotName"))
+            .map_or_else(Vec::new, |attr| attr.names);
+        Ok(Self {
+            positions,
+            triangles,
+            uv0,
+            materials,
+        })
+    }
+}

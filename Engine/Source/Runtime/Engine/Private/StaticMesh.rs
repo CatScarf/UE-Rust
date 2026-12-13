@@ -1,18 +1,95 @@
 use crate::{body::UBodySetup, component::UStaticMeshComponent, partition::UWorldPartition};
 use asset_registry::FAssetData;
+pub use mesh_description::FMeshDescription;
 use std::{array, collections::BTreeMap, fs, path::PathBuf};
 use ue_core::transform::FTransform;
 
 pub type Triangle = [[f32; 3]; 3];
 
-pub struct FStaticMeshCollision {
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub enum EMeshView {
+    Collision,
+    Source,
+}
+
+enum Geometry {
+    Collision(UBodySetup),
+    Source(FMeshDescription),
+}
+
+impl Geometry {
+    /// Decode the single local source model supported by the mesh inspector.
+    fn source(bytes: &[u8]) -> Result<Self, String> {
+        let buffers = core_uobject::trailer::FPackageTrailer::local_payloads(bytes)
+            .map_err(|e| format!("Source lookup failed: {e}"))?;
+        let [buffer] = buffers.as_slice() else {
+            return Err(format!(
+                "Expected one source payload, got {}",
+                buffers.len()
+            ));
+        };
+        let raw = buffer
+            .decompress(256 << 20)
+            .map_err(|e| format!("Source decompression failed: {e}"))?;
+        FMeshDescription::read(&raw)
+            .map(Self::Source)
+            .map_err(|e| format!("MeshDescription failed: {e}"))
+    }
+}
+
+pub struct FStaticMeshInstance {
+    pub uv0: Vec<[[f32; 2]; 3]>,
+    pub slots: Vec<String>,
     pub package: String,
     pub center: [f32; 3],
     pub size: [f32; 3],
     pub faces: Vec<Triangle>,
 }
 
-impl FStaticMeshCollision {
+impl FStaticMeshInstance {
+    /// Transform source vertices while retaining UV seams at triangle corners.
+    pub fn source(package: String, mesh: &FMeshDescription, t: FTransform) -> Result<Self, String> {
+        if mesh.triangles.is_empty()
+            || (!mesh.uv0.is_empty() && mesh.uv0.len() != mesh.triangles.len())
+        {
+            return Err("Invalid source mesh channel counts".into());
+        }
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        let mut points = Vec::with_capacity(mesh.positions.len());
+        for p in &mesh.positions {
+            let v = t.position(p.map(f64::from)).map(|x| x as f32);
+            if !v.iter().all(|x| x.is_finite()) {
+                return Err(format!("Source position overflow in {package}"));
+            }
+            points.push(v);
+        }
+        let mut faces = Vec::with_capacity(mesh.triangles.len());
+        for &face in &mesh.triangles {
+            if face.iter().any(|&i| i >= points.len()) {
+                return Err(format!("Invalid source triangle in {package}"));
+            }
+            let tri = face.map(|i| points[i]);
+            for p in tri {
+                for k in 0..3 {
+                    low[k] = low[k].min(p[k]);
+                    high[k] = high[k].max(p[k]);
+                }
+            }
+            faces.push(tri);
+        }
+        let center = array::from_fn(|i| low[i] * 0.5 + high[i] * 0.5);
+        let size = array::from_fn(|i| high[i] - low[i]);
+        Ok(Self {
+            package,
+            center,
+            size,
+            faces,
+            uv0: mesh.uv0.clone(),
+            slots: mesh.materials.clone(),
+        })
+    }
+
     /// Expand native indexed triangles into a world-space collision view.
     pub fn build(
         package: String,
@@ -52,18 +129,22 @@ impl FStaticMeshCollision {
             center,
             size,
             faces,
+            uv0: Vec::new(),
+            slots: Vec::new(),
         }))
     }
 }
 
-pub struct FCollisionScene {
-    pub components: Vec<Option<FStaticMeshCollision>>,
+pub struct FStaticMeshScene {
+    pub mode: EMeshView,
+    pub components: Vec<Option<FStaticMeshInstance>>,
     pub unresolved: Vec<String>,
 }
 
-impl FCollisionScene {
-    /// Resolve static mesh components once per actor and body setups once per package.
+impl FStaticMeshScene {
+    /// Resolve static mesh components once per actor and geometry once per package.
     pub fn load(
+        mode: EMeshView,
         world: &UWorldPartition,
         assets: &[FAssetData],
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
@@ -106,22 +187,45 @@ impl FCollisionScene {
                             package.summary.name
                         ));
                     }
-                    UBodySetup::read(&bytes, &package)
-                        .map_err(|e| format!("{name} collision failed: {e}"))?
+                    match mode {
+                        EMeshView::Collision => {
+                            let body = UBodySetup::read(&bytes, &package)
+                                .map_err(|e| format!("{name} collision failed: {e}"))?;
+                            if body.hulls.is_empty() {
+                                unresolved.push(name.clone());
+                                None
+                            } else {
+                                Some(Geometry::Collision(body))
+                            }
+                        }
+                        EMeshView::Source => match Geometry::source(&bytes) {
+                            Ok(model) => Some(model),
+                            Err(e) => {
+                                unresolved.push(format!("{name}: {e}"));
+                                None
+                            }
+                        },
+                    }
                 } else {
-                    UBodySetup::default()
-                };
-                if body.hulls.is_empty() {
                     unresolved.push(name.clone());
-                }
+                    None
+                };
                 cache.insert(name.clone(), body);
             }
-            let body = cache.get(&name).ok_or("Missing body setup cache entry")?;
+            let Some(model) = cache.get(&name).ok_or("Missing mesh cache entry")? else {
+                continue;
+            };
             let transform = world.transforms.get(i).ok_or("Missing actor transform")?;
-            components[i] = FStaticMeshCollision::build(name, body, *transform)
-                .map_err(|e| format!("{} geometry failed: {e}", a.label))?;
+            components[i] = match model {
+                Geometry::Collision(body) => FStaticMeshInstance::build(name, body, *transform),
+                Geometry::Source(mesh) => {
+                    FStaticMeshInstance::source(name, mesh, *transform).map(Some)
+                }
+            }
+            .map_err(|e| format!("{} geometry failed: {e}", a.label))?;
         }
         Ok(Self {
+            mode,
             components,
             unresolved,
         })

@@ -135,7 +135,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     use ue_engine::{
         body::UBodySetup,
         box_elem::FKBoxElem,
-        mesh::{FCollisionScene, FStaticMeshCollision},
+        mesh::{FStaticMeshInstance, FStaticMeshScene},
     };
     let shape = FKBoxElem {
         center: [0., 0., 10.],
@@ -151,16 +151,17 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .as_ref()
         .ok_or("Missing partition")?
         .transforms[0];
-    let mesh = FStaticMeshCollision::build("/Game/Local".into(), &body, transform)
+    let mesh = FStaticMeshInstance::build("/Game/Local".into(), &body, transform)
         .map_err(|e| format!("Build failed: {e}"))?;
-    let scene = FCollisionScene {
+    let scene = FStaticMeshScene {
+        mode: ue_engine::mesh::EMeshView::Collision,
         components: vec![mesh],
         unresolved: vec![],
     };
     assert_eq!(scene.triangles(), 12);
     editor
         .world
-        .show_collision(scene)
+        .show_geometry(scene)
         .map_err(|e| format!("Install failed: {e}"))?;
     editor.execute(Action::ResetView);
     let view = editor.view(1920, 1080);
@@ -170,7 +171,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .ok_or("Collision center hidden")?;
     assert_eq!(view.pick(&editor.world, pixel), Some(0));
     editor.execute(Action::Collision);
-    assert!(editor.world.collision.is_none());
+    assert!(editor.world.geometry.is_none());
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     Ok(())
 }

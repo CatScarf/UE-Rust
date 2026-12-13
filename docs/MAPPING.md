@@ -40,5 +40,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Private/Framework/Docking/{TabManager,SDockingTabStack}.cpp` | Matching Rust stems in Framework/Docking | Docking state and tab strips | Stack membership, tab visibility, selection, insertion and header painting. |
 | `Runtime/Slate/Private/Widgets/{Layout/SSplitter,Input/SSearchBox}.cpp` | Matching Rust stems in Widgets | Reusable Slate controls | Split geometry, hit regions and Unicode search editing. |
 | `Editor/LevelEditor/Private/LevelEditor.cpp` | Same path with `.rs` extension | Level editor layout | Three panel wells, drop previews and resize gestures for SLevelEditor. |
+| `Runtime/Core/Private/Compression/CompressedBuffer.cpp` | Same path with `.rs` extension | Compressed payloads | Network-order headers, block ranges, header CRC and content digest verification. |
+| `Runtime/OodleDataCompression/Sdks/2.9.16/src` | `Runtime/OodleDataCompression/Sdks/2.9.16/src/oodle2/core/{newlz,newlz_offsets}.rs` | Cargo module paths mirror the archived module layout | Independent safe Rust implementation of a Kraken packet subset. No SDK files, binary codec or build-time extraction. |
+| `Runtime/MeshDescription/Private/{MeshDescription,MeshAttributeArray}.cpp` | Matching Rust stems under MeshDescription | Independent runtime crate | Dense element maps and checked attribute channels. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

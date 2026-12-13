@@ -112,4 +112,35 @@ pub fn hierarchy() {
         cursor = node.end;
     }
     assert!(seen.into_iter().all(|v| v));
+    for (origin, direction, first) in [(-2., 2., 52), (54., -2., 0)] {
+        let mut tested = 0;
+        let hit = tree.find_nearest_hit_triangle(
+            [origin, 1., 2.],
+            [direction, 0., -0.],
+            f32::INFINITY,
+            |i| {
+                tested += 1;
+                Some((faces[i][0][0] - origin) / direction)
+            },
+        );
+        assert_eq!(hit, Some((first, 1.)));
+        assert!(tested <= 8);
+    }
+    for (origin, limit) in [
+        ([-1., 2., 0.], 4.),
+        ([-1., 0., 0.], 0.5),
+        ([54., 0., 0.], 4.),
+    ] {
+        assert_eq!(
+            tree.find_nearest_hit_triangle(origin, [1., 0., 0.], limit, |_| panic!(
+                "Pruned leaf visited"
+            )),
+            None
+        );
+    }
+    let flat = geometry_core::TMeshAABBTree3::build(&[faces[0]; 17]);
+    let cast =
+        |limit| flat.find_nearest_hit_triangle([51., 0., 0.], [1., 0., 0.], limit, |_| Some(1.));
+    assert_eq!(cast(1.), None);
+    assert_eq!(cast(2.), Some((0, 1.)));
 }

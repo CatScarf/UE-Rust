@@ -279,20 +279,26 @@ impl FSceneView {
         ignore_selected: bool,
     ) -> Option<(usize, f32, crate::mesh::Triangle)> {
         let scene = world.geometry.as_ref()?;
-        scene
-            .components
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| world.actors[*i].visible && !(ignore_selected && self.is_selected(*i)))
-            .filter_map(|(i, shape)| {
-                shape
-                    .as_ref()?
-                    .faces
-                    .iter()
-                    .filter_map(|&face| Self::triangle(origin, ray, face).map(|t| (i, t, face)))
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+        let mut nearest = None;
+        let mut limit = f32::INFINITY;
+        for (i, component) in scene.components.iter().enumerate() {
+            let Some(shape) = component else { continue };
+            if !world.actors.get(i).is_some_and(|actor| actor.visible)
+                || (ignore_selected && self.is_selected(i))
+            {
+                continue;
+            }
+            if let Some((id, t)) = shape
+                .tree
+                .find_nearest_hit_triangle(origin, ray, limit, |id| {
+                    Self::triangle(origin, ray, *shape.faces.get(id)?)
+                })
+            {
+                limit = t;
+                nearest = Some((i, t, shape.faces[id]));
+            }
+        }
+        nearest
     }
 
     /// Resolve a drag target and orient its geometric normal toward the cursor ray origin.

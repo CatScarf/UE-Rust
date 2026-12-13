@@ -14,7 +14,87 @@ pub struct TMeshAABBTree3 {
 
 type Face = [[f32; 3]; 3];
 
+impl Node {
+    /// Clip a forward ray against padded slabs, including parallel rays on a boundary.
+    fn entry(&self, origin: [f32; 3], ray: [f32; 3], pad: f32) -> Option<f32> {
+        let (mut near, mut far) = (0_f32, f32::INFINITY);
+        for axis in 0..3 {
+            let lo = self.min[axis] - origin[axis] - pad;
+            let hi = self.max[axis] - origin[axis] + pad;
+            if ray[axis] == 0. {
+                if lo > 0. || hi < 0. {
+                    return None;
+                }
+            } else {
+                let (a, b) = (lo / ray[axis], hi / ray[axis]);
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+                if near > far {
+                    return None;
+                }
+            }
+        }
+        Some(near)
+    }
+}
+
 impl TMeshAABBTree3 {
+    /// Visit the closer child first and keep source order for coincident surface hits.
+    pub fn find_nearest_hit_triangle(
+        &self,
+        origin: [f32; 3],
+        ray: [f32; 3],
+        mut limit: f32,
+        mut intersect: impl FnMut(usize) -> Option<f32>,
+    ) -> Option<(usize, f32)> {
+        let root = self.nodes.first()?;
+        let magnitude = |v: [f32; 3]| v.into_iter().map(f32::abs).fold(0., f32::max);
+        let pad =
+            16. * f32::EPSILON * (magnitude(origin) + magnitude(root.min).max(magnitude(root.max)));
+        let entry = |id: usize| self.nodes.get(id)?.entry(origin, ray, pad).map(|t| (id, t));
+        // Median splits bound the number of deferred siblings by the index bit width.
+        let mut stack = [(0, 0.); usize::BITS as usize];
+        stack[0] = entry(0)?;
+        let mut len = 1;
+        let mut best = usize::MAX;
+        while len > 0 {
+            len -= 1;
+            let (index, distance) = stack[len];
+            if distance > limit {
+                continue;
+            }
+            let node = self.nodes.get(index)?;
+            if node.count == 0 {
+                let left = index + 1;
+                let right = self.nodes.get(left)?.skip;
+                if right <= left || right >= node.skip {
+                    return None;
+                }
+                let mut children = [entry(left), entry(right)];
+                if matches!(children, [Some((_, a)), Some((_, b))] if a < b) {
+                    children.swap(0, 1);
+                }
+                for child in children.into_iter().flatten() {
+                    *stack.get_mut(len)? = child;
+                    len += 1;
+                }
+                continue;
+            }
+            let start = node.end.checked_sub(node.count)?;
+            for &id in self.triangles.get(start..node.end)? {
+                if let Some(t) = intersect(id)
+                    && t.is_finite()
+                    && t >= 0.
+                    && (t < limit || (t == limit && best != usize::MAX && id < best))
+                {
+                    best = id;
+                    limit = t;
+                }
+            }
+        }
+        (best != usize::MAX).then_some((best, limit))
+    }
+
     /// Partition triangle IDs without changing the source topology or corner attribute order.
     pub fn build(faces: &[Face]) -> Self {
         let mut tree = Self {

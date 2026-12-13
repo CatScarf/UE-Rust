@@ -17,8 +17,8 @@ cargo ubt launch editor
 | Build & Project Infrastructure | `UnrealBuildTool` (`ubt`) | 5.4% | Timed Release verification, linker detection, editor and runtime launch, visual diff and inspection |
 | | `Projects` (`.uproject` / `.uplugin`) | 8.0% | `.uproject` and template project parsing implemented; `.uplugin` and plugin graph pending |
 | | `ConfigCacheIni` (`.ini`) | 4.5% | INI hierarchy, editor startup, runtime default map and per-project editor settings persistence |
-| | UAT / Cook / Pak / IoStore | 0.0% | Not started |
-| Core Runtime & Native Assets | `Core` | 0.9% | Math, `SHMath` (3rd-order SH), archives, compressed buffers, OS culture, `FText` and `.locres` tables |
+| | UAT / Cook / Pak / IoStore / Zen | 0.6% | `Developer/Zen` (`ZenServerInterface`) off-thread local Zen service & data directory verification; UAT/Cook/Pak/IoStore pending |
+| Core Runtime & Native Assets | `Core` | 1.1% | Math, `SHMath`, `CompactBinary`, archives, compressed buffers, OS culture, `FText` and `.locres` tables |
 | | `CoreUObject` | 1.3% | Package tables, property tags, editor bulk data, trailer payloads and typed field access |
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
@@ -36,9 +36,9 @@ cargo ubt launch editor
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 8.4% | `FCompositeFont` SDR glyphs, `FAppStyle` SVGs, `SlateRHIRenderingPolicy` mip billboards, `SToolTip`, `SWindow`, `STreeView`, `SHeaderRow`, `SlateEditableTextLayout`, hover/keyboard submenus and `LayoutService` |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 8.7% | `FCompositeFont` SDR glyphs, `FAppStyle` SVGs, `SlateRHIRenderingPolicy`, `SSpinBox`, `SToolTip`, `SWindow`, `STreeView`, `SHeaderRow`, `SlateEditableTextLayout` and `LayoutService` |
 | | `LevelEditor` + `UnrealEd` | 9.6% | 1/2/3/4-pane linked ortho & dolly viewports, `ArrowComponent`/`CapsuleComponent` depth-tested wires, live sprite-light transform Undo/Redo, `stat unit` HUD, `MainFrame` and snapping |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 7.8% | `STreeView` ancestor stacking, Outliner view options & resizable `SHeaderRow` columns, `ToolWidgets` history, Content Browser sync/filter, fixed Details filter and multi-select |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 8.3% | `SDetailNameArea` pin-actor Details, `SSpinBox` typed/mixed multi-actor transforms, `STreeView` ancestor stacking, `SHeaderRow` columns, `ToolWidgets` history and Content Browser sync |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.54%** | 164 engine source files / 33,000 lines across Rust and HLSL, with 5.17 RGB MAE vs UE 6 Editor, self-shadowing, Lumen probes, linked multi-pane viewports and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.56%** | 168 engine source files / 33,955 lines across Rust and HLSL, with `CompactBinary`, local `Zen` status, pinned Details/`SSpinBox`, 5.17 RGB MAE vs UE 6, Lumen probes and 55/55 TP_FirstPersonBP surfaces |

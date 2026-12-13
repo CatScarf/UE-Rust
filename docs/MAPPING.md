@@ -118,5 +118,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Private/Widgets/SToolTip.cpp` | Matching Rust stem | SToolTip | Localized delayed Slate tooltip layout and compositing. |
 | `Runtime/SlateRHIRenderer/Private/SlateRHIRenderingPolicy.cpp` | Matching Rust stem | FSlateRHIRenderingPolicy | Linear-light mipmap filtering and alpha hit-proxy sampling for masked editor billboards. |
 | `Runtime/Engine/Private/Components/CapsuleComponent.cpp` | Matching Rust stem | UCapsuleComponent | Reads PlayerStart capsule dimensions and projects depth-tested selection wireframes. |
+| `Runtime/Core/Private/Serialization/CompactBinary.cpp` | Matching Rust stem | CompactBinary | Validates native UE 6 Compact Binary containers and exposes borrowed object fields. |
+| `Developer/Zen/Private/ZenServerInterface.cpp` | Matching Rust stem under `Developer/Zen` | Dedicated Zen crate | Probes local Zen server and data directory off the editor thread for status bar reporting. |
+| `Editor/PropertyEditor/Private/SDetailNameArea.cpp` | Matching Rust stem | SDetailNameArea | Renders Details selection header and pins actor inspection independently of viewport selection. |
+| `Runtime/Slate/Private/Widgets/Input/SSpinBox.cpp` | Matching Rust stem | SSpinBox | Distinguishes click-to-type vs drag scrubbing for typed and mixed multi-actor transform values. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

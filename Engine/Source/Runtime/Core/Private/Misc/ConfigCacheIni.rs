@@ -1,6 +1,6 @@
 use std::{fs, io::Write, path::Path};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct FConfigFile {
     text: String,
 }
@@ -23,6 +23,95 @@ impl FConfigFile {
         let bytes =
             fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
         Self::parse(&bytes).map_err(|e| format!("Failed to load {}: {e}", path.display()))
+    }
+
+    /// Load a user settings layer if it has been created for this project.
+    pub fn optional(path: &Path) -> Result<Option<Self>, String> {
+        match fs::read(path) {
+            Ok(bytes) => Self::parse(&bytes)
+                .map(Some)
+                .map_err(|e| format!("Invalid {}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("Read {}: {e}", path.display())),
+        }
+    }
+
+    /// Read a native Boolean while keeping absent keys distinct from explicit false.
+    pub fn get_bool(&self, section: &str, key: &str) -> Option<bool> {
+        self.values(section, key).last().map(|v| {
+            ["true", "yes", "on"]
+                .iter()
+                .any(|s| v.eq_ignore_ascii_case(s))
+                || v.parse::<i64>().is_ok_and(|n| n != 0)
+        })
+    }
+
+    /// Update a scalar Boolean or add its missing section without rewriting other entries.
+    pub fn set_bool(&mut self, section: &str, key: &str, enabled: bool) -> Result<(), String> {
+        if section.trim().is_empty()
+            || key.trim().is_empty()
+            || section.contains(['[', ']', '\r', '\n', '\0'])
+            || key.contains(['=', '\r', '\n', '\0'])
+            || key.starts_with(['+', '-', '.', '!', '^', ';', '['])
+        {
+            return Err("Invalid Boolean section or key".into());
+        }
+        let value = if enabled { "True" } else { "False" };
+        let eol = if self.text.contains('\n') && !self.text.contains("\r\n") {
+            "\n"
+        } else {
+            "\r\n"
+        };
+        let mut insertion = None;
+        let mut active = false;
+        let mut offset = 0;
+        for raw in self.text.split_inclusive('\n') {
+            let line = raw.trim_start_matches('\u{feff}').trim();
+            if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                active = name == section;
+            } else if active
+                && let Some((field, _)) = line.split_once('=')
+                && field.trim_end().eq_ignore_ascii_case(key)
+            {
+                return self
+                    .replace_scalar(section, key, value)
+                    .map_err(|e| format!("Update Boolean: {e}"));
+            }
+            offset += raw.len();
+            if active {
+                insertion = Some(offset);
+            }
+        }
+        let at = insertion.unwrap_or(self.text.len());
+        let mut entry = String::new();
+        if at > 0 && !self.text[..at].ends_with(['\n', '\u{feff}']) {
+            entry.push_str(eol);
+        }
+        if insertion.is_none() {
+            entry.push_str(&format!("[{section}]{eol}"));
+        }
+        entry.push_str(&format!("{key}={value}{eol}"));
+        self.text.insert_str(at, &entry);
+        Ok(())
+    }
+
+    /// Publish a complete settings layer using a sibling file on the same volume.
+    pub fn save_settings(&self, path: &Path) -> Result<(), String> {
+        let dir = path.parent().ok_or("Missing settings directory")?;
+        fs::create_dir_all(dir).map_err(|e| format!("Create {}: {e}", dir.display()))?;
+        let tmp = path.with_extension(format!("ini.{}.tmp", std::process::id()));
+        let mut file =
+            fs::File::create_new(&tmp).map_err(|e| format!("Create {}: {e}", tmp.display()))?;
+        let result = file
+            .write_all(self.text.as_bytes())
+            .and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(e) = result.and_then(|_| fs::rename(&tmp, path)) {
+            fs::remove_file(&tmp)
+                .map_err(|cleanup| format!("Save {}: {e}, cleanup: {cleanup}", path.display()))?;
+            return Err(format!("Save {}: {e}", path.display()));
+        }
+        Ok(())
     }
 
     /// Resolve scalar assignments and ordered array operations for a single key.

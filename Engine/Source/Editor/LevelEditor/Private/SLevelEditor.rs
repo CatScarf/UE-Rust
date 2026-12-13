@@ -126,6 +126,7 @@ pub struct SLevelEditor {
     scroll: usize,
     pub backend: String,
     project: Option<String>,
+    settings: Option<std::path::PathBuf>,
     mounts: Option<game_project_generation::UTemplateProjectDefs>,
     registry: asset_registry::FAssetRegistry,
     asset: Option<usize>,
@@ -164,6 +165,7 @@ impl SLevelEditor {
             scroll: 0,
             backend,
             project: None,
+            settings: None,
             mounts: None,
             registry: Default::default(),
             asset: None,
@@ -241,11 +243,26 @@ impl SLevelEditor {
         }
         let mounts = game_project_generation::UTemplateProjectDefs::read(&content)
             .map_err(|e| format!("Project content mounts failed: {e}"))?;
+        let settings = dir.join("Saved/Config/WindowsEditor/EditorPerProjectUserSettings.ini");
+        let mut preserve = false;
+        for layer in [
+            &dir.join("Config/DefaultEditorPerProjectUserSettings.ini"),
+            &settings,
+        ] {
+            if let Some(value) = ue_core::config::FConfigFile::optional(layer)
+                .map_err(|e| format!("Read editor preferences: {e}"))?
+                .and_then(|c| c.get_bool("SelectionDetails", "PreserveScaleRatio"))
+            {
+                preserve = value;
+            }
+        }
         self.set_content(
             name.into(),
             registry,
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
+        self.settings = Some(settings);
+        self.preserve_scale_ratio = preserve;
         self.post_process = post_process;
         self.layout = layout::LevelLayout::project();
         self.mounts = Some(mounts);
@@ -270,6 +287,8 @@ impl SLevelEditor {
         startup: Option<&str>,
     ) {
         self.restore();
+        self.settings = None;
+        self.preserve_scale_ratio = false;
         self.post_process = Default::default();
         let target = startup.map(|s| s.split_once('.').map_or(s, |(path, _)| path));
         registry.assets.sort_by_key(|a| {
@@ -573,6 +592,27 @@ impl SLevelEditor {
         self.status_bar.log.input.focused = false;
     }
 
+    /// Merge the current scale lock into the latest per-project editor settings.
+    fn save_scale_lock(&self) -> Result<(), String> {
+        use ue_core::config::FConfigFile;
+        let Some(path) = &self.settings else {
+            return Ok(());
+        };
+        let mut config = FConfigFile::optional(path)
+            .map_err(|e| format!("Reload editor preferences: {e}"))?
+            .unwrap_or_default();
+        config
+            .set_bool(
+                "SelectionDetails",
+                "PreserveScaleRatio",
+                self.preserve_scale_ratio,
+            )
+            .map_err(|e| format!("Set scale lock: {e}"))?;
+        config
+            .save_settings(path)
+            .map_err(|e| format!("Save scale lock: {e}"))
+    }
+
     /// Resolve commands against the current selection and scene.
     pub fn execute(&mut self, action: Action) {
         self.end_axis();
@@ -864,7 +904,12 @@ impl SLevelEditor {
                 self.flight_speed(f32::from(n));
                 self.menu = open;
             }
-            Action::PreserveScaleRatio => self.preserve_scale_ratio = !self.preserve_scale_ratio,
+            Action::PreserveScaleRatio => {
+                self.preserve_scale_ratio = !self.preserve_scale_ratio;
+                if let Err(e) = self.save_scale_lock() {
+                    self.error = Some(e);
+                }
+            }
             Action::Widget(mode) => self.camera.widget.mode = mode,
             Action::LocalAxes => self.camera.widget.local = !self.camera.widget.local,
             Action::Snap(i) => {

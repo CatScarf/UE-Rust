@@ -11,6 +11,7 @@ fn main() -> Result<(), String> {
     if render_core::global::FGlobalShader::external_root().is_some() {
         external_clear().map_err(|e| format!("Upstream visibility clear: {e}"))?;
     }
+    scale_preference().map_err(|e| format!("Project scale preference: {e}"))?;
     cjk().map_err(|e| format!("CJK glyphs failed: {e}"))?;
     dpi().map_err(|e| format!("DPI validation failed: {e}"))?;
     let a = vec![0; (visual::WIDTH * visual::HEIGHT * 3) as usize];
@@ -32,6 +33,46 @@ fn main() -> Result<(), String> {
     rounded().map_err(|e| format!("Rounded brush: {e}"))?;
     docking().map_err(|e| format!("Docking regression: {e}"))?;
     thumbnail().map_err(|e| format!("Thumbnail regression: {e}"))
+}
+
+/// Reopen a project to exercise settings persistence outside the fast test suite.
+fn scale_preference() -> Result<(), String> {
+    use level_editor::{Action, SLevelEditor};
+    use std::fs;
+    use ue_core::config::FConfigFile;
+    let root = std::env::current_dir()
+        .map_err(|e| format!("Find test directory: {e}"))?
+        .join("target")
+        .join(format!("ScaleLock-{}", std::process::id()));
+    fs::create_dir(&root).map_err(|e| format!("Create isolated project: {e}"))?;
+    let result = (|| -> Result<(), String> {
+        let project = root.join("ScaleLock.uproject");
+        fs::write(&project, br#"{"FileVersion":3}"#)
+            .map_err(|e| format!("Write descriptor: {e}"))?;
+        fs::create_dir(root.join("Config")).map_err(|e| format!("Create defaults: {e}"))?;
+        fs::write(
+            root.join("Config/DefaultEditorPerProjectUserSettings.ini"),
+            b"[SelectionDetails]\nPreserveScaleRatio=True\n",
+        )
+        .map_err(|e| format!("Write defaults: {e}"))?;
+        let path = root.join("Saved/Config/WindowsEditor/EditorPerProjectUserSettings.ini");
+        for expected in [false, true] {
+            let mut editor = SLevelEditor::new("ScaleLock".into());
+            editor
+                .open_project(&project, None)
+                .map_err(|e| format!("Open test project: {e}"))?;
+            editor.execute(Action::PreserveScaleRatio);
+            let cfg =
+                FConfigFile::read(&path).map_err(|e| format!("Read persisted preference: {e}"))?;
+            if cfg.get_bool("SelectionDetails", "PreserveScaleRatio") != Some(expected) {
+                return Err(format!("Expected scale lock {expected}"));
+            }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&root)
+        .map_err(|e| format!("Clean isolated project: {e}, check: {result:?}"))?;
+    result
 }
 
 /// Decode a generated PNG and check scaled sampling, clip bounds and alpha blending.

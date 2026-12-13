@@ -182,6 +182,19 @@ pub fn run() -> Result<(), String> {
         assert!(cfg.replace_scalar("S","Value","bad\nkey").is_err());
         assert!(cfg.replace_scalar("S","Value","old").is_ok());
         assert_eq!(Ok(cfg),FConfigFile::parse(raw));
+        let mut settings = FConfigFile::default();
+        assert_eq!(settings.get_bool("S","Lock"),None);
+        assert!(settings.set_bool("S","Lock",true).is_ok());
+        assert!(settings.set_bool("Other","Enabled",true).is_ok());
+        assert!(settings.set_bool("S","Lock",false).is_ok());
+        assert!(settings.set_bool("S","New",true).is_ok());
+        assert_eq!(settings.get_bool("S","Lock"),Some(false));
+        assert_eq!(Ok(settings), FConfigFile::parse(b"[S]\r\nLock=False\r\nNew=True\r\n[Other]\r\nEnabled=True\r\n"));
+        let Ok(mut layer) = FConfigFile::parse(b"\xef\xbb\xbf[S]\n;Note\nK=Yes") else {panic!("Layer parse failed")};
+        assert_eq!(layer.get_bool("S","K"),Some(true));
+        assert!(layer.set_bool("S","Flag",true).is_ok());
+        assert!(layer.set_bool("S","Bad\nKey",true).is_err());
+        assert_eq!(Ok(layer),FConfigFile::parse(b"\xef\xbb\xbf[S]\n;Note\nK=Yes\nFlag=True\n"));
     }).map_err(|e|format!("Configuration checks: {e}"))?;
     check("registry dependency boundary", registry).map_err(|e| format!("Registry reader: {e}"))?;
     check("game package mount", || {

@@ -421,6 +421,7 @@ impl EditorWindow {
             Event::Button(true, x, y, modifiers) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
+                self.editor.place_cursor(&self.canvas, self.pointer);
                 let popup = self
                     .canvas
                     .at(self.pointer)

@@ -1095,6 +1095,22 @@ impl SLevelEditor {
         self.menu_origin = origin;
     }
 
+    /// Move the insertion point before focus changes invalidate the current text layout.
+    pub fn place_cursor(&mut self, canvas: &Canvas, point: Point) {
+        let Some(action) = canvas.at(point) else {
+            return;
+        };
+        let field = match action {
+            Action::Console => &mut self.status_bar.log.input,
+            Action::Search => &mut self.search,
+            Action::Path(_) => &mut self.paths.search,
+            Action::OutlinerSearch => &mut self.actor_search.input,
+            Action::DetailSearch => &mut self.detail_search,
+            _ => return,
+        };
+        field.place_cursor(canvas, action, point.x);
+    }
+
     /// Resolve commands against the current selection and scene.
     pub fn execute(&mut self, action: Action) {
         self.end_axis();

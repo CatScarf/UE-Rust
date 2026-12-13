@@ -75,6 +75,7 @@ pub struct SCanvas<A> {
     pub pointer: Point,
     pub transform: slate_core::FSlateLayoutTransform,
     hits: Vec<(Rect, A)>,
+    edit_runs: Vec<(A, i32, slate_core::font::FSlateFontInfo)>,
 }
 
 impl<A: Copy> SCanvas<A> {
@@ -85,6 +86,7 @@ impl<A: Copy> SCanvas<A> {
             pointer,
             transform: slate_core::FSlateLayoutTransform::IDENTITY,
             hits: Vec::new(),
+            edit_runs: Vec::new(),
         }
     }
 

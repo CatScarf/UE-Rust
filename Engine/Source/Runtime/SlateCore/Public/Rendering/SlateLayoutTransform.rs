@@ -25,6 +25,19 @@ impl FSlateLayoutTransform {
         ))
     }
 
+    /// Map a local pointer distance to the physical font run at the current monitor DPI.
+    pub fn character_at_offset(
+        self,
+        text: &str,
+        mut info: crate::font::FSlateFontInfo,
+        x: i32,
+    ) -> Option<usize> {
+        info.dpi = self.dpi;
+        let offset =
+            ((i64::from(x.max(0)) * i64::from(self.dpi) + 48) / 96).min(i64::from(i32::MAX));
+        crate::font::FSlateFontRenderer::character_at_offset(text, info, offset as i32)
+    }
+
     /// Associate logical Slate units with a live monitor's reported density.
     pub fn new(dpi: u32) -> Result<Self, String> {
         if dpi == 0 {

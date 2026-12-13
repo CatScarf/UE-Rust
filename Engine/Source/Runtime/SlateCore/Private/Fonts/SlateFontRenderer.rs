@@ -84,6 +84,25 @@ impl FSlateFontRenderer {
             .round() as i32
     }
 
+    /// Find the nearest UTF-8 insertion boundary using the same advances as painting.
+    pub fn character_at_offset(text: &str, info: FSlateFontInfo, offset: i32) -> Option<usize> {
+        let font = FCompositeFont::current()?;
+        let size = info.pixels();
+        let mut prev = None;
+        let mut pen = 0_i64;
+        for (index, ch) in text.char_indices() {
+            let kern = Self::kerning(font, prev, ch, size, info.typeface);
+            let metrics = font.face(ch, info.typeface).metrics(ch, f32::from(size));
+            let next = pen + i64::from(kern) + (metrics.advance_width * 4.).round() as i64;
+            if i64::from(offset) * 8 < pen + next {
+                return Some(index);
+            }
+            pen = next;
+            prev = Some(ch);
+        }
+        Some(text.len())
+    }
+
     /// Measure the same quarter-pixel advances and baseline used by the renderer.
     pub fn measure(text: &str, info: FSlateFontInfo) -> Option<(i32, i32, i32)> {
         let font = FCompositeFont::current()?;

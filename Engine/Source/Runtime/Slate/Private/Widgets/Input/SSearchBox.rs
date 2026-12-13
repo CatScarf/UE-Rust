@@ -26,6 +26,17 @@ impl SSearchBox {
         self.cursor = 0;
     }
 
+    /// Resolve a click against the scrolled text origin from the last painted frame.
+    pub fn place_cursor<A: Copy + PartialEq>(&mut self, ui: &SCanvas<A>, focus: A, x: i32) {
+        if let Some(&(_, origin, font)) = ui.edit_runs.iter().rev().find(|(a, ..)| *a == focus)
+            && let Some(index) =
+                ui.transform
+                    .character_at_offset(&self.value, font, x.saturating_sub(origin))
+        {
+            self.cursor = index;
+        }
+    }
+
     /// Insert a scalar at the current UTF-8 boundary.
     pub fn insert(&mut self, ch: char) -> bool {
         if ch.is_control() || !self.focused {
@@ -187,7 +198,7 @@ impl SSearchBox {
             if self.value.is_empty() && !self.focused {
                 ui.label(text, placeholder, font, FStyleColors::HOVER);
             } else {
-                self.paint_run(ui, text, font);
+                self.paint_run(ui, text, font, focus);
             }
         }
         ui.draw.set_clip(saved);
@@ -199,6 +210,7 @@ impl SSearchBox {
         ui: &mut SCanvas<A>,
         mut text: Rect,
         font: slate_core::font::FSlateFontInfo,
+        focus: A,
     ) {
         let (advance, height, _) = ui
             .transform
@@ -208,6 +220,7 @@ impl SSearchBox {
         if self.focused {
             text.min.x -= (advance + width - text.width()).max(0);
         }
+        ui.edit_runs.push((focus, text.min.x, font));
         ui.label(
             text,
             &self.value,

@@ -56,6 +56,7 @@ fn slate_resources() -> Result<(), String> {
     let mono = |s| FSlateFontRenderer::measure(s, FSlateFontInfo::LOG).map(|m| m.0);
     assert_eq!(mono("iiii"), mono("WWWW"));
     check_console_caret();
+    check_text_clicks().map_err(|e| format!("Text field clicks: {e}"))?;
     check_text_coverage().map_err(|e| format!("SDR font coverage: {e}"))?;
     if std::env::var_os("UE_ENGINE_DIR").is_some_and(|v| !v.is_empty()) {
         use slate_core::app_style::FAppStyle;
@@ -106,6 +107,43 @@ fn check_text_coverage() -> Result<(), String> {
         }
     }
     assert!(edges > 0);
+    Ok(())
+}
+
+/// Click between ideographs in a kerning-sensitive run at multiple desktop densities.
+fn check_text_clicks() -> Result<(), String> {
+    use slate_core::{FSlateDrawElement as Draw, FSlateLayoutTransform, Point, Rect};
+    for dpi in [96, 144, 192] {
+        let mut ui = slate::SCanvas::new(128, 28, Point { x: 0, y: 0 });
+        ui.transform = FSlateLayoutTransform::new(dpi).map_err(|e| format!("Scale {dpi}: {e}"))?;
+        let mut field = slate::SSearchBox::default();
+        field.focused = true;
+        let prefix = "WWWiii AVAV Outliner 中";
+        field.set_text(&format!("{prefix}文W"));
+        field.paint(&mut ui, Rect::new(0, 0, 128, 28), "Search", 1, 2);
+        let (origin, font) = ui
+            .draw
+            .elements
+            .iter()
+            .find_map(|(_, el)| match el {
+                Draw::Font(point, text, font, _) if text == field.text() => Some((point.x, *font)),
+                _ => None,
+            })
+            .ok_or("Missing editable text")?;
+        assert!(origin < 0);
+        let x = origin
+            + ui.transform
+                .measure(prefix, font)
+                .ok_or("Missing prefix metrics")?
+                .0;
+        assert_eq!(ui.at(Point { x, y: 14 }), Some(1));
+        field.place_cursor(&ui, 1, x);
+        assert!(field.insert('!'));
+        assert_eq!(field.text(), format!("{prefix}!文W"));
+        field.place_cursor(&ui, 1, i32::MAX);
+        assert!(field.insert('?'));
+        assert_eq!(field.text(), format!("{prefix}!文W?"));
+    }
     Ok(())
 }
 

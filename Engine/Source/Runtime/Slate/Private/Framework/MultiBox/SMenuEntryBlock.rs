@@ -7,6 +7,7 @@ pub enum EUserInterfaceActionType {
     Button,
     ToggleButton(bool),
     RadioButton(bool),
+    Numeric(f32),
 }
 
 pub struct SMenuEntryBlock<A> {
@@ -38,6 +39,17 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
             .transform
             .measure(&self.label, FSlateFontInfo::NORMAL)
             .unwrap_or((self.label.chars().count() as i32 * 8, 16, 0));
+        if matches!(self.kind, EUserInterfaceActionType::Numeric(_)) {
+            let mut label = Slot::auto(w, h);
+            label.padding.left = 2;
+            label.padding.right = 3;
+            label.vertical = Align::Center;
+            let mut input = Slot::auto(80, 18);
+            input.padding = FMargin::symmetric(6, 0);
+            input.horizontal = Align::End;
+            input.stretch = 1;
+            return [label, input, Slot::auto(0, 0)];
+        }
         let mut text = Slot::auto(w, h);
         text.stretch = 1;
         text.padding.left = 2;
@@ -51,7 +63,7 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
         let center = rect.min.x + rect.width() / 2;
         let mid = rect.min.y + rect.height() / 2;
         match self.kind {
-            EUserInterfaceActionType::Button => {}
+            EUserInterfaceActionType::Button | EUserInterfaceActionType::Numeric(_) => {}
             EUserInterfaceActionType::ToggleButton(on) => {
                 ui.draw.rounded(rect, Style::HOVER, 3);
                 ui.draw
@@ -75,6 +87,25 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
 
     /// Give the submenu arrow a separate hit target from its toggle.
     pub fn paint(&self, ui: &mut SCanvas<A>, row: Rect) {
+        if let EUserInterfaceActionType::Numeric(value) = self.kind {
+            let cells =
+                SHorizontalBox::on_arrange_children(Self::PADDING.inset(row), &self.slots(ui));
+            ui.label(
+                cells[0],
+                &self.label,
+                FSlateFontInfo::NORMAL,
+                Style::FOREGROUND,
+            );
+            let input = FMargin {
+                left: 2,
+                right: 3,
+                ..FMargin::default()
+            }
+            .inset(cells[1]);
+            ui.draw.rounded(input, Style::INPUT, 3);
+            ui.button(input, &format!("{value:.1}"), self.command, false);
+            return;
+        }
         let hover = row.contains(ui.pointer);
         if hover {
             ui.draw.rounded(row, Style::PRIMARY, 3);

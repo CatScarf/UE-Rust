@@ -220,6 +220,17 @@ fn saved_pose() -> Result<(), String> {
     assert_eq!(view.right, [0., 1., 0.]);
     assert_eq!(view.up, [0., 0., 1.]);
     assert_eq!(view.focal, view.rect.width() as f32 / 2.);
+    camera_entry(&mut editor, Action::Menu(7)).map_err(|e| format!("Open camera lens: {e}"))?;
+    camera_entry(&mut editor, Action::FieldOfView)
+        .map_err(|e| format!("Focus lens control: {e}"))?;
+    editor.adjust_fov(-500);
+    let tight = editor.view(1920, 1080);
+    assert_eq!(tight.origin, view.origin);
+    assert!((tight.focal / view.focal - 1. / 2.5_f32.to_radians().tan()).abs() < 0.0001);
+    editor.adjust_fov(500);
+    editor.execute(Action::ResetView);
+    let wide = editor.view(1920, 1080);
+    assert!((wide.focal / view.focal - 1. / 85_f32.to_radians().tan()).abs() < 0.0001);
     let bounds = ue_core::FIntRect::new(0, 0, 1920, 1080);
     for action in [
         Action::Menu(7),

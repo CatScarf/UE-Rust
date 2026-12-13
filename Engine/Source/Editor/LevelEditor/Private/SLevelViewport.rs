@@ -73,6 +73,7 @@ pub struct Camera {
     pub yaw: f32,
     pub tilt: f32,
     pub zoom: f32,
+    pub fov_angle: f32,
     pub grid: bool,
     pub alignment: super::grid_alignment::UGridAlignmentSubsystem,
     pub mode: ue_engine::EViewModeIndex,
@@ -96,6 +97,7 @@ impl Default for Camera {
             yaw: 0.63,
             tilt: 0.44,
             zoom: 1.,
+            fov_angle: 90.,
             grid: true,
             game_view: false,
             last_grid: false,
@@ -134,6 +136,8 @@ impl Camera {
             view.frame(center, size);
         }
         if !view.parallel {
+            view.focal = rect.width().max(1) as f32 * 0.5 * self.zoom
+                / (self.fov_angle.to_radians() * 0.5).tan();
             for (value, d) in view.origin.iter_mut().zip(self.offset) {
                 *value += d;
             }
@@ -169,7 +173,7 @@ impl Camera {
                 let length = if view.parallel {
                     80. / view.focal
                 } else {
-                    distance * 0.095 / self.zoom
+                    distance * 0.095 * (self.fov_angle.to_radians() * 0.5).tan() / self.zoom
                 };
                 if let Some(t) = world
                     .partition

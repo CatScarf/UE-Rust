@@ -81,6 +81,7 @@ pub enum Action {
     SnapSurface,
     RotateToNormal,
     SurfaceOffset,
+    FieldOfView,
     ScreenDrag,
     Snap(usize),
     SnapSize(usize, usize),
@@ -537,6 +538,7 @@ impl SLevelEditor {
             projection,
             grid: self.camera.grid,
             game_view: self.camera.game_view,
+            fov_angle: self.camera.fov_angle,
             last_grid: self.camera.last_grid,
             last_mesh_edges: self.camera.last_mesh_edges,
             alignment: self.camera.alignment,
@@ -1229,7 +1231,7 @@ impl SLevelEditor {
                 self.menu = open;
                 self.submenu = child;
             }
-            Action::SurfaceOffset | Action::ScreenDrag => self.menu = open,
+            Action::FieldOfView | Action::SurfaceOffset | Action::ScreenDrag => self.menu = open,
             Action::Snap(i) => {
                 if let Some(flag) = self.grids.enabled.get_mut(i) {
                     *flag = !*flag;
@@ -1488,6 +1490,15 @@ impl SLevelEditor {
     pub fn begin_axis(&mut self) {
         self.end_axis();
         self.camera.widget.begin();
+    }
+
+    /// Apply bounded spin-box motion to the horizontal perspective angle.
+    pub fn adjust_fov(&mut self, dx: i32) {
+        if self.camera.projection == ELevelViewportType::Perspective {
+            let (min, max) = (5., 170.);
+            self.camera.fov_angle =
+                (self.camera.fov_angle + (max - min) * dx as f32 / 100.).clamp(min, max);
+        }
     }
 
     /// Enable snapping as soon as its surface distance is adjusted.

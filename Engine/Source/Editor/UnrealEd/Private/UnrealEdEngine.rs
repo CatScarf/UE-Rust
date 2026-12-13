@@ -359,6 +359,7 @@ impl EditorWindow {
                             | Action::Orbit
                             | Action::ScreenDrag
                             | Action::SurfaceOffset
+                            | Action::FieldOfView
                             | Action::Axis(_)
                             | Action::Scrub(..)
                             | Action::ScrollBar(_)
@@ -408,6 +409,7 @@ impl EditorWindow {
                     Some(
                         axis @ (Action::ScreenDrag
                         | Action::SurfaceOffset
+                        | Action::FieldOfView
                         | Action::Axis(_)
                         | Action::Scrub(..)),
                     ) => {
@@ -468,6 +470,8 @@ impl EditorWindow {
                 } else if self.axis == Some(Action::ScreenDrag) {
                     let b = self.canvas.draw.bounds;
                     self.editor.drag_screen(b.width(), b.height(), dx, dy);
+                } else if self.axis == Some(Action::FieldOfView) {
+                    self.editor.adjust_fov(dx);
                 } else if self.axis == Some(Action::SurfaceOffset) {
                     self.editor.adjust_surface_offset(dx);
                 } else if let Some(Action::Scrub(field, axis)) = self.axis {

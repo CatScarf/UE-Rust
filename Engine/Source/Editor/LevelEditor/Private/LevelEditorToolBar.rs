@@ -874,6 +874,17 @@ impl SLevelEditor {
                     kind: Entry::ToggleButton(self.camera.game_view),
                     submenu: None,
                 });
+                entries.push(SMenuEntryBlock {
+                    label: FText::localized(
+                        "LevelEditorViewportToolbar",
+                        "FOVAngle",
+                        "Field of View",
+                    )
+                    .to_owned(),
+                    kind: Entry::Numeric(self.camera.fov_angle),
+                    command: Action::FieldOfView,
+                    submenu: None,
+                });
             }
             SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
             return;

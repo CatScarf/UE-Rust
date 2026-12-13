@@ -15,6 +15,7 @@ pub fn run() -> Result<(), String> {
         instances: Vec::new(),
         surface: Ok(ue_engine::material_input::FMaterialResource {
             inputs,
+            sky_terms: 0,
             program: None,
         }),
     };

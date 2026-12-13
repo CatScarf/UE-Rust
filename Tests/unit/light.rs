@@ -22,6 +22,31 @@ pub fn component() {
     let Ok(mut sun) = UDirectionalLightComponent::from_fields(&fields, 1, rotation) else {
         panic!("Valid light rejected");
     };
+    assert!(sun.atmosphere_sun_light);
+    assert_eq!(sun.atmosphere_sun_light_index, 0);
+    assert_eq!(sun.source_angle, 0.5357);
+    let sky_fields = [
+        field("bVisible", "BoolProperty", &[]),
+        field("RayleighScatteringScale", "FloatProperty", &[0, 0, 0, 63]),
+    ];
+    let Ok(sky) = ue_engine::sky_atmosphere::USkyAtmosphereComponent::from_fields(&sky_fields, 2)
+    else {
+        panic!("Valid sky rejected")
+    };
+    assert!(!sky.visible);
+    assert_eq!(sky.rayleigh[2], 0.5);
+    assert!(sky.rayleigh[0] < sky.rayleigh[1]);
+    assert!(
+        ue_engine::sky_atmosphere::USkyAtmosphereComponent::from_fields(
+            &[field("AtmosphereHeight", "FloatProperty", &[0; 4])],
+            0
+        )
+        .is_err()
+    );
+    let Ok(fog) = ue_engine::height_fog::UExponentialHeightFogComponent::from_fields(&[], 3) else {
+        panic!("Default fog rejected")
+    };
+    assert!((fog.density_at(5000.) - fog.density_at(0.) * 0.5).abs() < 1e-10);
     assert!(!sun.cast_shadows);
     assert!((sun.direction[2] - 1.).abs() < 1e-6);
     let [r, g, b] = sun.irradiance();

@@ -697,17 +697,8 @@ impl SLevelEditor {
                 }
             }
             Action::Toggle(i) => {
-                if let Some(light) = self
-                    .world
-                    .partition
-                    .as_mut()
-                    .and_then(|p| p.lights.iter_mut().find(|l| l.owner == i))
-                {
-                    light.visible = !light.visible;
-                } else if self.world.has_bounds(i)
-                    && let Some(actor) = self.world.actors.get_mut(i)
-                {
-                    actor.visible = !actor.visible;
+                if let Some(visible) = self.world.visibility(i) {
+                    self.world.set_visibility(i, !visible);
                 }
             }
             Action::Move(axis, d) => {

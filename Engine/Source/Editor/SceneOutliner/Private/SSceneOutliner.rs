@@ -182,9 +182,7 @@ impl SSceneOutliner<'_> {
                     (
                         actor.label.as_str(),
                         kind,
-                        self.world
-                            .has_bounds(i)
-                            .then_some((actor.visible, toggle(i))),
+                        self.world.visibility(i).map(|v| (v, toggle(i))),
                     )
                 }
                 Item::Folder(guid) => {
@@ -207,14 +205,12 @@ impl SSceneOutliner<'_> {
                         .hierarchy
                         .descendants(entry.item)
                         .into_iter()
-                        .filter(|&i| self.world.has_bounds(i))
+                        .filter_map(|i| self.world.visibility(i))
                         .peekable();
-                    let visible = actors.peek().is_some().then(|| {
-                        (
-                            actors.any(|i| self.world.actors[i].visible),
-                            branch[1](entry.item),
-                        )
-                    });
+                    let visible = actors
+                        .peek()
+                        .is_some()
+                        .then(|| (actors.any(|v| v), branch[1](entry.item)));
                     (folder.label.as_str(), "", visible)
                 }
             };

@@ -171,6 +171,28 @@ pub fn run() -> Result<(), String> {
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     editor.execute(Action::Toggle(0));
     assert_eq!(view.pick(&editor.world, pixel), None);
+    let sky = ue_engine::sky_atmosphere::USkyAtmosphereComponent::from_fields(&[], 0)
+        .map_err(|e| format!("Sky setup failed: {e}"))?;
+    editor
+        .world
+        .partition
+        .as_mut()
+        .ok_or("Missing sky partition")?
+        .atmospheres
+        .push(sky);
+    assert_eq!(editor.world.visibility(0), Some(true));
+    editor.execute(Action::Toggle(0));
+    assert_eq!(editor.world.visibility(0), Some(false));
+    editor.execute(Action::Toggle(0));
+    assert_eq!(editor.world.visibility(0), Some(true));
+    assert!(!editor.world.actors[0].visible);
+    editor
+        .world
+        .partition
+        .as_mut()
+        .ok_or("Lost sky partition")?
+        .atmospheres
+        .clear();
     collision(&mut editor).map_err(|e| format!("Collision view failed: {e}"))?;
     editor.execute(Action::ReturnToLevel);
     assert_eq!(editor.selected, saved);

@@ -1,6 +1,6 @@
-use core_uobject::{package::FPackage, property::FPropertyTag};
+use core_uobject::property::FPropertyTag;
 use ue_core::color::FLinearColor;
-use ue_core::{archive::FArchive, transform::FQuat};
+use ue_core::transform::FQuat;
 
 #[derive(Clone, Debug, core_uobject_macros::UClass)]
 pub struct UDirectionalLightComponent {
@@ -13,6 +13,9 @@ pub struct UDirectionalLightComponent {
     pub cast_shadows: bool,
     pub visible: bool,
     pub affects_world: bool,
+    pub atmosphere_sun_light: bool,
+    pub atmosphere_sun_light_index: i32,
+    pub source_angle: f32,
 }
 
 impl UDirectionalLightComponent {
@@ -23,53 +26,15 @@ impl UDirectionalLightComponent {
         owner: usize,
         rotation: FQuat,
     ) -> Result<Self, String> {
-        let package = FPackage::read(bytes).map_err(|e| format!("Light package failed: {e}"))?;
-        for export in &package.exports {
-            if package
-                .object(export.class)
-                .map_err(|e| format!("Light actor class failed: {e}"))?
-                != "DirectionalLight"
-            {
-                continue;
-            }
-            let tags = FPropertyTag::read(bytes, &package, export)
-                .map_err(|e| format!("Light actor tags failed: {e}"))?;
-            let Some(id) = tags.iter().find(|p| p.name == "ActorGuid") else {
-                continue;
-            };
-            if FArchive::new(id.data)
-                .guid()
-                .map_err(|e| format!("Light GUID failed: {e}"))?
-                != guid
-            {
-                continue;
-            }
-            let root = tags
-                .iter()
-                .find(|p| p.name == "RootComponent")
-                .ok_or("Missing light root")?
-                .object_index()
-                .map_err(|e| format!("Light root failed: {e}"))?;
-            if root <= 0 {
-                return Err(format!("Expected local light root, got {root}"));
-            }
-            let component = package
-                .exports
-                .get(root as usize - 1)
-                .ok_or("Missing light component")?;
-            if package
-                .object(component.class)
-                .map_err(|e| format!("Light type failed: {e}"))?
-                != "DirectionalLightComponent"
-            {
-                return Err("Unexpected light root class".into());
-            }
-            let fields = FPropertyTag::read(bytes, &package, component)
-                .map_err(|e| format!("Directional light tags failed: {e}"))?;
-            return Self::from_fields(&fields, owner, rotation)
-                .map_err(|e| format!("Invalid directional light: {e}"));
-        }
-        Err(format!("Missing directional light {guid:x?}"))
+        let fields = crate::AActor::root_fields(
+            bytes,
+            guid,
+            "DirectionalLight",
+            "DirectionalLightComponent",
+        )
+        .map_err(|e| format!("Light root failed: {e}"))?;
+        Self::from_fields(&fields, owner, rotation)
+            .map_err(|e| format!("Invalid directional light: {e}"))
     }
 
     /// Combine inherited light defaults with serialized component overrides and world rotation.
@@ -88,12 +53,15 @@ impl UDirectionalLightComponent {
             cast_shadows: true,
             visible: true,
             affects_world: true,
+            atmosphere_sun_light: true,
+            atmosphere_sun_light_index: 0,
+            source_angle: 0.5357,
         };
         for field in fields {
             let name = field.name.as_str();
             let kind = field.types.first().map(String::as_str);
             match name {
-                "Intensity" | "Temperature" => {
+                "Intensity" | "Temperature" | "LightSourceAngle" => {
                     if kind != Some("FloatProperty") {
                         return Err(format!("Expected float {name}"));
                     }
@@ -108,6 +76,8 @@ impl UDirectionalLightComponent {
                     }
                     if name == "Intensity" {
                         light.intensity = value;
+                    } else if name == "LightSourceAngle" {
+                        light.source_angle = value;
                     } else {
                         light.temperature = value;
                     }
@@ -127,12 +97,28 @@ impl UDirectionalLightComponent {
                     .0;
                     light.color = [r, g, b];
                 }
-                "bUseTemperature" | "CastShadows" | "bVisible" | "bAffectsWorld" => {
+                "AtmosphereSunLightIndex" => {
+                    if kind != Some("IntProperty") {
+                        return Err(format!("Expected integer {name}"));
+                    }
+                    light.atmosphere_sun_light_index = i32::from_le_bytes(
+                        field
+                            .data
+                            .try_into()
+                            .map_err(|e| format!("Invalid {name}: {e}"))?,
+                    );
+                }
+                "bAtmosphereSunLight"
+                | "bUseTemperature"
+                | "CastShadows"
+                | "bVisible"
+                | "bAffectsWorld" => {
                     if kind != Some("BoolProperty") || !field.data.is_empty() {
                         return Err(format!("Malformed flag {name}"));
                     }
                     let value = field.flags & 16 != 0;
                     match name {
+                        "bAtmosphereSunLight" => light.atmosphere_sun_light = value,
                         "bUseTemperature" => light.use_temperature = value,
                         "CastShadows" => light.cast_shadows = value,
                         "bVisible" => light.visible = value,

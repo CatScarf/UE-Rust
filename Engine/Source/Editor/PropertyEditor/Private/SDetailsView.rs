@@ -255,6 +255,77 @@ impl SDetailsView<'_> {
             }
         }
         ui.draw.fill(Rect::new(x, y + 198, right, y + 224), HEADER);
+        if let Some(fog) = p.fogs.iter().find(|s| s.owner == index) {
+            ui.draw
+                .text(x + 10, y + 216, "▾   Exponential Height Fog", 14, FG);
+            ui.draw.text(
+                x + 16,
+                y + 247,
+                format!("Fog Density    {:.4}", fog.density),
+                14,
+                FG,
+            );
+            ui.draw.text(
+                x + 16,
+                y + 273,
+                format!("Fog Height Falloff    {:.3}", fog.falloff),
+                14,
+                FG,
+            );
+            ui.draw.text(
+                x + 16,
+                y + 299,
+                format!("Fog Max Opacity    {:.3}", fog.opacity),
+                14,
+                FG,
+            );
+            ui.button(
+                Rect::new(x + 10, y + 306, x + 185, y + 332),
+                if fog.visible {
+                    "☑   Visible"
+                } else {
+                    "☐   Visible"
+                },
+                toggle(index),
+                false,
+            );
+            return;
+        }
+        if let Some(sky) = p.atmospheres.iter().find(|s| s.owner == index) {
+            ui.draw.text(x + 10, y + 216, "▾   Sky Atmosphere", 14, FG);
+            ui.draw.text(
+                x + 16,
+                y + 247,
+                format!("Ground Radius    {:.2} km", sky.bottom_radius),
+                14,
+                FG,
+            );
+            ui.draw.text(
+                x + 16,
+                y + 273,
+                format!("Atmosphere Height    {:.2} km", sky.atmosphere_height),
+                14,
+                FG,
+            );
+            ui.draw.text(
+                x + 16,
+                y + 299,
+                format!("Mie Anisotropy    {:.3}", sky.anisotropy),
+                14,
+                FG,
+            );
+            ui.button(
+                Rect::new(x + 10, y + 306, x + 185, y + 332),
+                if sky.visible {
+                    "☑   Visible"
+                } else {
+                    "☐   Visible"
+                },
+                toggle(index),
+                false,
+            );
+            return;
+        }
         if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
             ui.draw
                 .text(x + 10, y + 216, "▾   Directional Light", 14, FG);

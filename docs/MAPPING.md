@@ -75,5 +75,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Developer/RenderCooker/Private/TextureSource.cpp` | `Runtime/RenderAssets/Private/Texture2D.rs` and `Runtime/ImageWrapper/Private/ImageWrapperModule.rs` | FTextureSource PNG decoding | The texture reader conveys the BGRA8 source flag to the existing PNG decoder. |
 | `Runtime/Engine/Public/MaterialCompiler.h` | `Runtime/Engine/Public/MaterialCompiler.rs` | FMaterialCompiler | Binds native function pins and compiles the supported material subset for the diagnostic scene pass. |
 | `Runtime/Engine/Public/MaterialShared.h` | `Runtime/Engine/Private/Materials/MaterialExpressionIO.rs` | FMaterialResource | Shares compiled expressions and uniform inputs between mesh instances and material previews. |
+| `Runtime/Engine/Private/Components/{SkyAtmosphere,ExponentialHeightFog}Component.cpp` | `Runtime/Engine/Private/Components/{SkyAtmosphere,ExponentialHeightFog}Component.rs` | USkyAtmosphereComponent and UExponentialHeightFogComponent | Read native external actor roots through AActor and decode primary layer parameters. |
+| `Runtime/Renderer/Private/SkyAtmosphereRendering.cpp` | `Runtime/Renderer/Private/SkyAtmosphereRendering.rs` | FSkyAtmosphereSceneProxy | Build a single-scattering table and integrate hemispheric radiance for the diagnostic scene pass. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

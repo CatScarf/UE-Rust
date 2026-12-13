@@ -319,11 +319,101 @@ impl FMaterialInputs {
 
 #[derive(Clone)]
 pub struct FMaterialResource {
+    pub sky_terms: u8,
     pub inputs: FMaterialInputs,
     pub program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
 }
 
 impl FMaterialResource {
+    /// Recognize unmasked sky luminance pins in the native emissive graph.
+    fn sky_terms(
+        bytes: &[u8],
+        package: &FPackage,
+        input: FExpressionInput,
+        allow_add: bool,
+    ) -> Result<u8, String> {
+        if input.constant.is_some()
+            || input.expression <= 0
+            || input.output != 0
+            || input.mask[0] != 0
+        {
+            return Err("Expected a local RGB sky link".into());
+        }
+        let node = package
+            .exports
+            .get(input.expression as usize - 1)
+            .ok_or("Missing sky expression")?;
+        let class = package
+            .object(node.class)
+            .map_err(|e| format!("Sky expression class failed: {e}"))?;
+        let fields = FPropertyTag::read(bytes, package, node)
+            .map_err(|e| format!("Sky node failed: {e}"))?;
+        match class {
+            "MaterialExpressionSkyAtmosphereViewLuminance"
+                if !fields.iter().any(|f| f.name == "ViewDirection") =>
+            {
+                Ok(1)
+            }
+            "MaterialExpressionSkyAtmosphereLightDiskLuminance"
+                if !fields
+                    .iter()
+                    .any(|f| f.name == "LightIndex" || f.name == "DiskAngularDiameterOverride") =>
+            {
+                Ok(2)
+            }
+            "MaterialExpressionAdd" if allow_add => {
+                let mut terms = 0;
+                for pin in ["A", "B"] {
+                    let field = fields
+                        .iter()
+                        .find(|f| f.name == pin)
+                        .ok_or_else(|| format!("Missing sky addition pin {pin}"))?;
+                    let link = FExpressionInput::link(field.data)
+                        .map_err(|e| format!("Invalid sky pin {pin}: {e}"))?;
+                    let term = Self::sky_terms(bytes, package, link, false)
+                        .map_err(|e| format!("Sky addition {pin} failed: {e}"))?;
+                    if terms & term != 0 {
+                        return Err("Repeated sky luminance term".into());
+                    }
+                    terms |= term;
+                }
+                Ok(terms)
+            }
+            _ => Err(format!("Unsupported sky expression {class}")),
+        }
+    }
+
+    /// Compile a sky surface with independent atmosphere and solar disk contributions.
+    fn sky(
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &[UMaterialInstance],
+    ) -> Result<Self, String> {
+        let mut fields = FMaterialInputs::fields(bytes, package)
+            .map_err(|e| format!("Missing sky inputs: {e}"))?;
+        let emissive = fields
+            .iter()
+            .find(|f| f.name == "EmissiveColor")
+            .ok_or("Missing sky emissive input")?;
+        let link = FExpressionInput::read(emissive.data, true)
+            .map_err(|e| format!("Invalid sky emissive input: {e}"))?;
+        let sky_terms = Self::sky_terms(bytes, package, link, true)
+            .map_err(|e| format!("Invalid sky graph: {e}"))?;
+        fields.retain(|f| matches!(f.name.as_str(), "BaseColor" | "Roughness" | "Metallic"));
+        let mut inputs = FMaterialInputs {
+            base_color: [0.; 3],
+            roughness: 0.5,
+            metallic: 0.,
+        };
+        FMaterialInputs::evaluate_fields(bytes, package, instances, fields, &mut inputs)
+            .map_err(|e| format!("Sky surface failed: {e}"))?;
+        Ok(Self {
+            inputs,
+            sky_terms,
+            program: None,
+        })
+    }
+
     /// Resolve a uniform surface or compile its position-dependent color expression.
     pub fn build(
         bytes: &[u8],
@@ -331,9 +421,24 @@ impl FMaterialResource {
         instances: &[UMaterialInstance],
         resolve: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
+        let asset = package
+            .exports
+            .iter()
+            .find(|e| e.asset)
+            .ok_or("Missing material export")?;
+        let props = FPropertyTag::read(bytes, package, asset)
+            .map_err(|e| format!("Material flags failed: {e}"))?;
+        if props
+            .iter()
+            .any(|p| p.name == "bIsSky" && p.flags & 16 != 0)
+        {
+            return Self::sky(bytes, package, instances)
+                .map_err(|e| format!("Sky material failed: {e}"));
+        }
         match FMaterialInputs::evaluate(bytes, package, instances) {
             Ok(inputs) => Ok(Self {
                 inputs,
+                sky_terms: 0,
                 program: None,
             }),
             Err(uniform_error) => {
@@ -348,6 +453,7 @@ impl FMaterialResource {
                 };
                 Ok(Self {
                     inputs,
+                    sky_terms: 0,
                     program: Some(std::sync::Arc::new(program)),
                 })
             }

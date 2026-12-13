@@ -4,10 +4,14 @@ pub mod actor_folder;
 pub mod billboard;
 #[path = "../../Private/Components/DirectionalLightComponent.rs"]
 pub mod directional_light;
+#[path = "../../Private/Components/ExponentialHeightFogComponent.rs"]
+pub mod height_fog;
 #[path = "../../Public/MaterialCompiler.rs"]
 pub mod material_compiler;
 #[path = "../../Private/Materials/MaterialExpressionIO.rs"]
 pub mod material_input;
+#[path = "../../Private/Components/SkyAtmosphereComponent.rs"]
+pub mod sky_atmosphere;
 #[path = "StaticMesh.rs"]
 pub mod static_material;
 pub use render_assets as materials;
@@ -121,7 +125,7 @@ impl UWorld {
             if let Some(shape) = component {
                 a.location = shape.center;
                 a.size = shape.size;
-                a.visible = true;
+                a.visible = shape.resource().is_none_or(|m| m.sky_terms == 0);
             } else {
                 a.size = [0.; 3];
                 a.visible = false;
@@ -151,10 +155,54 @@ impl UWorld {
         }
     }
 
+    /// Read component visibility without treating environment actors as solid bounds.
+    pub fn visibility(&self, index: usize) -> Option<bool> {
+        let actor = self.actors.get(index)?;
+        if let Some(p) = &self.partition {
+            if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
+                return Some(light.visible);
+            }
+            if let Some(sky) = p.atmospheres.iter().find(|s| s.owner == index) {
+                return Some(sky.visible);
+            }
+            if let Some(fog) = p.fogs.iter().find(|f| f.owner == index) {
+                return Some(fog.visible);
+            }
+        }
+        self.has_bounds(index).then_some(actor.visible)
+    }
+
+    /// Route editor visibility changes to the owning scene component.
+    pub fn set_visibility(&mut self, index: usize, visible: bool) {
+        if let Some(p) = &mut self.partition {
+            if let Some(light) = p.lights.iter_mut().find(|l| l.owner == index) {
+                light.visible = visible;
+                return;
+            }
+            if let Some(sky) = p.atmospheres.iter_mut().find(|s| s.owner == index) {
+                sky.visible = visible;
+                return;
+            }
+            if let Some(fog) = p.fogs.iter_mut().find(|f| f.owner == index) {
+                fog.visible = visible;
+                return;
+            }
+        }
+        if self.has_bounds(index)
+            && let Some(actor) = self.actors.get_mut(index)
+        {
+            actor.visible = visible;
+        }
+    }
+
     /// Test whether a row has geometry that can be displayed and picked.
     pub fn has_bounds(&self, index: usize) -> bool {
         if let Some(scene) = &self.geometry {
-            return scene.components.get(index).is_some_and(Option::is_some);
+            return scene
+                .components
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.resource().is_none_or(|m| m.sky_terms == 0));
         }
         self.actors
             .get(index)

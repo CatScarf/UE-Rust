@@ -112,11 +112,11 @@ impl FActorHierarchy {
         let members: Vec<_> = self
             .descendants(item)
             .into_iter()
-            .filter(|&i| world.has_bounds(i))
+            .filter(|&i| world.visibility(i).is_some())
             .collect();
-        let show = !members.iter().any(|&i| world.actors[i].visible);
+        let show = !members.iter().any(|&i| world.visibility(i) == Some(true));
         for i in members {
-            world.actors[i].visible = show;
+            world.set_visibility(i, show);
         }
     }
 

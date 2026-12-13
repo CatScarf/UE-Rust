@@ -1,7 +1,65 @@
+use core_uobject::{package::FPackage, property::FPropertyTag};
+use ue_core::archive::FArchive;
 #[derive(Debug, Clone, core_uobject_macros::UClass)]
 pub struct AActor {
     pub label: String,
     pub location: [f32; 3],
     pub size: [f32; 3],
     pub visible: bool,
+}
+
+impl AActor {
+    /// Resolve a typed local root by the external actor GUID.
+    pub(crate) fn root_fields<'a>(
+        bytes: &'a [u8],
+        guid: [u32; 4],
+        actor_class: &str,
+        component_class: &str,
+    ) -> Result<Vec<FPropertyTag<'a>>, String> {
+        let package = FPackage::read(bytes).map_err(|e| format!("Actor package failed: {e}"))?;
+        for export in &package.exports {
+            if package
+                .object(export.class)
+                .map_err(|e| format!("Actor class failed: {e}"))?
+                != actor_class
+            {
+                continue;
+            }
+            let tags = FPropertyTag::read(bytes, &package, export)
+                .map_err(|e| format!("Actor tags failed: {e}"))?;
+            let Some(id) = tags.iter().find(|p| p.name == "ActorGuid") else {
+                continue;
+            };
+            if FArchive::new(id.data)
+                .guid()
+                .map_err(|e| format!("Actor GUID failed: {e}"))?
+                != guid
+            {
+                continue;
+            }
+            let root = tags
+                .iter()
+                .find(|p| p.name == "RootComponent")
+                .ok_or("Missing actor root")?
+                .object_index()
+                .map_err(|e| format!("Actor root failed: {e}"))?;
+            if root <= 0 {
+                return Err(format!("Expected local actor root, got {root}"));
+            }
+            let component = package
+                .exports
+                .get(root as usize - 1)
+                .ok_or("Missing actor component")?;
+            if package
+                .object(component.class)
+                .map_err(|e| format!("Actor type failed: {e}"))?
+                != component_class
+            {
+                return Err("Unexpected actor root class".into());
+            }
+            return FPropertyTag::read(bytes, &package, component)
+                .map_err(|e| format!("{component_class} tags failed: {e}"));
+        }
+        Err(format!("Missing {actor_class} {guid:x?}"))
+    }
 }

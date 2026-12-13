@@ -1,5 +1,8 @@
+#[path = "SkyAtmosphereRendering.rs"]
+mod sky_atmosphere;
 use render_core::{FShaderParameters, vertex::FVertexFactory};
 use rhi::{FDynamicRHI, FRHIFrame};
+use sky_atmosphere::FSkyAtmosphereSceneProxy;
 use ue_engine::{FSceneView, UWorld};
 
 pub struct FSceneRenderer {
@@ -31,7 +34,35 @@ impl FSceneRenderer {
             .partition
             .as_ref()
             .map_or(&[][..], |p| p.lights.as_slice());
-        let mut offset = 6 + count * 5 + usize::from(preview.is_some()) * 3 + 2 * lights.len();
+        let atmosphere = world.partition.as_ref().and_then(|p| {
+            let sky = p.atmospheres.iter().find(|s| s.visible && s.main_pass)?;
+            let sun = lights
+                .iter()
+                .filter(|l| {
+                    l.visible
+                        && l.affects_world
+                        && l.atmosphere_sun_light
+                        && l.atmosphere_sun_light_index == 0
+                })
+                .max_by(|a, b| a.intensity.total_cmp(&b.intensity))?;
+            Some(FSkyAtmosphereSceneProxy { sky, sun })
+        });
+        let sky_rows =
+            usize::from(atmosphere.is_some()) * (2 + 2 * FSkyAtmosphereSceneProxy::SAMPLES);
+        let fog = world.partition.as_ref().and_then(|p| {
+            let layer = p
+                .fogs
+                .iter()
+                .find(|f| f.visible && f.density > 0. && f.opacity > 0.)?;
+            Some((layer, p.transforms.get(layer.owner)?.translation[2] as f32))
+        });
+        let fog_rows = usize::from(fog.is_some()) * 3;
+        let mut offset = fog_rows
+            + sky_rows
+            + 6
+            + count * 5
+            + usize::from(preview.is_some()) * 3
+            + 2 * lights.len();
         data.push(
             [count as f32, f32::from(view.grid), width as f32],
             f32::from(world.geometry.is_some()) + 2. * f32::from(preview.is_some()),
@@ -61,7 +92,40 @@ impl FSceneRenderer {
         } else {
             0.
         };
-        data.push([lights.len() as f32, preview_start, 0.], 0.);
+        data.push(
+            [lights.len() as f32, preview_start, sky_rows as f32],
+            fog_rows as f32,
+        );
+        let terms = world
+            .geometry
+            .as_ref()
+            .and_then(|scene| {
+                scene
+                    .components
+                    .iter()
+                    .flatten()
+                    .filter_map(|c| c.resource())
+                    .find(|m| m.sky_terms != 0)
+            })
+            .map_or(3, |m| m.sky_terms);
+        let ambient = atmosphere.map_or([0.; 3], |proxy| {
+            proxy.upload(&mut data, view.origin[2], terms)
+        });
+        if let Some((layer, z)) = fog {
+            data.push(
+                [
+                    layer.density_at(view.origin[2] - z),
+                    layer.falloff * 0.001,
+                    layer.start,
+                ],
+                layer.opacity,
+            );
+            data.push(
+                std::array::from_fn(|j| layer.luminance[j] + layer.ambient[j] * ambient[j]),
+                layer.cutoff,
+            );
+            data.push([layer.end, 0., 0.], 0.);
+        }
         for light in lights {
             data.push(light.direction, f32::from(light.cast_shadows));
             data.push(light.irradiance(), 0.);

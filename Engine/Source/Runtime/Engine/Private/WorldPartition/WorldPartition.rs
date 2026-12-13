@@ -12,6 +12,8 @@ use ue_core::transform::FTransform;
 pub struct UWorldPartition {
     pub actors: Vec<FWorldPartitionActorDesc>,
     pub folders: BTreeMap<Guid, crate::actor_folder::UActorFolder>,
+    pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,
+    pub atmospheres: Vec<crate::sky_atmosphere::USkyAtmosphereComponent>,
     pub lights: Vec<crate::directional_light::UDirectionalLightComponent>,
     pub runtime_bounds: bool,
     pub transforms: Vec<FTransform>,
@@ -50,15 +52,29 @@ impl UWorldPartition {
         }
         result.transforms = Self::resolve(&result.actors)
             .map_err(|e| format!("Map {package} attachments failed: {e}"))?;
-        for (i, a) in result
-            .actors
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.class == "DirectionalLight")
-        {
+        for (i, a) in result.actors.iter().enumerate().filter(|(_, a)| {
+            matches!(
+                a.class.as_str(),
+                "DirectionalLight" | "SkyAtmosphere" | "ExponentialHeightFog"
+            )
+        }) {
             let path = &assets[result.source[i]].path;
             let bytes = std::fs::read(path)
                 .map_err(|e| format!("Light {} read failed: {e}", path.display()))?;
+            if a.class == "ExponentialHeightFog" {
+                result.fogs.push(
+                    crate::height_fog::UExponentialHeightFogComponent::read(&bytes, a.guid, i)
+                        .map_err(|e| format!("Fog {} failed: {e}", a.label))?,
+                );
+                continue;
+            }
+            if a.class == "SkyAtmosphere" {
+                result.atmospheres.push(
+                    crate::sky_atmosphere::USkyAtmosphereComponent::read(&bytes, a.guid, i)
+                        .map_err(|e| format!("Sky {} failed: {e}", a.label))?,
+                );
+                continue;
+            }
             result.lights.push(
                 crate::directional_light::UDirectionalLightComponent::read(
                     &bytes,

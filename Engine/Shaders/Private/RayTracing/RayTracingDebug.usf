@@ -72,6 +72,39 @@ float4 MainVS(uint id : SV_VertexID) : SV_Position
     return float4(id == 0 ? XY01.xy : (id == 1 ? XY01.zw : XY2), 0, 1);
 }
 
+// Reconstruct single scattering and the angular solar disk from the view table.
+float3 AtmosphereView(uint start,uint rows,float3 ray)
+{
+    float4 sun=Scene[start];
+    float4 disk=Scene[start+1];
+    float mu=clamp(dot(sun.xyz,ray),-1.0,1.0);
+    uint last=rows/2-2;
+    float t=(0.5+0.5*sign(ray.z)*sqrt(saturate(abs(ray.z))))*last;
+    uint lo=start+2+2*min((uint)t,last-1);
+    float w=t-min((uint)t,last-1);
+    float3 air=lerp(Scene[lo].rgb,Scene[lo+2].rgb,w);
+    float3 dust=lerp(Scene[lo+1].rgb,Scene[lo+3].rgb,w);
+    float g=disk.w;
+    float molecular=3.0*(1.0+mu*mu)/(16.0*3.14159265);
+    float aerosol=(1.0-g*g)/(4.0*3.14159265*pow(max(1.0+g*g-2.0*g*mu,1e-6),1.5));
+    return air*molecular+dust*aerosol+(mu>=sun.w ? disk.rgb : 0);
+}
+
+// Integrate the primary exponential fog layer between camera and surface.
+float3 HeightFog(float3 color,uint fog,float z,float depth)
+{
+    float4 layer=Scene[fog];
+    float4 scatter=Scene[fog+1];
+    float end=Scene[fog+2].x;
+    if(scatter.w>0 && depth>scatter.w) return color;
+    float path=max(0.0,(end>0 ? min(end,depth) : depth)-layer.z);
+    float drop=clamp(layer.y*z*path,-100.0,100.0);
+    float integral=abs(drop)<0.001 ? 0.69314718-0.2402265*drop : (1-exp2(-drop))/drop;
+    float density=layer.x*exp2(clamp(-layer.y*z*layer.z,-100.0,100.0));
+    float opacity=min(layer.w,1-exp2(-density*path*integral));
+    return lerp(color,scatter.rgb,opacity);
+}
+
 // Shade the closest hit and trace secondary directional shadow rays.
 float3 TraceScene(float2 pixel)
 {
@@ -84,7 +117,10 @@ float3 TraceScene(float2 pixel)
         first+=3;
     }
     uint lightCount=(uint)Scene[first].x;
-    uint lights=first+1;
+    uint skyRows=(uint)Scene[first].z;
+    uint skyStart=first+1;
+    uint fog=skyStart+skyRows;
+    uint lights=fog+(uint)Scene[first].w;
     first=lights+2*lightCount;
     float3 origin = Scene[0].xyz;
     bool parallel = Scene[0].w < 0;
@@ -110,6 +146,12 @@ float3 TraceScene(float2 pixel)
     }
     if(hit==0)
     {
+        if(!parallel && skyRows>0)
+        {
+            float3 background=AtmosphereView(skyStart,skyRows,ray);
+            if(lights>fog) background=HeightFog(background,fog,ray.z,depth);
+            return LinearToDisplay(background);
+        }
         if(!parallel) return Sky(ray);
         float3 ground = float3(0.12,0.12,0.12);
         if(Scene[4].y<0.5) return ground;
@@ -192,6 +234,7 @@ float3 TraceScene(float2 pixel)
             }
             color+=DirectSurface(normal,-ray,sun,base,roughness,metallic)*energy;
         }
+        if(lights>fog && !parallel) color=HeightFog(color,fog,ray.z,depth);
         float3 display=LinearToDisplay(color);
         if(material && Scene[hit].w>0.5) display=lerp(display,ink,0.22);
         return lerp(display,ink,outline);

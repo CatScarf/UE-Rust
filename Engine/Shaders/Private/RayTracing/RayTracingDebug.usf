@@ -1,4 +1,5 @@
 #include "RayTracingCommon.ush"
+#include "../PostProcessSelectionOutline.usf"
 float3 MaterialColor(uint base,float3 position,float3 normal);
 #include "../MaterialTemplate.ush"
 
@@ -137,8 +138,9 @@ float3 HeightFog(float3 color,uint fog,float z,float depth)
 }
 
 // Shade the closest hit and trace secondary directional shadow rays.
-float3 TraceScene(float2 pixel)
+float3 TraceScene(float2 pixel, out uint selected)
 {
+    selected = 0;
     uint first=5;
     if(Scene[4].w>=2)
     {
@@ -203,6 +205,7 @@ float3 TraceScene(float2 pixel)
     float3 gap = abs(size.xyz-abs(local));
     float closest = min(gap.x,min(gap.y,gap.z));
     bool mesh = ((uint)Scene[4].w & 1)!=0;
+    if(mesh && Scene[hit].w>0.5) selected=hit;
     float3 normal = mesh ? faceNormal : normalize(sign(local)*step(gap,closest));
     float edge = max(min(gap.x,gap.y),min(max(gap.x,gap.y),gap.z));
     float footprint = max(0.01,(parallel ? 1.0 : depth)/focal);
@@ -213,7 +216,6 @@ float3 TraceScene(float2 pixel)
         float2 cell=floor(uv*8.0);
         float tile=frac((cell.x+cell.y)*0.5)*2;
         albedo=lerp(float3(0.38,0.41,0.46),float3(0.74,0.78,0.84),tile);
-        if(Scene[hit].w>0.5)albedo*=float3(1.4,0.84,0.18);
     }
     else if(size.w>0.5)
     {
@@ -226,7 +228,6 @@ float3 TraceScene(float2 pixel)
             albedo *= 0.78+0.22*smoothstep(0.1,0.95,min(lines.x,lines.y)/footprint);
         }
     }
-    if(mesh && Scene[hit].w>0.5 && Scene[hit+2].z!=5) albedo=float3(1,0.61,0.12);
     uint mode=(uint)Scene[3].w;
     float outline=0;
     if(Scene[hit+2].w>0.5)
@@ -273,7 +274,6 @@ float3 TraceScene(float2 pixel)
         }
         if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
         float3 display=FilmDisplay(film,color);
-        if(material && Scene[hit].w>0.5) display=lerp(display,ink,0.22);
         return lerp(display,ink,outline);
     }
     float3 light = normalize(float3(-0.85,-0.35,1.0));
@@ -296,7 +296,6 @@ float3 TraceScene(float2 pixel)
         float3 radiance=ShadeSurface(normal,-ray,light,saturate(surface.rgb),surface.w,saturate(Scene[hit+4].x),visibility);
         shaded=LinearToDisplay(radiance*occlusion);
     }
-    if(material && Scene[hit].w>0.5) shaded=lerp(shaded,ink,0.22);
     return lerp(shaded,ink,outline);
 }
 
@@ -308,7 +307,9 @@ float4 MainPS(float4 pos : SV_Position) : SV_Target0
     uint packed = Slate.Load(address);
     float4 ui = float4((packed>>16)&255,(packed>>8)&255,packed&255,packed>>24)/255.0;
     if(ui.a>=1.0)return ui;
-    float3 scene = (TraceScene(pos.xy+0.25)+TraceScene(pos.xy-0.25)
-        +TraceScene(pos.xy+float2(-0.25,0.25))+TraceScene(pos.xy+float2(0.25,-0.25)))*0.25;
+    uint a, b, c, d;
+    float3 scene = (TraceScene(pos.xy+0.25,a)+TraceScene(pos.xy-0.25,b)
+        +TraceScene(pos.xy+float2(-0.25,0.25),c)+TraceScene(pos.xy+float2(0.25,-0.25),d))*0.25;
+    scene = SelectionOutline(scene, pos.xy, uint4(a,b,c,d));
     return float4(ui.rgb+scene*(1.0-ui.a),1);
 }

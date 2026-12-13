@@ -17,6 +17,9 @@ pub struct ULevelEditorViewportSettings {
     pub divided: bool,
     pub intervals: Vec<f32>,
     pub power_of_two: bool,
+    pub center_zoom_around_cursor: bool,
+    pub mouse_scroll_camera_speed: i32,
+    pub minimum_orthographic_zoom: f32,
 }
 
 impl Default for ULevelEditorViewportSettings {
@@ -37,16 +40,42 @@ impl Default for ULevelEditorViewportSettings {
             divided: false,
             intervals: vec![10., 5., 10., 5., 10., 5., 10., 5., 10.],
             power_of_two: false,
+            center_zoom_around_cursor: true,
+            mouse_scroll_camera_speed: 5,
+            minimum_orthographic_zoom: 250.,
         }
     }
 }
 
 impl ULevelEditorViewportSettings {
-    /// Apply engine, project and user grid overrides in increasing priority.
+    /// Convert one wheel notch to world units using the viewport camera speed table.
+    pub fn dolly_distance(&self) -> f32 {
+        let speed = [0.033, 0.1, 0.33, 1., 3., 8., 16., 32.];
+        32. * speed[self.mouse_scroll_camera_speed.clamp(1, 8) as usize - 1]
+    }
+
+    /// Apply engine, project and user viewport overrides in increasing priority.
     pub fn from_layers(layers: &[FConfigFile]) -> Result<Self, String> {
         let mut result = Self::default();
         let mut power = false;
         for layer in layers {
+            result.center_zoom_around_cursor = layer
+                .get_bool(SECTION, "bCenterZoomAroundCursor")
+                .unwrap_or(result.center_zoom_around_cursor);
+            if let Some(value) = layer.values(SECTION, "MouseScrollCameraSpeed").last() {
+                result.mouse_scroll_camera_speed = value
+                    .parse()
+                    .map_err(|e| format!("Invalid MouseScrollCameraSpeed={value}: {e}"))?;
+            }
+            if let Some(value) = layer.values(SECTION, "MinimumOrthographicZoom").last() {
+                let zoom = value
+                    .parse::<f32>()
+                    .map_err(|e| format!("Invalid MinimumOrthographicZoom={value}: {e}"))?;
+                if !zoom.is_finite() {
+                    return Err(format!("Non-finite MinimumOrthographicZoom={value}"));
+                }
+                result.minimum_orthographic_zoom = zoom.clamp(1., 1e25);
+            }
             power = layer
                 .get_bool(SECTION, "bUsePowerOf2SnapSize")
                 .unwrap_or(power);

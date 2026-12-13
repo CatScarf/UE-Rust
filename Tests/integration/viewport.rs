@@ -197,10 +197,23 @@ pub fn run() -> Result<(), String> {
         assert_eq!(moved.project(location), Some(after));
         assert_eq!(moved.pick(&editor.world, after), Some(1));
         assert_eq!(moved.pick(&editor.world, Point { x: 2, y: 10 }), None);
-        editor.zoom(1.);
-        assert!(editor.view(1920, 1080).focal > moved.focal);
+        editor.zoom(&moved, Some(after), 1.);
+        let closer = editor.view(1920, 1080);
+        assert!((closer.focal / moved.focal - 1.125).abs() < 1e-5);
+        let pixel = closer.project(location).ok_or("Zoom lost the actor")?;
+        assert!((pixel.x - after.x).abs() <= 1 && (pixel.y - after.y).abs() <= 1);
+        editor.zoom(&closer, Some(after), -1.);
+        assert_eq!(editor.view(1920, 1080).project(location), Some(after));
     }
     editor.execute(Action::Projection(View::Perspective));
+    let before = editor.view(1920, 1080);
+    editor.zoom(&before, None, 1.);
+    let dolly = editor.view(1920, 1080);
+    assert_eq!(dolly.focal, before.focal);
+    for i in 0..3 {
+        assert!((dolly.origin[i] - before.origin[i] - before.forward[i] * 96.).abs() < 0.001);
+    }
+    editor.zoom(&dolly, None, -1.);
     editor.select_actor(Some(1));
     editor.click_viewport(Some(0), true, false);
     editor.execute(Action::GameView);

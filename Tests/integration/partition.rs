@@ -144,7 +144,7 @@ fn grid_settings() -> Result<(), String> {
     assert!(!settings.enabled[1]);
     settings.select(3, 2);
     let mut user = parse(
-        "bUsePowerOf2SnapSize=True\nGridEnabled=False\nScalingGridSizes=3\nScalingGridSizes=0.75",
+        "MouseScrollCameraSpeed=7\nbCenterZoomAroundCursor=False\nMinimumOrthographicZoom=50\nbUsePowerOf2SnapSize=True\nGridEnabled=False\nScalingGridSizes=3\nScalingGridSizes=0.75",
     )
     .map_err(|e| format!("User: {e}"))?;
     settings
@@ -152,6 +152,9 @@ fn grid_settings() -> Result<(), String> {
         .map_err(|e| format!("Save rotation: {e}"))?;
     let mut loaded = Settings::from_layers(std::slice::from_ref(&user))
         .map_err(|e| format!("Restore grid: {e}"))?;
+    assert_eq!(loaded.dolly_distance(), 512.);
+    assert_eq!(loaded.minimum_orthographic_zoom, 50.);
+    assert!(!loaded.center_zoom_around_cursor);
     assert_eq!(loaded.sizes[0][loaded.indices[0]], 4.);
     assert_eq!(loaded.sizes[2], [3., 0.75]);
     assert_eq!(loaded.enabled, [false, true, true]);

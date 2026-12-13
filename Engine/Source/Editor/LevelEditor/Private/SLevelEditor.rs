@@ -1917,9 +1917,29 @@ impl SLevelEditor {
         self.camera.controller.reset();
     }
 
-    /// Apply a bounded wheel zoom.
-    pub fn zoom(&mut self, steps: f32) {
-        self.camera.zoom = (self.camera.zoom * 1.12_f32.powf(steps)).clamp(0.25, 3.);
+    /// Dolly along the view axis or change orthographic scale around the chosen anchor.
+    pub fn zoom(&mut self, view: &ue_engine::FSceneView, cursor: Option<Point>, steps: f32) {
+        if !view.parallel {
+            let distance = self.grids.dolly_distance() * steps;
+            self.translate_camera(view.forward.map(|axis| axis * distance));
+            return;
+        }
+        let units = 500. * 15.;
+        let old_zoom = units / view.focal;
+        let new_zoom =
+            (old_zoom * 1.125_f32.powf(-steps)).clamp(self.grids.minimum_orthographic_zoom, 1e25);
+        let ratio = old_zoom / new_zoom;
+        let center = [
+            view.rect.min.x + view.rect.width() / 2,
+            view.rect.min.y + view.rect.height() / 2,
+        ];
+        let anchor = cursor
+            .filter(|_| self.grids.center_zoom_around_cursor)
+            .map_or(center, |point| [point.x, point.y]);
+        for (i, pixel) in anchor.into_iter().enumerate() {
+            self.camera.pan[i] += (pixel as f32 - view.center[i]) * (1. - ratio);
+        }
+        self.camera.zoom *= ratio;
     }
 
     /// Keep project viewports interactive while the surrounding docks are hidden.

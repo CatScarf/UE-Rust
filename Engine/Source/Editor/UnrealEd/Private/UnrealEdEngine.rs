@@ -673,8 +673,15 @@ impl EditorWindow {
             Event::Key(27) if self.editor.home.active => self.editor.execute(Action::LevelTab),
             Event::Key(key) if self.editor.home.active && key != 120 => {}
             Event::ControlKey(_) | Event::Character(_) if self.editor.home.active => {}
-            Event::Wheel(n) if self.navigation == Some(Navigation::Look) => {
-                self.editor.flight_speed(n)
+            Event::Wheel(n) if self.navigation.is_some() || self.anchor.is_some() => {
+                let bounds = self.canvas.draw.bounds;
+                let view = self.editor.view(bounds.width(), bounds.height());
+                self.dragging |= self.anchor.is_some();
+                if view.parallel {
+                    self.editor.zoom(&view, Some(self.pointer), n);
+                } else {
+                    self.editor.flight_speed(n);
+                }
             }
             Event::Wheel(n) => {
                 let bounds = self.canvas.draw.bounds;
@@ -690,7 +697,7 @@ impl EditorWindow {
                     return Ok(true);
                 }
                 if view.rect.contains(self.pointer) {
-                    self.editor.zoom(n);
+                    self.editor.zoom(&view, Some(self.pointer), n);
                 } else if let Some(r) =
                     self.editor
                         .panel(bounds.width(), bounds.height(), Panel::Content)
@@ -776,6 +783,14 @@ impl EditorWindow {
             Event::Key(90) if !self.captured => self.editor.execute(Action::SnapSurface),
             Event::Key(71) if !self.captured => self.editor.execute(Action::GameView),
             Event::Key(70) => self.editor.execute(Action::FrameSelection),
+            Event::Key(key @ (107 | 109)) => {
+                let bounds = self.canvas.draw.bounds;
+                let view = self.editor.view(bounds.width(), bounds.height());
+                if view.parallel {
+                    self.editor
+                        .zoom(&view, None, if key == 107 { 1. } else { -1. });
+                }
+            }
             Event::Key(46) => self.editor.execute(Action::Remove),
             Event::Key(122) => self.editor.execute(Action::Preview),
             Event::Key(_) => {}

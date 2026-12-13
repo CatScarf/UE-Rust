@@ -302,35 +302,13 @@ impl FSlateRHIRenderer {
         }
     }
 
-    /// Composite opaque text edges in linear light with cached sRGB transfer tables.
-    fn text_channel(dst: u8, src: u8, alpha: u8) -> u8 {
-        static LINEAR: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
-        static DISPLAY: std::sync::OnceLock<[u8; 4096]> = std::sync::OnceLock::new();
-        let linear = LINEAR.get_or_init(|| {
-            std::array::from_fn(|i| {
-                let c = i as f32 / 255.;
-                let v = if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                };
-                (v * 4095.).round() as u32
-            })
-        });
-        let display = DISPLAY.get_or_init(|| {
-            std::array::from_fn(|i| {
-                let c = i as f32 / 4095.;
-                let v = if c <= 0.0031308 {
-                    12.92 * c
-                } else {
-                    1.055 * c.powf(1. / 2.4) - 0.055
-                };
-                (v * 255.).round() as u8
-            })
-        });
-        let weight = u32::from(alpha);
-        display[((linear[dst as usize] * (255 - weight) + linear[src as usize] * weight + 127)
-            / 255) as usize]
+    /// Apply font atlas coverage to display-encoded SDR colors before compositing the viewport.
+    fn glyph_pixel(pixel: &mut [u8], color: [u8; 4], coverage: u8) {
+        let alpha = u32::from(coverage);
+        let inverse = 255 - alpha;
+        for (dst, src) in pixel.iter_mut().zip([color[0], color[1], color[2], 255]) {
+            *dst = ((u32::from(*dst) * inverse + u32::from(src) * alpha + 127) / 255) as u8;
+        }
     }
 
     /// Blend coverage masks onto the current background at fractional advances.
@@ -370,18 +348,7 @@ impl FSlateRHIRenderer {
                     continue;
                 }
                 let offset = pt.y as usize * self.stride + pt.x as usize * 4;
-                let a = u32::from(self.pixels[offset + 3]);
-                self.pixels[offset + 3] = (a + (255 - a) * u32::from(alpha) / 255) as u8;
-                for (dst, &src) in self.pixels[offset..offset + 3].iter_mut().zip(&rgb) {
-                    *dst = if a == 255 {
-                        Self::text_channel(*dst, src, alpha)
-                    } else {
-                        ((u32::from(*dst) * (255 - u32::from(alpha))
-                            + u32::from(src) * u32::from(alpha)
-                            + 127)
-                            / 255) as u8
-                    };
-                }
+                Self::glyph_pixel(&mut self.pixels[offset..offset + 4], rgb, alpha);
             }
             x += m.advance_quarters;
         }

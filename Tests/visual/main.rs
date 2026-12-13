@@ -56,6 +56,7 @@ fn slate_resources() -> Result<(), String> {
     let mono = |s| FSlateFontRenderer::measure(s, FSlateFontInfo::LOG).map(|m| m.0);
     assert_eq!(mono("iiii"), mono("WWWW"));
     check_console_caret();
+    check_text_coverage().map_err(|e| format!("SDR font coverage: {e}"))?;
     if std::env::var_os("UE_ENGINE_DIR").is_some_and(|v| !v.is_empty()) {
         use slate_core::app_style::FAppStyle;
         for &(key, _, size) in FAppStyle::STARSHIP.brushes {
@@ -74,6 +75,37 @@ fn slate_resources() -> Result<(), String> {
             }
         }
     }
+    Ok(())
+}
+
+/// Compare white glyphs on opaque black to the same atlas coverage over a viewport.
+fn check_text_coverage() -> Result<(), String> {
+    let mut list = slate_core::FSlateWindowElementList::new(128, 32);
+    list.fill(slate_core::Rect::new(0, 0, 64, 32), 0);
+    list.viewport(slate_core::Rect::new(64, 0, 128, 32));
+    for x in [2, 66] {
+        list.styled_text(
+            slate_core::Point { x, y: 22 },
+            "Aa文",
+            slate_core::font::FSlateFontInfo::NORMAL,
+            0xffffff,
+        );
+    }
+    let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let frame = renderer
+        .draw(&list)
+        .map_err(|e| format!("Render text: {e}"))?;
+    let mut edges = 0;
+    for row in frame.as_chunks::<512>().0 {
+        let (panel, view) = row.split_at(64 * 4);
+        for (&a, &b) in panel.as_chunks::<4>().0.iter().zip(view.as_chunks::<4>().0) {
+            let alpha = b[3];
+            assert_eq!(a, [alpha, alpha, alpha, 255]);
+            assert_eq!(b, [alpha; 4]);
+            edges += usize::from((1..255).contains(&alpha));
+        }
+    }
+    assert!(edges > 0);
     Ok(())
 }
 

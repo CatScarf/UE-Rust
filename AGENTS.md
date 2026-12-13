@@ -7,6 +7,9 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 - **Cold-Start Continuity**: On starting or resuming work, read `README.md`, `docs/PARITY.md`, `docs/MAPPING.md`, `docs/ROADMAP.md`, and `git log -n 10` first so every round builds cleanly on existing architecture and conventions.
 - **Speed-First Autonomous Execution**:
   - Prioritize fast, tangible progress over over-engineering or exhaustive upfront verification; ship compilable, runnable vertical slices quickly and iteratively deepen functionality and visual fidelity.
+  - **Batch Reads and Batch Writes**: Read related reference and workspace files together in bulk rather than issuing one-file-at-a-time round-trips, and author cohesive multi-file modules or vertical slices in a single batch before checking compilation.
+  - **Fast Check While Iterating, Single Verify Before Commit**: Use targeted `cargo check --release` (or `-p <crate>`) while editing and fixing compiler errors; run the full `cargo ubt verify` gate once right before committing rather than repeatedly mid-edit or running it twice back-to-back.
+  - **Coarse-Grained Visual Verification**: Complete a cohesive UI or rendering area (or check once every few rounds/milestones) before capturing screenshots and visual diffs instead of micro-looping captures after minor edits.
   - Operate continuously round after round without pausing to wait for external prompts. Immediately plan and start the next round after each verified commit and push.
   - Treat any external messages as mid-run guidance or course corrections, never as stopping milestones; stop only on unrecoverable external credential or hardware failures.
 - **Reference Baseline**: Unreal Engine 6 latest development branch (`ue6-main`).
@@ -73,6 +76,7 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
   - Standard unit tests must complete in **< 10 ms per test**.
   - The entire non-visual unit and integration test suite must complete in **< 5 seconds**.
   - Avoid sleeps, network access, large disk scans, and live GPU initialization in standard unit tests.
+- **Core Smoke Coverage First**: During rapid bring-up, prioritize lean, fast smoke and integration tests covering core vertical execution paths over exhaustive fine-grained edge-case unit or visual regression suites for every minor helper.
 - **Visual Regression Tests**: Isolate offscreen/windowed pixel-comparison tests for editor UI parity under `Tests/visual/` behind a dedicated test target or feature so standard `cargo test` remains instant.
 
 ## 6. Git & Commit Workflow
@@ -83,4 +87,4 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 - **20-Minute Commit Cadence**:
   - Naturally commit and push verified incremental progress roughly every 20 minutes of active work without running a self-timer or polling loop. Immediately begin the next development round after pushing.
   - **Quality Gate**: Never commit broken builds, formatting errors, Clippy warnings, or failing tests just to meet the 20-minute window. Break large tasks into small, compilable, test-passing increments.
-  - Update `docs/PARITY.md` (and `docs/MAPPING.md` / `docs/DEVIATIONS.md` when applicable) alongside relevant commits. Whenever module progress changes, update the English 4-column progress table in `README.md` while keeping `README.md` concise (intro, link to `AGENTS.md`, and that single table with repeating category names left blank after the first row of each group).
+  - Keep documentation concise and milestone-driven rather than writing verbose per-commit narrative logs: update `docs/PARITY.md`, `docs/MAPPING.md`, `docs/DEVIATIONS.md`, and the English 4-column progress table in `README.md` when meaningful subsystem progress or structural adaptations land (keeping `README.md` concise: intro, link to `AGENTS.md`, dual-license line, `## Run`, and that single table with repeating category names left blank after the first row of each group).

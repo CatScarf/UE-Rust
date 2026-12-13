@@ -6,8 +6,8 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 
 - **Reference Baseline**: Unreal Engine 6 latest development branch (`ue6-main`).
 - **1:1 Structure & Naming Parity**: Replicate the UE 6 directory hierarchy, module boundaries, and core conceptual naming 1:1.
-  - Structural adjustments are allowed only when strictly required by Rust/Cargo module, syntax, or compilation constraints.
-  - Any adapted path must remain unmistakably traceable to its original UE path and must be recorded in `docs/MAPPING.md`.
+  - Structural adjustments are allowed when required by Rust/Cargo module or compilation constraints, or when splitting a large UE module into sub-crates to maintain fast compile times.
+  - Any adapted or split path must remain unmistakably traceable to its original UE path and must be recorded in `docs/MAPPING.md`.
 - **Feature Parity**: Implement real, complete behavior matching UE 6 semantics rather than superficial approximations.
 - **Pixel-Aligned Editor UI**: Reimplement the editor UI using a pure Rust `SlateCore` / `Slate` architecture (layout, styling, docking, tabs, splitters, typography), prioritizing getting a visually recognizable UE 6 Editor shell running quickly and iteratively refining toward pixel alignment against UE 6 Editor reference screenshots at fixed `1920x1080` (`100%` DPI).
 - **Upstream Bug Deviations**: If an intentional behavioral difference is introduced because UE 6 itself contains a bug, document the upstream file path, line range, reproduction steps, and rationale in `docs/DEVIATIONS.md`.
@@ -48,7 +48,7 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 - Never use `.unwrap()`. Propagate errors upward with contextual wrapping (e.g., `Failed to <operation>: <inner error>`) so failures preserve a clear causal chain. `.unwrap_or` / `.unwrap_or_else` may be used for expected default fallbacks.
 - When a single `use` statement would import more than 5 items from a module, import the parent module instead and qualify calls with `::`.
 - Use `tracing` with timestamps for all engine and editor logging; avoid raw `println!` outside CLI entrypoints or explicit diagnostic tools.
-- Configure fast build defaults early (workspace crate layering, fast linker such as `lld-link` where available, and clean feature gates) to prevent incremental compile times from degrading.
+- **Fast Compile Times**: Actively maintain fast full and incremental compilation speed. Use a fast linker (such as `lld-link`), lean crate dependency graphs, clean feature gates, and split large UE modules into smaller focused sub-crates whenever compile times degrade, keeping each split clearly traceable to its original UE module path in `docs/MAPPING.md`.
 
 ## 5. Testing Standards
 

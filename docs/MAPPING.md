@@ -107,5 +107,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Editor/MainFrame/Private/HomeScreen/SHomeScreen.cpp` | Matching Rust stem under `Editor/MainFrame` | Dedicated MainFrame crate | Home tab with native recent project history and opaque Slate presentation. |
 | `Developer/TextureCompressor/Private/TextureCompressorModule.cpp` | Matching Rust stem under `Developer/TextureCompressor` | Dedicated TextureCompressor crate | Generates linear texture mipmap chains consumed by analytic gradient filtering in material sampling. |
 | `Runtime/D3D12RHI/Private/D3D12Query.cpp` | Matching Rust stem | FD3D12Query | Fenced D3D12 GPU timestamp query heap measuring per-pass viewport execution times. |
+| `Runtime/Engine/Private/UnrealClient.cpp` | Matching Rust stem | Viewport stat counters | Displays live `stat unit` frame and GPU pass timings in active viewports. |
+| `Runtime/Renderer/Private/SceneViewState.cpp` | Matching Rust stem | FSceneViewState | Retains per-view instance masks, sky scattering and SkyLight SH caches across frames. |
+| `Runtime/Slate/Private/Widgets/Views/SHeaderRow.cpp` | Matching Rust stem | SHeaderRow | Arranges and resizes Scene Outliner fill columns through Slate header splitters. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

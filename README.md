@@ -29,16 +29,16 @@ cargo ubt launch editor
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.8% | DXC virtual includes, external UE 6 ClearPS permutation and content-checked shader cache |
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 1.5% | D3D12 compute screen-percentage scaling (`LegacyScreenPercentageDriver`), per-tile culling, material buffer views, exposure-first ACES (`TonemapCommon.ush`) and sky visibility |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 1.8% | `SceneViewState` cached masks/sky/SH, retained GPU mesh uploads, frustum shadow-caster culling, D3D12 compute scaling, `stat unit` overlay and exposure-first ACES |
 | | Static/Skeletal Render Geometry & Textures | 0.9% | Native mesh positions, interpolated vertex normals, UV0 gradients, `TextureCompressor` linear mip chains, indexed material slots and Kraken RLE/Huffman decoding |
 | | Material Graph & Material Compilation | 0.8% | Native function calls, static branches, constant-folding & input compaction, UV0 expressions, analytic mip-filtered PNG samples and 55/55 map surfaces |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 7.0% | Native `FCompositeFont`, `FAppStyle` Starship SVGs, gradients, `SBoxPanel`/`SOverlay`/`SBorder`/`SSplitter`/`SScrollBar`/`SMultiBoxWidget` overflow menus/`SMenuEntryBlock`/`SMenuAnchor` and `LayoutService` |
-| | `LevelEditor` + `UnrealEd` | 8.3% | Full 1/2/3/4-pane symmetric & asymmetric D3D12 viewports, docking tab well, near-first BVH picking, immersive/maximize modes, `MainFrame`, `ShowFlags`, snapping and Undo/Redo |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 7.1% | `ToolWidgets` search history, Content Browser path filter & active-world sync, fixed Details property filter, actor folders, natural sorting, multi-select and dirty badges |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 7.3% | Native `FCompositeFont` SDR glyph blending, `FAppStyle` Starship SVGs, `SHeaderRow`, `SBoxPanel`/`SSplitter`/`SScrollBar`/`SMultiBoxWidget`/`SMenuAnchor` and `LayoutService` |
+| | `LevelEditor` + `UnrealEd` | 8.6% | Full 1/2/3/4-pane D3D12 viewports, `stat unit` HUD, console autocomplete, docking tab well, near-first BVH picking, `MainFrame`, `ShowFlags`, snapping and Undo/Redo |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 7.4% | Resizable `SHeaderRow` columns, `ToolWidgets` search history, Content Browser sync/path filter, fixed Details filter, actor folders, natural sorting, multi-select and dirty badges |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.46%** | 153 engine source files / 30,131 lines across Rust and HLSL, with D3D12 GPU timestamp profiling, constant-folded mip materials, Lumen probes, full multi-pane layouts and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.48%** | 156 engine source files / 30,774 lines across Rust and HLSL, with `SceneViewState` caching, live `stat unit` GPU profiling, Lumen probes, Starship Slate UI and 55/55 TP_FirstPersonBP surfaces |

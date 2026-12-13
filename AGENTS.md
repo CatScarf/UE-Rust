@@ -1,55 +1,55 @@
 # UE-Rust Engineering Guidelines
 
-This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `ue6-main` development branch)**. All contributors and autonomous agents working in this repository must follow these rules without exception.
+This repository hosts UE-Rust, a Rust rewrite of Unreal Engine 6 (latest `ue6-main` development branch). All contributors and autonomous agents working in this repository must follow these rules without exception.
 
 ## 1. Mission, Autonomy & Parity Requirements
 
-- **Cold-Start Continuity**: On starting or resuming work, read `README.md`, `docs/PARITY.md`, `docs/MAPPING.md`, `docs/ROADMAP.md`, and `git log -n 10` first so every round builds cleanly on existing architecture and conventions.
-- **Speed-First Autonomous Execution**:
+- Cold-Start Continuity: On starting or resuming work, read `README.md`, `docs/PARITY.md`, `docs/MAPPING.md`, `docs/ROADMAP.md`, and `git log -n 10` first so every round builds cleanly on existing architecture and conventions.
+- Speed-First Autonomous Execution:
   - Prioritize fast, tangible progress over over-engineering or exhaustive upfront verification; ship compilable, runnable vertical slices quickly and iteratively deepen functionality and visual fidelity.
-  - **Batch Reads and Batch Writes**: Read related reference and workspace files together in bulk rather than issuing one-file-at-a-time round-trips, and author cohesive multi-file modules or vertical slices in a single batch before checking compilation.
-  - **Fast Check While Iterating, Single Verify Before Commit**: Use targeted `cargo check --release` (or `-p <crate>`) while editing and fixing compiler errors; run the full `cargo ubt verify` gate once right before committing rather than repeatedly mid-edit or running it twice back-to-back.
-  - **Coarse-Grained Visual Verification**: Complete a cohesive UI or rendering area (or check once every few rounds/milestones) before capturing screenshots and visual diffs instead of micro-looping captures after minor edits.
+  - Batch Reads and Batch Writes: Read related reference and workspace files together in bulk rather than issuing one-file-at-a-time round-trips, and author cohesive multi-file modules or vertical slices in a single batch before checking compilation.
+  - Fast Check While Iterating, Single Verify Before Commit: Use targeted `cargo check --release` (or `-p <crate>`) while editing and fixing compiler errors; run the full `cargo ubt verify` gate once right before committing rather than repeatedly mid-edit or running it twice back-to-back.
+  - Coarse-Grained Visual Verification: Complete a cohesive UI or rendering area (or check once every few rounds/milestones) before capturing screenshots and visual diffs instead of micro-looping captures after minor edits.
   - Operate continuously round after round without pausing to wait for external prompts. Immediately plan and start the next round after each verified commit and push.
   - Treat any external messages as mid-run guidance or course corrections, never as stopping milestones; stop only on unrecoverable external credential or hardware failures.
-- **Reference Baseline**: Unreal Engine 6 latest development branch (`ue6-main`).
-- **1:1 Structure & Naming Parity**: Replicate the UE 6 directory hierarchy, module boundaries, and core conceptual naming 1:1.
+- Reference Baseline: Unreal Engine 6 latest development branch (`ue6-main`).
+- 1:1 Structure & Naming Parity: Replicate the UE 6 directory hierarchy, module boundaries, and core conceptual naming 1:1.
   - Structural adjustments are allowed when required by Rust/Cargo module or compilation constraints, or when splitting a large UE module into sub-crates to maintain fast compile times.
   - Any adapted or split path must remain unmistakably traceable to its original UE path and must be recorded in `docs/MAPPING.md`.
-- **Full Feature Parity & Ultimate Acceptance Goal**: Replicate the complete feature set of Unreal Engine 6 — including **Lumen**, **Nanite**, **MegaLights**, **Verse**, Blueprint VM, materials, animation, Chaos physics, audio, World Partition, and Editor workflows. The ultimate acceptance target is to directly open and run unmodified non-C++ Unreal Engine 6 sample projects cleanly with full visual and gameplay parity.
-- **Visually Indistinguishable Editor UI (High Priority)**: Prioritize reproducing the UE 6 Editor UI 1:1 on a pure Rust `SlateCore` / `Slate` architecture (layout, color palette, proportions, icons, typography, docking, tabs, splitters, menus, and toolbars) so it looks indistinguishable from UE 6 to the naked eye at reference `1920x1080` (`100%` DPI). Minor pixel-level deviations (such as sub-pixel glyph rasterization or small anti-aliasing/edge tolerances) are acceptable to keep the code clean and maintainable rather than forcing brittle 100% bit-exact pixel equality.
-- **Upstream Bug Deviations**: If an intentional behavioral difference is introduced because UE 6 itself contains a bug, document the upstream file path, line range, reproduction steps, and rationale in `docs/DEVIATIONS.md`.
-- **Target Platform Priority**: Focus first on **Windows x64 (Editor + Runtime)** with native **D3D12RHI** / **VulkanRHI** backends directly targeting OS/GPU APIs. Keep cross-platform directory boundaries intact without spending effort on stubbing mobile or console backends prematurely.
-- **English Only**: `AGENTS.md`, `README.md`, all documentation under `docs/`, commit messages, and code comments must be written in English.
+- Full Feature Parity & Ultimate Acceptance Goal: Replicate the complete feature set of Unreal Engine 6 — including Lumen, Nanite, MegaLights, Verse, Blueprint VM, materials, animation, Chaos physics, audio, World Partition, and Editor workflows. The ultimate acceptance target is to directly open and run unmodified non-C++ Unreal Engine 6 sample projects cleanly with full visual and gameplay parity.
+- Visually Indistinguishable Editor UI (High Priority): Prioritize reproducing the UE 6 Editor UI 1:1 on a pure Rust `SlateCore` / `Slate` architecture (layout, color palette, proportions, icons, typography, docking, tabs, splitters, menus, and toolbars) so it looks indistinguishable from UE 6 to the naked eye at reference `1920x1080` (`100%` DPI). Minor pixel-level deviations (such as sub-pixel glyph rasterization or small anti-aliasing/edge tolerances) are acceptable to keep the code clean and maintainable rather than forcing brittle 100% bit-exact pixel equality.
+- Upstream Bug Deviations: If an intentional behavioral difference is introduced because UE 6 itself contains a bug, document the upstream file path, line range, reproduction steps, and rationale in `docs/DEVIATIONS.md`.
+- Target Platform Priority: Focus first on Windows x64 (Editor + Runtime) with native D3D12RHI / VulkanRHI backends directly targeting OS/GPU APIs. Keep cross-platform directory boundaries intact without spending effort on stubbing mobile or console backends prematurely.
+- English Only: `AGENTS.md`, `README.md`, all documentation under `docs/`, commit messages, and code comments must be written in English.
 
 ## 2. Safety, Dependency, and In-House Architecture Rules
 
-- **Minimal `unsafe` Policy**: Enforce `unsafe_code = "deny"` at the Cargo workspace level. Avoid `unsafe` by default and permit it only when strictly necessary (such as unavoidable Win32/D3D12/Vulkan/FFI boundaries or low-level primitives with no safe equivalent), isolated to minimal blocks with localized `#[allow(unsafe_code)]` and a concise `// SAFETY:` comment justifying every invariant.
-- **Zero UE C++ Linking**: Never link against, bind to, or shell out to original Unreal Engine C++ source, static libraries, or DLLs.
-- **No Framework Shortcuts — Build All UE Subsystems In-House**:
+- Minimal `unsafe` Policy: Enforce `unsafe_code = "deny"` at the Cargo workspace level. Avoid `unsafe` by default and permit it only when strictly necessary (such as unavoidable Win32/D3D12/Vulkan/FFI boundaries or low-level primitives with no safe equivalent), isolated to minimal blocks with localized `#[allow(unsafe_code)]` and a concise `// SAFETY:` comment justifying every invariant.
+- Zero UE C++ Linking: Never link against, bind to, or shell out to original Unreal Engine C++ source, static libraries, or DLLs.
+- No Framework Shortcuts — Build All UE Subsystems In-House:
   - Every subsystem authored in-house by Unreal Engine must be written in-house in Rust. Do not pull in mature high-level frameworks or core engine crates to shortcut implementation (e.g., no `wgpu`, `naga`/WGSL, `winit`, `egui`, `iced`, `gpui`, `bevy`, `glam`, `nalgebra`, or third-party UI/math/ECS/rendering engines).
-  - **Native RHI & Platform**: Implement UE 6's `ApplicationCore` (`FWindowsApplication`/`FWindowsWindow`) directly over Win32, and implement `RHI` (`FDynamicRHI`) with native `D3D12RHI` (Direct3D 12 COM) and `VulkanRHI` directly over thin OS/GPU API bindings.
-  - **Direct Reuse of Upstream UE 6 Shaders**: Reuse upstream Unreal Engine 6 HLSL shader code (`.usf`/`.ush`) directly rather than rewriting UE shaders by hand. Mount an external upstream UE 6 `Engine/Shaders` directory (e.g., via `UE_ENGINE_DIR` / `UE_SHADER_ROOT` or `ubt` settings) so our Rust `ShaderCompilerCommon`, `ShaderFormatD3D` (DXC), `RenderCore`/`ShaderCore`, `FGlobalShader`/`FShaderMap`/`FVertexFactory`, parameter bindings, and `D3D12RHI` preprocess, compile, and execute unmodified UE 6 shaders directly — both saving effort and continuously proving shader/RHI compatibility. Keep only minimal clean-room fallback/smoke shaders in this repository when no external UE 6 shader tree is configured, and never commit Epic-copyrighted upstream shader files into this `MIT OR Apache-2.0` repository.
-  - **Direct UE 6 Asset Compatibility**: Directly support native UE 6 asset, package, project, and config formats (`.uasset`, `.umap`, `.uexp`, `.ubulk`, `.uproject`, `.uplugin`, `AssetRegistry`, `.ini`, `FPackageFileSummary`/`FNameMap`/`FObjectImport`/`FObjectExport`/`FArchive`, and IoStore/Zen `.utoc`/`.ucas` where applicable) for both loading and saving. Do not invent custom substitute asset formats instead of native UE 6 compatibility.
-  - **Proc-Macro Reflection (No UHT)**: Implement `CoreUObject` reflection natively with Rust procedural macros (Bevy-style derive/attribute macros) and eliminate `UHT` (`UnrealHeaderTool`) and external header-codegen steps completely. Place reflection proc-macros in a dedicated `proc-macro` crate (e.g., `CoreUObjectMacros`), and allow only crates that define reflected types to depend on it so lower-level crates' incremental compile times stay unaffected.
-- **Zero CDN & Cargo-Native Out-of-the-Box Distribution**:
+  - Native RHI & Platform: Implement UE 6's `ApplicationCore` (`FWindowsApplication`/`FWindowsWindow`) directly over Win32, and implement `RHI` (`FDynamicRHI`) with native `D3D12RHI` (Direct3D 12 COM) and `VulkanRHI` directly over thin OS/GPU API bindings.
+  - Direct Reuse of Upstream UE 6 Shaders: Reuse upstream Unreal Engine 6 HLSL shader code (`.usf`/`.ush`) directly rather than rewriting UE shaders by hand. Mount an external upstream UE 6 `Engine/Shaders` directory (e.g., via `UE_ENGINE_DIR` / `UE_SHADER_ROOT` or `ubt` settings) so our Rust `ShaderCompilerCommon`, `ShaderFormatD3D` (DXC), `RenderCore`/`ShaderCore`, `FGlobalShader`/`FShaderMap`/`FVertexFactory`, parameter bindings, and `D3D12RHI` preprocess, compile, and execute unmodified UE 6 shaders directly — both saving effort and continuously proving shader/RHI compatibility. Keep only minimal clean-room fallback/smoke shaders in this repository when no external UE 6 shader tree is configured, and never commit Epic-copyrighted upstream shader files into this `MIT OR Apache-2.0` repository.
+  - Direct UE 6 Asset Compatibility: Directly support native UE 6 asset, package, project, and config formats (`.uasset`, `.umap`, `.uexp`, `.ubulk`, `.uproject`, `.uplugin`, `AssetRegistry`, `.ini`, `FPackageFileSummary`/`FNameMap`/`FObjectImport`/`FObjectExport`/`FArchive`, and IoStore/Zen `.utoc`/`.ucas` where applicable) for both loading and saving. Do not invent custom substitute asset formats instead of native UE 6 compatibility.
+  - Proc-Macro Reflection (No UHT): Implement `CoreUObject` reflection natively with Rust procedural macros (Bevy-style derive/attribute macros) and eliminate `UHT` (`UnrealHeaderTool`) and external header-codegen steps completely. Place reflection proc-macros in a dedicated `proc-macro` crate (e.g., `CoreUObjectMacros`), and allow only crates that define reflected types to depend on it so lower-level crates' incremental compile times stay unaffected.
+- Zero CDN & Cargo-Native Out-of-the-Box Distribution:
   - Do not build or depend on a UE-style external binary CDN (`Setup.bat` / `GitDependencies`) and do not bloat the Git repository with vendored prebuilt C/C++ third-party binaries.
   - Keep the repository lean so any developer with a standard Rust/Cargo toolchain can clone and directly build and run UE-Rust with strong compile and runtime performance.
-- **Permitted External Dependencies (Prefer crates.io)**:
+- Permitted External Dependencies (Prefer crates.io):
   - Thin low-level OS and graphics API bindings from crates.io (such as `windows` for Win32/DXGI/Direct3D 12 and raw Vulkan FFI bindings such as `ash`).
   - For libraries that are already third-party in upstream UE 6 (`Engine/Source/ThirdParty`, such as compression, image codecs, hashing, font shaping/rasterization, DXC/SPIR-V tooling), prefer lightweight, high-performance crates.io Rust alternatives over vendored binary SDKs or external CDN downloads, plus `tracing` for timestamped logging.
   - All Epic-authored modules (`Core`, `CoreUObject`, `ApplicationCore`, `RHI`, `D3D12RHI`, `VulkanRHI`, `RenderCore`, `ShaderCore`, `SlateCore`, `Slate`, `SlateRHIRenderer`, `Renderer`, `Engine`, `Chaos`, `UnrealEd`, etc.) must be rewritten in-house in Rust.
-- **No Stubs or Fake Implementations**:
+- No Stubs or Fake Implementations:
   - Do not commit empty placeholder files, skeletal structs with unimplemented methods, `todo!()`, `unimplemented!()`, hardcoded outputs, or mock-only logic.
   - Work depth-first by vertical slices: build complete, verifiable layers (`ubt` -> `Core` -> `CoreUObject` -> `ApplicationCore`/`RHI` -> `SlateCore`/`Slate` -> `RenderCore`/`Renderer` -> `Engine` -> `UnrealEd`) and reach a live runnable editor early.
-- **Clean-Room Copyright Discipline**: Never copy upstream UE C++ source code, upstream `.usf`/`.ush` shader files, copyright headers, proprietary comments, or unlicensed proprietary assets into this repository (load external UE 6 shaders and assets directly from disk at build/runtime instead). All project code is dual-licensed under `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`), and workspace crates declare `license = "MIT OR Apache-2.0"` via `[workspace.package]`.
+- Clean-Room Copyright Discipline: Never copy upstream UE C++ source code, upstream `.usf`/`.ush` shader files, copyright headers, proprietary comments, or unlicensed proprietary assets into this repository (load external UE 6 shaders and assets directly from disk at build/runtime instead). All project code is dual-licensed under `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`), and workspace crates declare `license = "MIT OR Apache-2.0"` via `[workspace.package]`.
 
 ## 3. Rust Build Tooling (`ubt`)
 
-- **Rust Replacement**: Replace UE build and automation tools (UBT, UAT) with Rust under `Engine/Source/Programs/UnrealBuildTool` (Cargo package `ubt`, `.cargo/config.toml` alias `ubt = "run --release --package ubt --"`). Do not build or maintain `UHT` / `UnrealHeaderTool` (reflection is handled via isolated Rust proc-macros).
-- **Unified Entry Point**: All compilation, testing, acceptance verification, visual diff, and Editor/Runtime launch workflows must run through `cargo ubt` (`build`, `test`, `verify`, `launch`, `visual-diff`) rather than ad-hoc scripts or direct binary invocation.
-- **Release by Default**: Build, launch, test and verify use one optimized Cargo target cache. Only build and launch accept an explicit `--debug` opt-in. The dependency-free bootstrap chooses the Win64 linker before compiling the tool modes and engine. Respect an explicit target linker, prefer LLVM LLD when installed, then Rust-bundled LLD, then the platform default.
-- **Continuous Maintenance**: Keep `ubt` fast, minimal, and up to date as new engine crates, shaders, and visual tests are added.
+- Rust Replacement: Replace UE build and automation tools (UBT, UAT) with Rust under `Engine/Source/Programs/UnrealBuildTool` (Cargo package `ubt`, `.cargo/config.toml` alias `ubt = "run --release --package ubt --"`). Do not build or maintain `UHT` / `UnrealHeaderTool` (reflection is handled via isolated Rust proc-macros).
+- Unified Entry Point: All compilation, testing, acceptance verification, visual diff, and Editor/Runtime launch workflows must run through `cargo ubt` (`build`, `test`, `verify`, `launch`, `visual-diff`) rather than ad-hoc scripts or direct binary invocation.
+- Release by Default: Build, launch, test and verify use one optimized Cargo target cache. Only build and launch accept an explicit `--debug` opt-in. The dependency-free bootstrap chooses the Win64 linker before compiling the tool modes and engine. Respect an explicit target linker, prefer LLVM LLD when installed, then Rust-bundled LLD, then the platform default.
+- Continuous Maintenance: Keep `ubt` fast, minimal, and up to date as new engine crates, shaders, and visual tests are added.
 
 ## 4. Coding Standards
 
@@ -67,24 +67,24 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 - When a single `use` statement would import more than 5 items from a module, import the parent module instead and qualify calls with `::`.
 - Use `tracing` with timestamps for all engine and editor logging; avoid raw `println!` outside CLI entrypoints or explicit diagnostic tools.
 - Use incremental Release builds with optimization level 2, 256 codegen units, no debug info and no LTO. Compile external dependencies at level 3 without incremental compilation. Track clean and single-file rebuild timings, report each verify stage and reuse compiled shaders only for matching inputs and bytecode.
-- **Fast Compile Times**: Actively maintain fast full and incremental compilation speed. Use a fast linker (such as `lld-link`), lean crate dependency graphs, clean feature gates, and split large UE modules into smaller focused sub-crates whenever compile times degrade, keeping each split clearly traceable to its original UE module path in `docs/MAPPING.md`.
+- Fast Compile Times: Actively maintain fast full and incremental compilation speed. Use a fast linker (such as `lld-link`), lean crate dependency graphs, clean feature gates, and split large UE modules into smaller focused sub-crates whenever compile times degrade, keeping each split clearly traceable to its original UE module path in `docs/MAPPING.md`.
 
 ## 5. Testing Standards
 
-- **Independent Test Tree**: Place all unit tests, integration tests, and visual regression tests outside `Engine/` under the top-level `Tests/` directory. Do not place test suites inside `Engine/`.
-- **Blazing-Fast Execution**:
-  - Standard unit tests must complete in **< 10 ms per test**.
-  - The entire non-visual unit and integration test suite must complete in **< 5 seconds**.
+- Independent Test Tree: Place all unit tests, integration tests, and visual regression tests outside `Engine/` under the top-level `Tests/` directory. Do not place test suites inside `Engine/`.
+- Blazing-Fast Execution:
+  - Standard unit tests must complete in < 10 ms per test.
+  - The entire non-visual unit and integration test suite must complete in < 5 seconds.
   - Avoid sleeps, network access, large disk scans, and live GPU initialization in standard unit tests.
-- **Core Smoke Coverage First**: During rapid bring-up, prioritize lean, fast smoke and integration tests covering core vertical execution paths over exhaustive fine-grained edge-case unit or visual regression suites for every minor helper.
-- **Visual Regression Tests**: Isolate offscreen/windowed pixel-comparison tests for editor UI parity under `Tests/visual/` behind a dedicated test target or feature so standard `cargo test` remains instant.
+- Core Smoke Coverage First: During rapid bring-up, prioritize lean, fast smoke and integration tests covering core vertical execution paths over exhaustive fine-grained edge-case unit or visual regression suites for every minor helper.
+- Visual Regression Tests: Isolate offscreen/windowed pixel-comparison tests for editor UI parity under `Tests/visual/` behind a dedicated test target or feature so standard `cargo test` remains instant.
 
 ## 6. Git & Commit Workflow
 
-- **Pre-Commit Review**: Inspect `git status`, `git diff`, and untracked files before every commit. Never blindly batch-commit unreviewed changes.
-- **Artifact Hygiene**: Never commit build outputs, caches, or temporary files (`target/`, `Binaries/`, `Intermediate/`, `Saved/`, `DerivedDataCache/`, logs, crash dumps, temporary archives, or scratch probes). Update `.gitignore` whenever new generated artifact patterns appear.
-- **Lean Git & Large Files**: Keep the Git repository lean without vendoring large prebuilt third-party binaries or requiring an external CDN. Legitimate project files exceeding 1 MB are allowed only when genuinely required (such as compact reference fixtures or baselines), while keeping generated and temporary artifacts excluded.
-- **20-Minute Commit Cadence**:
+- Pre-Commit Review: Inspect `git status`, `git diff`, and untracked files before every commit. Never blindly batch-commit unreviewed changes.
+- Artifact Hygiene: Never commit build outputs, caches, or temporary files (`target/`, `Binaries/`, `Intermediate/`, `Saved/`, `DerivedDataCache/`, logs, crash dumps, temporary archives, or scratch probes). Update `.gitignore` whenever new generated artifact patterns appear.
+- Lean Git & Large Files: Keep the Git repository lean without vendoring large prebuilt third-party binaries or requiring an external CDN. Legitimate project files exceeding 1 MB are allowed only when genuinely required (such as compact reference fixtures or baselines), while keeping generated and temporary artifacts excluded.
+- 20-Minute Commit Cadence:
   - Naturally commit and push verified incremental progress roughly every 20 minutes of active work without running a self-timer or polling loop. Immediately begin the next development round after pushing.
-  - **Quality Gate**: Never commit broken builds, formatting errors, Clippy warnings, or failing tests just to meet the 20-minute window. Break large tasks into small, compilable, test-passing increments.
+  - Quality Gate: Never commit broken builds, formatting errors, Clippy warnings, or failing tests just to meet the 20-minute window. Break large tasks into small, compilable, test-passing increments.
   - Keep documentation concise and milestone-driven rather than writing verbose per-commit narrative logs: update `docs/PARITY.md`, `docs/MAPPING.md`, `docs/DEVIATIONS.md`, and the English 4-column progress table in `README.md` when meaningful subsystem progress or structural adaptations land (keeping `README.md` concise: intro, link to `AGENTS.md`, dual-license line, `## Run`, and that single table with repeating category names left blank after the first row of each group).

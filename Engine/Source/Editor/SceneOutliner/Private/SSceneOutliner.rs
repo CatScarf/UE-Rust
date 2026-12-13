@@ -88,9 +88,7 @@ impl SSceneOutliner<'_> {
     /// Resolve native actor class brushes and use the common actor style for unregistered subclasses.
     fn class_icon<A: Copy>(ui: &mut SCanvas<A>, kind: &str, x: i32, y: i32) {
         use slate_core::app_style::FAppStyle;
-        let name = kind.rsplit('.').next().unwrap_or(kind);
-        let brush = FAppStyle::brush(&format!("ClassIcon.{name}"))
-            .or_else(|| FAppStyle::brush("ClassIcon.Actor"));
+        let brush = FAppStyle::actor_icon(kind);
         if let Some(brush) = brush {
             let half = brush.size / 2;
             let bounds = Rect::new(

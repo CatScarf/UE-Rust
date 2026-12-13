@@ -176,6 +176,7 @@ impl FDetailLayout {
 pub struct SDetailsView<'a, A> {
     pub numeric: Option<(usize, usize, &'a slate::SSpinBox)>,
     pub name_area_padding: FMargin,
+    pub name_edit: (&'a slate::SInlineEditableTextBlock, A),
     pub lock: (A, bool),
     pub transform: slate_core::FSlateLayoutTransform,
     pub offset: i32,
@@ -444,18 +445,34 @@ impl<A: Copy> SDetailsView<'_, A> {
             let mut clip = r;
             clip.clip(saved);
             ui.draw.set_clip(clip);
-            if let Some((_, actor)) = self.actor {
-                let title = if self.earlier.is_empty() {
-                    actor.label.clone()
+            if let (Some((index, actor)), Some(p)) = (self.actor, self.partition) {
+                let kind = &p.actors[index].class;
+                let common_class = if self
+                    .earlier
+                    .iter()
+                    .all(|&other| p.actors[other].class == *kind)
+                {
+                    kind.as_str()
                 } else {
-                    FText::localized(
-                        "PropertyView",
-                        "MultipleToLevelObjectsSelectedFmt",
-                        "{0} selected",
-                    )
-                    .replace("{0}", &(1 + self.earlier.len()).to_string())
+                    "Actor"
                 };
-                name_area::SDetailNameArea::actor(ui, self.actor_row(r), &title, self.lock);
+                let title = if self
+                    .earlier
+                    .iter()
+                    .all(|&other| p.actors[other].label == actor.label)
+                {
+                    actor.label.as_str()
+                } else {
+                    ""
+                };
+                name_area::SDetailNameArea::actor(
+                    ui,
+                    self.actor_row(r),
+                    common_class,
+                    title,
+                    self.name_edit,
+                    self.lock,
+                );
             }
             self.search.paint(
                 ui,

@@ -1303,6 +1303,47 @@ fn group_drag(
             .is_none()
     );
     let positions = |e: &SLevelEditor| [0, 1].map(|i| e.world.actors[i].location[1]);
+    let name = frame
+        .anchor(Action::ActorName)
+        .ok_or("No actor label field")?;
+    let original = [0, 1].map(|i| editor.world.actors[i].label.clone());
+    for invalid in ["  ", " nOnE ", &"😀".repeat(512)] {
+        assert!(ue_engine::actor_editor_utils::validate_actor_label(invalid).is_err());
+    }
+    editor.execute(frame.at(name.min).ok_or("Missing rename hit")?);
+    assert!(editor.search_key(113));
+    for ch in "  Shared 名称  ".chars() {
+        editor.character(ch);
+    }
+    assert!(editor.search_key(13));
+    assert_eq!(editor.unsaved_packages(), 2);
+    for i in [0, 1] {
+        assert_eq!(editor.world.actors[i].label, "Shared 名称");
+        assert_eq!(
+            editor
+                .world
+                .partition
+                .as_ref()
+                .ok_or("Missing renamed world")?
+                .actors[i]
+                .label,
+            "Shared 名称"
+        );
+    }
+    editor.execute(Action::Undo);
+    assert_eq!(editor.unsaved_packages(), 0);
+    assert_eq!(
+        [0, 1].map(|i| editor.world.actors[i].label.clone()),
+        original
+    );
+    editor.execute(Action::Redo);
+    assert_eq!(editor.world.actors[0].label, "Shared 名称");
+    editor.execute(Action::Undo);
+    editor.execute(Action::ActorName);
+    assert!(editor.search_key(113));
+    editor.character('a');
+    assert!(editor.search_key(27));
+    assert_eq!(editor.unsaved_packages(), 0);
     let y = frame
         .anchor(Action::EditNumber(0, 1))
         .ok_or("Missing mixed location field")?;

@@ -27,7 +27,9 @@ impl SDetailNameArea {
     pub(super) fn actor<A: Copy>(
         ui: &mut SCanvas<A>,
         area: Rect,
+        kind: &str,
         title: &str,
+        (edit, rename): (&slate::SInlineEditableTextBlock, A),
         (action, locked): (A, bool),
     ) {
         let image = Self::lock_content();
@@ -41,9 +43,23 @@ impl SDetailNameArea {
             right: 3,
             ..Default::default()
         };
-        let cells = SHorizontalBox::on_arrange_children(area, &[label, button]);
-        ui.label(cells[0], title, FSlateFontInfo::NORMAL, FG);
-        let mut hit = cells[1];
+        let brush = slate_core::app_style::FAppStyle::actor_icon(kind);
+        let extent = brush.as_ref().map_or(0, |b| b.size);
+        let mut class_icon = Slot::auto(extent, extent);
+        class_icon.vertical = Align::Center;
+        let cells = SHorizontalBox::on_arrange_children(area, &[class_icon, label, button]);
+        if let Some(brush) = brush {
+            ui.draw.elements.push((
+                ui.draw.clip,
+                slate_core::FSlateDrawElement::Brush(cells[0], brush, FG),
+            ));
+        }
+        let font = FSlateFontInfo {
+            points: 11,
+            ..FSlateFontInfo::NORMAL
+        };
+        edit.paint(ui, cells[1], title, font, rename);
+        let mut hit = cells[2];
         hit.clip(area);
         if hit.width() < size.x || hit.height() < size.y {
             return;

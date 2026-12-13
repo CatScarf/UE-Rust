@@ -74,7 +74,7 @@ impl FActorHierarchy {
     }
 
     /// Apply the current column to siblings while keeping descendant subtrees intact.
-    fn sort_children(&mut self, world: &UWorld) {
+    pub fn sort_children(&mut self, world: &UWorld) {
         let Some(p) = &world.partition else {
             return;
         };

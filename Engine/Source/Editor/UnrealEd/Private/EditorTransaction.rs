@@ -3,7 +3,10 @@ use ue_engine::{UBookMark, UWorld};
 
 type Poses = std::collections::BTreeMap<usize, FTransform>;
 
+type Labels = std::collections::BTreeMap<usize, String>;
+
 enum FTransaction {
+    Rename(Labels),
     Transform(Poses),
     Bookmark(usize, Option<UBookMark>),
     Bookmarks(Box<[Option<UBookMark>; UBookMark::MAPPED]>),
@@ -118,6 +121,57 @@ impl UTransBuffer {
         world.modified = true;
     }
 
+    /// Update all selected display labels without renaming their external packages.
+    pub fn rename(
+        &mut self,
+        world: &mut UWorld,
+        targets: &[usize],
+        text: &str,
+    ) -> Result<(), String> {
+        let label = ue_engine::actor_editor_utils::validate_actor_label(text)
+            .map_err(|e| format!("Invalid actor label: {e}"))?;
+        let mut labels = Labels::new();
+        for &i in targets {
+            let actor = world
+                .actors
+                .get(i)
+                .ok_or_else(|| format!("Missing rename target {i}"))?;
+            if actor.label != label {
+                labels.insert(i, label.to_owned());
+            }
+        }
+        if labels.is_empty() {
+            return Ok(());
+        }
+        self.end(world);
+        Self::swap_labels(world, &mut labels).map_err(|e| format!("Rename selection: {e}"))?;
+        for &i in labels.keys() {
+            *self.dirty_actors.entry(i).or_default() += 1;
+        }
+        self.record(FTransaction::Rename(labels));
+        world.modified = true;
+        Ok(())
+    }
+
+    /// Check every descriptor before exchanging labels with the undo buffer.
+    fn swap_labels(world: &mut UWorld, labels: &mut Labels) -> Result<(), String> {
+        let p = world
+            .partition
+            .as_mut()
+            .ok_or("Actor labels require a loaded partition")?;
+        if let Some(i) = labels
+            .keys()
+            .find(|&&i| i >= world.actors.len() || i >= p.actors.len())
+        {
+            return Err(format!("Actor {i} is no longer in the partition"));
+        }
+        for (&i, label) in labels {
+            std::mem::swap(&mut world.actors[i].label, label);
+            p.actors[i].label.clone_from(&world.actors[i].label);
+        }
+        Ok(())
+    }
+
     /// Discard the redo branch once the user has made a new edit.
     fn record(&mut self, change: FTransaction) {
         self.entries.truncate(self.cursor);
@@ -139,8 +193,13 @@ impl UTransBuffer {
             return Ok(());
         };
         Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
-        if let FTransaction::Transform(poses) = change {
-            for &i in poses.keys() {
+        let affected = match change {
+            FTransaction::Transform(poses) => Some(poses.keys().copied().collect::<Vec<_>>()),
+            FTransaction::Rename(labels) => Some(labels.keys().copied().collect()),
+            _ => None,
+        };
+        if let Some(actors) = affected {
+            for i in actors {
                 if redo {
                     *self.dirty_actors.entry(i).or_default() += 1;
                 } else {
@@ -173,6 +232,8 @@ impl UTransBuffer {
     /// Swap the saved state with its live counterpart, including derived bounds.
     fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
         match change {
+            FTransaction::Rename(labels) => Self::swap_labels(world, labels)
+                .map_err(|e| format!("Restore actor labels: {e}"))?,
             FTransaction::Bookmarks(saved) => std::mem::swap(saved.as_mut(), &mut world.bookmarks),
             FTransaction::Bookmark(i, saved) => {
                 let slot = world

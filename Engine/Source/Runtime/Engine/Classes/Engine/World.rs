@@ -54,6 +54,8 @@ pub use scene::FPostProcessSettings;
 pub use scene_view::{FMaterialPreview, FSceneView};
 #[path = "../GameFramework/Actor.rs"]
 mod actor;
+#[path = "../../Private/ActorEditorUtils.rs"]
+pub mod actor_editor_utils;
 pub use actor::AActor;
 
 #[derive(Default)]

@@ -55,6 +55,7 @@ pub enum Action {
     ClearSearch,
     DetailSearch,
     LockDetails,
+    ActorName,
     EditNumber(usize, usize),
     ClearDetailSearch,
     OutlinerSearch,
@@ -175,6 +176,8 @@ pub struct SLevelEditor {
     session: Option<EditingSession>,
     detail_offset: i32,
     locked_details: Vec<usize>,
+    name_edit: slate::SInlineEditableTextBlock,
+    rename_targets: Vec<usize>,
     detail_expansion: property_editor::FDetailExpansion,
     preserve_scale_ratio: bool,
     pub numeric: slate::SSpinBox,
@@ -247,6 +250,8 @@ impl SLevelEditor {
             spin: None,
             detail_offset: 0,
             locked_details: Vec::new(),
+            name_edit: Default::default(),
+            rename_targets: Vec::new(),
             detail_expansion: Default::default(),
             preserve_scale_ratio: false,
             transactions: Default::default(),
@@ -665,6 +670,38 @@ impl SLevelEditor {
         }
     }
 
+    /// Capture the inspected actors so a later selection change cannot redirect the rename.
+    fn start_rename(&mut self) {
+        if self.world.partition.is_none() || self.world.geometry.is_none() {
+            return;
+        }
+        let (Some(active), others) = self.detail_selection() else {
+            return;
+        };
+        let label = &self.world.actors[active].label;
+        let same = others.iter().all(|&i| self.world.actors[i].label == *label);
+        self.rename_targets = others.iter().copied().chain([active]).collect();
+        self.name_edit.enter(if same { label } else { "" });
+    }
+
+    /// Commit one label transaction and re-sort siblings without changing viewport selection.
+    fn finish_rename(&mut self, commit: bool) {
+        if !self.name_edit.input.focused {
+            return;
+        }
+        self.name_edit.input.commit();
+        let targets = std::mem::take(&mut self.rename_targets);
+        let value = self.name_edit.input.text().trim();
+        if !commit || value.is_empty() {
+            return;
+        }
+        if let Err(e) = self.transactions.rename(&mut self.world, &targets, value) {
+            self.error = Some(format!("Rename actors: {e}"));
+        } else {
+            self.hierarchy.sort_children(&self.world);
+        }
+    }
+
     /// Pin the displayed actors or reconnect Details to the current viewport selection.
     fn toggle_details_lock(&mut self) {
         if !self.locked_details.is_empty() {
@@ -691,6 +728,7 @@ impl SLevelEditor {
                 .numeric_target
                 .as_ref()
                 .map(|(_, field, axis)| (*field, *axis, &self.numeric)),
+            name_edit: (&self.name_edit, Action::ActorName),
             lock: (Action::LockDetails, !self.locked_details.is_empty()),
             name_area_padding: slate_core::layout::FMargin {
                 left: 10,
@@ -796,6 +834,8 @@ impl SLevelEditor {
 
     /// Switch from package details to a live actor selection.
     pub fn select_actor(&mut self, actor: Option<usize>) {
+        self.name_edit.selected = false;
+        self.finish_rename(true);
         self.commit_number(false);
         self.selection = ActorSelection {
             anchor: actor,
@@ -1034,6 +1074,9 @@ impl SLevelEditor {
 
     /// Send text input to the focused field.
     pub fn character(&mut self, ch: char) {
+        if self.name_edit.input.insert(ch) {
+            return;
+        }
         if self.numeric.input.insert(ch) {
             return;
         }
@@ -1061,6 +1104,7 @@ impl SLevelEditor {
     /// Route selection shortcuts exclusively to the active editable field.
     pub fn select_text(&mut self, key: usize) {
         let fields = [
+            &mut self.name_edit.input,
             &mut self.numeric.input,
             &mut self.status_bar.log.input,
             &mut self.actor_search.input,
@@ -1127,6 +1171,8 @@ impl SLevelEditor {
                 self.scroll = Default::default();
                 self.collapsed = false;
             }
+        } else if self.name_edit.input.focused {
+            edit(&mut self.name_edit.input);
         } else if self.numeric.input.focused {
             edit(&mut self.numeric.input);
         } else if self.detail_search.focused {
@@ -1149,6 +1195,20 @@ impl SLevelEditor {
 
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
+        if self.name_edit.input.focused {
+            match key {
+                13 => self.finish_rename(true),
+                27 => self.finish_rename(false),
+                _ => {
+                    self.name_edit.input.key(key);
+                }
+            }
+            return true;
+        }
+        if self.name_edit.selected && key == 113 {
+            self.start_rename();
+            return true;
+        }
         if self.numeric.input.focused {
             match key {
                 13 => self.commit_number(true),
@@ -1209,6 +1269,8 @@ impl SLevelEditor {
 
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
+        self.name_edit.selected = false;
+        self.finish_rename(true);
         self.commit_number(false);
         self.search.commit();
         self.paths.search.commit();
@@ -1391,6 +1453,7 @@ impl SLevelEditor {
                 .numeric_target
                 .as_ref()
                 .is_some_and(|(_, field, axis)| (f, a) == (*field, *axis)),
+            Action::ActorName => self.name_edit.input.focused,
             Action::DetailSearch => self.detail_search.focused,
             _ => false,
         }
@@ -1398,7 +1461,12 @@ impl SLevelEditor {
 
     /// Move the insertion point before focus changes invalidate the current text layout.
     pub fn place_cursor(&mut self, canvas: &Canvas, action: Action, x: i32, extend: bool) -> bool {
+        if action == Action::ActorName && self.name_edit.selected {
+            self.start_rename();
+            return self.name_edit.input.focused;
+        }
         let field = match action {
+            Action::ActorName if self.name_edit.input.focused => &mut self.name_edit.input,
             Action::Console => &mut self.status_bar.log.input,
             Action::Search => &mut self.search,
             Action::Path(content_browser::PathAction::Search) => &mut self.paths.search,
@@ -1715,6 +1783,8 @@ impl SLevelEditor {
                     .apply(&mut self.world, action == Action::Redo)
                 {
                     self.error = Some(format!("History failed: {e}"));
+                } else {
+                    self.hierarchy.sort_children(&self.world);
                 }
             }
             Action::SetBookmark(index, bounds) => {
@@ -1794,6 +1864,7 @@ impl SLevelEditor {
                 self.scroll = Default::default();
             }
             Action::ScrollBar(_) => {}
+            Action::ActorName => self.name_edit.selected = true,
             Action::LockDetails => self.toggle_details_lock(),
             Action::EditNumber(f, a) => self.edit_number(f, a),
             Action::DetailSearch | Action::ClearDetailSearch => {

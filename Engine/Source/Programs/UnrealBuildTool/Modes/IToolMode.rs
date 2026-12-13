@@ -9,9 +9,6 @@ pub mod test_mode;
 #[path = "VisualDiff.rs"]
 pub mod visual;
 
-#[path = "UnrealHeaderToolMode.rs"]
-pub mod header;
-
 #[path = "QueryMode.rs"]
 mod query;
 
@@ -21,7 +18,6 @@ const USAGE: &str = "Release is the default for builds, launches, tests and veri
 cargo ubt test [--unit|--integration|--visual]
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
-cargo ubt codegen
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
 cargo ubt inspect PACKAGE --properties|--payloads
 cargo ubt inspect CONTENT --world /Game/Map
@@ -40,7 +36,6 @@ pub enum Mode {
         release: bool,
         args: Vec<String>,
     },
-    Codegen,
     Visual(Vec<String>),
     Inspect(Vec<String>),
     Verify,
@@ -110,7 +105,6 @@ impl Mode {
             ] => Ok(Self::Inspect(args[1..].to_vec())),
             ["verify"] => Ok(Self::Verify),
             ["fmt"] => Ok(Self::Format),
-            ["codegen"] => Ok(Self::Codegen),
             ["visual-diff", _, _] | ["visual-diff", _, _, _] => {
                 Ok(Self::Visual(args[1..].to_vec()))
             }
@@ -181,7 +175,6 @@ impl Mode {
                 release,
                 args,
             } => build::launch(target, release, &args),
-            Self::Codegen => header::generate(&root()),
             Self::Visual(paths) => visual::compare(&paths),
         }
     }

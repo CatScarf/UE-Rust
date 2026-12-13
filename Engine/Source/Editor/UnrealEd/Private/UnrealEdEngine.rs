@@ -98,10 +98,16 @@ impl EditorWindow {
                 .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
             tracing::info!(?path,count=editor.assets().len(),map=?editor.world.map_name,actors=editor.world.actors.len(),"Indexed project packages");
         }
-        if let Some(mode) = options.mode {
-            editor
-                .toggle_mesh(mode)
-                .map_err(|e| format!("Geometry mode failed: {e}"))?;
+        if let Some(mode) = options
+            .mode
+            .or_else(|| editor.world.partition.as_ref().map(|_| EMeshView::Source))
+        {
+            if let Err(e) = editor.toggle_mesh(mode) {
+                if options.mode.is_some() {
+                    return Err(format!("Geometry mode failed: {e}"));
+                }
+                tracing::warn!(reason=%e,"Source models unavailable, retaining partition bounds");
+            }
             if let Some(scene) = &editor.world.geometry {
                 let resolved = scene
                     .components

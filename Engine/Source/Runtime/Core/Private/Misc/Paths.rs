@@ -1,0 +1,37 @@
+use std::path::{Path, PathBuf};
+
+pub struct FPaths;
+
+impl FPaths {
+    /// Resolve an engine content file under an explicit mount or a sibling template installation.
+    pub fn engine_asset(content: &Path, package: &str) -> Result<Option<PathBuf>, String> {
+        let Some(relative) = package.strip_prefix("/Engine/") else {
+            return Ok(None);
+        };
+        if !relative.split('/').all(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '))
+        }) {
+            return Err(format!("Invalid engine package {package}"));
+        }
+        let root = if let Some(root) = std::env::var_os("UE_ENGINE_DIR").filter(|v| !v.is_empty()) {
+            PathBuf::from(root)
+        } else if let Some(templates) = content
+            .parent()
+            .and_then(Path::parent)
+            .filter(|p| p.ends_with("Templates"))
+        {
+            templates
+                .parent()
+                .ok_or("Missing engine root")?
+                .join("Engine")
+        } else {
+            return Ok(None);
+        };
+        let file = root.join("Content").join(relative).with_extension("uasset");
+        file.try_exists()
+            .map(|found| found.then_some(file))
+            .map_err(|e| format!("Engine content lookup failed for {package}: {e}"))
+    }
+}

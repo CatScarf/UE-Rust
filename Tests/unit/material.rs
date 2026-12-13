@@ -140,6 +140,7 @@ pub fn graph() {
         summary: FPackageFileSummary {
             ue4: 522,
             ue5: 1018,
+            fortnite_main: None,
             name: "/Game/Test".into(),
             flags: 0,
             flags_offset: 0,

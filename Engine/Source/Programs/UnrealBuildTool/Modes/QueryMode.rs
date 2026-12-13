@@ -19,7 +19,7 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
                 mesh_asset = true;
             }
         }
-        let buffers = core_uobject::trailer::FPackageTrailer::local_payloads(&bytes)
+        let buffers = core_uobject::editor_bulk::FEditorBulkData::local_payloads(&bytes, &package)
             .map_err(|e| format!("Payload lookup failed: {e}"))?;
         eprintln!("{} local payloads", buffers.len());
         for (i, buffer) in buffers.iter().enumerate() {
@@ -27,8 +27,9 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
                 .decompress(256 << 20)
                 .map_err(|e| format!("Payload {i} failed: {e}"))?;
             if mesh_asset && buffers.len() == 1 {
-                let mesh = ue_engine::mesh::FMeshDescription::read(&raw)
-                    .map_err(|e| format!("Mesh payload {i} failed: {e}"))?;
+                let mesh =
+                    ue_engine::mesh::FMeshDescription::read(&raw, package.summary.fortnite_main)
+                        .map_err(|e| format!("Mesh payload {i} failed: {e}"))?;
                 eprintln!(
                     "Mesh: {} vertices, {} triangles, {} UV faces, slots {:?}",
                     mesh.positions.len(),
@@ -274,7 +275,12 @@ fn properties(path: &Path) -> crate::Outcome<()> {
             .object(export.class)
             .map_err(|e| format!("Class of {} failed: {e}", export.name))?;
         eprintln!("{} {} script {:?}", class, export.name, export.script);
-        if package.summary.ue5 < 1010 && class != "BodySetup" {
+        if package.summary.ue5 < 1010
+            && !matches!(
+                class,
+                "BodySetup" | "Texture2D" | "StaticMesh" | "StaticMeshDescriptionBulkData"
+            )
+        {
             eprintln!("  No recorded script range");
             continue;
         }

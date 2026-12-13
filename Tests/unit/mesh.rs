@@ -3,7 +3,7 @@ use ue_core::compressed::FCompressedBuffer;
 use ue_engine::mesh::FMeshDescription;
 
 /// Construct an independent match packet and a local package trailer.
-fn package() -> Vec<u8> {
+pub(super) fn package() -> Vec<u8> {
     let seed = b"abcdefgh";
     let raw = seed.repeat(8);
     let hash = blake3::hash(&raw);
@@ -127,13 +127,32 @@ pub fn description() {
         3,
         &[1, 0, 2],
     );
-    let Ok(mesh) = FMeshDescription::read(&data) else {
+    let Ok(mesh) = FMeshDescription::read(&data, None) else {
         panic!("Triangle rejected")
     };
     assert_eq!(mesh.triangles, [[2, 1, 0]]);
     assert_eq!(mesh.positions[2], [0., 1., 0.]);
+    let mut modern = data.clone();
+    modern[..4].copy_from_slice(&4u32.to_le_bytes());
+    key(&mut modern, "PolygonGroups");
+    key_fields(&mut modern, &[1, 3, 7, 0, 3, 1]);
+    key(&mut modern, "ImportedMaterialSlotName");
+    key_fields(&mut modern, &[6, 1, 3, 1, 1, 3, 2]);
+    key(&mut modern, "Stone");
+    key(&mut modern, "Metal");
+    modern.extend([0, 1, 0, 1]);
+    let bad = modern.len() - 1;
+    key(&mut modern, "None");
+    key_fields(&mut modern, &[0]);
+    let Ok(decoded) = FMeshDescription::read(&modern, Some(257)) else {
+        panic!("Indexed material names rejected")
+    };
+    assert_eq!(decoded.materials, ["Metal", "Stone", "Metal"]);
+    assert!(FMeshDescription::read(&modern, Some(256)).is_err());
+    modern[bad] = 2;
+    assert!(FMeshDescription::read(&modern, Some(257)).is_err());
     let n = data.len();
     data[n - 12] = 3;
-    assert!(FMeshDescription::read(&data).is_err());
-    assert!(FMeshDescription::read(&data[..n - 13]).is_err());
+    assert!(FMeshDescription::read(&data, None).is_err());
+    assert!(FMeshDescription::read(&data[..n - 13], None).is_err());
 }

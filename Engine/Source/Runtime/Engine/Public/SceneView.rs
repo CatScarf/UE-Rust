@@ -55,6 +55,25 @@ impl FSceneView {
         }
     }
 
+    /// Set a saved Unreal perspective transform with horizontal field of view and camera roll.
+    pub fn perspective(&mut self, pose: crate::FLevelViewportInfo, zoom: f32) {
+        let [pitch, yaw, roll] = pose.cam_rotation.map(f32::to_radians);
+        let (s, c) = yaw.sin_cos();
+        let (p, q) = pitch.sin_cos();
+        let (r, t) = roll.sin_cos();
+        let right = [-s, c, 0.];
+        let up = [-p * c, -p * s, q];
+        self.forward = [q * c, q * s, p];
+        self.right = std::array::from_fn(|i| right[i] * t - up[i] * r);
+        self.up = std::array::from_fn(|i| right[i] * r + up[i] * t);
+        self.origin = pose.cam_position;
+        self.focal = self.rect.width().max(1) as f32 * 0.5 * zoom;
+        self.center = [
+            (self.rect.min.x + self.rect.max.x) as f32 * 0.5,
+            (self.rect.min.y + self.rect.max.y) as f32 * 0.5,
+        ];
+    }
+
     /// Fit every corner of a world box inside the orbit camera with room for viewport controls.
     pub fn frame(&mut self, center: [f32; 3], size: [f32; 3]) {
         let w = self.rect.width().max(1) as f32;

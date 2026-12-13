@@ -51,7 +51,7 @@ impl FSceneRenderer {
                 actor.size.map(|v| v * 0.5),
                 f32::from(actor.label.starts_with("Floor")),
             );
-            let (n, stride) = if let Some(scene) = &world.geometry {
+            let (n, stride, nodes) = if let Some(scene) = &world.geometry {
                 let c = scene
                     .components
                     .get(i)
@@ -60,15 +60,20 @@ impl FSceneRenderer {
                 if !c.uv0.is_empty() && c.uv0.len() != c.faces.len() {
                     return Err(format!("UV count mismatch on row {i}"));
                 }
-                (c.faces.len(), if c.uv0.is_empty() { 3 } else { 5 })
+                (
+                    c.faces.len(),
+                    if c.uv0.is_empty() { 3 } else { 5 },
+                    c.tree.nodes.len(),
+                )
             } else {
-                (0, 3)
+                (0, 3, 0)
             };
-            if offset + n * stride > 16_777_216 {
+            let rows = n * stride + nodes * 2;
+            if offset + rows > 16_777_216 {
                 return Err("Scene exceeds exact shader address range".into());
             }
             data.push(
-                [offset as f32, n as f32, stride as f32],
+                [offset as f32, rows as f32, stride as f32],
                 f32::from(view.mesh_edges),
             );
             let surface = view.surface_override.or_else(|| {
@@ -87,20 +92,35 @@ impl FSceneRenderer {
                 data.push([0.; 3], 0.);
                 data.push([0.; 3], 0.);
             }
-            offset += stride * n;
+            offset += rows;
         }
         if let Some(scene) = &world.geometry {
             for (i, _) in visible {
                 let component = scene.components[i]
                     .as_ref()
                     .ok_or("Missing mesh component")?;
-                for (face, &[a, b, c]) in component.faces.iter().enumerate() {
-                    data.push(a, 0.);
-                    data.push(std::array::from_fn(|axis| b[axis] - a[axis]), 0.);
-                    data.push(std::array::from_fn(|axis| c[axis] - a[axis]), 0.);
-                    if let Some([p, q, r]) = component.uv0.get(face) {
-                        data.push([p[0], p[1], q[0]], q[1]);
-                        data.push([r[0], r[1], 0.], 0.);
+                let stride = if component.uv0.is_empty() { 3 } else { 5 };
+                for node in &component.tree.nodes {
+                    let pad: [f32; 3] = std::array::from_fn(|i| {
+                        0.001 + node.min[i].abs().max(node.max[i].abs()) * f32::EPSILON * 4.
+                    });
+                    data.push(
+                        std::array::from_fn(|i| node.min[i] - pad[i]),
+                        (node.skip * 2 + node.end * stride) as f32,
+                    );
+                    data.push(
+                        std::array::from_fn(|i| node.max[i] + pad[i]),
+                        node.count as f32,
+                    );
+                    for &face in &component.tree.triangles[node.end - node.count..node.end] {
+                        let [a, b, c] = component.faces[face];
+                        data.push(a, 0.);
+                        data.push(std::array::from_fn(|axis| b[axis] - a[axis]), 0.);
+                        data.push(std::array::from_fn(|axis| c[axis] - a[axis]), 0.);
+                        if let Some([p, q, r]) = component.uv0.get(face) {
+                            data.push([p[0], p[1], q[0]], q[1]);
+                            data.push([r[0], r[1], 0.], 0.);
+                        }
                     }
                 }
             }

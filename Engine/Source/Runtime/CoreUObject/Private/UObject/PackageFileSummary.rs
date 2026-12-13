@@ -34,6 +34,7 @@ impl Table {
 pub struct FPackageFileSummary {
     pub ue4: i32,
     pub ue5: i32,
+    pub fortnite_main: Option<i32>,
     pub name: String,
     pub flags: u32,
     pub flags_offset: usize,
@@ -124,8 +125,20 @@ impl FPackageFileSummary {
         let custom = ar
             .count("custom versions")
             .map_err(|e| format!("Version map failed: {e}"))?;
-        ar.take(custom * 20)
-            .map_err(|e| format!("Truncated custom versions: {e}"))?;
+        let mut fortnite_main = None;
+        for i in 0..custom {
+            let guid = ar
+                .guid()
+                .map_err(|e| format!("Custom version {i} ID failed: {e}"))?;
+            let version = ar
+                .i32("version")
+                .map_err(|e| format!("Custom version {i} failed: {e}"))?;
+            if guid == [0x601d1886, 0xac644f84, 0xaa16d3de, 0x0deac7d6]
+                && fortnite_main.replace(version).is_some()
+            {
+                return Err("Duplicate main branch object version".into());
+            }
+        }
         if ue5 < 1016 {
             header = ar
                 .count("header size")
@@ -176,6 +189,7 @@ impl FPackageFileSummary {
         Ok(Self {
             ue4,
             ue5,
+            fortnite_main,
             name,
             flags,
             flags_offset,

@@ -13,9 +13,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | --- | --- | --- | --- |
 | `Engine/Source/<Category>/<Module>/<Module>.Build.cs` | Same module directory, `Cargo.toml` | Cargo package declarations | Explicit library and binary paths keep sources in their UE directories. |
 | `Programs/UnrealBuildTool/UnrealBuildTool.cs`, `Modes/IToolMode.cs` | Corresponding `.rs` files | Cargo binary and library roots | Modes are shared with the external test harness. |
-| `Programs/UnrealBuildTool/Modes/BuildMode.cs`, `TestMode.cs`, `UnrealHeaderToolMode.cs` | Same stems under `Modes/` | Rust implementations | Rust-only source checks and PNG comparison live in `System/Audit.rs` and `Modes/VisualDiff.rs`. |
+| `Programs/UnrealBuildTool/Modes/BuildMode.cs`, `TestMode.cs` | Same stems under `Modes/` | Rust implementations | Rust-only source checks and PNG comparison live in `System/Audit.rs` and `Modes/VisualDiff.rs`. |
 | `Runtime/Core/Public/Math/IntRect.h`, `IntPoint.h` | Same stems in `Public/Math/` | Rust module declarations | The rectangle module re-exports the point type. |
-| `Runtime/CoreUObject/Public/UObject/ObjectMacros.h` | `Runtime/CoreUObject/Public/UObject/ObjectMacros.rs` | Rust declarative macros | Compile-time property descriptors. |
+| `Runtime/CoreUObject/Public/UObject/ObjectMacros.h` | `Runtime/CoreUObject/Public/UObject/ObjectMacros.rs` | Rust module exports | Exposes runtime descriptors independently of the derive crate. |
 | `Runtime/Engine/Classes/Engine/World.h`, `Classes/GameFramework/Actor.h` | Same stems under `Classes/` | Type definitions | The world crate re-exports its actor. |
 | `Runtime/{ApplicationCore,RHI,SlateCore,Slate,SlateRHIRenderer}` | Same relative module and source paths with `.rs` extensions | Rust module roots | WindowsWindow, RHI, DrawElements, SCanvas and SlateRHIRenderer. |
 | `Editor/{LevelEditor,SceneOutliner,PropertyEditor,ContentBrowser,UnrealEd}` | Corresponding `Private/*.rs` files | Cargo crate roots | SLevelEditor, LevelEditorToolBar, SLevelViewport, SSceneOutliner, SDetailsView, SContentBrowser and UnrealEdEngine. |
@@ -25,7 +25,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/RenderCore/Public/{GlobalShader,ShaderCore,ShaderParameterStruct,VertexFactory}.h` | Matching `.rs` files | RenderCore crate | Shared by the renderer and the build tool without a graphics device dependency. |
 | `Runtime/Engine/Public/SceneView.h`, `Runtime/Renderer/Private/SceneRendering.cpp` | Same relative paths with `.rs` | Camera and frame submission | Camera basis and picking are independent of platform bindings. |
 | `Developer/ShaderCompilerCommon/Private/ShaderCompilerCommon.cpp`, `Developer/Windows/ShaderFormatD3D/Private/D3DShaderCompiler.cpp` | Matching `.rs` files | DXC build integration | Shader metadata and compiler code have no window dependency. |
-| `Engine/Shaders/Private/RayTracing/{RayTracingCommon.ush,RayTracingDebug.usf}` | Same paths | Native HLSL sources | Original analytic box shader, without a dependency on hardware ray tracing. |
+| `Engine/Shaders/Private/RayTracing/{RayTracingCommon.ush,RayTracingDebug.usf}` | Same paths | Native HLSL sources | Diagnostic analytic boxes and stackless triangle traversal. |
 | `Runtime/Core/Public/Serialization/Archive.h`, `Runtime/Core/Private/Misc/{ConfigCacheIni,ObjectThumbnail}.cpp` | Matching Rust stems under Core | Core module exports | Bounded archive, configuration layer and thumbnail data. |
 | `Runtime/CoreUObject/Private/UObject/{PackageFileSummary,ObjectResource,PackageTrailer,SavePackage2}.cpp` | Matching Rust stems under CoreUObject | Separate format readers and writer | The existing crate root exposes these modules. |
 | `Runtime/{Projects/Private/ProjectDescriptor,AssetRegistry/Private/AssetRegistry,ImageWrapper/Private/ImageWrapperModule}.cpp` | Matching paths with `.rs` extension | Separate crates | Descriptor JSON, package indexing and thumbnail decoding remain independent of the editor window. |
@@ -41,7 +41,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Private/Widgets/{Layout/SSplitter,Input/SSearchBox}.cpp` | Matching Rust stems in Widgets | Reusable Slate controls | Split geometry, hit regions and Unicode search editing. |
 | `Editor/LevelEditor/Private/LevelEditor.cpp` | Same path with `.rs` extension | Level editor layout | Three panel wells, drop previews and resize gestures for SLevelEditor. |
 | `Runtime/Core/Private/Compression/CompressedBuffer.cpp` | Same path with `.rs` extension | Compressed payloads | Network-order headers, block ranges, header CRC and content digest verification. |
-| `Runtime/OodleDataCompression/Sdks/2.9.16/src` | `Runtime/OodleDataCompression/Sdks/2.9.16/src/oodle2/core/{newlz,newlz_offsets}.rs` | Cargo module paths mirror the archived module layout | Independent safe Rust implementation of a Kraken packet subset. No SDK files, binary codec or build-time extraction. |
+| `Runtime/OodleDataCompression/Sdks/2.9.16/src` | `Runtime/OodleDataCompression/Sdks/2.9.16/src/oodle2/core/{newlz,newlz_offsets,newlz_arrays,newlz_arrays_huff,newlz_arrays_rle}.rs` | Cargo module paths mirror the archived module layout | Independent safe Rust implementation of a Kraken packet subset. No SDK files, binary codec or build-time extraction. |
 | `Runtime/MeshDescription/Private/{MeshDescription,MeshAttributeArray}.cpp` | Matching Rust stems under MeshDescription | Independent runtime crate | Dense element maps and checked attribute channels. |
 | `Runtime/SlateCore/Private/Styling/StyleColors.cpp` | Same path with `.rs` extension | FStyleColors | Central sRGB palette for the active dark theme. |
 | `Runtime/Slate/Private/Framework/MultiBox/SToolBarButtonBlock.cpp` | Same path with `.rs` extension | Toolbar button drawing on SCanvas | Original vector icons, hover and menu affordances. |
@@ -59,5 +59,10 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/SlateCore/Public/Rendering/SlateLayoutTransform.h` | Matching Rust stem | FSlateLayoutTransform | Maps logical paint edges and physical pointer positions across DPI scales. |
 | `Developer/OutputLog/Private/SOutputLog.cpp` | Matching Rust stem | SOutputLog | Collects bounded tracing output and paints the log drawer. |
 | `Editor/StatusBar/Private/SStatusBar.cpp` | Matching Rust stem | SStatusBar | Routes drawer actions, history and editor command input. |
+| `Runtime/Core/Private/Misc/Paths.cpp` | Matching Rust stem | FPaths | Shared engine content mount for game and editor. |
+| `Runtime/CoreUObject/Private/Serialization/EditorBulkData.cpp` | Matching Rust stem | FEditorBulkData | Validates older local editor payloads by export and content ID. |
+| `Runtime/CoreUObject/Public/UObject/Class.h` | Matching Rust stem | UStruct, UClass and FProperty | Static type descriptors and checked field access. |
+| `Runtime/CoreUObject/Public/UObject/ObjectMacros.h` | `Runtime/CoreUObjectMacros/Private/ObjectMacros.rs` | Separate Cargo proc-macro crate | UClass and UStruct derives are compiled only for crates declaring reflected types. |
+| `Runtime/GeometryCore/Public/Spatial/MeshAABBTree3.h` | Matching Rust stem | TMeshAABBTree3 | Spatial median partitions with preorder exits for diagnostic rendering. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

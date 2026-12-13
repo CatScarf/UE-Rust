@@ -1,4 +1,5 @@
 mod collision;
+mod compression;
 mod material;
 mod mesh;
 use std::time::{Duration, Instant};
@@ -222,6 +223,9 @@ pub fn run() -> Result<(), String> {
     check("typed properties", collision::tags).map_err(|e| format!("Property headers: {e}"))?;
     check("collision surfaces", collision::shapes)
         .map_err(|e| format!("Collision geometry: {e}"))?;
+    check("editor bulk", compression::bulk).map_err(|e| format!("Editor bulk: {e}"))?;
+    check("entropy", compression::entropy).map_err(|e| format!("Entropy: {e}"))?;
+    check("mesh hierarchy", compression::hierarchy).map_err(|e| format!("Hierarchy: {e}"))?;
     check("compressed payload", mesh::compressed).map_err(|e| format!("Compressed buffer: {e}"))?;
     check("material parameters", material::parameters)
         .map_err(|e| format!("Material overrides failed: {e}"))?;
@@ -293,6 +297,7 @@ fn registry() {
     let summary = FPackageFileSummary {
         ue4: 522,
         ue5: 1018,
+        fortnite_main: None,
         name: "/Game/Test".into(),
         flags: 0,
         flags_offset: 0,

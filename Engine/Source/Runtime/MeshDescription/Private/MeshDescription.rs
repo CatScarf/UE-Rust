@@ -11,7 +11,7 @@ struct Elements<'a> {
 
 impl<'a> Elements<'a> {
     /// Check the element occupancy mask before loading its fixed-width attributes.
-    fn read(ar: &mut FArchive<'a>) -> Result<Self, String> {
+    fn read(ar: &mut FArchive<'a>, indexed: bool) -> Result<Self, String> {
         let count = ar
             .count("capacity")
             .map_err(|e| format!("Element capacity failed: {e}"))?;
@@ -41,8 +41,8 @@ impl<'a> Elements<'a> {
             let name = ar
                 .string()
                 .map_err(|e| format!("Attribute key failed: {e}"))?;
-            let attr =
-                Attribute::read(ar, count).map_err(|e| format!("Attribute {name} failed: {e}"))?;
+            let attr = Attribute::read(ar, count, indexed)
+                .map_err(|e| format!("Attribute {name} failed: {e}"))?;
             if attrs.insert(name, attr).is_some() {
                 return Err("Duplicate mesh attribute".into());
             }
@@ -67,7 +67,8 @@ pub struct FMeshDescription {
 
 impl FMeshDescription {
     /// Read modern dense element maps and resolve vertex instances to indexed triangles.
-    pub fn read(raw: &[u8]) -> Result<Self, String> {
+    pub fn read(raw: &[u8], fortnite_main: Option<i32>) -> Result<Self, String> {
+        let indexed = fortnite_main.is_some_and(|v| v >= 257);
         let mut ar = FArchive::new(raw);
         let groups = ar
             .count("element types")
@@ -81,7 +82,7 @@ impl FMeshDescription {
                 .count("channels")
                 .map_err(|e| format!("{key} channel count failed: {e}"))?;
             for i in 0..n {
-                let e = Elements::read(&mut ar)
+                let e = Elements::read(&mut ar, indexed)
                     .map_err(|e| format!("{key} channel {i} failed: {e}"))?;
                 if i == 0 && data.insert(key.clone(), e).is_some() {
                     return Err(format!("Duplicate element {key}"));

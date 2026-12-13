@@ -285,12 +285,20 @@ impl SLevelEditor {
         if asset.class != "World" {
             return Ok(());
         }
-        let Some(world) =
+        let Some(mut world) =
             UWorld::bounds(self.assets(), asset).map_err(|e| format!("Map bounds failed: {e}"))?
         else {
             self.restore();
             return Ok(());
         };
+        if self.mounts.is_some() {
+            let bytes = std::fs::read(&asset.path)
+                .map_err(|e| format!("Failed to read {}: {e}", asset.path.display()))?;
+            match ue_engine::FLevelViewportInfo::read(&bytes) {
+                Ok(views) => world.editor_views = views,
+                Err(e) => tracing::warn!(reason=%e,"Cannot load saved editor camera"),
+            }
+        }
         let old = std::mem::replace(&mut self.world, world);
         if self.session.is_none() {
             self.session = Some(EditingSession {
@@ -356,7 +364,11 @@ impl SLevelEditor {
             mesh_edges: self.camera.mesh_edges,
             ..Default::default()
         };
-        if self.world.partition.is_some() || projection != ELevelViewportType::Perspective {
+        if projection == ELevelViewportType::Perspective
+            && let Some(Some(pose)) = self.world.editor_views.get(3)
+        {
+            self.camera.pose = Some(*pose);
+        } else if self.world.partition.is_some() || projection != ELevelViewportType::Perspective {
             self.camera.tilt = 0.66;
             self.camera.frame = self.world.frame(None);
         }
@@ -570,6 +582,7 @@ impl SLevelEditor {
                     && let Some(frame) = self.world.frame(Some(i))
                 {
                     self.camera.pan = [0.; 2];
+                    self.camera.pose = None;
                     self.camera.frame = Some(frame);
                     self.camera.zoom = 1.;
                 }
@@ -691,6 +704,11 @@ impl SLevelEditor {
         if self.camera.projection != ELevelViewportType::Perspective {
             self.camera.pan[0] += dx as f32;
             self.camera.pan[1] += dy as f32;
+            return;
+        }
+        if let Some(pose) = &mut self.camera.pose {
+            pose.cam_rotation[1] = (pose.cam_rotation[1] + dx as f32 * 0.25).rem_euclid(360.);
+            pose.cam_rotation[0] = (pose.cam_rotation[0] - dy as f32 * 0.25).clamp(-89.9, 89.9);
             return;
         }
         self.camera.yaw += dx as f32 * 0.008;

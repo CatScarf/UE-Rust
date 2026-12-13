@@ -1,3 +1,6 @@
+mod newlz_arrays;
+mod newlz_arrays_huff;
+mod newlz_arrays_rle;
 mod newlz_offsets;
 use newlz_offsets::Bits;
 
@@ -20,18 +23,6 @@ impl<'a> Reader<'a> {
             .take(3)
             .map_err(|e| format!("Missing 24-bit field: {e}"))?;
         Ok(usize::from(b[0]) * 65536 + usize::from(b[1]) * 256 + usize::from(b[2]))
-    }
-
-    /// Read a stored array and reject unsupported entropy coding explicitly.
-    fn array(&mut self, name: &str) -> Result<&'a [u8], String> {
-        let header = self
-            .word()
-            .map_err(|e| format!("Missing {name} header: {e}"))?;
-        if header >= 1 << 18 {
-            return Err(format!("Unsupported {name} array coding {}", header >> 20));
-        }
-        self.take(header)
-            .map_err(|e| format!("Truncated {name} array: {e}"))
     }
 
     /// Expand a sequence of packet literals, including distance-relative deltas.
@@ -70,26 +61,26 @@ impl<'a> Reader<'a> {
                     .map_err(|e| format!("Missing literal seed: {e}"))?,
             );
         }
-        let mut literals = Reader(
-            self.array("literal")
-                .map_err(|e| format!("Literal decoding failed: {e}"))?,
-        );
+        let values = self
+            .array("literal", false)
+            .map_err(|e| format!("Literal decoding failed: {e}"))?;
+        let mut literals = Reader(&values);
         let packets = self
-            .array("packet")
+            .array("packet", false)
             .map_err(|e| format!("Packet decoding failed: {e}"))?;
         let offsets = self
-            .array("offset")
+            .array("offset", false)
             .map_err(|e| format!("Offset decoding failed: {e}"))?;
         let lengths = self
-            .array("length")
+            .array("length", false)
             .map_err(|e| format!("Length decoding failed: {e}"))?;
         let (distances, excesses) = Bits::new(self.0)
-            .unpack(offsets, lengths)
+            .unpack(&offsets, &lengths)
             .map_err(|e| format!("Offset expansion failed: {e}"))?;
         let mut distances = distances.into_iter();
         let mut excesses = excesses.into_iter();
         let mut recent = [8; 4];
-        for &packet in packets {
+        for packet in packets {
             let mut literal_count = usize::from(packet & 3);
             let mut matched = 2 + usize::from(packet >> 2 & 15);
             let slot = usize::from(packet >> 6);
@@ -154,6 +145,19 @@ pub fn decompress(bytes: &[u8], raw: usize) -> Result<Vec<u8>, String> {
     while output.len() < raw {
         let start = output.len();
         let size = (raw - start).min(131072);
+        if source.0.first().is_some_and(|b| *b < 128) {
+            let array = source
+                .array("chunk", false)
+                .map_err(|e| format!("Entropy chunk {start} failed: {e}"))?;
+            if array.len() != size {
+                return Err(format!(
+                    "Entropy chunk contains {} of {size} bytes",
+                    array.len()
+                ));
+            }
+            output.extend(array);
+            continue;
+        }
         let word = source
             .word()
             .map_err(|e| format!("Chunk {start} header failed: {e}"))?;

@@ -77,30 +77,9 @@ impl UTemplateProjectDefs {
 
     /// Resolve a /Game reference with project-local assets taking precedence.
     pub fn resolve(&self, package: &str) -> Result<Option<PathBuf>, String> {
-        if let Some(relative) = package.strip_prefix("/Engine/") {
-            if !relative.split('/').all(Self::component) {
-                return Err(format!("Invalid engine package {package}"));
-            }
-            let Some(templates) = self
-                .content
-                .parent()
-                .and_then(Path::parent)
-                .filter(|p| p.ends_with("Templates"))
-            else {
-                return Ok(None);
-            };
-            let engine = templates
-                .parent()
-                .ok_or("Missing engine root")?
-                .join("Engine/Content");
-            let file = engine.join(relative).with_extension("uasset");
-            return file
-                .try_exists()
-                .map(|found| found.then_some(file))
-                .map_err(|e| format!("Engine content lookup failed: {e}"));
-        }
         let Some(relative) = package.strip_prefix("/Game/") else {
-            return Ok(None);
+            return ue_core::paths::FPaths::engine_asset(&self.content, package)
+                .map_err(|e| format!("Template asset lookup failed: {e}"));
         };
         if !relative.split('/').all(Self::component) {
             return Err(format!("Invalid package {package}"));

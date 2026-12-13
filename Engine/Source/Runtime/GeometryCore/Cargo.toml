@@ -1,0 +1,15 @@
+[package]
+name = "geometry-core"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Public/Spatial/MeshAABBTree3.rs"
+test = false
+doctest = false
+
+[lints]
+workspace = true

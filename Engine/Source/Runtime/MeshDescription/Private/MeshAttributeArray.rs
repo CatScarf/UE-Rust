@@ -8,8 +8,65 @@ pub struct Attribute<'a> {
 }
 
 impl<'a> Attribute<'a> {
+    /// Expand the versioned unique-name table and its variable-width indices.
+    fn read_names(ar: &mut FArchive<'a>, len: usize, indexed: bool) -> Result<Vec<String>, String> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let distinct = if indexed {
+            ar.count("distinct names")
+                .map_err(|e| format!("Name table size failed: {e}"))?
+        } else {
+            len
+        };
+        if distinct == 0 || distinct > len {
+            return Err(format!("Invalid distinct name count {distinct} for {len}"));
+        }
+        let mut table = Vec::new();
+        for i in 0..distinct {
+            table.push(
+                ar.string()
+                    .map_err(|e| format!("Attribute name {i} failed: {e}"))?,
+            );
+        }
+        if distinct == len {
+            return Ok(table);
+        }
+        let width = if distinct == 1 {
+            0
+        } else {
+            match ar
+                .take(1)
+                .map_err(|e| format!("Missing index width: {e}"))?[0]
+            {
+                0 => 1,
+                1 => 2,
+                2 => 4,
+                w => return Err(format!("Unknown name index size {w}")),
+            }
+        };
+        let mut names = Vec::new();
+        let mut budget = 64usize << 20;
+        for i in 0..len {
+            let mut bytes = [0; 4];
+            bytes[..width].copy_from_slice(
+                ar.take(width)
+                    .map_err(|e| format!("Name index {i} failed: {e}"))?,
+            );
+            let index = u32::from_le_bytes(bytes) as usize;
+            let name = table
+                .get(index)
+                .ok_or_else(|| format!("Name index {index} exceeds {distinct}"))?;
+            budget = budget
+                .checked_sub(name.len() + size_of::<String>())
+                .ok_or("Expanded name array exceeds 64 MiB")?;
+            names.push(name.clone());
+        }
+        Ok(names)
+    }
+
     /// Read dense attribute channels using the on-disk type and array extent.
-    pub fn read(ar: &mut FArchive<'a>, count: usize) -> Result<Self, String> {
+    pub fn read(ar: &mut FArchive<'a>, count: usize, indexed: bool) -> Result<Self, String> {
         let kind = ar
             .count("kind")
             .map_err(|e| format!("Attribute type failed: {e}"))?;
@@ -46,13 +103,10 @@ impl<'a> Attribute<'a> {
                 if len != n * extent {
                     return Err("Name array size mismatch".into());
                 }
-                for _ in 0..len {
-                    let name = ar
-                        .string()
-                        .map_err(|e| format!("Attribute name failed: {e}"))?;
-                    if c == 0 {
-                        names.push(name);
-                    }
+                let values = Self::read_names(ar, len, indexed)
+                    .map_err(|e| format!("Name channel {c} failed: {e}"))?;
+                if c == 0 {
+                    names = values;
                 }
             } else {
                 let stride = ar

@@ -125,6 +125,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-uobject-macros"
+version = "0.1.0"
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -184,6 +188,10 @@ version = "0.1.0"
 dependencies = [
  "ue-core",
 ]
+
+[[package]]
+name = "geometry-core"
+version = "0.1.0"
 
 [[package]]
 name = "image-wrapper"
@@ -642,6 +650,8 @@ version = "0.1.0"
 dependencies = [
  "asset-registry",
  "core-uobject",
+ "core-uobject-macros",
+ "geometry-core",
  "mesh-description",
  "render-assets",
  "ue-core",
@@ -664,8 +674,10 @@ dependencies = [
  "core-uobject",
  "d3d12-rhi",
  "game-project-generation",
+ "geometry-core",
  "level-editor",
  "material-editor",
+ "oodle-data-compression",
  "png",
  "render-core",
  "shader-compiler-common",

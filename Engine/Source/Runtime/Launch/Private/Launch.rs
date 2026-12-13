@@ -86,11 +86,11 @@ fn load(path: &Path, map: Option<&str>) -> Result<UWorld, String> {
         partition,
         &registry.assets,
         |key| {
-            Ok(registry
-                .assets
-                .iter()
-                .find(|a| a.package_name == key)
-                .map(|a| a.path.clone()))
+            if let Some(a) = registry.assets.iter().find(|a| a.package_name == key) {
+                return Ok(Some(a.path.clone()));
+            }
+            ue_core::paths::FPaths::engine_asset(&dir.join("Content"), key)
+                .map_err(|e| format!("Runtime mount failed: {e}"))
         },
     )
     .map_err(|e| format!("Static mesh load failed: {e}"))?;

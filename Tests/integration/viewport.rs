@@ -14,6 +14,7 @@ fn click(editor: &mut SLevelEditor, x: i32, y: i32) -> Result<(), String> {
 
 /// Exercise all seven view commands and the matching pixel and world coordinates.
 pub fn run() -> Result<(), String> {
+    saved_pose().map_err(|e| format!("Saved viewport failed: {e}"))?;
     let mut editor = SLevelEditor::new("Headless".into());
     editor.execute(Action::Toggle(0));
     let location = [61., -79., 100.];
@@ -82,5 +83,45 @@ pub fn run() -> Result<(), String> {
         editor.view(1920, 1080).mode,
         ue_engine::EViewModeIndex::VisualizeBuffer
     );
+    Ok(())
+}
+
+/// Check serialized camera components, handedness, field of view and movement after restore.
+fn saved_pose() -> Result<(), String> {
+    use core_uobject::property::FPropertyTag;
+    use ue_engine::FLevelViewportInfo;
+    let data: Vec<_> = [10_f64, 20., 30.]
+        .into_iter()
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let tag = FPropertyTag {
+        name: "CamPosition".into(),
+        types: vec!["StructProperty".into(), "Vector".into()],
+        flags: 0,
+        index: 0,
+        data: &data,
+    };
+    let pose = FLevelViewportInfo::from_fields(&[tag])
+        .map_err(|e| format!("Position failed: {e}"))?
+        .ok_or("Missing pose")?;
+    assert_eq!(pose.cam_position, [10., 20., 30.]);
+    let mut editor = SLevelEditor::new("Camera".into());
+    editor.world.editor_views = vec![None, None, None, Some(pose)];
+    editor.execute(Action::ResetView);
+    let view = editor.view(1920, 1080);
+    assert_eq!(view.origin, pose.cam_position);
+    assert_eq!(view.forward, [1., 0., 0.]);
+    assert_eq!(view.right, [0., 1., 0.]);
+    assert_eq!(view.up, [0., 0., 1.]);
+    assert_eq!(view.focal, view.rect.width() as f32 / 2.);
+    let edge = view
+        .project([110., 120., 30.])
+        .ok_or("Expected camera edge")?;
+    assert_eq!(edge.x, view.rect.max.x);
+    editor.orbit(360, 0);
+    let rotated = editor.view(1920, 1080);
+    assert!((rotated.forward[1] - 1.).abs() < 0.0001);
+    editor.execute(Action::FrameSelection);
+    assert_ne!(editor.view(1920, 1080).origin, pose.cam_position);
     Ok(())
 }

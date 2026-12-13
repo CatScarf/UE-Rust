@@ -5,6 +5,7 @@ use ue_core::{
     transform::{FQuat, FVector},
 };
 
+#[derive(core_uobject_macros::UStruct)]
 pub struct FKBoxElem {
     pub center: FVector,
     pub rotation: FQuat,

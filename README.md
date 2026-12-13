@@ -11,8 +11,8 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | `ConfigCacheIni` (`.ini`) | 4.1% | INI hierarchy, editor startup and runtime default map selection |
 | | UAT / Cook / Pak / IoStore | 0.0% | Not started |
 | Core Runtime & Native Assets | `Core` | 0.6% | Basic math, archives, Base64, thumbnails and compressed buffer verification |
-| | `CoreUObject` | 1.1% | Package tables, property tags, local trailer payloads and save-as operations |
-| | `CoreUObjectMacros` (Proc-Macro Reflection) | 0.0% | Dedicated proc-macro reflection crate replacing UHT; depended on only by crates defining reflected types |
+| | `CoreUObject` | 1.3% | Package tables, property tags, editor bulk data, trailer payloads and typed field access |
+| | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 3.5% | Native Win32 window, DPI handling, mouse capture, keyboard and UTF-16 character input |
@@ -21,15 +21,15 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.8% | DXC virtual includes, external UE 6 ClearPS permutation and content-checked shader cache |
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.5% | Perspective and parallel rays, triangle edges, face normals, GGX lighting and directional shadows |
-| | Static/Skeletal Render Geometry & Textures | 0.2% | Dense static mesh source data, corner UVs, slot names and a UV checker for supported Kraken packets |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.6% | Stackless triangle traversal, perspective and parallel rays, GGX lighting and directional shadows |
+| | Static/Skeletal Render Geometry & Textures | 0.4% | Native mesh positions, corner UVs, indexed material slots and Kraken RLE and Huffman decoding |
 | | Material Graph & Material Compilation | 0.2% | Direct input links, instance inheritance and linear color, metallic and roughness parameters |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.0% | Not started |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 3.1% | DPI-aware painting and input, GDI glyph cache, vector icons, docking, splitters and Unicode search |
-| | `LevelEditor` + `UnrealEd` | 3.7% | Project layout, Output Log, command history, seven projections, four shading modes, picking and axis drag |
+| | `LevelEditor` + `UnrealEd` | 3.9% | Saved perspective cameras, native project geometry, Output Log, seven projections and axis drag |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.5% | Folder tree, history, scoped search, native thumbnails, actor filters and mesh details |
 | | Dedicated Asset Editors (Material / BP / Anim) | 0.2% | Material instance inspection, GPU preview sphere and temporary surface controls |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
@@ -41,4 +41,4 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 94 engine source files / 13,354 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 101 engine source files / 14,440 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |

@@ -32,6 +32,7 @@ pub struct UWorld {
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
     pub map_name: Option<String>,
+    pub editor_views: Vec<Option<FLevelViewportInfo>>,
 }
 
 impl UWorld {
@@ -119,10 +120,11 @@ impl UWorld {
             }
         }
         self.geometry = Some(scene);
+        self.hide_enclosure();
         Ok(())
     }
 
-    /// Hide an opaque enclosing box when it would obscure every other visible actor.
+    /// Hide an opaque enclosing shape when it would obscure every other visible actor.
     fn hide_enclosure(&mut self) {
         let Some((center, size)) = self.frame(None) else {
             return;
@@ -195,5 +197,84 @@ impl UWorld {
         world.spawn_box("Floor", [0., 0., -10.], [1000., 1000., 20.]);
         world.spawn_box("Cube", [0., 0., 50.], [100., 100., 100.]);
         world
+    }
+}
+
+#[derive(Clone, Copy, Debug, core_uobject_macros::UStruct)]
+pub struct FLevelViewportInfo {
+    pub cam_position: [f32; 3],
+    pub cam_rotation: [f32; 3],
+}
+
+impl FLevelViewportInfo {
+    /// Inspect the world's serialized editor camera array without loading other exports.
+    pub fn read(bytes: &[u8]) -> Result<Vec<Option<Self>>, String> {
+        let package = core_uobject::package::FPackage::read(bytes)
+            .map_err(|e| format!("World package failed: {e}"))?;
+        if package.summary.ue5 < 1010 {
+            return Ok(Vec::new());
+        }
+        for export in package.exports.iter().filter(|e| e.asset) {
+            if package
+                .object(export.class)
+                .map_err(|e| format!("World class failed: {e}"))?
+                != "World"
+            {
+                continue;
+            }
+            let properties = core_uobject::property::FPropertyTag::read(bytes, &package, export)
+                .map_err(|e| format!("World properties failed: {e}"))?;
+            let Some(views) = properties.iter().find(|t| t.name == "EditorViews") else {
+                return Ok(Vec::new());
+            };
+            let rows = views
+                .structures(&package.names, package.summary.ue5, "LevelViewportInfo")
+                .map_err(|e| format!("EditorViews failed: {e}"))?;
+            return rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| Self::from_fields(row).map_err(|e| format!("View {i} failed: {e}")))
+                .collect();
+        }
+        Ok(Vec::new())
+    }
+
+    /// Read large-world vectors and rotators in their serialized component order.
+    pub fn from_fields(
+        fields: &[core_uobject::property::FPropertyTag<'_>],
+    ) -> Result<Option<Self>, String> {
+        let vector = |key: &str, kind: &str| -> Result<[f32; 3], String> {
+            let Some(tag) = fields.iter().find(|t| t.name == key) else {
+                return Ok([0.; 3]);
+            };
+            if tag.types.first().map(String::as_str) != Some("StructProperty")
+                || tag.types.get(1).map(String::as_str) != Some(kind)
+                || tag.data.len() != 24
+            {
+                return Err(format!("Expected {kind} for {key}"));
+            }
+            let values = ue_core::archive::FArchive::new(tag.data)
+                .doubles::<3>()
+                .map_err(|e| format!("{key} components failed: {e}"))?
+                .map(|v| v as f32);
+            if !values.iter().all(|v| v.is_finite()) {
+                return Err(format!("Out of range {key}"));
+            }
+            Ok(values)
+        };
+        if !fields
+            .iter()
+            .any(|t| matches!(t.name.as_str(), "CamPosition" | "CamRotation"))
+        {
+            return Ok(None);
+        }
+        let cam_position =
+            vector("CamPosition", "Vector").map_err(|e| format!("Camera position failed: {e}"))?;
+        let cam_rotation =
+            vector("CamRotation", "Rotator").map_err(|e| format!("Camera rotation failed: {e}"))?;
+        Ok(Some(Self {
+            cam_position,
+            cam_rotation,
+        }))
     }
 }

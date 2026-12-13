@@ -9,13 +9,7 @@ use ue_core::FIntPoint;
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
     console().map_err(|e| format!("Status bar console failed: {e}"))?;
-    let schema = ubt::header::metadata();
-    let fields = schema["properties"]
-        .as_array()
-        .ok_or("Missing actor fields")?;
-    assert_eq!(fields.len(), 4);
-    assert_eq!(fields[1]["name"], "location");
-    assert_eq!(fields[1]["size"], 12);
+    reflection().map_err(|e| format!("Reflection failed: {e}"))?;
     let mut editor = SLevelEditor::new("Headless".into());
     let view = editor.view(1920, 1080);
     let projected = view
@@ -158,5 +152,45 @@ fn console() -> Result<(), String> {
     assert!(e.scroll_log(area, FIntPoint { x: 400, y: 870 }, 1));
     assert!(e.search_key(27));
     assert!(!e.scroll_log(area, FIntPoint { x: 400, y: 870 }, 1));
+    Ok(())
+}
+
+/// Verify generated descriptors against actual object layout and safe property references.
+fn reflection() -> Result<(), String> {
+    use core_uobject::{StaticClass, StaticStruct};
+    use ue_engine::{AActor, box_elem::FKBoxElem};
+    let class = AActor::CLASS;
+    let desc = class.structure;
+    assert_eq!(desc.name, "AActor");
+    assert_eq!(desc.size, size_of::<AActor>());
+    assert_eq!(desc.alignment, align_of::<AActor>());
+    assert_eq!(desc.properties.len(), 4);
+    let field = desc
+        .find_property_by_name("Location")
+        .ok_or("Missing actor location")?;
+    assert_eq!(field.offset, std::mem::offset_of!(AActor, location));
+    assert_eq!(field.size, size_of::<[f32; 3]>());
+    let mut actor = AActor {
+        label: "Actor".into(),
+        location: [0.; 3],
+        size: [1.; 3],
+        visible: true,
+    };
+    assert!((class.is_instance)(&actor));
+    assert!(!(class.is_instance)(&actor.label));
+    assert!(field.get::<String>(&actor).is_none());
+    assert!(field.get_mut::<[f32; 3]>(&mut actor.label).is_none());
+    *field
+        .get_mut::<[f32; 3]>(&mut actor)
+        .ok_or("Location is not writable")? = [2., 3., 4.];
+    assert_eq!(field.get::<[f32; 3]>(&actor), Some(&actor.location));
+    assert_eq!(actor.location, [2., 3., 4.]);
+    assert!(desc.find_property_by_name("Absent").is_none());
+    let shape = FKBoxElem::STRUCT;
+    assert_eq!(shape.properties.len(), 3);
+    assert_eq!(
+        shape.properties[2].offset,
+        std::mem::offset_of!(FKBoxElem, dimensions)
+    );
     Ok(())
 }

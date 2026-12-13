@@ -56,6 +56,7 @@ impl ELevelViewportType {
 }
 
 pub struct Camera {
+    pub pose: Option<ue_engine::FLevelViewportInfo>,
     pub projection: ELevelViewportType,
     pub pan: [f32; 2],
     pub frame: Option<([f32; 3], [f32; 3])>,
@@ -71,6 +72,7 @@ impl Default for Camera {
     /// Look down at the floor from a raised diagonal position.
     fn default() -> Self {
         Self {
+            pose: None,
             pan: [0.; 2],
             projection: ELevelViewportType::Perspective,
             frame: None,
@@ -93,6 +95,8 @@ impl Camera {
             view.orthographic(basis, center, size, self.zoom);
             view.center[0] += self.pan[0];
             view.center[1] += self.pan[1];
+        } else if let Some(pose) = self.pose {
+            view.perspective(pose, self.zoom);
         } else if let Some((center, size)) = self.frame {
             view.frame(center, size);
         }

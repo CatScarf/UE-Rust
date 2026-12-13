@@ -257,18 +257,21 @@ impl<'a> FPropertyTag<'a> {
             let class = package
                 .object(export.class)
                 .map_err(|e| format!("Legacy class failed: {e}"))?;
-            if class != "BodySetup" {
+            if !matches!(
+                class,
+                "BodySetup" | "Texture2D" | "StaticMesh" | "StaticMeshDescriptionBulkData"
+            ) {
                 return Err(format!("No script range for {class} at version {version}"));
             }
             let end = export
                 .offset
                 .checked_add(export.size)
-                .ok_or("Body setup overflow")?;
+                .ok_or("Legacy export overflow")?;
             let data = bytes
                 .get(export.offset as usize..end as usize)
-                .ok_or("Missing body setup payload")?;
+                .ok_or("Missing legacy export payload")?;
             return Self::fields(&mut FArchive::new(data), &package.names, version)
-                .map_err(|e| format!("Legacy body failed: {e}"));
+                .map_err(|e| format!("Legacy {class} failed: {e}"));
         }
         if export.script.is_empty() {
             return Ok(Vec::new());

@@ -15,7 +15,7 @@ float HitBox(float3 origin, float3 invRay, uint id)
     return start > 0.001 && start <= finish ? start : -1.0;
 }
 
-// Trace a two-sided triangle list after testing the instance bounds.
+// Traverse a preorder tree with explicit subtree exits for missed or occluded nodes.
 float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float limit, out float3 normal, out float2 uv, out uint triangleStart)
 {
     triangleStart = 0;
@@ -26,32 +26,52 @@ float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float lim
     if(range.y==0) return entry;
     if(entry>=limit || (entry<0 && any(abs(origin-Scene[id].xyz)>Scene[id+1].xyz))) return -1;
     float nearest = limit;
-    [loop] for(uint i=range.x; i<range.x+range.z*range.y; i+=range.z)
+    uint node = range.x;
+    [loop] while(node < range.x + range.y)
     {
-        float3 a = Scene[i].xyz;
-        float3 e1 = Scene[i+1].xyz;
-        float3 e2 = Scene[i+2].xyz;
-        float3 h = cross(ray,e2);
-        float det = dot(e1,h);
-        if(abs(det)<1e-7) continue;
-        float3 s = origin-a;
-        float u = dot(s,h)/det;
-        if(u<0 || u>1) continue;
-        float3 q = cross(s,e1);
-        float v = dot(ray,q)/det;
-        if(v<0 || u+v>1) continue;
-        float t = dot(e2,q)/det;
-        if(t>0.001 && t<nearest)
+        float4 low = Scene[node];
+        float4 high = Scene[node+1];
+        float3 t0 = (low.xyz-origin)*invRay;
+        float3 t1 = (high.xyz-origin)*invRay;
+        float3 lo = min(t0,t1);
+        float3 hi = max(t0,t1);
+        float nearT = max(max(lo.x,lo.y),max(lo.z,0.0));
+        float farT = min(min(hi.x,hi.y),min(hi.z,nearest));
+        if(nearT > farT)
         {
-            nearest=t;
-            triangleStart=i;
-            if(range.z==5)
-            {
-                float4 ab=Scene[i+3];
-                uv=ab.xy*(1.0-u-v)+ab.zw*u+Scene[i+4].xy*v;
-            }
-            normal=sign(det)*normalize(cross(e1,e2));
+            node = range.x + (uint)low.w;
+            continue;
         }
+        node += 2;
+        uint stop = node + (uint)high.w*range.z;
+        [loop] for(uint i=node; i<stop; i+=range.z)
+        {
+            float3 a = Scene[i].xyz;
+            float3 e1 = Scene[i+1].xyz;
+            float3 e2 = Scene[i+2].xyz;
+            float3 h = cross(ray,e2);
+            float det = dot(e1,h);
+            if(abs(det)<1e-7) continue;
+            float3 s = origin-a;
+            float u = dot(s,h)/det;
+            if(u<0 || u>1) continue;
+            float3 q = cross(s,e1);
+            float v = dot(ray,q)/det;
+            if(v<0 || u+v>1) continue;
+            float t = dot(e2,q)/det;
+            if(t>0.001 && t<nearest)
+            {
+                nearest=t;
+                triangleStart=i;
+                if(range.z==5)
+                {
+                    float4 ab=Scene[i+3];
+                    uv=ab.xy*(1.0-u-v)+ab.zw*u+Scene[i+4].xy*v;
+                }
+                normal=sign(det)*normalize(cross(e1,e2));
+            }
+        }
+        node = stop;
     }
     return nearest<limit ? nearest : -1;
 }

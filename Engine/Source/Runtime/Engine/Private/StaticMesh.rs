@@ -24,7 +24,7 @@ enum Geometry {
 impl Geometry {
     /// Decode the single local source model supported by the mesh inspector.
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
-        let buffers = core_uobject::trailer::FPackageTrailer::local_payloads(bytes)
+        let buffers = core_uobject::editor_bulk::FEditorBulkData::local_payloads(bytes, package)
             .map_err(|e| format!("Source lookup failed: {e}"))?;
         let [buffer] = buffers.as_slice() else {
             return Err(format!(
@@ -37,7 +37,7 @@ impl Geometry {
             .map_err(|e| format!("Source decompression failed: {e}"))?;
         let slots = FStaticMaterial::read(bytes, package)
             .map_err(|e| format!("Material bindings failed: {e}"))?;
-        FMeshDescription::read(&raw)
+        FMeshDescription::read(&raw, package.summary.fortnite_main)
             .map(|mesh| Self::Source(mesh, slots))
             .map_err(|e| format!("MeshDescription failed: {e}"))
     }
@@ -52,6 +52,7 @@ pub struct FStaticMeshInstance {
     pub center: [f32; 3],
     pub size: [f32; 3],
     pub faces: Vec<Triangle>,
+    pub tree: geometry_core::TMeshAABBTree3,
 }
 
 impl FStaticMeshInstance {
@@ -92,6 +93,7 @@ impl FStaticMeshInstance {
             package,
             center,
             size,
+            tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             material: None,
             surface: None,
@@ -138,6 +140,7 @@ impl FStaticMeshInstance {
             package,
             center,
             size,
+            tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             material: None,
             surface: None,

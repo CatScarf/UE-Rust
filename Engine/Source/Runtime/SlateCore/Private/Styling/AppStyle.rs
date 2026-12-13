@@ -153,6 +153,21 @@ impl FAppStyle {
             ),
             ("Icons.Hidden", "Slate/Starship/Common/hidden.svg", 16),
             (
+                "Icons.Unpinned",
+                "Editor/Slate/Starship/Common/Unpinned.svg",
+                16,
+            ),
+            (
+                "Icons.DirtyBadge",
+                "Editor/Slate/Starship/Common/DirtyBadge.svg",
+                12,
+            ),
+            (
+                "Icons.SaveableBadge",
+                "Editor/Slate/Starship/Common/FileBadge.svg",
+                16,
+            ),
+            (
                 "Icons.Pinned",
                 "Editor/Slate/Starship/Common/Pinned.svg",
                 16,
@@ -418,6 +433,13 @@ impl FAppStyle {
 
     /// Look up the active Starship brush for a Slate style key.
     pub fn brush(key: &str) -> Option<FSlateVectorImageBrush> {
-        Self::STARSHIP.get(key)
+        let mut brush = Self::STARSHIP.get(key)?;
+        if key == "Icons.SaveableBadge" {
+            // Convert the linear Starship file badge tint to sRGB and straight alpha.
+            let linear = 0.3_f32;
+            let channel = ((1.055 * linear.powf(1. / 2.4) - 0.055) * 255.).round() as u8;
+            brush.tint = [channel, channel, channel, (linear * 255.).round() as u8];
+        }
+        Some(brush)
     }
 }

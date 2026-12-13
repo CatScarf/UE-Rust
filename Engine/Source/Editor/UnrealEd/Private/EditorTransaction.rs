@@ -11,6 +11,7 @@ enum FTransaction {
 #[derive(Default)]
 pub struct UTransBuffer {
     pending: Poses,
+    pub dirty_actors: std::collections::BTreeMap<usize, usize>,
     entries: Vec<FTransaction>,
     cursor: usize,
 }
@@ -20,10 +21,24 @@ impl UTransBuffer {
     pub fn transform(&mut self, world: &mut UWorld, mut poses: Poses) -> Result<(), String> {
         Self::swap_poses(world, &mut poses).map_err(|e| format!("Transform selection: {e}"))?;
         for (i, before) in poses {
-            self.pending.entry(i).or_insert(before);
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.pending.entry(i) {
+                slot.insert(before);
+                *self.dirty_actors.entry(i).or_default() += 1;
+            }
         }
         world.modified = true;
         Ok(())
+    }
+
+    /// Remove the badge only after the last applied edit for an actor is undone.
+    fn release(counts: &mut std::collections::BTreeMap<usize, usize>, i: usize) {
+        if let std::collections::btree_map::Entry::Occupied(mut entry) = counts.entry(i) {
+            if *entry.get() == 1 {
+                entry.remove();
+            } else {
+                *entry.get_mut() -= 1;
+            }
+        }
     }
 
     /// Record one undo entry per gesture without consuming redo for stationary drags.
@@ -33,7 +48,7 @@ impl UTransBuffer {
         }
         let mut poses = std::mem::take(&mut self.pending);
         poses.retain(|&i, before| {
-            world
+            let changed = world
                 .partition
                 .as_ref()
                 .and_then(|p| p.transforms.get(i))
@@ -41,7 +56,11 @@ impl UTransBuffer {
                     before.rotation.0 != after.rotation.0
                         || before.translation != after.translation
                         || before.scale != after.scale
-                })
+                });
+            if !changed {
+                Self::release(&mut self.dirty_actors, i);
+            }
+            changed
         });
         if !poses.is_empty() {
             self.record(FTransaction::Transform(poses));
@@ -85,6 +104,15 @@ impl UTransBuffer {
             return Ok(());
         };
         Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
+        if let FTransaction::Transform(poses) = change {
+            for &i in poses.keys() {
+                if redo {
+                    *self.dirty_actors.entry(i).or_default() += 1;
+                } else {
+                    Self::release(&mut self.dirty_actors, i);
+                }
+            }
+        }
         self.cursor = index + usize::from(redo);
         world.modified = self.cursor != 0;
         Ok(())
@@ -94,6 +122,9 @@ impl UTransBuffer {
     pub fn cancel(&mut self, world: &mut UWorld) -> Result<(), String> {
         if !self.pending.is_empty() {
             Self::swap_poses(world, &mut self.pending).map_err(|e| format!("Cancel drag: {e}"))?;
+            for &i in self.pending.keys() {
+                Self::release(&mut self.dirty_actors, i);
+            }
             self.pending.clear();
             world.modified = self.cursor != 0;
         }

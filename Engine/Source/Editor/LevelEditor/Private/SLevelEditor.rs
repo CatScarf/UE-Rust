@@ -716,6 +716,7 @@ impl SLevelEditor {
             world: &self.world,
             selected: self.selected,
             earlier: &self.selection.earlier,
+            dirty_actors: &self.transactions.dirty_actors,
             scroll: self.scroll,
             search: &self.actor_search,
             collapsed: self.collapsed,

@@ -6,6 +6,7 @@ use std::path::Path;
 pub struct FSlateVectorImageBrush {
     pub path: &'static str,
     pub size: i32,
+    pub tint: [u8; 4],
 }
 
 pub struct FSlateStyleSet {
@@ -18,7 +19,11 @@ impl FSlateStyleSet {
         self.brushes
             .iter()
             .find(|(name, _, _)| *name == key)
-            .map(|(_, path, size)| FSlateVectorImageBrush { path, size: *size })
+            .map(|(_, path, size)| FSlateVectorImageBrush {
+                path,
+                size: *size,
+                tint: [255; 4],
+            })
     }
 }
 
@@ -55,15 +60,16 @@ impl FSlateVectorImageBrush {
         }
         let [b, g, r, _] = tint.to_le_bytes();
         let mul = |v: u8, t: u8| ((u16::from(v) * u16::from(t) + 127) / 255) as u8;
+        let [red, green, blue, alpha] = self.tint;
         Ok(canvas
             .pixels()
             .iter()
             .map(|p| {
                 [
-                    mul(p.blue(), b),
-                    mul(p.green(), g),
-                    mul(p.red(), r),
-                    p.alpha(),
+                    mul(mul(p.blue(), mul(b, blue)), alpha),
+                    mul(mul(p.green(), mul(g, green)), alpha),
+                    mul(mul(p.red(), mul(r, red)), alpha),
+                    mul(p.alpha(), alpha),
                 ]
             })
             .collect())

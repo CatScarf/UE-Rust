@@ -384,10 +384,29 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert!(restored.at(visible.min) == Some(Action::Toggle(0)));
     assert!(restored.at(field) == Some(Action::Scrub(0, 0)));
     editor.begin_axis();
+    let badge_count = |e: &SLevelEditor, key: &str| {
+        let expected = slate_core::app_style::FAppStyle::brush(key);
+        e.paint(1920,1080,field).draw.elements.iter().filter(|(_,element)|
+        matches!(element,slate_core::FSlateDrawElement::Brush(_,brush,_) if Some(*brush)==expected)).count()
+    };
+    let dirty = |e: &SLevelEditor| badge_count(e, "Icons.DirtyBadge");
+    assert_eq!(dirty(editor), 1);
+    assert_eq!(badge_count(editor, "Icons.SaveableBadge"), 1);
     editor.scrub(0, 0, 15);
+    assert_eq!(dirty(editor), 2);
+    assert_eq!(badge_count(editor, "Icons.SaveableBadge"), 0);
     editor.end_axis();
     assert_eq!(editor.world.actors[0].location, [115., 200., 10.]);
     editor.execute(Action::Undo);
+    assert_eq!(dirty(editor), 1);
+    editor.execute(Action::Redo);
+    assert_eq!(dirty(editor), 2);
+    editor.begin_axis();
+    editor.scrub(0, 1, 5);
+    editor.abort_tracking();
+    assert_eq!(dirty(editor), 2);
+    editor.execute(Action::Undo);
+    assert_eq!(dirty(editor), 1);
     editor.begin_axis();
     for _ in 0..12 {
         editor.scrub(1, 1, 10);

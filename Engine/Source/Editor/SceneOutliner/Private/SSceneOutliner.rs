@@ -17,6 +17,7 @@ pub struct SSceneOutliner<'a> {
     pub world: &'a ue_engine::UWorld,
     pub selected: Option<usize>,
     pub earlier: &'a [usize],
+    pub dirty_actors: &'a std::collections::BTreeMap<usize, usize>,
     pub scroll: FOutlinerScroll,
     pub search: &'a slate::SSearchBox,
     pub collapsed: bool,
@@ -184,14 +185,21 @@ impl SSceneOutliner<'_> {
         );
         ui.draw
             .fill(Rect::new(x, header, right, start_y - row_height), HEADER);
-        let pad = if extra { 71 } else { 32 };
-        Self::eye(ui, x + 13, header + 11, true);
-        if extra {
-            ui.icon(x + 36, header + 12, slate::Icon::Modified, FG);
-            ui.icon(x + 58, header + 12, slate::Icon::Pinned, FG);
-            for offset in [24, 47] {
+        let count = if extra { 3 } else { 1 };
+        let gutters =
+            SHorizontalBox::on_arrange_children(bands[2], &[Slot::auto(24, 24); 3][..count]);
+        let pad = gutters[count - 1].max.x - x;
+        let center = |cell: Rect| cell.min.x + cell.width() / 2;
+        let icons = [
+            slate::Icon::Eye,
+            slate::Icon::PackageBadge(true),
+            slate::Icon::Unpinned,
+        ];
+        for (cell, icon) in gutters.iter().zip(icons) {
+            ui.icon(center(*cell), cell.min.y + cell.height() / 2, icon, FG);
+            if cell.min.x > x {
                 ui.draw.fill(
-                    Rect::new(x + offset, header, x + offset + 1, header + 23),
+                    Rect::new(cell.min.x, header, cell.min.x + 1, cell.max.y),
                     0x181818,
                 );
             }
@@ -302,6 +310,20 @@ impl SSceneOutliner<'_> {
                 ui.draw
                     .fill(body, if selected { slate::ACCENT } else { 0x393939 });
             }
+            if extra && let Some(p) = &self.world.partition {
+                let badge = match entry.item {
+                    Item::Actor(i) => p.source.get(i).map(|_| self.dirty_actors.contains_key(&i)),
+                    Item::Folder(guid) => p.folders.contains_key(&guid).then_some(false),
+                };
+                if let Some(dirty) = badge {
+                    ui.icon(
+                        center(gutters[1]),
+                        mid,
+                        slate::Icon::PackageBadge(dirty),
+                        FG,
+                    );
+                }
+            }
             let indent = x + if compact { pad + 42 } else { 58 } + entry.depth.min(12) * 14;
             let icon = indent.min(right - column - 22).max(x + 49);
             let (label, kind, visibility) = match entry.item {
@@ -354,9 +376,9 @@ impl SSceneOutliner<'_> {
                 }
             };
             if let Some((shown, action)) = visibility {
-                ui.hit(Rect::new(x, top, x + 32, bottom), action);
+                ui.hit(Rect::new(x, top, gutters[0].max.x, bottom), action);
                 if !compact || !shown || body.contains(ui.pointer) {
-                    Self::eye(ui, x + 13, mid, shown);
+                    Self::eye(ui, center(gutters[0]), mid, shown);
                 }
             }
             if entry.branch {

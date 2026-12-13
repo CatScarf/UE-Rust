@@ -64,6 +64,13 @@ fn slate_resources() -> Result<(), String> {
                 .rasterize(px, px, 0xffffff)
                 .map_err(|e| format!("Brush {key}: {e}"))?;
             assert!(pixels.iter().any(|p| p[3] != 0), "Empty brush {key}");
+            if key == "Icons.SaveableBadge" {
+                assert!(
+                    pixels
+                        .iter()
+                        .all(|p| p[3] <= 77 && p[..3].iter().all(|&v| v <= p[3]))
+                );
+            }
         }
     }
     Ok(())

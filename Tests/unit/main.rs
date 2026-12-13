@@ -50,6 +50,14 @@ fn check(name: &str, run: impl FnOnce()) -> Result<(), String> {
 fn toolbar_geometry() {
     use slate::{EToolBarBlock as B, FToolBarStyle, Icon, SCanvas, SMultiBoxWidget};
     use slate_core::{FSlateLayoutTransform, Point, Rect};
+    let status = FToolBarStyle::STATUS_BAR;
+    assert_eq!(status.row_height(), 32);
+    let separator = status.section_separator();
+    assert_eq!(separator.compute_desired_size().x, 10);
+    assert_eq!(
+        separator.arrange(Rect::new(0, 4, 10, 28)),
+        Rect::new(4, -1, 6, 33)
+    );
     let mut bar = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
     let mut viewport =
         SMultiBoxWidget::new(FToolBarStyle::VIEWPORT, FSlateLayoutTransform::IDENTITY);

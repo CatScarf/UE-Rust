@@ -44,6 +44,19 @@ impl FToolBarStyle {
         separator_padding: FMargin::symmetric(4, -5),
         viewport: false,
     };
+    pub const STATUS_BAR: Self = Self {
+        icon: 16,
+        background: FMargin::symmetric(4, 4),
+        ..Self::SLIM
+    };
+
+    /// Measure the separator independently of any collapsed commands in its section.
+    pub fn section_separator(self) -> Slot {
+        let mut slot = Slot::auto(self.separator, self.icon);
+        slot.padding = self.separator_padding;
+        slot
+    }
+
     pub const VIEWPORT_LAYOUT: Self = Self {
         icon: 32,
         ..Self::SLIM
@@ -85,7 +98,7 @@ impl FToolBarStyle {
     }
 
     /// Reserve the natural row height before individual commands are populated.
-    pub fn row_height(self) -> i32 {
+    pub const fn row_height(self) -> i32 {
         self.icon
             + self.button.top
             + self.button.bottom
@@ -335,14 +348,11 @@ impl<A: Copy> SMultiBoxWidget<A> {
 
     /// Insert a padded separator or a flexible spacer between groups.
     pub fn divider(&mut self, flexible: bool) {
-        let mut slot = if flexible {
+        let slot = if flexible {
             Slot::fill(1)
         } else {
-            Slot::auto(self.style.separator, self.style.icon)
+            self.style.section_separator()
         };
-        if !flexible {
-            slot.padding = self.style.separator_padding;
-        }
         self.blocks.push(Block {
             slot,
             kind: EToolBarBlock::Standard,

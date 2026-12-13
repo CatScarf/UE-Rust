@@ -435,6 +435,12 @@ impl SLevelEditor {
         });
         self.material = None;
         self.texture = None;
+        self.status_bar.compiler_available = std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                dir.join(format!("rustc{}", std::env::consts::EXE_SUFFIX))
+                    .is_file()
+            })
+        });
         self.project = Some(name);
         self.layout.use_project_frame();
         self.mounts = None;

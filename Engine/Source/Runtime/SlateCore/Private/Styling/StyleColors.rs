@@ -5,9 +5,14 @@ pub struct FStyleColors;
 impl FStyleColors {
     /// Composite Slate's disabled draw opacity over an opaque sRGB surface.
     pub fn disabled(color: Color, background: Color) -> Color {
+        Self::blend(color, background, 0.45)
+    }
+
+    /// Blend a translucent foreground over a known solid Slate panel.
+    pub fn blend(color: Color, background: Color, opacity: f32) -> Color {
         let mut rgb = color.to_le_bytes();
         for (value, base) in rgb.iter_mut().zip(background.to_le_bytes()).take(3) {
-            *value = (0.45 * f32::from(*value) + 0.55 * f32::from(base)).round() as u8;
+            *value = (opacity * f32::from(*value) + (1. - opacity) * f32::from(base)).round() as u8;
         }
         Color::from_le_bytes(rgb)
     }

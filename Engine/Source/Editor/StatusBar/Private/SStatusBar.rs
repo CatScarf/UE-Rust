@@ -6,10 +6,11 @@ use slate_core::Rect;
 #[derive(Default)]
 pub struct SStatusBar {
     pub log: SOutputLog,
+    pub compiler_available: bool,
 }
 
 impl SStatusBar {
-    pub const HEIGHT: i32 = 32;
+    pub const HEIGHT: i32 = slate::FToolBarStyle::STATUS_BAR.row_height();
 
     /// Anchor the panel strip inside the window frame.
     pub fn bounds(w: i32, h: i32) -> Rect {
@@ -115,17 +116,19 @@ impl SStatusBar {
             if menu {
                 row.push(padded(16));
             }
+            for slot in &mut row {
+                slot.vertical = slate_core::layout::Align::Center;
+            }
             if matches!(icon, Icon::TraceStatus) {
                 let mut record = Slot::auto(16, 16);
-                record.padding.bottom = 3;
+                record.vertical = slate_core::layout::Align::End;
+                record.padding = FMargin::symmetric(2, 1);
+                record.padding.bottom += 3;
                 record.padding.left = 6 + 4 + 2;
                 record.padding.right = 2;
                 let mut snapshot = record;
                 snapshot.padding.left = 2 + 4;
                 row.extend([record, snapshot]);
-            }
-            for slot in &mut row {
-                slot.vertical = slate_core::layout::Align::Center;
             }
             let button = match icon {
                 Icon::TraceStatus => FMargin {
@@ -172,18 +175,46 @@ impl SStatusBar {
         status.padding = FMargin::symmetric(1, 0);
         slots.push(status);
 
+        let style = slate::FToolBarStyle::STATUS_BAR;
+        let mut tools = Vec::new();
+        let mut widgets = Vec::new();
+        let mut dividers = Vec::new();
         if project.is_some() {
-            for (row, button) in &blocks {
-                let mut cell = Slot::auto(
-                    SHorizontalBox::compute_desired_size(row).x + button.left + button.right,
-                    Self::HEIGHT,
-                );
-                cell.padding = FMargin::symmetric(4 + 1, 0);
-                slots.push(cell);
-                if SHorizontalBox::compute_desired_size(&slots).x > bounds.width() {
-                    slots.pop();
+            let remaining = bounds.width() - SHorizontalBox::compute_desired_size(&slots).x;
+            let mut strip = Slot::auto(0, Self::HEIGHT);
+            strip.padding = FMargin::symmetric(1, 0);
+            for group in [0..1, 1..2, 2..3, 3..5] {
+                let previous = (tools.len(), widgets.len(), dividers.len());
+                for index in group {
+                    if matches!(info[index].0, Icon::AssetStatus(_)) && self.compiler_available {
+                        // The Compile section precedes SourceControl even with no loaded game modules.
+                        dividers.push(tools.len());
+                        tools.push(style.section_separator());
+                    }
+                    if !tools.is_empty() {
+                        dividers.push(tools.len());
+                        tools.push(style.section_separator());
+                    }
+                    let (row, button) = &blocks[index];
+                    widgets.push(tools.len());
+                    tools.push(Slot::auto(
+                        SHorizontalBox::compute_desired_size(row).x + button.left + button.right,
+                        style.icon,
+                    ));
+                }
+                let width = SHorizontalBox::compute_desired_size(&tools).x
+                    + style.background.left
+                    + style.background.right;
+                if width + strip.padding.left + strip.padding.right > remaining {
+                    tools.truncate(previous.0);
+                    widgets.truncate(previous.1);
+                    dividers.truncate(previous.2);
                     break;
                 }
+                strip.desired.x = width;
+            }
+            if !tools.is_empty() {
+                slots.push(strip);
             }
         } else if !summary.is_empty() {
             slots.push(Slot::auto(measure(summary) + 12, Self::HEIGHT));
@@ -261,17 +292,25 @@ impl SStatusBar {
             );
         }
         if project.is_some() {
-            for (((icon, text, menu, _), (slots, button)), &r) in
-                info.into_iter().zip(blocks).zip(&cells[5..])
-            {
+            let Some(&strip) = cells.get(5) else {
+                ui.draw.set_clip(saved);
+                return;
+            };
+            ui.draw.fill(strip, PANEL);
+            let children =
+                SHorizontalBox::on_arrange_children(style.background.inset(strip), &tools);
+            for index in dividers {
+                let mut line = children[index];
+                line.clip(strip);
                 ui.draw
-                    .fill(Rect::new(r.min.x - 4, r.min.y, r.max.x + 4, r.max.y), PANEL);
+                    .fill(line, slate_core::style::FStyleColors::RECESSED);
+            }
+            for (((icon, text, menu, _), (slots, button)), index) in
+                info.into_iter().zip(blocks).zip(widgets)
+            {
+                let r = children[index];
                 let rects = SHorizontalBox::on_arrange_children(button.inset(r), &slots);
-                let tint = if matches!(icon, Icon::TraceStatus) {
-                    MUTED
-                } else {
-                    FG
-                };
+                let tint = FG;
                 if matches!(icon, Icon::Diagnostics) {
                     ui.hit(r, diagnose);
                     if r.contains(ui.pointer) {
@@ -294,9 +333,13 @@ impl SStatusBar {
                 }
                 match icon {
                     Icon::TraceStatus => {
-                        image(3, Icon::TraceOutline, MUTED);
-                        image(3, Icon::TraceCenter, MUTED);
-                        image(4, Icon::TraceSnapshot, MUTED);
+                        image(3, Icon::TraceCenter, 0xffffff);
+                        image(
+                            3,
+                            Icon::TraceOutline,
+                            slate_core::style::FStyleColors::blend(0xffffff, PANEL, 0.5),
+                        );
+                        image(4, Icon::TraceSnapshot, 0xffffff);
                     }
                     Icon::ZenBackground => image(0, Icon::ZenUnavailable, FG),
                     _ => {}

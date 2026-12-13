@@ -1,4 +1,5 @@
 mod collision;
+mod compact_binary;
 mod compression;
 mod culling;
 mod light;
@@ -545,6 +546,10 @@ pub fn run() -> Result<(), String> {
     check("typed properties", collision::tags).map_err(|e| format!("Property headers: {e}"))?;
     check("collision surfaces", collision::shapes)
         .map_err(|e| format!("Collision geometry: {e}"))?;
+    let mut compact_result = Ok(());
+    check("compact binary", || compact_result = compact_binary::run())
+        .map_err(|e| format!("Time compact binary: {e}"))?;
+    compact_result.map_err(|e| format!("Compact binary: {e}"))?;
     check("localization", localization::run).map_err(|e| format!("Localization failed: {e}"))?;
     check("editor bulk", compression::bulk).map_err(|e| format!("Editor bulk: {e}"))?;
     check("entropy", compression::entropy).map_err(|e| format!("Entropy: {e}"))?;

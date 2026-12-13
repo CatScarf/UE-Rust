@@ -4,6 +4,8 @@ pub mod archive;
 pub mod base64;
 #[path = "../../Private/Math/Color.rs"]
 pub mod color;
+#[path = "../../Private/Serialization/CompactBinary.rs"]
+pub mod compact_binary;
 #[path = "../../Private/Misc/ComparisonUtility.rs"]
 pub mod comparison_utility;
 #[path = "../../Private/Compression/CompressedBuffer.rs"]

@@ -72,6 +72,12 @@ impl UMaterialInstance {
                         .map(str::to_owned);
                     continue;
                 }
+                "StaticParametersRuntime" => {
+                    instance
+                        .read_switches(field, package)
+                        .map_err(|e| format!("Static parameters failed: {e}"))?;
+                    continue;
+                }
                 "ScalarParameterValues" => "ScalarParameterValue",
                 "VectorParameterValues" => "VectorParameterValue",
                 "TextureParameterValues" => "TextureParameterValue",
@@ -87,6 +93,54 @@ impl UMaterialInstance {
             }
         }
         Ok(instance)
+    }
+
+    /// Read active static overrides from the tagged runtime parameter set.
+    fn read_switches(
+        &mut self,
+        field: &FPropertyTag<'_>,
+        package: &FPackage,
+    ) -> Result<(), String> {
+        let mut ar = ue_core::archive::FArchive::new(field.data);
+        let version = package.summary.ue5;
+        let fields = FPropertyTag::fields(&mut ar, &package.names, version)
+            .map_err(|e| format!("Runtime set failed: {e}"))?;
+        if ar.position != field.data.len() {
+            return Err("Trailing runtime parameter bytes".into());
+        }
+        for switches in fields.iter().filter(|p| p.name == "StaticSwitchParameters") {
+            let rows = switches
+                .structures(&package.names, version, "StaticSwitchParameter")
+                .map_err(|e| format!("Switch array failed: {e}"))?;
+            for (i, row) in rows.iter().enumerate() {
+                let flag = |key: &str| -> Result<bool, String> {
+                    let Some(p) = row.iter().find(|p| p.name == key) else {
+                        return Ok(false);
+                    };
+                    if p.types.first().map(String::as_str) != Some("BoolProperty")
+                        || !p.data.is_empty()
+                    {
+                        return Err(format!("Invalid {key} on switch {i}"));
+                    }
+                    Ok(p.flags & 16 != 0)
+                };
+                if !flag("bOverride").map_err(|e| format!("Override flag failed: {e}"))? {
+                    continue;
+                }
+                let data = row
+                    .iter()
+                    .find(|p| p.name == "ParameterInfo")
+                    .ok_or_else(|| format!("Missing switch {i} identity"))?;
+                let info = FMaterialParameterInfo::read(data.data, &package.names, version)
+                    .map_err(|e| format!("Switch {i} identity failed: {e}"))?;
+                let value = flag("Value").map_err(|e| format!("Switch {i} value failed: {e}"))?;
+                self.parameters.push(FMaterialOverride {
+                    info,
+                    value: FMaterialParameterValue::StaticSwitch(value),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Decode the typed value and apply native defaults for properties omitted by delta serialization.

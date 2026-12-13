@@ -292,6 +292,26 @@ fn properties(path: &Path) -> crate::Outcome<()> {
         let class = package
             .object(export.class)
             .map_err(|e| format!("Asset class failed: {e}"))?;
+        if class == "Texture2D" {
+            match ue_engine::materials::texture::UTexture2D::source_png(&bytes) {
+                Ok(source) => {
+                    let image = image_wrapper::FImage::decode(&source)
+                        .map_err(|e| format!("Texture preview failed: {e}"))?;
+                    let mut channels = [(255u8, 0u8); 4];
+                    for pixel in &image.pixels {
+                        for ((lo, hi), &value) in channels.iter_mut().zip(pixel) {
+                            *lo = (*lo).min(value);
+                            *hi = (*hi).max(value);
+                        }
+                    }
+                    eprintln!(
+                        "Texture source {}x{} BGRA ranges {channels:?}",
+                        image.width, image.height
+                    );
+                }
+                Err(reason) => eprintln!("Texture source unavailable: {reason}"),
+            }
+        }
         if class == "StaticMesh" && package.summary.ue5 >= 1012 {
             let slots = ue_engine::static_material::FStaticMaterial::read(&bytes, &package)
                 .map_err(|e| format!("Material slots failed: {e}"))?;
@@ -337,7 +357,43 @@ fn properties(path: &Path) -> crate::Outcome<()> {
             .map_err(|e| format!("{} tags failed: {e}", export.name))?;
         for field in props {
             let mut data = ue_core::archive::FArchive::new(field.data);
+            if matches!(
+                field.types.get(2).map(String::as_str),
+                Some("FunctionExpressionInput" | "FunctionExpressionOutput")
+            ) {
+                let rows = field
+                    .structures(&package.names, package.summary.ue5, &field.types[2])
+                    .map_err(|e| format!("{} inspection failed: {e}", field.name))?;
+                for (i, row) in rows.iter().enumerate() {
+                    for pin in row {
+                        let value = match pin.types.get(1).map(String::as_str) {
+                            Some("ExpressionInput") => describe_pin(&package, pin.data)
+                                .map_err(|e| format!("Function pin failed: {e}"))?,
+                            Some("Guid") => format!(
+                                "{:x?}",
+                                ue_core::archive::FArchive::new(pin.data)
+                                    .guid()
+                                    .map_err(|e| format!("Pin ID failed: {e}"))?
+                            ),
+                            _ => format!("{} bytes", pin.data.len()),
+                        };
+                        eprintln!("    {}[{i}].{} = {value}", field.name, pin.name);
+                    }
+                }
+            }
             let value = match field.types[0].as_str() {
+                "NameProperty" if field.data.len() == 8 => package
+                    .names
+                    .resolve(&mut data)
+                    .map_err(|e| format!("Property name failed: {e}"))?,
+                "StructProperty"
+                    if field.types.get(1).is_some_and(|t| {
+                        t == "ExpressionInput" || t.ends_with("MaterialInput")
+                    }) && field.data.len() >= 36 =>
+                {
+                    describe_pin(&package, &field.data[..36])
+                        .map_err(|e| format!("{} link failed: {e}", field.name))?
+                }
                 "FloatProperty" if field.data.len() == 4 => format!(
                     "{}",
                     f32::from_le_bytes(
@@ -387,4 +443,17 @@ fn properties(path: &Path) -> crate::Outcome<()> {
         }
     }
     Ok(())
+}
+
+/// Describe a serialized graph edge using its package-local expression name.
+fn describe_pin(package: &core_uobject::package::FPackage, bytes: &[u8]) -> Result<String, String> {
+    let pin = ue_engine::material_input::FExpressionInput::link(bytes)
+        .map_err(|e| format!("Pin failed: {e}"))?;
+    if pin.expression == 0 {
+        return Ok("Disconnected".into());
+    }
+    let node = package
+        .object(pin.expression)
+        .map_err(|e| format!("Expression lookup failed: {e}"))?;
+    Ok(format!("{node}:{} mask={:?}", pin.output, pin.mask))
 }

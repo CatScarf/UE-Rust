@@ -290,6 +290,7 @@ impl FMaterialInstanceEditor {
                     );
                     format!("{r:.3}  {g:.3}  {b:.3}  {a:.3}")
                 }
+                Value::StaticSwitch(v) => format!("Static switch    {v}"),
                 Value::Texture(path) => path.as_deref().unwrap_or("None").to_owned(),
             };
             ui.draw.text(x + 194, y + 15, value, 13, FG);

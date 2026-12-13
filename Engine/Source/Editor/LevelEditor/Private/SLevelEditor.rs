@@ -28,6 +28,7 @@ pub enum Action {
     Console,
     ClearCommand,
     ClearLog,
+    Texture(slate_core::EImageChannel),
     Material(material_editor::MaterialAction),
     Path(content_browser::PathAction),
     Search,
@@ -85,6 +86,7 @@ pub struct SLevelEditor {
     sprites: Vec<ue_engine::billboard::UBillboardComponent>,
     hierarchy: scene_outliner::FActorHierarchy,
     status_bar: status_bar::SStatusBar,
+    texture: Option<texture_editor::STextureEditorViewport>,
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
     error: Option<String>,
@@ -118,6 +120,7 @@ impl SLevelEditor {
             sprites: Vec::new(),
             hierarchy: Default::default(),
             status_bar: Default::default(),
+            texture: None,
             material: None,
             session: None,
             error: None,
@@ -181,7 +184,7 @@ impl SLevelEditor {
             .try_exists()
             .map_err(|e| format!("Failed to locate content: {e}"))?
         {
-            asset_registry::FAssetRegistry::scan(&content)
+            asset_registry::FAssetRegistry::scan_game(&content)
                 .map_err(|e| format!("Project asset scan failed: {e}"))?
         } else {
             Default::default()
@@ -239,6 +242,7 @@ impl SLevelEditor {
             )
         });
         self.material = None;
+        self.texture = None;
         self.project = Some(name);
         self.mounts = None;
         self.paths = content_browser::SPathView::new(&registry.assets);
@@ -257,12 +261,23 @@ impl SLevelEditor {
         }
     }
 
-    /// Resolve material parents only on asset activation, keeping file access out of paint.
-    fn activate(&mut self, index: usize) -> Result<(), String> {
+    /// Resolve texture sources and material parents on asset activation outside the paint pass.
+    pub fn activate(&mut self, index: usize) -> Result<(), String> {
         let asset = self
             .assets()
             .get(index)
             .ok_or_else(|| format!("Unknown package index {index}"))?;
+        let texture = if asset.class == "Texture2D" {
+            match texture_editor::STextureEditorViewport::open(&asset.path, &asset.name) {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    tracing::warn!(reason=%e,"Texture preview unavailable");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut preview = None;
         if matches!(
             asset.class.as_str(),
@@ -282,6 +297,7 @@ impl SLevelEditor {
         self.show_map(index)
             .map_err(|e| format!("Package activation failed: {e}"))?;
         self.material = preview;
+        self.texture = texture;
         self.asset = Some(index);
         self.selected = None;
         Ok(())
@@ -324,6 +340,7 @@ impl SLevelEditor {
         }
         self.selected = None;
         self.material = None;
+        self.texture = None;
         self.asset = Some(index);
         self.scroll = 0;
         self.reset_view();
@@ -367,6 +384,7 @@ impl SLevelEditor {
             self.scroll = state.scroll;
             self.asset = None;
             self.material = None;
+            self.texture = None;
         }
     }
 
@@ -399,6 +417,7 @@ impl SLevelEditor {
     pub fn select_actor(&mut self, actor: Option<usize>) {
         self.asset = None;
         self.material = None;
+        self.texture = None;
         self.selected = actor.filter(|&i| i < self.world.actors.len());
         if let Some(i) = self.selected {
             self.collapsed = false;
@@ -607,6 +626,11 @@ impl SLevelEditor {
                 self.actor_menu_start = self.selected.unwrap_or_default().saturating_sub(3);
             }
             Action::Select(i) => self.select_actor(Some(i)),
+            Action::Texture(channel) => {
+                if let Some(editor) = &mut self.texture {
+                    editor.channel = channel;
+                }
+            }
             Action::Material(action) => {
                 if let Some(editor) = &mut self.material {
                     editor.execute(action);
@@ -761,6 +785,7 @@ impl SLevelEditor {
     fn spawn(&mut self, kind: usize) {
         self.asset = None;
         self.material = None;
+        self.texture = None;
         let (name, size) = match kind {
             1 => ("Column", [60., 60., 220.]),
             2 => ("Platform", [240., 160., 24.]),
@@ -882,6 +907,11 @@ impl SLevelEditor {
                     ],
                     [Action::Branch, Action::BranchVisibility],
                 ),
+                Some(Panel::Details) if self.texture.is_some() => {
+                    if let Some(editor) = &self.texture {
+                        editor.paint(&mut ui, r, Action::Texture);
+                    }
+                }
                 Some(Panel::Details) if self.material.is_some() => {
                     if let Some(editor) = &self.material {
                         editor.paint(

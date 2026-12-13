@@ -73,6 +73,20 @@ pub fn inputs() {
     let Ok(input) = FExpressionInput::read(&bytes, true) else {
         panic!("Valid color input rejected");
     };
+    let mut pin = bytes[..36].to_vec();
+    pin[4] = 2;
+    pin[16] = 1;
+    pin[24] = 1;
+    let Ok(decoded) = FExpressionInput::link(&pin) else {
+        panic!("Valid expression pin rejected");
+    };
+    assert_eq!(
+        (decoded.expression, decoded.output, decoded.mask),
+        (13, 2, [1, 0, 1, 0, 0])
+    );
+    assert!(decoded.constant.is_none());
+    assert!(FExpressionInput::link(&pin[..35]).is_err());
+    assert!(FExpressionInput::link(&bytes).is_err());
     assert_eq!(input.constant, Some(Value::Vector(rgba)));
     assert!(FExpressionInput::read(&bytes, false).is_err());
     for n in 0..bytes.len() {
@@ -131,6 +145,17 @@ pub fn graph() {
         "Name",
         "ParameterValue",
         "FloatProperty",
+        "StaticParametersRuntime",
+        "StaticParameterSetRuntimeData",
+        "StaticSwitchParameters",
+        "StaticSwitchParameter",
+        "BoolProperty",
+        "bOverride",
+        "Value",
+        "A",
+        "B",
+        "ExpressionInput",
+        "Input",
     ];
     let empty = Table {
         count: 0,
@@ -157,6 +182,8 @@ pub fn graph() {
             "MaterialEditorOnlyData",
             "MaterialExpressionVectorParameter",
             "MaterialInstanceConstant",
+            "MaterialExpressionStaticSwitchParameter",
+            "MaterialExpressionReroute",
         ]
         .iter()
         .map(|name| FObjectImport {
@@ -222,8 +249,20 @@ pub fn graph() {
     array.extend([0; 8]);
     let mut data = vec![0];
     data.extend(tag(9, &[(10, 1), (4, 1), (11, 0)], &array));
+    let mut switches = 2i32.to_le_bytes().to_vec();
+    for enabled in [false, true] {
+        switches.extend(tag(12, &[(4, 1), (13, 0)], &info));
+        let mut flag = tag(if enabled { 22 } else { 23 }, &[(21, 0)], &[]);
+        flag[24] = 16;
+        switches.extend(flag);
+        switches.extend([0; 8]);
+    }
+    let mut runtime = tag(19, &[(10, 1), (4, 1), (20, 0)], &switches);
+    runtime.extend([0; 8]);
+    data.extend(tag(17, &[(4, 1), (18, 0)], &runtime));
     data.extend([0; 8]);
     let size = data.len() as u64;
+    let graph_exports = std::mem::take(&mut package.exports);
     package.exports = vec![FObjectExport {
         class: -4,
         outer: 0,
@@ -238,6 +277,42 @@ pub fn graph() {
     };
     assert_eq!(decoded.parameters[0].info.name, "Paint");
     assert_eq!(decoded.parameters[0].value, Value::Scalar(0.875));
+    assert_eq!(decoded.parameters.len(), 2);
+    assert_eq!(decoded.parameters[1].value, Value::StaticSwitch(false));
+    let instance_exports = std::mem::replace(&mut package.exports, graph_exports);
+    bytes[output] = 0;
+    bytes[output - 4] = 4;
+    let edge = |name, index: u8| {
+        let mut input = [0; 36];
+        input[0] = index;
+        tag(name, &[(4, 1), (26, 0)], &input)
+    };
+    let mut switch = tag(6, &[(7, 0)], &8u64.to_le_bytes());
+    switch.extend(edge(24, 4));
+    switch.extend(edge(25, 5));
+    for (class, props) in [(-5, switch), (-6, edge(27, 3))] {
+        let offset = bytes.len() as u64;
+        bytes.push(0);
+        bytes.extend(props);
+        bytes.extend([0; 8]);
+        let size = bytes.len() as u64 - offset;
+        package.exports.push(FObjectExport {
+            class,
+            outer: 0,
+            name: format!("Route{class}"),
+            offset,
+            size,
+            asset: false,
+            script: 0..size,
+        });
+    }
+    let mut active = decoded;
+    assert!(FMaterialInputs::evaluate(&bytes, &package, std::slice::from_ref(&active)).is_ok());
+    active.parameters[1].value = Value::StaticSwitch(true);
+    assert!(
+        FMaterialInputs::evaluate(&bytes, &package, &[active]).is_err_and(|e| e.contains("cycle"))
+    );
+    package.exports = instance_exports;
     data[1 + 8 + 36 + 5] = 2;
     assert!(UMaterialInstance::read(&data, &package).is_err());
 }

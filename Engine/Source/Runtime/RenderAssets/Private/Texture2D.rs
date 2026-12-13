@@ -21,6 +21,27 @@ impl UTexture2D {
         }
         let tags = FPropertyTag::read(bytes, &package, asset)
             .map_err(|e| format!("Texture tags failed: {e}"))?;
+        let source = tags
+            .iter()
+            .find(|p| p.name == "Source")
+            .ok_or("Missing texture source metadata")?;
+        let mut input = FArchive::new(source.data);
+        let properties = FPropertyTag::fields(&mut input, &package.names, package.summary.ue5)
+            .map_err(|e| format!("Texture source properties failed: {e}"))?;
+        let setting = |key: &str| -> Result<String, String> {
+            let tag = properties
+                .iter()
+                .find(|p| p.name == key)
+                .ok_or_else(|| format!("Missing source {key}"))?;
+            package
+                .names
+                .resolve(&mut FArchive::new(tag.data))
+                .map_err(|e| format!("Source {key} failed: {e}"))
+        };
+        let compression =
+            setting("CompressionFormat").map_err(|e| format!("Texture compression failed: {e}"))?;
+        let format = setting("Format").map_err(|e| format!("Texture format failed: {e}"))?;
+        let swap_red_blue = compression == "TSCF_PNG" && format == "TSF_BGRA8";
         let size = tags
             .iter()
             .find(|p| p.name == "ImportedSize")
@@ -53,6 +74,7 @@ impl UTexture2D {
             width,
             height,
             jpeg: false,
+            swap_red_blue,
             compressed,
         })
     }

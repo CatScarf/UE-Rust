@@ -61,7 +61,7 @@ fn load(path: &Path, map: Option<&str>) -> Result<UWorld, String> {
             .map_err(|e| format!("Game config failed: {e}"))?;
         config.game_default_map().ok_or("No GameDefaultMap found")?
     };
-    let registry = asset_registry::FAssetRegistry::scan(&dir.join("Content"))
+    let registry = asset_registry::FAssetRegistry::scan_game(&dir.join("Content"))
         .map_err(|e| format!("Content indexing failed: {e}"))?;
     for error in &registry.errors {
         tracing::warn!(%error,"Skipped package");

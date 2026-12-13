@@ -39,7 +39,7 @@ cargo ubt launch editor
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 3.3% | DPI-aware input, CJK glyphs, localized controls, vector icons, docking, splitters and Unicode search |
 | | `LevelEditor` + `UnrealEd` | 3.9% | Saved perspective cameras, native project geometry, Output Log, seven projections and axis drag |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.9% | Actor folders, subtree visibility, attachment hierarchy, scoped search, thumbnails and mesh details |
-| | Dedicated Asset Editors (Material / BP / Anim) | 0.2% | Material instance inspection, GPU preview sphere and temporary surface controls |
+| | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Material switches, GPU preview sphere and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
 | | **Blueprint VM / Kismet** | 0.0% | Not started |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 112 engine source files / 15,984 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 113 engine source files / 16,438 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |

@@ -18,6 +18,34 @@ impl FExpressionInput {
     /// Read the native editor-only input header followed by its typed inline constant.
     pub fn read(data: &[u8], color: bool) -> Result<Self, String> {
         let mut ar = FArchive::new(data);
+        let mut input = Self::header(&mut ar).map_err(|e| format!("Input header failed: {e}"))?;
+        let use_constant = ar
+            .boolean()
+            .map_err(|e| format!("Constant flag failed: {e}"))?;
+        let tail = &data[ar.position..];
+        let value = if color {
+            Value::Vector(Value::components(tail).map_err(|e| format!("Color input failed: {e}"))?)
+        } else {
+            Value::Scalar(
+                Value::components::<1>(tail).map_err(|e| format!("Scalar input failed: {e}"))?[0],
+            )
+        };
+        input.constant = use_constant.then_some(value);
+        Ok(input)
+    }
+
+    /// Decode an expression pin without a typed material constant.
+    pub fn link(data: &[u8]) -> Result<Self, String> {
+        let mut ar = FArchive::new(data);
+        let input = Self::header(&mut ar).map_err(|e| format!("Expression link failed: {e}"))?;
+        if ar.position != data.len() {
+            return Err("Unexpected data after expression pin".into());
+        }
+        Ok(input)
+    }
+
+    /// Decode the shared package reference, output selector and channel mask.
+    fn header(ar: &mut FArchive<'_>) -> Result<Self, String> {
         let expression = ar
             .i32("expression")
             .map_err(|e| format!("Expression index failed: {e}"))?;
@@ -31,26 +59,105 @@ impl FExpressionInput {
                 .i32("mask")
                 .map_err(|e| format!("Input mask failed: {e}"))?;
         }
-        let use_constant = ar
-            .boolean()
-            .map_err(|e| format!("Constant flag failed: {e}"))?;
-        let tail = &data[ar.position..];
-        let value = if color {
-            Value::Vector(Value::components(tail).map_err(|e| format!("Color input failed: {e}"))?)
-        } else {
-            Value::Scalar(
-                Value::components::<1>(tail).map_err(|e| format!("Scalar input failed: {e}"))?[0],
-            )
-        };
         Ok(Self {
             expression,
             output,
             mask,
-            constant: use_constant.then_some(value),
+            constant: None,
         })
     }
 
-    /// Resolve an unmasked direct parameter link against child-first material instances.
+    /// Follow only the selected static branch and reject cycles in local graph wiring.
+    fn routed(
+        &self,
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &[UMaterialInstance],
+    ) -> Result<Self, String> {
+        let mut pin = self.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        while pin.constant.is_none() && pin.expression > 0 && pin.output == 0 {
+            if !seen.insert(pin.expression) {
+                return Err(format!("Expression cycle at {}", pin.expression));
+            }
+            let export = package
+                .exports
+                .get(pin.expression as usize - 1)
+                .ok_or("Missing routed export")?;
+            let class = package
+                .object(export.class)
+                .map_err(|e| format!("Route class failed: {e}"))?;
+            if !matches!(
+                class,
+                "MaterialExpressionReroute"
+                    | "MaterialExpressionNamedRerouteUsage"
+                    | "MaterialExpressionNamedRerouteDeclaration"
+                    | "MaterialExpressionStaticSwitchParameter"
+            ) {
+                break;
+            }
+            if pin.mask[0] != 0 && pin.mask[1..] != [1, 1, 1, 0] {
+                return Err(format!("Unsupported route mask {:?}", pin.mask));
+            }
+            let fields = FPropertyTag::read(bytes, package, export)
+                .map_err(|e| format!("Route {} failed: {e}", export.name))?;
+            let get = |key: &str| {
+                fields
+                    .iter()
+                    .find(|p| p.name == key)
+                    .ok_or_else(|| format!("Missing {key} on {}", export.name))
+            };
+            if class == "MaterialExpressionNamedRerouteUsage" {
+                let declaration =
+                    get("Declaration").map_err(|e| format!("Route declaration failed: {e}"))?;
+                pin.expression = declaration
+                    .object_index()
+                    .map_err(|e| format!("Declaration reference failed: {e}"))?;
+                if pin.expression <= 0 {
+                    return Err("Non-local reroute declaration".into());
+                }
+                continue;
+            }
+            let key = if class == "MaterialExpressionStaticSwitchParameter" {
+                let prop = get("ParameterName").map_err(|e| format!("Switch name failed: {e}"))?;
+                let name = package
+                    .names
+                    .resolve(&mut FArchive::new(prop.data))
+                    .map_err(|e| format!("Switch key failed: {e}"))?;
+                let default = fields
+                    .iter()
+                    .find(|p| p.name == "DefaultValue")
+                    .is_some_and(|p| p.flags & 16 != 0);
+                let enabled = instances
+                    .iter()
+                    .flat_map(|i| &i.parameters)
+                    .find_map(|p| {
+                        if p.info.name.eq_ignore_ascii_case(&name)
+                            && p.info.association == "GlobalParameter"
+                            && p.info.index == -1
+                            && let Value::StaticSwitch(v) = p.value
+                        {
+                            Some(v)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(default);
+                if enabled { "A" } else { "B" }
+            } else {
+                "Input"
+            };
+            let target = get(key).map_err(|e| format!("Route input failed: {e}"))?;
+            pin = Self::link(target.data)
+                .map_err(|e| format!("Invalid {}.{key}: {e}", export.name))?;
+            if pin.expression == 0 {
+                return Err(format!("Disconnected {}.{key}", export.name));
+            }
+        }
+        Ok(pin)
+    }
+
+    /// Resolve the selected parameter link against child-first material instances.
     fn evaluate(
         &self,
         bytes: &[u8],
@@ -166,6 +273,8 @@ impl FMaterialInputs {
             let input = FExpressionInput::read(f.data, kind == "BaseColor")
                 .map_err(|e| format!("{kind} input failed: {e}"))?;
             let Some(value) = input
+                .routed(bytes, package, instances)
+                .map_err(|e| format!("{kind} routing failed: {e}"))?
                 .evaluate(bytes, package, instances)
                 .map_err(|e| format!("{kind} link failed: {e}"))?
             else {

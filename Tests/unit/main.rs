@@ -184,6 +184,23 @@ pub fn run() -> Result<(), String> {
         assert_eq!(Ok(cfg),FConfigFile::parse(raw));
     }).map_err(|e|format!("Configuration checks: {e}"))?;
     check("registry dependency boundary", registry).map_err(|e| format!("Registry reader: {e}"))?;
+    check("game package mount", || {
+        use asset_registry::FAssetRegistry;
+        use std::path::Path;
+        let root = Path::new("Content");
+        assert_eq!(
+            FAssetRegistry::game_package(root, Path::new("Content/Art/Grid.uasset")),
+            Ok("/Game/Art/Grid".into())
+        );
+        assert_eq!(
+            FAssetRegistry::game_package(root, Path::new("Content/Maps/A.umap")),
+            Ok("/Game/Maps/A".into())
+        );
+        for path in ["Outside/A.uasset", "Content/../A.uasset", "Content"] {
+            assert!(FAssetRegistry::game_package(root, Path::new(path)).is_err());
+        }
+    })
+    .map_err(|e| format!("Game package mount failed: {e}"))?;
     check("metadata base64", || {
         use ue_core::base64::FBase64;
         for (text, expected) in [("TWFu", "Man"), ("TWE=", "Ma"), ("TQ==", "M"), ("TQ", "M")] {

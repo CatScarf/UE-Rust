@@ -233,6 +233,7 @@ dependencies = [
  "slate",
  "slate-core",
  "status-bar",
+ "texture-editor",
  "tracing",
  "ue-core",
  "ue-engine",
@@ -549,6 +550,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "texture-editor"
+version = "0.1.0"
+dependencies = [
+ "render-assets",
+ "slate",
+ "slate-core",
 ]
 
 [[package]]

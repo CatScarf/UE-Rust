@@ -71,5 +71,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Private/Components/BillboardComponent.cpp` | Matching Rust stem | UBillboardComponent | Projects mounted actor sprites for SLevelViewport and rejects occluded pivots. |
 | Runtime/Core/Private/Math/Color.cpp | Same Rust stem | FLinearColor | Packed sRGB and Planckian temperature conversion. |
 | Runtime/Engine/Private/Components/DirectionalLightComponent.cpp | Same Rust stem | UDirectionalLightComponent | Partition light properties and linear irradiance. |
+| `Editor/TextureEditor/Private/Widgets/STextureEditorViewport.cpp` | Matching Rust stem and Cargo library root | STextureEditorViewport | Fits a mounted texture in Details and selects channels through Slate draw elements. |
+| `Developer/RenderCooker/Private/TextureSource.cpp` | `Runtime/RenderAssets/Private/Texture2D.rs` and `Runtime/ImageWrapper/Private/ImageWrapperModule.rs` | FTextureSource PNG decoding | The texture reader conveys the BGRA8 source flag to the existing PNG decoder. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

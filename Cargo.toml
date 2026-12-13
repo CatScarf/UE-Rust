@@ -19,6 +19,7 @@ members = [
     "Engine/Source/Editor/StatusBar",
     "Engine/Source/Developer/OutputLog",
     "Engine/Source/Editor/MaterialEditor",
+    "Engine/Source/Editor/TextureEditor",
     "Engine/Source/Editor/UnrealEd",
     "Engine/Source/Editor/SceneOutliner",
     "Engine/Source/Editor/PropertyEditor",

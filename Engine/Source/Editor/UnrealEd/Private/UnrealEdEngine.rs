@@ -12,6 +12,7 @@ struct Options {
     project: Option<PathBuf>,
     map: Option<String>,
     actor: Option<String>,
+    asset: Option<String>,
     exit_after_frame: bool,
     diagnostic: bool,
     mode: Option<EMeshView>,
@@ -31,6 +32,9 @@ impl Options {
                 "--source-mesh" if options.mode.is_none() => options.mode = Some(EMeshView::Source),
                 "--map" if options.map.is_none() => {
                     options.map = Some(args.next().ok_or("Missing map package")?)
+                }
+                "--select-asset" if options.asset.is_none() => {
+                    options.asset = Some(args.next().ok_or("Missing asset package")?)
                 }
                 "--select-actor" if options.actor.is_none() => {
                     options.actor = Some(args.next().ok_or("Missing actor label")?)
@@ -66,6 +70,9 @@ impl Options {
         }
         if options.map.is_some() && options.project.is_none() {
             return Err("--map requires a project".into());
+        }
+        if options.asset.is_some() && (options.project.is_none() || options.actor.is_some()) {
+            return Err("--select-asset requires a project and excludes --select-actor".into());
         }
         Ok(options)
     }
@@ -117,6 +124,16 @@ impl EditorWindow {
                     .count();
                 tracing::info!(?mode,resolved,components=scene.components.iter().flatten().count(),triangles=scene.triangles(),unresolved=?scene.unresolved,"Loaded mesh geometry");
             }
+        }
+        if let Some(package) = &options.asset {
+            let index = editor
+                .assets()
+                .iter()
+                .position(|asset| asset.package_name == *package)
+                .ok_or_else(|| format!("Unknown project asset {package}"))?;
+            editor
+                .activate(index)
+                .map_err(|e| format!("Failed to select {package}: {e}"))?;
         }
         if let Some(label) = &options.actor {
             let i = editor

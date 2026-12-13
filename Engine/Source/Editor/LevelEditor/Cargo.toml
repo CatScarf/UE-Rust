@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+texture-editor = { path = "../TextureEditor" }
 status-bar = { path = "../StatusBar" }
 tracing = "0.1"
 material-editor = { path = "../MaterialEditor" }

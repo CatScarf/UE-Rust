@@ -134,6 +134,7 @@ pub fn run() -> Result<(), String> {
             width: 128,
             height: 128,
             jpeg: false,
+            swap_red_blue: false,
             compressed: Vec::new(),
         }),
     };

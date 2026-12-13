@@ -33,8 +33,8 @@ impl FSlateRHIRenderer {
         for (clip, element) in &list.elements {
             self.clip = *clip;
             match element {
-                Draw::Image(r, source) => self
-                    .image(*r, source)
+                Draw::Image(r, source, channel) => self
+                    .image(*r, source, *channel)
                     .map_err(|e| format!("Thumbnail rendering failed: {e}"))?,
                 Draw::Viewport(r) => self.fill(*r, 0),
                 Draw::RoundedBox(r, c, radius) => self.rounded(*r, *c, i32::from(*radius)),
@@ -51,7 +51,12 @@ impl FSlateRHIRenderer {
     }
 
     /// Composite a cached thumbnail inside the visible part of its original destination.
-    fn image(&mut self, r: Rect, source: &Arc<slate_core::FObjectThumbnail>) -> Result<(), String> {
+    fn image(
+        &mut self,
+        r: Rect,
+        source: &Arc<slate_core::FObjectThumbnail>,
+        channel: slate_core::EImageChannel,
+    ) -> Result<(), String> {
         let mut visible = r;
         visible.clip(self.clip);
         if visible.width() <= 0 || visible.height() <= 0 {
@@ -79,7 +84,7 @@ impl FSlateRHIRenderer {
             let row = (y - r.min.y) as usize * image.height / r.height() as usize;
             for x in visible.min.x..visible.max.x {
                 let column = (x - r.min.x) as usize * image.width / r.width() as usize;
-                let sample = image.pixels[row * image.width + column];
+                let sample = channel.sample(image.pixels[row * image.width + column]);
                 let offset = y as usize * self.stride + x as usize * 4;
                 let alpha = u32::from(sample[3]);
                 for (d, s) in self.pixels[offset..offset + 3].iter_mut().zip(sample) {

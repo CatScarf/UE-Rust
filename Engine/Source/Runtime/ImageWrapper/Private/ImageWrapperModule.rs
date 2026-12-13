@@ -16,13 +16,18 @@ impl FImage {
                 input.width, input.height
             ));
         }
-        let pixels = if input.jpeg {
+        let mut pixels = if input.jpeg {
             Self::jpeg(input).map_err(|e| format!("JPEG decode failed: {e}"))?
         } else {
             Self::png(input).map_err(|e| format!("PNG decode failed: {e}"))?
         };
         if pixels.len() != input.width * input.height {
             return Err("Unexpected decoded image size".into());
+        }
+        if input.swap_red_blue {
+            for pixel in &mut pixels {
+                pixel.swap(0, 2);
+            }
         }
         Ok(Self {
             width: input.width,

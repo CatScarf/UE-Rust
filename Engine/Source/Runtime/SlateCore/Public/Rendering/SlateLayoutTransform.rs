@@ -72,7 +72,7 @@ impl FSlateLayoutTransform {
             *clip = self.rect(*clip);
             clip.clip(out.bounds);
             match element {
-                Element::Viewport(r) | Element::Image(r, _) | Element::Box(r, _) => {
+                Element::Viewport(r) | Element::Image(r, ..) | Element::Box(r, _) => {
                     *r = self.rect(*r)
                 }
                 Element::RoundedBox(r, _, radius) => {

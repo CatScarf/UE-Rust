@@ -47,11 +47,17 @@ fn thumbnail() -> Result<(), String> {
         width: 2,
         height: 1,
         jpeg: false,
+        swap_red_blue: false,
         compressed,
     };
     let mut list = slate_core::FSlateWindowElementList::new(4, 1);
     list.fill(list.bounds, 0);
     list.set_clip(slate_core::Rect::new(1, 0, 3, 1));
+    let swapped = std::sync::Arc::new(slate_core::FObjectThumbnail {
+        swap_red_blue: true,
+        compressed: source.compressed.clone(),
+        ..source
+    });
     list.image(list.bounds, std::sync::Arc::new(source));
     let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
     for _ in 0..2 {
@@ -62,6 +68,23 @@ fn thumbnail() -> Result<(), String> {
             frame,
             &[0, 0, 0, 255, 0, 0, 255, 255, 128, 0, 0, 255, 0, 0, 0, 255]
         );
+    }
+    use slate_core::EImageChannel as Channel;
+    for (channel, expected) in [
+        (Channel::Red, [0, 255]),
+        (Channel::Green, [0, 0]),
+        (Channel::Blue, [255, 0]),
+        (Channel::Alpha, [255, 128]),
+    ] {
+        let mut view = slate_core::FSlateWindowElementList::new(2, 1);
+        view.image_channel(view.bounds, swapped.clone(), channel);
+        let pixels = renderer
+            .draw(&view)
+            .map_err(|e| format!("Channel {channel:?} failed: {e}"))?;
+        assert_eq!(pixels.len(), 8);
+        for (&pixel, v) in pixels.as_chunks::<4>().0.iter().zip(expected) {
+            assert_eq!(pixel, [v, v, v, 255]);
+        }
     }
     Ok(())
 }

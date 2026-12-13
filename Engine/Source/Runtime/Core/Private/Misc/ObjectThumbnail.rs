@@ -4,6 +4,7 @@ pub struct FObjectThumbnail {
     pub width: usize,
     pub height: usize,
     pub jpeg: bool,
+    pub swap_red_blue: bool,
     pub compressed: Vec<u8>,
 }
 
@@ -76,6 +77,7 @@ impl FObjectThumbnail {
             width,
             height,
             jpeg: signed < 0,
+            swap_red_blue: false,
             compressed,
         }))
     }

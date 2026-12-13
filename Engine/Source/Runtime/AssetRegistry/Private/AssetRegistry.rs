@@ -99,6 +99,38 @@ pub struct FAssetRegistry {
 }
 
 impl FAssetRegistry {
+    /// Resolve a legacy package under the explicit project content mount.
+    pub fn game_package(content: &Path, path: &Path) -> Result<String, String> {
+        let relative = path
+            .strip_prefix(content)
+            .map_err(|e| format!("Outside {}: {e}", content.display()))?;
+        if !relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+            || relative.file_stem().is_none()
+        {
+            return Err(format!("Invalid project package {}", relative.display()));
+        }
+        let base = relative.with_extension("");
+        let name = base
+            .to_str()
+            .ok_or_else(|| format!("Invalid package name {}", path.display()))?;
+        Ok(format!("/Game/{}", name.replace('\\', "/")))
+    }
+
+    /// Recover absent summary names only when the caller supplies the project mount.
+    pub fn scan_game(content: &Path) -> Result<Self, String> {
+        let mut registry =
+            Self::scan(content).map_err(|e| format!("Game content scan failed: {e}"))?;
+        for asset in &mut registry.assets {
+            if asset.package_name.is_empty() || asset.package_name == "None" {
+                asset.package_name = Self::game_package(content, &asset.path)
+                    .map_err(|e| format!("Legacy package resolution failed: {e}"))?;
+            }
+        }
+        Ok(registry)
+    }
+
     /// Discover native loose packages without following links outside the content tree.
     pub fn scan(content: &Path) -> Result<Self, String> {
         let mut registry = Self::default();

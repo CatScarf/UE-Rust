@@ -11,9 +11,33 @@ pub use ue_core::{FIntPoint as Point, FIntRect as Rect};
 pub use ue_core::thumbnail::FObjectThumbnail;
 pub type Color = u32;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum EImageChannel {
+    #[default]
+    Composite,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+}
+
+impl EImageChannel {
+    /// Isolate a source channel as opaque grayscale in the BGRA raster.
+    pub fn sample(self, pixel: [u8; 4]) -> [u8; 4] {
+        let value = match self {
+            Self::Composite => return pixel,
+            Self::Red => pixel[2],
+            Self::Green => pixel[1],
+            Self::Blue => pixel[0],
+            Self::Alpha => pixel[3],
+        };
+        [value, value, value, 255]
+    }
+}
+
 pub enum FSlateDrawElement {
     Viewport(Rect),
-    Image(Rect, std::sync::Arc<FObjectThumbnail>),
+    Image(Rect, std::sync::Arc<FObjectThumbnail>, EImageChannel),
     Box(Rect, Color),
     RoundedBox(Rect, Color, u16),
     Line(Point, Point, Color),
@@ -52,8 +76,18 @@ impl FSlateWindowElementList {
 
     /// Reference a native thumbnail while the display list is in flight.
     pub fn image(&mut self, rect: Rect, image: std::sync::Arc<FObjectThumbnail>) {
+        self.image_channel(rect, image, EImageChannel::Composite);
+    }
+
+    /// Draw a chosen channel without duplicating the source image.
+    pub fn image_channel(
+        &mut self,
+        rect: Rect,
+        image: std::sync::Arc<FObjectThumbnail>,
+        channel: EImageChannel,
+    ) {
         self.elements
-            .push((self.clip, FSlateDrawElement::Image(rect, image)));
+            .push((self.clip, FSlateDrawElement::Image(rect, image, channel)));
     }
 
     /// Append a solid rectangular brush.

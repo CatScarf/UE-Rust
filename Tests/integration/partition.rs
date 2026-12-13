@@ -106,7 +106,15 @@ pub fn run() -> Result<(), String> {
     editor.execute(Action::Asset(0));
     assert_eq!(editor.world.actors.len(), 1);
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
-    let button = ue_core::FIntPoint { x: 385, y: 122 };
+    let button = ue_core::FIntPoint { x: 225, y: 122 };
+    for (x, action) in [
+        (258, Action::Collision),
+        (293, Action::SourceMesh),
+        (385, Action::Menu(11)),
+    ] {
+        let p = ue_core::FIntPoint { x, y: 122 };
+        assert!(editor.paint(1920, 1080, p).at(p) == Some(action));
+    }
     assert!(editor.paint(1920, 1080, button).at(button) == Some(Action::SwitchBounds));
     editor.execute(Action::SwitchBounds);
     assert_eq!(editor.world.actors[0].location, [100., 200., 60.]);

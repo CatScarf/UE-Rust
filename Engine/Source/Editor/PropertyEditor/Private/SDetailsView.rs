@@ -18,6 +18,7 @@ impl SDetailsView<'_> {
     ) {
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
         ui.draw.set_clip(r);
+        ui.draw.fill(r, slate::PANEL);
 
         if let Some(asset) = self.asset {
             ui.draw.text(x + 16, y + 57, &asset.name, 16, 0xe1e1e1);
@@ -192,10 +193,10 @@ impl SDetailsView<'_> {
             );
         } else {
             ui.draw.text(
-                x + 18,
-                y + 62,
+                x + ((r.width() - 195) / 2).max(8),
+                y + 66,
                 "Select an object to view details.",
-                14,
+                13,
                 MUTED,
             );
         }

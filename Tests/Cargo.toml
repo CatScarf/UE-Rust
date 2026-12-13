@@ -7,6 +7,10 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+windows = { version = "0.58", optional = true, features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps",
+    "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"
+] }
 application-core = { path = "../Engine/Source/Runtime/ApplicationCore", optional = true }
 d3d12-rhi = { path = "../Engine/Source/Runtime/D3D12RHI", optional = true }
 render-core = { path = "../Engine/Source/Runtime/RenderCore", optional = true }
@@ -37,7 +41,7 @@ harness = false
 required-features = ["visual"]
 
 [features]
-visual = ["dep:application-core","dep:d3d12-rhi","dep:render-core","dep:slate-core","dep:slate-rhi-renderer","dep:png"]
+visual = ["dep:windows","dep:application-core","dep:d3d12-rhi","dep:render-core","dep:slate-core","dep:slate-rhi-renderer","dep:png"]
 
 [lints]
 workspace = true

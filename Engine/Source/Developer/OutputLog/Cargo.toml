@@ -1,0 +1,19 @@
+[package]
+name = "output-log"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SOutputLog.rs"
+test = false
+doctest = false
+
+[dependencies]
+slate-core = { path = "../../Runtime/SlateCore" }
+slate = { path = "../../Runtime/Slate" }
+
+[lints]
+workspace = true

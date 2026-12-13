@@ -12,10 +12,15 @@ use ue_engine::{UWorld, mesh::EMeshView};
 use viewport::Camera;
 pub use viewport::ELevelViewportType;
 
+pub use status_bar::FOutputDevice;
 pub type Canvas = SCanvas<Action>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
+    OutputLog,
+    Console,
+    ClearCommand,
+    ClearLog,
     Material(material_editor::MaterialAction),
     Path(content_browser::PathAction),
     Search,
@@ -70,6 +75,7 @@ struct EditingSession {
 }
 
 pub struct SLevelEditor {
+    status_bar: status_bar::SStatusBar,
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
     error: Option<String>,
@@ -78,6 +84,7 @@ pub struct SLevelEditor {
     camera: Camera,
     layout: layout::LevelLayout,
     menu: Option<usize>,
+    actor_menu_start: usize,
     pub preview: bool,
     scroll: usize,
     pub backend: String,
@@ -99,6 +106,7 @@ impl SLevelEditor {
     /// Open a new editable scene with the content drawer visible.
     pub fn new(backend: String) -> Self {
         Self {
+            status_bar: Default::default(),
             material: None,
             session: None,
             error: None,
@@ -107,6 +115,7 @@ impl SLevelEditor {
             camera: Camera::default(),
             layout: Default::default(),
             menu: None,
+            actor_menu_start: 0,
             preview: false,
             scroll: 0,
             backend,
@@ -187,10 +196,12 @@ impl SLevelEditor {
             registry,
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
+        self.layout = layout::LevelLayout::project();
         self.mounts = Some(mounts);
         if let Some(i) = self.asset {
             self.show_map(i)
                 .map_err(|e| format!("Startup map failed: {e}"))?;
+            self.asset = None;
         }
         if let Some(target) = map
             && self.world.partition.is_none()
@@ -408,6 +419,9 @@ impl SLevelEditor {
 
     /// Send text input to the active browser field.
     pub fn character(&mut self, ch: char) {
+        if self.status_bar.log.input.insert(ch) {
+            return;
+        }
         if self.search.insert(ch) {
             self.refilter();
         }
@@ -419,6 +433,13 @@ impl SLevelEditor {
 
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
+        if self.status_bar.log.input.focused {
+            if let Some(command) = self.status_bar.log.key(key) {
+                self.command(&command);
+                self.status_bar.log.input.focused = true;
+            }
+            return true;
+        }
         if self.actor_search.focused {
             if self.actor_search.key(key) {
                 self.scroll = 0;
@@ -443,6 +464,7 @@ impl SLevelEditor {
     pub fn blur(&mut self) {
         self.search.focused = false;
         self.actor_search.focused = false;
+        self.status_bar.log.input.focused = false;
     }
 
     /// Resolve commands against the current selection and scene.
@@ -466,6 +488,17 @@ impl SLevelEditor {
         }
         let row = self.selected;
         match action {
+            Action::OutputLog => {
+                self.status_bar.log.open = !self.status_bar.log.open;
+                self.status_bar.log.input.focused = self.status_bar.log.open;
+            }
+            Action::ClearLog => self.status_bar.log.clear(),
+            Action::Console | Action::ClearCommand => {
+                if action == Action::ClearCommand {
+                    self.status_bar.log.input.clear();
+                }
+                self.status_bar.log.input.focused = true;
+            }
             Action::Collapse => self.collapsed = !self.collapsed,
             Action::DrawableOnly => {
                 self.drawable_only = !self.drawable_only;
@@ -488,7 +521,10 @@ impl SLevelEditor {
                     self.refilter();
                 }
             }
-            Action::Menu(n) => self.menu = Some(n).filter(|v| Some(*v) != open),
+            Action::Menu(n) => {
+                self.menu = Some(n).filter(|v| Some(*v) != open);
+                self.actor_menu_start = self.selected.unwrap_or_default().saturating_sub(3);
+            }
             Action::Select(i) => self.select_actor(Some(i)),
             Action::Material(action) => {
                 if let Some(editor) = &mut self.material {
@@ -585,7 +621,13 @@ impl SLevelEditor {
             }
             Action::Tab(tab) => self.layout.tabs.show(tab, true),
             Action::Close(tab) => self.layout.tabs.show(tab, false),
-            Action::ResetLayout => self.layout = Default::default(),
+            Action::ResetLayout => {
+                self.layout = if self.project.is_some() {
+                    layout::LevelLayout::project()
+                } else {
+                    Default::default()
+                }
+            }
             Action::Resize(_) => {}
             Action::Drawer => {
                 let active = (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content));
@@ -798,10 +840,73 @@ impl SLevelEditor {
             }
         }
         self.layout.paint(&mut ui, &g);
-        self.status(&mut ui, width, height - 30);
+        self.status(&mut ui);
         if let Some(n) = self.menu {
             self.popup(&mut ui, n);
         }
         ui
+    }
+}
+
+impl SLevelEditor {
+    /// Drain timestamped tracing events on the UI thread.
+    pub fn append_log(&mut self, message: &str) {
+        self.status_bar.log.append(message);
+    }
+
+    /// Limit the actor picker to the available vertical space.
+    fn actor_menu(&self, height: i32) -> (usize, usize) {
+        let top = if self.session.is_some() { 94 } else { 25 };
+        let count = ((height - top - 16) / 27).max(1) as usize;
+        let length = self.world.actors.len().min(count);
+        (
+            self.actor_menu_start.min(self.world.actors.len() - length),
+            length,
+        )
+    }
+
+    /// Consume wheel input over the active popup or output drawer before viewport navigation.
+    pub fn scroll_log(&mut self, bounds: Rect, p: Point, rows: i32) -> bool {
+        if self.menu == Some(5) {
+            let (start, len) = self.actor_menu(bounds.height());
+            self.actor_menu_start = start
+                .saturating_add_signed(rows as isize)
+                .min(self.world.actors.len() - len);
+            return true;
+        }
+        if !self.status_bar.log.open
+            || !status_bar::SOutputLog::bounds(bounds.width(), bounds.height()).contains(p)
+        {
+            return false;
+        }
+        self.status_bar.log.scroll(rows);
+        true
+    }
+
+    /// Execute the supported editor console commands through normal UI actions.
+    fn command(&mut self, command: &str) {
+        use ue_engine::EViewModeIndex;
+        let lower = command.to_ascii_lowercase();
+        let words: Vec<_> = lower.split_whitespace().collect();
+        let action = match words.as_slice() {
+            ["viewmode", "lit"] => Action::ViewMode(EViewModeIndex::Lit),
+            ["viewmode", "unlit"] => Action::ViewMode(EViewModeIndex::Unlit),
+            ["viewmode", "lightingonly"] => Action::ViewMode(EViewModeIndex::LightingOnly),
+            ["show", "grid"] => Action::Grid,
+            ["show", "meshedges"] => Action::MeshEdges,
+            ["select", "none"] => {
+                self.select_actor(None);
+                tracing::info!(target:"Cmd","{command}");
+                return;
+            }
+            ["camera", "align"] if self.selected.is_some() => Action::FrameSelection,
+            _ => {
+                self.status_bar.log.open = true;
+                tracing::warn!(target:"Cmd","Unknown or unavailable command: {command}");
+                return;
+            }
+        };
+        self.execute(action);
+        tracing::info!(target:"Cmd","{command}");
     }
 }

@@ -28,8 +28,8 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 2.8% | GDI glyph cache, rounded brushes, vector toolbar icons, docking, splitters and Unicode search |
-| | `LevelEditor` + `UnrealEd` | 3.4% | Seven projections, four shading modes, picking, axis drag and three resizable tab wells |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 3.1% | DPI-aware painting and input, GDI glyph cache, vector icons, docking, splitters and Unicode search |
+| | `LevelEditor` + `UnrealEd` | 3.7% | Project layout, Output Log, command history, seven projections, four shading modes, picking and axis drag |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.5% | Folder tree, history, scoped search, native thumbnails, actor filters and mesh details |
 | | Dedicated Asset Editors (Material / BP / Anim) | 0.2% | Material instance inspection, GPU preview sphere and temporary surface controls |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
@@ -41,4 +41,4 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 91 engine source files / 12,643 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 94 engine source files / 13,354 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |

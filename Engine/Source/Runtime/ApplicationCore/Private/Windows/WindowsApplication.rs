@@ -10,6 +10,7 @@ pub enum Event {
     Wheel(f32),
     Key(usize),
     Character(char),
+    ToggleDrawer,
     Blur,
 }
 
@@ -43,6 +44,7 @@ impl FWindowsApplication {
     ) -> Result<(), String> {
         let mut msg = MSG::default();
         let mut high = None;
+        let mut control = false;
         loop {
             #[allow(unsafe_code)]
             // SAFETY: MSG is writable for the duration of the blocking call.
@@ -82,8 +84,18 @@ impl FWindowsApplication {
                             .map(Event::Character)
                     }
                 }
+                WM_KEYDOWN | WM_KEYUP if msg.wParam.0 == 0x11 => {
+                    control = msg.message == WM_KEYDOWN;
+                    None
+                }
+                WM_KEYDOWN if control && msg.wParam.0 == 32 && msg.lParam.0 & (1 << 30) == 0 => {
+                    Some(Event::ToggleDrawer)
+                }
                 WM_KEYDOWN if msg.lParam.0 & (1 << 30) == 0 => Some(Event::Key(msg.wParam.0)),
-                WM_KILLFOCUS => Some(Event::Blur),
+                WM_KILLFOCUS => {
+                    control = false;
+                    Some(Event::Blur)
+                }
                 _ => None,
             };
             #[allow(unsafe_code)]

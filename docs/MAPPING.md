@@ -56,5 +56,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Launch/Private/{Launch,LaunchLoop}.cpp` | Matching Rust stems under Launch/Private | UnrealGame | Standalone project startup, game map selection, interactive D3D12 viewport and frame readback without editor dependencies. |
 | `Developer/Windows/ShaderFormatD3D/Private/D3DShaderCompilerDXC.cpp` | Matching Rust stem | SDK compiler and virtual include handler | Loads DXC from the selected SDK and sends external source to the compiler in memory. |
 | `Engine/Shaders/Private/HairStrands/HairStrandsVisibilityClearPS.usf` | External `/Engine/Private/HairStrands/HairStrandsVisibilityClearPS.usf` | FGlobalShader and FShaderMap | Mount-only floating-point permutation. D3D12Viewport binds the scalar and the independent visual suite checks native readback. |
+| `Runtime/SlateCore/Public/Rendering/SlateLayoutTransform.h` | Matching Rust stem | FSlateLayoutTransform | Maps logical paint edges and physical pointer positions across DPI scales. |
+| `Developer/OutputLog/Private/SOutputLog.cpp` | Matching Rust stem | SOutputLog | Collects bounded tracing output and paints the log drawer. |
+| `Editor/StatusBar/Private/SStatusBar.cpp` | Matching Rust stem | SStatusBar | Routes drawer actions, history and editor command input. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

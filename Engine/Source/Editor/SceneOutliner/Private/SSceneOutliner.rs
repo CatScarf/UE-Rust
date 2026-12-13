@@ -86,41 +86,46 @@ impl SSceneOutliner<'_> {
         actions: [A; 4],
     ) {
         let (x, y, right, split) = (r.min.x, r.min.y, r.max.x, r.max.y);
+        let column = (r.width() / 4).clamp(54, 125);
         let rows = self.rows();
         ui.draw.set_clip(r);
         ui.draw.fill(r, PANEL);
         ui.button(
-            Rect::new(x + 5, y + 35, x + 42, y + 61),
+            Rect::new(x + 5, y + 33, x + 42, y + 58),
             "≡",
             actions[3],
             self.drawable_only,
         );
         self.search.paint(
             ui,
-            Rect::new(x + 47, y + 35, right - 7, y + 61),
-            "Search Outliner",
+            Rect::new(x + 47, y + 33, right - 7, y + 58),
+            if r.width() < 320 {
+                "Search..."
+            } else {
+                "Search Outliner"
+            },
             actions[0],
             actions[1],
         );
-        ui.draw.fill(Rect::new(x, y + 67, right, y + 91), HEADER);
-        Self::eye(ui, x + 16, y + 79, true);
-        ui.draw.text(x + 42, y + 84, "Item Label", 13, FG);
-        ui.draw.text(right - 117, y + 84, "Type", 13, FG);
-        for sx in [x + 32, right - 125] {
+        ui.draw.fill(Rect::new(x, y + 64, right, y + 88), HEADER);
+        Self::eye(ui, x + 16, y + 76, true);
+        ui.draw.text(x + 42, y + 81, "Item Label", 13, FG);
+        ui.draw.text(right - column + 8, y + 81, "Type", 13, FG);
+        for sx in [x + 32, right - column] {
             ui.draw
-                .fill(Rect::new(sx, y + 69, sx + 1, y + 89), 0x414141);
+                .fill(Rect::new(sx, y + 66, sx + 1, y + 86), 0x414141);
         }
         let title = self.world.map_name.as_deref().unwrap_or("Untitled");
         let marker = if self.collapsed { "▸" } else { "▾" };
         ui.button(
-            Rect::new(x + 27, y + 92, right, y + 116),
+            Rect::new(x + 27, y + 88, right, y + 110),
             &format!("{marker}    {title} (Editor)"),
             actions[2],
             false,
         );
-        let capacity = ((r.height() - 146) / 23).max(0) as usize;
+        let capacity = ((r.height() - 140) / 23).max(0) as usize;
         let start = self.scroll.min(rows.len().saturating_sub(capacity));
-        ui.draw.set_clip(Rect::new(x, y + 116, right, split - 30));
+        ui.draw.set_clip(Rect::new(x, y + 110, right, split - 30));
         for (row, &i) in rows
             .iter()
             .skip(start)
@@ -128,7 +133,7 @@ impl SSceneOutliner<'_> {
             .enumerate()
         {
             let a = &self.world.actors[i];
-            let top = y + 116 + row as i32 * 23;
+            let top = y + 110 + row as i32 * 23;
             let body = Rect::new(x, top, right, top + 23);
             let selected = Some(i) == self.selected;
             if selected || body.contains(ui.pointer) {
@@ -147,7 +152,7 @@ impl SSceneOutliner<'_> {
                 ui.draw.text(x + 52, top + 16, "◆", 12, 0x76a4cc);
             }
             ui.draw
-                .set_clip(Rect::new(x + 70, top, right - 125, top + 23));
+                .set_clip(Rect::new(x + 70, top, right - column, top + 23));
             ui.draw.text(
                 x + 72,
                 top + 16,
@@ -156,21 +161,21 @@ impl SSceneOutliner<'_> {
                 if selected { 0xffffff } else { FG },
             );
             ui.draw
-                .set_clip(Rect::new(right - 124, top, right, top + 23));
+                .set_clip(Rect::new(right - column + 1, top, right, top + 23));
             ui.draw.text(
-                right - 117,
+                right - column + 8,
                 top + 16,
                 kind,
                 13,
                 if selected { 0xffffff } else { FG },
             );
-            ui.draw.set_clip(Rect::new(x, y + 116, right, split - 30));
+            ui.draw.set_clip(Rect::new(x, y + 110, right, split - 30));
         }
         ui.draw.set_clip(r);
         let total = self.world.actors.len();
         let caption = if self.search.text().is_empty() && !self.drawable_only {
             let visible = self.world.actors.iter().filter(|a| a.visible).count();
-            format!("{total} actors    •    {visible} visible")
+            format!("{total} actors ({visible} visible)")
         } else {
             format!("Showing {} of {total} actors", rows.len())
         };

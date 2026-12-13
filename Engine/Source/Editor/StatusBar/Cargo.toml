@@ -1,0 +1,20 @@
+[package]
+name = "status-bar"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SStatusBar.rs"
+test = false
+doctest = false
+
+[dependencies]
+output-log = { path = "../../Developer/OutputLog" }
+slate-core = { path = "../../Runtime/SlateCore" }
+slate = { path = "../../Runtime/Slate" }
+
+[lints]
+workspace = true

@@ -12,6 +12,8 @@ test = false
 doctest = false
 
 [dependencies]
+status-bar = { path = "../StatusBar" }
+tracing = "0.1"
 material-editor = { path = "../MaterialEditor" }
 game-project-generation = { path = "../GameProjectGeneration" }
 asset-registry = { path = "../../Runtime/AssetRegistry" }

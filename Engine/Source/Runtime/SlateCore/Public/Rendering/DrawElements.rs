@@ -1,3 +1,6 @@
+#[path = "SlateLayoutTransform.rs"]
+mod transform;
+pub use transform::FSlateLayoutTransform;
 #[path = "../../Private/Fonts/SlateFontRenderer.rs"]
 pub mod font;
 #[path = "../../Private/Styling/StyleColors.rs"]

@@ -23,6 +23,8 @@ pub enum Icon {
     Arrow,
     Move,
     Settings,
+    Home,
+    Terminal,
 }
 
 impl<A: Copy> SCanvas<A> {
@@ -250,6 +252,27 @@ impl<A: Copy> SCanvas<A> {
                 self.draw.triangle([p(-5, -8), p(-4, 6), p(5, 0)], c);
                 self.draw.line(x - 2, y - 1, x + 3, y + 7, c);
                 self.draw.line(x - 1, y - 1, x + 4, y + 7, c);
+            }
+            Icon::Home => {
+                lines(
+                    self,
+                    &[
+                        (-6, 6),
+                        (-6, -2),
+                        (0, -7),
+                        (6, -2),
+                        (6, 6),
+                        (2, 6),
+                        (2, 1),
+                        (-2, 1),
+                        (-2, 6),
+                        (-6, 6),
+                    ],
+                );
+            }
+            Icon::Terminal => {
+                lines(self, &[(-7, -4), (-3, 0), (-7, 4)]);
+                self.draw.fill(r(-1, 4, 7, 6), c);
             }
             Icon::Move => {
                 for sign in [-1, 1] {

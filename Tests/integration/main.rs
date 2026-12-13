@@ -8,6 +8,7 @@ use ue_core::FIntPoint;
 
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
+    console().map_err(|e| format!("Status bar console failed: {e}"))?;
     let schema = ubt::header::metadata();
     let fields = schema["properties"]
         .as_array()
@@ -117,5 +118,45 @@ fn browser() -> Result<(), String> {
     assert!(shapes == Action::Shapes(true));
     editor.execute(shapes);
     assert!(hit(&editor, 250, 900).map_err(|e| format!("Cube: {e}"))? == Action::Spawn(0));
+    Ok(())
+}
+
+/// Check the tracing transport and exercise history, execution and error recovery through Slate.
+fn console() -> Result<(), String> {
+    use std::io::Write;
+    let (mut writer, lines) = level_editor::FOutputDevice::channel();
+    writer
+        .write_all(b"INFO Loaded scene\n")
+        .map_err(|e| format!("Output delivery failed: {e}"))?;
+    let line = lines
+        .try_recv()
+        .map_err(|e| format!("Output reception failed: {e}"))?;
+    assert_eq!(line, "INFO Loaded scene\n");
+    let mut e = SLevelEditor::new("Test".into());
+    e.append_log(&line);
+    let p = FIntPoint { x: 366, y: 1062 };
+    assert!(e.paint(1920, 1080, p).at(p) == Some(Action::Console));
+    e.execute(Action::Console);
+    for c in "viewmode unlit".chars() {
+        e.character(c);
+    }
+    assert!(e.search_key(13));
+    assert_eq!(e.view(1920, 1080).mode, ue_engine::EViewModeIndex::Unlit);
+    for c in "show grid".chars() {
+        e.character(c);
+    }
+    assert!(e.search_key(13));
+    assert!(!e.view(1920, 1080).grid);
+    assert!(e.search_key(38));
+    assert!(e.search_key(13));
+    assert!(e.view(1920, 1080).grid);
+    for c in "nonexistent".chars() {
+        e.character(c);
+    }
+    assert!(e.search_key(13));
+    let area = ue_core::FIntRect::new(0, 0, 1920, 1080);
+    assert!(e.scroll_log(area, FIntPoint { x: 400, y: 870 }, 1));
+    assert!(e.search_key(27));
+    assert!(!e.scroll_log(area, FIntPoint { x: 400, y: 870 }, 1));
     Ok(())
 }

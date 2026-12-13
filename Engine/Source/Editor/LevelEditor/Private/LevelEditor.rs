@@ -29,6 +29,7 @@ enum Gesture {
 pub(super) struct LevelLayout {
     pub tabs: FTabManager<Panel, 3>,
     ratios: [Option<f32>; 3],
+    project: bool,
     gesture: Option<Gesture>,
 }
 
@@ -38,6 +39,7 @@ impl Default for LevelLayout {
         Self {
             tabs: FTabManager::new([Panel::Content, Panel::Outliner, Panel::Details]),
             ratios: [None; 3],
+            project: false,
             gesture: None,
         }
     }
@@ -52,9 +54,19 @@ pub(super) struct Geometry {
 
 impl Geometry {
     /// Allocate child slots only for occupied wells.
-    fn arrange(tabs: &FTabManager<Panel, 3>, ratios: [Option<f32>; 3], w: i32, h: i32) -> Self {
+    fn arrange(
+        tabs: &FTabManager<Panel, 3>,
+        ratios: [Option<f32>; 3],
+        project: bool,
+        w: i32,
+        h: i32,
+    ) -> Self {
         let mut g = Self::default();
-        let mut main = Rect::new(5, 98, (w - 4).max(5), (h - 34).max(98));
+        let mut main = if project {
+            Rect::new(7, 105, (w - 7).max(7), (h - 39).max(105))
+        } else {
+            Rect::new(5, 98, (w - 4).max(5), (h - 34).max(98))
+        };
         let extent = main.height();
         let preferred = |index: usize, span: i32, default: i32| {
             ratios[index].map_or(default, |ratio| (ratio * span as f32).round() as i32)
@@ -62,8 +74,8 @@ impl Geometry {
         let upper = tabs.active(1).is_some();
         let lower = tabs.active(2).is_some();
         if upper || lower {
-            let cut = preferred(0, main.width(), w - (w / 4).clamp(330, 455) - 9);
-            let side = SSplitter::arrange(main, EOrientation::Horizontal, cut, [480, 330]);
+            let cut = preferred(0, main.width() - 4, w - (w / 4).clamp(330, 455) - 9);
+            let side = SSplitter::arrange(main, EOrientation::Horizontal, cut, [480, 244]);
             main = side.first;
             g.handles[0] = Some(side);
             if upper && lower {
@@ -71,7 +83,7 @@ impl Geometry {
                     side.second,
                     EOrientation::Vertical,
                     preferred(1, extent, extent * 2 / 5),
-                    [165, 180],
+                    [164, 180],
                 );
                 g.wells[1] = split.first;
                 g.wells[2] = split.second;
@@ -80,7 +92,7 @@ impl Geometry {
                 g.wells[if upper { 1 } else { 2 }] = side.second;
             }
         }
-        main.min.y = 100;
+        main.min.y = if project { 137.min(main.max.y) } else { 100 };
         if tabs.active(0).is_some() {
             let cut = preferred(2, main.height(), main.height() - (h / 4).clamp(150, 300));
             let split = SSplitter::arrange(main, EOrientation::Vertical, cut, [160, 150]);
@@ -123,9 +135,20 @@ impl Geometry {
 }
 
 impl LevelLayout {
+    /// Start a project with the Content Browser closed and the inspector split above Details.
+    pub(super) fn project() -> Self {
+        let mut layout = Self {
+            project: true,
+            ratios: [Some(0.8), Some(2. / 7.), None],
+            ..Default::default()
+        };
+        layout.tabs.show(Panel::Content, false);
+        layout
+    }
+
     /// Resolve physical bounds from the current splitter coefficients.
     pub fn geometry(&self, w: i32, h: i32) -> Geometry {
-        Geometry::arrange(&self.tabs, self.ratios, w, h)
+        Geometry::arrange(&self.tabs, self.ratios, self.project, w, h)
     }
 
     /// Calculate the actual result of the proposed drop without modifying the live layout.
@@ -173,7 +196,8 @@ impl LevelLayout {
             let b = ui.draw.bounds;
             let candidate = self.candidate(b.width(), b.height(), p);
             if let Some((tabs, index)) = &candidate {
-                let r = Geometry::arrange(tabs, self.ratios, b.width(), b.height()).wells[*index];
+                let r = Geometry::arrange(tabs, self.ratios, self.project, b.width(), b.height())
+                    .wells[*index];
                 let (x, y, u, v) = (r.min.x, r.min.y, r.max.x, r.max.y);
                 for edge in [
                     Rect::new(x, y, u, y + 3),
@@ -237,7 +261,10 @@ impl SLevelEditor {
             && let Some(s) = self.layout.geometry(b.width(), b.height()).handles[i]
         {
             let (delta, span) = if s.axis == EOrientation::Horizontal {
-                (p.x - offset - s.first.min.x, s.second.max.x - s.first.min.x)
+                (
+                    p.x - offset - s.first.min.x,
+                    s.second.max.x - s.first.min.x - 4,
+                )
             } else {
                 (p.y - offset - s.first.min.y, s.second.max.y - s.first.min.y)
             };

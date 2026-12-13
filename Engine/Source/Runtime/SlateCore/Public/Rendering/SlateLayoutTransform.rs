@@ -1,0 +1,95 @@
+use crate::{FSlateDrawElement as Element, FSlateWindowElementList, Point, Rect};
+
+#[derive(Clone, Copy)]
+pub struct FSlateLayoutTransform {
+    dpi: u32,
+}
+
+impl FSlateLayoutTransform {
+    /// Associate logical Slate units with a live monitor's reported density.
+    pub fn new(dpi: u32) -> Result<Self, String> {
+        if dpi == 0 {
+            return Err("Monitor returned zero DPI".into());
+        }
+        Ok(Self { dpi })
+    }
+
+    /// Convert a physical event to its logical pixel, assigning half-way ties to the leading edge.
+    pub fn local(self, p: Point) -> Point {
+        let unit = |n: i32| ((i64::from(n) * 96 + 47).div_euclid(i64::from(self.dpi))) as i32;
+        Point {
+            x: unit(p.x),
+            y: unit(p.y),
+        }
+    }
+
+    /// Cover a physical client area including any fractional trailing logical unit.
+    pub fn extent(self, w: u32, h: u32) -> (i32, i32) {
+        let units = |v: u32| (u64::from(v) * 96).div_ceil(u64::from(self.dpi)) as i32;
+        (units(w), units(h))
+    }
+
+    /// Scale floating-point camera data without snapping projected coordinates.
+    pub fn scale(self) -> f32 {
+        self.dpi as f32 / 96.
+    }
+
+    /// Snap a shared layout boundary once for both adjacent elements.
+    fn pixel(self, n: i32) -> i32 {
+        (i64::from(n) * i64::from(self.dpi) + 48).div_euclid(96) as i32
+    }
+
+    /// Transform a local position to its physical edge.
+    fn point(self, p: Point) -> Point {
+        Point {
+            x: self.pixel(p.x),
+            y: self.pixel(p.y),
+        }
+    }
+
+    /// Convert both half-open rectangle edges using the same rounding rule.
+    pub fn rect(self, r: Rect) -> Rect {
+        Rect {
+            min: self.point(r.min),
+            max: self.point(r.max),
+        }
+    }
+
+    /// Scale draw commands before rasterization and retain the canvas's logical hit grid.
+    pub fn physical(
+        self,
+        list: &mut FSlateWindowElementList,
+        w: u32,
+        h: u32,
+    ) -> FSlateWindowElementList {
+        let mut out = FSlateWindowElementList::new(w as i32, h as i32);
+        std::mem::swap(&mut out.elements, &mut list.elements);
+        if self.dpi == 96 {
+            return out;
+        }
+        let size = |v: u16| self.pixel(i32::from(v)).clamp(0, u16::MAX as i32) as u16;
+        for (clip, element) in &mut out.elements {
+            *clip = self.rect(*clip);
+            clip.clip(out.bounds);
+            match element {
+                Element::Viewport(r) | Element::Image(r, _) | Element::Box(r, _) => {
+                    *r = self.rect(*r)
+                }
+                Element::RoundedBox(r, _, radius) => {
+                    *r = self.rect(*r);
+                    *radius = size(*radius);
+                }
+                Element::Text(p, _, height, _) => {
+                    *p = self.point(*p);
+                    *height = size(*height);
+                }
+                Element::Line(a, b, _) => {
+                    *a = self.point(*a);
+                    *b = self.point(*b);
+                }
+                Element::Triangle(points, _) => *points = points.map(|p| self.point(p)),
+            }
+        }
+        out
+    }
+}

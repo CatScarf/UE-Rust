@@ -1,10 +1,16 @@
+mod reference;
 use ubt::visual;
 
 /// Check exact per-pixel counting at both frame boundaries.
 fn main() -> Result<(), String> {
+    if let Some(path) = std::env::var_os("UE_REFERENCE_CAPTURE") {
+        reference::capture(std::path::Path::new(&path))
+            .map_err(|e| format!("Editor reference capture failed: {e}"))?;
+    }
     if render_core::global::FGlobalShader::external_root().is_some() {
         external_clear().map_err(|e| format!("Upstream visibility clear: {e}"))?;
     }
+    dpi().map_err(|e| format!("DPI validation failed: {e}"))?;
     let a = vec![0; (visual::WIDTH * visual::HEIGHT * 3) as usize];
     let mut b = a.clone();
     let last = b.len() - 1;
@@ -139,6 +145,40 @@ fn external_clear() -> Result<(), String> {
             return Err(format!("Expected red {red} at pixel {i}, got {}", p[2]));
         }
         eprintln!("ClearPS verified {w}x{h} red={red}");
+    }
+    Ok(())
+}
+
+/// Check adjacent clip edges and pointer conversion for fractional and integral densities.
+fn dpi() -> Result<(), String> {
+    use slate_core::{FSlateLayoutTransform, FSlateWindowElementList, Point, Rect};
+    assert!(FSlateLayoutTransform::new(0).is_err());
+    for density in [96, 120, 144, 192] {
+        let t = FSlateLayoutTransform::new(density)
+            .map_err(|e| format!("Layout transform failed: {e}"))?;
+        let (w, h) = t.extent(1919, 1079);
+        let mut list = FSlateWindowElementList::new(w, h);
+        list.fill(Rect::new(0, 0, 37, h), 0xff0000);
+        list.fill(Rect::new(37, 0, w, h), 0x00ff00);
+        let physical = t.physical(&mut list, 1919, 1079);
+        assert_eq!(list.bounds.width(), w);
+        assert_eq!(physical.bounds.width(), 1919);
+        let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
+        let data = renderer
+            .draw(&physical)
+            .map_err(|e| format!("Scaled brushes failed: {e}"))?;
+        for x in 0..1919 {
+            let color = if t.local(Point { x, y: 0 }).x < 37 {
+                [0, 0, 255, 255]
+            } else {
+                [0, 255, 0, 255]
+            };
+            assert_eq!(
+                &data[4 * x as usize..4 * x as usize + 4],
+                &color,
+                "DPI {density} x={x}"
+            );
+        }
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 use application_core::{Event, FWindowsApplication, FWindowsWindow};
 use level_editor::{Action, Canvas, Panel, SLevelEditor};
-use slate_core::Point;
+use slate_core::{FSlateLayoutTransform, Point};
 use slate_rhi_renderer::FSlateRHIRenderer;
 use std::{env, path::PathBuf};
 use ue_engine::mesh::EMeshView;
@@ -122,7 +122,13 @@ impl EditorWindow {
             editor.select_actor(Some(i));
         }
         let pointer = Point { x: -1, y: -1 };
-        let canvas = editor.paint(1920, 1080, pointer);
+        let (w, h) = window
+            .size()
+            .map_err(|e| format!("Initial client size failed: {e}"))?;
+        let (width, height) = FSlateLayoutTransform::new(window.dpi())
+            .map_err(|e| format!("Initial layout failed: {e}"))?
+            .extent(w, h);
+        let canvas = editor.paint(width, height, pointer);
         tracing::info!(dpi = window.dpi(), "Native Win32 and D3D12 initialized");
         Ok(Self {
             renderer: FSlateRHIRenderer::default(),
@@ -147,12 +153,22 @@ impl EditorWindow {
         if w == 0 || h == 0 {
             return Ok(true);
         }
-        self.canvas = self.editor.paint(w as i32, h as i32, self.pointer);
+        let transform = FSlateLayoutTransform::new(window.dpi())
+            .map_err(|e| format!("Frame layout failed: {e}"))?;
+        let (width, height) = transform.extent(w, h);
+        self.canvas = self.editor.paint(width, height, self.pointer);
+        let draw = transform.physical(&mut self.canvas.draw, w, h);
         let ui = self
             .renderer
-            .draw(&self.canvas.draw)
+            .draw(&draw)
             .map_err(|e| format!("Slate draw failed: {e}"))?;
-        let view = self.editor.view(w as i32, h as i32);
+        let mut view = self.editor.view(width, height);
+        view.rect = transform.rect(view.rect);
+        view.center = view.center.map(|x| x * transform.scale());
+        view.focal *= transform.scale();
+        if let Some(preview) = &mut view.material_preview {
+            preview.rect = transform.rect(preview.rect);
+        }
         let result = self
             .scene
             .render(
@@ -197,9 +213,12 @@ impl EditorWindow {
                 .release_capture()
                 .map_err(|e| format!("Drag cancellation failed: {e}"))?;
         }
+        let transform = FSlateLayoutTransform::new(window.dpi())
+            .map_err(|e| format!("Input layout failed: {e}"))?;
         match event {
             Event::Paint => return self.render(window, options),
             Event::Button(true, x, y) => {
+                let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
                 self.editor.blur();
                 let b = self.canvas.draw.bounds;
@@ -233,6 +252,7 @@ impl EditorWindow {
                 }
             }
             Event::Button(false, x, y) => {
+                let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
                 if self.captured {
                     self.editor.end_dock(self.canvas.draw.bounds, self.pointer);
@@ -253,6 +273,7 @@ impl EditorWindow {
                 self.dragging = false;
             }
             Event::Pointer(x, y) => {
+                let Point { x, y } = transform.local(Point { x, y });
                 if self.captured {
                     self.editor
                         .drag_dock(self.canvas.draw.bounds, Point { x, y });
@@ -273,6 +294,12 @@ impl EditorWindow {
             Event::Wheel(n) => {
                 let bounds = self.canvas.draw.bounds;
                 let view = self.editor.view(bounds.width(), bounds.height());
+                if self
+                    .editor
+                    .scroll_log(bounds, self.pointer, (-n.signum() * 3.) as i32)
+                {
+                    return Ok(true);
+                }
                 if view.rect.contains(self.pointer) {
                     self.editor.zoom(n);
                 } else if self
@@ -291,8 +318,14 @@ impl EditorWindow {
                         .scroll_content(r, self.pointer, -n.signum() as i32);
                 }
             }
+            Event::ToggleDrawer => {
+                if !self.editor.preview {
+                    self.editor.execute(Action::Drawer);
+                }
+            }
             Event::Character(ch) => self.editor.character(ch),
-            Event::Key(key) if self.editor.search_key(key) => {}
+            Event::Key(key)
+                if !(key == 120 && options.on_f9.is_some()) && self.editor.search_key(key) => {}
             Event::Key(27) if self.editor.preview => self.editor.execute(Action::Preview),
             Event::Key(27) => self.editor.execute(Action::Dismiss),
             Event::Key(120) if options.on_f9.is_some() && options.capture.is_none() => {
@@ -316,7 +349,11 @@ impl EditorWindow {
 
 /// Initialize native platform services and run the editor on the UI thread.
 fn main() -> Result<(), String> {
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
+    let (device, records) = level_editor::FOutputDevice::channel();
+    let writer = std::io::stdout.and(move || device.clone());
     tracing_subscriber::fmt()
+        .with_writer(writer)
         .with_ansi(false)
         .try_init()
         .map_err(|e| format!("Tracing initialization failed: {e}"))?;
@@ -325,6 +362,11 @@ fn main() -> Result<(), String> {
         FWindowsApplication::new().map_err(|e| format!("Win32 initialization failed: {e}"))?;
     let mut editor = EditorWindow::open(&app.window, &options)
         .map_err(|e| format!("Editor startup failed: {e}"))?;
-    app.run(|event| editor.event(&app.window, &mut options, event))
-        .map_err(|e| format!("Editor stopped: {e}"))
+    app.run(|event| {
+        for line in records.try_iter() {
+            editor.editor.append_log(&line);
+        }
+        editor.event(&app.window, &mut options, event)
+    })
+    .map_err(|e| format!("Editor stopped: {e}"))
 }

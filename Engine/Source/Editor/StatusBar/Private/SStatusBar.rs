@@ -40,16 +40,6 @@ impl SStatusBar {
         use slate_core::layout::{FMargin, SHorizontalBox, Slot};
         let normal = FSlateFontInfo::NORMAL;
         let measure = |s: &str| ui.transform.measure(s, normal).map_or(0, |m| m.0);
-        let slot = |s: &str, menu: bool| {
-            let mut item = Slot::auto(
-                16 + 2 * (6 + 2)
-                    + if menu { 16 } else { 0 }
-                    + if s.is_empty() { 0 } else { 6 + measure(s) },
-                32,
-            );
-            item.padding = FMargin::symmetric(1, 0);
-            item
-        };
         let content = FText::localized(
             "StatusBar",
             "StatusBar_ContentBrowserButton",
@@ -64,6 +54,27 @@ impl SStatusBar {
             FText::localized("UnsavedAssetsTracker", "Unsaved Assets", "{0} Unsaved")
                 .replace("{0}", &count.to_string())
         };
+        let padded = |width| {
+            let mut item = Slot::auto(width, 16);
+            item.padding = FMargin::symmetric(2, 2);
+            item.vertical = slate_core::layout::Align::Center;
+            item
+        };
+        let drawer_rows = [
+            (Icon::ContentBrowser, content, drawer, false),
+            (Icon::OutputLog, output, toggle, self.log.open),
+            (Icon::Terminal, cmd, focus, false),
+        ]
+        .map(|(icon, title, action, active)| {
+            let mut row = vec![padded(16), padded(measure(title))];
+            let mut margin = FMargin::symmetric(2 + 4 + 2, 0);
+            if matches!(icon, Icon::Terminal) {
+                row.push(padded(16));
+                margin.left = 2 + 6 + 4;
+                margin.right = 4 + 4;
+            }
+            (icon, title, action, active, row, margin)
+        });
         let info = [
             (
                 Icon::Diagnostics,
@@ -92,7 +103,7 @@ impl SStatusBar {
                     "Revision Control",
                 ),
                 true,
-                6,
+                5,
             ),
         ];
         let blocks = info.map(|(icon, label, menu, gap)| {
@@ -103,20 +114,31 @@ impl SStatusBar {
             }
             let mut row = vec![Slot::auto(16, 16), text];
             if menu {
-                row.push(Slot::auto(16, 16));
+                row.push(padded(16));
             }
             if matches!(icon, Icon::TraceStatus) {
                 let mut record = Slot::auto(16, 16);
                 record.padding.bottom = 3;
-                record.padding.left = 6;
+                record.padding.left = 6 + 4 + 2;
+                record.padding.right = 2;
                 let mut snapshot = record;
-                snapshot.padding.left = 4;
+                snapshot.padding.left = 2 + 4;
                 row.extend([record, snapshot]);
             }
             for slot in &mut row {
                 slot.vertical = slate_core::layout::Align::Center;
             }
-            row
+            let button = match icon {
+                Icon::TraceStatus => FMargin {
+                    left: 6 + 4,
+                    right: 0,
+                    ..Default::default()
+                },
+                Icon::Diagnostics => FMargin::symmetric(4 + 8, 0),
+                _ if menu => FMargin::symmetric(6 + 4, 0),
+                _ => FMargin::symmetric(6 + 2, 0),
+            };
+            (row, button)
         });
         let line = ui
             .transform
@@ -124,61 +146,100 @@ impl SStatusBar {
             .map_or(i32::from(FSlateFontInfo::LOG.pixels()), |m| m.1);
         let mut input = Slot::auto(0, line + 3 + 4);
         input.vertical = slate_core::layout::Align::Center;
-        input.padding = FMargin::symmetric(4, 0);
         let command = slate::SBox {
             child: input,
-            width_override: Some(300),
+            width_override: Some(
+                ui.transform
+                    .measure(self.log.input.text(), FSlateFontInfo::LOG)
+                    .map_or(300, |m| m.0.clamp(300, 600)),
+            ),
             height_override: None,
         };
         let size = command.compute_desired_size();
-        let mut slots = vec![
-            slot(content, false),
-            slot(output, false),
-            slot(cmd, true),
-            Slot::auto(size.x, size.y),
-            Slot::fill(1),
-        ];
-        let mut show = project.is_some() && message.is_empty();
-        if show {
-            slots.extend(blocks.iter().map(|row| {
-                let content = SHorizontalBox::compute_desired_size(row);
-                let mut group = Slot::auto(content.x + 2 * (6 + 2), Self::HEIGHT);
-                group.padding = FMargin::symmetric(1, 0);
-                group
-            }));
-            if SHorizontalBox::compute_desired_size(&slots).x > bounds.width() {
-                slots.truncate(5);
-                show = false;
-            }
+        let mut slots = Vec::new();
+        for (_, _, _, _, row, padding) in &drawer_rows {
+            let mut cell = Slot::auto(
+                SHorizontalBox::compute_desired_size(row).x + padding.left + padding.right,
+                Self::HEIGHT,
+            );
+            cell.padding = FMargin::symmetric(1, 0);
+            slots.push(cell);
         }
-        if !show && !summary.is_empty() {
-            slots.push(Slot::auto(measure(summary) + 12, 32));
+        slots[2].padding.right = 0;
+        let mut console = Slot::auto(size.x, size.y);
+        console.padding.right = 2 + 6 + 1;
+        slots.push(console);
+        let mut status = Slot::fill(1);
+        status.padding = FMargin::symmetric(1, 0);
+        slots.push(status);
+
+        if project.is_some() {
+            for (row, button) in &blocks {
+                let mut cell = Slot::auto(
+                    SHorizontalBox::compute_desired_size(row).x + button.left + button.right,
+                    Self::HEIGHT,
+                );
+                cell.padding = FMargin::symmetric(4 + 1, 0);
+                slots.push(cell);
+                if SHorizontalBox::compute_desired_size(&slots).x > bounds.width() {
+                    slots.pop();
+                    break;
+                }
+            }
+        } else if !summary.is_empty() {
+            slots.push(Slot::auto(measure(summary) + 12, Self::HEIGHT));
         }
         let overflow = SHorizontalBox::compute_desired_size(&slots).x - (bounds.width());
         if overflow > 0 {
             slots[3].desired.x = (size.x - overflow).max(0);
         }
         let cells = SHorizontalBox::on_arrange_children(bounds, &slots);
-        for &r in &cells {
+        for &r in &cells[..2] {
             ui.draw.fill(r, PANEL);
         }
-        ui.tool(
-            cells[0],
-            Icon::ContentBrowser,
-            content,
-            drawer,
-            false,
-            false,
+        ui.draw.fill(
+            Rect::new(
+                cells[2].min.x,
+                bounds.min.y,
+                cells[3].max.x + 2 + 6,
+                bounds.max.y,
+            ),
+            PANEL,
         );
-        ui.tool(
-            cells[1],
-            Icon::OutputLog,
-            output,
-            toggle,
-            self.log.open,
-            false,
-        );
-        ui.tool(cells[2], Icon::Terminal, cmd, focus, false, true);
+        ui.draw.fill(cells[4], PANEL);
+        for ((icon, title, action, active, row, padding), &r) in drawer_rows.into_iter().zip(&cells)
+        {
+            let mut clip = r;
+            clip.clip(saved);
+            ui.draw.set_clip(clip);
+            ui.hit(clip, action);
+            let hover = clip.contains(ui.pointer);
+            if hover || active {
+                use slate_core::style::FStyleColors;
+                let fill = if active {
+                    FStyleColors::PRIMARY
+                } else {
+                    FStyleColors::HOVER
+                };
+                ui.draw.rounded(r, fill, 4);
+            }
+            let color = if hover || active { 0xffffff } else { FG };
+            let children = SHorizontalBox::on_arrange_children(padding.inset(r), &row);
+            let mut image = |slot: Rect, brush| {
+                ui.icon(
+                    slot.min.x + slot.width() / 2,
+                    slot.min.y + slot.height() / 2,
+                    brush,
+                    color,
+                )
+            };
+            image(children[0], icon);
+            if let Some(&arrow) = children.get(2) {
+                image(arrow, Icon::ComboArrow);
+            }
+            ui.label(children[1], title, normal, color);
+            ui.draw.set_clip(saved);
+        }
         if cells[3].width() > 32 {
             self.log.input.paint_console(
                 ui,
@@ -192,14 +253,21 @@ impl SStatusBar {
                 clear_input,
             );
         }
-        if show {
-            for (((icon, text, menu, _), slots), &r) in
+        if cells[4].width() > 2 * (6 + 5) {
+            ui.label(
+                FMargin::symmetric(6 + 5, 0).inset(cells[4]),
+                message,
+                normal,
+                MUTED,
+            );
+        }
+        if project.is_some() {
+            for (((icon, text, menu, _), (slots, button)), &r) in
                 info.into_iter().zip(blocks).zip(&cells[5..])
             {
-                let rects = SHorizontalBox::on_arrange_children(
-                    FMargin::symmetric(6 + 2, 0).inset(r),
-                    &slots,
-                );
+                ui.draw
+                    .fill(Rect::new(r.min.x - 4, r.min.y, r.max.x + 4, r.max.y), PANEL);
+                let rects = SHorizontalBox::on_arrange_children(button.inset(r), &slots);
                 let tint = if matches!(icon, Icon::TraceStatus) {
                     MUTED
                 } else {
@@ -236,18 +304,9 @@ impl SStatusBar {
                 }
                 ui.label(rects[1], text, normal, tint);
             }
-        } else {
-            if cells[4].width() > 12 {
-                ui.label(
-                    FMargin::symmetric(6, 0).inset(cells[4]),
-                    message,
-                    normal,
-                    MUTED,
-                );
-            }
-            if let Some(&r) = cells.get(5) {
-                ui.label(FMargin::symmetric(6, 0).inset(r), summary, normal, FG);
-            }
+        } else if let Some(&r) = cells.get(5) {
+            ui.draw.fill(r, PANEL);
+            ui.label(FMargin::symmetric(6, 0).inset(r), summary, normal, FG);
         }
         ui.draw.set_clip(saved);
     }

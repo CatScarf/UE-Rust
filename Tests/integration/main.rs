@@ -150,8 +150,31 @@ fn console() -> Result<(), String> {
     assert_eq!(line, "INFO Loaded scene\n");
     let mut e = SLevelEditor::new("Test".into());
     e.append_log(&line);
-    let p = FIntPoint { x: 366, y: 1062 };
-    assert!(e.paint(1920, 1080, p).at(p) == Some(Action::Console));
+    for width in [540, 1920] {
+        let canvas = e.paint(width, 1080, FIntPoint { x: 0, y: 0 });
+        let drawer = canvas
+            .anchor(Action::Drawer)
+            .ok_or("Missing drawer button")?;
+        let output = canvas
+            .anchor(Action::OutputLog)
+            .ok_or("Missing log button")?;
+        let input = canvas
+            .anchor(Action::Console)
+            .ok_or("Missing console input")?;
+        assert!(drawer.max.x <= output.min.x && output.max.x <= input.min.x);
+        assert!(input.max.x <= width && input.width() > 0);
+        for (r, action) in [
+            (drawer, Action::Drawer),
+            (output, Action::OutputLog),
+            (input, Action::Console),
+        ] {
+            let center = FIntPoint {
+                x: r.min.x + r.width() / 2,
+                y: r.min.y + r.height() / 2,
+            };
+            assert!(canvas.at(center) == Some(action));
+        }
+    }
     e.execute(Action::Console);
     for c in "viewmode unlit".chars() {
         e.character(c);

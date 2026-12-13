@@ -1205,6 +1205,67 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     assert!(colors[3][1] < colors[2][1], "Exposure: {colors:?}");
     view.rect = ue_core::FIntRect::new(cx - 24, cy - 24, cx + 24, cy + 24);
     view.post_process.auto_exposure_bias = 0.;
+    {
+        use ue_engine::mesh;
+        let mut geometry = mesh::FMeshDescription {
+            positions: vec![
+                [-300., 0., -300.],
+                [300., 0., -300.],
+                [0., 0., 300.],
+                [100., -180., -80.],
+                [100., -20., -80.],
+                [100., -100., 80.],
+            ],
+            triangles: vec![[0, 1, 2], [3, 4, 5]],
+            normals: vec![],
+            uv0: vec![],
+            materials: vec![],
+        };
+        let transform = ue_core::transform::FTransform {
+            translation: [0.; 3],
+            rotation: ue_core::transform::FQuat::from_rotator([0.; 3]),
+            scale: [1.; 3],
+        };
+        let mut samples = Vec::new();
+        let previous = world.actors[0].clone();
+        let gi = view.post_process.lumen_gi;
+        view.post_process.lumen_gi = false;
+        for (shadows, blocked) in [(false, true), (true, true), (true, false)] {
+            let sun = &mut world
+                .partition
+                .as_mut()
+                .ok_or("No shadow fixture light")?
+                .lights[0];
+            let axis = std::f32::consts::FRAC_1_SQRT_2;
+            sun.direction = [axis, -axis, 0.];
+            sun.cast_shadows = shadows;
+            if !blocked {
+                geometry.triangles.truncate(1);
+            }
+            let component =
+                mesh::FStaticMeshInstance::source("SelfShadow".into(), &geometry, transform)
+                    .map_err(|e| format!("Build shadow fixture: {e}"))?;
+            world.actors[0].location = component.center;
+            world.actors[0].size = component.size;
+            world.geometry = Some(mesh::FStaticMeshScene {
+                mode: mesh::EMeshView::Source,
+                components: vec![Some(component)],
+                unresolved: vec![],
+            });
+            let frame = renderer
+                .render(&view, &world, (w, h), &slate, true)
+                .map_err(|e| format!("Trace self-shadow: {e}"))?
+                .ok_or("Missing shadow readback")?;
+            samples.push(frame[center + 2]);
+        }
+        assert!(
+            samples[0] > samples[1] && samples[0].abs_diff(samples[2]) <= 1,
+            "Same-instance shadow: {samples:?}"
+        );
+        world.geometry = None;
+        world.actors[0] = previous;
+        view.post_process.lumen_gi = gi;
+    }
     world.spawn_box("Bounce surface", [0., -250., -100.], [800., 500., 20.]);
     let light = &mut world
         .partition

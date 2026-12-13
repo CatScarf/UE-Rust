@@ -370,8 +370,8 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
                     uint candidate=NextInstance(shadow,tileMask,bins.z,count,offsetWord,casters);
                     if(candidate>=count) break;
                     uint j=first+5*candidate;
-                    if(j==hit)continue;
-                    if(Occluded(p+normal*0.025,sun,inverse,j))
+                    if(j==hit && !mesh)continue;
+                    if(Occluded(ShadowOrigin(p,normal,sun),sun,inverse,j))
                     {
                         energy=0;
                         break;
@@ -389,8 +389,8 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     float visibility = 1;
     for(uint j=first;j<end;j+=5)
     {
+        if(visibility>0 && (j!=hit || mesh) && Occluded(ShadowOrigin(p,normal,light),light,1.0/light,j))visibility=0;
         if(j==hit)continue;
-        if(visibility>0 && Occluded(p+normal*0.025,light,1.0/light,j))visibility=0;
         float3 separation = max(abs(p-Scene[j].xyz)-Scene[j+1].xyz,0.0);
         occlusion = min(occlusion,1.0-0.34*exp(-length(separation)*0.07));
     }

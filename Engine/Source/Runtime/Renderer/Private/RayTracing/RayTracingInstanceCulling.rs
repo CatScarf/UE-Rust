@@ -71,7 +71,8 @@ impl FRayTracingInstanceCulling {
             }
             for (i, receiver) in actors.iter().enumerate() {
                 for (j, caster) in actors.iter().enumerate() {
-                    if i != j && Self::overlap(receiver, caster, light.direction) {
+                    // A second triangle of the receiver can block the light.
+                    if i == j || Self::overlap(receiver, caster, light.direction) {
                         bins.insert(tiles + l * actors.len() + i, j);
                     }
                 }
@@ -132,7 +133,7 @@ impl FRayTracingInstanceCulling {
     /// Include grazing casters, the shadow bias and roundoff in the support radius.
     fn inside(view: &FSceneView, actor: &AActor, planes: &[[f32; 3]]) -> bool {
         let delta: [f32; 3] = std::array::from_fn(|i| actor.location[i] - view.origin[i]);
-        let half = std::array::from_fn(|i| actor.size[i] * 0.5 + 0.05 + delta[i].abs() * 1e-4);
+        let half = std::array::from_fn(|i| actor.size[i] * 0.5 + 0.1 + delta[i].abs() * 1e-4);
         planes
             .iter()
             .all(|&n| Self::dot(n, delta) >= -Self::dot(n.map(f32::abs), half))
@@ -188,7 +189,7 @@ impl FRayTracingInstanceCulling {
         let mut far = f32::INFINITY;
         for (i, d) in dir.into_iter().enumerate() {
             let center = caster.location[i] - receiver.location[i];
-            let radius = (caster.size[i] + receiver.size[i]) * 0.5 + 0.05 + center.abs() * 1e-5;
+            let radius = (caster.size[i] + receiver.size[i]) * 0.5 + 0.1 + center.abs() * 1e-5;
             if d == 0. {
                 if center.abs() > radius {
                     return false;

@@ -106,6 +106,13 @@ float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float lim
     return TraceInstanceImpl(origin,ray,invRay,id,limit,false,normal,uv,triangleStart);
 }
 
+// Increase the shadow origin offset for rays grazing the shading surface.
+float3 ShadowOrigin(float3 position, float3 normal, float3 light)
+{
+    float bias = 0.1 - 0.09 * saturate(dot(normal, light));
+    return position + bias * normal;
+}
+
 // Terminate on the first opaque intersection without fetching surface attributes.
 bool Occluded(float3 origin, float3 ray, float3 invRay, uint id)
 {

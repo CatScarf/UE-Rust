@@ -52,15 +52,15 @@ pub fn run() {
     light.direction = [1., 0., 0.];
     light.cast_shadows = true;
     let bits = masks(&view, &[&left, &right], std::slice::from_ref(&light));
-    assert_eq!(bits[8], 2);
-    assert_eq!(bits[12], 0);
+    assert_eq!(bits[8], 3);
+    assert_eq!(bits[12], 2);
     assert_eq!(bits[16], 3);
     assert_eq!(bits[20], 2);
     let offscreen = actor(256., 32.);
     let separated = actor(16., 38.);
     let casters = [&left, &offscreen, &separated];
     let projected = masks(&view, &casters, std::slice::from_ref(&light));
-    assert_eq!(projected[8], 2);
+    assert_eq!(projected[8], 3);
     assert_eq!(projected[20], 7);
     assert_eq!(projected[24], 6);
     light.direction = [-1., 0., 0.];

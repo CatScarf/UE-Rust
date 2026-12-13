@@ -62,7 +62,7 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
             float3 inverse=(step(0.0,sun)*2-1)/max(abs(sun),1e-7);
             [loop] for(uint j=begin;j<end;j+=5)
             {
-                if(j!=hit && Occluded(p+n*0.025,sun,inverse,j))
+                if((j!=hit || Scene[j+2].y>0) && Occluded(ShadowOrigin(p,n,sun),sun,inverse,j))
                 {
                     gain=0;
                     break;

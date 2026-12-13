@@ -16,6 +16,7 @@ pub type Canvas = SCanvas<Action>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
+    Material(material_editor::MaterialAction),
     Path(content_browser::PathAction),
     Search,
     ClearSearch,
@@ -69,6 +70,7 @@ struct EditingSession {
 }
 
 pub struct SLevelEditor {
+    material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
     error: Option<String>,
     pub world: UWorld,
@@ -97,6 +99,7 @@ impl SLevelEditor {
     /// Open a new editable scene with the content drawer visible.
     pub fn new(backend: String) -> Self {
         Self {
+            material: None,
             session: None,
             error: None,
             world: UWorld::basic(),
@@ -213,6 +216,7 @@ impl SLevelEditor {
                 a.thumbnail.is_none(),
             )
         });
+        self.material = None;
         self.project = Some(name);
         self.mounts = None;
         self.paths = content_browser::SPathView::new(&registry.assets);
@@ -229,6 +233,36 @@ impl SLevelEditor {
         if self.asset.is_some() {
             self.selected = None;
         }
+    }
+
+    /// Resolve material parents only on asset activation, keeping file access out of paint.
+    fn activate(&mut self, index: usize) -> Result<(), String> {
+        let asset = self
+            .assets()
+            .get(index)
+            .ok_or_else(|| format!("Unknown package index {index}"))?;
+        let mut preview = None;
+        if matches!(
+            asset.class.as_str(),
+            "MaterialInstanceConstant" | "Material"
+        ) {
+            let graph = ue_engine::material_input::FMaterialGraph::load(&asset.path, |path| {
+                let Some(mounts) = &self.mounts else {
+                    return Ok(None);
+                };
+                mounts
+                    .resolve(path)
+                    .map_err(|e| format!("Material reference {path} failed: {e}"))
+            })
+            .map_err(|e| format!("Material {} failed: {e}", asset.name))?;
+            preview = Some(material_editor::FMaterialInstanceEditor::new(graph));
+        }
+        self.show_map(index)
+            .map_err(|e| format!("Package activation failed: {e}"))?;
+        self.material = preview;
+        self.asset = Some(index);
+        self.selected = None;
+        Ok(())
     }
 
     /// Open a separate read-only view of a native map and preserve the current editing session.
@@ -256,6 +290,7 @@ impl SLevelEditor {
             });
         }
         self.selected = None;
+        self.material = None;
         self.asset = Some(index);
         self.scroll = 0;
         self.reset_view();
@@ -296,6 +331,7 @@ impl SLevelEditor {
             self.selected = state.selected;
             self.scroll = state.scroll;
             self.asset = None;
+            self.material = None;
         }
     }
 
@@ -323,6 +359,7 @@ impl SLevelEditor {
     /// Switch from package details to a live actor selection.
     pub fn select_actor(&mut self, actor: Option<usize>) {
         self.asset = None;
+        self.material = None;
         self.selected = actor.filter(|&i| i < self.world.actors.len());
         if let Some(i) = self.selected {
             let row = self.outliner().rows().iter().position(|&id| id == i);
@@ -453,14 +490,14 @@ impl SLevelEditor {
             }
             Action::Menu(n) => self.menu = Some(n).filter(|v| Some(*v) != open),
             Action::Select(i) => self.select_actor(Some(i)),
+            Action::Material(action) => {
+                if let Some(editor) = &mut self.material {
+                    editor.execute(action);
+                }
+            }
             Action::Asset(i) => {
-                if i < self.assets().len() {
-                    if let Err(e) = self.show_map(i) {
-                        self.error = Some(e);
-                    } else {
-                        self.asset = Some(i);
-                        self.selected = None;
-                    }
+                if let Err(e) = self.activate(i) {
+                    self.error = Some(e);
                 }
             }
             Action::ReturnToLevel => self.restore(),
@@ -592,6 +629,7 @@ impl SLevelEditor {
     /// Place a primitive with its bottom on the construction plane.
     fn spawn(&mut self, kind: usize) {
         self.asset = None;
+        self.material = None;
         let (name, size) = match kind {
             1 => ("Column", [60., 60., 220.]),
             2 => ("Platform", [240., 160., 24.]),
@@ -627,8 +665,23 @@ impl SLevelEditor {
         if self.preview {
             return self.camera.view(Rect::new(0, 0, width, height), None);
         }
-        self.camera
-            .view(self.layout.geometry(width, height).viewport, self.selected)
+        let mut scene = self
+            .camera
+            .view(self.layout.geometry(width, height).viewport, self.selected);
+        if let Some(editor) = &self.material
+            && let Some(panel) = self.panel(width, height, Panel::Details)
+        {
+            scene.material_preview = editor.scene(panel);
+            if self
+                .world
+                .geometry
+                .as_ref()
+                .is_some_and(|s| s.mode == EMeshView::Source)
+            {
+                scene.surface_override = editor.mesh_override();
+            }
+        }
+        scene
     }
 
     /// Convert screen-space movement to a constrained world-axis translation.
@@ -692,6 +745,19 @@ impl SLevelEditor {
                         Action::DrawableOnly,
                     ],
                 ),
+                Some(Panel::Details) if self.material.is_some() => {
+                    if let Some(editor) = &self.material {
+                        editor.paint(
+                            &mut ui,
+                            r,
+                            Action::Material,
+                            self.world
+                                .geometry
+                                .as_ref()
+                                .is_some_and(|s| s.mode == EMeshView::Source),
+                        );
+                    }
+                }
                 Some(Panel::Details) => property_editor::SDetailsView {
                     geometry: self.world.geometry.as_ref(),
                     partition: self.world.partition.as_ref(),

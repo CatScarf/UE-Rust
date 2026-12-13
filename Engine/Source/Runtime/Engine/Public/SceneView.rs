@@ -2,7 +2,17 @@ use crate::{AActor, UWorld};
 use ue_core::{FIntPoint, FIntRect};
 
 #[derive(Clone, Copy)]
+pub struct FMaterialPreview {
+    pub rect: FIntRect,
+    pub inputs: crate::material_input::FMaterialInputs,
+    pub light: [f32; 3],
+    pub exposure: f32,
+}
+
+#[derive(Clone, Copy)]
 pub struct FSceneView {
+    pub surface_override: Option<crate::material_input::FMaterialInputs>,
+    pub material_preview: Option<FMaterialPreview>,
     pub rect: FIntRect,
     pub center: [f32; 2],
     pub focal: f32,
@@ -28,6 +38,8 @@ impl FSceneView {
             (rect.min.y + rect.max.y) as f32 * 0.5 + 55.,
         ];
         Self {
+            surface_override: None,
+            material_preview: None,
             rect,
             center,
             parallel: false,

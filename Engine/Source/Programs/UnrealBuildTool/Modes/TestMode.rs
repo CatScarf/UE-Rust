@@ -15,13 +15,12 @@ pub fn budget(label: &str, elapsed: Duration, limit: Duration) -> Outcome<()> {
     }
 }
 
-/// Compile tests before measuring the independent processes.
+/// Compile before measuring the complete process lifetime, including startup.
 pub fn run(suite: Suite) -> Outcome<()> {
-    let names: &[&str] = match suite {
-        Suite::Fast => &["unit", "integration"],
-        Suite::Unit => &["unit"],
-        Suite::Integration => &["integration"],
-        Suite::Visual => &["visual"],
+    let name = if suite == Suite::Visual {
+        "visual"
+    } else {
+        "fast"
     };
     let mut args = vec![
         "test",
@@ -29,28 +28,35 @@ pub fn run(suite: Suite) -> Outcome<()> {
         "ue-tests",
         "--no-run",
         "--message-format=json-render-diagnostics",
+        "--test",
+        name,
     ];
     if suite == Suite::Visual {
         args.extend(["--features", "visual"]);
     }
-    for name in names {
-        args.extend(["--test", name]);
-    }
     let messages = build::messages(&args).map_err(|e| format!("Failed to compile tests: {e}"))?;
     let start = Instant::now();
-    for &name in names {
-        let path = messages
-            .iter()
-            .find(|m| m["target"]["name"] == name && m["executable"].is_string())
-            .and_then(|m| m["executable"].as_str())
-            .ok_or_else(|| format!("Missing {name} harness"))?;
-        let status = Command::new(path)
-            .current_dir(root())
-            .status()
-            .map_err(|e| format!("Failed to execute {name}: {e}"))?;
-        if !status.success() {
-            return Err(format!("{name} failed with {status}"));
+    let path = messages
+        .iter()
+        .find(|m| m["target"]["name"] == name && m["executable"].is_string())
+        .and_then(|m| m["executable"].as_str())
+        .ok_or_else(|| format!("Missing {name} harness"))?;
+    let mut command = Command::new(path);
+    match suite {
+        Suite::Unit => {
+            command.arg("--unit");
         }
+        Suite::Integration => {
+            command.arg("--integration");
+        }
+        Suite::Fast | Suite::Visual => {}
+    }
+    let status = command
+        .current_dir(root())
+        .status()
+        .map_err(|e| format!("Failed to execute {name}: {e}"))?;
+    if !status.success() {
+        return Err(format!("{suite:?} failed with {status}"));
     }
     let elapsed = start.elapsed();
     eprintln!("{suite:?} completed in {elapsed:?}");

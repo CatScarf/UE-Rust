@@ -1,4 +1,5 @@
 mod docking;
+mod material;
 mod partition;
 mod paths;
 mod viewport;
@@ -6,7 +7,7 @@ use level_editor::{Action, SLevelEditor};
 use ue_core::FIntPoint;
 
 /// Exercise widget hit testing and live world edits without opening a window.
-fn main() -> Result<(), String> {
+pub fn run() -> Result<(), String> {
     let schema = ubt::header::metadata();
     let fields = schema["properties"]
         .as_array()
@@ -52,6 +53,7 @@ fn main() -> Result<(), String> {
     assert!(editor.preview);
     let full = editor.paint(960, 600, point);
     assert!(full.at(FIntPoint { x: 25, y: 20 }) == Some(Action::Preview));
+    material::run().map_err(|e| format!("Material preview: {e}"))?;
     paths::run().map_err(|e| format!("Browser navigation: {e}"))?;
     viewport::run().map_err(|e| format!("Viewport: {e}"))?;
     docking::run().map_err(|e| format!("Docking: {e}"))?;

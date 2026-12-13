@@ -21,9 +21,9 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.5% | Windows SDK DXC compiling `.usf`/`.ush` shaders; full preprocessor/permutations/DDC pending |
 | | `RenderCore` | 0.5% | Minimal `GlobalShader`, `VertexFactory`, and parameter structs; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.4% | Perspective and parallel rays, triangle edges, UVs, face normals and directional shadows |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.5% | Perspective and parallel rays, triangle edges, face normals, GGX lighting and directional shadows |
 | | Static/Skeletal Render Geometry & Textures | 0.2% | Dense static mesh source data, corner UVs, slot names and a UV checker for supported Kraken packets |
-| | Material Graph & Material Compilation | 0.0% | Not started |
+| | Material Graph & Material Compilation | 0.2% | Direct input links, instance inheritance and linear color, metallic and roughness parameters |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.0% | Not started |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
@@ -31,7 +31,7 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 2.8% | GDI glyph cache, rounded brushes, vector toolbar icons, docking, splitters and Unicode search |
 | | `LevelEditor` + `UnrealEd` | 3.4% | Seven projections, four shading modes, picking, axis drag and three resizable tab wells |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.5% | Folder tree, history, scoped search, native thumbnails, actor filters and mesh details |
-| | Dedicated Asset Editors (Material / BP / Anim) | 0.0% | Not started |
+| | Dedicated Asset Editors (Material / BP / Anim) | 0.2% | Material instance inspection, GPU preview sphere and temporary surface controls |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
 | | **Blueprint VM / Kismet** | 0.0% | Not started |
 | | **Verse** | 0.0% | Not started |
@@ -40,4 +40,4 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 79 engine source files / 10,602 lines across Rust and HLSL, with partial source geometry inspection in TP_FirstPersonBP |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 87 engine source files / 11,923 lines across Rust and HLSL, with partial material evaluation in TP_FirstPersonBP |

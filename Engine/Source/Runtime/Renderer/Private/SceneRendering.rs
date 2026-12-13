@@ -26,11 +26,25 @@ impl FSceneRenderer {
         data.push(view.forward, view.mode as i32 as f32);
         let visible = world.actors.iter().enumerate().filter(|(_, a)| a.visible);
         let count = visible.clone().count();
-        let mut offset = 5 + count * 3;
+        let preview = view.material_preview;
+        let mut offset = 5 + count * 5 + usize::from(preview.is_some()) * 3;
         data.push(
             [count as f32, f32::from(view.grid), width as f32],
-            f32::from(world.geometry.is_some()),
+            f32::from(world.geometry.is_some()) + 2. * f32::from(preview.is_some()),
         );
+        if let Some(p) = preview {
+            let r = p.rect;
+            data.push(
+                [
+                    (r.min.x + r.max.x) as f32 * 0.5,
+                    (r.min.y + r.max.y) as f32 * 0.5,
+                    r.width() as f32 * 0.5,
+                ],
+                r.height() as f32 * 0.5,
+            );
+            data.push(p.inputs.base_color, p.inputs.roughness);
+            data.push(p.light.map(|v| v * p.exposure), p.inputs.metallic);
+        }
         for (i, actor) in visible.clone() {
             data.push(actor.location, f32::from(view.selected == Some(i)));
             data.push(
@@ -57,6 +71,22 @@ impl FSceneRenderer {
                 [offset as f32, n as f32, stride as f32],
                 f32::from(view.mesh_edges),
             );
+            let surface = view.surface_override.or_else(|| {
+                world
+                    .geometry
+                    .as_ref()
+                    .and_then(|s| s.components[i].as_ref())
+                    .and_then(|c| c.surface.as_ref())
+                    .and_then(|r| r.as_ref().ok())
+                    .copied()
+            });
+            if let Some(m) = surface {
+                data.push(m.base_color, m.roughness);
+                data.push([m.metallic, 0., 0.], 1.);
+            } else {
+                data.push([0.; 3], 0.);
+                data.push([0.; 3], 0.);
+            }
             offset += stride * n;
         }
         if let Some(scene) = &world.geometry {

@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+material-editor = { path = "../MaterialEditor" }
 game-project-generation = { path = "../GameProjectGeneration" }
 asset-registry = { path = "../../Runtime/AssetRegistry" }
 ue-core = { path = "../../Runtime/Core" }

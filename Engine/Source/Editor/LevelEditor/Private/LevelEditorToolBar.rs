@@ -347,13 +347,30 @@ impl SLevelEditor {
             ui.draw.text(184, y + 20, error, 13, 0xff9966);
             return;
         }
-        let mode = if self
-            .world
-            .geometry
-            .as_ref()
-            .is_some_and(|s| s.mode == EMeshView::Source)
+        let source_mode;
+        let mode = if let Some(s) = &self.world.geometry
+            && s.mode == EMeshView::Source
         {
-            "Source geometry    •    UV0 checker    •    F to frame"
+            let count = s
+                .components
+                .iter()
+                .flatten()
+                .filter(|c| c.surface.as_ref().is_some_and(Result::is_ok))
+                .count();
+            let total = s.components.iter().flatten().count();
+            let active = self
+                .material
+                .as_ref()
+                .is_some_and(|m| m.mesh_override().is_some())
+                && (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Details));
+            source_mode = if active {
+                "Source geometry    •    Temporary material preview".into()
+            } else {
+                format!(
+                    "Source geometry    •    {count}/{total} resolved surfaces    •    UV fallback"
+                )
+            };
+            &source_mode
         } else if self.world.geometry.is_some() {
             "Simple collision    •    F to frame selection"
         } else if self.session.is_some() {

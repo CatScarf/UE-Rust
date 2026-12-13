@@ -103,7 +103,13 @@ impl EditorWindow {
                 .toggle_mesh(mode)
                 .map_err(|e| format!("Geometry mode failed: {e}"))?;
             if let Some(scene) = &editor.world.geometry {
-                tracing::info!(?mode,components=scene.components.iter().flatten().count(),triangles=scene.triangles(),unresolved=?scene.unresolved,"Loaded mesh geometry");
+                let resolved = scene
+                    .components
+                    .iter()
+                    .flatten()
+                    .filter(|c| c.surface.as_ref().is_some_and(Result::is_ok))
+                    .count();
+                tracing::info!(?mode,resolved,components=scene.components.iter().flatten().count(),triangles=scene.triangles(),unresolved=?scene.unresolved,"Loaded mesh geometry");
             }
         }
         if let Some(label) = &options.actor {

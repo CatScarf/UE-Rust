@@ -191,6 +191,58 @@ impl<'a> FPropertyTag<'a> {
         }
     }
 
+    /// Decode a counted array of tagged structures inside the enclosing property.
+    pub fn structures(
+        &self,
+        names: &FNameMap,
+        version: i32,
+        kind: &str,
+    ) -> Result<Vec<Vec<Self>>, String> {
+        let ty = |i| self.types.get(i).map(String::as_str);
+        if ty(0) != Some("ArrayProperty") || ty(1) != Some("StructProperty") {
+            return Err(format!("Expected a struct array in {}", self.name));
+        }
+        let mut data = FArchive::new(self.data);
+        let count = data
+            .count("struct array")
+            .map_err(|e| format!("{} count failed: {e}", self.name))?;
+        if version < 1012 {
+            let (inner, _) = Self::legacy(&mut data, names)
+                .map_err(|e| format!("{} array header failed: {e}", self.name))?
+                .ok_or("Missing struct array tag")?;
+            if inner.types.get(1).map(String::as_str) != Some(kind) {
+                return Err(format!("Expected legacy {kind} elements"));
+            }
+        } else if ty(2) != Some(kind) {
+            return Err(format!("Expected {kind} in {}", self.name));
+        }
+        if count > self.data.len().saturating_sub(data.position) / 8 {
+            return Err(format!("Truncated {} array", self.name));
+        }
+        let mut items = Vec::new();
+        for i in 0..count {
+            items.push(
+                Self::fields(&mut data, names, version)
+                    .map_err(|e| format!("{} element {i} failed: {e}", self.name))?,
+            );
+        }
+        if data.position != self.data.len() {
+            return Err(format!("Unexpected bytes after {} array", self.name));
+        }
+        Ok(items)
+    }
+
+    /// Read a signed reference to a native exported or imported object.
+    pub fn object_index(&self) -> Result<i32, String> {
+        if self.types.first().map(String::as_str) != Some("ObjectProperty") || self.data.len() != 4
+        {
+            return Err(format!("Expected an object reference in {}", self.name));
+        }
+        FArchive::new(self.data)
+            .i32("object")
+            .map_err(|e| format!("{} index failed: {e}", self.name))
+    }
+
     /// Resolve a tagged export within a standalone versioned editor package.
     pub fn read(
         bytes: &'a [u8],
@@ -260,6 +312,30 @@ impl<'a> FPropertyTag<'a> {
 }
 
 impl FPackage {
+    /// Resolve a top-level imported asset to its owning package.
+    pub fn imported_package(&self, index: i32) -> Result<Option<&str>, String> {
+        if index == 0 {
+            return Ok(None);
+        }
+        if index > 0 {
+            return Err(format!("Expected a package import, got export {index}"));
+        }
+        let item = self
+            .imports
+            .get(index.unsigned_abs() as usize - 1)
+            .ok_or_else(|| format!("Unknown import {index}"))?;
+        let path = if item.outer == 0 {
+            &item.package
+        } else {
+            self.object(item.outer)
+                .map_err(|e| format!("Outer of {} failed: {e}", item.name))?
+        };
+        if !path.starts_with('/') {
+            return Err(format!("Invalid package path {path} for {}", item.name));
+        }
+        Ok(Some(path))
+    }
+
     /// Resolve an object's signed package index without accessing an invalid row.
     pub fn object(&self, index: i32) -> Result<&str, String> {
         if index == 0 {

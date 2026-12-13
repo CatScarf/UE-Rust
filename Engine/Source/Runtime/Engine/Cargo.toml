@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+render-assets = { path = "../RenderAssets" }
 mesh-description = { path = "../MeshDescription" }
 asset-registry = { path = "../AssetRegistry" }
 ue-core = { path = "../Core" }

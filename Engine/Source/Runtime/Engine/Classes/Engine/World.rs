@@ -1,3 +1,8 @@
+#[path = "../../Private/Materials/MaterialExpressionIO.rs"]
+pub mod material_input;
+#[path = "StaticMesh.rs"]
+pub mod static_material;
+pub use render_assets as materials;
 #[path = "EngineBaseTypes.rs"]
 mod types;
 pub use types::EViewModeIndex;
@@ -15,7 +20,7 @@ pub mod mesh;
 pub mod partition;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;
-pub use scene_view::FSceneView;
+pub use scene_view::{FMaterialPreview, FSceneView};
 #[path = "../GameFramework/Actor.rs"]
 mod actor;
 pub use actor::AActor;

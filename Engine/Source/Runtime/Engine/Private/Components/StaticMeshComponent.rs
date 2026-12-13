@@ -2,11 +2,14 @@ use core_uobject::{package::FPackage, property::FPropertyTag};
 use std::{fs, path::Path};
 use ue_core::archive::FArchive;
 
-pub struct UStaticMeshComponent;
+pub struct UStaticMeshComponent {
+    pub mesh: String,
+    pub overrides: Vec<Option<String>>,
+}
 
 impl UStaticMeshComponent {
     /// Resolve the root mesh through the actor's signed object references.
-    pub fn mesh_package(path: &Path, guid: [u32; 4]) -> Result<Option<String>, String> {
+    pub fn read(path: &Path, guid: [u32; 4]) -> Result<Option<Self>, String> {
         let bytes =
             fs::read(path).map_err(|e| format!("Actor {} read failed: {e}", path.display()))?;
         let package = FPackage::read(&bytes).map_err(|e| format!("Actor package failed: {e}"))?;
@@ -73,7 +76,38 @@ impl UStaticMeshComponent {
                     .object(import.outer)
                     .map_err(|e| format!("Mesh package failed: {e}"))?
             };
-            return Ok(Some(name.to_string()));
+            let mut overrides = Vec::new();
+            if let Some(field) = props.iter().find(|p| p.name == "OverrideMaterials") {
+                if field
+                    .types
+                    .get(1)
+                    .is_none_or(|kind| kind != "ObjectProperty")
+                {
+                    return Err("Expected material object references".into());
+                }
+                let mut ar = FArchive::new(field.data);
+                let count = ar
+                    .count("overrides")
+                    .map_err(|e| format!("Override count failed: {e}"))?;
+                if count.checked_mul(4) != Some(field.data.len() - 4) {
+                    return Err("Invalid material array length".into());
+                }
+                for i in 0..count {
+                    let index = ar
+                        .i32("material")
+                        .map_err(|e| format!("Override {i} failed: {e}"))?;
+                    overrides.push(
+                        package
+                            .imported_package(index)
+                            .map_err(|e| format!("Override {i} package failed: {e}"))?
+                            .map(str::to_owned),
+                    );
+                }
+            }
+            return Ok(Some(Self {
+                mesh: name.to_owned(),
+                overrides,
+            }));
         }
         Ok(None)
     }
@@ -83,11 +117,8 @@ impl UStaticMeshComponent {
         let Some(field) = fields.iter().find(|f| f.name == name) else {
             return Ok(None);
         };
-        if field.data.len() != 4 || field.types[0] != "ObjectProperty" {
-            return Err(format!("Invalid {name} object reference"));
-        }
-        FArchive::new(field.data)
-            .i32(name)
+        field
+            .object_index()
             .map(Some)
             .map_err(|e| format!("{name} index failed: {e}"))
     }

@@ -1,0 +1,42 @@
+// Evaluate the isotropic GGX normal distribution for a perceptual roughness.
+float DistributionGGX(float nh, float roughness)
+{
+    float a=roughness*roughness;
+    float a2=a*a;
+    float d=nh*nh*(a2-1)+1;
+    return a2/max(3.14159265*d*d,1e-10);
+}
+
+// Account for correlated masking and shadowing of visible microfacets.
+float VisibilitySmith(float nv, float nl, float roughness)
+{
+    float a=roughness*roughness;
+    float a2=a*a;
+    float v=nl*sqrt(nv*nv*(1-a2)+a2);
+    float l=nv*sqrt(nl*nl*(1-a2)+a2);
+    return 0.5/max(v+l,1e-5);
+}
+
+// Evaluate a dielectric or metallic surface under a distant light.
+float3 ShadeSurface(float3 n,float3 v,float3 light,float3 baseColor,float roughness,float metal,float visibility)
+{
+    float3 l=normalize(light);
+    float3 h=normalize(v+l);
+    float nl=saturate(dot(n,l));
+    float nv=saturate(dot(n,v));
+    float nh=saturate(dot(n,h));
+    float3 f0=lerp(0.04,baseColor,metal);
+    float3 fresnel=f0+(1-f0)*pow(1-saturate(dot(v,h)),5.0);
+    float r=clamp(roughness,0.045,1.0);
+    float3 specular=fresnel*DistributionGGX(nh,r)*VisibilitySmith(nv,nl,r);
+    float3 diffuse=(1-metal)*baseColor*(1-fresnel)/3.14159265;
+    float3 sky=float3(0.16,0.19,0.23)*(0.75+0.25*n.y);
+    return ((specular+diffuse)*nl*3.2*visibility+sky*lerp(baseColor,f0,metal))*length(light);
+}
+
+// Convert bounded linear channels into the swap chain's display encoding.
+float3 LinearToDisplay(float3 value)
+{
+    float3 x=saturate(value);
+    return lerp(x*12.92,1.055*pow(x,1.0/2.4)-0.055,step(0.0031308,x));
+}

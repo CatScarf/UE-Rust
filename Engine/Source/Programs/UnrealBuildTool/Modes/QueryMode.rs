@@ -200,12 +200,27 @@ fn world(path: &Path, name: &str) -> crate::Outcome<()> {
         let scene =
             FStaticMeshScene::load(mode, &world, &registry.assets, |name| mounts.resolve(name))
                 .map_err(|e| format!("{mode:?} view failed: {e}"))?;
+        let resolved = scene
+            .components
+            .iter()
+            .flatten()
+            .filter(|c| c.surface.as_ref().is_some_and(Result::is_ok))
+            .count();
         eprintln!(
-            "{mode:?}: {} components, {} triangles, unresolved {:?}",
+            "{mode:?}: {} components, {} triangles, {resolved} resolved materials, unresolved {:?}",
             scene.components.iter().flatten().count(),
             scene.triangles(),
             scene.unresolved
         );
+        let mut unsupported = std::collections::BTreeSet::new();
+        for mesh in scene.components.iter().flatten() {
+            if let (Some(name), Some(Err(reason))) = (&mesh.material, &mesh.surface) {
+                unsupported.insert((name, reason));
+            }
+        }
+        for (material, reason) in unsupported {
+            eprintln!("Material {material}: {reason}");
+        }
     }
     for (a, &t) in world.actors.iter().zip(&world.transforms) {
         let bounds = a.editor.as_ref().map(|b| b.world_box(t));
@@ -223,6 +238,29 @@ fn properties(path: &Path) -> crate::Outcome<()> {
     use core_uobject::{package::FPackage, property::FPropertyTag};
     let bytes = std::fs::read(path).map_err(|e| format!("Package read failed: {e}"))?;
     let package = FPackage::read(&bytes).map_err(|e| format!("Header failed: {e}"))?;
+    for export in package.exports.iter().filter(|e| e.asset) {
+        let class = package
+            .object(export.class)
+            .map_err(|e| format!("Asset class failed: {e}"))?;
+        if class == "StaticMesh" && package.summary.ue5 >= 1012 {
+            let slots = ue_engine::static_material::FStaticMaterial::read(&bytes, &package)
+                .map_err(|e| format!("Material slots failed: {e}"))?;
+            eprintln!("Static materials {slots:?}");
+        }
+        if class == "Material" {
+            let inputs =
+                ue_engine::material_input::FMaterialInputs::evaluate(&bytes, &package, &[]);
+            eprintln!("Surface {inputs:?}");
+        }
+        if class == "MaterialInstanceConstant" {
+            let material = ue_engine::materials::UMaterialInstance::read(&bytes, &package)
+                .map_err(|e| format!("Material inspection failed: {e}"))?;
+            eprintln!("Parent {:?}", material.parent);
+            for p in &material.parameters {
+                eprintln!("  {:?} = {:?}", p.info, p.value);
+            }
+        }
+    }
     let body = ue_engine::body::UBodySetup::read(&bytes, &package)
         .map_err(|e| format!("Collision failed: {e}"))?;
     eprintln!(

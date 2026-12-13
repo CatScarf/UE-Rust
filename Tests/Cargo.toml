@@ -7,6 +7,7 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+material-editor = { path = "../Engine/Source/Editor/MaterialEditor" }
 game-project-generation = { path = "../Engine/Source/Editor/GameProjectGeneration" }
 ue-engine = { path = "../Engine/Source/Runtime/Engine" }
 asset-registry = { path = "../Engine/Source/Runtime/AssetRegistry" }
@@ -21,13 +22,8 @@ level-editor = { path = "../Engine/Source/Editor/LevelEditor" }
 ubt = { path = "../Engine/Source/Programs/UnrealBuildTool" }
 
 [[test]]
-name = "unit"
-path = "unit/main.rs"
-harness = false
-
-[[test]]
-name = "integration"
-path = "integration/main.rs"
+name = "fast"
+path = "fast.rs"
 harness = false
 
 [[test]]

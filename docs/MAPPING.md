@@ -47,5 +47,10 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Private/Framework/MultiBox/SToolBarButtonBlock.cpp` | Same path with `.rs` extension | Toolbar button drawing on SCanvas | Original vector icons, hover and menu affordances. |
 | `Runtime/Engine/Classes/Engine/EngineBaseTypes.h` | Matching Rust stem under Classes/Engine | EViewModeIndex | Supported display modes use the native numeric indices. |
 | `Editor/ContentBrowser/Private/{HistoryManager,SPathView,SAssetView}.cpp` | Matching Rust stems under ContentBrowser/Private | Path navigation and asset filtering | SContentBrowser coordinates the path tree, visits, search and tile grid. |
+| `Runtime/RenderAssets/{Private/Materials/MaterialInstance.cpp,Public/Materials/MaterialParameters.h}` | Matching Rust stems under RenderAssets | RenderAssets crate | Child-first parameter resolution, native identity and typed override arrays. |
+| `Runtime/Engine/Private/Materials/MaterialExpressionIO.cpp` | Same path with `.rs` extension | Engine input resolution | Tagged graph references, direct parameter links and scalar or linear color constants. |
+| `Runtime/Engine/Classes/Engine/StaticMesh.h` | Matching Rust stem in Classes/Engine | FStaticMaterial | Slot names, interface imports and component overrides. |
+| `Editor/MaterialEditor/Private/{MaterialInstanceEditor,SMaterialEditorViewport}.cpp` | Matching Rust stems in MaterialEditor/Private | MaterialEditor crate | Docked material inspection, local adjustments and preview light. |
+| `Engine/Shaders/Private/{BRDF,MaterialTemplate}.ush` | Same virtual shader paths | Shader includes | Original Rust-engine HLSL for GGX shading and the material preview sphere. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

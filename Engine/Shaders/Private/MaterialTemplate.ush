@@ -1,0 +1,17 @@
+#include "BRDF.ush"
+
+// Intersect an orthographic ray with a unit sphere in preview coordinates.
+float3 MaterialPreview(float2 offset,float2 halfSize,float4 surface,float4 illumination)
+{
+    float2 p=offset*float2(1,-1)/(0.86*min(halfSize.x,halfSize.y));
+    float radius2=dot(p,p);
+    float3 backdrop=lerp(float3(0.12,0.13,0.15),float3(0.35,0.39,0.44),saturate(p.y*0.5+0.5));
+    if(radius2>1)
+    {
+        float2 q=(p-float2(0,-1))*float2(1,9);
+        return backdrop*(1-0.68*exp(-dot(q,q)*2));
+    }
+    float3 normal=float3(p,sqrt(1-radius2));
+    float3 linearColor=ShadeSurface(normal,float3(0,0,1),illumination.xyz,saturate(surface.rgb),surface.w,saturate(illumination.w),1.0);
+    return LinearToDisplay(linearColor);
+}

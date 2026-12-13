@@ -298,6 +298,39 @@ impl SDetailsView<'_> {
                         FG,
                     );
                 }
+                if let Some(path) = &mesh.material {
+                    ui.draw.text(
+                        x + 16,
+                        y + 465,
+                        path.rsplit('/').next().unwrap_or(path),
+                        14,
+                        FG,
+                    );
+                    if let Some(surface) = &mesh.surface {
+                        match surface {
+                            Ok(m) => ui.draw.text(
+                                x + 16,
+                                y + 487,
+                                format!(
+                                    "Roughness {:.3}    Metallic {:.3}",
+                                    m.roughness, m.metallic
+                                ),
+                                13,
+                                0x8ce0d5,
+                            ),
+                            Err(message) => {
+                                ui.draw.text(x + 16, y + 487, "UV checker", 13, 0xe9b457);
+                                ui.draw.text(
+                                    x + 16,
+                                    y + 508,
+                                    message.rsplit(": ").next().unwrap_or(message),
+                                    13,
+                                    MUTED,
+                                );
+                            }
+                        }
+                    }
+                }
             } else {
                 ui.draw
                     .text(x + 16, y + 252, "No supported geometry", 14, MUTED);

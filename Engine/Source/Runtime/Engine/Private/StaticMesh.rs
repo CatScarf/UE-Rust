@@ -1,4 +1,8 @@
 use crate::{body::UBodySetup, component::UStaticMeshComponent, partition::UWorldPartition};
+use crate::{
+    material_input::{FMaterialGraph, FMaterialInputs},
+    static_material::FStaticMaterial,
+};
 use asset_registry::FAssetData;
 pub use mesh_description::FMeshDescription;
 use std::{array, collections::BTreeMap, fs, path::PathBuf};
@@ -14,12 +18,12 @@ pub enum EMeshView {
 
 enum Geometry {
     Collision(UBodySetup),
-    Source(FMeshDescription),
+    Source(FMeshDescription, Vec<FStaticMaterial>),
 }
 
 impl Geometry {
     /// Decode the single local source model supported by the mesh inspector.
-    fn source(bytes: &[u8]) -> Result<Self, String> {
+    fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
         let buffers = core_uobject::trailer::FPackageTrailer::local_payloads(bytes)
             .map_err(|e| format!("Source lookup failed: {e}"))?;
         let [buffer] = buffers.as_slice() else {
@@ -31,8 +35,10 @@ impl Geometry {
         let raw = buffer
             .decompress(256 << 20)
             .map_err(|e| format!("Source decompression failed: {e}"))?;
+        let slots = FStaticMaterial::read(bytes, package)
+            .map_err(|e| format!("Material bindings failed: {e}"))?;
         FMeshDescription::read(&raw)
-            .map(Self::Source)
+            .map(|mesh| Self::Source(mesh, slots))
             .map_err(|e| format!("MeshDescription failed: {e}"))
     }
 }
@@ -40,6 +46,8 @@ impl Geometry {
 pub struct FStaticMeshInstance {
     pub uv0: Vec<[[f32; 2]; 3]>,
     pub slots: Vec<String>,
+    pub material: Option<String>,
+    pub surface: Option<Result<FMaterialInputs, String>>,
     pub package: String,
     pub center: [f32; 3],
     pub size: [f32; 3],
@@ -85,6 +93,8 @@ impl FStaticMeshInstance {
             center,
             size,
             faces,
+            material: None,
+            surface: None,
             uv0: mesh.uv0.clone(),
             slots: mesh.materials.clone(),
         })
@@ -129,6 +139,8 @@ impl FStaticMeshInstance {
             center,
             size,
             faces,
+            material: None,
+            surface: None,
             uv0: Vec::new(),
             slots: Vec::new(),
         }))
@@ -150,6 +162,7 @@ impl FStaticMeshScene {
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
         let mut cache = BTreeMap::new();
+        let mut materials = BTreeMap::new();
         let mut components = Vec::new();
         let mut unresolved = Vec::new();
         for (i, a) in world.actors.iter().enumerate() {
@@ -162,12 +175,13 @@ impl FStaticMeshScene {
                 .get(i)
                 .and_then(|&j| assets.get(j))
                 .ok_or("Missing actor package")?;
-            let Some(name) = UStaticMeshComponent::mesh_package(&source.path, a.guid)
+            let Some(component) = UStaticMeshComponent::read(&source.path, a.guid)
                 .map_err(|e| format!("Actor {} failed: {e}", a.label))?
             else {
                 unresolved.push(a.label.clone());
                 continue;
             };
+            let name = component.mesh;
             if !cache.contains_key(&name) {
                 let path = resolve(&name).map_err(|e| format!("Failed to locate {name}: {e}"))?;
                 let body = if let Some(path) = path {
@@ -198,7 +212,7 @@ impl FStaticMeshScene {
                                 Some(Geometry::Collision(body))
                             }
                         }
-                        EMeshView::Source => match Geometry::source(&bytes) {
+                        EMeshView::Source => match Geometry::source(&bytes, &package) {
                             Ok(model) => Some(model),
                             Err(e) => {
                                 unresolved.push(format!("{name}: {e}"));
@@ -218,8 +232,25 @@ impl FStaticMeshScene {
             let transform = world.transforms.get(i).ok_or("Missing actor transform")?;
             components[i] = match model {
                 Geometry::Collision(body) => FStaticMeshInstance::build(name, body, *transform),
-                Geometry::Source(mesh) => {
-                    FStaticMeshInstance::source(name, mesh, *transform).map(Some)
+                Geometry::Source(mesh, slots) => {
+                    let mut instance = FStaticMeshInstance::source(name, mesh, *transform)
+                        .map_err(|e| format!("Source transform failed: {e}"))?;
+                    if let [group] = mesh.materials.as_slice()
+                        && let Some(material) =
+                            FStaticMaterial::resolve(slots, &component.overrides, group)
+                    {
+                        let surface = materials.entry(material.to_owned()).or_insert_with(|| {
+                            let path = resolve(material)
+                                .map_err(|e| format!("Material lookup failed: {e}"))?
+                                .ok_or_else(|| format!("Missing material {material}"))?;
+                            FMaterialGraph::load(&path, &resolve)
+                                .map_err(|e| format!("{material} failed: {e}"))?
+                                .surface
+                        });
+                        instance.material = Some(material.into());
+                        instance.surface = Some(surface.clone());
+                    }
+                    Ok(Some(instance))
                 }
             }
             .map_err(|e| format!("{} geometry failed: {e}", a.label))?;

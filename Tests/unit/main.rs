@@ -1,4 +1,5 @@
 mod collision;
+mod material;
 mod mesh;
 use std::time::{Duration, Instant};
 use ubt::{Mode, Suite, Target, audit, test_mode};
@@ -13,7 +14,7 @@ fn check(name: &str, run: impl FnOnce()) -> Result<(), String> {
 }
 
 /// Exercise CLI validation, source policy and exact timing boundaries.
-fn main() -> Result<(), String> {
+pub fn run() -> Result<(), String> {
     let parse = |args: &str| {
         Mode::parse(
             &args
@@ -148,6 +149,11 @@ fn main() -> Result<(), String> {
     check("collision surfaces", collision::shapes)
         .map_err(|e| format!("Collision geometry: {e}"))?;
     check("compressed payload", mesh::compressed).map_err(|e| format!("Compressed buffer: {e}"))?;
+    check("material parameters", material::parameters)
+        .map_err(|e| format!("Material overrides failed: {e}"))?;
+    check("native material graph", material::graph)
+        .map_err(|e| format!("Material graph failed: {e}"))?;
+    check("material input", material::inputs).map_err(|e| format!("Material links failed: {e}"))?;
     check("mesh description", mesh::description).map_err(|e| format!("Mesh description: {e}"))?;
     check("template packs", collision::packs).map_err(|e| format!("Content roots: {e}"))?;
     check("time limits", || {

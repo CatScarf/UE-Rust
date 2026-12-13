@@ -201,6 +201,7 @@ dependencies = [
  "asset-registry",
  "content-browser",
  "game-project-generation",
+ "material-editor",
  "property-editor",
  "scene-outliner",
  "slate",
@@ -221,6 +222,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "material-editor"
+version = "0.1.0"
+dependencies = [
+ "slate",
+ "slate-core",
+ "ue-engine",
+]
 
 [[package]]
 name = "memchr"
@@ -319,6 +329,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "render-assets"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "ue-core",
 ]
 
 [[package]]
@@ -579,6 +597,7 @@ dependencies = [
  "asset-registry",
  "core-uobject",
  "mesh-description",
+ "render-assets",
  "ue-core",
 ]
 
@@ -598,6 +617,7 @@ dependencies = [
  "core-uobject",
  "game-project-generation",
  "level-editor",
+ "material-editor",
  "png",
  "slate-core",
  "slate-rhi-renderer",

@@ -52,10 +52,16 @@ pub fn run() -> Result<(), String> {
         .panel(1920, 1080, Panel::Content)
         .ok_or("Missing Content dock")?;
     let tiles = |e: &SLevelEditor| {
+        let frame = e.paint(1920, 1080, Point { x: 250, y: 900 });
         (0..8)
-            .filter_map(|i| match hit(e, 250 + i * 147, 900) {
-                Some(Action::Asset(j)) => Some(j),
-                _ => None,
+            .filter_map(|i| {
+                match frame.at(Point {
+                    x: 250 + i * 147,
+                    y: 900,
+                }) {
+                    Some(Action::Asset(j)) => Some(j),
+                    _ => None,
+                }
             })
             .collect::<Vec<_>>()
     };

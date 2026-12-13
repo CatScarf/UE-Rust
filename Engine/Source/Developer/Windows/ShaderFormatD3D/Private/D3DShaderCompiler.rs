@@ -37,8 +37,12 @@ pub fn compile(root: &Path) -> Result<(), String> {
             .map_err(|e| format!("Failed to resolve scene pass: {e}"))?;
         let common = resolve(root, "/Engine/Private/RayTracing/RayTracingCommon.ush")
             .map_err(|e| format!("Invalid common include: {e}"))?;
+        let material = resolve(root, "/Engine/Private/MaterialTemplate.ush")
+            .map_err(|e| format!("Material include failed: {e}"))?;
+        let brdf = resolve(root, "/Engine/Private/BRDF.ush")
+            .map_err(|e| format!("BRDF include failed: {e}"))?;
         let output = shader.output(root);
-        if !stale(&output, &[&source, &common, &dxc])
+        if !stale(&output, &[&source, &common, &material, &brdf, &dxc])
             .map_err(|e| format!("Failed to check {}: {e}", shader.entry))?
         {
             continue;

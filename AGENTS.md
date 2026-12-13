@@ -28,9 +28,12 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
   - **Native RHI & Platform**: Implement UE 6's `ApplicationCore` (`FWindowsApplication`/`FWindowsWindow`) directly over Win32, and implement `RHI` (`FDynamicRHI`) with native `D3D12RHI` (Direct3D 12 COM) and `VulkanRHI` directly over thin OS/GPU API bindings.
   - **Native UE Shader Architecture**: Implement UE 6's shader architecture and compilation pipeline in-house (`Engine/Shaders/` `.usf`/`.ush` HLSL shaders, `RenderCore`/`ShaderCore`, `ShaderCompilerCommon`, `ShaderFormatD3D`/DXC, `FGlobalShader`, `FShaderMap`, `FVertexFactory`, shader parameter bindings) compatible with UE shader conventions.
   - **Direct UE 6 Asset Compatibility**: Directly support native UE 6 asset, package, project, and config formats (`.uasset`, `.umap`, `.uexp`, `.ubulk`, `.uproject`, `.uplugin`, `AssetRegistry`, `.ini`, `FPackageFileSummary`/`FNameMap`/`FObjectImport`/`FObjectExport`/`FArchive`, and IoStore/Zen `.utoc`/`.ucas` where applicable) for both loading and saving. Do not invent custom substitute asset formats instead of native UE 6 compatibility.
-- **Permitted External Dependencies**:
-  - Thin low-level OS and graphics API bindings (such as `windows` for Win32/DXGI/Direct3D 12 and raw Vulkan FFI bindings such as `ash`).
-  - Libraries that are already third-party in upstream UE 6 (`Engine/Source/ThirdParty`, such as DXC/DirectXShaderCompiler, zlib, FreeType, HarfBuzz, libpng, libjpeg, SPIR-V tooling) plus lightweight logging (`tracing`).
+- **Zero CDN & Cargo-Native Out-of-the-Box Distribution**:
+  - Do not build or depend on a UE-style external binary CDN (`Setup.bat` / `GitDependencies`) and do not bloat the Git repository with vendored prebuilt C/C++ third-party binaries.
+  - Keep the repository lean so any developer with a standard Rust/Cargo toolchain can clone and directly build and run UE-Rust with strong compile and runtime performance.
+- **Permitted External Dependencies (Prefer crates.io)**:
+  - Thin low-level OS and graphics API bindings from crates.io (such as `windows` for Win32/DXGI/Direct3D 12 and raw Vulkan FFI bindings such as `ash`).
+  - For libraries that are already third-party in upstream UE 6 (`Engine/Source/ThirdParty`, such as compression, image codecs, hashing, font shaping/rasterization, DXC/SPIR-V tooling), prefer lightweight, high-performance crates.io Rust alternatives over vendored binary SDKs or external CDN downloads, plus `tracing` for timestamped logging.
   - All Epic-authored modules (`Core`, `CoreUObject`, `ApplicationCore`, `RHI`, `D3D12RHI`, `VulkanRHI`, `RenderCore`, `ShaderCore`, `SlateCore`, `Slate`, `SlateRHIRenderer`, `Renderer`, `Engine`, `Chaos`, `UnrealEd`, etc.) must be rewritten in-house in Rust.
 - **No Stubs or Fake Implementations**:
   - Do not commit empty placeholder files, skeletal structs with unimplemented methods, `todo!()`, `unimplemented!()`, hardcoded outputs, or mock-only logic.
@@ -73,7 +76,7 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 
 - **Pre-Commit Review**: Inspect `git status`, `git diff`, and untracked files before every commit. Never blindly batch-commit unreviewed changes.
 - **Artifact Hygiene**: Never commit build outputs, caches, or temporary files (`target/`, `Binaries/`, `Intermediate/`, `Saved/`, `DerivedDataCache/`, logs, crash dumps, temporary archives, or scratch probes). Update `.gitignore` whenever new generated artifact patterns appear.
-- **Large Files**: Files exceeding 1 MB are allowed when legitimately required by the project (such as reference textures, fonts, or visual baselines), while keeping generated and temporary artifacts excluded.
+- **Lean Git & Large Files**: Keep the Git repository lean without vendoring large prebuilt third-party binaries or requiring an external CDN. Legitimate project files exceeding 1 MB are allowed only when genuinely required (such as compact reference fixtures or baselines), while keeping generated and temporary artifacts excluded.
 - **20-Minute Commit Cadence**:
   - Naturally commit and push verified incremental progress roughly every 20 minutes of active work without running a self-timer or polling loop. Immediately begin the next development round after pushing.
   - **Quality Gate**: Never commit broken builds, formatting errors, Clippy warnings, or failing tests just to meet the 20-minute window. Break large tasks into small, compilable, test-passing increments.

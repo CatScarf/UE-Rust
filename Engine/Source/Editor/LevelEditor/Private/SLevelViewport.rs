@@ -59,8 +59,8 @@ impl ELevelViewportType {
 pub struct Camera {
     pub game_view: bool,
     pub realtime: bool,
-    pub last_grid: bool,
-    pub last_mesh_edges: bool,
+    pub flags: ue_engine::FEngineShowFlags,
+    pub last_flags: ue_engine::FEngineShowFlags,
     pub widget: super::widget::FWidget,
     pub controller: editor_viewport::FEditorCameraController,
     pub offset: [f32; 3],
@@ -75,11 +75,9 @@ pub struct Camera {
     pub tilt: f32,
     pub zoom: f32,
     pub fov_angle: f32,
-    pub grid: bool,
     pub alignment: super::grid_alignment::UGridAlignmentSubsystem,
     pub mode: ue_engine::EViewModeIndex,
     pub buffer: ue_engine::ESceneTextureId,
-    pub mesh_edges: bool,
 }
 
 impl Default for Camera {
@@ -100,14 +98,12 @@ impl Default for Camera {
             tilt: 0.44,
             zoom: 1.,
             fov_angle: 90.,
-            grid: true,
             game_view: false,
             realtime: false,
-            last_grid: false,
-            last_mesh_edges: false,
+            flags: ue_engine::FEngineShowFlags::new(true),
+            last_flags: ue_engine::FEngineShowFlags::new(false),
             alignment: Default::default(),
             mode: Default::default(),
-            mesh_edges: false,
             buffer: Default::default(),
         }
     }
@@ -121,8 +117,7 @@ impl Camera {
         {
             return;
         }
-        std::mem::swap(&mut self.grid, &mut self.last_grid);
-        std::mem::swap(&mut self.mesh_edges, &mut self.last_mesh_edges);
+        std::mem::swap(&mut self.flags, &mut self.last_flags);
         self.game_view = enable;
     }
 
@@ -146,12 +141,13 @@ impl Camera {
                 *value += d;
             }
         }
-        view.grid = self.grid;
+        view.grid = self.flags.grid;
+        view.fog = self.flags.fog;
         view.grid_transform = self.alignment.offset();
         view.grid_size = self.widget.increments[0];
         view.mode = self.mode;
         view.buffer = self.buffer;
-        view.mesh_edges = self.mesh_edges;
+        view.mesh_edges = self.flags.mesh_edges;
         view.selected = selected.filter(|_| !self.game_view);
         view
     }
@@ -382,7 +378,7 @@ impl super::SLevelEditor {
 
     /// Paint distant sprites first so the closest actor owns overlapping hit regions.
     pub(super) fn paint_sprites(&self, ui: &mut Canvas, rect: Rect) {
-        if self.camera.game_view {
+        if self.camera.game_view || !self.camera.flags.billboard_sprites {
             return;
         }
         let view = self.camera.view(rect, self.selected);

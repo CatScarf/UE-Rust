@@ -74,6 +74,9 @@ pub enum Action {
     Grid,
     GameView,
     ToggleRealtime,
+    Fog,
+    Vignette,
+    BillboardSprites,
     ViewMode(ue_engine::EViewModeIndex),
     VisualizeBuffer(ue_engine::ESceneTextureId),
     Widget(EWidgetMode),
@@ -538,12 +541,11 @@ impl SLevelEditor {
         let projection = self.camera.projection;
         self.camera = Camera {
             projection,
-            grid: self.camera.grid,
             game_view: self.camera.game_view,
             realtime: self.camera.realtime,
             fov_angle: self.camera.fov_angle,
-            last_grid: self.camera.last_grid,
-            last_mesh_edges: self.camera.last_mesh_edges,
+            flags: self.camera.flags,
+            last_flags: self.camera.last_flags,
             alignment: self.camera.alignment,
             mode: self.camera.mode,
             buffer: self.camera.buffer,
@@ -551,7 +553,6 @@ impl SLevelEditor {
             widget: self.camera.widget,
             fixed_exposure: self.camera.fixed_exposure,
             ev100: self.camera.ev100,
-            mesh_edges: self.camera.mesh_edges,
             ..Default::default()
         };
         if projection == ELevelViewportType::Perspective
@@ -1203,7 +1204,10 @@ impl SLevelEditor {
                 }
             }
             Action::ResetView => self.reset_view(),
-            Action::Grid => self.camera.grid = !self.camera.grid,
+            Action::Grid => self.camera.flags.grid ^= true,
+            Action::Fog => self.camera.flags.fog ^= true,
+            Action::Vignette => self.camera.flags.vignette ^= true,
+            Action::BillboardSprites => self.camera.flags.billboard_sprites ^= true,
             Action::ViewMode(mode) => self.camera.mode = mode,
             Action::VisualizeBuffer(channel) => {
                 self.camera.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
@@ -1264,7 +1268,7 @@ impl SLevelEditor {
                 self.camera.ev100 = (self.camera.ev100 + f32::from(delta) * 0.5).clamp(-10., 20.);
                 self.menu = open.filter(|&m| m == 10);
             }
-            Action::MeshEdges => self.camera.mesh_edges = !self.camera.mesh_edges,
+            Action::MeshEdges => self.camera.flags.mesh_edges ^= true,
             Action::New => {
                 self.restore();
                 self.world = UWorld::basic();
@@ -1828,6 +1832,9 @@ impl SLevelEditor {
     /// Apply the viewport EV100 override with the default lens attenuation.
     fn view_settings(&self) -> ue_engine::FPostProcessSettings {
         let mut settings = self.post_process;
+        if !self.camera.flags.vignette {
+            settings.vignette_intensity = 0.;
+        }
         if self.camera.fixed_exposure {
             settings.auto_exposure_bias = -self.camera.ev100;
         }
@@ -1859,6 +1866,9 @@ impl SLevelEditor {
             ["viewmode", "lit"] => Action::ViewMode(EViewModeIndex::Lit),
             ["viewmode", "unlit"] => Action::ViewMode(EViewModeIndex::Unlit),
             ["viewmode", "lightingonly"] => Action::ViewMode(EViewModeIndex::LightingOnly),
+            ["show", "vignette"] => Action::Vignette,
+            ["show", "fog"] => Action::Fog,
+            ["show", "billboardsprites"] => Action::BillboardSprites,
             ["show", "grid"] => Action::Grid,
             ["show", "meshedges"] => Action::MeshEdges,
             ["select", "none"] => Action::SelectNone,

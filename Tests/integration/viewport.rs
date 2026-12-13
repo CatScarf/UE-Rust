@@ -38,6 +38,19 @@ pub fn run() -> Result<(), String> {
         );
     }
     let mut editor = SLevelEditor::new("Headless".into());
+    for flag in [Action::Fog, Action::Vignette, Action::BillboardSprites] {
+        camera_entry(&mut editor, Action::Menu(8)).map_err(|e| format!("Open show flags: {e}"))?;
+        camera_entry(&mut editor, flag).map_err(|e| format!("Change show flags: {e}"))?;
+    }
+    let flags = editor.view(1920, 1080);
+    assert!(!flags.fog);
+    assert_eq!(flags.post_process.vignette_intensity, 0.);
+    editor.execute(Action::GameView);
+    let gameplay = editor.view(1920, 1080);
+    assert!(gameplay.fog);
+    assert_eq!(gameplay.post_process.vignette_intensity, 0.4);
+    editor.execute(Action::GameView);
+    assert!(!editor.view(1920, 1080).fog);
     editor.execute(Action::Toggle(0));
     let location = [61., -79., 100.];
     editor.world.actors[1].location = location;

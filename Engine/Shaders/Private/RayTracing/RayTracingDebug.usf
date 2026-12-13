@@ -101,8 +101,12 @@ float FilmChannel(uint table,float value)
 }
 
 // Encode lit scene colors without changing inspection passes or Slate.
-float3 FilmDisplay(uint table,float3 color)
+float3 FilmDisplay(uint table,float3 color,float2 pixel)
 {
+    float3 lens=Scene[table+32].xyz;
+    float2 radial=(pixel-lens.xy)*lens.z;
+    float cosSquared=rcp(1.0+dot(radial,radial));
+    color*=cosSquared*cosSquared;
     // Linear sRGB D65 to ACEScg D60 and back with chromatic adaptation.
     const float3x3 working=float3x3(0.613098,0.339523,0.047379,0.070194,0.916354,0.013452,0.020616,0.109570,0.869814);
     const float3x3 display=float3x3(1.705051,-0.621792,-0.083259,-0.130257,1.140805,-0.010548,-0.024003,-0.128969,1.152972);
@@ -172,7 +176,7 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
     uint fog=skyStart+skyRows;
     uint environmentRows=(uint)Scene[first].w;
     uint film=fog+environmentRows;
-    uint lights=film+32;
+    uint lights=film+33;
     bool hasFog=environmentRows%9!=0;
     bool hasSkyLight=environmentRows>=9;
     first=lights+2*lightCount;
@@ -217,7 +221,7 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
         {
             float3 background=AtmosphereView(skyStart,skyRows,ray);
             if(hasFog) background=HeightFog(background,fog,ray.z,depth);
-            return FilmDisplay(film,background);
+            return FilmDisplay(film,background,pixel);
         }
         if(!parallel) return Sky(ray);
         return float3(0.12,0.12,0.12);
@@ -306,7 +310,7 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
             color+=DirectSurface(normal,-ray,sun,base,roughness,metallic)*energy;
         }
         if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
-        float3 display=FilmDisplay(film,color);
+        float3 display=FilmDisplay(film,color,pixel);
         return lerp(display,ink,outline);
     }
     float3 light = normalize(float3(-0.85,-0.35,1.0));

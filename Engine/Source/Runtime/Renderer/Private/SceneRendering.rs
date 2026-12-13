@@ -59,7 +59,7 @@ impl FSceneRenderer {
         });
         let sky_rows =
             usize::from(atmosphere.is_some()) * (2 + 2 * FSkyAtmosphereSceneProxy::SAMPLES);
-        let fog = world.partition.as_ref().and_then(|p| {
+        let fog = world.partition.as_ref().filter(|_| view.fog).and_then(|p| {
             let layer = p
                 .fogs
                 .iter()
@@ -91,6 +91,7 @@ impl FSceneRenderer {
         );
         let mut offset = film.len()
             + bins.row_count()
+            + 1
             + usize::from(draw_grid) * 3
             + sh_rows
             + fog_rows
@@ -191,6 +192,19 @@ impl FSceneRenderer {
         for [r, g, b, a] in film {
             data.push([r, g, b], a);
         }
+        let rect = view.rect;
+        let half = [rect.width() as f32 * 0.5, rect.height() as f32 * 0.5];
+        let radius = half[0].hypot(half[1]).max(1.);
+        let scale =
+            view.post_process.vignette_intensity.max(0.) * std::f32::consts::SQRT_2 / radius;
+        data.push(
+            [
+                rect.min.x as f32 + half[0],
+                rect.min.y as f32 + half[1],
+                scale,
+            ],
+            0.,
+        );
         for light in lights {
             data.push(light.direction, f32::from(light.cast_shadows));
             let mut energy = light.irradiance();

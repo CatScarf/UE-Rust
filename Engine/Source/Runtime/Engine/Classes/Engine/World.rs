@@ -37,6 +37,9 @@ pub mod mesh;
 pub mod partition;
 #[path = "../../Private/Scene.rs"]
 mod scene;
+#[path = "../../Public/ShowFlags.rs"]
+mod show_flags;
+pub use show_flags::FEngineShowFlags;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;
 pub use scene::FPostProcessSettings;

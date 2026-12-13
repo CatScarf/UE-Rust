@@ -674,7 +674,7 @@ impl SLevelEditor {
                 Icon::Grid,
                 "Grid",
                 Action::Grid,
-                self.camera.grid,
+                self.camera.flags.grid,
             );
             tool(ui, right - 49, 32, Icon::Expand, "", Action::Preview, false);
         }
@@ -966,6 +966,51 @@ impl SLevelEditor {
             self.view_menu(ui, anchor, n == 26);
             return;
         }
+        if n == 8 {
+            let flags = self.camera.flags;
+            let mut entries = Vec::new();
+            if self.session.is_some() {
+                for (label, command, mode) in [
+                    ("Source Mesh", Action::SourceMesh, EMeshView::Source),
+                    ("Simple Collision", Action::Collision, EMeshView::Collision),
+                ] {
+                    entries.push(SMenuEntryBlock {
+                        label: label.to_owned(),
+                        command,
+                        kind: Entry::RadioButton(
+                            self.world.geometry.as_ref().is_some_and(|s| s.mode == mode),
+                        ),
+                        submenu: None,
+                    });
+                }
+            }
+            for (key, label, command, on) in [
+                ("FogSF", "Fog", Action::Fog, flags.fog),
+                ("GridSF", "Grid", Action::Grid, flags.grid),
+                (
+                    "MeshEdgesSF",
+                    "Mesh Edges",
+                    Action::MeshEdges,
+                    flags.mesh_edges,
+                ),
+                (
+                    "BillboardSpritesSF",
+                    "Billboard Sprites",
+                    Action::BillboardSprites,
+                    flags.billboard_sprites,
+                ),
+                ("VignetteSF", "Vignette", Action::Vignette, flags.vignette),
+            ] {
+                entries.push(SMenuEntryBlock {
+                    label: FText::localized("UnrealEd", key, label).to_owned(),
+                    command,
+                    kind: Entry::ToggleButton(on),
+                    submenu: None,
+                });
+            }
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            return;
+        }
         if n == 25 {
             let label = FText::localized(
                 "UnrealEdViewportToolbar",
@@ -1089,13 +1134,7 @@ impl SLevelEditor {
                 ("Reset Layout", Action::ResetLayout),
                 ("Reset View", Action::ResetView),
             ],
-            8 if self.session.is_some() => &[
-                ("Source Mesh", Action::SourceMesh),
-                ("Simple Collision", Action::Collision),
-                ("Grid", Action::Grid),
-                ("Mesh Edges", Action::MeshEdges),
-            ],
-            _ => &[("Grid", Action::Grid), ("Mesh Edges", Action::MeshEdges)],
+            _ => return,
         };
         ui.hit(ui.draw.bounds, Action::Dismiss);
         let (start, count) = self.actor_menu(ui.draw.bounds.height());
@@ -1135,13 +1174,7 @@ impl SLevelEditor {
                 _ => label,
             };
             let top = y + 4 + i as i32 * 27;
-            ui.button(
-                Rect::new(x + 4, top, x + 201, top + 27),
-                label,
-                cmd,
-                (cmd == Action::MeshEdges && self.camera.mesh_edges)
-                    || (cmd == Action::Grid && self.camera.grid),
-            );
+            ui.button(Rect::new(x + 4, top, x + 201, top + 27), label, cmd, false);
         };
         if n == 5 {
             for (i, a) in self.world.actors.iter().skip(start).take(count).enumerate() {

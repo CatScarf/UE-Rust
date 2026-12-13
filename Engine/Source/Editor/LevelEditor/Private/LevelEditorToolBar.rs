@@ -535,14 +535,26 @@ impl SLevelEditor {
             true,
             false,
         );
-        let speed = format!("{:.2}", self.camera_speed());
-        bar.button(
-            Some(Icon::CameraSpeed),
-            speed.trim_end_matches('0').trim_end_matches('.'),
-            Some(Action::Menu(15)),
-            true,
-            false,
-        );
+        if self.camera.projection == ELevelViewportType::Perspective {
+            bar.styled_button(
+                slate::EToolBarBlock::Raised,
+                Some(Icon::CameraSpeed),
+                &self.camera_speed_label(),
+                Some(Action::Menu(15)),
+                true,
+                false,
+            );
+            if self.camera.speed.low_speed_warning() {
+                bar.styled_button(
+                    slate::EToolBarBlock::Warning,
+                    Some(Icon::CameraSpeedReset),
+                    "",
+                    Some(Action::SpeedReset),
+                    false,
+                    false,
+                );
+            }
+        }
         bar.button(
             Some(self.view_icon()),
             self.view_label(),
@@ -583,6 +595,16 @@ impl SLevelEditor {
         );
         bar.button(Some(Icon::Panels), "", Some(Action::Sidebar), false, false);
         bar
+    }
+
+    /// Show finer increments at and below normal flight speed.
+    fn camera_speed_label(&self) -> String {
+        let speed = self.camera_speed();
+        let precision = if speed > 1. { 1 } else { 3 };
+        format!("{speed:.precision$}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
     }
 
     /// Preserve command state and the source toolbar order in the overflow list.
@@ -756,13 +778,15 @@ impl SLevelEditor {
                 );
             }
         }
-        if right >= 1270 || (self.world.partition.is_none() && right >= 610) {
+        if self.camera.projection == ELevelViewportType::Perspective
+            && (right >= 1270 || (self.world.partition.is_none() && right >= 610))
+        {
             tool(
                 ui,
                 right - 225,
                 94,
                 Icon::Camera,
-                &format!("{:.2}", self.camera_speed()),
+                &self.camera_speed_label(),
                 Action::Menu(15),
                 self.menu == Some(15),
             );
@@ -781,56 +805,69 @@ impl SLevelEditor {
         }
     }
 
-    pub(super) const SPEED_TRACK: i32 = 180;
-
-    /// Draw camera speed controls using the same range as the wheel and flight controller.
-    fn speed_popup(&self, ui: &mut Canvas, x: i32, y: i32) {
+    /// Arrange the speed entry and its wrapped help text below the camera command.
+    fn speed_popup(&self, ui: &mut Canvas, mut anchor: slate::SMenuAnchor) {
+        let ns = "UnrealEdViewportToolbar";
+        let label = FText::localized(ns, "CameraSpeedWidgetLabel", "Speed");
+        let help = FText::localized(
+            ns,
+            "CameraSpeedSliderDescription",
+            "Hold either mouse button and use the scroll wheel to adjust the speed on the fly.",
+        );
+        let font = FSlateFontInfo::NORMAL;
+        let (width, line, _) = ui.transform.measure(label, font).unwrap_or((40, 16, 0));
+        let wrap = 260.min((ui.draw.bounds.width() - 32).max(1));
+        let lines = slate::FSlateTextBlockLayout::wrap(help, wrap, ui.transform, font);
+        let height = slate::FToolBarStyle::VIEWPORT.row_height();
+        if anchor.placement == slate::EMenuPlacement::BelowAnchor {
+            anchor.placement = slate::EMenuPlacement::ComboBoxRight;
+        }
+        let panel = anchor.arrange(
+            ui.draw.bounds,
+            wrap + 32,
+            height + 16 + line * lines.len() as i32,
+        );
         ui.hit(ui.draw.bounds, Action::Dismiss);
-        ui.draw
-            .rounded(Rect::new(x, y, x + 208, y + 92), Style::DROPDOWN, 5);
-        ui.draw.text(
-            x + 12,
-            y + 21,
-            format!("Camera Speed   {:.3}", self.camera_speed()),
-            14,
-            FG,
-        );
-        let left = x + 14;
-        let thumb =
-            left + (self.camera.speed.relative_ui() * Self::SPEED_TRACK as f32).round() as i32;
-        ui.draw.fill(
-            Rect::new(left, y + 38, left + Self::SPEED_TRACK, y + 41),
-            Style::INPUT,
-        );
-        ui.draw
-            .fill(Rect::new(left, y + 38, thumb, y + 41), slate::ACCENT);
-        ui.draw.rounded(
-            Rect::new(thumb - 4, y + 31, thumb + 5, y + 48),
-            Style::FOREGROUND,
-            3,
-        );
-        ui.hit(
-            Rect::new(left - 5, y + 27, left + Self::SPEED_TRACK + 6, y + 53),
-            Action::SpeedSlider(left),
-        );
-        ui.button(
-            Rect::new(x + 8, y + 56, x + 47, y + 84),
-            "−",
-            Action::SpeedStep(-1),
-            false,
-        );
-        ui.button(
-            Rect::new(x + 51, y + 56, x + 157, y + 84),
-            "Reset",
-            Action::SpeedReset,
-            false,
-        );
-        ui.button(
-            Rect::new(x + 161, y + 56, x + 200, y + 84),
-            "+",
-            Action::SpeedStep(1),
-            false,
-        );
+        ui.draw.rounded(panel, Style::DROPDOWN, 4);
+        let x = panel.min.x + 24;
+        let y = panel.min.y + 4;
+        let row = Rect::new(x, y, panel.max.x - 4, y + height);
+        let mut entry = Slot::fill(1);
+        entry.padding = FMargin::symmetric(4, 0);
+        let slots =
+            SHorizontalBox::on_arrange_children(row, &[Slot::auto(width + 4, height), entry]);
+        ui.label(slots[0], label, font, 0xffffff);
+        let field = slots[1];
+        ui.draw.rounded(field, Style::INPUT, 3);
+        let mut fill = field;
+        fill.max.x =
+            field.min.x + (self.camera.speed.relative_ui() * field.width() as f32).round() as i32;
+        if fill.width() > 0 {
+            ui.draw.rounded(fill, Style::PRIMARY, 3);
+        }
+        let speed = self.camera_speed();
+        let digits = [0.1, 1., 10.]
+            .iter()
+            .filter(|&&limit| speed <= limit)
+            .count();
+        let value = format!("{speed:.digits$}");
+        let value = if digits > 0 {
+            value.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            &value
+        };
+        ui.label(FMargin::symmetric(4, 0).inset(field), value, font, FG);
+        ui.hit(field, Action::SpeedSlider);
+        let mut top = row.max.y + 4;
+        for text in lines {
+            ui.label(
+                Rect::new(x, top, panel.max.x - 8, top + line),
+                text,
+                font,
+                slate::MUTED,
+            );
+            top += line;
+        }
     }
 
     /// Follow the active shading command when drawing either viewport toolbar.
@@ -1385,7 +1422,7 @@ impl SLevelEditor {
             return;
         }
         if n == 15 {
-            self.speed_popup(ui, left(208), top);
+            self.speed_popup(ui, anchor);
             return;
         }
         let (x, y) = (left(205), top);

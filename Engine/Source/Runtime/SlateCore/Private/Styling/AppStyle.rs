@@ -502,6 +502,11 @@ impl FAppStyle {
                 16,
             ),
             (
+                "ViewportToolbar.CameraSpeedReset",
+                "Editor/Slate/Starship/Common/CameraSpeedReset_16.svg",
+                16,
+            ),
+            (
                 "ViewportToolbar.CameraSpeed",
                 "Editor/Slate/Starship/Common/CameraSpeed_16.svg",
                 16,

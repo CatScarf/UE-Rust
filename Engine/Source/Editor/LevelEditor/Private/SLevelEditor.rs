@@ -99,9 +99,8 @@ pub enum Action {
     ClearBookmark(usize),
     CompactBookmarks,
     ClearAllBookmarks,
-    SpeedSlider(i32),
+    SpeedSlider,
     SpeedReset,
-    SpeedStep(i8),
     ExposureStep(i8),
     MeshEdges,
     Orbit,
@@ -1235,13 +1234,9 @@ impl SLevelEditor {
                 self.camera.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
                 self.camera.buffer = channel;
             }
-            Action::SpeedSlider(_) => self.menu = open,
+            Action::SpeedSlider => self.menu = open,
             Action::SpeedReset => {
                 self.camera.speed = Default::default();
-                self.menu = open;
-            }
-            Action::SpeedStep(n) => {
-                self.flight_speed(f32::from(n));
                 self.menu = open;
             }
             Action::SortOutliner(column) => {
@@ -1427,10 +1422,11 @@ impl SLevelEditor {
     }
 
     /// Track a captured speed slider, including drags beyond either endpoint.
-    pub fn slide_speed(&mut self, left: i32, x: i32) {
-        self.camera
-            .speed
-            .set_relative_ui((x - left) as f32 / Self::SPEED_TRACK as f32);
+    pub fn slide_speed(&mut self, width: i32, dx: i32) {
+        if dx != 0 {
+            let fraction = self.camera.speed.relative_ui() + dx as f32 / width.max(100) as f32;
+            self.camera.speed.set_relative_ui(fraction);
+        }
     }
 
     /// Clear held keys and residual motion on drag cancellation.

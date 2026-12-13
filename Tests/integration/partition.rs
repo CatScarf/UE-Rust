@@ -194,6 +194,36 @@ pub fn run() -> Result<(), String> {
         assert!(canvas.at(rect.min) == Some(action));
     }
     assert!(canvas.anchor(Action::Menu(27)).is_none());
+    assert!(canvas.anchor(Action::SpeedReset).is_none());
+    let origin = ue_core::FIntPoint { x: 0, y: 0 };
+    editor.flight_speed(-43.);
+    assert!(
+        editor
+            .paint(1920, 1080, origin)
+            .anchor(Action::SpeedReset)
+            .is_none()
+    );
+    editor.flight_speed(-1.);
+    let slow = editor.paint(1920, 1080, origin);
+    let reset = slow
+        .anchor(Action::SpeedReset)
+        .ok_or("Missing low speed warning")?;
+    assert!(slow.at(reset.min) == Some(Action::SpeedReset));
+    editor.execute(Action::Projection(level_editor::ELevelViewportType::Top));
+    let ortho = editor.paint(1920, 1080, origin);
+    assert!(ortho.anchor(Action::Menu(15)).is_none());
+    assert!(ortho.anchor(Action::SpeedReset).is_none());
+    editor.execute(Action::Projection(
+        level_editor::ELevelViewportType::Perspective,
+    ));
+    editor.execute(Action::SpeedReset);
+    assert_eq!(editor.camera_speed(), 1.);
+    assert!(
+        editor
+            .paint(1920, 1080, origin)
+            .anchor(Action::SpeedReset)
+            .is_none()
+    );
     let narrow = editor.paint(800, 720, ue_core::FIntPoint { x: 0, y: 0 });
     let expand = narrow
         .anchor(Action::Menu(27))

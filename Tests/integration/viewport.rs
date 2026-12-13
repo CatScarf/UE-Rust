@@ -193,16 +193,20 @@ fn flight() -> Result<(), String> {
     editor.flight_speed(1.);
     assert!((editor.camera_speed() - 1.1).abs() < 0.0001);
     editor.execute(Action::Menu(15));
-    let p = Point {
-        x: editor.view(1920, 1080).rect.max.x - 120,
-        y: 175,
-    };
-    let Some(Action::SpeedSlider(left)) = editor.paint(1920, 1080, p).at(p) else {
-        return Err("Missing speed slider".into());
-    };
-    editor.slide_speed(left, left - 10);
+    let frame = editor.paint(1920, 1080, Point { x: 0, y: 0 });
+    let field = frame
+        .anchor(Action::SpeedSlider)
+        .ok_or("Missing speed entry")?;
+    assert!(frame.at(field.min) == Some(Action::SpeedSlider));
+    let width = field.width().max(100);
+    editor.slide_speed(width, 0);
+    assert_eq!(editor.camera_speed(), 1.1);
+    editor.slide_speed(width, -width);
     assert_eq!(editor.camera_speed(), 0.33);
-    editor.slide_speed(left, left + 200);
+    editor.slide_speed(width * 2, width);
+    let halfway = 0.33 + (32. - 0.33) * (1. - 0.5_f32.cbrt());
+    assert!((editor.camera_speed() - halfway).abs() < 0.00001);
+    editor.slide_speed(width, width);
     assert_eq!(editor.camera_speed(), 32.);
     editor.execute(Action::SpeedReset);
     assert_eq!(editor.camera_speed(), 1.);

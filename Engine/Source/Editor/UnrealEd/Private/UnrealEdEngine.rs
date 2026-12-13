@@ -400,7 +400,7 @@ impl EditorWindow {
                             | Action::Axis(_)
                             | Action::Scrub(..)
                             | Action::ScrollBar(_)
-                            | Action::SpeedSlider(_)
+                            | Action::SpeedSlider
                     )
                 ) {
                     window
@@ -439,9 +439,11 @@ impl EditorWindow {
                             self.editor
                                 .begin_panel_scroll(&self.canvas, panel, self.pointer);
                     }
-                    Some(Action::SpeedSlider(left)) => {
-                        self.slider = Some(left);
-                        self.editor.slide_speed(left, x);
+                    Some(Action::SpeedSlider) => {
+                        self.slider = self
+                            .canvas
+                            .anchor(Action::SpeedSlider)
+                            .map(|field| field.width());
                     }
                     Some(
                         axis @ (Action::ScreenDrag
@@ -504,8 +506,8 @@ impl EditorWindow {
                 let dy = y - self.pointer.y;
                 if let Some(grab) = self.scroll_grab {
                     self.editor.drag_panel_scroll(&self.canvas, y, grab);
-                } else if let Some(left) = self.slider {
-                    self.editor.slide_speed(left, x);
+                } else if let Some(width) = self.slider {
+                    self.editor.slide_speed(width, dx);
                 } else if let Some(mode) = self.navigation {
                     self.update_flight();
                     self.editor

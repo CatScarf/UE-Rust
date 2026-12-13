@@ -4,6 +4,8 @@ pub mod actor_folder;
 pub mod billboard;
 #[path = "../../Private/Components/DirectionalLightComponent.rs"]
 pub mod directional_light;
+#[path = "../../Public/MaterialCompiler.rs"]
+pub mod material_compiler;
 #[path = "../../Private/Materials/MaterialExpressionIO.rs"]
 pub mod material_input;
 #[path = "StaticMesh.rs"]

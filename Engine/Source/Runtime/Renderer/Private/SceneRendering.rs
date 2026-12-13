@@ -49,10 +49,47 @@ impl FSceneRenderer {
             data.push(p.inputs.base_color, p.inputs.roughness);
             data.push(p.light.map(|v| v * p.exposure), p.inputs.metallic);
         }
-        data.push([lights.len() as f32, 0., 0.], 0.);
+        let mut ordered = Vec::new();
+        let preview_start = if let Some(program) = view.preview_program.as_deref() {
+            let start = offset;
+            offset += 1 + program.instructions.len() + program.textures.len();
+            if offset > 16_777_216 {
+                return Err("Preview exceeds shader addressing".into());
+            }
+            ordered.push((start, program));
+            start as f32
+        } else {
+            0.
+        };
+        data.push([lights.len() as f32, preview_start, 0.], 0.);
         for light in lights {
             data.push(light.direction, f32::from(light.cast_shadows));
             data.push(light.irradiance(), 0.);
+        }
+        let mut programs = std::collections::BTreeMap::new();
+        if view.surface_override.is_none()
+            && let Some(scene) = &world.geometry
+        {
+            for (i, _) in visible.clone() {
+                let Some(program) = scene
+                    .components
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .and_then(|c| c.resource()?.program.as_deref())
+                else {
+                    continue;
+                };
+                let key = std::ptr::from_ref(program);
+                if let std::collections::btree_map::Entry::Vacant(slot) = programs.entry(key) {
+                    let start = offset;
+                    offset += 1 + program.instructions.len() + program.textures.len();
+                    if offset > 16_777_216 {
+                        return Err("Material upload exceeds shader addressing".into());
+                    }
+                    slot.insert(start);
+                    ordered.push((start, program));
+                }
+            }
         }
         for (i, actor) in visible.clone() {
             data.push(actor.location, f32::from(view.selected == Some(i)));
@@ -85,23 +122,45 @@ impl FSceneRenderer {
                 [offset as f32, rows as f32, stride as f32],
                 f32::from(view.mesh_edges),
             );
-            let surface = view.surface_override.or_else(|| {
-                world
-                    .geometry
-                    .as_ref()
-                    .and_then(|s| s.components[i].as_ref())
-                    .and_then(|c| c.surface.as_ref())
-                    .and_then(|r| r.as_ref().ok())
-                    .copied()
-            });
-            if let Some(m) = surface {
+            let resource = world
+                .geometry
+                .as_ref()
+                .and_then(|s| s.components[i].as_ref())
+                .and_then(|c| c.resource());
+            if let Some(m) = view.surface_override.or_else(|| resource.map(|r| r.inputs)) {
+                let address = if view.surface_override.is_some() {
+                    preview_start
+                } else if let Some(program) = resource.and_then(|r| r.program.as_deref()) {
+                    *programs
+                        .get(&std::ptr::from_ref(program))
+                        .ok_or("Missing compiled material address")? as f32
+                } else {
+                    0.
+                };
                 data.push(m.base_color, m.roughness);
-                data.push([m.metallic, 0., 0.], 1.);
+                data.push([m.metallic, address, 0.], 1.);
             } else {
                 data.push([0.; 3], 0.);
                 data.push([0.; 3], 0.);
             }
             offset += rows;
+        }
+        for (start, program) in ordered {
+            let count = program.instructions.len();
+            if count > 64 || program.color >= count {
+                return Err("Invalid material register count".into());
+            }
+            data.push(
+                [
+                    count as f32,
+                    program.color as f32,
+                    (start + 1 + count) as f32,
+                ],
+                0.,
+            );
+            for &[a, b, c, d] in program.instructions.iter().chain(&program.textures) {
+                data.push([a, b, c], d);
+            }
         }
         if let Some(scene) = &world.geometry {
             for (i, _) in visible {

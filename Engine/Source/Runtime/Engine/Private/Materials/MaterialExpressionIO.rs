@@ -45,7 +45,7 @@ impl FExpressionInput {
     }
 
     /// Decode the shared package reference, output selector and channel mask.
-    fn header(ar: &mut FArchive<'_>) -> Result<Self, String> {
+    pub(crate) fn header(ar: &mut FArchive<'_>) -> Result<Self, String> {
         let expression = ar
             .i32("expression")
             .map_err(|e| format!("Expression index failed: {e}"))?;
@@ -68,7 +68,7 @@ impl FExpressionInput {
     }
 
     /// Follow only the selected static branch and reject cycles in local graph wiring.
-    fn routed(
+    pub(crate) fn routed(
         &self,
         bytes: &[u8],
         package: &FPackage,
@@ -158,7 +158,7 @@ impl FExpressionInput {
     }
 
     /// Resolve the selected parameter link against child-first material instances.
-    fn evaluate(
+    pub(crate) fn evaluate(
         &self,
         bytes: &[u8],
         package: &FPackage,
@@ -239,6 +239,15 @@ impl FMaterialInputs {
             roughness: 0.5,
             metallic: 0.,
         };
+        let fields = Self::fields(bytes, package).map_err(|e| format!("Graph data failed: {e}"))?;
+        Self::evaluate_fields(bytes, package, instances, fields, &mut output)
+    }
+
+    /// Load the editor-only input tags shared by uniform and varying graph evaluation.
+    pub(crate) fn fields<'a>(
+        bytes: &'a [u8],
+        package: &FPackage,
+    ) -> Result<Vec<FPropertyTag<'a>>, String> {
         let asset = package
             .exports
             .iter()
@@ -261,6 +270,17 @@ impl FMaterialInputs {
             .ok_or("Invalid material graph export")?;
         let fields = FPropertyTag::read(bytes, package, export)
             .map_err(|e| format!("Material input tags failed: {e}"))?;
+        Ok(fields)
+    }
+
+    /// Apply supported constant and parameter links to an opaque surface.
+    fn evaluate_fields(
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &[UMaterialInstance],
+        fields: Vec<FPropertyTag<'_>>,
+        output: &mut Self,
+    ) -> Result<Self, String> {
         let mut connected = false;
         for f in fields {
             let kind = f.name.as_str();
@@ -293,14 +313,52 @@ impl FMaterialInputs {
         if !connected {
             return Err("No supported base color connection".into());
         }
-        Ok(output)
+        Ok(*output)
+    }
+}
+
+#[derive(Clone)]
+pub struct FMaterialResource {
+    pub inputs: FMaterialInputs,
+    pub program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
+}
+
+impl FMaterialResource {
+    /// Resolve a uniform surface or compile its position-dependent color expression.
+    pub fn build(
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &[UMaterialInstance],
+        resolve: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<Self, String> {
+        match FMaterialInputs::evaluate(bytes, package, instances) {
+            Ok(inputs) => Ok(Self {
+                inputs,
+                program: None,
+            }),
+            Err(uniform_error) => {
+                let program = crate::material_compiler::FMaterialCompiler::compile(
+                    bytes, package, instances, resolve,
+                )
+                .map_err(|e| format!("{uniform_error}. Pixel evaluation failed: {e}"))?;
+                let inputs = FMaterialInputs {
+                    base_color: [0.; 3],
+                    roughness: program.roughness,
+                    metallic: program.metallic,
+                };
+                Ok(Self {
+                    inputs,
+                    program: Some(std::sync::Arc::new(program)),
+                })
+            }
+        }
     }
 }
 
 pub struct FMaterialGraph {
     pub layers: Vec<String>,
     pub instances: Vec<UMaterialInstance>,
-    pub surface: Result<FMaterialInputs, String>,
+    pub surface: Result<FMaterialResource, String>,
 }
 
 impl FMaterialGraph {
@@ -335,7 +393,7 @@ impl FMaterialGraph {
                 .object(asset.class)
                 .map_err(|e| format!("Asset class failed: {e}"))?;
             if class == "Material" {
-                let surface = FMaterialInputs::evaluate(&bytes, &package, &instances)
+                let surface = FMaterialResource::build(&bytes, &package, &instances, &resolve)
                     .map_err(|e| format!("Graph {name} failed: {e}"));
                 return Ok(Self {
                     layers,

@@ -243,13 +243,23 @@ fn world(path: &Path, name: &str) -> crate::Outcome<()> {
             .components
             .iter()
             .flatten()
-            .filter(|c| c.surface.as_ref().is_some_and(Result::is_ok))
+            .filter(|c| c.resource().is_some())
             .count();
         eprintln!(
             "{mode:?}: {} components, {} triangles, {resolved} resolved materials, unresolved {:?}",
             scene.components.iter().flatten().count(),
             scene.triangles(),
             scene.unresolved
+        );
+        let varying = scene
+            .components
+            .iter()
+            .flatten()
+            .filter_map(|c| c.resource()?.program.as_ref());
+        eprintln!(
+            "{} varying surfaces, up to {} instructions",
+            varying.clone().count(),
+            varying.map(|p| p.instructions.len()).max().unwrap_or(0)
         );
         let mut unsupported = std::collections::BTreeSet::new();
         for mesh in scene.components.iter().flatten() {
@@ -345,6 +355,7 @@ fn properties(path: &Path) -> crate::Outcome<()> {
             .map_err(|e| format!("Class of {} failed: {e}", export.name))?;
         eprintln!("{} {} script {:?}", class, export.name, export.script);
         if package.summary.ue5 < 1010
+            && !class.starts_with("MaterialExpression")
             && !matches!(
                 class,
                 "BodySetup" | "Texture2D" | "StaticMesh" | "StaticMeshDescriptionBulkData"
@@ -382,6 +393,15 @@ fn properties(path: &Path) -> crate::Outcome<()> {
                 }
             }
             let value = match field.types[0].as_str() {
+                "StructProperty"
+                    if field.types.get(1).is_some_and(|v| v == "Guid")
+                        && field.data.len() == 16 =>
+                {
+                    format!(
+                        "{:x?}",
+                        data.guid().map_err(|e| format!("GUID failed: {e}"))?
+                    )
+                }
                 "NameProperty" if field.data.len() == 8 => package
                     .names
                     .resolve(&mut data)
@@ -391,8 +411,18 @@ fn properties(path: &Path) -> crate::Outcome<()> {
                         t == "ExpressionInput" || t.ends_with("MaterialInput")
                     }) && field.data.len() >= 36 =>
                 {
-                    describe_pin(&package, &field.data[..36])
-                        .map_err(|e| format!("{} link failed: {e}", field.name))?
+                    let mut description = describe_pin(&package, &field.data[..36])
+                        .map_err(|e| format!("{} link failed: {e}", field.name))?;
+                    if field.data.len() >= 44 && field.data[36..40] == 1i32.to_le_bytes() {
+                        let values = field.data[40..]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|v| f32::from_le_bytes(*v))
+                            .collect::<Vec<_>>();
+                        description = format!("Constant {values:?}");
+                    }
+                    description
                 }
                 "FloatProperty" if field.data.len() == 4 => format!(
                     "{}",

@@ -10,15 +10,21 @@ pub struct SMaterialEditorViewport {
 impl SMaterialEditorViewport {
     /// Fit the preview below the tab and keep space for the adjustment controls.
     pub fn bounds(panel: Rect) -> Option<Rect> {
-        let height = (panel.height() - 363).min(275);
+        let compact = panel.height() < 490;
+        let height = if compact {
+            panel.height() - 276
+        } else {
+            (panel.height() - 363).min(275)
+        };
+        let top = panel.min.y + if compact { 98 } else { 68 };
         if height < 90 || panel.width() < 230 {
             return None;
         }
         Some(Rect::new(
             panel.min.x + 9,
-            panel.min.y + 68,
+            top,
             panel.max.x - 9,
-            panel.min.y + 68 + height,
+            top + height,
         ))
     }
 

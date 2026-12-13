@@ -833,6 +833,7 @@ impl SLevelEditor {
             && let Some(panel) = self.panel(width, height, Panel::Details)
         {
             scene.material_preview = editor.scene(panel);
+            scene.preview_program = editor.program().cloned();
             if self
                 .world
                 .geometry

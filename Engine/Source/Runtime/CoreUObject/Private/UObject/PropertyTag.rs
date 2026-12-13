@@ -257,10 +257,12 @@ impl<'a> FPropertyTag<'a> {
             let class = package
                 .object(export.class)
                 .map_err(|e| format!("Legacy class failed: {e}"))?;
-            if !matches!(
-                class,
-                "BodySetup" | "Texture2D" | "StaticMesh" | "StaticMeshDescriptionBulkData"
-            ) {
+            if !class.starts_with("MaterialExpression")
+                && !matches!(
+                    class,
+                    "BodySetup" | "Texture2D" | "StaticMesh" | "StaticMeshDescriptionBulkData"
+                )
+            {
                 return Err(format!("No script range for {class} at version {version}"));
             }
             let end = export

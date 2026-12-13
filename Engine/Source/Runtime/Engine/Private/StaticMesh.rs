@@ -1,6 +1,6 @@
 use crate::{body::UBodySetup, component::UStaticMeshComponent, partition::UWorldPartition};
 use crate::{
-    material_input::{FMaterialGraph, FMaterialInputs},
+    material_input::{FMaterialGraph, FMaterialResource},
     static_material::FStaticMaterial,
 };
 use asset_registry::FAssetData;
@@ -47,7 +47,7 @@ pub struct FStaticMeshInstance {
     pub uv0: Vec<[[f32; 2]; 3]>,
     pub slots: Vec<String>,
     pub material: Option<String>,
-    pub surface: Option<Result<FMaterialInputs, String>>,
+    pub surface: Option<Result<FMaterialResource, String>>,
     pub package: String,
     pub center: [f32; 3],
     pub size: [f32; 3],
@@ -56,6 +56,11 @@ pub struct FStaticMeshInstance {
 }
 
 impl FStaticMeshInstance {
+    /// Retrieve a resolved material without discarding the diagnostic on unsupported slots.
+    pub fn resource(&self) -> Option<&FMaterialResource> {
+        self.surface.as_ref()?.as_ref().ok()
+    }
+
     /// Transform source vertices while retaining UV seams at triangle corners.
     pub fn source(package: String, mesh: &FMeshDescription, t: FTransform) -> Result<Self, String> {
         if mesh.triangles.is_empty()
@@ -246,9 +251,9 @@ impl FStaticMeshScene {
                             let path = resolve(material)
                                 .map_err(|e| format!("Material lookup failed: {e}"))?
                                 .ok_or_else(|| format!("Missing material {material}"))?;
-                            FMaterialGraph::load(&path, &resolve)
-                                .map_err(|e| format!("{material} failed: {e}"))?
-                                .surface
+                            let graph = FMaterialGraph::load(&path, &resolve)
+                                .map_err(|e| format!("{material} failed: {e}"))?;
+                            graph.surface
                         });
                         instance.material = Some(material.into());
                         instance.surface = Some(surface.clone());

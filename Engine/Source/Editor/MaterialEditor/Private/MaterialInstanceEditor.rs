@@ -16,6 +16,7 @@ pub enum MaterialAction {
     Metallic(i32),
     Meshes,
     Reset,
+    Parameters(bool),
     Layer(usize),
 }
 
@@ -25,16 +26,30 @@ pub struct FMaterialInstanceEditor {
     inputs: Option<FMaterialInputs>,
     layer: usize,
     meshes: bool,
+    parameters: bool,
 }
 
 impl FMaterialInstanceEditor {
+    /// Bind uniform properties alongside an optional per-pixel color program.
+    fn inputs(graph: &FMaterialGraph) -> Option<FMaterialInputs> {
+        graph.surface.as_ref().ok().map(|r| r.inputs)
+    }
+
+    /// Share the selected graph with the preview and temporary mesh override.
+    pub fn program(
+        &self,
+    ) -> Option<&std::sync::Arc<ue_engine::material_compiler::FMaterialProgram>> {
+        self.graph.surface.as_ref().ok()?.program.as_ref()
+    }
+
     /// Start a non-destructive material preview from the resolved native graph.
     pub fn new(graph: FMaterialGraph) -> Self {
-        let inputs = graph.surface.as_ref().ok().copied();
+        let inputs = Self::inputs(&graph);
         Self {
             graph,
             inputs,
             meshes: false,
+            parameters: false,
             layer: 0,
             viewport: Default::default(),
         }
@@ -47,12 +62,16 @@ impl FMaterialInstanceEditor {
 
     /// Return a D3D12 preview only for graphs with supported surface inputs.
     pub fn scene(&self, panel: Rect) -> Option<ue_engine::FMaterialPreview> {
+        if self.parameters && panel.height() < 490 {
+            return None;
+        }
         self.viewport.scene(panel, self.inputs?)
     }
 
     /// Keep temporary surface overrides and light controls local to this editor.
     pub fn execute(&mut self, action: MaterialAction) {
         match action {
+            MaterialAction::Parameters(show) => self.parameters = show,
             MaterialAction::Layer(n) if n < self.graph.instances.len() => self.layer = n,
             MaterialAction::Layer(_) => {}
             MaterialAction::Light(delta) => {
@@ -75,7 +94,7 @@ impl FMaterialInstanceEditor {
             MaterialAction::Meshes => self.meshes = !self.meshes,
             MaterialAction::Reset => {
                 self.meshes = false;
-                self.inputs = self.graph.surface.as_ref().ok().copied();
+                self.inputs = Self::inputs(&self.graph);
                 self.viewport = Default::default();
             }
         }
@@ -115,15 +134,39 @@ impl FMaterialInstanceEditor {
         ui.icon(x + 21, y + 49, Icon::Light, 0x87d0a1);
         ui.draw.text(x + 39, y + 55, label, 16, 0xefefef);
         let mut top = y + 68;
+        let compact = panel.height() < 490;
+        if compact && self.inputs.is_some() && SMaterialEditorViewport::bounds(panel).is_some() {
+            let center = (x + right) / 2;
+            ui.button(
+                Rect::new(x + 9, top, center - 1, top + 24),
+                "Preview",
+                command(MaterialAction::Parameters(false)),
+                !self.parameters,
+            );
+            ui.button(
+                Rect::new(center + 1, top, right - 9, top + 24),
+                "Parameters",
+                command(MaterialAction::Parameters(true)),
+                self.parameters,
+            );
+            top += 30;
+            if self.parameters {
+                self.properties(ui, panel, top, command);
+                ui.draw.set_clip(saved);
+                return;
+            }
+        }
         if let Some(scene) = self.scene(panel) {
             ui.draw.viewport(scene.rect);
             top = scene.rect.max.y + 6;
             let p = scene.inputs;
             ui.draw.fill(Rect::new(x, top, right, top + 27), HEADER);
-            ui.draw.text(x + 12, top + 19, "Preview", 14, FG);
+            if !source || panel.width() >= 335 {
+                ui.draw.text(x + 12, top + 19, "Preview", 14, FG);
+            }
             if source {
                 ui.tool(
-                    Rect::new(right - 245, top, right - 94, top + 26),
+                    Rect::new((right - 245).max(x + 4), top, right - 94, top + 26),
                     Icon::Box,
                     "Try on Meshes",
                     command(MaterialAction::Meshes),
@@ -140,21 +183,31 @@ impl FMaterialInstanceEditor {
                 false,
             );
             top += 32;
-            ui.draw.rounded(
-                Rect::new(x + 14, top + 2, x + 35, top + 22),
-                Self::swatch(p.base_color),
-                3,
-            );
-            ui.draw.text(
-                x + 44,
-                top + 17,
-                format!(
-                    "Linear RGB    {:.3}    {:.3}    {:.3}",
-                    p.base_color[0], p.base_color[1], p.base_color[2]
-                ),
-                13,
-                FG,
-            );
+            if let Some(program) = self.program() {
+                ui.draw.text(
+                    x + 14,
+                    top + 17,
+                    format!("Base Color    {} instructions", program.instructions.len()),
+                    13,
+                    FG,
+                );
+            } else {
+                ui.draw.rounded(
+                    Rect::new(x + 14, top + 2, x + 35, top + 22),
+                    Self::swatch(p.base_color),
+                    3,
+                );
+                ui.draw.text(
+                    x + 44,
+                    top + 17,
+                    format!(
+                        "Linear RGB    {:.3}    {:.3}    {:.3}",
+                        p.base_color[0], p.base_color[1], p.base_color[2]
+                    ),
+                    13,
+                    FG,
+                );
+            }
             top += 28;
             let light = self.viewport.azimuth;
             let ev = self.viewport.exposure as f32 * 0.25;
@@ -205,7 +258,9 @@ impl FMaterialInstanceEditor {
                 );
                 top += 26;
             }
-        } else if let Err(reason) = &self.graph.surface {
+        } else if self.inputs.is_none()
+            && let Err(reason) = &self.graph.surface
+        {
             ui.draw
                 .text(x + 12, top + 18, "Preview unavailable", 14, 0xefac56);
             let detail = reason.rsplit(": ").next().unwrap_or(reason);
@@ -221,7 +276,9 @@ impl FMaterialInstanceEditor {
             );
             top += 30;
         }
-        self.properties(ui, panel, top + 2, command);
+        if !compact || self.inputs.is_none() || SMaterialEditorViewport::bounds(panel).is_none() {
+            self.properties(ui, panel, top + 2, command);
+        }
         ui.draw.set_clip(saved);
     }
 
@@ -280,6 +337,7 @@ impl FMaterialInstanceEditor {
                 break;
             }
             ui.draw.text(x + 14, y + 15, &parameter.info.name, 13, FG);
+            let narrow = panel.width() < 365;
             let value = match &parameter.value {
                 Value::Scalar(v) => format!("{v:.4}"),
                 Value::Vector([r, g, b, a]) => {
@@ -288,9 +346,19 @@ impl FMaterialInstanceEditor {
                         Self::swatch([*r, *g, *b]),
                         3,
                     );
-                    format!("{r:.3}  {g:.3}  {b:.3}  {a:.3}")
+                    if narrow {
+                        format!("#{:06X}", Self::swatch([*r, *g, *b]))
+                    } else {
+                        format!("{r:.3}  {g:.3}  {b:.3}  {a:.3}")
+                    }
                 }
-                Value::StaticSwitch(v) => format!("Static switch    {v}"),
+                Value::StaticSwitch(v) => {
+                    if narrow {
+                        v.to_string()
+                    } else {
+                        format!("Static switch    {v}")
+                    }
+                }
                 Value::Texture(path) => path.as_deref().unwrap_or("None").to_owned(),
             };
             ui.draw.text(x + 194, y + 15, value, 13, FG);

@@ -9,8 +9,9 @@ pub struct FMaterialPreview {
     pub exposure: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct FSceneView {
+    pub preview_program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
     pub surface_override: Option<crate::material_input::FMaterialInputs>,
     pub material_preview: Option<FMaterialPreview>,
     pub rect: FIntRect,
@@ -38,6 +39,7 @@ impl FSceneView {
             (rect.min.y + rect.max.y) as f32 * 0.5 + 55.,
         ];
         Self {
+            preview_program: None,
             surface_override: None,
             material_preview: None,
             rect,

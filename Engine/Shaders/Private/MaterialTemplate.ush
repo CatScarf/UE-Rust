@@ -1,7 +1,7 @@
 #include "BRDF.ush"
 
 // Intersect an orthographic ray with a unit sphere in preview coordinates.
-float3 MaterialPreview(float2 offset,float2 halfSize,float4 surface,float4 illumination)
+float3 MaterialPreview(float2 offset,float2 halfSize,float4 surface,float4 illumination,uint program)
 {
     float2 p=offset*float2(1,-1)/(0.86*min(halfSize.x,halfSize.y));
     float radius2=dot(p,p);
@@ -12,6 +12,7 @@ float3 MaterialPreview(float2 offset,float2 halfSize,float4 surface,float4 illum
         return backdrop*(1-0.68*exp(-dot(q,q)*2));
     }
     float3 normal=float3(p,sqrt(1-radius2));
+    if(program!=0) surface.rgb=MaterialColor(program,normal*100.0,normal);
     float3 linearColor=ShadeSurface(normal,float3(0,0,1),illumination.xyz,saturate(surface.rgb),surface.w,saturate(illumination.w),1.0);
     return LinearToDisplay(linearColor);
 }

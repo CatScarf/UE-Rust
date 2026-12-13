@@ -350,12 +350,22 @@ impl SDetailsView<'_> {
                     );
                     if let Some(surface) = &mesh.surface {
                         match surface {
+                            Ok(m) if m.program.is_some() => ui.draw.text(
+                                x + 16,
+                                y + 487,
+                                format!(
+                                    "{} material instructions",
+                                    m.program.as_ref().map_or(0, |p| p.instructions.len())
+                                ),
+                                13,
+                                0x8ce0d5,
+                            ),
                             Ok(m) => ui.draw.text(
                                 x + 16,
                                 y + 487,
                                 format!(
                                     "Roughness {:.3}    Metallic {:.3}",
-                                    m.roughness, m.metallic
+                                    m.inputs.roughness, m.inputs.metallic
                                 ),
                                 13,
                                 0x8ce0d5,

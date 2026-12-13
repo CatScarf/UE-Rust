@@ -184,6 +184,9 @@ pub fn graph() {
             "MaterialInstanceConstant",
             "MaterialExpressionStaticSwitchParameter",
             "MaterialExpressionReroute",
+            "MaterialExpressionWorldPosition",
+            "MaterialExpressionDivide",
+            "MaterialExpressionLinearInterpolate",
         ]
         .iter()
         .map(|name| FObjectImport {
@@ -312,6 +315,65 @@ pub fn graph() {
     assert!(
         FMaterialInputs::evaluate(&bytes, &package, &[active]).is_err_and(|e| e.contains("cycle"))
     );
+    use ue_engine::material_compiler::FMaterialCompiler;
+    let deny_import = |_: &str| Err("Unexpected package import".to_owned());
+    assert!(
+        FMaterialCompiler::compile(
+            &bytes,
+            &package,
+            &[UMaterialInstance {
+                parent: None,
+                parameters: vec![FMaterialOverride {
+                    info: FMaterialParameterInfo {
+                        name: "Paint".into(),
+                        association: "GlobalParameter".into(),
+                        index: -1
+                    },
+                    value: Value::StaticSwitch(true)
+                }]
+            }],
+            &deny_import
+        )
+        .is_err_and(|e| e.contains("cycle"))
+    );
+    bytes[output - 4] = 8;
+    for (class, props) in [
+        (-7, Vec::new()),
+        (-8, edge(24, 6)),
+        (-9, [edge(24, 7), edge(25, 7)].concat()),
+    ] {
+        let offset = bytes.len() as u64;
+        bytes.push(0);
+        bytes.extend(props);
+        bytes.extend([0; 8]);
+        let size = bytes.len() as u64 - offset;
+        package.exports.push(FObjectExport {
+            class,
+            outer: 0,
+            name: format!("Source{class}"),
+            offset,
+            size,
+            asset: false,
+            script: 0..size,
+        });
+    }
+    let Ok(program) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
+        panic!("Varying graph rejected");
+    };
+    assert_eq!(
+        program.instructions,
+        [
+            [1., 0., 0., 0.],
+            [0., 2., 2., 2.],
+            [7., 0., 1., 0.],
+            [0., 0.5, 0.5, 0.5],
+            [10., 2., 2., 3.],
+        ]
+    );
+    assert_eq!(program.color, 4);
+    assert!(program.textures.is_empty());
+    bytes[output - 4] = 99;
+    assert!(FMaterialCompiler::compile(&bytes, &package, &[], &deny_import).is_err());
     package.exports = instance_exports;
     data[1 + 8 + 36 + 5] = 2;
     assert!(UMaterialInstance::read(&data, &package).is_err());

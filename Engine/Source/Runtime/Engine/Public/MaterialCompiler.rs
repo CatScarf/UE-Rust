@@ -1,0 +1,465 @@
+use crate::material_input::{FExpressionInput as Pin, FMaterialInputs};
+use crate::materials::{FMaterialParameterValue as Value, UMaterialInstance, texture::UTexture2D};
+use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
+use std::{collections::BTreeMap, fs, path::PathBuf};
+use ue_core::archive::FArchive;
+
+type Guid = [u32; 4];
+type Resolve<'a> = dyn Fn(&str) -> Result<Option<PathBuf>, String> + 'a;
+type Register = usize;
+
+#[derive(Default)]
+pub struct FMaterialProgram {
+    pub instructions: Vec<[f32; 4]>,
+    pub textures: Vec<[f32; 4]>,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub color: Register,
+}
+
+struct Scope<'a> {
+    bytes: &'a [u8],
+    package: &'a FPackage,
+    args: BTreeMap<Guid, Register>,
+}
+
+pub struct FMaterialCompiler<'a> {
+    program: FMaterialProgram,
+    instances: &'a [UMaterialInstance],
+    resolve: &'a Resolve<'a>,
+    textures: BTreeMap<String, usize>,
+    remaining: usize,
+}
+
+impl<'a> FMaterialCompiler<'a> {
+    /// Compile an already decoded material package, resolving only the required dependencies.
+    pub fn compile(
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &'a [UMaterialInstance],
+        resolve: &'a Resolve<'a>,
+    ) -> Result<FMaterialProgram, String> {
+        let mut compiler = Self {
+            program: FMaterialProgram {
+                roughness: 0.5,
+                ..Default::default()
+            },
+            instances,
+            resolve,
+            textures: BTreeMap::new(),
+            remaining: 1024,
+        };
+        let fields = FMaterialInputs::fields(bytes, package)
+            .map_err(|e| format!("Material roots failed: {e}"))?;
+        let scope = Scope {
+            bytes,
+            package,
+            args: BTreeMap::new(),
+        };
+        let mut color = None;
+        for field in fields {
+            let key = field.name.as_str();
+            if !matches!(key, "BaseColor" | "Roughness" | "Metallic") {
+                if field
+                    .types
+                    .get(1)
+                    .is_some_and(|t| t.ends_with("MaterialInput"))
+                {
+                    let mut ar = FArchive::new(field.data);
+                    let pin =
+                        Pin::header(&mut ar).map_err(|e| format!("{key} header failed: {e}"))?;
+                    let constant = ar
+                        .boolean()
+                        .map_err(|e| format!("{key} constant flag failed: {e}"))?;
+                    if pin.expression != 0
+                        || (constant && !Self::neutral(key, &field.data[ar.position..]))
+                    {
+                        return Err(format!("Unsupported input {key}"));
+                    }
+                }
+                continue;
+            }
+            let pin = Pin::read(field.data, key == "BaseColor")
+                .map_err(|e| format!("{key} failed: {e}"))?;
+            if key == "BaseColor" {
+                color = Some(
+                    compiler
+                        .emit(&scope, pin, 0)
+                        .map_err(|e| format!("Base color failed: {e}"))?,
+                );
+            } else if let Some(value) = pin
+                .routed(bytes, package, compiler.instances)
+                .map_err(|e| format!("{key} route failed: {e}"))?
+                .evaluate(bytes, package, compiler.instances)
+                .map_err(|e| format!("{key} failed: {e}"))?
+            {
+                let Value::Scalar(n) = value else {
+                    return Err(format!("Expected scalar {key}"));
+                };
+                if key == "Roughness" {
+                    compiler.program.roughness = n;
+                } else {
+                    compiler.program.metallic = n;
+                }
+            }
+        }
+        compiler.program.color = color.ok_or("Missing base color")?;
+        Ok(compiler.program)
+    }
+
+    /// Restrict unused material pins to the default opaque surface configuration.
+    fn neutral(key: &str, data: &[u8]) -> bool {
+        let expected: &[f32] = match key {
+            "Normal" => &[0., 0., 1.],
+            "Tangent" => &[1., 0., 0.],
+            "Specular" => &[0.5],
+            "EmissiveColor" => &[0.; 4],
+            "SubsurfaceColor" => &[1., 1., 1., 0.],
+            "Opacity" | "OpacityMask" | "ClearCoat" | "AmbientOcclusion" | "Refraction" => &[1.],
+            "ClearCoatRoughness" => &[0.1],
+            "CustomizedUVs" => &[0., 0.],
+            "SurfaceThickness" => &[0.01],
+            _ => return false,
+        };
+        data.len() == expected.len() * 4
+            && data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|v| f32::from_le_bytes(*v))
+                .eq(expected.iter().copied())
+    }
+
+    /// Resolve package imports exclusively through the project and engine mounts.
+    fn load(&self, path: &str) -> Result<Vec<u8>, String> {
+        let file = (self.resolve)(path)
+            .map_err(|e| format!("Mount lookup failed: {e}"))?
+            .ok_or_else(|| format!("Missing package {path}"))?;
+        fs::read(&file).map_err(|e| format!("Read {} failed: {e}", file.display()))
+    }
+
+    /// Deduplicate common subexpressions and enforce the pixel shader register bound.
+    fn push(&mut self, op: u8, values: [f32; 3]) -> Result<Register, String> {
+        let row = [f32::from(op), values[0], values[1], values[2]];
+        if let Some(i) = self.program.instructions.iter().position(|r| *r == row) {
+            return Ok(i);
+        }
+        let index = self.program.instructions.len();
+        if index >= 64 || !values.iter().all(|v| v.is_finite()) {
+            return Err("Invalid or oversized material program".into());
+        }
+        self.program.instructions.push(row);
+        Ok(index)
+    }
+
+    /// Resolve a property by its native graph field name.
+    fn field<'b, 'c>(fields: &'b [Tag<'c>], key: &str) -> Result<&'b Tag<'c>, String> {
+        fields
+            .iter()
+            .find(|f| f.name == key)
+            .ok_or_else(|| format!("No {key} field"))
+    }
+
+    /// Read one expression pin with its channel selection.
+    fn pin(fields: &[Tag<'_>], key: &str) -> Result<Pin, String> {
+        let tag = Self::field(fields, key).map_err(|e| format!("Missing pin: {e}"))?;
+        Pin::link(tag.data).map_err(|e| format!("Pin {key} failed: {e}"))
+    }
+
+    /// Read a function endpoint identifier without assuming export or pin ordering.
+    fn guid(fields: &[Tag<'_>], key: &str) -> Result<Guid, String> {
+        let tag = Self::field(fields, key).map_err(|e| format!("Function ID failed: {e}"))?;
+        FArchive::new(tag.data)
+            .guid()
+            .map_err(|e| format!("{key} GUID failed: {e}"))
+    }
+
+    /// Resolve an imported function or texture package from its signed object index.
+    fn import<'b>(package: &'b FPackage, fields: &[Tag<'_>], key: &str) -> Result<&'b str, String> {
+        let index = Self::field(fields, key)
+            .map_err(|e| format!("Import failed: {e}"))?
+            .object_index()
+            .map_err(|e| format!("Bad {key}: {e}"))?;
+        package
+            .imported_package(index)
+            .map_err(|e| format!("{key} import failed: {e}"))?
+            .ok_or_else(|| format!("Missing {key}"))
+    }
+
+    /// Inline the requested output after binding caller pins to callee GUIDs.
+    fn call(
+        &mut self,
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        output: usize,
+        depth: usize,
+    ) -> Result<Register, String> {
+        let package = scope.package;
+        let path = Self::import(package, fields, "MaterialFunction")
+            .map_err(|e| format!("Function import failed: {e}"))?;
+        let ports = |key: &str, kind: &str| {
+            Self::field(fields, key)
+                .map_err(|e| format!("Ports failed: {e}"))?
+                .structures(&package.names, package.summary.ue5, kind)
+                .map_err(|e| format!("{key} array failed: {e}"))
+        };
+        let outputs = ports("FunctionOutputs", "FunctionExpressionOutput")
+            .map_err(|e| format!("Outputs failed: {e}"))?;
+        let target = outputs
+            .get(output)
+            .ok_or_else(|| format!("Missing output {output} on {path}"))?;
+        let id = Self::guid(target, "ExpressionOutputId")
+            .map_err(|e| format!("Output identity failed: {e}"))?;
+        let mut args = BTreeMap::new();
+        for row in ports("FunctionInputs", "FunctionExpressionInput")
+            .map_err(|e| format!("Inputs failed: {e}"))?
+        {
+            let key = Self::guid(&row, "ExpressionInputId")
+                .map_err(|e| format!("Input identity failed: {e}"))?;
+            let pin =
+                Self::pin(&row, "Input").map_err(|e| format!("Input on {path} failed: {e}"))?;
+            if pin.expression == 0 {
+                continue;
+            }
+            let reg = self
+                .emit(scope, pin, depth)
+                .map_err(|e| format!("Argument of {path} failed: {e}"))?;
+            if args.insert(key, reg).is_some() {
+                return Err(format!("Duplicate pin {key:x?}"));
+            }
+        }
+        let bytes = self
+            .load(path)
+            .map_err(|e| format!("Function {path} failed: {e}"))?;
+        let func = FPackage::read(&bytes).map_err(|e| format!("{path} header failed: {e}"))?;
+        for export in &func.exports {
+            if func
+                .object(export.class)
+                .map_err(|e| format!("Function class failed: {e}"))?
+                != "MaterialExpressionFunctionOutput"
+            {
+                continue;
+            }
+            let tags = Tag::read(&bytes, &func, export)
+                .map_err(|e| format!("{path} output failed: {e}"))?;
+            if Self::guid(&tags, "Id").map_err(|e| format!("Output ID failed: {e}"))? != id {
+                continue;
+            }
+            let root = Self::pin(&tags, "A").map_err(|e| format!("Function result failed: {e}"))?;
+            return self
+                .emit(
+                    &Scope {
+                        bytes: &bytes,
+                        package: &func,
+                        args,
+                    },
+                    root,
+                    depth,
+                )
+                .map_err(|e| format!("{path} output {output} failed: {e}"));
+        }
+        Err(format!("Unknown output {id:x?} on {path}"))
+    }
+
+    /// Pack four BGRA texels per row for the existing scene upload.
+    fn texture(&mut self, path: &str) -> Result<usize, String> {
+        if let Some(&index) = self.textures.get(path) {
+            return Ok(index);
+        }
+        let bytes = self
+            .load(path)
+            .map_err(|e| format!("Texture {path} failed: {e}"))?;
+        let (source, srgb) = UTexture2D::source_with_gamma(&bytes)
+            .map_err(|e| format!("{path} source failed: {e}"))?;
+        let image = image_wrapper::FImage::decode(&source)
+            .map_err(|e| format!("{path} image failed: {e}"))?;
+        let rows = &mut self.program.textures;
+        let index = rows.len();
+        if index + image.pixels.len().div_ceil(4) + 1 > 2_097_152 {
+            return Err("Texture upload exceeds per-material limit".into());
+        }
+        rows.push([image.width as f32, image.height as f32, f32::from(srgb), 0.]);
+        for chunk in image.pixels.chunks(4) {
+            let mut packed = [0.; 4];
+            for (slot, pixel) in packed.iter_mut().zip(chunk) {
+                *slot = f32::from_le_bytes(*pixel);
+            }
+            rows.push(packed);
+        }
+        self.textures.insert(path.into(), index);
+        Ok(index)
+    }
+
+    /// Lower connected native expressions in dependency order, bounding recursive graphs.
+    fn emit(&mut self, scope: &Scope<'_>, pin: Pin, depth: usize) -> Result<Register, String> {
+        if depth >= 48 || self.remaining == 0 {
+            return Err("Material expansion limit reached".into());
+        }
+        self.remaining -= 1;
+        let depth = depth + 1;
+        let p = scope.package;
+        let pin = pin
+            .routed(scope.bytes, p, self.instances)
+            .map_err(|e| format!("Route failed: {e}"))?;
+        if pin.expression <= 0 || pin.output < 0 {
+            return Err("Invalid local material link".into());
+        }
+        let export = p
+            .exports
+            .get(pin.expression as usize - 1)
+            .ok_or("Missing expression")?;
+        let class = p
+            .object(export.class)
+            .map_err(|e| format!("Node class failed: {e}"))?;
+        let kind = class
+            .strip_prefix("MaterialExpression")
+            .ok_or("Expected expression node")?;
+        let tags = Tag::read(scope.bytes, p, export)
+            .map_err(|e| format!("{} tags failed: {e}", export.name))?;
+        let input = |this: &mut Self, key: &str| -> Result<usize, String> {
+            let next = Self::pin(&tags, key).map_err(|e| format!("{kind}.{key} failed: {e}"))?;
+            this.emit(scope, next, depth)
+                .map_err(|e| format!("{kind}.{key} failed: {e}"))
+        };
+        let scalar = |key: &str, default: f32| -> Result<f32, String> {
+            let Some(tag) = tags.iter().find(|f| f.name == key) else {
+                return Ok(default);
+            };
+            Ok(Value::components::<1>(tag.data)
+                .map_err(|e| format!("{kind}.{key} scalar failed: {e}"))?[0])
+        };
+        let flag = |key: &str| {
+            tags.iter()
+                .find(|f| f.name == key)
+                .is_some_and(|f| f.flags & 16 != 0)
+        };
+        let output = pin.output as usize;
+        if output != 0 && !matches!(kind, "MaterialFunctionCall" | "TextureSample") {
+            return Err(format!("Unsupported {kind} output {output}"));
+        }
+        match kind {
+            "MaterialFunctionCall" => self
+                .call(scope, &tags, output, depth)
+                .map_err(|e| format!("{} failed: {e}", export.name)),
+            "FunctionInput" => {
+                let key = Self::guid(&tags, "Id").map_err(|e| format!("Input ID failed: {e}"))?;
+                if let Some(&arg) = scope.args.get(&key) {
+                    return Ok(arg);
+                }
+                if flag("bUsePreviewValueAsDefault") {
+                    return input(self, "Preview").map_err(|e| format!("Preview failed: {e}"));
+                }
+                Err(format!("Unbound argument {key:x?}"))
+            }
+            "StaticBool" => self.push(0, [f32::from(flag("Value")); 3]),
+            "StaticSwitch" => {
+                let condition = input(self, "Value").map_err(|e| format!("Switch failed: {e}"))?;
+                let reg = self.program.instructions[condition];
+                if reg[0] != 0. {
+                    return Err("Non-constant static switch".into());
+                }
+                input(self, if reg[1] != 0. { "A" } else { "B" })
+                    .map_err(|e| format!("Switch branch failed: {e}"))
+            }
+            "ScalarParameter" | "VectorParameter" => {
+                let value = pin
+                    .evaluate(scope.bytes, p, self.instances)
+                    .map_err(|e| format!("Parameter failed: {e}"))?;
+                match value {
+                    Some(Value::Scalar(x)) => self.push(0, [x; 3]),
+                    Some(Value::Vector([x, y, z, _])) => self.push(0, [x, y, z]),
+                    _ => Err("Unsupported input parameter".into()),
+                }
+            }
+            "Constant" => self.push(
+                0,
+                [scalar("R", 0.).map_err(|e| format!("Constant failed: {e}"))?; 3],
+            ),
+            "WorldPosition" => self.push(1, [0.; 3]),
+            "VertexNormalWS" => self.push(2, [0.; 3]),
+            "ComponentMask" => {
+                let a = input(self, "Input").map_err(|e| format!("Mask failed: {e}"))?;
+                let channels: Vec<_> = ["R", "G", "B"]
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, name)| flag(name).then_some(i as f32))
+                    .collect();
+                if flag("A") || channels.is_empty() {
+                    return Err("Unsupported component mask".into());
+                }
+                let x = channels[0];
+                let y = channels.get(1).copied().unwrap_or(x);
+                if channels.len() == 3 {
+                    return Ok(a);
+                }
+                self.push(3, [a as f32, x, y])
+            }
+            "Add" | "Subtract" | "Multiply" | "Divide" => {
+                let mut operands = [0.; 3];
+                for (i, key) in ["A", "B"].into_iter().enumerate() {
+                    operands[i] = if tags.iter().any(|t| t.name == key) {
+                        input(self, key).map_err(|e| format!("Arithmetic operand failed: {e}"))?
+                    } else {
+                        let defaults = match kind {
+                            "Subtract" => [1., 1.],
+                            "Divide" => [1., 2.],
+                            _ => [0., 1.],
+                        };
+                        let value = scalar(&format!("Const{key}"), defaults[i])
+                            .map_err(|e| format!("Arithmetic constant failed: {e}"))?;
+                        self.push(0, [value; 3])
+                            .map_err(|e| format!("Literal failed: {e}"))?
+                    } as f32;
+                }
+                self.push(
+                    match kind {
+                        "Add" => 4,
+                        "Subtract" => 5,
+                        "Multiply" => 6,
+                        _ => 7,
+                    },
+                    operands,
+                )
+            }
+            "Abs" | "Saturate" | "Clamp" => {
+                if kind == "Clamp"
+                    && tags.iter().any(|t| {
+                        matches!(
+                            t.name.as_str(),
+                            "Min" | "Max" | "MinDefault" | "MaxDefault" | "ClampMode"
+                        )
+                    })
+                {
+                    return Err("Unsupported clamp limits".into());
+                }
+                let a =
+                    input(self, "Input").map_err(|e| format!("Unary expression failed: {e}"))?;
+                self.push(if kind == "Abs" { 8 } else { 9 }, [a as f32, 0., 0.])
+            }
+            "LinearInterpolate" => {
+                let mut operands = [0.; 3];
+                for (i, key) in ["A", "B", "Alpha"].into_iter().enumerate() {
+                    operands[i] = if tags.iter().any(|p| p.name == key) {
+                        input(self, key).map_err(|e| format!("Interpolation failed: {e}"))?
+                    } else {
+                        let n = scalar(&format!("Const{key}"), [0., 1., 0.5][i])
+                            .map_err(|e| format!("Interpolation default failed: {e}"))?;
+                        self.push(0, [n; 3])
+                            .map_err(|e| format!("Interpolation literal failed: {e}"))?
+                    } as f32;
+                }
+                self.push(10, operands)
+            }
+            "TextureSample" if output <= 4 => {
+                let path = Self::import(p, &tags, "Texture")
+                    .map_err(|e| format!("Sampler texture failed: {e}"))?;
+                let uv = input(self, "Coordinates").map_err(|e| format!("UV failed: {e}"))?;
+                let offset = self
+                    .texture(path)
+                    .map_err(|e| format!("Texture sample failed: {e}"))?;
+                self.push(11, [uv as f32, output as f32, offset as f32])
+            }
+            _ => Err(format!("Unsupported material expression {kind}")),
+        }
+    }
+}

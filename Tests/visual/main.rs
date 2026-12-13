@@ -22,6 +22,12 @@ fn main() -> Result<(), String> {
         visual::difference(&a, &b).map_err(|e| format!("Pixel comparison failed: {e}"))?;
     assert_eq!(count, 2);
     assert_eq!(b, diff);
+    let (mae, rmse) =
+        visual::channel_errors(&diff).map_err(|e| format!("RGB statistics failed: {e}"))?;
+    assert_eq!(mae, 261. / diff.len() as f64);
+    assert_eq!(rmse, (65051. / diff.len() as f64).sqrt());
+    assert!(visual::channel_errors(&[]).is_err());
+    assert!(visual::channel_errors(&[255]).is_err());
     rounded().map_err(|e| format!("Rounded brush: {e}"))?;
     docking().map_err(|e| format!("Docking regression: {e}"))?;
     thumbnail().map_err(|e| format!("Thumbnail regression: {e}"))

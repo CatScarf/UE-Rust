@@ -120,7 +120,7 @@ impl EditorWindow {
                     .components
                     .iter()
                     .flatten()
-                    .filter(|c| c.surface.as_ref().is_some_and(Result::is_ok))
+                    .filter(|c| c.resource().is_some())
                     .count();
                 tracing::info!(?mode,resolved,components=scene.components.iter().flatten().count(),triangles=scene.triangles(),unresolved=?scene.unresolved,"Loaded mesh geometry");
             }

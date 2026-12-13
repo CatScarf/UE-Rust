@@ -52,6 +52,19 @@ pub fn difference(a: &[u8], b: &[u8]) -> Outcome<(usize, Vec<u8>)> {
     Ok((count, diff))
 }
 
+/// Measure RGB error magnitude in eight-bit display units without relaxing exact matching.
+pub fn channel_errors(diff: &[u8]) -> Outcome<(f64, f64)> {
+    if diff.is_empty() || !diff.len().is_multiple_of(3) {
+        return Err("Expected nonempty RGB differences".into());
+    }
+    let (sum, squares) = diff.iter().fold((0u64, 0u64), |(total, squared), &sample| {
+        let v = u64::from(sample);
+        (total + v, squared + v * v)
+    });
+    let n = diff.len() as f64;
+    Ok((sum as f64 / n, (squares as f64 / n).sqrt()))
+}
+
 /// Save the absolute difference without overwriting any existing capture.
 fn save(path: &str, pixels: &[u8]) -> Outcome<()> {
     let file = File::create_new(path).map_err(|e| format!("Failed to create {path}: {e}"))?;
@@ -79,7 +92,12 @@ pub fn compare(paths: &[String]) -> Outcome<()> {
     if let Some(path) = rest.first() {
         save(path, &diff).map_err(|e| format!("Diff output failed: {e}"))?;
     }
-    eprintln!("{count} of {} pixels differ", WIDTH * HEIGHT);
+    let (mae, rmse) =
+        channel_errors(&diff).map_err(|e| format!("Channel statistics failed: {e}"))?;
+    eprintln!(
+        "{count} of {} pixels differ, RGB MAE {mae:.4}, RMSE {rmse:.4}",
+        WIDTH * HEIGHT
+    );
     if count == 0 {
         Ok(())
     } else {

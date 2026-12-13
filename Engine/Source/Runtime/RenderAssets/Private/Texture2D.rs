@@ -6,6 +6,13 @@ pub struct UTexture2D;
 impl UTexture2D {
     /// Extract the original PNG source for a single editor texture, independently of its thumbnail.
     pub fn source_png(bytes: &[u8]) -> Result<FObjectThumbnail, String> {
+        Self::source_with_gamma(bytes)
+            .map(|(image, _)| image)
+            .map_err(|e| format!("PNG extraction failed: {e}"))
+    }
+
+    /// Retain the texture sampling color space separately from thumbnail display settings.
+    pub fn source_with_gamma(bytes: &[u8]) -> Result<(FObjectThumbnail, bool), String> {
         let package = FPackage::read(bytes).map_err(|e| format!("Texture package failed: {e}"))?;
         let asset = package
             .exports
@@ -70,12 +77,24 @@ impl UTexture2D {
         if !compressed.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Err("Texture source is not PNG".into());
         }
-        Ok(FObjectThumbnail {
-            width,
-            height,
-            jpeg: false,
-            swap_red_blue,
-            compressed,
-        })
+        let srgb = match tags.iter().find(|p| p.name == "SRGB") {
+            None => true,
+            Some(p)
+                if p.types.first().is_some_and(|v| v == "BoolProperty") && p.data.is_empty() =>
+            {
+                p.flags & 16 != 0
+            }
+            Some(_) => return Err("Invalid texture SRGB flag".into()),
+        };
+        Ok((
+            FObjectThumbnail {
+                width,
+                height,
+                jpeg: false,
+                swap_red_blue,
+                compressed,
+            },
+            srgb,
+        ))
     }
 }

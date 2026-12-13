@@ -13,10 +13,20 @@ pub fn run() -> Result<(), String> {
     let graph = FMaterialGraph {
         layers: vec!["/Game/Color".into()],
         instances: Vec::new(),
-        surface: Ok(inputs),
+        surface: Ok(ue_engine::material_input::FMaterialResource {
+            inputs,
+            program: None,
+        }),
     };
     let mut editor = FMaterialInstanceEditor::new(graph);
     assert!(editor.scene(Rect::new(0, 0, 90, 110)).is_none());
+    let compact = Rect::new(0, 0, 252, 400);
+    let fitted = editor.scene(compact).ok_or("Compact preview missing")?;
+    assert_eq!(fitted.rect, Rect::new(9, 98, 243, 222));
+    editor.execute(MaterialAction::Parameters(true));
+    assert!(editor.scene(compact).is_none());
+    assert!(editor.scene(panel).is_some());
+    editor.execute(MaterialAction::Parameters(false));
     let start = editor.scene(panel).ok_or("Preview missing")?;
     assert_eq!(start.inputs, inputs);
     assert_eq!(start.rect, Rect::new(109, 268, 546, 470));

@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+image-wrapper = { path = "../ImageWrapper" }
 geometry-core = { path = "../GeometryCore" }
 core-uobject-macros = { path = "../CoreUObjectMacros" }
 render-assets = { path = "../RenderAssets" }

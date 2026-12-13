@@ -584,7 +584,7 @@ impl SLevelEditor {
                 .components
                 .iter()
                 .flatten()
-                .filter(|c| c.surface.as_ref().is_some_and(Result::is_ok))
+                .filter(|c| c.resource().is_some())
                 .count();
             match scene.mode {
                 EMeshView::Collision => format!(

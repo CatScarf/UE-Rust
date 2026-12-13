@@ -1,5 +1,69 @@
 #include "RayTracingCommon.ush"
+float3 MaterialColor(uint base,float3 position,float3 normal);
 #include "../MaterialTemplate.ush"
+
+// Unpack a wrapped source pixel from the material texture rows.
+float4 SourcePixel(uint base, int2 size, int2 xy)
+{
+    int2 wrapped=(xy+size)%size;
+    uint index=wrapped.y*size.x+wrapped.x;
+    uint bits=asuint(Scene[base+1+index/4][index%4]);
+    float4 texel=float4((bits>>16)&255,(bits>>8)&255,bits&255,bits>>24)/255.0;
+    if(Scene[base].z>0)
+        texel.rgb=lerp(texel.rgb/12.92,pow((texel.rgb+0.055)/1.055,2.4),step(0.04045,texel.rgb));
+    return texel;
+}
+
+// Interpolate across the repeat seam at texel centers.
+float4 SampleSource(uint base,float2 uv)
+{
+    int2 size=(int2)Scene[base].xy;
+    float2 position=frac(uv)*size-0.5;
+    int2 origin=(int2)floor(position);
+    float2 w=frac(position);
+    float4 top=lerp(SourcePixel(base,size,origin),SourcePixel(base,size,origin+int2(1,0)),w.x);
+    float4 bottom=lerp(SourcePixel(base,size,origin+int2(0,1)),SourcePixel(base,size,origin+1),w.x);
+    return lerp(top,bottom,w.y);
+}
+
+// Evaluate the Rust compiler's ordered RGB expressions for one visible surface.
+float3 MaterialColor(uint base,float3 position,float3 normal)
+{
+    uint3 header=(uint3)Scene[base].xyz;
+    float3 values[64];
+    [loop] for(uint i=0;i<header.x;i++)
+    {
+        float4 code=Scene[base+1+i];
+        uint op=(uint)code.x;
+        uint3 args=(uint3)code.yzw;
+        float3 value=code.yzw;
+        if(op==1) value=position;
+        else if(op==2) value=normal;
+        else if(op>=3)
+        {
+            float3 a=values[args.x];
+            if(op==3) value=float3(a[args.y],a[args.z],a[args.y]);
+            else if(op==4) value=a+values[args.y];
+            else if(op==5) value=a-values[args.y];
+            else if(op==6) value=a*values[args.y];
+            else if(op==7)
+            {
+                float3 divisor=values[args.y];
+                value=a/(max(abs(divisor),1e-8)*(2*step(0,divisor)-1));
+            }
+            else if(op==8) value=abs(a);
+            else if(op==9) value=saturate(a);
+            else if(op==10) value=lerp(a,values[args.y],values[args.z]);
+            else if(op==11)
+            {
+                float4 rgba=SampleSource(header.z+args.z,a.xy);
+                value=args.y==0 ? rgba.rgb : rgba[max(1u,args.y)-1].xxx;
+            }
+        }
+        values[i]=value;
+    }
+    return values[header.y];
+}
 
 // Expand the bound vertex-factory constants into clip space.
 [RootSignature(SCENE_ROOT)]
@@ -16,7 +80,7 @@ float3 TraceScene(float2 pixel)
     {
         float2 relative=pixel-Scene[5].xy;
         if(all(abs(relative)<=Scene[5].zw))
-            return MaterialPreview(relative,Scene[5].zw,Scene[6],Scene[7]);
+            return MaterialPreview(relative,Scene[5].zw,Scene[6],Scene[7],(uint)Scene[8].y);
         first+=3;
     }
     uint lightCount=(uint)Scene[first].x;
@@ -93,6 +157,8 @@ float3 TraceScene(float2 pixel)
     float3 ink=Scene[hit].w>0.5 ? float3(1.0,0.55,0.035) : float3(0.025,0.03,0.04);
     bool material=Scene[hit+4].w>0.5;
     float4 surface=Scene[hit+3];
+    uint program=(uint)Scene[hit+4].y;
+    if(program!=0 && (mode==2 || mode==3)) surface.rgb=MaterialColor(program,p,normal);
     if(material) albedo=LinearToDisplay(surface.rgb);
     if(mode==12) return lerp(normal*0.5+0.5,ink,outline);
     if(mode==2) return lerp(albedo,ink,outline);

@@ -31,7 +31,7 @@ cargo ubt launch editor
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.6% | Stackless triangle traversal, perspective and parallel rays, GGX lighting and map-driven directional shadows |
 | | Static/Skeletal Render Geometry & Textures | 0.4% | Native mesh positions, corner UVs, indexed material slots and Kraken RLE and Huffman decoding |
-| | Material Graph & Material Compilation | 0.2% | Direct input links, instance inheritance and linear color, metallic and roughness parameters |
+| | Material Graph & Material Compilation | 0.3% | Native function calls, static branches, projected PNG samples and per-pixel base color |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.0% | Not started |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
@@ -39,7 +39,7 @@ cargo ubt launch editor
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 3.3% | DPI-aware input, CJK glyphs, localized controls, vector icons, docking, splitters and Unicode search |
 | | `LevelEditor` + `UnrealEd` | 3.9% | Saved perspective cameras, native project geometry, Output Log, seven projections and axis drag |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 4.9% | Actor folders, subtree visibility, attachment hierarchy, scoped search, thumbnails and mesh details |
-| | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Material switches, GPU preview sphere and native PNG channel inspection |
+| | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
 | | **Blueprint VM / Kismet** | 0.0% | Not started |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 113 engine source files / 16,438 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 114 engine source files / 17,250 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |

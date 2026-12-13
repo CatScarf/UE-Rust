@@ -6,13 +6,13 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 
 | Category | Module | Progress | Summary |
 | --- | --- | :---: | --- |
-| Build & Project Infrastructure | `UnrealBuildTool` (`ubt`) | 5.4% | Timed Release verification, linker detection, editor and runtime launch, codegen, visual diff and inspection |
+| Build & Project Infrastructure | `UnrealBuildTool` (`ubt`) | 5.4% | Timed Release verification, linker detection, editor and runtime launch, visual diff and inspection |
 | | `Projects` (`.uproject` / `.uplugin`) | 8.0% | `.uproject` and template project parsing implemented; `.uplugin` and plugin graph pending |
 | | `ConfigCacheIni` (`.ini`) | 4.1% | INI hierarchy, editor startup and runtime default map selection |
-| | UHT Reflection Codegen (`codegen`) | 1.0% | Minimal actor schema export implemented; full reflection codegen pending |
 | | UAT / Cook / Pak / IoStore | 0.0% | Not started |
 | Core Runtime & Native Assets | `Core` | 0.6% | Basic math, archives, Base64, thumbnails and compressed buffer verification |
 | | `CoreUObject` | 1.1% | Package tables, property tags, local trailer payloads and save-as operations |
+| | `CoreUObjectMacros` (Proc-Macro Reflection) | 0.0% | Dedicated proc-macro reflection crate replacing UHT; depended on only by crates defining reflected types |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 3.5% | Native Win32 window, DPI handling, mouse capture, keyboard and UTF-16 character input |

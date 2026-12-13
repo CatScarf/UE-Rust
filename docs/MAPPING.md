@@ -104,5 +104,6 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Private/LegacyScreenPercentageDriver.cpp` | Matching Rust stem | FLegacyScreenPercentageDriver | Resolves viewport screen percentage scaling from DPI, pixel budgets and explicit overrides. |
 | `Shaders/Private/TonemapCommon.ush` | `Engine/Shaders/Private/TonemapCommon.ush` | Exposure-first ACES filmic helper | Applies scene exposure before ACES gamut expansion and blue correction. |
 | `Shaders/Private/Lumen/{LumenScreenProbeGather,LumenScreenProbeFiltering}.usf` | Matching shader stems under `Engine/Shaders/Private/Lumen/` | D3D12 compute screen-probe GI | Gathers diffuse light bounce from scene geometry, filters directional probe radiance and traces sky visibility. |
+| `Editor/MainFrame/Private/HomeScreen/SHomeScreen.cpp` | Matching Rust stem under `Editor/MainFrame` | Dedicated MainFrame crate | Home tab with native recent project history and opaque Slate presentation. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

@@ -12,6 +12,8 @@ test = false
 doctest = false
 
 [dependencies]
+serde_json = "1"
+ue-core = { path = "../Core" }
 slate-core = { path = "../SlateCore" }
 
 [lints]

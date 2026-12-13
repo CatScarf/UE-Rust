@@ -9,6 +9,8 @@ mod search;
 pub use search::SSearchBox;
 #[path = "../../Private/Widgets/Layout/SBorder.rs"]
 mod border;
+#[path = "../../Private/Framework/Docking/LayoutService.rs"]
+pub mod layout_service;
 #[path = "../../Private/Framework/Docking/TabManager.rs"]
 mod manager;
 #[path = "../../Private/Widgets/Layout/SBox.rs"]

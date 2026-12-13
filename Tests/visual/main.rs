@@ -87,6 +87,65 @@ fn scale_preference() -> Result<(), String> {
         )
         .map_err(|e| format!("Write defaults: {e}"))?;
         let path = root.join("Saved/Config/WindowsEditor/EditorPerProjectUserSettings.ini");
+        if let Some(engine) = std::env::var_os("UE_ENGINE_DIR").filter(|s| !s.is_empty()) {
+            use level_editor::Panel;
+            use slate_core::{Point, Rect};
+            let defaults = std::path::Path::new(&engine).join("Config/Layouts/DefaultLayout.ini");
+            let saved = root.join("EditorLayout.ini");
+            let mut editor = SLevelEditor::new("Layout".into());
+            editor
+                .restore_layout(&defaults, &saved)
+                .map_err(|e| format!("Load native default: {e}"))?;
+            let bounds = Rect::new(0, 0, 1280, 720);
+            let panel = |e: &SLevelEditor, tab| e.panel(bounds.width(), bounds.height(), tab);
+            assert!(panel(&editor, Panel::Content).is_none());
+            let side = panel(&editor, Panel::Outliner).ok_or("Missing native outliner")?;
+            let at = Point {
+                x: side.min.x - 2,
+                y: side.min.y + 30,
+            };
+            let end = Point { x: at.x - 75, ..at };
+            editor.begin_dock(bounds, at, Action::Resize(0));
+            editor.end_dock(bounds, end);
+            editor.execute(Action::Drawer);
+            let content = panel(&editor, Panel::Content).ok_or("Missing browser")?;
+            let details = panel(&editor, Panel::Details).ok_or("Missing native inspector")?;
+            editor.begin_dock(bounds, content.min, Action::Tab(Panel::Content));
+            editor.end_dock(
+                bounds,
+                Point {
+                    x: details.min.x + 40,
+                    y: details.min.y + 80,
+                },
+            );
+            let moved = panel(&editor, Panel::Content).ok_or("Lost browser on drop")?;
+            assert_eq!(moved, details);
+            assert_eq!(moved.min.x, side.min.x - 75);
+            editor
+                .save_layout()
+                .map_err(|e| format!("Save native layout: {e}"))?;
+            let mut reopened = SLevelEditor::new("Reopen".into());
+            reopened
+                .restore_layout(&defaults, &saved)
+                .map_err(|e| format!("Restore saved layout: {e}"))?;
+            assert_eq!(panel(&reopened, Panel::Content), Some(moved));
+            assert!(panel(&reopened, Panel::Details).is_none());
+            reopened.execute(Action::Close(Panel::Content));
+            assert_eq!(panel(&reopened, Panel::Details), Some(moved));
+            let text = fs::read_to_string(&saved).map_err(|e| format!("Read test layout: {e}"))?;
+            assert!(text.contains("WorldSettingsTab"));
+            let unsupported = text.replacen("Orient_Horizontal", "Orient_Vertical", 1);
+            fs::write(&saved, &unsupported)
+                .map_err(|e| format!("Prepare unsupported layout: {e}"))?;
+            assert!(reopened.restore_layout(&defaults, &saved).is_err());
+            reopened.execute(Action::ResetLayout);
+            reopened
+                .save_layout()
+                .map_err(|e| format!("Check detached layout: {e}"))?;
+            let after =
+                fs::read_to_string(&saved).map_err(|e| format!("Check unsupported layout: {e}"))?;
+            assert_eq!(after, unsupported);
+        }
         for expected in [false, true] {
             let mut editor = SLevelEditor::new("ScaleLock".into());
             editor

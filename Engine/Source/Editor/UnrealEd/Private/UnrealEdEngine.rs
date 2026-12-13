@@ -112,6 +112,14 @@ impl EditorWindow {
             editor
                 .open_project(path, options.map.as_deref())
                 .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+            if let Some(engine) = std::env::var_os("UE_ENGINE_DIR").filter(|s| !s.is_empty()) {
+                let defaults =
+                    std::path::Path::new(&engine).join("Config/Layouts/DefaultLayout.ini");
+                let saved = root.join("Engine/Saved/Config/WindowsEditor/EditorLayout.ini");
+                if let Err(e) = editor.restore_layout(&defaults, &saved) {
+                    tracing::warn!(reason=%e,"Using built-in level layout");
+                }
+            }
             tracing::info!(?path,count=editor.assets().len(),map=?editor.world.map_name,actors=editor.world.actors.len(),"Indexed project packages");
         }
         if let Some(mode) = options
@@ -559,5 +567,9 @@ fn main() -> Result<(), String> {
         }
         editor.event(&app.window, &mut options, event)
     })
-    .map_err(|e| format!("Editor stopped: {e}"))
+    .map_err(|e| format!("Editor stopped: {e}"))?;
+    editor
+        .editor
+        .save_layout()
+        .map_err(|e| format!("Persist editor layout: {e}"))
 }

@@ -120,6 +120,11 @@ pub struct SLevelEditor {
     camera: Camera,
     post_process: ue_engine::FPostProcessSettings,
     layout: layout::LevelLayout,
+    layout_store: Option<(
+        slate::layout_service::FLayoutSaveRestore,
+        std::path::PathBuf,
+    )>,
+    layout_dirty: bool,
     menu: Option<usize>,
     menu_origin: Option<Rect>,
     actor_menu_start: usize,
@@ -160,6 +165,8 @@ impl SLevelEditor {
             camera: Camera::default(),
             post_process: Default::default(),
             layout: Default::default(),
+            layout_store: None,
+            layout_dirty: false,
             menu: None,
             menu_origin: None,
             actor_menu_start: 0,
@@ -290,6 +297,8 @@ impl SLevelEditor {
     ) {
         self.restore();
         self.settings = None;
+        self.layout_store = None;
+        self.layout_dirty = false;
         self.preserve_scale_ratio = false;
         self.post_process = Default::default();
         let target = startup.map(|s| s.split_once('.').map_or(s, |(path, _)| path));
@@ -966,6 +975,14 @@ impl SLevelEditor {
             | Action::Maximize
             | Action::DragWindow => {}
         }
+        self.layout_dirty |= matches!(
+            action,
+            Action::Tab(_)
+                | Action::Close(_)
+                | Action::Drawer
+                | Action::ResetLayout
+                | Action::Sidebar
+        );
     }
 
     /// Place a primitive with its bottom on the construction plane.

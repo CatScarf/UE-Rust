@@ -144,12 +144,99 @@ impl Geometry {
     }
 }
 
+use slate::layout_service::FLayoutSaveRestore;
+use std::path::Path;
+use ue_core::config::FConfigFile;
+
 impl LevelLayout {
+    const NAME: &'static str = "LevelEditor_Layout_v1.8";
+    const PANELS: [Panel; 3] = [Panel::Content, Panel::Outliner, Panel::Details];
+    const IDS: [&'static str; 3] = [
+        "ContentBrowserTab1",
+        "LevelEditorSceneOutliner",
+        "LevelEditorSelectionDetails",
+    ];
+    const WELLS: [&'static [usize]; 3] = [&[0, 1], &[2, 0], &[2, 1]];
+    const SPLITS: [(&'static [usize], [usize; 2]); 3] =
+        [(&[], [0, 2]), (&[2], [0, 1]), (&[0], [0, 1])];
+
+    /// Restore the supported two-column level editor layout from its native primary area.
+    fn from_native(tree: &FLayoutSaveRestore) -> Result<Self, String> {
+        for (path, orientation) in [
+            (&[][..], "Orient_Horizontal"),
+            (&[0][..], "Orient_Vertical"),
+            (&[0, 0][..], "Orient_Horizontal"),
+            (&[2][..], "Orient_Vertical"),
+        ] {
+            tree.check_split(path, orientation)
+                .map_err(|e| format!("Unsupported editor layout: {e}"))?;
+        }
+        let mut layout = Self::project();
+        for (i, (path, pair)) in Self::SPLITS.into_iter().enumerate() {
+            layout.ratios[i] = Some(
+                tree.ratio(path, pair)
+                    .map_err(|e| format!("Restore splitter {i}: {e}"))?,
+            );
+        }
+        let mut seen = [false; 3];
+        for (well, path) in Self::WELLS.into_iter().enumerate() {
+            let entries = tree
+                .tabs(path, &Self::IDS)
+                .map_err(|e| format!("Restore tab well {well}: {e}"))?;
+            let mut foreground = None;
+            for (index, (id, _, active)) in entries.iter().copied().enumerate() {
+                if std::mem::replace(&mut seen[id], true) {
+                    return Err(format!("Repeated panel {}", Self::IDS[id]));
+                }
+                let tab = Self::PANELS[id];
+                layout.tabs.show(tab, true);
+                layout.tabs.dock(tab, well, index);
+                if active {
+                    foreground = Some(tab);
+                }
+            }
+            for (id, open, _) in entries {
+                layout.tabs.show(Self::PANELS[id], open);
+            }
+            if let Some(tab) = foreground {
+                layout.tabs.show(tab, true);
+            }
+        }
+        if seen.contains(&false) {
+            return Err("Missing a supported level editor panel".into());
+        }
+        Ok(layout)
+    }
+
+    /// Write the current splitter coefficients and tab placement back to the loaded tree.
+    fn update_native(&self, tree: &mut FLayoutSaveRestore) -> Result<(), String> {
+        for (i, (path, pair)) in Self::SPLITS.into_iter().enumerate() {
+            if let Some(ratio) = self.ratios[i] {
+                tree.set_ratio(path, pair, ratio)
+                    .map_err(|e| format!("Save splitter {i}: {e}"))?;
+            }
+        }
+        let mut order = Vec::new();
+        for stack in &self.tabs.stacks {
+            let mut entries = Vec::new();
+            for &(tab, open) in stack.entries() {
+                let index = Self::PANELS
+                    .iter()
+                    .position(|p| *p == tab)
+                    .ok_or("Unknown level editor tab")?;
+                entries.push((index, open, stack.foreground() == Some(tab)));
+            }
+            order.push(entries);
+        }
+        tree.update_tabs(&Self::WELLS, &Self::IDS, &order)
+            .map_err(|e| format!("Persist docking state: {e}"))
+    }
+
     /// Start a project with the Content Browser closed and the inspector split above Details.
     pub(super) fn project() -> Self {
         let mut layout = Self {
             project: true,
-            ratios: [Some(0.8), Some(2. / 7.), None],
+            ratios: [Some(1. / 1.25), Some(0.4 / 1.4), Some(0.75 / 1.15)],
             ..Default::default()
         };
         layout.tabs.show(Panel::Content, false);
@@ -241,6 +328,46 @@ impl LevelLayout {
 }
 
 impl SLevelEditor {
+    /// Prefer a saved layout to the external engine's default layout.
+    pub fn restore_layout(&mut self, defaults: &Path, saved: &Path) -> Result<(), String> {
+        self.layout_store = None;
+        let local = FConfigFile::optional(saved).map_err(|e| format!("Read editor layout: {e}"))?;
+        let config = match local {
+            Some(local) if !local.values("EditorLayouts", LevelLayout::NAME).is_empty() => local,
+            _ => FConfigFile::read(defaults).map_err(|e| format!("Read default layout: {e}"))?,
+        };
+        let tree = FLayoutSaveRestore::load_from_config(&config, LevelLayout::NAME)
+            .map_err(|e| format!("Load level layout: {e}"))?;
+        self.layout =
+            LevelLayout::from_native(&tree).map_err(|e| format!("Arrange level layout: {e}"))?;
+        self.layout_store = Some((tree, saved.to_owned()));
+        self.layout_dirty = false;
+        Ok(())
+    }
+
+    /// Flush changed layout state only after a completed editor gesture.
+    pub fn save_layout(&mut self) -> Result<(), String> {
+        if !self.layout_dirty {
+            return Ok(());
+        }
+        let Some((tree, path)) = &mut self.layout_store else {
+            return Ok(());
+        };
+        let mut config = FConfigFile::optional(path)
+            .map_err(|e| format!("Reload editor layout: {e}"))?
+            .unwrap_or_default();
+        self.layout
+            .update_native(tree)
+            .map_err(|e| format!("Update native layout: {e}"))?;
+        tree.save_to_config(&mut config)
+            .map_err(|e| format!("Encode editor layout: {e}"))?;
+        config
+            .save_settings(path)
+            .map_err(|e| format!("Write editor layout: {e}"))?;
+        self.layout_dirty = false;
+        Ok(())
+    }
+
     /// Resolve a panel's currently visible body and tab area.
     pub fn panel(&self, w: i32, h: i32, tab: Panel) -> Option<Rect> {
         if self.preview {
@@ -285,12 +412,15 @@ impl SLevelEditor {
             } else {
                 (p.y - offset - s.first.min.y, s.second.max.y - s.first.min.y)
             };
-            self.layout.ratios[i] = Some(delta.clamp(0, span.max(1)) as f32 / span.max(1) as f32);
+            if span > 1 {
+                self.layout.ratios[i] = Some(delta.clamp(1, span - 1) as f32 / span as f32);
+            }
         }
     }
 
     /// Commit an accepted drop using the same geometry as its preview.
     pub fn end_dock(&mut self, b: Rect, p: Point) {
+        self.layout_dirty |= self.layout.gesture.is_some();
         self.drag_dock(b, p);
         if let Some((tabs, _)) = self.layout.candidate(b.width(), b.height(), p) {
             self.layout.tabs = tabs;

@@ -21,6 +21,11 @@ impl<T: SDockTab> SDockingTabStack<T> {
         }
     }
 
+    /// Enumerate persisted tab order, including closed tabs.
+    pub fn entries(&self) -> &[(T, bool)] {
+        &self.tabs
+    }
+
     /// Report the panel responsible for painting the body.
     pub fn foreground(&self) -> Option<T> {
         self.active

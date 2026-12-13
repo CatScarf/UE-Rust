@@ -48,15 +48,23 @@ impl FConfigFile {
 
     /// Update a scalar Boolean or add its missing section without rewriting other entries.
     pub fn set_bool(&mut self, section: &str, key: &str, enabled: bool) -> Result<(), String> {
+        self.set_string(section, key, if enabled { "True" } else { "False" })
+            .map_err(|e| format!("Set Boolean: {e}"))
+    }
+
+    /// Update or insert a single-line native setting without reformatting adjacent sections.
+    pub fn set_string(&mut self, section: &str, key: &str, value: &str) -> Result<(), String> {
+        if value.contains(['\r', '\n', '\0']) {
+            return Err("Expected one settings line".into());
+        }
         if section.trim().is_empty()
             || key.trim().is_empty()
             || section.contains(['[', ']', '\r', '\n', '\0'])
             || key.contains(['=', '\r', '\n', '\0'])
             || key.starts_with(['+', '-', '.', '!', '^', ';', '['])
         {
-            return Err("Invalid Boolean section or key".into());
+            return Err("Invalid scalar section or key".into());
         }
-        let value = if enabled { "True" } else { "False" };
         let eol = if self.text.contains('\n') && !self.text.contains("\r\n") {
             "\n"
         } else {
@@ -75,7 +83,7 @@ impl FConfigFile {
             {
                 return self
                     .replace_scalar(section, key, value)
-                    .map_err(|e| format!("Update Boolean: {e}"));
+                    .map_err(|e| format!("Update setting: {e}"));
             }
             offset += raw.len();
             if active {

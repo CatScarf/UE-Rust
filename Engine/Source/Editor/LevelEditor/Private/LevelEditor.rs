@@ -767,8 +767,7 @@ impl Geometry {
     /// Stack title, foreground dock tab and editor toolbars above the flexible content area.
     fn frame(&mut self, w: i32, h: i32) -> Rect {
         use slate_core::layout::{FMargin, SVerticalBox, Slot};
-        let mut bounds =
-            slate_core::app_style::FAppStyle::WINDOW_BORDER.inset(Rect::new(0, 0, w, h));
+        let mut bounds = slate_core::SWindow::client(Rect::new(0, 0, w, h));
         bounds.max.y = (status_bar::SStatusBar::bounds(w, h).min.y - 4).max(bounds.min.y);
         let tab = slate::SDockingTabStack::<Panel>::MAJOR_HEIGHT;
         let title = Slot::auto(

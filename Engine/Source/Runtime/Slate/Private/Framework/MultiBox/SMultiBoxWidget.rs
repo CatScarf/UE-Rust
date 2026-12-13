@@ -64,7 +64,7 @@ impl FToolBarStyle {
         if self.viewport {
             let left = if split && !label {
                 0
-            } else if kind == EToolBarBlock::Raised && !split {
+            } else if kind == EToolBarBlock::Raised {
                 2
             } else {
                 4

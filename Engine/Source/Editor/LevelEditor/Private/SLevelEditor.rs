@@ -2237,6 +2237,9 @@ impl SLevelEditor {
             );
             return ui;
         }
+        if self.project.is_some() {
+            slate_core::SWindow::paint_frame(&mut ui.draw);
+        }
         let g = self.layout.geometry(width, height);
         if self.home.active {
             self.toolbar(&mut ui, &g);

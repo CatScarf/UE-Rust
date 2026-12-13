@@ -79,6 +79,20 @@ fn toolbar_geometry() {
         split.clip_horizontal(size.x - 1, 3, |_| 0),
         [(1, true), (2, true)]
     );
+    let mut labeled =
+        SMultiBoxWidget::new(FToolBarStyle::VIEWPORT, FSlateLayoutTransform::IDENTITY);
+    labeled.raised_split(Icon::SnapLocation, "10", 1, 2, true);
+    let advance = FSlateLayoutTransform::IDENTITY
+        .measure("10", slate_core::font::FSlateFontInfo::NORMAL)
+        .map_or(0, |m| m.0);
+    let width = 8 + 2 + 24 + 4 + advance + 2 + 6 + 4 + 4;
+    assert_eq!(labeled.compute_desired_size().x, width);
+    let mut split_hit = SCanvas::new(width, 32, Point { x: 0, y: 0 });
+    labeled.paint(&mut split_hit, Rect::new(0, 0, width, 32));
+    assert_eq!(
+        split_hit.anchor(2).map(|r| r.width()),
+        Some(4 + advance + 2 + 6 + 4)
+    );
     let mut combos = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
     combos.button(Some(Icon::Blueprint), "", Some(1), true, false);
     assert_eq!(combos.compute_desired_size().x, 8 + 16 + 20 + 1 + 16 + 2);

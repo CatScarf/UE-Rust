@@ -58,6 +58,7 @@ fn slate_resources() -> Result<(), String> {
     check_console_caret();
     check_field_drag().map_err(|e| format!("Captured text selection: {e}"))?;
     check_text_clicks().map_err(|e| format!("Text field clicks: {e}"))?;
+    check_window_frame().map_err(|e| format!("Window frame: {e}"))?;
     check_text_coverage().map_err(|e| format!("SDR font coverage: {e}"))?;
     if std::env::var_os("UE_ENGINE_DIR").is_some_and(|v| !v.is_empty()) {
         use slate_core::app_style::FAppStyle;
@@ -76,6 +77,29 @@ fn slate_resources() -> Result<(), String> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// Verify the border and outline preserve the previously painted client and clipping area.
+fn check_window_frame() -> Result<(), String> {
+    use slate_core::{FSlateWindowElementList, SWindow, style::FStyleColors as Style};
+    let mut list = FSlateWindowElementList::new(48, 32);
+    list.fill(list.bounds, 0x123456);
+    SWindow::paint_frame(&mut list);
+    assert_eq!(list.clip, list.bounds);
+    let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let frame = renderer
+        .draw(&list)
+        .map_err(|e| format!("Render frame: {e}"))?;
+    for (x, color) in [
+        (0, Style::WINDOW_BORDER),
+        (1, Style::WINDOW_BORDER),
+        (2, Style::INPUT_OUTLINE),
+        (3, 0x123456),
+    ] {
+        let at = (16 * 48 + x) * 4;
+        assert_eq!(&frame[at..at + 4], &(color | 0xff000000).to_le_bytes());
     }
     Ok(())
 }

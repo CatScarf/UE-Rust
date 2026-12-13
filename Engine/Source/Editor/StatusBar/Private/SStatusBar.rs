@@ -13,8 +13,7 @@ impl SStatusBar {
 
     /// Anchor the panel strip inside the window frame.
     pub fn bounds(w: i32, h: i32) -> Rect {
-        let mut bounds =
-            slate_core::app_style::FAppStyle::WINDOW_BORDER.inset(Rect::new(0, 0, w, h));
+        let mut bounds = slate_core::SWindow::client(Rect::new(0, 0, w, h));
         bounds.min.y = (bounds.max.y - Self::HEIGHT).max(bounds.min.y);
         bounds
     }

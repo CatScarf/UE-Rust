@@ -11,6 +11,9 @@ pub mod layout;
 #[path = "../../Private/Widgets/SOverlay.rs"]
 mod overlay;
 pub use overlay::SOverlay;
+#[path = "../../Private/Widgets/SWindow.rs"]
+mod window;
+pub use window::SWindow;
 #[path = "../../Private/Styling/StyleColors.rs"]
 pub mod style;
 #[path = "../../Private/Styling/SlateStyleSet.rs"]

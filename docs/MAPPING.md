@@ -106,5 +106,6 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Shaders/Private/Lumen/{LumenScreenProbeGather,LumenScreenProbeFiltering}.usf` | Matching shader stems under `Engine/Shaders/Private/Lumen/` | D3D12 compute screen-probe GI | Gathers diffuse light bounce from scene geometry, filters directional probe radiance and traces sky visibility. |
 | `Editor/MainFrame/Private/HomeScreen/SHomeScreen.cpp` | Matching Rust stem under `Editor/MainFrame` | Dedicated MainFrame crate | Home tab with native recent project history and opaque Slate presentation. |
 | `Developer/TextureCompressor/Private/TextureCompressorModule.cpp` | Matching Rust stem under `Developer/TextureCompressor` | Dedicated TextureCompressor crate | Generates linear texture mipmap chains consumed by analytic gradient filtering in material sampling. |
+| `Runtime/D3D12RHI/Private/D3D12Query.cpp` | Matching Rust stem | FD3D12Query | Fenced D3D12 GPU timestamp query heap measuring per-pass viewport execution times. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

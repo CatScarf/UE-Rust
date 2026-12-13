@@ -226,7 +226,7 @@ impl FSceneRenderer {
                     *channel *= t;
                 }
             }
-            data.push(energy, 0.);
+            data.push(energy, light.indirect_lighting_intensity.max(0.));
         }
         let mut programs = std::collections::BTreeMap::new();
         if view.surface_override.is_none()
@@ -396,17 +396,32 @@ impl FSceneRenderer {
         let bytes = params.bytes();
         timings.scene = begin.elapsed();
         timings.scene_bytes = bytes.len();
+        let probes = view.post_process.lumen_gi
+            && !view.parallel
+            && matches!(
+                view.mode,
+                ue_engine::EViewModeIndex::Lit | ue_engine::EViewModeIndex::LightingOnly
+            )
+            && world.partition.as_ref().is_some_and(|p| {
+                p.lights.iter().any(|l| {
+                    l.visible
+                        && l.affects_world
+                        && l.intensity > 0.
+                        && l.indirect_lighting_intensity > 0.
+                })
+            });
         let submit = std::time::Instant::now();
         let result = self
             .backend
             .draw(FRHIFrame {
                 width,
                 height,
+                screen_probes: probes,
                 primary_view: {
                     let [x, y] = view.primary_extent();
                     let r = view.rect;
                     let (w, h) = (r.width() as u32, r.height() as u32);
-                    (x > 0 && y > 0 && (x, y) != (w, h)).then_some([
+                    (x > 0 && y > 0 && (probes || (x, y) != (w, h))).then_some([
                         r.min.x as u32,
                         r.min.y as u32,
                         w,

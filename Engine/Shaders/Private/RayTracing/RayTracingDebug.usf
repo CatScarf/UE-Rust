@@ -132,6 +132,8 @@ uint NextInstance(uint base, uint chunks, uint count, inout uint word, inout uin
     return index;
 }
 
+#include "../Lumen/LumenScreenProbeGather.usf"
+
 // Shade the closest hit and trace secondary directional shadow rays.
 float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
 {
@@ -285,6 +287,7 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
             }
             color+=DirectSurface(normal,-ray,sun,base,roughness,metallic)*energy;
         }
+        if(ProbeSpacing>0) color+=base*(1-metallic)*GatherIndirect(pixel,p,normal,depth);
         if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
         float3 display=FilmDisplay(film,color,pixel);
         return lerp(display,ink,outline);

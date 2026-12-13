@@ -29,6 +29,8 @@ pub struct FD3D12DynamicRHI {
     chain: IDXGISwapChain3,
     pipeline: ID3D12PipelineState,
     primary_pipeline: ID3D12PipelineState,
+    probe_pipeline: ID3D12PipelineState,
+    probes: Option<(ID3D12Resource, usize)>,
     primary: Option<(ID3D12Resource, usize)>,
     visibility_clear: Option<ID3D12PipelineState>,
     root: ID3D12RootSignature,
@@ -96,19 +98,25 @@ impl FD3D12DynamicRHI {
                 .map_err(|e| format!("Root signature creation failed: {e}"))?;
         let pipeline = Self::pipeline(&device, &root, &shaders.vertex, &shaders.pixel)
             .map_err(|e| format!("Scene PSO failed: {e}"))?;
-        let compute_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: ManuallyDrop::new(Some(root.clone())),
-            CS: D3D12_SHADER_BYTECODE {
-                pShaderBytecode: shaders.compute.as_ptr().cast(),
-                BytecodeLength: shaders.compute.len(),
-            },
-            ..Default::default()
+        let make_compute = |code: &[u8]| {
+            let compute_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: ManuallyDrop::new(Some(root.clone())),
+                CS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: code.as_ptr().cast(),
+                    BytecodeLength: code.len(),
+                },
+                ..Default::default()
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: The root and shader container remain live until PSO creation returns.
+            let result = unsafe { device.CreateComputePipelineState(&compute_desc) };
+            drop(ManuallyDrop::into_inner(compute_desc.pRootSignature));
+            result
         };
-        #[allow(unsafe_code)]
-        // SAFETY: The root and shader container remain live until PSO creation returns.
-        let result = unsafe { device.CreateComputePipelineState(&compute_desc) };
-        drop(ManuallyDrop::into_inner(compute_desc.pRootSignature));
-        let primary_pipeline = result.map_err(|e| format!("Primary scene PSO failed: {e}"))?;
+        let probe_pipeline =
+            make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
+        let primary_pipeline =
+            make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
         let visibility_clear = shaders
             .visibility_clear
             .as_ref()
@@ -124,6 +132,8 @@ impl FD3D12DynamicRHI {
             root,
             pipeline,
             primary_pipeline,
+            probe_pipeline,
+            probes: None,
             primary: None,
             visibility_clear,
             size,

@@ -5,13 +5,14 @@ use ue_engine::directional_light::UDirectionalLightComponent;
 /// Verify a monotonic response, neutral middle gray and a one-stop exposure change.
 pub fn film() {
     let Ok(config) = ue_core::config::FConfigFile::parse(
-        b"[/Script/Engine.RendererSettings]\nr.DefaultFeature.AutoExposure.Bias=0.0\n",
+        b"[/Script/Engine.RendererSettings]\nr.DefaultFeature.AutoExposure.Bias=0.0\nr.DynamicGlobalIlluminationMethod=1\n",
     ) else {
         panic!("Valid renderer settings rejected")
     };
     let Ok(mut settings) = ue_engine::FPostProcessSettings::from_config(&config) else {
         panic!("Valid exposure rejected")
     };
+    assert!(settings.lumen_gi);
     assert!((settings.film_curve(0.18) - 0.18).abs() < 0.0001);
     let table = settings.film_table();
     assert!(table.as_flattened().windows(2).all(|w| w[0] <= w[1]));
@@ -66,10 +67,12 @@ pub fn component() {
         color,
         field("CastShadows", "BoolProperty", &[]),
         field("Intensity", "FloatProperty", &[0, 0, 192, 64]),
+        field("IndirectLightingIntensity", "FloatProperty", &[0, 0, 0, 63]),
     ];
     let Ok(mut sun) = UDirectionalLightComponent::from_fields(&fields, 1, rotation) else {
         panic!("Valid light rejected");
     };
+    assert_eq!(sun.indirect_lighting_intensity, 0.5);
     assert!(sun.atmosphere_sun_light);
     assert_eq!(sun.atmosphere_sun_light_index, 0);
     assert_eq!(sun.source_angle, 0.5357);

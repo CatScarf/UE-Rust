@@ -484,6 +484,43 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     assert!(colors[1][0] < colors[0][0], "Gamut expansion: {colors:?}");
     assert_ne!(colors[2], colors[1], "Blue correction: {colors:?}");
     assert!(colors[3][1] < colors[2][1], "Exposure: {colors:?}");
+    view.rect = ue_core::FIntRect::new(cx - 24, cy - 24, cx + 24, cy + 24);
+    view.post_process.auto_exposure_bias = 0.;
+    world.spawn_box("Bounce surface", [0., -250., -100.], [800., 500., 20.]);
+    let light = &mut world
+        .partition
+        .as_mut()
+        .ok_or("Missing indirect light")?
+        .lights[0];
+    light.direction = [0., 0., 1.];
+    light.cast_shadows = true;
+    let mut samples = Vec::new();
+    for (enabled, intensity, visible) in [
+        (false, 1., true),
+        (true, 1., true),
+        (true, 0., true),
+        (true, 1., false),
+    ] {
+        world.actors[1].visible = visible;
+        view.post_process.lumen_gi = enabled;
+        world
+            .partition
+            .as_mut()
+            .ok_or("Missing probe scene")?
+            .lights[0]
+            .indirect_lighting_intensity = intensity;
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Sample bounce {intensity}: {e}"))?
+            .ok_or("No indirect lighting readback")?;
+        samples.push(frame[center + 2]);
+    }
+    assert!(samples[1] > samples[0], "No reflected light: {samples:?}");
+    assert_eq!(samples[2], samples[0]);
+    assert!(
+        samples[3].abs_diff(samples[0]) <= 1,
+        "Hidden reflector still contributes: {samples:?}"
+    );
     Ok(())
 }
 

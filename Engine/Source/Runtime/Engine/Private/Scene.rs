@@ -1,5 +1,6 @@
 #[derive(Clone, Copy, Debug)]
 pub struct FPostProcessSettings {
+    pub lumen_gi: bool,
     pub expand_gamut: f32,
     pub blue_correction: f32,
     pub vignette_intensity: f32,
@@ -15,6 +16,7 @@ impl Default for FPostProcessSettings {
     /// Initialize the film response and exposure compensation for a new view.
     fn default() -> Self {
         Self {
+            lumen_gi: false,
             expand_gamut: 1.,
             blue_correction: 0.6,
             vignette_intensity: 0.4,
@@ -46,6 +48,23 @@ impl FPostProcessSettings {
                 return Err(format!("Non-finite exposure bias {value}"));
             }
             settings.auto_exposure_bias = bias;
+        }
+        if let Some(value) = config
+            .values(
+                "/Script/Engine.RendererSettings",
+                "r.DynamicGlobalIlluminationMethod",
+            )
+            .last()
+        {
+            settings.lumen_gi = match *value {
+                "1" | "Lumen" => true,
+                "0" | "None" | "2" | "Plugin" => false,
+                _ => {
+                    return Err(format!(
+                        "Unrecognized dynamic global illumination method {value}"
+                    ));
+                }
+            };
         }
         Ok(settings)
     }

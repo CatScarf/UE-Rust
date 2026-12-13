@@ -1,0 +1,146 @@
+groupshared float3 ProbePosition;
+groupshared float3 ProbeNormal;
+groupshared float4 ProbeSamples[64];
+
+// Find the nearest opaque surface for either a probe center or a diffuse ray.
+uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 position,out float3 normal)
+{
+    float3 inverse=(step(0.0,direction)*2-1)/max(abs(direction),1e-7);
+    float distanceToHit=1e9;
+    uint hit=0;
+    normal=0;
+    position=0;
+    [loop] for(uint id=begin;id<end;id+=5)
+    {
+        float3 candidate;
+        float2 uv;
+        uint primitiveIndex;
+        float t=TraceInstance(origin,direction,inverse,id,distanceToHit,candidate,uv,primitiveIndex);
+        if(t>0 && t<distanceToHit)
+        {
+            hit=id;
+            distanceToHit=t;
+            normal=candidate;
+        }
+    }
+    if(hit!=0)
+    {
+        position=origin+direction*distanceToHit;
+        if(!any(normal))
+        {
+            float3 local=position-Scene[hit].xyz;
+            float3 gap=abs(abs(local)-Scene[hit+1].xyz);
+            normal=normalize(sign(local)*step(gap,min(gap.x,min(gap.y,gap.z))));
+        }
+    }
+    return hit;
+}
+
+// Evaluate diffuse radiance leaving a secondary surface towards the probe.
+float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction)
+{
+    float3 p,n;
+    uint hit=ProbeHit(begin,end,ProbePosition+ProbeNormal*0.025,direction,p,n);
+    if(hit==0 || Scene[hit+4].w==0)return 0;
+    float3 illumination=0;
+    [loop] for(uint k=lights;k<begin;k+=2)
+    {
+        float3 sun=normalize(Scene[k].xyz);
+        float gain=saturate(dot(n,sun))*Scene[k+1].w;
+        if(gain<=0)continue;
+        if(Scene[k].w>0)
+        {
+            float3 inverse=(step(0.0,sun)*2-1)/max(abs(sun),1e-7);
+            [loop] for(uint j=begin;j<end;j+=5)
+            {
+                if(j!=hit && Occluded(p+n*0.025,sun,inverse,j))
+                {
+                    gain=0;
+                    break;
+                }
+            }
+        }
+        illumination+=gain*Scene[k+1].rgb;
+    }
+    if(!any(illumination))return 0;
+    uint program=(uint)Scene[hit+4].y;
+    float3 base=Scene[hit+3].rgb;
+    if(program!=0)base=MaterialColor(program,p,n);
+    return illumination*saturate(base)*(1-saturate(Scene[hit+4].x))/3.14159265;
+}
+
+// Decode the octahedral direction and integrate its projected solid angle.
+float4 ProbeSample(uint2 texel,uint lights,uint begin,uint end)
+{
+    float2 uv=(texel+0.5)*0.25-1;
+    float3 axis=float3(uv,1-abs(uv.x)-abs(uv.y));
+    if(axis.z<0)axis.xy=sign(uv)*(1-abs(uv.yx));
+    float lengthSquared=dot(axis,axis);
+    float weight=max(0,dot(ProbeNormal,axis))/(lengthSquared*lengthSquared);
+    float3 radiance=0;
+    if(weight>0)radiance=BounceRadiance(lights,begin,end,normalize(axis));
+    return float4(radiance*weight,weight);
+}
+
+// Reduce the 8x8 directional samples of each screen probe into diffuse irradiance.
+[RootSignature(SCENE_ROOT)]
+[numthreads(8,8,1)]
+void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
+{
+    uint header=5+(Scene[4].w>=2?3:0)+(Scene[4].y>1.5?3:0);
+    uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
+    uint first=lights+(uint)Scene[header].x*2;
+    uint end=first+5*(uint)Scene[4].x;
+    if(lane==0)
+    {
+        float2 coord=min((tile.xy+0.5)*ProbeSpacing,PrimaryExtent-0.5);
+        float2 pixel=ViewMin+coord*ViewExtent/PrimaryExtent;
+        float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+        float3 ray=normalize(Scene[3].xyz+delta.x*Scene[1].xyz+delta.y*Scene[2].xyz);
+        ProbeHit(first,end,Scene[0].xyz,ray,ProbePosition,ProbeNormal);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    ProbeSamples[lane]=ProbeSample(local.xy,lights,first,end);
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for(uint stride=32;stride>0;stride>>=1)
+    {
+        if(lane<stride)ProbeSamples[lane]+=ProbeSamples[lane+stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0)
+    {
+        uint columns=(PrimaryExtent.x+ProbeSpacing-1)/ProbeSpacing;
+        uint index=(tile.x+tile.y*columns)*5;
+        float4 sum=ProbeSamples[0];
+        float3 color=sum.rgb/max(sum.w,1e-7);
+        SceneOutput[index]=asuint(ProbePosition.xy);
+        SceneOutput[index+1]=asuint(float2(ProbePosition.z,ProbeNormal.x));
+        SceneOutput[index+2]=asuint(ProbeNormal.yz);
+        SceneOutput[index+3]=asuint(color.xy);
+        SceneOutput[index+4]=asuint(float2(color.z,0));
+    }
+}
+
+// Reject probes across depth discontinuities and interpolate on the receiver plane.
+float3 GatherIndirect(float2 pixel,float3 p,float3 n,float depth)
+{
+    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    float2 grid=((pixel-ViewMin)*PrimaryExtent/ViewExtent)/ProbeSpacing-0.5;
+    float2 f=(frac(grid)*ProbeSpacing+1)/(ProbeSpacing+2);
+    float4 total=0;
+    [unroll] for(uint i=0;i<4;++i)
+    {
+        int2 stepXY=int2(i&1,i>>1);
+        uint2 tile=clamp(int2(floor(grid))+stepXY,0,int2(size)-1);
+        uint index=(tile.y*size.x+tile.x)*5;
+        float2 pair=asfloat(SceneInput[index+1]);
+        float3 center=float3(asfloat(SceneInput[index]),pair.x);
+        float3 normal=float3(pair.y,asfloat(SceneInput[index+2]));
+        float3 light=float3(asfloat(SceneInput[index+3]),asfloat(SceneInput[index+4].x));
+        float separation=dot(center-p,n)/max(depth,1e-5);
+        float2 weights=lerp(1-f,f,float2(stepXY));
+        float weight=weights.x*weights.y*saturate(dot(n,normal))*exp2(-10000*separation*separation);
+        total+=float4(light,1)*weight;
+    }
+    return total.rgb/max(total.a,1e-4);
+}

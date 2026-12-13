@@ -1,5 +1,5 @@
-#define SCENE_ROOT "SRV(t0), SRV(t1), RootConstants(num32BitConstants=6, b1), RootConstants(num32BitConstants=2, b0), RootConstants(num32BitConstants=6, b2), UAV(u0), SRV(t2)"
-cbuffer ScreenPercentage : register(b2) { uint2 ViewMin; uint2 ViewExtent; uint2 PrimaryExtent; };
+#define SCENE_ROOT "SRV(t0), SRV(t1), RootConstants(num32BitConstants=6, b1), RootConstants(num32BitConstants=2, b0), RootConstants(num32BitConstants=7, b2), UAV(u0), SRV(t2)"
+cbuffer ScreenPercentage : register(b2) { uint2 ViewMin; uint2 ViewExtent; uint2 PrimaryExtent; uint ProbeSpacing; };
 RWStructuredBuffer<uint2> SceneOutput : register(u0);
 StructuredBuffer<uint2> SceneInput : register(t2);
 StructuredBuffer<float4> Scene : register(t0);

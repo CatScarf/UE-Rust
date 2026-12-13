@@ -8,7 +8,7 @@ pub struct FGlobalShader {
 
 impl FGlobalShader {
     /// Enumerate the fullscreen scene pass stages.
-    pub fn scene() -> [Self; 3] {
+    pub fn scene() -> [Self; 4] {
         let source = "/Engine/Private/RayTracing/RayTracingDebug.usf";
         [
             Self {
@@ -20,6 +20,11 @@ impl FGlobalShader {
                 source,
                 entry: "MainPS",
                 profile: "ps_6_0",
+            },
+            Self {
+                source,
+                entry: "TraceScreenProbesCS",
+                profile: "cs_6_0",
             },
             Self {
                 source,

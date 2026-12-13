@@ -49,6 +49,23 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     frame.primary_view
                 ));
             }
+            if frame.screen_probes {
+                let size = x.div_ceil(16) as usize * y.div_ceil(16) as usize * 40;
+                if self
+                    .probes
+                    .as_ref()
+                    .is_none_or(|(_, capacity)| *capacity < size)
+                {
+                    let resource = self
+                        .allocate_buffer(
+                            size,
+                            D3D12_HEAP_TYPE_DEFAULT,
+                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        )
+                        .map_err(|e| format!("Allocate screen probes for {x}x{y}: {e}"))?;
+                    self.probes = Some((resource, size));
+                }
+            }
             let bytes = x as usize * y as usize * 8;
             if self
                 .primary
@@ -70,6 +87,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             None,
             frame.capture,
             frame.primary_view,
+            frame.screen_probes,
         )
         .map_err(|e| format!("Scene submission failed: {e}"))
     }
@@ -86,7 +104,7 @@ impl FD3D12DynamicRHI {
             return Err("Non-finite visibility value".into());
         }
         let geometry = render_core::vertex::FVertexFactory::fullscreen();
-        self.present(geometry.constants(), Some(value), capture, None)
+        self.present(geometry.constants(), Some(value), capture, None, false)
             .map_err(|e| format!("Visibility clear failed: {e}"))
     }
 
@@ -97,6 +115,7 @@ impl FD3D12DynamicRHI {
         clear: Option<f32>,
         capture: bool,
         primary: Option<[u32; 6]>,
+        screen_probes: bool,
     ) -> Result<Option<Vec<u8>>, String> {
         let (w, h) = self.size;
         let pipeline = if clear.is_some() {
@@ -146,7 +165,8 @@ impl FD3D12DynamicRHI {
                     .copy_to_device(&list);
             }
         }
-        let dimensions = primary.unwrap_or_default();
+        let mut dimensions = [0u32; 7];
+        dimensions[..6].copy_from_slice(&primary.unwrap_or_default());
         let mut source = 0;
         if let Some([_, _, _, _, x, y]) = primary {
             let (buffer, _) = self.primary.as_ref().ok_or("Missing primary buffer")?;
@@ -158,13 +178,37 @@ impl FD3D12DynamicRHI {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             );
             #[allow(unsafe_code)]
-            // SAFETY: Validated extents cover all stores and both buffers survive the frame fence.
+            // SAFETY: Validated scene and primary resources remain live through both dispatches.
             unsafe {
                 source = buffer.GetGPUVirtualAddress();
                 list.SetPipelineState(&self.primary_pipeline);
                 list.SetComputeRootSignature(&self.root);
                 list.SetComputeRootShaderResourceView(0, scene.device.GetGPUVirtualAddress());
-                list.SetComputeRoot32BitConstants(4, 6, dimensions.as_ptr().cast(), 0);
+                if screen_probes {
+                    let (atlas, _) = self.probes.as_ref().ok_or("No allocated probe atlas")?;
+                    Self::transition(
+                        &list,
+                        atlas,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    );
+                    list.SetPipelineState(&self.probe_pipeline);
+                    dimensions[6] = 16;
+                    list.SetComputeRoot32BitConstants(4, 7, dimensions.as_ptr().cast(), 0);
+                    list.SetComputeRootUnorderedAccessView(5, atlas.GetGPUVirtualAddress());
+                    list.Dispatch(x.div_ceil(16), y.div_ceil(16), 1);
+                    Self::transition(
+                        &list,
+                        atlas,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    );
+                    list.SetComputeRootShaderResourceView(6, atlas.GetGPUVirtualAddress());
+                    list.SetPipelineState(&self.primary_pipeline);
+                } else {
+                    list.SetComputeRootShaderResourceView(6, scene.device.GetGPUVirtualAddress());
+                }
+                list.SetComputeRoot32BitConstants(4, 7, dimensions.as_ptr().cast(), 0);
                 list.SetComputeRootUnorderedAccessView(5, source);
                 list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
                 list.SetPipelineState(pipeline);
@@ -206,7 +250,8 @@ impl FD3D12DynamicRHI {
                     );
                 }
             }
-            list.SetGraphicsRoot32BitConstants(4, 6, dimensions.as_ptr().cast(), 0);
+            dimensions[6] = 0;
+            list.SetGraphicsRoot32BitConstants(4, 7, dimensions.as_ptr().cast(), 0);
             list.SetGraphicsRootShaderResourceView(6, source);
             list.SetGraphicsRoot32BitConstants(3, 2, values.as_ptr().cast(), 0);
             list.SetGraphicsRoot32BitConstants(2, 6, vertices.as_ptr().cast(), 0);

@@ -7,6 +7,7 @@ pub struct UDirectionalLightComponent {
     pub owner: usize,
     pub direction: [f32; 3],
     pub intensity: f32,
+    pub indirect_lighting_intensity: f32,
     pub color: [f32; 3],
     pub temperature: f32,
     pub use_temperature: bool,
@@ -47,6 +48,7 @@ impl UDirectionalLightComponent {
             owner,
             direction: rotation.rotate([-1., 0., 0.]).map(|x| x as f32),
             intensity: 10.,
+            indirect_lighting_intensity: 1.,
             temperature: 6500.,
             use_temperature: false,
             color: [1.; 3],
@@ -61,7 +63,7 @@ impl UDirectionalLightComponent {
             let name = field.name.as_str();
             let kind = field.types.first().map(String::as_str);
             match name {
-                "Intensity" | "Temperature" | "LightSourceAngle" => {
+                "Intensity" | "Temperature" | "LightSourceAngle" | "IndirectLightingIntensity" => {
                     if kind != Some("FloatProperty") {
                         return Err(format!("Expected float {name}"));
                     }
@@ -76,6 +78,8 @@ impl UDirectionalLightComponent {
                     }
                     if name == "Intensity" {
                         light.intensity = value;
+                    } else if name == "IndirectLightingIntensity" {
+                        light.indirect_lighting_intensity = value;
                     } else if name == "LightSourceAngle" {
                         light.source_angle = value;
                     } else {

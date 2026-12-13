@@ -22,6 +22,13 @@ pub struct UWorldPartition {
 }
 
 impl UWorldPartition {
+    /// Identify editor actors with a transformable sprite root and no mesh instance.
+    pub fn has_sprite(&self, index: usize) -> bool {
+        self.actors.get(index).is_some_and(|desc| {
+            crate::billboard::UBillboardComponent::resource(&desc.class).is_some()
+        })
+    }
+
     /// Collect instance descriptors in the selected map's external actor namespace.
     pub fn load(assets: &[FAssetData], package: &str) -> Result<Self, String> {
         let path = package

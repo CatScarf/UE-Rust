@@ -665,7 +665,8 @@ impl<A: Copy> SDetailsView<'_, A> {
         let (scrub, lock) = controls;
         let ns = "FComponentTransformDetails";
         let [pitch, yaw, roll] = t.rotation.rotator();
-        let editable = self.earlier.is_empty() && self.geometry.is_some() && drawable;
+        let editable =
+            self.earlier.is_empty() && self.geometry.is_some() && (drawable || p.has_sprite(index));
         let kind = layout.properties;
         let properties = kind.and_then(|k| layout.body(k));
         let mut mixed = [[false; 3]; 3];

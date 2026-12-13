@@ -285,8 +285,7 @@ impl SLevelEditor {
             let (tools, scene) = self.pane_rect(g, i);
             let camera = self.pane_camera(i);
             if scene.width() > 0 && scene.height() > 0 {
-                camera.paint(ui, scene, &self.world, self.selected);
-                self.paint_sprites(ui, scene, camera);
+                camera.paint(ui, scene, self, self.selected);
                 if i == active {
                     self.paint_unit_stats(ui, scene);
                 }

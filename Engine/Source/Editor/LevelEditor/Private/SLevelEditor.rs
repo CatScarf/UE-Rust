@@ -2310,7 +2310,14 @@ impl SLevelEditor {
         let Some(i) = self.selected else {
             return Ok(());
         };
-        if axis >= 3 || !self.world.has_bounds(i) {
+        if axis >= 3
+            || !(self.world.has_bounds(i)
+                || self
+                    .world
+                    .partition
+                    .as_ref()
+                    .is_some_and(|p| p.has_sprite(i)))
+        {
             return Ok(());
         }
         let view = self.view(width, height);
@@ -2420,9 +2427,7 @@ impl SLevelEditor {
         ui.draw.fill(ui.draw.bounds, BACKGROUND);
         if self.immersive() {
             let (tools, scene) = self.active_pane(width, height);
-            self.camera
-                .paint(&mut ui, scene, &self.world, self.selected);
-            self.paint_sprites(&mut ui, scene, &self.camera);
+            self.camera.paint(&mut ui, scene, self, self.selected);
             self.paint_unit_stats(&mut ui, scene);
             ui.draw.set_clip(tools);
             self.project_bar(&mut ui, tools, &self.camera);
@@ -2432,7 +2437,7 @@ impl SLevelEditor {
         }
         if self.preview {
             self.camera
-                .paint(&mut ui, Rect::new(0, 0, width, height), &self.world, None);
+                .paint(&mut ui, Rect::new(0, 0, width, height), self, None);
             self.paint_unit_stats(&mut ui, Rect::new(0, 0, width, height));
             ui.draw.fill(Rect::new(12, 12, 172, 42), 0x242424);
             ui.button(

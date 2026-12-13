@@ -259,16 +259,30 @@ impl Camera {
     }
 
     /// Reserve the GPU viewport and draw the transform handles in Slate.
-    pub fn paint(&self, ui: &mut Canvas, rect: Rect, world: &UWorld, selected: Option<usize>) {
+    pub fn paint(
+        &self,
+        ui: &mut Canvas,
+        rect: Rect,
+        editor: &super::SLevelEditor,
+        selected: Option<usize>,
+    ) {
         ui.draw.set_clip(rect);
         ui.draw.viewport(rect);
         ui.hit(rect, Action::Orbit);
+        if !editor.preview || editor.immersive() {
+            editor.paint_sprites(ui, rect, self);
+        }
+        let world = &editor.world;
         let view = self.view(rect, selected);
         if (world.partition.is_none()
             || world.geometry.is_some() && self.widget.mode != super::EWidgetMode::Select)
             && let Some(index) = view.selected
             && let Some(actor) = world.actors.get(index)
-            && actor.visible
+            && (actor.visible
+                || world
+                    .partition
+                    .as_ref()
+                    .is_some_and(|p| p.has_sprite(index)))
             && let Some(p) = view.project(world.pivot(index))
             && rect.contains(p)
         {

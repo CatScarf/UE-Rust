@@ -213,6 +213,7 @@ impl UTransBuffer {
             .partition
             .as_mut()
             .ok_or("No active map for transform")?;
+        let sprite = partition.has_sprite(i);
         let pose = partition
             .transforms
             .get_mut(i)
@@ -221,7 +222,9 @@ impl UTransBuffer {
             .actors
             .get_mut(i)
             .ok_or_else(|| format!("Missing actor bounds {i}"))?;
-        if let Some(scene) = &mut world.geometry {
+        if let Some(scene) = &mut world.geometry
+            && !sprite
+        {
             let instance = scene
                 .components
                 .get_mut(i)
@@ -244,6 +247,12 @@ impl UTransBuffer {
                 .map_or((saved.translation, [0.; 3]), |b| b.world_box(*saved));
             actor.location = center.map(|x| x as f32);
             actor.size = size.map(|x| x as f32);
+        }
+        if let Some(light) = partition.lights.iter_mut().find(|light| light.owner == i) {
+            light.direction = saved
+                .rotation
+                .rotate([-1., 0., 0.])
+                .map(|value| value as f32);
         }
         std::mem::swap(saved, pose);
         Ok(())

@@ -32,6 +32,55 @@ fn focus_descriptor() -> Result<(), String> {
         .actors[0]
         .editor = None;
     assert_eq!(world.frame(Some(0)), Some(([100., 200., 0.], [0.; 3])));
+    sprite_transform(world).map_err(|e| format!("Sprite transform: {e}"))
+}
+
+/// Edit a sprite without mesh data and restore the light direction through undo and redo.
+fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
+    use ue_engine::directional_light::UDirectionalLightComponent;
+    use ue_engine::mesh::{EMeshView, FStaticMeshScene};
+    world.geometry = Some(FStaticMeshScene {
+        mode: EMeshView::Source,
+        components: vec![None],
+        unresolved: Vec::new(),
+    });
+    let mut editor = SLevelEditor::new("Sprite".into());
+    editor.world = world;
+    editor.select_actor(Some(0));
+    editor.begin_axis();
+    editor.scrub(0, 0, 15);
+    editor.end_axis();
+    assert_eq!(editor.world.pivot(0), [115., 200., 0.]);
+    assert!(!editor.world.has_bounds(0));
+    editor.execute(Action::Undo);
+    assert_eq!(editor.world.pivot(0), [100., 200., 0.]);
+    let partition = editor
+        .world
+        .partition
+        .as_mut()
+        .ok_or("Missing sprite partition")?;
+    partition.actors[0].class = "DirectionalLight".into();
+    let light = UDirectionalLightComponent::from_fields(&[], 0, partition.transforms[0].rotation)
+        .map_err(|e| format!("Create sprite light: {e}"))?;
+    partition.lights.push(light);
+    editor.begin_axis();
+    editor.scrub(1, 2, 90);
+    editor.end_axis();
+    let direction = |editor: &SLevelEditor| {
+        editor
+            .world
+            .partition
+            .as_ref()
+            .and_then(|p| p.lights.first())
+            .map(|l| l.direction)
+            .ok_or("Missing light direction")
+    };
+    let rotated = direction(&editor).map_err(|e| format!("Rotate light: {e}"))?;
+    assert!((rotated[1] + 1.).abs() < 1e-5);
+    editor.execute(Action::Undo);
+    assert_eq!(direction(&editor), Ok([-1., 0., 0.]));
+    editor.execute(Action::Redo);
+    assert_eq!(direction(&editor), Ok(rotated));
     Ok(())
 }
 

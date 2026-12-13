@@ -90,5 +90,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Private/Widgets/Layout/{SBorder,SBox}.cpp` | Matching Rust stems | SBorder and SBox | Margin, padding and size-override layout wrappers. |
 | `Runtime/Slate/Private/Framework/MultiBox/SMultiBoxWidget.cpp` | Matching Rust stem | SMultiBoxWidget | Arranges toolbar and menu blocks from measured style metrics. |
 | `Runtime/Slate/Private/Framework/Docking/LayoutService.cpp` | Matching Rust stem | FLayoutService | Restores and persists native `DefaultLayout.ini` tab stacks and splitter coefficients. |
+| `Runtime/Core/Private/Misc/ComparisonUtility.cpp` | Matching Rust stem | ComparisonUtility | Natural numeric string sorting for Scene Outliner sibling ordering. |
+| `Runtime/Slate/Private/Widgets/Layout/SScrollBar.cpp` | Matching Rust stem | SScrollBar | Vertical scroll bar geometry, thumb sizing and captured pointer dragging. |
+| `Runtime/Slate/Private/Widgets/Text/SlateTextBlockLayout.cpp` | Matching Rust stem | FSlateTextBlockLayout | Font-measured text wrapping, ellipsis and asset path truncation. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

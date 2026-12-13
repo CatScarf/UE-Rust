@@ -579,6 +579,17 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         assert_ne!(sky[center..center + 3], solid[center..center + 3]);
         assert_eq!(solid[center + 4..center + 8], slate[center + 4..center + 8]);
         assert_eq!(solid[..4], slate[..4]);
+        slate[center + 4] ^= 255;
+        let repaint = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Repaint Slate at {percentage}%: {e}"))?
+            .ok_or("Missing viewport repaint")?;
+        assert_eq!(repaint[center..center + 4], solid[center..center + 4]);
+        assert_eq!(
+            repaint[center + 4..center + 8],
+            slate[center + 4..center + 8]
+        );
+        slate[center + 4] ^= 255;
         world.actors.clear();
     }
     view.rect = original;

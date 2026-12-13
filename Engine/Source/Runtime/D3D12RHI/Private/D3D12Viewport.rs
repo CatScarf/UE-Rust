@@ -45,8 +45,17 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             .map_err(|e| format!("DXGI resize failed: {e}"))?;
             self.size = (w, h);
         }
-        self.stage_buffer(0, frame.scene)
-            .map_err(|e| format!("Stage scene: {e}"))?;
+        // Keep the previous target valid only while every compute input is unchanged.
+        let previous = self.previous.take();
+        let reuse = previous.as_ref().is_some_and(|state| {
+            Some(state.rect) == frame.primary_view
+                && state.probes == frame.screen_probes
+                && state.scene == frame.scene
+        });
+        if !reuse {
+            self.stage_buffer(0, frame.scene)
+                .map_err(|e| format!("Stage scene: {e}"))?;
+        }
         self.stage_buffer(1, frame.slate)
             .map_err(|e| format!("Stage Slate: {e}"))?;
         if let Some([left, top, width, height, x, y]) = frame.primary_view {
@@ -102,15 +111,29 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 self.primary = Some((buffer, bytes));
             }
         }
-        self.present(
-            frame.vertices.constants(),
-            None,
-            frame.capture,
-            frame.primary_view,
-            frame.screen_probes,
-            frame.additional_views,
-        )
-        .map_err(|e| format!("Scene submission failed: {e}"))
+        let result = self
+            .present(
+                frame.vertices.constants(),
+                None,
+                frame.capture,
+                frame.primary_view.map(|rect| (rect, reuse)),
+                frame.screen_probes,
+                frame.additional_views,
+            )
+            .map_err(|e| format!("Scene submission failed: {e}"))?;
+        if let Some(rect) = frame.primary_view {
+            let mut scene = previous.map(|state| state.scene).unwrap_or_default();
+            if !reuse {
+                scene.clear();
+                scene.extend_from_slice(frame.scene);
+            }
+            self.previous = Some(FPrimaryViewState {
+                rect,
+                probes: frame.screen_probes,
+                scene,
+            });
+        }
+        Ok(result)
     }
 }
 
@@ -135,7 +158,7 @@ impl FD3D12DynamicRHI {
         vertices: [u32; 6],
         clear: Option<f32>,
         capture: bool,
-        primary: Option<[u32; 6]>,
+        primary: Option<([u32; 6], bool)>,
         screen_probes: bool,
         additional_views: &[rhi::FRHIView],
     ) -> Result<Option<Vec<u8>>, String> {
@@ -179,8 +202,10 @@ impl FD3D12DynamicRHI {
             D3D12_RESOURCE_STATE_PRESENT,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
         );
+        let (primary, reuse) = primary.unzip();
+        let reuse = reuse.unwrap_or_default();
         if clear.is_none() {
-            for (i, buffer) in self.uploads.iter().enumerate() {
+            for (i, buffer) in self.uploads.iter().enumerate().skip(usize::from(reuse)) {
                 buffer
                     .as_ref()
                     .ok_or_else(|| format!("Missing shader buffer {i}"))?
@@ -192,84 +217,100 @@ impl FD3D12DynamicRHI {
         let mut source = 0;
         if let Some([_, _, _, _, x, y]) = primary {
             let (buffer, _) = self.primary.as_ref().ok_or("Missing primary buffer")?;
-            let scene = self.uploads[0].as_ref().ok_or("Missing compute scene")?;
-            Self::transition(
-                &list,
-                buffer,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            );
             #[allow(unsafe_code)]
-            // SAFETY: Validated scene and primary resources remain live through both dispatches.
+            // SAFETY: The retained primary buffer remains allocated through presentation.
             unsafe {
                 source = buffer.GetGPUVirtualAddress();
-                list.SetPipelineState(&self.primary_pipeline);
-                list.SetComputeRootSignature(&self.root);
-                list.SetComputeRootShaderResourceView(0, scene.device.GetGPUVirtualAddress());
-                if screen_probes {
-                    let (pair, _) = self.probes.as_ref().ok_or("No allocated probe atlas")?;
-                    let atlas = &pair[0];
-                    Self::transition(
-                        &list,
-                        atlas,
-                        D3D12_RESOURCE_STATE_COMMON,
-                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                    );
-                    list.SetPipelineState(&self.probe_pipeline);
-                    dimensions[6] = 16;
-                    list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                    list.SetComputeRootUnorderedAccessView(5, atlas.GetGPUVirtualAddress());
-                    list.Dispatch(x.div_ceil(16), y.div_ceil(16), 1);
-                    Self::transition(
-                        &list,
-                        atlas,
-                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                    );
-                    list.SetPipelineState(&self.filter_pipeline);
-                    for pass in 0..3 {
-                        let read = &pair[pass % 2];
-                        let write = &pair[1 - pass % 2];
-                        let before = if pass == 0 {
-                            D3D12_RESOURCE_STATE_COMMON
-                        } else {
-                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                        };
+            }
+            if reuse {
+                Self::transition(
+                    &list,
+                    buffer,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                );
+            } else {
+                let scene = self.uploads[0].as_ref().ok_or("Missing compute scene")?;
+                Self::transition(
+                    &list,
+                    buffer,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                );
+                #[allow(unsafe_code)]
+                // SAFETY: Validated scene and primary resources remain live through both dispatches.
+                unsafe {
+                    list.SetPipelineState(&self.primary_pipeline);
+                    list.SetComputeRootSignature(&self.root);
+                    list.SetComputeRootShaderResourceView(0, scene.device.GetGPUVirtualAddress());
+                    if screen_probes {
+                        let (pair, _) = self.probes.as_ref().ok_or("No allocated probe atlas")?;
+                        let atlas = &pair[0];
                         Self::transition(
                             &list,
-                            write,
-                            before,
+                            atlas,
+                            D3D12_RESOURCE_STATE_COMMON,
                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                         );
-                        dimensions[7] = u32::from(pass == 2);
+                        list.SetPipelineState(&self.probe_pipeline);
+                        dimensions[6] = 16;
                         list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                        list.SetComputeRootShaderResourceView(6, read.GetGPUVirtualAddress());
-                        list.SetComputeRootUnorderedAccessView(5, write.GetGPUVirtualAddress());
+                        list.SetComputeRootUnorderedAccessView(5, atlas.GetGPUVirtualAddress());
                         list.Dispatch(x.div_ceil(16), y.div_ceil(16), 1);
                         Self::transition(
                             &list,
-                            write,
+                            atlas,
                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                         );
+                        list.SetPipelineState(&self.filter_pipeline);
+                        for pass in 0..3 {
+                            let read = &pair[pass % 2];
+                            let write = &pair[1 - pass % 2];
+                            let before = if pass == 0 {
+                                D3D12_RESOURCE_STATE_COMMON
+                            } else {
+                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                            };
+                            Self::transition(
+                                &list,
+                                write,
+                                before,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                            );
+                            dimensions[7] = u32::from(pass == 2);
+                            list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+                            list.SetComputeRootShaderResourceView(6, read.GetGPUVirtualAddress());
+                            list.SetComputeRootUnorderedAccessView(5, write.GetGPUVirtualAddress());
+                            list.Dispatch(x.div_ceil(16), y.div_ceil(16), 1);
+                            Self::transition(
+                                &list,
+                                write,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                            );
+                        }
+                        dimensions[7] = 0;
+                        list.SetComputeRootShaderResourceView(6, pair[1].GetGPUVirtualAddress());
+                        list.SetPipelineState(&self.primary_pipeline);
+                    } else {
+                        list.SetComputeRootShaderResourceView(
+                            6,
+                            scene.device.GetGPUVirtualAddress(),
+                        );
                     }
-                    dimensions[7] = 0;
-                    list.SetComputeRootShaderResourceView(6, pair[1].GetGPUVirtualAddress());
-                    list.SetPipelineState(&self.primary_pipeline);
-                } else {
-                    list.SetComputeRootShaderResourceView(6, scene.device.GetGPUVirtualAddress());
+                    list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+                    list.SetComputeRootUnorderedAccessView(5, source);
+                    list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                    list.SetPipelineState(pipeline);
                 }
-                list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                list.SetComputeRootUnorderedAccessView(5, source);
-                list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
-                list.SetPipelineState(pipeline);
+                Self::transition(
+                    &list,
+                    buffer,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                );
             }
-            Self::transition(
-                &list,
-                buffer,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-            );
         }
         let values = [0, clear.unwrap_or_default().to_bits()];
         #[allow(unsafe_code)]

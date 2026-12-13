@@ -23,7 +23,14 @@ mod commands;
 #[path = "D3D12Viewport.rs"]
 mod viewport;
 
+struct FPrimaryViewState {
+    rect: [u32; 6],
+    probes: bool,
+    scene: Vec<u8>,
+}
+
 pub struct FD3D12DynamicRHI {
+    previous: Option<FPrimaryViewState>,
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
     chain: IDXGISwapChain3,
@@ -139,6 +146,7 @@ impl FD3D12DynamicRHI {
             filter_pipeline,
             probes: None,
             primary: None,
+            previous: None,
             visibility_clear,
             size,
             serial: 0,

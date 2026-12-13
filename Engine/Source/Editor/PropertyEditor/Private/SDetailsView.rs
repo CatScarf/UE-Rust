@@ -255,6 +255,45 @@ impl SDetailsView<'_> {
             }
         }
         ui.draw.fill(Rect::new(x, y + 198, right, y + 224), HEADER);
+        if let Some(light) = p.sky_lights.iter().find(|l| l.owner == index) {
+            ui.draw.text(x + 10, y + 216, "▾   Sky Light", 14, FG);
+            ui.draw.text(
+                x + 16,
+                y + 247,
+                format!("Intensity Scale    {:.2}", light.intensity),
+                14,
+                FG,
+            );
+            ui.draw.text(
+                x + 16,
+                y + 273,
+                format!("Real Time Capture    {}", light.real_time_capture),
+                14,
+                FG,
+            );
+            ui.draw.text(
+                x + 16,
+                y + 299,
+                if light.captured_scene {
+                    "Source    Captured Scene"
+                } else {
+                    "Source    Specified Cubemap"
+                },
+                14,
+                FG,
+            );
+            ui.button(
+                Rect::new(x + 10, y + 306, x + 185, y + 332),
+                if light.visible {
+                    "☑   Visible"
+                } else {
+                    "☐   Visible"
+                },
+                toggle(index),
+                false,
+            );
+            return;
+        }
         if let Some(fog) = p.fogs.iter().find(|s| s.owner == index) {
             ui.draw
                 .text(x + 10, y + 216, "▾   Exponential Height Fog", 14, FG);

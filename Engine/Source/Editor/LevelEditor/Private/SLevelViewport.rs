@@ -57,6 +57,8 @@ impl ELevelViewportType {
 }
 
 pub struct Camera {
+    pub fixed_exposure: bool,
+    pub ev100: f32,
     pub pose: Option<ue_engine::FLevelViewportInfo>,
     pub projection: ELevelViewportType,
     pub pan: [f32; 2],
@@ -73,6 +75,8 @@ impl Default for Camera {
     /// Look down at the floor from a raised diagonal position.
     fn default() -> Self {
         Self {
+            fixed_exposure: false,
+            ev100: 0.,
             pose: None,
             pan: [0.; 2],
             projection: ELevelViewportType::Perspective,

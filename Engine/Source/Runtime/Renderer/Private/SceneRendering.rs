@@ -57,7 +57,23 @@ impl FSceneRenderer {
             Some((layer, p.transforms.get(layer.owner)?.translation[2] as f32))
         });
         let fog_rows = usize::from(fog.is_some()) * 3;
-        let mut offset = fog_rows
+        let sky_light = world.partition.as_ref().and_then(|p| {
+            let light = p
+                .sky_lights
+                .iter()
+                .find(|l| l.captured_scene && l.visible && l.affects_world)?;
+            Some((light, p.transforms.get(light.owner)?.translation[2] as f32))
+        });
+        let sh_rows = usize::from(
+            world
+                .partition
+                .as_ref()
+                .is_some_and(|p| !p.sky_lights.is_empty()),
+        ) * 9;
+        let film = view.post_process.film_table();
+        let mut offset = film.len()
+            + sh_rows
+            + fog_rows
             + sky_rows
             + 6
             + count * 5
@@ -94,7 +110,7 @@ impl FSceneRenderer {
         };
         data.push(
             [lights.len() as f32, preview_start, sky_rows as f32],
-            fog_rows as f32,
+            (fog_rows + sh_rows) as f32,
         );
         let terms = world
             .geometry
@@ -108,7 +124,7 @@ impl FSceneRenderer {
                     .find(|m| m.sky_terms != 0)
             })
             .map_or(3, |m| m.sky_terms);
-        let ambient = atmosphere.map_or([0.; 3], |proxy| {
+        let ambient = atmosphere.as_ref().map_or([0.; 3], |proxy| {
             proxy.upload(&mut data, view.origin[2], terms)
         });
         if let Some((layer, z)) = fog {
@@ -126,9 +142,29 @@ impl FSceneRenderer {
             );
             data.push([layer.end, 0., 0.], 0.);
         }
+        if sh_rows > 0 {
+            let sh = match (atmosphere.as_ref(), sky_light) {
+                (Some(proxy), Some((light, z))) if terms & 1 != 0 => proxy.capture(light, z),
+                _ => ue_engine::sky_light::FSHVectorRGB3::default(),
+            };
+            for rgb in sh.coefficients {
+                data.push(rgb, 0.);
+            }
+        }
+        for [r, g, b, a] in film {
+            data.push([r, g, b], a);
+        }
         for light in lights {
             data.push(light.direction, f32::from(light.cast_shadows));
-            data.push(light.irradiance(), 0.);
+            let mut energy = light.irradiance();
+            if let Some(proxy) = &atmosphere
+                && std::ptr::eq(proxy.sun, light)
+            {
+                for (channel, t) in energy.iter_mut().zip(proxy.transmission(0.)) {
+                    *channel *= t;
+                }
+            }
+            data.push(energy, 0.);
         }
         let mut programs = std::collections::BTreeMap::new();
         if view.surface_override.is_none()

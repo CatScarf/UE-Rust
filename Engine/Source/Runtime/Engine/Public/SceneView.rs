@@ -11,6 +11,7 @@ pub struct FMaterialPreview {
 
 #[derive(Clone)]
 pub struct FSceneView {
+    pub post_process: crate::FPostProcessSettings,
     pub preview_program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
     pub surface_override: Option<crate::material_input::FMaterialInputs>,
     pub material_preview: Option<FMaterialPreview>,
@@ -39,6 +40,7 @@ impl FSceneView {
             (rect.min.y + rect.max.y) as f32 * 0.5 + 55.,
         ];
         Self {
+            post_process: Default::default(),
             preview_program: None,
             surface_override: None,
             material_preview: None,

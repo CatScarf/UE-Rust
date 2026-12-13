@@ -479,6 +479,8 @@ impl SLevelEditor {
                 ("Unlit", Action::ViewMode(Mode::Unlit)),
                 ("Lighting Only", Action::ViewMode(Mode::LightingOnly)),
                 ("World Normal", Action::ViewMode(Mode::VisualizeBuffer)),
+                ("Game Settings", Action::GameExposure),
+                ("EV100", Action::ExposureStep(0)),
             ],
             9 => &[
                 ("Toggle Panels", Action::Sidebar),
@@ -538,12 +540,35 @@ impl SLevelEditor {
                 _ => label,
             };
             let top = y + 4 + i as i32 * 27;
+            if cmd == Action::ExposureStep(0) {
+                ui.button(
+                    Rect::new(x + 4, top, x + 38, top + 27),
+                    "−",
+                    Action::ExposureStep(-1),
+                    false,
+                );
+                ui.button(
+                    Rect::new(x + 167, top, x + 201, top + 27),
+                    "+",
+                    Action::ExposureStep(1),
+                    false,
+                );
+                ui.draw.text(
+                    x + 48,
+                    top + 19,
+                    format!("EV100    {:.1}", self.camera.ev100),
+                    14,
+                    FG,
+                );
+                return;
+            }
             ui.button(
                 Rect::new(x + 4, top, x + 201, top + 27),
                 label,
                 cmd,
                 cmd == Action::Projection(self.camera.projection)
                     || cmd == Action::ViewMode(self.camera.mode)
+                    || (cmd == Action::GameExposure && !self.camera.fixed_exposure)
                     || (cmd == Action::MeshEdges && self.camera.mesh_edges)
                     || (cmd == Action::Grid && self.camera.grid),
             );

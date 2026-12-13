@@ -77,5 +77,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Public/MaterialShared.h` | `Runtime/Engine/Private/Materials/MaterialExpressionIO.rs` | FMaterialResource | Shares compiled expressions and uniform inputs between mesh instances and material previews. |
 | `Runtime/Engine/Private/Components/{SkyAtmosphere,ExponentialHeightFog}Component.cpp` | `Runtime/Engine/Private/Components/{SkyAtmosphere,ExponentialHeightFog}Component.rs` | USkyAtmosphereComponent and UExponentialHeightFogComponent | Read native external actor roots through AActor and decode primary layer parameters. |
 | `Runtime/Renderer/Private/SkyAtmosphereRendering.cpp` | `Runtime/Renderer/Private/SkyAtmosphereRendering.rs` | FSkyAtmosphereSceneProxy | Build a single-scattering table and integrate hemispheric radiance for the diagnostic scene pass. |
+| `Runtime/Core/Public/Math/SHMath.h` | `Runtime/Core/Public/Math/SHMath.rs` | FSHVectorRGB3 | Projects diffuse lighting into nine real basis functions with cosine convolution. |
+| `Runtime/Engine/Private/Components/SkyLightComponent.cpp` | `Runtime/Engine/Private/Components/SkyLightComponent.rs` | USkyLightComponent | Resolves capture settings and the lower hemisphere from native properties. |
+| `Runtime/Engine/Private/Scene.cpp` | `Runtime/Engine/Private/Scene.rs` | FPostProcessSettings | Builds the exposure and film response table consumed by the diagnostic scene shader. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

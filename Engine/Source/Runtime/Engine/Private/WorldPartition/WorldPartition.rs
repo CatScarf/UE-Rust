@@ -12,6 +12,7 @@ use ue_core::transform::FTransform;
 pub struct UWorldPartition {
     pub actors: Vec<FWorldPartitionActorDesc>,
     pub folders: BTreeMap<Guid, crate::actor_folder::UActorFolder>,
+    pub sky_lights: Vec<crate::sky_light::USkyLightComponent>,
     pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,
     pub atmospheres: Vec<crate::sky_atmosphere::USkyAtmosphereComponent>,
     pub lights: Vec<crate::directional_light::UDirectionalLightComponent>,
@@ -55,12 +56,19 @@ impl UWorldPartition {
         for (i, a) in result.actors.iter().enumerate().filter(|(_, a)| {
             matches!(
                 a.class.as_str(),
-                "DirectionalLight" | "SkyAtmosphere" | "ExponentialHeightFog"
+                "DirectionalLight" | "SkyLight" | "SkyAtmosphere" | "ExponentialHeightFog"
             )
         }) {
             let path = &assets[result.source[i]].path;
             let bytes = std::fs::read(path)
                 .map_err(|e| format!("Light {} read failed: {e}", path.display()))?;
+            if a.class == "SkyLight" {
+                result.sky_lights.push(
+                    crate::sky_light::USkyLightComponent::read(&bytes, a.guid, i)
+                        .map_err(|e| format!("Sky light {} failed: {e}", a.label))?,
+                );
+                continue;
+            }
             if a.class == "ExponentialHeightFog" {
                 result.fogs.push(
                     crate::height_fog::UExponentialHeightFogComponent::read(&bytes, a.guid, i)

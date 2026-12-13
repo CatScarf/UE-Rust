@@ -14,6 +14,8 @@ mod int_point;
 pub mod internationalization;
 #[path = "../../Private/Misc/Paths.rs"]
 pub mod paths;
+#[path = "SHMath.rs"]
+pub mod sh_math;
 #[path = "../../Private/Misc/ObjectThumbnail.rs"]
 pub mod thumbnail;
 #[path = "TransformNonVectorized.rs"]

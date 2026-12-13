@@ -52,6 +52,8 @@ pub enum Action {
     ResetView,
     Grid,
     ViewMode(ue_engine::EViewModeIndex),
+    GameExposure,
+    ExposureStep(i8),
     MeshEdges,
     Orbit,
     Projection(ELevelViewportType),
@@ -93,6 +95,7 @@ pub struct SLevelEditor {
     pub world: UWorld,
     pub selected: Option<usize>,
     camera: Camera,
+    post_process: ue_engine::FPostProcessSettings,
     layout: layout::LevelLayout,
     menu: Option<usize>,
     actor_menu_start: usize,
@@ -127,6 +130,7 @@ impl SLevelEditor {
             world: UWorld::basic(),
             selected: Some(1),
             camera: Camera::default(),
+            post_process: Default::default(),
             layout: Default::default(),
             menu: None,
             actor_menu_start: 0,
@@ -179,6 +183,12 @@ impl SLevelEditor {
         } else {
             None
         };
+        let post_process = config
+            .as_ref()
+            .map(ue_engine::FPostProcessSettings::from_config)
+            .transpose()
+            .map_err(|e| format!("Editor exposure failed: {e}"))?
+            .unwrap_or_default();
         let content = dir.join("Content");
         let registry = if content
             .try_exists()
@@ -210,6 +220,7 @@ impl SLevelEditor {
             registry,
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
+        self.post_process = post_process;
         self.layout = layout::LevelLayout::project();
         self.mounts = Some(mounts);
         if let Some(i) = self.asset {
@@ -233,6 +244,7 @@ impl SLevelEditor {
         startup: Option<&str>,
     ) {
         self.restore();
+        self.post_process = Default::default();
         let target = startup.map(|s| s.split_once('.').map_or(s, |(path, _)| path));
         registry.assets.sort_by_key(|a| {
             (
@@ -395,6 +407,8 @@ impl SLevelEditor {
             projection,
             grid: self.camera.grid,
             mode: self.camera.mode,
+            fixed_exposure: self.camera.fixed_exposure,
+            ev100: self.camera.ev100,
             mesh_edges: self.camera.mesh_edges,
             ..Default::default()
         };
@@ -747,6 +761,15 @@ impl SLevelEditor {
             Action::ResetView => self.reset_view(),
             Action::Grid => self.camera.grid = !self.camera.grid,
             Action::ViewMode(mode) => self.camera.mode = mode,
+            Action::GameExposure => {
+                self.camera.fixed_exposure = !self.camera.fixed_exposure;
+                self.menu = open.filter(|&m| m == 10);
+            }
+            Action::ExposureStep(delta) => {
+                self.camera.fixed_exposure = true;
+                self.camera.ev100 = (self.camera.ev100 + f32::from(delta) * 0.5).clamp(-10., 20.);
+                self.menu = open.filter(|&m| m == 10);
+            }
             Action::MeshEdges => self.camera.mesh_edges = !self.camera.mesh_edges,
             Action::New => {
                 self.restore();
@@ -815,11 +838,14 @@ impl SLevelEditor {
     /// Share the exact dock geometry with picking and the scene renderer.
     pub fn view(&self, width: i32, height: i32) -> ue_engine::FSceneView {
         if self.preview {
-            return self.camera.view(Rect::new(0, 0, width, height), None);
+            let mut view = self.camera.view(Rect::new(0, 0, width, height), None);
+            view.post_process = self.view_settings();
+            return view;
         }
         let mut scene = self
             .camera
             .view(self.layout.geometry(width, height).viewport, self.selected);
+        scene.post_process = self.view_settings();
         if let Some(editor) = &self.material
             && let Some(panel) = self.panel(width, height, Panel::Details)
         {
@@ -998,6 +1024,15 @@ impl SLevelEditor {
         }
         self.status_bar.log.scroll(rows);
         true
+    }
+
+    /// Apply the viewport EV100 override with the default lens attenuation.
+    fn view_settings(&self) -> ue_engine::FPostProcessSettings {
+        let mut settings = self.post_process;
+        if self.camera.fixed_exposure {
+            settings.auto_exposure_bias = -self.camera.ev100;
+        }
+        settings
     }
 
     /// Execute the supported editor console commands through normal UI actions.

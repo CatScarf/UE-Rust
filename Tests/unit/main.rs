@@ -251,6 +251,8 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Material overrides failed: {e}"))?;
     check("native material graph", material::graph)
         .map_err(|e| format!("Material graph failed: {e}"))?;
+    check("film curve", light::film).map_err(|e| format!("Film curve failed: {e}"))?;
+    check("sky irradiance", light::sky_light).map_err(|e| format!("Sky irradiance failed: {e}"))?;
     check("directional light", light::component)
         .map_err(|e| format!("Light component failed: {e}"))?;
     check("material input", material::inputs).map_err(|e| format!("Material links failed: {e}"))?;

@@ -1,0 +1,89 @@
+#[derive(Clone, Copy, Debug)]
+pub struct FPostProcessSettings {
+    pub film_slope: f32,
+    pub film_toe: f32,
+    pub film_shoulder: f32,
+    pub film_black_clip: f32,
+    pub film_white_clip: f32,
+    pub auto_exposure_bias: f32,
+}
+
+impl Default for FPostProcessSettings {
+    /// Initialize the film response and exposure compensation for a new view.
+    fn default() -> Self {
+        Self {
+            film_slope: 0.88,
+            film_toe: 0.55,
+            film_shoulder: 0.26,
+            film_black_clip: 0.,
+            film_white_clip: 0.04,
+            auto_exposure_bias: 1.,
+        }
+    }
+}
+
+impl FPostProcessSettings {
+    /// Read the project exposure compensation from renderer settings.
+    pub fn from_config(config: &ue_core::config::FConfigFile) -> Result<Self, String> {
+        let mut settings = Self::default();
+        if let Some(value) = config
+            .values(
+                "/Script/Engine.RendererSettings",
+                "r.DefaultFeature.AutoExposure.Bias",
+            )
+            .last()
+        {
+            let bias = value
+                .parse::<f32>()
+                .map_err(|e| format!("Invalid exposure bias {value}: {e}"))?;
+            if !bias.is_finite() {
+                return Err(format!("Non-finite exposure bias {value}"));
+            }
+            settings.auto_exposure_bias = bias;
+        }
+        Ok(settings)
+    }
+
+    /// Fit a smooth log-domain response around middle gray with asymptotic black and white limits.
+    pub fn film_curve(&self, linear: f32) -> f32 {
+        if linear <= 0. {
+            return 0.;
+        }
+        let slope = self.film_slope.max(0.001);
+        let toe = 1. - self.film_toe;
+        let shoulder = self.film_shoulder;
+        let low = (toe + self.film_black_clip).max(0.001);
+        let high = (1. + self.film_white_clip - shoulder).max(0.001);
+        let gray = 0.18;
+        let center = if gray < toe {
+            toe + low * ((gray - toe) / low).clamp(-0.99999, 0.).atanh()
+        } else {
+            gray
+        };
+        let position = center
+            + slope
+                * ((linear / gray).log10() + self.auto_exposure_bias * std::f32::consts::LOG10_2);
+        let shadow = if position < toe {
+            toe + low * ((position - toe) / low).tanh()
+        } else {
+            position
+        };
+        let highlight = if position > shoulder {
+            shoulder + high * ((position - shoulder) / high).tanh()
+        } else {
+            position
+        };
+        let t = ((position - shoulder) / (toe - shoulder).max(0.0001)).clamp(0., 1.);
+        (shadow + (highlight - shadow) * t * t * (3. - 2. * t)).clamp(0., 1.)
+    }
+
+    /// Pack a quarter-stop response table covering black through the highlight shoulder.
+    pub fn film_table(&self) -> [[f32; 4]; 32] {
+        std::array::from_fn(|row| {
+            std::array::from_fn(|channel| {
+                let stop = (row * 4 + channel) as f32 * 0.25 - 16.;
+                self.film_curve(stop.exp2())
+            })
+        })
+    }
+}

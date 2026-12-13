@@ -1,4 +1,5 @@
 use render_core::FShaderParameters;
+use ue_engine::sky_light::{FSHVectorRGB3, USkyLightComponent};
 use ue_engine::{
     directional_light::UDirectionalLightComponent, sky_atmosphere::USkyAtmosphereComponent,
 };
@@ -46,7 +47,7 @@ impl FSkyAtmosphereSceneProxy<'_> {
     }
 
     /// Integrate direct sunlight along the local solar zenith.
-    fn transmission(&self, h: f32) -> [f32; 3] {
+    pub fn transmission(&self, h: f32) -> [f32; 3] {
         let mu = self.sun.direction[2];
         let (length, blocked) = self.distance(h, mu);
         if blocked {
@@ -92,6 +93,33 @@ impl FSkyAtmosphereSceneProxy<'_> {
             }
         }
         (r, m)
+    }
+
+    /// Integrate the diffuse sky at the capture origin, excluding the direct solar disk.
+    pub fn capture(&self, light: &USkyLightComponent, z: f32) -> FSHVectorRGB3 {
+        let mut result = FSHVectorRGB3::default();
+        let h = (z * 0.00001).clamp(0., self.sky.atmosphere_height);
+        let energy = self.sun.irradiance();
+        let energy = std::array::from_fn(|j| energy[j] * self.sky.luminance[j]);
+        let [sx, sy, sz] = self.sun.direction;
+        let g = self.sky.anisotropy;
+        let pi = std::f32::consts::PI;
+        for i in 0..32 {
+            let mu = (i as f32 + 0.5) / 16. - 1.;
+            let horizontal = (1. - mu * mu).sqrt();
+            let (r, m) = self.sample(h, mu, energy);
+            for j in 0..32 {
+                let (sin, cos) = ((j as f32 + 0.5) * pi / 16.).sin_cos();
+                let x = horizontal * cos;
+                let y = horizontal * sin;
+                let c = sx * x + sy * y + sz * mu;
+                let rayleigh = 3. * (1. + c * c) / (16. * pi);
+                let mie = (1. - g * g) / (4. * pi * (1. + g * g - 2. * g * c).max(1e-6).powf(1.5));
+                let sky = std::array::from_fn(|k| r[k] * rayleigh + m[k] * mie);
+                result.add_diffuse([x, y, mu], light.radiance(mu, sky), pi / 256.);
+            }
+        }
+        result
     }
 
     /// Upload the solar disk and paired view samples with denser spacing near the horizon.

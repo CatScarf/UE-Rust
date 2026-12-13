@@ -12,6 +12,29 @@ pub fn run() -> Result<(), String> {
     reflection().map_err(|e| format!("Reflection failed: {e}"))?;
     let mut editor = SLevelEditor::new("Headless".into());
     let view = editor.view(1920, 1080);
+    editor.execute(Action::Menu(10));
+    let plus = FIntPoint { x: 334, y: 286 };
+    let step = editor
+        .paint(1920, 1080, plus)
+        .at(plus)
+        .ok_or("Missing fixed exposure control")?;
+    assert!(step == Action::ExposureStep(1));
+    editor.execute(step);
+    assert_eq!(
+        editor.view(1920, 1080).post_process.auto_exposure_bias,
+        -0.5
+    );
+    editor.execute(Action::ExposureStep(100));
+    assert_eq!(
+        editor.view(1920, 1080).post_process.auto_exposure_bias,
+        -20.
+    );
+    editor.execute(Action::GameExposure);
+    assert_eq!(
+        editor.view(1920, 1080).post_process.auto_exposure_bias,
+        view.post_process.auto_exposure_bias
+    );
+    editor.execute(Action::Dismiss);
     let projected = view
         .project(editor.world.actors[1].location)
         .ok_or("Cube behind camera")?;

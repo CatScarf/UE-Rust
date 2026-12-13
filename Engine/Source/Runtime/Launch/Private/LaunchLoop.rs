@@ -5,7 +5,11 @@ use slate_rhi_renderer::FSlateRHIRenderer;
 use ue_engine::{FSceneView, UWorld};
 
 /// Present the runtime scene on demand and control the camera with drag and wheel.
-pub fn run(world: UWorld, mut options: Options) -> Result<(), String> {
+pub fn run(
+    world: UWorld,
+    mut options: Options,
+    settings: ue_engine::FPostProcessSettings,
+) -> Result<(), String> {
     let app = FWindowsApplication::with_title("UE-Rust | UnrealGame")
         .map_err(|e| format!("Game window creation failed: {e}"))?;
     let window = &app.window;
@@ -33,6 +37,7 @@ pub fn run(world: UWorld, mut options: Options) -> Result<(), String> {
                 let mut list = FSlateWindowElementList::new(w as i32, h as i32);
                 list.viewport(list.bounds);
                 let mut view = FSceneView::orbit(list.bounds, yaw, pitch, zoom);
+                view.post_process = settings;
                 view.grid = false;
                 view.frame(center, extent);
                 let ui = slate

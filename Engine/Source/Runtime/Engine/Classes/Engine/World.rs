@@ -12,6 +12,8 @@ pub mod material_compiler;
 pub mod material_input;
 #[path = "../../Private/Components/SkyAtmosphereComponent.rs"]
 pub mod sky_atmosphere;
+#[path = "../../Private/Components/SkyLightComponent.rs"]
+pub mod sky_light;
 #[path = "StaticMesh.rs"]
 pub mod static_material;
 pub use render_assets as materials;
@@ -30,8 +32,11 @@ pub mod convex;
 pub mod mesh;
 #[path = "../../Private/WorldPartition/WorldPartition.rs"]
 pub mod partition;
+#[path = "../../Private/Scene.rs"]
+mod scene;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;
+pub use scene::FPostProcessSettings;
 pub use scene_view::{FMaterialPreview, FSceneView};
 #[path = "../GameFramework/Actor.rs"]
 mod actor;
@@ -162,6 +167,9 @@ impl UWorld {
             if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
                 return Some(light.visible);
             }
+            if let Some(l) = p.sky_lights.iter().find(|l| l.owner == index) {
+                return Some(l.visible);
+            }
             if let Some(sky) = p.atmospheres.iter().find(|s| s.owner == index) {
                 return Some(sky.visible);
             }
@@ -177,6 +185,10 @@ impl UWorld {
         if let Some(p) = &mut self.partition {
             if let Some(light) = p.lights.iter_mut().find(|l| l.owner == index) {
                 light.visible = visible;
+                return;
+            }
+            if let Some(l) = p.sky_lights.iter_mut().find(|l| l.owner == index) {
+                l.visible = visible;
                 return;
             }
             if let Some(sky) = p.atmospheres.iter_mut().find(|s| s.owner == index) {

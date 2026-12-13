@@ -2,6 +2,54 @@ use core_uobject::property::FPropertyTag;
 use ue_core::{color::FLinearColor, transform::FQuat};
 use ue_engine::directional_light::UDirectionalLightComponent;
 
+/// Verify a monotonic response, neutral middle gray and a one-stop exposure change.
+pub fn film() {
+    let Ok(config) = ue_core::config::FConfigFile::parse(
+        b"[/Script/Engine.RendererSettings]\nr.DefaultFeature.AutoExposure.Bias=0.0\n",
+    ) else {
+        panic!("Valid renderer settings rejected")
+    };
+    let Ok(mut settings) = ue_engine::FPostProcessSettings::from_config(&config) else {
+        panic!("Valid exposure rejected")
+    };
+    assert!((settings.film_curve(0.18) - 0.18).abs() < 0.0001);
+    let table = settings.film_table();
+    assert!(table.as_flattened().windows(2).all(|w| w[0] <= w[1]));
+    assert_eq!(settings.film_curve(0.), 0.);
+    let bright = settings.film_curve(0.36);
+    settings.auto_exposure_bias = 1.;
+    assert!((settings.film_curve(0.18) - bright).abs() < 0.0001);
+}
+
+/// Check the cosine kernel against uniform illumination and an axial beam.
+pub fn sky_light() {
+    use ue_engine::sky_light::{FSHVectorRGB3, USkyLightComponent};
+    let Ok(mut light) = USkyLightComponent::from_fields(&[], 0) else {
+        panic!("Default sky light rejected")
+    };
+    let white = [1.; 3];
+    assert_eq!(light.radiance(-1., white), [0.; 3]);
+    light.lower_solid = false;
+    light.color = [1., 0.5, 0.25];
+    light.intensity = 2.;
+    let mut sh = FSHVectorRGB3::default();
+    for axis in 0..3 {
+        for sign in [-1., 1.] {
+            let mut n = [0.; 3];
+            n[axis] = sign;
+            sh.add_diffuse(n, light.radiance(n[2], white), std::f32::consts::TAU / 3.);
+        }
+    }
+    for (value, expected) in sh.diffuse([0., 0.6, 0.8]).into_iter().zip([2., 1., 0.5]) {
+        assert!((value - expected).abs() < 1e-5);
+    }
+    let mut beam = FSHVectorRGB3::default();
+    beam.add_diffuse([1., 0., 0.], white, 1.);
+    assert!(beam.diffuse([1., 0., 0.])[0] > beam.diffuse([-1., 0., 0.])[0]);
+    light.visible = false;
+    assert_eq!(light.radiance(1., white), [0.; 3]);
+}
+
 /// Check the component basis, inherited flags, packed color and temperature response.
 pub fn component() {
     let rotation = FQuat::from_rotator([-90., 12., 0.]);

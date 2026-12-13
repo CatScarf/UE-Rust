@@ -44,7 +44,10 @@ impl Options {
 }
 
 /// Resolve a game package from the project registry without loading editor modules.
-fn load(path: &Path, map: Option<&str>) -> Result<UWorld, String> {
+fn load(
+    path: &Path,
+    map: Option<&str>,
+) -> Result<(UWorld, ue_engine::FPostProcessSettings), String> {
     if !path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("uproject"))
@@ -53,14 +56,24 @@ fn load(path: &Path, map: Option<&str>) -> Result<UWorld, String> {
     }
     ue_projects::FProjectDescriptor::read(path).map_err(|e| format!("Project read failed: {e}"))?;
     let dir = path.parent().ok_or("Missing project directory")?;
-    let config;
-    let package = if let Some(name) = map {
-        name
+    let ini = dir.join("Config/DefaultEngine.ini");
+    let config = if ini
+        .try_exists()
+        .map_err(|e| format!("Game config lookup failed: {e}"))?
+    {
+        Some(FConfigFile::read(&ini).map_err(|e| format!("Game config failed: {e}"))?)
     } else {
-        config = FConfigFile::read(&dir.join("Config/DefaultEngine.ini"))
-            .map_err(|e| format!("Game config failed: {e}"))?;
-        config.game_default_map().ok_or("No GameDefaultMap found")?
+        None
     };
+    let settings = config
+        .as_ref()
+        .map(ue_engine::FPostProcessSettings::from_config)
+        .transpose()
+        .map_err(|e| format!("Game exposure failed: {e}"))?
+        .unwrap_or_default();
+    let package = map
+        .or_else(|| config.as_ref().and_then(FConfigFile::game_default_map))
+        .ok_or("No GameDefaultMap found")?;
     let registry = asset_registry::FAssetRegistry::scan_game(&dir.join("Content"))
         .map_err(|e| format!("Content indexing failed: {e}"))?;
     for error in &registry.errors {
@@ -98,7 +111,7 @@ fn load(path: &Path, map: Option<&str>) -> Result<UWorld, String> {
     world
         .show_geometry(scene)
         .map_err(|e| format!("Game scene failed: {e}"))?;
-    Ok(world)
+    Ok((world, settings))
 }
 
 /// Start a standalone D3D12 viewport with a project world or the basic scene.
@@ -114,10 +127,10 @@ fn main() -> Result<(), String> {
         Err(e) => tracing::warn!(reason=%e,"Using English UI fallback"),
     }
     let options = Options::parse().map_err(|e| format!("Runtime arguments failed: {e}"))?;
-    let world = match &options.project {
+    let (world, settings) = match &options.project {
         Some(path) => load(path, options.map.as_deref())
             .map_err(|e| format!("Failed to start {}: {e}", path.display()))?,
-        None => UWorld::basic(),
+        None => (UWorld::basic(), Default::default()),
     };
-    launch_loop::run(world, options).map_err(|e| format!("Game loop failed: {e}"))
+    launch_loop::run(world, options, settings).map_err(|e| format!("Game loop failed: {e}"))
 }

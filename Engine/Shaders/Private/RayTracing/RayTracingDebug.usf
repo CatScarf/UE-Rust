@@ -90,6 +90,37 @@ float3 AtmosphereView(uint start,uint rows,float3 ray)
     return air*molecular+dust*aerosol+(mu>=sun.w ? disk.rgb : 0);
 }
 
+// Interpolate the scene response table in quarter-stop intervals.
+float FilmChannel(uint table,float value)
+{
+    float x=clamp(4*(log2(max(value,1e-8))+16),0,127);
+    uint a=min((uint)x,126);
+    uint b=a+1;
+    return lerp(Scene[table+(a>>2)][a&3],Scene[table+(b>>2)][b&3],x-a);
+}
+
+// Encode lit scene colors without changing inspection passes or Slate.
+float3 FilmDisplay(uint table,float3 color)
+{
+    // Linear sRGB D65 to ACEScg D60 and back with chromatic adaptation.
+    const float3x3 working=float3x3(0.613098,0.339523,0.047379,0.070194,0.916354,0.013452,0.020616,0.109570,0.869814);
+    const float3x3 display=float3x3(1.705051,-0.621792,-0.083259,-0.130257,1.140805,-0.010548,-0.024003,-0.128969,1.152972);
+    const float3 luma=float3(0.272229,0.674082,0.053689);
+    float3 rgb=max(0,mul(working,color));
+    rgb=0.96*rgb+0.04*dot(rgb,luma);
+    float3 mapped=float3(FilmChannel(table,rgb.r),FilmChannel(table,rgb.g),FilmChannel(table,rgb.b));
+    return LinearToDisplay(mul(display,0.93*mapped+0.07*dot(mapped,luma)));
+}
+
+// Evaluate the cosine-convolved real spherical harmonic polynomial.
+float3 SkyDiffuse(uint sh,float3 n)
+{
+    float3 sum=Scene[sh].rgb+Scene[sh+1].rgb*n.x+Scene[sh+2].rgb*n.y+Scene[sh+3].rgb*n.z;
+    sum+=Scene[sh+4].rgb*n.x*n.y+Scene[sh+5].rgb*n.y*n.z;
+    sum+=Scene[sh+6].rgb*(3*n.z*n.z-1)+Scene[sh+7].rgb*n.x*n.z;
+    return max(0,sum+Scene[sh+8].rgb*(n.x*n.x-n.y*n.y));
+}
+
 // Integrate the primary exponential fog layer between camera and surface.
 float3 HeightFog(float3 color,uint fog,float z,float depth)
 {
@@ -120,7 +151,11 @@ float3 TraceScene(float2 pixel)
     uint skyRows=(uint)Scene[first].z;
     uint skyStart=first+1;
     uint fog=skyStart+skyRows;
-    uint lights=fog+(uint)Scene[first].w;
+    uint environmentRows=(uint)Scene[first].w;
+    uint film=fog+environmentRows;
+    uint lights=film+32;
+    bool hasFog=environmentRows%9!=0;
+    bool hasSkyLight=environmentRows>=9;
     first=lights+2*lightCount;
     float3 origin = Scene[0].xyz;
     bool parallel = Scene[0].w < 0;
@@ -149,8 +184,8 @@ float3 TraceScene(float2 pixel)
         if(!parallel && skyRows>0)
         {
             float3 background=AtmosphereView(skyStart,skyRows,ray);
-            if(lights>fog) background=HeightFog(background,fog,ray.z,depth);
-            return LinearToDisplay(background);
+            if(hasFog) background=HeightFog(background,fog,ray.z,depth);
+            return FilmDisplay(film,background);
         }
         if(!parallel) return Sky(ray);
         float3 ground = float3(0.12,0.12,0.12);
@@ -205,12 +240,14 @@ float3 TraceScene(float2 pixel)
     if(mode==12) return lerp(normal*0.5+0.5,ink,outline);
     if(mode==2) return lerp(albedo,ink,outline);
     if(mode==5) albedo=0.72;
-    if(lightCount>0)
+    if(lightCount>0 || hasSkyLight)
     {
         float3 base=material && mode==3 ? saturate(surface.rgb) : pow(saturate(albedo),2.2);
         float roughness=material && mode==3 ? surface.w : 1;
         float metallic=material && mode==3 ? saturate(Scene[hit+4].x) : 0;
-        float3 color=base*float3(0.16,0.19,0.23)*(0.75+0.25*normal.z);
+        float3 color=0;
+        if(hasSkyLight) color=base*(1-metallic)*SkyDiffuse(film-9,normal);
+        else color=base*float3(0.16,0.19,0.23)*(0.75+0.25*normal.z);
         for(uint k=lights;k<first;k+=2)
         {
             float3 sun=normalize(Scene[k].xyz);
@@ -234,8 +271,8 @@ float3 TraceScene(float2 pixel)
             }
             color+=DirectSurface(normal,-ray,sun,base,roughness,metallic)*energy;
         }
-        if(lights>fog && !parallel) color=HeightFog(color,fog,ray.z,depth);
-        float3 display=LinearToDisplay(color);
+        if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
+        float3 display=FilmDisplay(film,color);
         if(material && Scene[hit].w>0.5) display=lerp(display,ink,0.22);
         return lerp(display,ink,outline);
     }

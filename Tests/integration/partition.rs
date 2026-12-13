@@ -598,7 +598,12 @@ fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
         .ok_or("No scroll track")?;
     assert_eq!(
         track.min.y,
-        panel.min.y + slate::SDockingTabStack::<level_editor::Panel>::MINOR_HEIGHT
+        initial
+            .anchor(Action::DetailSearch)
+            .ok_or("Missing fixed property filter")?
+            .max
+            .y
+            + 6
     );
     let end = Point {
         x: track.min.x,
@@ -672,10 +677,11 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     let panel = editor
         .panel(1920, 1080, level_editor::Panel::Details)
         .ok_or("Missing details")?;
-    let field = ue_core::FIntPoint {
-        x: panel.min.x + 80,
-        y: panel.min.y + 135,
-    };
+    let field = editor
+        .paint(1920, 1080, panel.min)
+        .anchor(Action::Scrub(0, 0))
+        .ok_or("Missing X location field")?
+        .min;
     use level_editor::EDetailCategory as Category;
     let transform = Action::DetailCategory(Category::WorldTransform);
     let bounds = Action::DetailCategory(Category::Bounds);
@@ -696,6 +702,34 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert!(collapsed.anchor(Action::Scrub(0, 0)).is_none());
     assert!(collapsed.anchor(Action::PreserveScaleRatio).is_none());
     assert!(collapsed.at(field) == Some(bounds));
+    let search = collapsed
+        .anchor(Action::DetailSearch)
+        .ok_or("Missing search field")?;
+    assert!(collapsed.at(search.min) == Some(Action::DetailSearch));
+    editor.execute(Action::DetailSearch);
+    for ch in "WoRLd  sCaLe".chars() {
+        editor.character(ch);
+    }
+    let results = editor.paint(1920, 1080, field);
+    assert!(results.at(field) == Some(Action::Scrub(2, 0)));
+    assert!(results.anchor(Action::Scrub(0, 0)).is_none());
+    assert!(results.anchor(bounds).is_none());
+    assert!(results.anchor(mesh).is_none());
+    assert!(results.anchor(Action::PreserveScaleRatio).is_some());
+    let original_size = editor.world.actors[0].size;
+    let Some(Action::Scrub(property, axis)) = results.at(field) else {
+        return Err("Filtered property lost its binding".into());
+    };
+    editor.begin_axis();
+    editor.scrub(property, axis, 25);
+    editor.end_axis();
+    assert!(editor.world.actors[0].size[0] > original_size[0]);
+    editor.execute(Action::Undo);
+    assert_eq!(editor.world.actors[0].size, original_size);
+    editor.execute(Action::DetailSearch);
+    assert!(editor.search_key(27));
+    assert!(!editor.search_key(27));
+    assert!(editor.paint(1920, 1080, field).at(field) == Some(bounds));
     editor.execute(bounds);
     let compact = editor.paint(1920, 1080, field);
     assert!(compact.at(visible.min) != Some(Action::Toggle(0)));
@@ -756,10 +790,10 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
                 .all(|(a, b)| (a - b).abs() < 1e-9)
         );
     }
-    let lock = ue_core::FIntPoint {
-        x: panel.min.x + 55,
-        y: panel.min.y + 182,
-    };
+    let lock = restored
+        .anchor(Action::PreserveScaleRatio)
+        .ok_or("Missing scale lock")?
+        .min;
     assert!(editor.paint(1920, 1080, lock).at(lock) == Some(Action::PreserveScaleRatio));
     let size = editor.world.actors[0].size;
     editor.begin_axis();

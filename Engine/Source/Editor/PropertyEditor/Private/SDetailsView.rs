@@ -43,6 +43,7 @@ struct FDetailLayout {
     heading: i32,
     sections: Vec<(Category, String, Option<i32>)>,
     properties: Option<Category>,
+    filtered_rows: std::collections::BTreeMap<Category, Vec<usize>>,
 }
 
 impl FDetailLayout {
@@ -71,6 +72,86 @@ impl FDetailLayout {
                 .sum::<i32>()
     }
 
+    /// Match every token against the category, native field name and localized label.
+    fn filter(&mut self, query: &str) {
+        let query = query.to_lowercase();
+        let words: Vec<_> = query.split_whitespace().collect();
+        if words.is_empty() {
+            return;
+        }
+        let ns = "FComponentTransformDetails";
+        self.sections.retain_mut(|(key, title, height)| {
+            let labels: &[&str] = match *key {
+                Category::WorldTransform => &[
+                    FText::localized(ns, "LocationLabel", "Location"),
+                    FText::localized(ns, "RotationLabel", "Rotation"),
+                    FText::localized(ns, "ScaleLabel", "Scale"),
+                ],
+                _ => &[],
+            };
+            let fields: &[&str] = match *key {
+                Category::WorldTransform => &["Location", "Rotation", "Scale"],
+                Category::Bounds => &["Center", "Size", "Visible"],
+                Category::SkyLight => {
+                    &["Intensity Scale", "Real Time Capture", "Source", "Visible"]
+                }
+                Category::Fog => &[
+                    "Fog Density",
+                    "Fog Height Falloff",
+                    "Fog Max Opacity",
+                    "Visible",
+                ],
+                Category::Atmosphere => &[
+                    "Ground Radius",
+                    "Atmosphere Height",
+                    "Mie Anisotropy",
+                    "Visible",
+                ],
+                Category::DirectionalLight => {
+                    &["Intensity", "Direction", "Cast Shadows", "Visible"]
+                }
+                Category::Mesh => &["Static Mesh Triangles Material Slots"],
+                _ => return true,
+            };
+            let rows: Vec<_> = fields
+                .iter()
+                .enumerate()
+                .filter_map(|(index, field)| {
+                    let label = labels.get(index).copied().unwrap_or_default();
+                    let candidate = format!("{title} {field} {label}").to_lowercase();
+                    words
+                        .iter()
+                        .all(|word| candidate.contains(word))
+                        .then_some(index)
+                })
+                .collect();
+            if rows.is_empty() {
+                return false;
+            }
+            if *key != Category::Mesh {
+                if let Some(size) = height {
+                    let count = rows.len() as i32;
+                    *size = match *key {
+                        Category::WorldTransform => 2 + 25 * count,
+                        Category::Bounds => 21 + 33 * count,
+                        _ => 16 + 26 * count,
+                    };
+                }
+                self.filtered_rows.insert(*key, rows);
+            }
+            true
+        });
+    }
+
+    /// Resolve the displayed row without changing its property binding.
+    fn row(&self, key: Category, index: usize) -> Option<i32> {
+        self.filtered_rows
+            .get(&key)
+            .map_or(Some(index as i32), |rows| {
+                rows.iter().position(|&id| id == index).map(|i| i as i32)
+            })
+    }
+
     /// Locate a category body relative to the scrolled panel origin.
     fn body(&self, key: Category) -> Option<i32> {
         let mut top = self.rect.min.y + self.heading;
@@ -89,6 +170,8 @@ pub struct SDetailsView<'a, A> {
     pub transform: slate_core::FSlateLayoutTransform,
     pub offset: i32,
     pub scroll_action: A,
+    pub search: &'a slate::SSearchBox,
+    pub search_actions: [A; 2],
     pub expansion: &'a FDetailExpansion,
     pub toggle_category: fn(Category) -> A,
     pub preserve_scale_ratio: bool,
@@ -153,6 +236,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                 2 + 3 * 25,
             );
             if !self.earlier.is_empty() {
+                layout.filter(self.search.text());
                 return layout;
             }
             let label = if let Some(s) = self.geometry {
@@ -207,6 +291,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                     height + 20 * layout.path.len().saturating_sub(1) as i32,
                 );
             }
+            layout.filter(self.search.text());
         } else if self.actor.is_some() {
             layout.heading = 71;
             add(Category::Root, "Root".into(), 36);
@@ -216,8 +301,27 @@ impl<A: Copy> SDetailsView<'_, A> {
         layout
     }
 
+    /// Reserve the search row only for connected world actor properties.
+    fn filter_rect(&self, r: Rect) -> Option<Rect> {
+        if self.asset.is_some() || self.partition.is_none() || self.actor.is_none() {
+            return None;
+        }
+        let top = r.min.y + Self::TAB_HEIGHT;
+        let mut slot = Slot::fill(1);
+        slot.padding = FMargin {
+            left: 6,
+            top: 6,
+            right: 6,
+            bottom: 6,
+        };
+        Some(slot.arrange(Rect::new(r.min.x, top, r.max.x, top + 2 * 6 + 26)))
+    }
+
     /// Resolve a fixed tab strip and a scrollable list of category rows.
-    fn arrange(&self, r: Rect) -> (FDetailLayout, slate::SScrollBar) {
+    fn arrange(&self, mut r: Rect) -> (FDetailLayout, slate::SScrollBar) {
+        if let Some(search) = self.filter_rect(r) {
+            r.min.y = (search.max.y + 6 - Self::TAB_HEIGHT).min(r.max.y);
+        }
         let view = Rect::new(
             r.min.x,
             (r.min.y + Self::TAB_HEIGHT).min(r.max.y),
@@ -319,6 +423,19 @@ impl<A: Copy> SDetailsView<'_, A> {
         let saved = ui.draw.clip;
         let (layout, bar) = self.arrange(r);
         ui.draw.fill(r, slate::PANEL);
+        if let Some(rect) = self.filter_rect(r) {
+            let [focus, clear] = self.search_actions;
+            let mut clip = r;
+            clip.clip(saved);
+            ui.draw.set_clip(clip);
+            self.search.paint(
+                ui,
+                rect,
+                FText::localized("SDetailsView", "SearchDetailsHint", "Search"),
+                focus,
+                clear,
+            );
+        }
         let mut clip = Rect::new(r.min.x, bar.track.min.y, layout.rect.max.x, r.max.y);
         clip.clip(saved);
         ui.draw.set_clip(clip);
@@ -579,7 +696,10 @@ impl<A: Copy> SDetailsView<'_, A> {
                 let Some(y) = transform else {
                     continue;
                 };
-                y + 2 + i as i32 * 25
+                let Some(row) = layout.row(Category::WorldTransform, i) else {
+                    continue;
+                };
+                y + 2 + row * 25
             } else {
                 if !drawable || kind != Some(Category::Bounds) {
                     break;
@@ -587,7 +707,10 @@ impl<A: Copy> SDetailsView<'_, A> {
                 let Some(y) = properties else {
                     break;
                 };
-                y + 7 + (i as i32 - 3) * 33
+                let Some(row) = layout.row(Category::Bounds, i - 3) else {
+                    continue;
+                };
+                y + 7 + row * 33
             };
             ui.draw.text(x + 7, top + 16, key, 13, FG);
             let w = (r.width() - 74) / 3;
@@ -660,12 +783,15 @@ impl<A: Copy> SDetailsView<'_, A> {
                     ui.draw
                         .text(x + 16, y + 28, "No supported geometry", 14, MUTED);
                 } else if drawable {
-                    Self::visibility(
-                        ui,
-                        Rect::new(x + 10, y + 82, x + 185, y + 108),
-                        actor.visible,
-                        toggle(index),
-                    );
+                    if let Some(row) = layout.row(Category::Bounds, 2) {
+                        let y = y + 33 * (row - 2);
+                        Self::visibility(
+                            ui,
+                            Rect::new(x + 10, y + 82, x + 185, y + 108),
+                            actor.visible,
+                            toggle(index),
+                        );
+                    }
                 } else {
                     ui.draw
                         .text(x + 16, y + 102, "No drawable bounds", 14, MUTED);
@@ -743,126 +869,63 @@ impl<A: Copy> SDetailsView<'_, A> {
         let Some(y) = properties else {
             return;
         };
-        if let Some(light) = p.sky_lights.iter().find(|l| l.owner == index) {
-            ui.draw.text(
-                x + 16,
-                y + 23,
-                format!("Intensity Scale    {:.2}", light.intensity),
-                14,
-                FG,
-            );
-            ui.draw.text(
-                x + 16,
-                y + 49,
-                format!("Real Time Capture    {}", light.real_time_capture),
-                14,
-                FG,
-            );
-            ui.draw.text(
-                x + 16,
-                y + 75,
-                if light.captured_scene {
-                    "Source    Captured Scene"
-                } else {
-                    "Source    Specified Cubemap"
-                },
-                14,
-                FG,
-            );
-            Self::visibility(
-                ui,
-                Rect::new(x + 10, y + 82, x + 185, y + 108),
+        let Some(key) = kind else { return };
+        let (values, visible) = if let Some(light) = p.sky_lights.iter().find(|l| l.owner == index)
+        {
+            (
+                [
+                    format!("Intensity Scale    {:.2}", light.intensity),
+                    format!("Real Time Capture    {}", light.real_time_capture),
+                    if light.captured_scene {
+                        "Source    Captured Scene"
+                    } else {
+                        "Source    Specified Cubemap"
+                    }
+                    .into(),
+                ],
                 light.visible,
-                toggle(index),
-            );
-            return;
-        }
-        if let Some(fog) = p.fogs.iter().find(|s| s.owner == index) {
-            ui.draw.text(
-                x + 16,
-                y + 23,
-                format!("Fog Density    {:.4}", fog.density),
-                14,
-                FG,
-            );
-            ui.draw.text(
-                x + 16,
-                y + 49,
-                format!("Fog Height Falloff    {:.3}", fog.falloff),
-                14,
-                FG,
-            );
-            ui.draw.text(
-                x + 16,
-                y + 75,
-                format!("Fog Max Opacity    {:.3}", fog.opacity),
-                14,
-                FG,
-            );
-            Self::visibility(
-                ui,
-                Rect::new(x + 10, y + 82, x + 185, y + 108),
+            )
+        } else if let Some(fog) = p.fogs.iter().find(|s| s.owner == index) {
+            (
+                [
+                    format!("Fog Density    {:.4}", fog.density),
+                    format!("Fog Height Falloff    {:.3}", fog.falloff),
+                    format!("Fog Max Opacity    {:.3}", fog.opacity),
+                ],
                 fog.visible,
-                toggle(index),
-            );
-            return;
-        }
-        if let Some(sky) = p.atmospheres.iter().find(|s| s.owner == index) {
-            ui.draw.text(
-                x + 16,
-                y + 23,
-                format!("Ground Radius    {:.2} km", sky.bottom_radius),
-                14,
-                FG,
-            );
-            ui.draw.text(
-                x + 16,
-                y + 49,
-                format!("Atmosphere Height    {:.2} km", sky.atmosphere_height),
-                14,
-                FG,
-            );
-            ui.draw.text(
-                x + 16,
-                y + 75,
-                format!("Mie Anisotropy    {:.3}", sky.anisotropy),
-                14,
-                FG,
-            );
-            Self::visibility(
-                ui,
-                Rect::new(x + 10, y + 82, x + 185, y + 108),
+            )
+        } else if let Some(sky) = p.atmospheres.iter().find(|s| s.owner == index) {
+            (
+                [
+                    format!("Ground Radius    {:.2} km", sky.bottom_radius),
+                    format!("Atmosphere Height    {:.2} km", sky.atmosphere_height),
+                    format!("Mie Anisotropy    {:.3}", sky.anisotropy),
+                ],
                 sky.visible,
-                toggle(index),
-            );
+            )
+        } else if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
+            (
+                [
+                    format!("Intensity    {:.2} lux", light.intensity),
+                    format!("Direction    {:.2?}", light.direction),
+                    format!("Cast Shadows    {}", light.cast_shadows),
+                ],
+                light.visible,
+            )
+        } else {
             return;
+        };
+        for (field, value) in values.into_iter().enumerate() {
+            if let Some(row) = layout.row(key, field) {
+                ui.draw.text(x + 16, y + 23 + row * 26, value, 14, FG);
+            }
         }
-        if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
-            ui.draw.text(
-                x + 16,
-                y + 23,
-                format!("Intensity    {:.2} lux", light.intensity),
-                14,
-                FG,
-            );
-            ui.draw.text(
-                x + 16,
-                y + 49,
-                format!("Direction    {:.2?}", light.direction),
-                14,
-                FG,
-            );
-            ui.draw.text(
-                x + 16,
-                y + 75,
-                format!("Cast Shadows    {}", light.cast_shadows),
-                14,
-                FG,
-            );
+        if let Some(row) = layout.row(key, 3) {
+            let top = y + 4 + row * 26;
             Self::visibility(
                 ui,
-                Rect::new(x + 10, y + 82, x + 185, y + 108),
-                light.visible,
+                Rect::new(x + 10, top, x + 185, top + 26),
+                visible,
                 toggle(index),
             );
         }

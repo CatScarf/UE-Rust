@@ -50,6 +50,8 @@ pub enum Action {
     Path(content_browser::PathAction),
     Search,
     ClearSearch,
+    DetailSearch,
+    ClearDetailSearch,
     OutlinerSearch,
     ClearOutliner,
     OutlinerHistory,
@@ -196,6 +198,8 @@ pub struct SLevelEditor {
     paths: content_browser::SPathView,
     filtered: Vec<usize>,
     search: slate::SSearchBox,
+    detail_search: slate::SSearchBox,
+    filtered_expansion: property_editor::FDetailExpansion,
     actor_search: scene_outliner::SFilterSearchBox,
     collapsed: bool,
     drawable_only: bool,
@@ -251,6 +255,8 @@ impl SLevelEditor {
             paths: Default::default(),
             filtered: Vec::new(),
             search: Default::default(),
+            detail_search: Default::default(),
+            filtered_expansion: Default::default(),
             actor_search: Default::default(),
             collapsed: false,
             drawable_only: false,
@@ -609,7 +615,13 @@ impl SLevelEditor {
     ) -> property_editor::SDetailsView<'_, Action> {
         property_editor::SDetailsView {
             transform,
-            expansion: &self.detail_expansion,
+            search: &self.detail_search,
+            search_actions: [Action::DetailSearch, Action::ClearDetailSearch],
+            expansion: if self.filtering_details() {
+                &self.filtered_expansion
+            } else {
+                &self.detail_expansion
+            },
             toggle_category: Action::DetailCategory,
             offset: self.detail_offset,
             scroll_action: Action::ScrollBar(Panel::Details),
@@ -709,6 +721,7 @@ impl SLevelEditor {
         self.asset = None;
         self.material = None;
         self.texture = None;
+        self.detail_search.focused = false;
         self.selected = actor.filter(|&i| i < self.world.actors.len());
         if let Some(i) = self.selected {
             self.collapsed = false;
@@ -860,9 +873,27 @@ impl SLevelEditor {
         }
     }
 
-    /// Send text input to the active browser field.
+    /// Keep transient folds separate from the unfiltered property tree.
+    fn filtering_details(&self) -> bool {
+        self.world.partition.is_some()
+            && self.asset.is_none()
+            && self.selected.is_some()
+            && !self.detail_search.text().trim().is_empty()
+    }
+
+    /// Expand matching categories and return to the first result.
+    fn details_changed(&mut self) {
+        self.detail_offset = 0;
+        self.filtered_expansion = Default::default();
+    }
+
+    /// Send text input to the focused field.
     pub fn character(&mut self, ch: char) {
         if self.status_bar.log.input.insert(ch) {
+            return;
+        }
+        if self.detail_search.insert(ch) {
+            self.details_changed();
             return;
         }
         if self.paths.search.insert(ch) {
@@ -899,6 +930,15 @@ impl SLevelEditor {
             }
             return true;
         }
+        if self.detail_search.focused {
+            if self.detail_search.key(key) {
+                self.details_changed();
+            }
+            if key == 27 {
+                self.detail_search.focused = false;
+            }
+            return true;
+        }
         if self.paths.search.focused {
             if self.paths.search.key(key) {
                 self.paths.filter_updated();
@@ -918,6 +958,7 @@ impl SLevelEditor {
     pub fn blur(&mut self) {
         self.search.focused = false;
         self.paths.search.focused = false;
+        self.detail_search.focused = false;
         if self.actor_search.input.focused {
             self.actor_search.commit();
         }
@@ -1341,6 +1382,20 @@ impl SLevelEditor {
                 self.scroll = Default::default();
             }
             Action::ScrollBar(_) => {}
+            Action::DetailSearch | Action::ClearDetailSearch => {
+                self.detail_search.focused = !self.preview
+                    && self.selected.is_some()
+                    && self.asset.is_none()
+                    && self.world.partition.is_some()
+                    && (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Details));
+                if action == Action::ClearDetailSearch {
+                    self.detail_search.clear();
+                    self.details_changed();
+                }
+            }
+            Action::DetailCategory(key) if self.filtering_details() => {
+                self.filtered_expansion.toggle(key)
+            }
             Action::DetailCategory(key) => self.detail_expansion.toggle(key),
             Action::PreserveScaleRatio => {
                 self.preserve_scale_ratio = !self.preserve_scale_ratio;

@@ -2097,6 +2097,11 @@ impl SLevelEditor {
         self.camera.widget.begin();
     }
 
+    /// Update the server badge from a verified local endpoint.
+    pub fn set_zen_ready(&mut self, ready: bool) {
+        self.status_bar.zen_ready = ready;
+    }
+
     /// Resolve performance settings in native engine, project and user order.
     pub fn apply_performance_settings(
         &mut self,

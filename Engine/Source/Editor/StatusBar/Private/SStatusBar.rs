@@ -7,6 +7,7 @@ use slate_core::Rect;
 pub struct SStatusBar {
     pub log: SOutputLog,
     pub compiler_available: bool,
+    pub zen_ready: bool,
 }
 
 impl SStatusBar {
@@ -89,7 +90,7 @@ impl SStatusBar {
                 3,
             ),
             (
-                Icon::ZenBackground,
+                Icon::ZenBackground(self.zen_ready),
                 FText::localized("ZenStatusBar", "ZenStatusBarName", "Zen Server"),
                 true,
                 3,
@@ -109,7 +110,7 @@ impl SStatusBar {
         let blocks = info.map(|(icon, label, menu, gap)| {
             let mut text = Slot::auto(measure(label), 16);
             text.padding.left = gap;
-            if matches!(icon, Icon::ZenBackground) {
+            if matches!(icon, Icon::ZenBackground(_)) {
                 text.padding.right = 10;
             }
             let mut row = vec![Slot::auto(16, 16), text];
@@ -341,7 +342,10 @@ impl SStatusBar {
                         );
                         image(4, Icon::TraceSnapshot, 0xffffff);
                     }
-                    Icon::ZenBackground => image(0, Icon::ZenUnavailable, FG),
+                    Icon::ZenBackground(true) => {
+                        image(0, Icon::ZenIdle, slate_core::style::FStyleColors::SUCCESS)
+                    }
+                    Icon::ZenBackground(false) => image(0, Icon::ZenUnavailable, FG),
                     _ => {}
                 }
                 ui.label(rects[1], text, normal, tint);

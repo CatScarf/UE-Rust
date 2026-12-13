@@ -85,6 +85,7 @@ enum Navigation {
 }
 
 struct EditorWindow {
+    zen: zen::FServiceInstanceManager,
     navigation: Option<Navigation>,
     movement: Option<std::time::Instant>,
     renderer: FSlateRHIRenderer,
@@ -191,6 +192,7 @@ impl EditorWindow {
         };
         let next =
             Self::load_level(window, &options).map_err(|e| format!("Open recent project: {e}"))?;
+        self.zen = zen::FServiceInstanceManager::new(options.project);
         self.editor = next;
         Ok(())
     }
@@ -202,6 +204,10 @@ impl EditorWindow {
             .map_err(|e| format!("Missing shader map: {e}"))?;
         let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
             .map_err(|e| format!("Native D3D12 failed: {e}"))?;
+        let mut zen = zen::FServiceInstanceManager::new(options.project.clone());
+        if let Some(Err(error)) = zen.update() {
+            tracing::warn!(%error,"Zen probe unavailable");
+        }
         let editor = Self::load_level(window, options)
             .map_err(|e| format!("Initialize editor session: {e}"))?;
         let pointer = Point { x: -1, y: -1 };
@@ -214,6 +220,7 @@ impl EditorWindow {
         let canvas = editor.paint_scaled(width, height, pointer, transform);
         tracing::info!(dpi = window.dpi(), "Native Win32 and D3D12 initialized");
         Ok(Self {
+            zen,
             renderer: FSlateRHIRenderer::default(),
             editor,
             canvas,
@@ -244,6 +251,13 @@ impl EditorWindow {
             .map_err(|e| format!("Frame layout failed: {e}"))?;
         let start = std::time::Instant::now();
         let (width, height) = transform.extent(w, h);
+        if let Some(result) = self.zen.update() {
+            self.editor.set_zen_ready(result.is_ok());
+            match result {
+                Ok(()) => tracing::info!("Verified local Zen data directory"),
+                Err(error) => tracing::info!(%error,"Local Zen unavailable"),
+            }
+        }
         self.canvas = self
             .editor
             .paint_scaled(width, height, self.pointer, transform);

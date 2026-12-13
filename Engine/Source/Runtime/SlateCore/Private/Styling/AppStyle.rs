@@ -268,6 +268,16 @@ impl FAppStyle {
                 16,
             ),
             (
+                "Zen.Status.IdleBG",
+                "Editor/Slate/Starship/DerivedData/DD_RemoteCache_IdleBG.svg",
+                16,
+            ),
+            (
+                "Zen.Status.Idle",
+                "Editor/Slate/Starship/DerivedData/DD_RemoteCache_Idle.svg",
+                16,
+            ),
+            (
                 "Zen.Status.UnavailableBG",
                 "Editor/Slate/Starship/Zen/ZenStatusWithBadge_16.svg",
                 16,

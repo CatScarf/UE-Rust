@@ -20,6 +20,7 @@ members = [
     "Engine/Source/Editor/MainFrame",
     "Engine/Source/Editor/StatusBar",
     "Engine/Source/Developer/OutputLog",
+    "Engine/Source/Developer/Zen",
     "Engine/Source/Developer/ToolWidgets",
     "Engine/Source/Editor/MaterialEditor",
     "Engine/Source/Editor/TextureEditor",

@@ -7,6 +7,12 @@ pub fn run() -> Result<(), String> {
     let mut bytes = vec![2, body.len() as u8];
     bytes.extend(body);
     let root = FCbFieldView::read(&bytes).map_err(|e| format!("Read status: {e}"))?;
+    zen::FZenServiceInstance::verify_directory(&bytes, std::path::Path::new("d:\\data\\"))
+        .map_err(|e| format!("Match local cache directory: {e}"))?;
+    assert!(
+        zen::FZenServiceInstance::verify_directory(&bytes, std::path::Path::new("D:/Other"))
+            .is_err()
+    );
     let dir = root
         .get("dataDir")
         .map_err(|e| format!("Find directory: {e}"))?;

@@ -12,6 +12,7 @@ path = "Private/UnrealEdEngine.rs"
 test = false
 
 [dependencies]
+zen = { path = "../../Developer/Zen" }
 ue-engine = { path = "../../Runtime/Engine" }
 renderer = { path = "../../Runtime/Renderer" }
 application-core = { path = "../../Runtime/ApplicationCore" }

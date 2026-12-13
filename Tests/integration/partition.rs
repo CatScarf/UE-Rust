@@ -2,6 +2,29 @@ use asset_registry::{FAssetData, FAssetDataTagMap, FAssetRegistry};
 use level_editor::{Action, SLevelEditor};
 use ue_engine::partition::{FWorldPartitionActorDesc, UWorldPartition};
 
+/// Validate capsule rings and caps after a non-uniform scale and a quarter turn.
+fn capsule_shape() -> Result<(), String> {
+    use ue_core::transform::{FQuat, FTransform};
+    let shape = ue_engine::capsule::UCapsuleComponent::player_start(0, &[])
+        .map_err(|e| format!("PlayerStart defaults: {e}"))?;
+    let pose = FTransform {
+        translation: [20., 0., 0.],
+        rotation: FQuat::from_rotator([90., 0., 0.]),
+        scale: [2., -1., 4.],
+    };
+    let mut lines = Vec::new();
+    shape.wire(pose, |a, b| lines.push((a, b)));
+    assert_eq!(lines.len(), 68);
+    let mut extents = [0_f32; 3];
+    for point in lines.iter().flat_map(|&(a, b)| [a, b]) {
+        for i in 0..3 {
+            extents[i] = extents[i].max((point[i] - pose.translation[i] as f32).abs());
+        }
+    }
+    assert_eq!(extents, [92., 40., 40.]);
+    Ok(())
+}
+
 /// Focus a non-rendering descriptor by editor bounds, then by its root transform.
 fn focus_descriptor() -> Result<(), String> {
     let mut actor = FWorldPartitionActorDesc::decode(&descriptor(1, 0), "Marker")
@@ -95,6 +118,17 @@ fn check_arrow(source: &ue_engine::FSceneView) -> Result<(), String> {
     view.focal = 500.;
     view.rect = ue_core::FIntRect::new(0, 0, 1000, 600);
     view.parallel = false;
+    let mut blockers = ue_engine::UWorld::default();
+    blockers.spawn_box("Occluder", [100., 0., 0.], [10., 20., 30.]);
+    view.center = [500., 300.];
+    let mut spans = Vec::new();
+    view.visible_line(&blockers, [200., -500., 0.], [200., 500., 0.], |a, b| {
+        spans.push((a, b))
+    });
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].0.x, 0);
+    assert!(spans[0].1.x < 450 && spans[1].0.x > 550);
+    assert_eq!(spans[1].1.x, 999);
     let q = std::f64::consts::FRAC_1_SQRT_2;
     let mut arrow = ue_engine::arrow::UArrowComponent {
         transform: FTransform {
@@ -258,6 +292,7 @@ pub fn run() -> Result<(), String> {
     grid_settings().map_err(|e| format!("Snap grids: {e}"))?;
     sort_outliner().map_err(|e| format!("Outliner ordering: {e}"))?;
     folders().map_err(|e| format!("Folder tree failed: {e}"))?;
+    capsule_shape().map_err(|e| format!("Navigation capsule: {e}"))?;
     focus_descriptor().map_err(|e| format!("Descriptor focus: {e}"))?;
     let read = |id, parent| FWorldPartitionActorDesc::decode(&descriptor(id, parent), "Box");
     let mut list = vec![read(2, 1).map_err(|e| format!("Child failed: {e}"))?];

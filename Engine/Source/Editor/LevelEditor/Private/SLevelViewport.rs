@@ -269,11 +269,14 @@ impl Camera {
         ui.draw.set_clip(rect);
         ui.draw.viewport(rect);
         ui.hit(rect, Action::Orbit);
-        if !editor.preview || editor.immersive() {
-            editor.paint_sprites(ui, rect, self);
-        }
         let world = &editor.world;
         let view = self.view(rect, selected);
+        if !editor.preview || editor.immersive() {
+            if !self.game_view {
+                editor.paint_capsules(ui, &view);
+            }
+            editor.paint_sprites(ui, rect, self);
+        }
         if (world.partition.is_none()
             || world.geometry.is_some() && self.widget.mode != super::EWidgetMode::Select)
             && let Some(index) = view.selected
@@ -419,6 +422,28 @@ impl super::SLevelEditor {
         }
         tracing::info!(count = result.len(), "Loaded editor billboards");
         result
+    }
+
+    /// Draw selected navigation capsules independently of billboard visibility.
+    fn paint_capsules(&self, ui: &mut Canvas, view: &FSceneView) {
+        let Some(partition) = &self.world.partition else {
+            return;
+        };
+        let selected = ue_core::color::FLinearColor([0.828, 0.364, 0.003, 1.]);
+        let color = u32::from_le_bytes(selected.to_bgra()) & 0xffffff;
+        for capsule in &partition.capsules {
+            if self.selected != Some(capsule.owner)
+                && !self.selection.earlier.contains(&capsule.owner)
+            {
+                continue;
+            }
+            let pose = partition.transforms[capsule.owner];
+            capsule.wire(pose, |a, b| {
+                view.visible_line(&self.world, a, b, |p, q| {
+                    ui.draw.line(p.x, p.y, q.x, q.y, color)
+                });
+            });
+        }
     }
 
     /// Paint distant sprites first so the closest actor owns overlapping hit regions.

@@ -16,6 +16,7 @@ pub struct UWorldPartition {
     pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,
     pub atmospheres: Vec<crate::sky_atmosphere::USkyAtmosphereComponent>,
     pub lights: Vec<crate::directional_light::UDirectionalLightComponent>,
+    pub capsules: Vec<crate::capsule::UCapsuleComponent>,
     pub runtime_bounds: bool,
     pub transforms: Vec<FTransform>,
     pub source: Vec<usize>,
@@ -63,12 +64,23 @@ impl UWorldPartition {
         for (i, a) in result.actors.iter().enumerate().filter(|(_, a)| {
             matches!(
                 a.class.as_str(),
-                "DirectionalLight" | "SkyLight" | "SkyAtmosphere" | "ExponentialHeightFog"
+                "DirectionalLight"
+                    | "SkyLight"
+                    | "SkyAtmosphere"
+                    | "ExponentialHeightFog"
+                    | "PlayerStart"
             )
         }) {
             let path = &assets[result.source[i]].path;
             let bytes = std::fs::read(path)
-                .map_err(|e| format!("Light {} read failed: {e}", path.display()))?;
+                .map_err(|e| format!("Component package {} read failed: {e}", path.display()))?;
+            if a.class == "PlayerStart" {
+                result.capsules.push(
+                    crate::capsule::UCapsuleComponent::read(&bytes, a.guid, i)
+                        .map_err(|e| format!("PlayerStart {} failed: {e}", a.label))?,
+                );
+                continue;
+            }
             if a.class == "SkyLight" {
                 result.sky_lights.push(
                     crate::sky_light::USkyLightComponent::read(&bytes, a.guid, i)

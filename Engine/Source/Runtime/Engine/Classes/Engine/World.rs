@@ -6,6 +6,8 @@ pub mod arrow;
 pub mod billboard;
 #[path = "BookMark.rs"]
 mod bookmark;
+#[path = "../../Private/Components/CapsuleComponent.rs"]
+pub mod capsule;
 #[path = "../../Private/UnrealClient.rs"]
 pub mod client;
 #[path = "../../Private/LegacyScreenPercentageDriver.rs"]

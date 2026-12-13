@@ -230,6 +230,90 @@ impl FSceneView {
         self.trace(world, point).map(|(i, _)| i)
     }
 
+    /// Clip a world line to the near plane and four viewport edges before projecting it.
+    fn clip_line(&self, a: [f32; 3], b: [f32; 3]) -> Option<[(FIntPoint, f32); 2]> {
+        let camera = |point: [f32; 3]| {
+            let dot = |axis: [f32; 3]| {
+                (0..3)
+                    .map(|i| (point[i] - self.origin[i]) * axis[i])
+                    .sum::<f32>()
+            };
+            let z = dot(self.forward);
+            let w = if self.parallel { 1. } else { z };
+            let x = dot(self.right) * self.focal;
+            let y = -dot(self.up) * self.focal;
+            [
+                z - 1.001,
+                x + (self.center[0] - self.rect.min.x as f32) * w,
+                (self.rect.max.x as f32 - self.center[0]) * w - x,
+                y + (self.center[1] - self.rect.min.y as f32) * w,
+                (self.rect.max.y as f32 - self.center[1]) * w - y,
+            ]
+        };
+        let (mut start, mut end) = (0_f32, 1_f32);
+        for (u, v) in camera(a).into_iter().zip(camera(b)) {
+            if u < 0. && v < 0. {
+                return None;
+            }
+            if u < 0. {
+                start = start.max(u / (u - v));
+            }
+            if v < 0. {
+                end = end.min(u / (u - v));
+            }
+        }
+        if start > end {
+            return None;
+        }
+        let sample = |t| {
+            let p = std::array::from_fn(|i| a[i] + t * (b[i] - a[i]));
+            let depth = (0..3)
+                .map(|i| (p[i] - self.origin[i]) * self.forward[i])
+                .sum::<f32>();
+            self.project(p)
+                .map(|pixel| (pixel, if self.parallel { depth } else { depth.recip() }))
+        };
+        Some([sample(start)?, sample(end)?])
+    }
+
+    /// Emit contiguous visible spans using perspective-correct forward depth at each pixel.
+    pub fn visible_line(
+        &self,
+        world: &UWorld,
+        a: [f32; 3],
+        b: [f32; 3],
+        mut emit: impl FnMut(FIntPoint, FIntPoint),
+    ) {
+        let Some([(p, z0), (q, z1)]) = self.clip_line(a, b) else {
+            return;
+        };
+        let dx = q.x - p.x;
+        let dy = q.y - p.y;
+        let count = dx.abs().max(dy.abs()).max(1);
+        let mut first = None;
+        let mut last = p;
+        for i in 0..=count {
+            let t = i as f32 / count as f32;
+            let pixel = FIntPoint {
+                x: p.x + (t * dx as f32).round() as i32,
+                y: p.y + (t * dy as f32).round() as i32,
+            };
+            let z = z0 + t * (z1 - z0);
+            let depth = if self.parallel { z } else { z.recip() };
+            if self.rect.contains(pixel)
+                && self.trace(world, pixel).is_none_or(|(_, hit)| hit >= depth)
+            {
+                first.get_or_insert(pixel);
+                last = pixel;
+            } else if let Some(start) = first.take() {
+                emit(start, last);
+            }
+        }
+        if let Some(start) = first {
+            emit(start, last);
+        }
+    }
+
     /// Return the row and forward depth of the closest visible surface.
     pub fn trace(&self, world: &UWorld, point: FIntPoint) -> Option<(usize, f32)> {
         let (origin, ray) = self.cursor_ray(point)?;

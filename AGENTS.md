@@ -11,17 +11,21 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 - **Feature Parity**: Implement real, complete behavior matching UE 6 semantics rather than superficial approximations.
 - **Pixel-Aligned Editor UI**: Reimplement the editor UI using a pure Rust `SlateCore` / `Slate` architecture (layout, styling, docking, tabs, splitters, typography), prioritizing getting a visually recognizable UE 6 Editor shell running quickly and iteratively refining toward pixel alignment against UE 6 Editor reference screenshots at fixed `1920x1080` (`100%` DPI).
 - **Upstream Bug Deviations**: If an intentional behavioral difference is introduced because UE 6 itself contains a bug, document the upstream file path, line range, reproduction steps, and rationale in `docs/DEVIATIONS.md`.
-- **Target Platform Priority**: Focus first on **Windows x64 (Editor + Runtime)** with modern GPU backends (DX12 / Vulkan via safe Rust wrappers). Keep cross-platform directory boundaries intact without spending effort on stubbing mobile or console backends prematurely.
+- **Target Platform Priority**: Focus first on **Windows x64 (Editor + Runtime)** with native **D3D12RHI** / **VulkanRHI** backends directly targeting OS/GPU APIs. Keep cross-platform directory boundaries intact without spending effort on stubbing mobile or console backends prematurely.
 - **English Only**: `AGENTS.md`, `README.md`, all documentation under `docs/`, commit messages, and code comments must be written in English.
 
-## 2. Safety, Dependency, and Anti-Stub Rules
+## 2. Safety, Dependency, and In-House Architecture Rules
 
-- **Minimal `unsafe` Policy**: Enforce `unsafe_code = "deny"` at the Cargo workspace level. Avoid `unsafe` by default and permit it only when strictly necessary (such as unavoidable OS/GPU/FFI boundaries or low-level primitives with no safe equivalent), isolated to minimal blocks with localized `#[allow(unsafe_code)]` and a concise `// SAFETY:` comment justifying every invariant.
+- **Minimal `unsafe` Policy**: Enforce `unsafe_code = "deny"` at the Cargo workspace level. Avoid `unsafe` by default and permit it only when strictly necessary (such as unavoidable Win32/D3D12/Vulkan/FFI boundaries or low-level primitives with no safe equivalent), isolated to minimal blocks with localized `#[allow(unsafe_code)]` and a concise `// SAFETY:` comment justifying every invariant.
 - **Zero UE C++ Linking**: Never link against, bind to, or shell out to original Unreal Engine C++ source, static libraries, or DLLs.
+- **No Framework Shortcuts — Build All UE Subsystems In-House**:
+  - Every subsystem authored in-house by Unreal Engine must be written in-house in Rust. Do not pull in mature high-level frameworks or core engine crates to shortcut implementation (e.g., no `wgpu`, `naga`/WGSL, `winit`, `egui`, `iced`, `gpui`, `bevy`, `glam`, `nalgebra`, or third-party UI/math/ECS/rendering engines).
+  - **Native RHI & Platform**: Implement UE 6's `ApplicationCore` (`FWindowsApplication`/`FWindowsWindow`) directly over Win32, and implement `RHI` (`FDynamicRHI`) with native `D3D12RHI` (Direct3D 12 COM) and `VulkanRHI` directly over thin OS/GPU API bindings.
+  - **Native UE Shader Architecture**: Implement UE 6's shader architecture and compilation pipeline in-house (`Engine/Shaders/` `.usf`/`.ush` HLSL shaders, `RenderCore`/`ShaderCore`, `ShaderCompilerCommon`, `ShaderFormatD3D`/DXC, `FGlobalShader`, `FShaderMap`, `FVertexFactory`, shader parameter bindings) compatible with UE shader conventions.
 - **Permitted External Dependencies**:
-  - Mature Rust crates for OS, windowing, threading, and GPU abstraction (e.g., `winit`, `wgpu`, `parking_lot`, `rayon`, `tracing`, `bytemuck`).
-  - Rust equivalents or bindings solely for libraries that are already third-party in upstream UE (`Engine/Source/ThirdParty`, such as zlib, FreeType, HarfBuzz, libpng, libjpeg, DXC/SPIR-V tooling).
-  - Epic-authored modules (`Core`, `CoreUObject`, `RHI`, `SlateCore`, `Slate`, `RenderCore`, `Renderer`, `Engine`, `Chaos`, `UnrealEd`, etc.) must be rewritten in Rust.
+  - Thin low-level OS and graphics API bindings (such as `windows` for Win32/DXGI/Direct3D 12 and raw Vulkan FFI bindings such as `ash`).
+  - Libraries that are already third-party in upstream UE 6 (`Engine/Source/ThirdParty`, such as DXC/DirectXShaderCompiler, zlib, FreeType, HarfBuzz, libpng, libjpeg, SPIR-V tooling) plus lightweight logging (`tracing`).
+  - All Epic-authored modules (`Core`, `CoreUObject`, `ApplicationCore`, `RHI`, `D3D12RHI`, `VulkanRHI`, `RenderCore`, `ShaderCore`, `SlateCore`, `Slate`, `SlateRHIRenderer`, `Renderer`, `Engine`, `Chaos`, `UnrealEd`, etc.) must be rewritten in-house in Rust.
 - **No Stubs or Fake Implementations**:
   - Do not commit empty placeholder files, skeletal structs with unimplemented methods, `todo!()`, `unimplemented!()`, hardcoded outputs, or mock-only logic.
   - Work depth-first by vertical slices: build complete, verifiable layers (`ubt` -> `Core` -> `CoreUObject` -> `ApplicationCore`/`RHI` -> `SlateCore`/`Slate` -> `RenderCore`/`Renderer` -> `Engine` -> `UnrealEd`) and reach a live runnable editor early.

@@ -94,6 +94,7 @@ struct EditorWindow {
     dragging: bool,
     captured: bool,
     scroll_grab: Option<(Panel, i32)>,
+    text_grab: Option<Action>,
     presented_frames: u64,
     slider: Option<i32>,
     axis: Option<Action>,
@@ -215,6 +216,7 @@ impl EditorWindow {
             movement: None,
             captured: false,
             scroll_grab: None,
+            text_grab: None,
             presented_frames: 0,
             slider: None,
             axis: None,
@@ -349,6 +351,7 @@ impl EditorWindow {
             self.axis = None;
             self.slider = None;
             self.scroll_grab = None;
+            self.text_grab = None;
             self.dragging = false;
             window
                 .release_capture()
@@ -421,12 +424,13 @@ impl EditorWindow {
             Event::Button(true, x, y, modifiers) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
-                self.editor
-                    .place_cursor(&self.canvas, self.pointer, modifiers.shift);
-                let popup = self
-                    .canvas
-                    .at(self.pointer)
-                    .filter(|a| matches!(a, Action::CompleteCommand(_) | Action::Console));
+                let pressed = self.canvas.at(self.pointer);
+                let text = pressed.filter(|&action| {
+                    self.editor
+                        .place_cursor(&self.canvas, action, x, modifiers.shift)
+                });
+                let popup =
+                    pressed.filter(|a| matches!(a, Action::CompleteCommand(_) | Action::Console));
                 self.editor.blur();
                 let b = self.canvas.draw.bounds;
                 if popup.is_none() {
@@ -435,29 +439,32 @@ impl EditorWindow {
                 self.canvas =
                     self.editor
                         .paint_scaled(b.width(), b.height(), self.pointer, transform);
-                let action = popup.or_else(|| self.canvas.at(self.pointer));
-                if matches!(
-                    action,
-                    Some(
-                        Action::Resize(_)
-                            | Action::ResizeColumn(_)
-                            | Action::Tab(_)
-                            | Action::Orbit
-                            | Action::ScreenDrag
-                            | Action::SurfaceOffset
-                            | Action::FieldOfView
-                            | Action::ExposureStep(0)
-                            | Action::ScreenPercentage
-                            | Action::Axis(_)
-                            | Action::Scrub(..)
-                            | Action::ScrollBar(_)
-                            | Action::SpeedSlider
+                let action = text.or(popup).or_else(|| self.canvas.at(self.pointer));
+                if text.is_some()
+                    || matches!(
+                        action,
+                        Some(
+                            Action::Resize(_)
+                                | Action::ResizeColumn(_)
+                                | Action::Tab(_)
+                                | Action::Orbit
+                                | Action::ScreenDrag
+                                | Action::SurfaceOffset
+                                | Action::FieldOfView
+                                | Action::ExposureStep(0)
+                                | Action::ScreenPercentage
+                                | Action::Axis(_)
+                                | Action::Scrub(..)
+                                | Action::ScrollBar(_)
+                                | Action::SpeedSlider
+                        )
                     )
-                ) {
+                {
                     window
                         .capture()
                         .map_err(|e| format!("Failed to begin drag: {e}"))?;
                     self.captured = true;
+                    self.text_grab = text;
                 }
                 match action {
                     Some(a @ (Action::Resize(_) | Action::ResizeColumn(_) | Action::Tab(_))) => {
@@ -528,10 +535,17 @@ impl EditorWindow {
                 }
             }
             Event::Button(false, x, y, modifiers) => {
+                let previous_x = self.pointer.x;
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
                 if self.captured {
-                    self.editor.end_dock(self.canvas.draw.bounds, self.pointer);
+                    if let Some(action) = self.text_grab {
+                        if x != previous_x {
+                            self.editor.place_cursor(&self.canvas, action, x, true);
+                        }
+                    } else {
+                        self.editor.end_dock(self.canvas.draw.bounds, self.pointer);
+                    }
                     self.captured = false;
                     window
                         .release_capture()
@@ -553,10 +567,18 @@ impl EditorWindow {
                 self.axis = None;
                 self.slider = None;
                 self.scroll_grab = None;
+                self.text_grab = None;
                 self.dragging = false;
             }
             Event::Pointer(x, y) => {
                 let Point { x, y } = transform.local(Point { x, y });
+                if let Some(action) = self.text_grab {
+                    if x != self.pointer.x {
+                        self.editor.place_cursor(&self.canvas, action, x, true);
+                    }
+                    self.pointer = Point { x, y };
+                    return Ok(true);
+                }
                 if self.captured {
                     self.editor
                         .drag_dock(self.canvas.draw.bounds, Point { x, y });
@@ -699,6 +721,7 @@ impl EditorWindow {
                 self.axis = None;
                 self.slider = None;
                 self.scroll_grab = None;
+                self.text_grab = None;
             }
         }
         Ok(true)

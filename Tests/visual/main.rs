@@ -56,6 +56,7 @@ fn slate_resources() -> Result<(), String> {
     let mono = |s| FSlateFontRenderer::measure(s, FSlateFontInfo::LOG).map(|m| m.0);
     assert_eq!(mono("iiii"), mono("WWWW"));
     check_console_caret();
+    check_field_drag().map_err(|e| format!("Captured text selection: {e}"))?;
     check_text_clicks().map_err(|e| format!("Text field clicks: {e}"))?;
     check_text_coverage().map_err(|e| format!("SDR font coverage: {e}"))?;
     if std::env::var_os("UE_ENGINE_DIR").is_some_and(|v| !v.is_empty()) {
@@ -107,6 +108,32 @@ fn check_text_coverage() -> Result<(), String> {
         }
     }
     assert!(edges > 0);
+    Ok(())
+}
+
+/// Move outside the console while dragging and replace the selected command.
+fn check_field_drag() -> Result<(), String> {
+    use level_editor::{Action, SLevelEditor};
+    use slate_core::{FSlateDrawElement as Draw, Point};
+    let mut editor = SLevelEditor::new("Input".into());
+    editor.execute(Action::Console);
+    for ch in "stat 中文".chars() {
+        editor.character(ch);
+    }
+    let point = Point { x: 0, y: 0 };
+    let canvas = editor.paint(1920, 1080, point);
+    let field = canvas.anchor(Action::Console).ok_or("Missing console")?;
+    assert!(editor.place_cursor(&canvas, Action::Console, field.max.x, false));
+    assert!(editor.place_cursor(&canvas, Action::Console, field.min.x - 100, true));
+    editor.character('测');
+    let after = editor.paint(1920, 1080, point);
+    assert!(
+        after
+            .draw
+            .elements
+            .iter()
+            .any(|(_, el)| matches!(el, Draw::Font(_, text, _, _) if text=="测"))
+    );
     Ok(())
 }
 

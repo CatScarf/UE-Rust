@@ -1114,19 +1114,17 @@ impl SLevelEditor {
     }
 
     /// Move the insertion point before focus changes invalidate the current text layout.
-    pub fn place_cursor(&mut self, canvas: &Canvas, point: Point, extend: bool) {
-        let Some(action) = canvas.at(point) else {
-            return;
-        };
+    pub fn place_cursor(&mut self, canvas: &Canvas, action: Action, x: i32, extend: bool) -> bool {
         let field = match action {
             Action::Console => &mut self.status_bar.log.input,
             Action::Search => &mut self.search,
-            Action::Path(_) => &mut self.paths.search,
+            Action::Path(content_browser::PathAction::Search) => &mut self.paths.search,
             Action::OutlinerSearch => &mut self.actor_search.input,
             Action::DetailSearch => &mut self.detail_search,
-            _ => return,
+            _ => return false,
         };
-        field.place_cursor(canvas, action, point.x, extend);
+        field.place_cursor(canvas, action, x, extend);
+        true
     }
 
     /// Resolve commands against the current selection and scene.

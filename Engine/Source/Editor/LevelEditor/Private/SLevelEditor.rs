@@ -1193,6 +1193,12 @@ impl SLevelEditor {
         self.menu_origin = origin;
     }
 
+    /// Identify the immediate child on the active menu path.
+    fn menu_child(&self, parent: Option<usize>) -> Option<usize> {
+        std::iter::successors(self.submenu, |&n| Self::menu_parent(n))
+            .find(|&n| Self::menu_parent(n) == parent)
+    }
+
     /// Retain the original summon time for each surviving ancestor.
     fn summon(&mut self, target: Option<usize>, now: Instant) {
         self.submenu = target;
@@ -1225,8 +1231,7 @@ impl SLevelEditor {
         };
         let parent = owner.and_then(id);
         let requested = child.and_then(id);
-        let open = std::iter::successors(self.submenu, |&n| Self::menu_parent(n))
-            .find(|&n| Self::menu_parent(n) == parent);
+        let open = self.menu_child(parent);
         if open == requested {
             return;
         }

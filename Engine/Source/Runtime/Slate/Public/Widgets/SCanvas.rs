@@ -86,6 +86,7 @@ struct MenuRow<A> {
 pub struct SCanvas<A> {
     menu_focus: Option<A>,
     menu_owner: Option<A>,
+    menu_child: Option<A>,
     menu_rows: Vec<MenuRow<A>>,
     pub draw: FSlateWindowElementList,
     pub pointer: Point,
@@ -105,6 +106,7 @@ impl<A: Copy> SCanvas<A> {
             hits: Vec::new(),
             menu_focus: None,
             menu_owner: None,
+            menu_child: None,
             menu_rows: Vec::new(),
             sprites: Vec::new(),
             edit_runs: Vec::new(),
@@ -196,8 +198,9 @@ impl<A: Copy> SCanvas<A> {
     }
 
     /// Associate subsequent menu entries with the command that opened their popup.
-    pub fn begin_menu(&mut self, owner: Option<A>) {
+    pub fn begin_menu(&mut self, owner: Option<A>, child: Option<A>) {
         self.menu_owner = owner;
+        self.menu_child = child;
     }
 
     /// Keep split action and arrow hits in a single hover region.

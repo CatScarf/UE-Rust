@@ -78,6 +78,9 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
         text.stretch = 1;
         text.padding.left = 2;
         let mut arrow = Slot::auto(if self.submenu.is_some() { 16 } else { 0 }, 16);
+        if self.submenu.is_some() {
+            arrow.padding.left = 7;
+        }
         arrow.vertical = Align::Center;
         [mark, text, arrow]
     }
@@ -161,12 +164,16 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
             return;
         }
         let disabled = matches!(self.kind, EUserInterfaceActionType::DisabledToggle(_));
+        let open = self.submenu.is_some()
+            && self.submenu == ui.menu_child
+            && !ui.draw.clip.contains(ui.pointer);
         let hover = !disabled
-            && ui
-                .menu_focus
-                .map_or_else(|| row.contains(ui.pointer), |focus| self.command == focus);
+            && (open
+                || ui
+                    .menu_focus
+                    .map_or_else(|| row.contains(ui.pointer), |focus| self.command == focus));
         if hover {
-            ui.draw.rounded(row, Style::PRIMARY, 3);
+            ui.draw.fill(row, Style::PRIMARY);
         }
         let cells = SHorizontalBox::on_arrange_children(Self::PADDING.inset(row), &self.slots(ui));
         self.indicator(ui, cells[0]);

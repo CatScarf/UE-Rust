@@ -83,12 +83,15 @@ fn hover_sprites() -> Result<(), String> {
     assert!(editor.tick_menu(time(1000)));
     editor.hover_menu(&open, child, 1, time(1000));
     assert!(!editor.tick_menu(time(1001)));
-    assert!(
-        editor
-            .paint(1920, 1080, child)
-            .anchor(Action::AllSprites(true))
-            .is_some()
-    );
+    let active = editor.paint(1920, 1080, child);
+    assert!(active.anchor(Action::AllSprites(true)).is_some());
+    for point in [sprites, child] {
+        assert!(active.draw.elements.iter().any(|(_, element)| matches!(
+            element,
+            slate_core::FSlateDrawElement::Box(rect, slate_core::style::FStyleColors::PRIMARY)
+                if rect.contains(point)
+        )));
+    }
     editor.hover_menu(&open, sibling, 0, time(1100));
     editor.hover_menu(&open, sibling, -1, time(1400));
     assert!(editor.tick_menu(time(1599)));

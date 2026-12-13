@@ -391,6 +391,19 @@ impl FSceneRenderer {
             .draw(FRHIFrame {
                 width,
                 height,
+                primary_view: {
+                    let [x, y] = view.primary_extent();
+                    let r = view.rect;
+                    let (w, h) = (r.width() as u32, r.height() as u32);
+                    (x > 0 && y > 0 && (x, y) != (w, h)).then_some([
+                        r.min.x as u32,
+                        r.min.y as u32,
+                        w,
+                        h,
+                        x,
+                        y,
+                    ])
+                },
                 scene: bytes,
                 slate,
                 vertices: FVertexFactory::fullscreen(),

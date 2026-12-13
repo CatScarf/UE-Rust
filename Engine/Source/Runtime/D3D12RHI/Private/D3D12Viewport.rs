@@ -32,8 +32,46 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             .map_err(|e| format!("Stage scene: {e}"))?;
         self.stage_buffer(1, frame.slate)
             .map_err(|e| format!("Stage Slate: {e}"))?;
-        self.present(frame.vertices.constants(), None, frame.capture)
-            .map_err(|e| format!("Scene submission failed: {e}"))
+        if let Some([left, top, width, height, x, y]) = frame.primary_view {
+            if width == 0
+                || height == 0
+                || left > w
+                || top > h
+                || width > w - left
+                || height > h - top
+                || x == 0
+                || y == 0
+                || x > 16384
+                || y > 16384
+            {
+                return Err(format!(
+                    "Invalid primary view {:?} for {w}x{h}",
+                    frame.primary_view
+                ));
+            }
+            let bytes = x as usize * y as usize * 8;
+            if self
+                .primary
+                .as_ref()
+                .is_none_or(|(_, capacity)| *capacity < bytes)
+            {
+                let buffer = self
+                    .allocate_buffer(
+                        bytes,
+                        D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    )
+                    .map_err(|e| format!("Allocate {x}x{y} primary scene: {e}"))?;
+                self.primary = Some((buffer, bytes));
+            }
+        }
+        self.present(
+            frame.vertices.constants(),
+            None,
+            frame.capture,
+            frame.primary_view,
+        )
+        .map_err(|e| format!("Scene submission failed: {e}"))
     }
 }
 
@@ -48,7 +86,7 @@ impl FD3D12DynamicRHI {
             return Err("Non-finite visibility value".into());
         }
         let geometry = render_core::vertex::FVertexFactory::fullscreen();
-        self.present(geometry.constants(), Some(value), capture)
+        self.present(geometry.constants(), Some(value), capture, None)
             .map_err(|e| format!("Visibility clear failed: {e}"))
     }
 
@@ -58,6 +96,7 @@ impl FD3D12DynamicRHI {
         vertices: [u32; 6],
         clear: Option<f32>,
         capture: bool,
+        primary: Option<[u32; 6]>,
     ) -> Result<Option<Vec<u8>>, String> {
         let (w, h) = self.size;
         let pipeline = if clear.is_some() {
@@ -107,6 +146,36 @@ impl FD3D12DynamicRHI {
                     .copy_to_device(&list);
             }
         }
+        let dimensions = primary.unwrap_or_default();
+        let mut source = 0;
+        if let Some([_, _, _, _, x, y]) = primary {
+            let (buffer, _) = self.primary.as_ref().ok_or("Missing primary buffer")?;
+            let scene = self.uploads[0].as_ref().ok_or("Missing compute scene")?;
+            Self::transition(
+                &list,
+                buffer,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
+            #[allow(unsafe_code)]
+            // SAFETY: Validated extents cover all stores and both buffers survive the frame fence.
+            unsafe {
+                source = buffer.GetGPUVirtualAddress();
+                list.SetPipelineState(&self.primary_pipeline);
+                list.SetComputeRootSignature(&self.root);
+                list.SetComputeRootShaderResourceView(0, scene.device.GetGPUVirtualAddress());
+                list.SetComputeRoot32BitConstants(4, 6, dimensions.as_ptr().cast(), 0);
+                list.SetComputeRootUnorderedAccessView(5, source);
+                list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                list.SetPipelineState(pipeline);
+            }
+            Self::transition(
+                &list,
+                buffer,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            );
+        }
         let values = [0, clear.unwrap_or_default().to_bits()];
         #[allow(unsafe_code)]
         // SAFETY: Both constant arrays are live and the scene PSO uses the two fenced device buffers.
@@ -137,6 +206,8 @@ impl FD3D12DynamicRHI {
                     );
                 }
             }
+            list.SetGraphicsRoot32BitConstants(4, 6, dimensions.as_ptr().cast(), 0);
+            list.SetGraphicsRootShaderResourceView(6, source);
             list.SetGraphicsRoot32BitConstants(3, 2, values.as_ptr().cast(), 0);
             list.SetGraphicsRoot32BitConstants(2, 6, vertices.as_ptr().cast(), 0);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

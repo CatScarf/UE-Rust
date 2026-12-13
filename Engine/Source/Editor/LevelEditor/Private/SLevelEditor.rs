@@ -75,6 +75,8 @@ pub enum Action {
     GameView,
     ToggleRealtime,
     DisableRealtimeOverride,
+    ToggleScreenPercentage,
+    ScreenPercentage,
     Fog,
     Vignette,
     BillboardSprites,
@@ -546,6 +548,8 @@ impl SLevelEditor {
             projection,
             game_view: self.camera.game_view,
             realtime: self.camera.realtime,
+            preview_resolution: self.camera.preview_resolution,
+            screen_percentage: self.camera.screen_percentage,
             fov_angle: self.camera.fov_angle,
             flags: self.camera.flags,
             last_flags: self.camera.last_flags,
@@ -1071,6 +1075,14 @@ impl SLevelEditor {
                     self.camera.realtime ^= true;
                 }
             }
+            Action::ToggleScreenPercentage | Action::ScreenPercentage => {
+                if action == Action::ToggleScreenPercentage && self.supports_resolution_fraction() {
+                    self.camera.preview_resolution ^= true;
+                }
+                self.menu = open;
+                self.menu_origin = anchor;
+                self.submenu = child;
+            }
             Action::DisableRealtimeOverride => self.remote_realtime_override = false,
             Action::GameView => self.camera.set_game_view(!self.camera.game_view),
             Action::Projection(view) => {
@@ -1553,6 +1565,23 @@ impl SLevelEditor {
     /// Request another scene frame only while the viewport can present it.
     pub fn realtime(&self) -> bool {
         self.camera.realtime && !self.realtime_overridden()
+    }
+
+    /// Buffer inspection and mesh edges require a native pixel grid.
+    pub fn supports_resolution_fraction(&self) -> bool {
+        !self.camera.flags.mesh_edges
+            && self.camera.mode != ue_engine::EViewModeIndex::VisualizeBuffer
+    }
+
+    /// Scrub the viewport override within the scene view resolution limits.
+    pub fn adjust_screen_percentage(&mut self, dx: i32) {
+        if self.camera.preview_resolution && self.supports_resolution_fraction() {
+            self.camera.screen_percentage = self
+                .camera
+                .screen_percentage
+                .saturating_add_signed(dx)
+                .clamp(25, 200);
+        }
     }
 
     /// Scrub EV100 in tenths of a stop and switch to fixed exposure on movement.

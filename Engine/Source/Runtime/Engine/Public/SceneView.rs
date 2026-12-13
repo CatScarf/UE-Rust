@@ -11,6 +11,7 @@ pub struct FMaterialPreview {
 
 #[derive(Clone)]
 pub struct FSceneView {
+    pub screen_percentage: u32,
     pub post_process: crate::FPostProcessSettings,
     pub preview_program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
     pub surface_override: Option<crate::material_input::FMaterialInputs>,
@@ -37,6 +38,17 @@ pub struct FSceneView {
 }
 
 impl FSceneView {
+    /// Compute the primary extent without changing editor hit coordinates.
+    pub fn primary_extent(&self) -> [u32; 2] {
+        let percent = if self.mesh_edges || self.mode == crate::EViewModeIndex::VisualizeBuffer {
+            100
+        } else {
+            self.screen_percentage.clamp(25, 200)
+        };
+        [self.rect.width(), self.rect.height()]
+            .map(|n| (n.max(0) as u32).saturating_mul(percent).div_ceil(100))
+    }
+
     /// Test the editor selection mask for a scene instance.
     pub fn is_selected(&self, index: usize) -> bool {
         self.selected == Some(index) || self.additional_selected.contains(&index)
@@ -52,6 +64,7 @@ impl FSceneView {
             (rect.min.y + rect.max.y) as f32 * 0.5 + 55.,
         ];
         Self {
+            screen_percentage: 100,
             post_process: Default::default(),
             preview_program: None,
             surface_override: None,

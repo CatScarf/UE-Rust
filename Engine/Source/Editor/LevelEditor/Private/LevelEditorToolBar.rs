@@ -1119,6 +1119,38 @@ impl SLevelEditor {
             SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
             return;
         }
+        if n == 28 {
+            let enabled = self.supports_resolution_fraction();
+            let active = self.camera.preview_resolution;
+            let ns = "UnrealEdViewportToolbar";
+            let mut entries = vec![SMenuEntryBlock {
+                label: FText::localized(
+                    "UICommands.EditorViewportCommands",
+                    "ToggleOverrideViewportScreenPercentage",
+                    "Custom Override",
+                )
+                .to_owned(),
+                command: Action::ToggleScreenPercentage,
+                kind: if enabled {
+                    Entry::ToggleButton(active)
+                } else {
+                    Entry::DisabledToggle(active)
+                },
+                submenu: None,
+            }];
+            if enabled && active {
+                entries.push(SMenuEntryBlock {
+                    label: FText::localized(ns, "ScreenPercentage", "Screen Percentage").to_owned(),
+                    command: Action::ScreenPercentage,
+                    kind: Entry::Numeric(self.camera.screen_percentage as f32),
+                    submenu: None,
+                });
+            }
+            let title =
+                FText::localized(ns, "ScreenPercentage_ViewportOverride", "Viewport Override");
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[(title, entries)]);
+            return;
+        }
         if n == 25 {
             let label = FText::localized(
                 "UnrealEdViewportToolbar",
@@ -1149,6 +1181,17 @@ impl SLevelEditor {
                     submenu: None,
                 });
             }
+            entries.push(SMenuEntryBlock {
+                label: FText::localized(
+                    "UnrealEdViewportToolbar",
+                    "ScreenPercentage",
+                    "Screen Percentage",
+                )
+                .to_owned(),
+                command: Action::SubMenu(28),
+                kind: Entry::Button,
+                submenu: Some(Action::SubMenu(28)),
+            });
             SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
             return;
         }

@@ -406,6 +406,7 @@ impl EditorWindow {
                             | Action::SurfaceOffset
                             | Action::FieldOfView
                             | Action::ExposureStep(0)
+                            | Action::ScreenPercentage
                             | Action::Axis(_)
                             | Action::Scrub(..)
                             | Action::ScrollBar(_)
@@ -457,6 +458,7 @@ impl EditorWindow {
                         | Action::SurfaceOffset
                         | Action::FieldOfView
                         | Action::ExposureStep(0)
+                        | Action::ScreenPercentage
                         | Action::Axis(_)
                         | Action::Scrub(..)),
                     ) => {
@@ -517,6 +519,8 @@ impl EditorWindow {
                 } else if self.axis == Some(Action::ScreenDrag) {
                     let b = self.canvas.draw.bounds;
                     self.editor.drag_screen(b.width(), b.height(), dx, dy);
+                } else if self.axis == Some(Action::ScreenPercentage) {
+                    self.editor.adjust_screen_percentage(dx);
                 } else if self.axis == Some(Action::ExposureStep(0)) {
                     self.editor.adjust_exposure(dx);
                 } else if self.axis == Some(Action::FieldOfView) {

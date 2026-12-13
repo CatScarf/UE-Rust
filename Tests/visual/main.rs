@@ -395,6 +395,27 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     assert_ne!(samples[0], samples[1]);
     assert_eq!(samples[0], samples[2]);
     assert_eq!(samples[0], samples[3]);
+    let original = view.rect;
+    let (cx, cy) = ((w / 2) as i32, (h / 2) as i32);
+    view.rect = ue_core::FIntRect::new(cx - 16, cy - 8, cx + 17, cy + 9);
+    view.grid = false;
+    for percentage in [50, 200, 25, 100] {
+        view.screen_percentage = percentage;
+        let sky = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Resolve sky at {percentage}%: {e}"))?
+            .ok_or("Missing scaled sky")?;
+        world.spawn_box("Scale probe", [0.; 3], [100.; 3]);
+        let solid = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Resolve solid at {percentage}%: {e}"))?
+            .ok_or("Missing scaled geometry")?;
+        assert_ne!(sky[center..center + 3], solid[center..center + 3]);
+        assert_eq!(solid[center + 4..center + 8], slate[center + 4..center + 8]);
+        assert_eq!(solid[..4], slate[..4]);
+        world.actors.clear();
+    }
+    view.rect = original;
     world.spawn_box("Material probe", [0.; 3], [100.; 3]);
     view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
         base_color: [1., 0., 0.],

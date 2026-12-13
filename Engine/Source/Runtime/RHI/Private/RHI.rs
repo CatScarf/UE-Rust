@@ -3,6 +3,7 @@ use render_core::vertex::FVertexFactory;
 pub struct FRHIFrame<'a> {
     pub width: u32,
     pub height: u32,
+    pub primary_view: Option<[u32; 6]>,
     pub scene: &'a [u8],
     pub slate: &'a [u8],
     pub vertices: FVertexFactory,

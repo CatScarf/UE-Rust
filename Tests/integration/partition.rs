@@ -232,6 +232,45 @@ pub fn run() -> Result<(), String> {
         .ok_or("Missing realtime menu entry")?;
     editor.execute(menu.at(toggle.min).ok_or("Realtime toggle not clickable")?);
     assert!(!editor.realtime());
+    editor.execute(Action::Menu(25));
+    let perf = editor.paint(1920, 1080, warning.min);
+    let scale = perf
+        .anchor(Action::SubMenu(28))
+        .ok_or("Missing resolution submenu")?;
+    editor.execute(perf.at(scale.min).ok_or("Missing resolution target")?);
+    let preview = editor.paint(1920, 1080, warning.min);
+    let custom = preview
+        .anchor(Action::ToggleScreenPercentage)
+        .ok_or("Missing custom resolution toggle")?;
+    assert!(preview.anchor(Action::ScreenPercentage).is_none());
+    editor.execute(preview.at(custom.min).ok_or("Cannot toggle resolution")?);
+    let input = editor.paint(1920, 1080, warning.min);
+    let spin = input
+        .anchor(Action::ScreenPercentage)
+        .ok_or("Missing screen percentage spin box")?;
+    assert!(input.at(spin.min) == Some(Action::ScreenPercentage));
+    let native = editor.view(1920, 1080);
+    editor.adjust_screen_percentage(-50);
+    editor.execute(Action::ResetView);
+    let scaled = editor.view(1920, 1080);
+    assert_eq!(scaled.screen_percentage, 50);
+    assert_eq!(
+        scaled.primary_extent(),
+        native.primary_extent().map(|v| v.div_ceil(2))
+    );
+    assert_eq!(scaled.center, native.center);
+    editor.execute(Action::MeshEdges);
+    assert_eq!(
+        editor.view(1920, 1080).primary_extent(),
+        native.primary_extent()
+    );
+    editor.execute(Action::MeshEdges);
+    editor.adjust_screen_percentage(i32::MAX);
+    assert_eq!(editor.view(1920, 1080).screen_percentage, 200);
+    editor.adjust_screen_percentage(i32::MIN);
+    assert_eq!(editor.view(1920, 1080).screen_percentage, 25);
+    editor.execute(Action::ToggleScreenPercentage);
+    assert_eq!(editor.view(1920, 1080).screen_percentage, 100);
     editor.set_remote_session(true, &[]);
     editor.execute(Action::ToggleRealtime);
     assert!(!editor.realtime() && editor.realtime_overridden());

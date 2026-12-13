@@ -4,13 +4,14 @@ use std::{fs, path::Path};
 pub struct FShaderMap {
     pub vertex: Vec<u8>,
     pub pixel: Vec<u8>,
+    pub compute: Vec<u8>,
     pub visibility_clear: Option<Vec<u8>>,
 }
 
 impl FShaderMap {
     /// Load the matching DXIL vertex and pixel objects.
     pub fn load(root: &Path) -> Result<Self, String> {
-        let [vs, ps] = FGlobalShader::scene();
+        let [vs, ps, cs] = FGlobalShader::scene();
         let load = |s: FGlobalShader| {
             let path = s.output(root);
             let bytes =
@@ -27,6 +28,7 @@ impl FShaderMap {
         Ok(Self {
             visibility_clear,
             vertex: load(vs).map_err(|e| format!("Vertex shader failed: {e}"))?,
+            compute: load(cs).map_err(|e| format!("Scene compute shader failed: {e}"))?,
             pixel: load(ps).map_err(|e| format!("Pixel shader failed: {e}"))?,
         })
     }

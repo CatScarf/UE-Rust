@@ -28,6 +28,8 @@ pub struct FD3D12DynamicRHI {
     queue: ID3D12CommandQueue,
     chain: IDXGISwapChain3,
     pipeline: ID3D12PipelineState,
+    primary_pipeline: ID3D12PipelineState,
+    primary: Option<(ID3D12Resource, usize)>,
     visibility_clear: Option<ID3D12PipelineState>,
     root: ID3D12RootSignature,
     rtv: ID3D12DescriptorHeap,
@@ -94,6 +96,19 @@ impl FD3D12DynamicRHI {
                 .map_err(|e| format!("Root signature creation failed: {e}"))?;
         let pipeline = Self::pipeline(&device, &root, &shaders.vertex, &shaders.pixel)
             .map_err(|e| format!("Scene PSO failed: {e}"))?;
+        let compute_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: ManuallyDrop::new(Some(root.clone())),
+            CS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: shaders.compute.as_ptr().cast(),
+                BytecodeLength: shaders.compute.len(),
+            },
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The root and shader container remain live until PSO creation returns.
+        let result = unsafe { device.CreateComputePipelineState(&compute_desc) };
+        drop(ManuallyDrop::into_inner(compute_desc.pRootSignature));
+        let primary_pipeline = result.map_err(|e| format!("Primary scene PSO failed: {e}"))?;
         let visibility_clear = shaders
             .visibility_clear
             .as_ref()
@@ -108,6 +123,8 @@ impl FD3D12DynamicRHI {
             fence,
             root,
             pipeline,
+            primary_pipeline,
+            primary: None,
             visibility_clear,
             size,
             serial: 0,
@@ -163,6 +180,17 @@ impl FD3D12DynamicRHI {
 
     /// Allocate a buffer in the initial state appropriate to its heap.
     fn buffer(&self, bytes: usize, kind: D3D12_HEAP_TYPE) -> Result<ID3D12Resource, String> {
+        self.allocate_buffer(bytes, kind, D3D12_RESOURCE_FLAG_NONE)
+            .map_err(|e| format!("Allocate linear buffer: {e}"))
+    }
+
+    /// Select resource capabilities before committing a D3D12 buffer.
+    fn allocate_buffer(
+        &self,
+        bytes: usize,
+        kind: D3D12_HEAP_TYPE,
+        flags: D3D12_RESOURCE_FLAGS,
+    ) -> Result<ID3D12Resource, String> {
         let state = match kind {
             D3D12_HEAP_TYPE_READBACK => D3D12_RESOURCE_STATE_COPY_DEST,
             D3D12_HEAP_TYPE_UPLOAD => D3D12_RESOURCE_STATE_GENERIC_READ,
@@ -185,6 +213,7 @@ impl FD3D12DynamicRHI {
                 Count: 1,
                 Quality: 0,
             },
+            Flags: flags,
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };

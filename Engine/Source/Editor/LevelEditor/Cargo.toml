@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+main-frame = { path = "../MainFrame" }
 editor-viewport = { path = "../EditorViewport" }
 texture-editor = { path = "../TextureEditor" }
 status-bar = { path = "../StatusBar" }

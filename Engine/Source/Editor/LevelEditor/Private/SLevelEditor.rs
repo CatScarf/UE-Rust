@@ -29,6 +29,9 @@ pub type Canvas = SCanvas<Action>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
+    HomeTab,
+    LevelTab,
+    OpenRecent(usize),
     Undo,
     Redo,
     PlatformInfo,
@@ -174,6 +177,7 @@ pub struct SLevelEditor {
     pub preview: bool,
     scroll: scene_outliner::FOutlinerScroll,
     pub backend: String,
+    pub home: main_frame::SHomeScreen,
     project: Option<String>,
     settings: Option<std::path::PathBuf>,
     resolution: ue_engine::screen_percentage::FStaticResolutionFractionHeuristic,
@@ -227,6 +231,7 @@ impl SLevelEditor {
             preview: false,
             scroll: Default::default(),
             backend,
+            home: Default::default(),
             project: None,
             settings: None,
             resolution: Default::default(),
@@ -340,6 +345,7 @@ impl SLevelEditor {
             registry,
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
+        self.home.load(path, &layers);
         self.settings = Some(settings);
         self.grids = grids;
         self.grids.apply(&mut self.camera.widget);
@@ -370,6 +376,7 @@ impl SLevelEditor {
         startup: Option<&str>,
     ) {
         self.restore();
+        self.home = Default::default();
         self.settings = None;
         self.grids = Default::default();
         self.grids.apply(&mut self.camera.widget);
@@ -1236,6 +1243,14 @@ impl SLevelEditor {
                     tracing::info!(index,location=?mark.location,"Restored viewport bookmark");
                 }
             }
+            Action::HomeTab => {
+                self.home.active = self.project.is_some();
+                self.home.error = None;
+            }
+            Action::LevelTab | Action::OpenRecent(0) => self.home.active = false,
+            Action::OpenRecent(index) => {
+                self.home.request = self.home.project(index).map(std::path::Path::to_owned);
+            }
             Action::ResetView => self.reset_view(),
             Action::Grid => self.camera.flags.grid ^= true,
             Action::Fog => self.camera.flags.fog ^= true,
@@ -1580,6 +1595,9 @@ impl SLevelEditor {
                 layers.push(file);
             }
         }
+        if let Some(path) = project {
+            self.home.load(path, &layers);
+        }
         for user in [false, true] {
             resolution
                 .apply_settings(&layers, user)
@@ -1612,6 +1630,9 @@ impl SLevelEditor {
 
     /// Request another scene frame only while the viewport can present it.
     pub fn realtime(&self) -> bool {
+        if self.home.active {
+            return false;
+        }
         (self.camera.realtime || self.panes.split && self.panes.cameras.iter().any(|c| c.realtime))
             && !self.realtime_overridden()
     }
@@ -1868,6 +1889,16 @@ impl SLevelEditor {
             return ui;
         }
         let g = self.layout.geometry(width, height);
+        if self.home.active {
+            self.toolbar(&mut ui, &g);
+            let mut body = ui.draw.bounds;
+            body.min.y = g.major.max.y;
+            self.home.paint(&mut ui, body, Action::OpenRecent);
+            if let Some(n) = self.menu {
+                self.popup(&mut ui, n);
+            }
+            return ui;
+        }
         self.paint_panes(&mut ui, &g);
         self.toolbar(&mut ui, &g);
         for (i, &r) in g.wells.iter().enumerate() {

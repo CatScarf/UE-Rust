@@ -235,7 +235,7 @@ impl<A: Copy> SCanvas<A> {
             Icon::Arrow => "ViewportToolbar.TransformSelect",
             Icon::Move => "ViewportToolbar.TransformTranslate",
             Icon::Settings => "Icons.Settings",
-            Icon::Home => "Icons.Home",
+            Icon::Home => "HomeScreen.Home",
             Icon::Terminal => "Icons.Console",
             Icon::Chevron => "Icons.ChevronDown",
             Icon::ExpandToolbar => "ViewportToolbar.Expand",

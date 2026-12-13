@@ -188,6 +188,9 @@ impl SLevelEditor {
 
     /// Keep the perspective view first for screen probes and resolution scaling.
     pub fn views(&self, width: i32, height: i32) -> Vec<ue_engine::FSceneView> {
+        if self.home.active {
+            return Vec::new();
+        }
         let mut views = vec![self.view(width, height)];
         if self.panes.split && !self.preview {
             let g = self.layout.geometry(width, height);

@@ -17,6 +17,7 @@ members = [
     "Engine/Source/Runtime/GeometryCore",
     "Engine/Source/Editor/EditorViewport",
     "Engine/Source/Editor/LevelEditor",
+    "Engine/Source/Editor/MainFrame",
     "Engine/Source/Editor/StatusBar",
     "Engine/Source/Developer/OutputLog",
     "Engine/Source/Developer/ToolWidgets",

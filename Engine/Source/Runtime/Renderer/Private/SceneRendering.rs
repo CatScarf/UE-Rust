@@ -400,7 +400,37 @@ impl FSceneRenderer {
     ) -> Result<Option<Vec<u8>>, String> {
         let begin = std::time::Instant::now();
         let (width, height) = size;
-        let (view, others) = views.split_first().ok_or("Missing primary scene view")?;
+        let Some((view, others)) = views.split_first() else {
+            let (pixels, remainder) = slate.as_chunks::<4>();
+            if !remainder.is_empty() || !pixels.iter().all(|p| p[3] == 255) {
+                return Err("A transparent Slate layer requires a scene view".into());
+            }
+            // Opaque Slate reads only the output stride from the scene header.
+            let mut header = FShaderParameters::default();
+            for _ in 0..4 {
+                header.push([0.; 3], 0.);
+            }
+            header.push([0., 0., width as f32], 0.);
+            timings.scene = begin.elapsed();
+            timings.scene_bytes = header.bytes().len();
+            let submit = std::time::Instant::now();
+            let result = self
+                .backend
+                .draw(FRHIFrame {
+                    width,
+                    height,
+                    screen_probes: false,
+                    primary_view: None,
+                    additional_views: &[],
+                    scene: header.bytes(),
+                    slate,
+                    vertices: FVertexFactory::fullscreen(),
+                    capture,
+                })
+                .map_err(|e| format!("Present Slate window: {e}"))?;
+            timings.submission = submit.elapsed();
+            return Ok(result);
+        };
         let mut params = Self::parameters(view, world, size)
             .map_err(|e| format!("Scene upload preparation failed: {e}"))?;
         let mut additional_views = Vec::with_capacity(others.len());

@@ -255,6 +255,45 @@ fn scale_preference() -> Result<(), String> {
             assert!(entries.iter().all(|s| s.contains("FOVAngle=87.0")));
             assert!(entries[1].contains("ViewportType=LVT_OrthoNegativeYZ"));
         }
+        {
+            use slate_core::Point;
+            let recent = root.join("Recent Project.uproject");
+            fs::copy(&project, &recent).map_err(|e| format!("Seed second project: {e}"))?;
+            let settings = root.join("Config/DefaultEditorSettings.ini");
+            let descriptor = recent.to_string_lossy().replace('\\', "/");
+            fs::write(settings,format!("[/Script/UnrealEd.EditorSettings]\nRecentlyOpenedProjectFiles=(ProjectName=\"{descriptor}\",LastOpenTime=2026.01.01-12.00.00)\n"))
+                .map_err(|e|format!("Seed recent project list: {e}"))?;
+            let mut editor = SLevelEditor::new("Home".into());
+            editor
+                .open_project(&project, None)
+                .map_err(|e| format!("Load home project: {e}"))?;
+            editor
+                .apply_performance_settings(false, Some(&project))
+                .map_err(|e| format!("Load project history: {e}"))?;
+            let cursor = Point { x: 0, y: 0 };
+            let scene = editor.view(1280, 720);
+            let selection = editor.selected;
+            let tab = editor
+                .paint(1280, 720, cursor)
+                .anchor(Action::HomeTab)
+                .ok_or("Missing home tab")?;
+            assert!(editor.paint(1280, 720, tab.min).at(tab.min) == Some(Action::HomeTab));
+            editor.execute(Action::HomeTab);
+            let home = editor.paint(1280, 720, cursor);
+            assert!(home.anchor(Action::Orbit).is_none());
+            assert!(home.anchor(Action::LevelTab).is_some());
+            let other = home
+                .anchor(Action::OpenRecent(1))
+                .ok_or("Missing recent project card")?;
+            assert!(home.at(other.min) == Some(Action::OpenRecent(1)));
+            editor.execute(Action::OpenRecent(1));
+            assert_eq!(editor.home.request.take(), Some(recent));
+            editor.execute(Action::OpenRecent(0));
+            assert!(!editor.home.active);
+            assert_eq!(editor.view(1280, 720).origin, scene.origin);
+            assert_eq!(editor.view(1280, 720).forward, scene.forward);
+            assert_eq!(editor.selected, selection);
+        }
         for expected in [false, true] {
             let mut editor = SLevelEditor::new("ScaleLock".into());
             editor
@@ -461,6 +500,20 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     view.center = [w as f32 * 0.5, h as f32 * 0.5];
     let mut slate = vec![255; (w * h * 4) as usize];
     let center = ((h / 2 * w + w / 2) * 4) as usize;
+    slate[center..center + 4].fill(0);
+    let mut timings = renderer::FRenderTimings::default();
+    assert!(
+        renderer
+            .render_timed(&[], &world, (w, h), &slate, true, &mut timings)
+            .is_err()
+    );
+    slate[center..center + 4].copy_from_slice(&[90, 60, 30, 255]);
+    let ui = renderer
+        .render_timed(&[], &world, (w, h), &slate, true, &mut timings)
+        .map_err(|e| format!("Draw opaque Slate window: {e}"))?
+        .ok_or("Missing Slate capture")?;
+    assert_eq!(ui, slate);
+    assert_eq!(timings.scene_bytes, 80);
     slate[center..center + 4].fill(0);
     let mut samples = Vec::new();
     for i in 0..4u8 {

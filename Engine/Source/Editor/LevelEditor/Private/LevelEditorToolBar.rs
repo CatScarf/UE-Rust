@@ -160,7 +160,19 @@ impl SLevelEditor {
                     Slot::auto(Stack::MAJOR_WIDTH, Stack::MAJOR_HEIGHT),
                 ],
             );
-            ui.tool(tabs[1], Icon::Home, "", Action::ResetView, false, false);
+            Stack::paint_unlabeled(ui, tabs[1], Icon::Home, Action::HomeTab, self.home.active);
+            ui.hit(tabs[2], Action::LevelTab);
+            if self.home.active {
+                ui.tool(
+                    tabs[2],
+                    Icon::LevelTab,
+                    label,
+                    Action::LevelTab,
+                    false,
+                    false,
+                );
+                return;
+            }
             Stack::paint_major(ui, tabs[2], Icon::LevelTab, label, 0xe7a453);
             ui.draw.fill(g.tools, PANEL);
             if self.session.is_some() {

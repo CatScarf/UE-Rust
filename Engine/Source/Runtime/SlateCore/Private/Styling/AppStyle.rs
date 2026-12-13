@@ -473,7 +473,16 @@ impl FAppStyle {
                 16,
             ),
             ("Icons.Settings", "Slate/Starship/Common/settings.svg", 16),
-            ("Icons.Home", "Editor/Slate/Starship/Common/Home.svg", 16),
+            (
+                "HomeScreen.Home",
+                "Editor/Slate/Starship/HomeScreen/Home.svg",
+                20,
+            ),
+            (
+                "HomeScreen.UnrealLogo",
+                "Editor/Slate/Starship/HomeScreen/UnrealLogo.svg",
+                99,
+            ),
             ("Icons.Console", "Slate/Starship/Common/Console.svg", 16),
             (
                 "SearchBox.ClearImage",

@@ -83,6 +83,27 @@ impl<T: SDockTab> SDockingTabStack<T> {
     }
 
     pub const MAJOR_WIDTH: i32 = 210;
+    /// Center an icon-only major tab using the tab style's size override.
+    pub fn paint_unlabeled<A: Copy>(
+        ui: &mut SCanvas<A>,
+        r: Rect,
+        icon: crate::Icon,
+        action: A,
+        active: bool,
+    ) {
+        ui.hit(r, action);
+        if active || r.contains(ui.pointer) {
+            ui.draw.rounded(r, if active { PANEL } else { HEADER }, 4);
+        }
+        ui.brush(
+            r.min.x + r.width() / 2,
+            r.min.y + r.height() / 2,
+            icon,
+            if active { 0xffffff } else { FG },
+            Some(Self::ICON_SIZE),
+        );
+    }
+
     pub const UNLABELED_WIDTH: i32 = 32;
     const ICON_SIZE: i32 = 16;
     const ICON_BORDER: i32 = 4;

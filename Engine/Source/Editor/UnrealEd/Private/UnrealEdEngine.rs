@@ -102,13 +102,9 @@ struct EditorWindow {
 }
 
 impl EditorWindow {
-    /// Bind the compiled global shaders to the native viewport.
-    fn open(window: &FWindowsWindow, options: &Options) -> Result<Self, String> {
+    /// Load a project with its layout, mounted content and scene preferences.
+    fn load_level(window: &FWindowsWindow, options: &Options) -> Result<SLevelEditor, String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        let shaders = render_core::shader::FShaderMap::load(&root)
-            .map_err(|e| format!("Missing shader map: {e}"))?;
-        let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
-            .map_err(|e| format!("Native D3D12 failed: {e}"))?;
         let mut editor = SLevelEditor::new("D3D12".into());
         if let Some(path) = &options.project {
             editor
@@ -170,6 +166,36 @@ impl EditorWindow {
                 .ok_or_else(|| format!("Unknown actor {label}"))?;
             editor.select_actor(Some(i));
         }
+        Ok(editor)
+    }
+
+    /// Retain the current editor until the replacement project is ready.
+    fn switch_project(&mut self, window: &FWindowsWindow, path: PathBuf) -> Result<(), String> {
+        if self.editor.unsaved_packages() != 0 {
+            return Err("Save modified packages before switching projects".into());
+        }
+        self.editor
+            .save_layout()
+            .map_err(|e| format!("Persist current project layout: {e}"))?;
+        let options = Options {
+            project: Some(path),
+            ..Default::default()
+        };
+        let next =
+            Self::load_level(window, &options).map_err(|e| format!("Open recent project: {e}"))?;
+        self.editor = next;
+        Ok(())
+    }
+
+    /// Bind the compiled global shaders to the native viewport.
+    fn open(window: &FWindowsWindow, options: &Options) -> Result<Self, String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let shaders = render_core::shader::FShaderMap::load(&root)
+            .map_err(|e| format!("Missing shader map: {e}"))?;
+        let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
+            .map_err(|e| format!("Native D3D12 failed: {e}"))?;
+        let editor = Self::load_level(window, options)
+            .map_err(|e| format!("Initialize editor session: {e}"))?;
         let pointer = Point { x: -1, y: -1 };
         let (w, h) = window
             .size()
@@ -246,7 +272,7 @@ impl EditorWindow {
         if options.diagnostic
             && (options.capture.is_some() || self.presented_frames.is_multiple_of(10))
         {
-            tracing::info!(frame=self.presented_frames,primary=?views[0].primary_extent(),slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,readback=options.capture.is_some(),"Frame timings");
+            tracing::info!(frame=self.presented_frames,primary=?views.first().map(|v|v.primary_extent()).unwrap_or_default(),slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,readback=options.capture.is_some(),"Frame timings");
         }
         if let Some(path) = options.capture.take() {
             if (w, h) != (1920, 1080) || (!options.diagnostic && window.dpi() != 96) {
@@ -467,7 +493,15 @@ impl EditorWindow {
                     Some(Action::Menu(n)) => self
                         .editor
                         .open_menu(n, self.canvas.anchor_at(self.pointer)),
-                    Some(action) => self.editor.execute(action),
+                    Some(action) => {
+                        self.editor.execute(action);
+                        if let Some(path) = self.editor.home.request.take()
+                            && let Err(e) = self.switch_project(window, path)
+                        {
+                            tracing::warn!(reason=%e,"Project switch failed");
+                            self.editor.home.error = Some(e);
+                        }
+                    }
                     None => self.editor.execute(Action::Dismiss),
                 }
             }
@@ -539,6 +573,10 @@ impl EditorWindow {
                 }
                 self.pointer = Point { x, y };
             }
+            Event::Wheel(n) if self.editor.home.active => self.editor.home.scroll(n),
+            Event::Key(27) if self.editor.home.active => self.editor.execute(Action::LevelTab),
+            Event::Key(key) if self.editor.home.active && key != 120 => {}
+            Event::ControlKey(_) | Event::Character(_) if self.editor.home.active => {}
             Event::Wheel(n) if self.navigation == Some(Navigation::Look) => {
                 self.editor.flight_speed(n)
             }

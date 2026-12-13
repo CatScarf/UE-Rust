@@ -57,20 +57,11 @@ impl SFilterSearchBox {
                 height = height.max(h);
             }
         }
-        let bounds = ui.draw.bounds;
-        let x = (field.max.x - width).max(bounds.min.x);
-        let total = height * count as i32 + 4;
-        let y = if field.max.y + total <= bounds.max.y {
-            field.max.y
-        } else {
-            (field.min.y - total).max(bounds.min.y)
-        };
-        let popup = Rect::new(
-            x,
-            y,
-            (x + width).min(bounds.max.x),
-            (y + total).min(bounds.max.y),
-        );
+        let popup = slate::SMenuAnchor {
+            rect: field,
+            placement: slate::EMenuPlacement::ComboBoxRight,
+        }
+        .arrange(ui.draw.bounds, width, height * count as i32 + 4);
         let saved = ui.draw.clip;
         ui.draw.set_clip(popup);
         ui.draw.fill(popup, PANEL);

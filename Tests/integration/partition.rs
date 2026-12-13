@@ -561,6 +561,29 @@ fn grid_alignment(e: &mut SLevelEditor) -> Result<(), String> {
         let cell = menu.anchor(command).ok_or("Missing snapping toggle")?;
         assert!(menu.at(cell.min) == Some(command));
     }
+    let arrow = menu
+        .anchor(Action::SubMenu(18))
+        .ok_or("Missing rotation submenu")?;
+    e.execute(menu.at(arrow.min).ok_or("Rotation submenu not clickable")?);
+    let child = canvas(e);
+    assert_eq!(child.anchor(Action::SubMenu(18)), Some(arrow));
+    let common = child
+        .anchor(Action::SnapSize(1, 0))
+        .ok_or("Missing common angles")?;
+    let divided = child
+        .anchor(Action::SnapSize(3, 0))
+        .ok_or("Missing divided angles")?;
+    assert!(common.min.x >= arrow.max.x && divided.min.x >= common.max.x);
+    assert_eq!(common.min.y, divided.min.y);
+    assert!(child.at(common.min) == Some(Action::SnapSize(1, 0)));
+    assert!(child.at(arrow.min) == Some(Action::SubMenu(18)));
+    let location = child
+        .anchor(Action::SubMenu(17))
+        .ok_or("Missing location submenu")?;
+    e.execute(child.at(location.min).ok_or("Parent lost input")?);
+    let switched = canvas(e);
+    assert!(switched.anchor(Action::SnapSize(3, 0)).is_none());
+    assert!(switched.anchor(Action::SnapSize(0, 8)).is_some());
     e.execute(Action::Menu(13));
     assert!(canvas(e).anchor(Action::PickGridActor).is_some());
     e.execute(Action::PickGridActor);

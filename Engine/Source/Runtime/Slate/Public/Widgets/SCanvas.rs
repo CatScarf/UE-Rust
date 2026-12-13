@@ -1,8 +1,14 @@
 #[path = "../../Private/Framework/MultiBox/SToolBarButtonBlock.rs"]
 mod tools;
 pub use tools::Icon;
+#[path = "../../Private/Widgets/Input/SMenuAnchor.rs"]
+mod menu_anchor;
+#[path = "../../Private/Framework/MultiBox/SMenuEntryBlock.rs"]
+mod menu_entry;
+pub use menu_anchor::{EMenuPlacement, SMenuAnchor};
 #[path = "../../Private/Framework/MultiBox/SMultiBoxWidget.rs"]
 mod multibox;
+pub use menu_entry::{EUserInterfaceActionType, SMenuEntryBlock};
 pub use multibox::{EToolBarBlock, FToolBarStyle, SMultiBoxWidget};
 #[path = "../../Private/Widgets/Input/SSearchBox.rs"]
 mod search;

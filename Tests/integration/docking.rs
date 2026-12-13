@@ -24,6 +24,7 @@ fn drag(editor: &mut SLevelEditor, start: Point, end: Point) -> Result<(), Strin
 /// Move a content tab between wells, switch siblings and verify picking after resize.
 pub fn run() -> Result<(), String> {
     search_history().map_err(|e| format!("Filter history: {e}"))?;
+    popup_fit();
     multiple_selection();
     scroll_tree().map_err(|e| format!("Outliner scroll failed: {e}"))?;
     let mut e = SLevelEditor::new("Headless".into());
@@ -203,6 +204,32 @@ fn search_history() -> Result<(), String> {
     assert!(result.anchor(Action::Select(1)).is_none());
     assert_eq!(e.selected, Some(1));
     Ok(())
+}
+
+/// Flip overflowing menus and clamp oversized panels to their work area.
+fn popup_fit() {
+    use slate::{EMenuPlacement as Placement, SMenuAnchor};
+    let area = Rect::new(30, 10, 330, 210);
+    let rect = Rect::new(275, 145, 315, 165);
+    let below = SMenuAnchor {
+        rect,
+        placement: Placement::BelowAnchor,
+    };
+    assert_eq!(below.arrange(area, 120, 80), Rect::new(210, 65, 330, 145));
+    let right = SMenuAnchor {
+        rect,
+        placement: Placement::MenuRight,
+    };
+    assert_eq!(right.arrange(area, 120, 80), Rect::new(155, 130, 275, 210));
+    let history = SMenuAnchor {
+        rect,
+        placement: Placement::ComboBoxRight,
+    };
+    assert_eq!(
+        history.arrange(area, 100, 30),
+        Rect::new(215, 165, 315, 195)
+    );
+    assert_eq!(below.arrange(area, 400, 600), area);
 }
 
 /// Check directional range selection, filtering and viewport selection masks.

@@ -1,5 +1,6 @@
 use super::ELevelViewportType;
 use super::{Action, Canvas, Panel, SLevelEditor};
+use slate::{EUserInterfaceActionType as Entry, SMenuEntryBlock};
 use slate::{FG, Icon, PANEL};
 use slate_core::FText;
 use slate_core::Rect;
@@ -309,8 +310,7 @@ impl SLevelEditor {
     }
 
     /// Lay out the snapping command group and expose its individual submenus.
-    fn snap_menu(&self, ui: &mut Canvas, origin: Rect, menu: usize) {
-        use slate_core::layout::{FMargin, SVerticalBox, Slot};
+    fn snap_menu(&self, ui: &mut Canvas, origin: slate::SMenuAnchor, menu: usize) {
         let ns = "UnrealEdViewportToolbar";
         let widget = &self.camera.widget;
         let snap = [
@@ -368,46 +368,29 @@ impl SLevelEditor {
         } else {
             snap.as_slice()
         };
-        let height = slate::FToolBarStyle::VIEWPORT.row_height();
-        let font = FSlateFontInfo::NORMAL;
-        let mut slots = Vec::new();
-        for &(label, _, _, child) in items {
-            let text = ui
-                .transform
-                .measure(label, font)
-                .map_or(label.chars().count() as i32 * 8, |m| m.0);
-            slots.push(Slot::auto(
-                text + 16 + if child.is_some() { height } else { 0 },
-                height,
-            ));
-        }
-        let size = SVerticalBox::compute_desired_size(&slots);
-        let x = origin.min.x.min((ui.draw.bounds.max.x - size.x - 8).max(0));
-        let y = origin.max.y;
-        let menu = Rect::new(x, y, x + size.x + 8, y + size.y + 8);
-        ui.hit(ui.draw.bounds, Action::Dismiss);
-        ui.draw.rounded(menu, Style::DROPDOWN, 4);
-        let rows = SVerticalBox::on_arrange_children(FMargin::symmetric(4, 4).inset(menu), &slots);
-        for (mut row, &(label, cmd, checked, child)) in rows.into_iter().zip(items) {
-            if let Some(id) = child {
-                let mut arrow = row;
-                arrow.min.x = arrow.max.x - height;
-                row.max.x = arrow.min.x;
-                ui.button(arrow, "", Action::Menu(id), false);
-                ui.icon(
-                    arrow.min.x + height / 2,
-                    arrow.min.y + height / 2,
-                    Icon::Chevron,
-                    FG,
-                );
-            }
-            ui.button(row, label, cmd, checked);
-        }
+        let entries = items
+            .iter()
+            .map(|&(label, command, checked, child)| SMenuEntryBlock {
+                command,
+                label: label.to_owned(),
+                submenu: child.map(Action::SubMenu),
+                kind: if command == Action::PickGridActor {
+                    Entry::Button
+                } else {
+                    Entry::ToggleButton(checked)
+                },
+            })
+            .collect();
+        let title = if menu == 13 {
+            FText::localized(ns, "GridAlignStatusLabel", "Status")
+        } else {
+            FText::localized(ns, "SnappingLabel", "Snapping")
+        };
+        SMenuEntryBlock::popup(ui, origin, Action::Dismiss, &[(title, entries)]);
     }
 
     /// Arrange equal-width grid lists using the configured intervals and measured section labels.
-    fn grid_popup(&self, ui: &mut Canvas, origin: Rect, axis: usize) {
-        use slate_core::layout::{FMargin, SHorizontalBox, SVerticalBox, Slot};
+    fn grid_popup(&self, ui: &mut Canvas, origin: slate::SMenuAnchor, axis: usize) {
         let ns = "UnrealEdViewportToolbar";
         let labels = [
             FText::localized(ns, "LocationSnapText", "Snap Sizes"),
@@ -420,53 +403,26 @@ impl SLevelEditor {
             1 => &[1, 3],
             _ => &[2],
         };
-        let mut width = 0;
-        let mut rows = 0;
-        let font = FSlateFontInfo::NORMAL;
-        let lists: Vec<Vec<String>> = columns
+        let lists: Vec<_> = columns
             .iter()
-            .map(|&i| {
-                let mut values = vec![labels[i].to_owned()];
+            .map(|&list| {
                 let unit = if axis == 1 { "°" } else { "" };
-                values.extend(self.grids.sizes[i].iter().map(|v| format!("{v}{unit}")));
-                for value in &values {
-                    width = width.max(
-                        ui.transform
-                            .measure(value, font)
-                            .map_or(value.chars().count() as i32 * 8, |m| m.0),
-                    );
-                }
-                rows = rows.max(values.len());
-                values
+                let items = self.grids.sizes[list]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| SMenuEntryBlock {
+                        label: format!("{value}{unit}"),
+                        kind: Entry::RadioButton(
+                            self.grids.list(axis) == list && self.grids.indices[axis] == index,
+                        ),
+                        command: Action::SnapSize(list, index),
+                        submenu: None,
+                    })
+                    .collect();
+                (labels[list], items)
             })
             .collect();
-        let height = slate::FToolBarStyle::VIEWPORT.row_height();
-        let padding = FMargin::symmetric(4, 4);
-        let slots = vec![Slot::auto(width + 32, rows as i32 * height); columns.len()];
-        let desired = SHorizontalBox::compute_desired_size(&slots);
-        let x = origin
-            .min
-            .x
-            .min((ui.draw.bounds.max.x - desired.x - 8).max(0));
-        let y = origin.max.y;
-        let bounds = Rect::new(x, y, x + desired.x + 8, y + desired.y + 8);
-        ui.hit(ui.draw.bounds, Action::Dismiss);
-        ui.draw.rounded(bounds, Style::DROPDOWN, 4);
-        let rects = SHorizontalBox::on_arrange_children(padding.inset(bounds), &slots);
-        for ((rect, &list), values) in rects.into_iter().zip(columns).zip(lists) {
-            let cells =
-                SVerticalBox::on_arrange_children(rect, &vec![Slot::auto(0, height); values.len()]);
-            ui.label(
-                FMargin::symmetric(8, 0).inset(cells[0]),
-                &values[0],
-                font,
-                slate::MUTED,
-            );
-            for (index, (cell, text)) in cells.into_iter().zip(values).skip(1).enumerate() {
-                let checked = self.grids.list(axis) == list && self.grids.indices[axis] == index;
-                ui.button(cell, &text, Action::SnapSize(list, index), checked);
-            }
-        }
+        SMenuEntryBlock::popup(ui, origin, Action::Dismiss, &lists);
     }
 
     /// Reserve a separate toolbar above the scene so widgets never hide picked geometry.
@@ -781,13 +737,27 @@ impl SLevelEditor {
 
     /// Route drop-down choices through the same editor command handlers.
     pub(super) fn popup(&self, ui: &mut Canvas, n: usize) {
-        let Some(origin) = self.menu_origin.or_else(|| ui.anchor(Action::Menu(n))) else {
+        let nested = self.submenu == Some(n);
+        let anchor = if nested {
+            ui.anchor(Action::SubMenu(n))
+        } else {
+            self.menu_origin.or_else(|| ui.anchor(Action::Menu(n)))
+        };
+        let Some(origin) = anchor else {
             return;
         };
         let left = |width: i32| origin.min.x.min((ui.draw.bounds.width() - width).max(0));
         let top = origin.max.y;
+        let anchor = slate::SMenuAnchor {
+            rect: origin,
+            placement: if nested {
+                slate::EMenuPlacement::MenuRight
+            } else {
+                slate::EMenuPlacement::BelowAnchor
+            },
+        };
         if n == 21 || n == 13 {
-            self.snap_menu(ui, origin, n);
+            self.snap_menu(ui, anchor, n);
             return;
         }
         if n == 20 {
@@ -806,23 +776,21 @@ impl SLevelEditor {
                     .measure(s, FSlateFontInfo::NORMAL)
                     .unwrap_or((0, 16, 0))
             };
-            let width = (size(rotate).0 + 32).max(size(offset).0 + 100 + 10);
+            let width = (size(rotate).0 + 47).max(size(offset).0 + 100 + 10);
             let height = slate::FToolBarStyle::VIEWPORT.row_height();
-            let x = left(width);
+            let panel = anchor.arrange(ui.draw.bounds, width, height * 2 + 8);
+            let x = panel.min.x;
+            let y = panel.min.y + 4;
             let surface = self.camera.widget.surface;
-            ui.hit(ui.draw.bounds, Action::Dismiss);
-            ui.draw.rounded(
-                Rect::new(x, top, x + width, top + height * 2 + 8),
-                Style::DROPDOWN,
-                4,
-            );
-            let y = top + 4;
-            ui.button(
-                Rect::new(x + 4, y, x + width - 4, y + height),
-                rotate,
-                Action::RotateToNormal,
-                surface.rotate,
-            );
+            ui.hit(if nested { panel } else { ui.draw.bounds }, Action::Dismiss);
+            ui.draw.rounded(panel, Style::DROPDOWN, 4);
+            SMenuEntryBlock {
+                label: rotate.to_owned(),
+                command: Action::RotateToNormal,
+                kind: Entry::ToggleButton(surface.rotate),
+                submenu: None,
+            }
+            .paint(ui, Rect::new(x + 4, y, x + width - 4, y + height));
             let y = y + height;
             ui.label(
                 Rect::new(x + 4, y, x + width - 104, y + height),
@@ -839,7 +807,7 @@ impl SLevelEditor {
             return;
         }
         if (17..=19).contains(&n) {
-            self.grid_popup(ui, origin, n - 17);
+            self.grid_popup(ui, anchor, n - 17);
             return;
         }
         if n == 16 {

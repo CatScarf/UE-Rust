@@ -293,6 +293,11 @@ impl FAppStyle {
                 16,
             ),
             (
+                "Menu.SubMenuIndicator",
+                "Slate/Starship/Common/chevron-right.svg",
+                16,
+            ),
+            (
                 "ViewportToolbar.Snap",
                 "Editor/Slate/Starship/Common/Snap_16.svg",
                 16,

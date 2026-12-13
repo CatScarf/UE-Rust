@@ -95,6 +95,7 @@ pub enum Action {
     Orbit,
     Projection(ELevelViewportType),
     Menu(usize),
+    SubMenu(usize),
     Dismiss,
     Exit,
     Sidebar,
@@ -154,6 +155,7 @@ pub struct SLevelEditor {
     layout_dirty: bool,
     menu: Option<usize>,
     menu_origin: Option<Rect>,
+    submenu: Option<usize>,
     actor_menu_start: usize,
     pub preview: bool,
     scroll: scene_outliner::FOutlinerScroll,
@@ -203,6 +205,7 @@ impl SLevelEditor {
             layout_dirty: false,
             menu: None,
             menu_origin: None,
+            submenu: None,
             actor_menu_start: 0,
             preview: false,
             scroll: Default::default(),
@@ -888,6 +891,7 @@ impl SLevelEditor {
         self.blur();
         self.actor_search.open = action == Action::OutlinerHistory && !self.actor_search.open;
         let open = self.menu.take();
+        let child = self.submenu.take();
         self.menu_origin = None;
         self.error = None;
         if self.session.is_some()
@@ -982,6 +986,10 @@ impl SLevelEditor {
                     self.search.clear();
                     self.refilter();
                 }
+            }
+            Action::SubMenu(n) => {
+                self.menu = open;
+                self.submenu = Some(n).filter(|v| Some(*v) != child);
             }
             Action::Menu(n) => {
                 self.menu = Some(n).filter(|v| Some(*v) != open);
@@ -1192,6 +1200,7 @@ impl SLevelEditor {
             Action::RotateToNormal => {
                 self.camera.widget.surface.rotate ^= true;
                 self.menu = open;
+                self.submenu = child;
             }
             Action::SurfaceOffset | Action::ScreenDrag => self.menu = open,
             Action::Snap(i) => {
@@ -1711,6 +1720,9 @@ impl SLevelEditor {
         );
         if let Some(n) = self.menu {
             self.popup(&mut ui, n);
+            if let Some(child) = self.submenu {
+                self.popup(&mut ui, child);
+            }
         }
         ui
     }

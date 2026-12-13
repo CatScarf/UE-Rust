@@ -9,8 +9,11 @@ mod toolbar;
 mod transaction;
 #[path = "SLevelViewport.rs"]
 mod viewport;
+#[path = "../../UnrealEd/Classes/Settings/LevelEditorViewportSettings.rs"]
+mod viewport_settings;
 #[path = "../../UnrealEd/Private/UnrealWidget.rs"]
 mod widget;
+pub use viewport_settings::ULevelEditorViewportSettings;
 pub use widget::EWidgetMode;
 
 use slate::{BACKGROUND, SCanvas};
@@ -153,6 +156,7 @@ pub struct SLevelEditor {
     pub backend: String,
     project: Option<String>,
     settings: Option<std::path::PathBuf>,
+    grids: ULevelEditorViewportSettings,
     mounts: Option<game_project_generation::UTemplateProjectDefs>,
     registry: asset_registry::FAssetRegistry,
     asset: Option<usize>,
@@ -201,6 +205,7 @@ impl SLevelEditor {
             backend,
             project: None,
             settings: None,
+            grids: Default::default(),
             mounts: None,
             registry: Default::default(),
             asset: None,
@@ -280,23 +285,38 @@ impl SLevelEditor {
             .map_err(|e| format!("Project content mounts failed: {e}"))?;
         let settings = dir.join("Saved/Config/WindowsEditor/EditorPerProjectUserSettings.ini");
         let mut preserve = false;
+        let mut layers = Vec::new();
+        if let Some(root) = std::env::var_os("UE_ENGINE_DIR").filter(|s| !s.is_empty())
+            && let Some(base) = ue_core::config::FConfigFile::optional(
+                &std::path::PathBuf::from(root).join("Config/BaseEditorPerProjectUserSettings.ini"),
+            )
+            .map_err(|e| format!("Read viewport defaults: {e}"))?
+        {
+            layers.push(base);
+        }
         for layer in [
             &dir.join("Config/DefaultEditorPerProjectUserSettings.ini"),
             &settings,
         ] {
-            if let Some(value) = ue_core::config::FConfigFile::optional(layer)
+            if let Some(file) = ue_core::config::FConfigFile::optional(layer)
                 .map_err(|e| format!("Read editor preferences: {e}"))?
-                .and_then(|c| c.get_bool("SelectionDetails", "PreserveScaleRatio"))
             {
-                preserve = value;
+                preserve = file
+                    .get_bool("SelectionDetails", "PreserveScaleRatio")
+                    .unwrap_or(preserve);
+                layers.push(file);
             }
         }
+        let grids = ULevelEditorViewportSettings::from_layers(&layers)
+            .map_err(|e| format!("Load snap grids: {e}"))?;
         self.set_content(
             name.into(),
             registry,
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
         self.settings = Some(settings);
+        self.grids = grids;
+        self.grids.apply(&mut self.camera.widget);
         self.preserve_scale_ratio = preserve;
         self.post_process = post_process;
         self.layout = layout::LevelLayout::project();
@@ -323,6 +343,8 @@ impl SLevelEditor {
     ) {
         self.restore();
         self.settings = None;
+        self.grids = Default::default();
+        self.grids.apply(&mut self.camera.widget);
         self.layout_store = None;
         self.layout_dirty = false;
         self.preserve_scale_ratio = false;
@@ -449,6 +471,7 @@ impl SLevelEditor {
         self.texture = None;
         self.asset = Some(index);
         self.scroll = Default::default();
+        self.grids.apply(&mut self.camera.widget);
         self.reset_view();
         Ok(())
     }
@@ -487,6 +510,7 @@ impl SLevelEditor {
             self.sprites.clear();
             self.hierarchy = scene_outliner::FActorHierarchy::load(&self.world);
             self.camera = state.camera;
+            self.grids.apply(&mut self.camera.widget);
             self.selected = state.selected;
             self.selection = state.selection;
             self.scroll = state.scroll;
@@ -805,6 +829,22 @@ impl SLevelEditor {
         }
         self.actor_search.input.focused = false;
         self.status_bar.log.input.focused = false;
+    }
+
+    /// Apply a grid change and merge it with the latest saved editor settings.
+    fn update_grid(&mut self, axis: usize) -> Result<(), String> {
+        self.grids.apply(&mut self.camera.widget);
+        let Some(path) = &self.settings else {
+            return Ok(());
+        };
+        let mut file = ue_core::config::FConfigFile::optional(path)
+            .map_err(|e| format!("Read snap preferences: {e}"))?
+            .unwrap_or_default();
+        self.grids
+            .write_grid(axis, &mut file)
+            .map_err(|e| format!("Update grid: {e}"))?;
+        file.save_settings(path)
+            .map_err(|e| format!("Save snap preferences: {e}"))
     }
 
     /// Merge the current scale lock into the latest per-project editor settings.
@@ -1145,14 +1185,17 @@ impl SLevelEditor {
             }
             Action::SurfaceOffset | Action::ScreenDrag => self.menu = open,
             Action::Snap(i) => {
-                if let Some(flag) = self.camera.widget.snapping.get_mut(i) {
+                if let Some(flag) = self.grids.enabled.get_mut(i) {
                     *flag = !*flag;
+                    if let Err(e) = self.update_grid(i) {
+                        self.error = Some(e);
+                    }
                 }
             }
             Action::SnapSize(i, n) => {
-                if let Some(value) = Self::SNAP_VALUES.get(i).and_then(|values| values.get(n)) {
-                    self.camera.widget.increments[i] = *value;
-                    self.camera.widget.snapping[i] = true;
+                self.grids.select(i, n);
+                if let Err(e) = self.update_grid(if i == 3 { 1 } else { i }) {
+                    self.error = Some(e);
                 }
             }
             Action::GameExposure => {
@@ -1171,6 +1214,7 @@ impl SLevelEditor {
                 self.transactions = Default::default();
                 self.select_actor(Some(1));
                 self.camera = Camera::default();
+                self.grids.apply(&mut self.camera.widget);
                 self.scroll = Default::default();
             }
             Action::Preview => self.preview = !self.preview,

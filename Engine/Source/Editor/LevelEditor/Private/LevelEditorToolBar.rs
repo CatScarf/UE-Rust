@@ -308,11 +308,69 @@ impl SLevelEditor {
         bar.paint(ui, rect);
     }
 
-    pub(super) const SNAP_VALUES: [[f32; 6]; 3] = [
-        [1., 5., 10., 50., 100., 500.],
-        [5., 10., 15., 30., 45., 90.],
-        [0.03125, 0.0625, 0.125, 0.25, 0.5, 1.],
-    ];
+    /// Arrange equal-width grid lists using the configured intervals and measured section labels.
+    fn grid_popup(&self, ui: &mut Canvas, origin: Rect, axis: usize) {
+        use slate_core::layout::{FMargin, SHorizontalBox, SVerticalBox, Slot};
+        let ns = "UnrealEdViewportToolbar";
+        let labels = [
+            FText::localized(ns, "LocationSnapText", "Snap Sizes"),
+            FText::localized(ns, "RotationCommonText", "Rotation Increment"),
+            FText::localized(ns, "ScaleSnapSizesSectionLabel", "Snap Sizes"),
+            FText::localized(ns, "RotationDivisions360DegreesText", "Divisions of 360°"),
+        ];
+        let columns: &[usize] = match axis {
+            0 => &[0],
+            1 => &[1, 3],
+            _ => &[2],
+        };
+        let mut width = 0;
+        let mut rows = 0;
+        let font = FSlateFontInfo::NORMAL;
+        let lists: Vec<Vec<String>> = columns
+            .iter()
+            .map(|&i| {
+                let mut values = vec![labels[i].to_owned()];
+                let unit = if axis == 1 { "°" } else { "" };
+                values.extend(self.grids.sizes[i].iter().map(|v| format!("{v}{unit}")));
+                for value in &values {
+                    width = width.max(
+                        ui.transform
+                            .measure(value, font)
+                            .map_or(value.chars().count() as i32 * 8, |m| m.0),
+                    );
+                }
+                rows = rows.max(values.len());
+                values
+            })
+            .collect();
+        let height = slate::FToolBarStyle::VIEWPORT.row_height();
+        let padding = FMargin::symmetric(4, 4);
+        let slots = vec![Slot::auto(width + 32, rows as i32 * height); columns.len()];
+        let desired = SHorizontalBox::compute_desired_size(&slots);
+        let x = origin
+            .min
+            .x
+            .min((ui.draw.bounds.max.x - desired.x - 8).max(0));
+        let y = origin.max.y;
+        let bounds = Rect::new(x, y, x + desired.x + 8, y + desired.y + 8);
+        ui.hit(ui.draw.bounds, Action::Dismiss);
+        ui.draw.rounded(bounds, Style::DROPDOWN, 4);
+        let rects = SHorizontalBox::on_arrange_children(padding.inset(bounds), &slots);
+        for ((rect, &list), values) in rects.into_iter().zip(columns).zip(lists) {
+            let cells =
+                SVerticalBox::on_arrange_children(rect, &vec![Slot::auto(0, height); values.len()]);
+            ui.label(
+                FMargin::symmetric(8, 0).inset(cells[0]),
+                &values[0],
+                font,
+                slate::MUTED,
+            );
+            for (index, (cell, text)) in cells.into_iter().zip(values).skip(1).enumerate() {
+                let checked = self.grids.list(axis) == list && self.grids.indices[axis] == index;
+                ui.button(cell, &text, Action::SnapSize(list, index), checked);
+            }
+        }
+    }
 
     /// Reserve a separate toolbar above the scene so widgets never hide picked geometry.
     fn project_bar(&self, ui: &mut Canvas, rect: Rect) {
@@ -674,20 +732,7 @@ impl SLevelEditor {
             return;
         }
         if (17..=19).contains(&n) {
-            let axis = n - 17;
-            let x = left(135);
-            ui.hit(ui.draw.bounds, Action::Dismiss);
-            ui.draw
-                .rounded(Rect::new(x, top, x + 135, top + 168), Style::DROPDOWN, 4);
-            for (i, v) in Self::SNAP_VALUES[axis].iter().enumerate() {
-                let y = top + 4 + i as i32 * 26;
-                ui.button(
-                    Rect::new(x + 4, y, x + 131, y + 26),
-                    &v.to_string(),
-                    Action::SnapSize(axis, i),
-                    *v == self.camera.widget.increments[axis],
-                );
-            }
+            self.grid_popup(ui, origin, n - 17);
             return;
         }
         if n == 16 {

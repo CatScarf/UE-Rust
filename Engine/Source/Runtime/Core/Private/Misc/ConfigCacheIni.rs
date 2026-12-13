@@ -134,8 +134,26 @@ impl FConfigFile {
 
     /// Apply layer commands while respecting the selected scalar or array assignment mode.
     fn entries<'a>(&'a self, section: &str, key: &str, repeated: bool) -> Vec<&'a str> {
-        let mut active = false;
         let mut result = Vec::new();
+        self.collect_entries(section, key, repeated, &mut result);
+        result
+    }
+
+    /// Apply one config layer to an inherited array, replacing it on the first plain assignment.
+    pub fn apply_array<'a>(&'a self, section: &str, key: &str, result: &mut Vec<&'a str>) {
+        self.collect_entries(section, key, true, result);
+    }
+
+    /// Process scalar and array operators against the values inherited so far.
+    fn collect_entries<'a>(
+        &'a self,
+        section: &str,
+        key: &str,
+        repeated: bool,
+        result: &mut Vec<&'a str>,
+    ) {
+        let mut active = false;
+        let mut assigned = false;
         for raw in self.text.trim_start_matches('\u{feff}').lines() {
             let line = raw.trim();
             if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
@@ -170,6 +188,11 @@ impl FConfigFile {
                     }
                 }
                 "+" if result.contains(&value) => {}
+                "" if repeated && !assigned => {
+                    result.clear();
+                    result.push(value);
+                    assigned = true;
+                }
                 "" if !repeated && !result.is_empty() => {
                     let last = result.len() - 1;
                     result[last] = value;
@@ -177,7 +200,6 @@ impl FConfigFile {
                 _ => result.push(value),
             }
         }
-        result
     }
 
     /// Resolve the startup map from the project engine configuration.

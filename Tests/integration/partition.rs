@@ -81,8 +81,55 @@ fn asset(path: &str, class: &str) -> FAssetData {
     }
 }
 
+/// Layer native viewport settings and persist both rotation families without altering other keys.
+fn grid_settings() -> Result<(), String> {
+    use level_editor::ULevelEditorViewportSettings as Settings;
+    use ue_core::config::FConfigFile;
+    let parse = |body: &str| {
+        FConfigFile::parse(
+            format!("[/Script/UnrealEd.LevelEditorViewportSettings]\n{body}").as_bytes(),
+        )
+        .map_err(|e| format!("Parse grid layer: {e}"))
+    };
+    let base = parse(
+        ".DecimalGridSizes=1\n.DecimalGridSizes=5\n.DecimalGridSizes=10\nRotGridEnabled=False",
+    )
+    .map_err(|e| format!("Base: {e}"))?;
+    let project=parse("-DecimalGridSizes=5\n+DecimalGridSizes=10\n+DecimalGridSizes=20\nCurrentPosGridSize=99\n!CommonRotGridSizes=ClearArray\n.CommonRotGridSizes=25").map_err(|e|format!("Overrides: {e}"))?;
+    let mut settings =
+        Settings::from_layers(&[base, project]).map_err(|e| format!("Load grids: {e}"))?;
+    assert_eq!(settings.sizes[0], [1., 10., 20.]);
+    assert_eq!(settings.indices, [2, 0, 3]);
+    assert!(!settings.enabled[1]);
+    settings.select(3, 2);
+    let mut user = parse(
+        "bUsePowerOf2SnapSize=True\nGridEnabled=False\nScalingGridSizes=3\nScalingGridSizes=0.75",
+    )
+    .map_err(|e| format!("User: {e}"))?;
+    settings
+        .write_grid(1, &mut user)
+        .map_err(|e| format!("Save rotation: {e}"))?;
+    let mut loaded = Settings::from_layers(std::slice::from_ref(&user))
+        .map_err(|e| format!("Restore grid: {e}"))?;
+    assert_eq!(loaded.sizes[0][loaded.indices[0]], 4.);
+    assert_eq!(loaded.sizes[2], [3., 0.75]);
+    assert_eq!(loaded.enabled, [false, true, true]);
+    assert_eq!(loaded.sizes[loaded.list(1)][loaded.indices[1]], 11.25);
+    loaded.select(1, 7);
+    loaded
+        .write_grid(1, &mut user)
+        .map_err(|e| format!("Save common angles: {e}"))?;
+    let common = Settings::from_layers(&[user]).map_err(|e| format!("Reload angles: {e}"))?;
+    assert_eq!(common.list(1), 1);
+    assert_eq!(common.sizes[1][common.indices[1]], 120.);
+    let bad = parse("ScalingGridSizes=NaN").map_err(|e| format!("Invalid layer: {e}"))?;
+    assert!(Settings::from_layers(&[bad]).is_err());
+    Ok(())
+}
+
 /// Check hierarchy composition, failed references and editor state restoration.
 pub fn run() -> Result<(), String> {
+    grid_settings().map_err(|e| format!("Snap grids: {e}"))?;
     sort_outliner().map_err(|e| format!("Outliner ordering: {e}"))?;
     folders().map_err(|e| format!("Folder tree failed: {e}"))?;
     let read = |id, parent| FWorldPartitionActorDesc::decode(&descriptor(id, parent), "Box");

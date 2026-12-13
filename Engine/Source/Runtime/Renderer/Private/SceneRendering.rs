@@ -71,7 +71,9 @@ impl FSceneRenderer {
                 .is_some_and(|p| !p.sky_lights.is_empty()),
         ) * 9;
         let film = view.post_process.film_table();
+        let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
         let mut offset = film.len()
+            + usize::from(draw_grid) * 3
             + sh_rows
             + fog_rows
             + sky_rows
@@ -80,7 +82,11 @@ impl FSceneRenderer {
             + usize::from(preview.is_some()) * 3
             + 2 * lights.len();
         data.push(
-            [count as f32, f32::from(view.grid), width as f32],
+            [
+                count as f32,
+                f32::from(view.grid) + f32::from(draw_grid),
+                width as f32,
+            ],
             f32::from(world.geometry.is_some()) + 2. * f32::from(preview.is_some()),
         );
         if let Some(p) = preview {
@@ -95,6 +101,19 @@ impl FSceneRenderer {
             );
             data.push(p.inputs.base_color, p.inputs.roughness);
             data.push(p.light.map(|v| v * p.exposure), p.inputs.metallic);
+        }
+        if draw_grid {
+            let offset = view.grid_transform;
+            let center = offset.map_or([0.; 3], |t| t.translation.map(|v| v as f32));
+            let axes = if view.parallel {
+                [view.right, view.up]
+            } else {
+                let basis = [[1., 0., 0.], [0., 1., 0.]];
+                basis.map(|v| offset.map_or(v, |t| t.rotation.rotate(v)).map(|v| v as f32))
+            };
+            data.push(center, view.grid_size);
+            data.push(axes[0], view.grid_interval);
+            data.push(axes[1], if view.grid_power_of_two { 8. } else { 10. });
         }
         let mut ordered = Vec::new();
         let preview_start = if let Some(program) = view.preview_program.as_deref() {

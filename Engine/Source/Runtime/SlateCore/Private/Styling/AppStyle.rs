@@ -283,6 +283,16 @@ impl FAppStyle {
             ),
             ("Icons.World", "Editor/Slate/Starship/Common/World.svg", 20),
             (
+                "ViewportToolbar.AlignGrid",
+                "Editor/Slate/Starship/Common/AlignGrid_16.svg",
+                16,
+            ),
+            (
+                "ViewportToolbar.AlignGridReset",
+                "Editor/Slate/Starship/Common/AlignGridReset_16.svg",
+                16,
+            ),
+            (
                 "ViewportToolbar.Snap",
                 "Editor/Slate/Starship/Common/Snap_16.svg",
                 16,

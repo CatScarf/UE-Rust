@@ -545,6 +545,55 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     Ok(())
 }
+/// Keep alignment independent of selection, actor scaling and camera resets.
+fn grid_alignment(e: &mut SLevelEditor) -> Result<(), String> {
+    let canvas = |e: &SLevelEditor| e.paint(1920, 1080, ue_core::FIntPoint { x: 0, y: 0 });
+    e.select_actor(Some(0));
+    e.execute(Action::Menu(21));
+    let menu = canvas(e);
+    for command in [
+        Action::SnapSurface,
+        Action::Snap(0),
+        Action::Snap(1),
+        Action::Snap(2),
+        Action::ToggleGridAlignment,
+    ] {
+        let cell = menu.anchor(command).ok_or("Missing snapping toggle")?;
+        assert!(menu.at(cell.min) == Some(command));
+    }
+    e.execute(Action::Menu(13));
+    assert!(canvas(e).anchor(Action::PickGridActor).is_some());
+    e.execute(Action::PickGridActor);
+    e.click_viewport(None, false, false);
+    assert_eq!(e.selected, Some(0));
+    e.click_viewport(Some(1), false, false);
+    assert_eq!(e.selected, Some(0));
+    let pose = e
+        .view(1920, 1080)
+        .grid_transform
+        .ok_or("Missing grid offset")?;
+    assert_eq!(pose.translation, [100., 280., 0.]);
+    assert_eq!(pose.scale, [1.; 3]);
+    e.execute(Action::ToggleGridAlignment);
+    assert!(e.view(1920, 1080).grid_transform.is_none());
+    e.execute(Action::ToggleGridAlignment);
+    assert_eq!(
+        e.view(1920, 1080)
+            .grid_transform
+            .ok_or("Offset discarded")?
+            .translation,
+        pose.translation
+    );
+    e.execute(Action::ToggleGridAlignment);
+    e.execute(Action::PickGridActor);
+    e.execute(Action::Dismiss);
+    e.click_viewport(Some(1), false, false);
+    assert_eq!(e.selected, Some(1));
+    assert!(e.view(1920, 1080).grid_transform.is_none());
+    assert!(!e.world.modified);
+    Ok(())
+}
+
 /// Exclude the drag set from projection and preserve an absolute surface offset.
 fn surface_drag(e: &mut SLevelEditor, dx: i32) -> Result<(), String> {
     e.select_actor(Some(0));
@@ -640,6 +689,7 @@ fn group_drag(
         .ok_or("Missing test geometry")?
         .components
         .push(mesh);
+    grid_alignment(editor).map_err(|e| format!("Grid alignment: {e}"))?;
     surface_drag(editor, dx).map_err(|e| format!("Snap to surface: {e}"))?;
     editor.select_actor(Some(1));
     editor.click_viewport(Some(0), true, false);

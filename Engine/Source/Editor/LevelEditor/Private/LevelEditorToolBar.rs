@@ -308,6 +308,103 @@ impl SLevelEditor {
         bar.paint(ui, rect);
     }
 
+    /// Lay out the snapping command group and expose its individual submenus.
+    fn snap_menu(&self, ui: &mut Canvas, origin: Rect, menu: usize) {
+        use slate_core::layout::{FMargin, SVerticalBox, Slot};
+        let ns = "UnrealEdViewportToolbar";
+        let widget = &self.camera.widget;
+        let snap = [
+            (
+                FText::localized(ns, "SurfaceSnapLabel", "Surface"),
+                Action::SnapSurface,
+                widget.surface.enabled,
+                Some(20),
+            ),
+            (
+                FText::localized(ns, "LocationSnapLabel", "Location"),
+                Action::Snap(0),
+                widget.snapping[0],
+                Some(17),
+            ),
+            (
+                FText::localized(ns, "RotationSnapLabel", "Rotation"),
+                Action::Snap(1),
+                widget.snapping[1],
+                Some(18),
+            ),
+            (
+                FText::localized(ns, "ScaleSnapLabel", "Scale"),
+                Action::Snap(2),
+                widget.snapping[2],
+                Some(19),
+            ),
+            (
+                FText::localized(ns, "AlignGridToActorLabel", "Align Grid"),
+                Action::ToggleGridAlignment,
+                self.camera.alignment.enabled,
+                Some(13),
+            ),
+        ];
+        let align = [
+            (
+                FText::localized(ns, "GridAlignmentLabel", "Grid Alignment"),
+                Action::ToggleGridAlignment,
+                self.camera.alignment.enabled,
+                None,
+            ),
+            (
+                FText::localized(
+                    "UICommands.EditorViewportCommands",
+                    "AlignGridToActor",
+                    "Align Grid to Actor",
+                ),
+                Action::PickGridActor,
+                self.camera.alignment.picking,
+                None,
+            ),
+        ];
+        let items = if menu == 13 {
+            align.as_slice()
+        } else {
+            snap.as_slice()
+        };
+        let height = slate::FToolBarStyle::VIEWPORT.row_height();
+        let font = FSlateFontInfo::NORMAL;
+        let mut slots = Vec::new();
+        for &(label, _, _, child) in items {
+            let text = ui
+                .transform
+                .measure(label, font)
+                .map_or(label.chars().count() as i32 * 8, |m| m.0);
+            slots.push(Slot::auto(
+                text + 16 + if child.is_some() { height } else { 0 },
+                height,
+            ));
+        }
+        let size = SVerticalBox::compute_desired_size(&slots);
+        let x = origin.min.x.min((ui.draw.bounds.max.x - size.x - 8).max(0));
+        let y = origin.max.y;
+        let menu = Rect::new(x, y, x + size.x + 8, y + size.y + 8);
+        ui.hit(ui.draw.bounds, Action::Dismiss);
+        ui.draw.rounded(menu, Style::DROPDOWN, 4);
+        let rows = SVerticalBox::on_arrange_children(FMargin::symmetric(4, 4).inset(menu), &slots);
+        for (mut row, &(label, cmd, checked, child)) in rows.into_iter().zip(items) {
+            if let Some(id) = child {
+                let mut arrow = row;
+                arrow.min.x = arrow.max.x - height;
+                row.max.x = arrow.min.x;
+                ui.button(arrow, "", Action::Menu(id), false);
+                ui.icon(
+                    arrow.min.x + height / 2,
+                    arrow.min.y + height / 2,
+                    Icon::Chevron,
+                    FG,
+                );
+            }
+            ui.button(row, label, cmd, checked);
+        }
+    }
+
     /// Arrange equal-width grid lists using the configured intervals and measured section labels.
     fn grid_popup(&self, ui: &mut Canvas, origin: Rect, axis: usize) {
         use slate_core::layout::{FMargin, SHorizontalBox, SVerticalBox, Slot};
@@ -415,7 +512,7 @@ impl SLevelEditor {
             false,
         );
         bar.divider(false);
-        bar.button(Some(Icon::Magnet), "", Some(Action::Menu(17)), true, false);
+        bar.button(Some(Icon::Magnet), "", Some(Action::Menu(21)), true, false);
         bar.button(
             Some(Icon::SnapSurface(widget.surface.rotate)),
             "",
@@ -453,7 +550,13 @@ impl SLevelEditor {
             );
         }
         bar.divider(false);
-        bar.button(Some(Icon::Focus), "", Some(Action::Menu(13)), true, false);
+        bar.button(
+            Some(Icon::AlignGrid(self.camera.alignment.enabled)),
+            "",
+            Some(Action::Menu(13)),
+            true,
+            self.camera.alignment.enabled,
+        );
         bar.divider(true);
         bar.button(
             Some(match self.camera.projection {
@@ -683,6 +786,10 @@ impl SLevelEditor {
         };
         let left = |width: i32| origin.min.x.min((ui.draw.bounds.width() - width).max(0));
         let top = origin.max.y;
+        if n == 21 || n == 13 {
+            self.snap_menu(ui, origin, n);
+            return;
+        }
         if n == 20 {
             let rotate = FText::localized(
                 "UICommands.EditorViewportCommands",
@@ -809,12 +916,6 @@ impl SLevelEditor {
             12 => &[
                 ("Platform Information", Action::PlatformInfo),
                 ("Output Log", Action::OutputLog),
-            ],
-            13 => &[
-                ("Previous Actor", Action::PreviousActor),
-                ("Next Actor", Action::NextActor),
-                ("Frame Selected", Action::FrameSelection),
-                ("Select None", Action::SelectNone),
             ],
             14 => &[
                 ("Keyboard Shortcuts", Action::Shortcuts),

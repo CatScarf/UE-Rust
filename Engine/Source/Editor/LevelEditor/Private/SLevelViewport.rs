@@ -71,6 +71,7 @@ pub struct Camera {
     pub tilt: f32,
     pub zoom: f32,
     pub grid: bool,
+    pub alignment: super::grid_alignment::UGridAlignmentSubsystem,
     pub mode: ue_engine::EViewModeIndex,
     pub mesh_edges: bool,
 }
@@ -93,6 +94,7 @@ impl Default for Camera {
             tilt: 0.44,
             zoom: 1.,
             grid: true,
+            alignment: Default::default(),
             mode: Default::default(),
             mesh_edges: false,
         }
@@ -119,6 +121,8 @@ impl Camera {
             }
         }
         view.grid = self.grid;
+        view.grid_transform = self.alignment.offset();
+        view.grid_size = self.widget.increments[0];
         view.mode = self.mode;
         view.mesh_edges = self.mesh_edges;
         view.selected = selected;

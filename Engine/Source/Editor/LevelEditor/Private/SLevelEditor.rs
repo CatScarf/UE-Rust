@@ -3,6 +3,8 @@ mod layout;
 pub use layout::Panel;
 pub use property_editor::EDetailCategory;
 pub use scene_outliner::EOutlinerColumn;
+#[path = "../../UnrealEd/Private/Subsystems/GridAlignmentSubsystem.rs"]
+mod grid_alignment;
 #[path = "LevelEditorToolBar.rs"]
 mod toolbar;
 #[path = "../../UnrealEd/Private/EditorTransaction.rs"]
@@ -73,6 +75,8 @@ pub enum Action {
     ViewMode(ue_engine::EViewModeIndex),
     Widget(EWidgetMode),
     LocalAxes,
+    ToggleGridAlignment,
+    PickGridActor,
     SnapSurface,
     RotateToNormal,
     SurfaceOffset,
@@ -526,6 +530,7 @@ impl SLevelEditor {
         self.camera = Camera {
             projection,
             grid: self.camera.grid,
+            alignment: self.camera.alignment,
             mode: self.camera.mode,
             speed: self.camera.speed,
             widget: self.camera.widget,
@@ -710,6 +715,9 @@ impl SLevelEditor {
 
     /// Toggle actors with Control and append new hits with Shift.
     pub fn click_viewport(&mut self, hit: Option<usize>, control: bool, shift: bool) {
+        if self.camera.alignment.pick(&self.world, hit) {
+            return;
+        }
         let Some(i) = hit else {
             if !control {
                 self.select_actor(None);
@@ -1178,6 +1186,8 @@ impl SLevelEditor {
             }
             Action::Widget(mode) => self.camera.widget.mode = mode,
             Action::LocalAxes => self.camera.widget.local = !self.camera.widget.local,
+            Action::PickGridActor => self.camera.alignment.picking = true,
+            Action::ToggleGridAlignment => self.camera.alignment.enabled ^= true,
             Action::SnapSurface => self.camera.widget.surface.enabled ^= true,
             Action::RotateToNormal => {
                 self.camera.widget.surface.rotate ^= true;
@@ -1217,10 +1227,10 @@ impl SLevelEditor {
                 self.grids.apply(&mut self.camera.widget);
                 self.scroll = Default::default();
             }
+            Action::Dismiss => self.camera.alignment.picking = false,
             Action::Preview => self.preview = !self.preview,
             Action::Axis(_)
             | Action::Scrub(..)
-            | Action::Dismiss
             | Action::Orbit
             | Action::Exit
             | Action::Minimize
@@ -1373,6 +1383,8 @@ impl SLevelEditor {
         scene
             .additional_selected
             .extend(self.selection.earlier.iter().copied());
+        scene.grid_interval = self.grids.interval();
+        scene.grid_power_of_two = self.grids.power_of_two;
         scene.post_process = self.view_settings();
         if let Some(editor) = &self.material
             && let Some(panel) = self.panel(width, height, Panel::Details)

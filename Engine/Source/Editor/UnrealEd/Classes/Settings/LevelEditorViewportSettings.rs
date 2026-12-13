@@ -15,6 +15,8 @@ pub struct ULevelEditorViewportSettings {
     pub indices: [usize; 3],
     pub enabled: [bool; 3],
     pub divided: bool,
+    pub intervals: Vec<f32>,
+    pub power_of_two: bool,
 }
 
 impl Default for ULevelEditorViewportSettings {
@@ -33,6 +35,8 @@ impl Default for ULevelEditorViewportSettings {
             indices: [2, 1, 3],
             enabled: [true; 3],
             divided: false,
+            intervals: vec![10., 5., 10., 5., 10., 5., 10., 5., 10.],
+            power_of_two: false,
         }
     }
 }
@@ -66,7 +70,9 @@ impl ULevelEditorViewportSettings {
         } else {
             "DecimalGridSizes"
         };
+        result.power_of_two = power;
         if power {
+            result.intervals = vec![8.];
             result.sizes[0] = (0..14).map(|i| (1 << i) as f32).collect();
         }
         for (i, key) in [
@@ -74,6 +80,11 @@ impl ULevelEditorViewportSettings {
             "CommonRotGridSizes",
             "ScalingGridSizes",
             "DivisionsOf360RotGridSizes",
+            if power {
+                "Pow2GridIntervals"
+            } else {
+                "DecimalGridIntervals"
+            },
         ]
         .iter()
         .enumerate()
@@ -95,12 +106,25 @@ impl ULevelEditorViewportSettings {
                 }
                 sizes.push(size);
             }
-            result.sizes[i] = sizes;
+            if i == 4 {
+                result.intervals = sizes;
+            } else {
+                result.sizes[i] = sizes;
+            }
         }
         for i in 0..3 {
             result.indices[i] = result.indices[i].min(result.sizes[result.list(i)].len() - 1);
         }
         Ok(result)
+    }
+
+    /// Use the final configured interval for any larger position grid index.
+    pub fn interval(&self) -> f32 {
+        self.intervals
+            .get(self.indices[0])
+            .or_else(|| self.intervals.last())
+            .copied()
+            .unwrap_or(1.)
     }
 
     /// Resolve the selected rotation family independently of its index.

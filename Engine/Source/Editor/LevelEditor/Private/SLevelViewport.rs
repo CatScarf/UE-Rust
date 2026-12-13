@@ -62,6 +62,7 @@ pub struct Camera {
     pub preview_resolution: bool,
     pub screen_percentage: Option<u32>,
     pub flags: ue_engine::FEngineShowFlags,
+    pub sprite_visibility: [bool; ue_engine::billboard::FSpriteCategory::ALL.len()],
     pub last_flags: ue_engine::FEngineShowFlags,
     pub widget: super::widget::FWidget,
     pub controller: editor_viewport::FEditorCameraController,
@@ -105,6 +106,7 @@ impl Default for Camera {
             preview_resolution: false,
             screen_percentage: None,
             flags: ue_engine::FEngineShowFlags::new(true),
+            sprite_visibility: [true; ue_engine::billboard::FSpriteCategory::ALL.len()],
             last_flags: ue_engine::FEngineShowFlags::new(false),
             alignment: Default::default(),
             mode: Default::default(),
@@ -338,6 +340,11 @@ impl Camera {
 }
 
 impl super::SLevelEditor {
+    /// Query a category independently from the master billboard show flag.
+    pub fn sprite_category_visible(&self, category: ue_engine::billboard::FSpriteCategory) -> bool {
+        self.camera.sprite_visibility[category as usize]
+    }
+
     /// Load one verified external texture per sprite type and share it across the map.
     pub(super) fn load_sprites(
         &self,
@@ -390,6 +397,9 @@ impl super::SLevelEditor {
         if camera.game_view || !camera.flags.billboard_sprites {
             return;
         }
+        let Some(partition) = &self.world.partition else {
+            return;
+        };
         let view = camera.view(rect, self.selected);
         let mut visible: Vec<_> = self
             .sprites
@@ -400,11 +410,20 @@ impl super::SLevelEditor {
         let saved = ui.draw.clip;
         ui.draw.set_clip(rect);
         for (_, r, s) in visible {
-            if let Some(arrow) = ue_engine::arrow::UArrowComponent::for_actor(&self.world, s.owner)
+            let class = &partition.actors[s.owner].class;
+            let enabled = |arrow| {
+                ue_engine::billboard::FSpriteCategory::for_component(class, arrow)
+                    .is_none_or(|category| camera.sprite_visibility[category as usize])
+            };
+            if enabled(true)
+                && let Some(arrow) =
+                    ue_engine::arrow::UArrowComponent::for_actor(&self.world, s.owner)
             {
                 arrow.project(&view, |points| ui.draw.triangle(points, arrow.color));
             }
-            ui.sprite(r, s.sprite.clone(), Action::Select(s.owner));
+            if enabled(false) {
+                ui.sprite(r, s.sprite.clone(), Action::Select(s.owner));
+            }
         }
         ui.draw.set_clip(saved);
     }

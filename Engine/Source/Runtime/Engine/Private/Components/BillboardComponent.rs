@@ -2,6 +2,45 @@ use crate::{FSceneView, UWorld};
 use std::sync::Arc;
 use ue_core::{FIntRect, thumbnail::FObjectThumbnail};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FSpriteCategory {
+    Fog,
+    Lighting,
+    Navigation,
+    PlayerStart,
+}
+
+impl FSpriteCategory {
+    pub const ALL: [Self; 4] = [
+        Self::Fog,
+        Self::Lighting,
+        Self::Navigation,
+        Self::PlayerStart,
+    ];
+
+    /// Resolve the sprite category assigned by each actor's editor component.
+    pub fn for_component(class: &str, arrow: bool) -> Option<Self> {
+        match class {
+            "PlayerStart" if arrow => Some(Self::Navigation),
+            "PlayerStart" => Some(Self::PlayerStart),
+            "SkyLight" | "DirectionalLight" => Some(Self::Lighting),
+            "SkyAtmosphere" | "VolumetricCloud" | "ExponentialHeightFog" => Some(Self::Fog),
+            _ => None,
+        }
+    }
+
+    /// Resolve the engine localization key for the registered category.
+    pub fn label(self) -> &'static str {
+        let (key, name) = match self {
+            Self::Fog => ("Fog", "Fog"),
+            Self::Lighting => ("Lighting", "Lighting"),
+            Self::Navigation => ("Navigation", "Navigation"),
+            Self::PlayerStart => ("PlayerStart", "Player Start"),
+        };
+        ue_core::internationalization::FText::localized("SpriteCategory", key, name)
+    }
+}
+
 pub struct UBillboardComponent {
     pub owner: usize,
     pub sprite: Arc<FObjectThumbnail>,

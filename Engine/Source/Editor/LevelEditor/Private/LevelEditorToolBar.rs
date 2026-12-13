@@ -1390,6 +1390,31 @@ impl SLevelEditor {
             self.view_menu(ui, anchor, n == 26);
             return;
         }
+        if n == 32 {
+            let ns = "LevelEditorViewportToolbar";
+            let mut entries: Vec<_> = [
+                ("ShowAllLabel", "Show All", true),
+                ("HideAllLabel", "Hide All", false),
+            ]
+            .into_iter()
+            .map(|(key, label, show)| SMenuEntryBlock {
+                label: FText::localized(ns, key, label).to_owned(),
+                command: Action::AllSprites(show),
+                kind: Entry::Button,
+                submenu: None,
+            })
+            .collect();
+            let mut categories = ue_engine::billboard::FSpriteCategory::ALL;
+            categories.sort_by_key(|category| category.label());
+            entries.extend(categories.map(|category| SMenuEntryBlock {
+                label: category.label().to_owned(),
+                command: Action::SpriteCategory(category),
+                kind: Entry::ToggleButton(self.sprite_category_visible(category)),
+                submenu: None,
+            }));
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            return;
+        }
         if n == 8 {
             let flags = self.camera.flags;
             let mut entries = Vec::new();
@@ -1432,6 +1457,13 @@ impl SLevelEditor {
                     submenu: None,
                 });
             }
+            entries.push(SMenuEntryBlock {
+                label: FText::localized("LevelEditorViewportToolbar", "ShowSpritesMenu", "Sprites")
+                    .to_owned(),
+                command: Action::SubMenu(32),
+                kind: Entry::Button,
+                submenu: Some(Action::SubMenu(32)),
+            });
             SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
             return;
         }

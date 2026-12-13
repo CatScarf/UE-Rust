@@ -91,6 +91,8 @@ pub enum Action {
     Fog,
     Vignette,
     BillboardSprites,
+    SpriteCategory(ue_engine::billboard::FSpriteCategory),
+    AllSprites(bool),
     ViewMode(ue_engine::EViewModeIndex),
     VisualizeBuffer(ue_engine::ESceneTextureId),
     Widget(EWidgetMode),
@@ -598,6 +600,7 @@ impl SLevelEditor {
             fov_angle: self.camera.fov_angle,
             flags: self.camera.flags,
             last_flags: self.camera.last_flags,
+            sprite_visibility: self.camera.sprite_visibility,
             alignment: self.camera.alignment,
             mode: self.camera.mode,
             buffer: self.camera.buffer,
@@ -1570,6 +1573,10 @@ impl SLevelEditor {
             Action::Grid => self.camera.flags.grid ^= true,
             Action::Fog => self.camera.flags.fog ^= true,
             Action::Vignette => self.camera.flags.vignette ^= true,
+            Action::SpriteCategory(category) => {
+                self.camera.sprite_visibility[category as usize] ^= true
+            }
+            Action::AllSprites(show) => self.camera.sprite_visibility.fill(show),
             Action::BillboardSprites => self.camera.flags.billboard_sprites ^= true,
             Action::ViewMode(mode) => self.camera.mode = mode,
             Action::VisualizeBuffer(channel) => {

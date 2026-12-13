@@ -38,6 +38,30 @@ pub fn run() -> Result<(), String> {
         );
     }
     let mut editor = SLevelEditor::new("Headless".into());
+    use ue_engine::billboard::FSpriteCategory as Category;
+    assert_eq!(
+        Category::for_component("PlayerStart", true),
+        Some(Category::Navigation)
+    );
+    assert_eq!(
+        Category::for_component("PlayerStart", false),
+        Some(Category::PlayerStart)
+    );
+    for action in [
+        Action::AllSprites(false),
+        Action::SpriteCategory(Category::Lighting),
+        Action::AllSprites(true),
+    ] {
+        for command in [Action::Menu(8), Action::SubMenu(32), action] {
+            camera_entry(&mut editor, command)
+                .map_err(|e| format!("Open sprite visibility menu: {e}"))?;
+        }
+        for category in Category::ALL {
+            let expected =
+                action == Action::AllSprites(true) || action == Action::SpriteCategory(category);
+            assert_eq!(editor.sprite_category_visible(category), expected);
+        }
+    }
     for flag in [Action::Fog, Action::Vignette, Action::BillboardSprites] {
         camera_entry(&mut editor, Action::Menu(8)).map_err(|e| format!("Open show flags: {e}"))?;
         camera_entry(&mut editor, flag).map_err(|e| format!("Change show flags: {e}"))?;

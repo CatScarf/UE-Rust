@@ -33,6 +33,7 @@ fn menu_keys() -> Result<(), String> {
     let origin = Point { x: 0, y: 0 };
     editor.execute(Action::Menu(8));
     let root = editor.paint(1920, 1080, origin);
+    assert!(editor.scroll_log(root.draw.bounds, origin, 3));
     assert!(editor.menu_key(&root, 38));
     assert!(editor.menu_key(&root, 13));
     let nested = editor.paint(1920, 1080, origin);

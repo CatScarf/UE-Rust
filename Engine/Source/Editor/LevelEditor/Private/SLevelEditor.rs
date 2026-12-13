@@ -2571,6 +2571,9 @@ impl SLevelEditor {
                 .min(self.world.actors.len() - len);
             return true;
         }
+        if self.menu.is_some() {
+            return true;
+        }
         if !self.status_bar.log.open
             || !status_bar::SOutputLog::bounds(bounds.width(), bounds.height()).contains(p)
         {

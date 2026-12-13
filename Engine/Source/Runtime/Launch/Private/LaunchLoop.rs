@@ -72,7 +72,7 @@ pub fn run(
                     pitch = (pitch + (y - b) as f32 * 0.008).clamp(-1.54, 1.54);
                 }
             }
-            Event::Wheel(n) => zoom = (zoom * 1.12_f32.powf(n)).clamp(0.1, 20.),
+            Event::Wheel(n, ..) => zoom = (zoom * 1.12_f32.powf(n)).clamp(0.1, 20.),
             Event::Key(27) => return Ok(false),
             _ => {}
         }

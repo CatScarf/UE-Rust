@@ -31,7 +31,7 @@ pub enum Event {
     RightButton(bool, i32, i32),
     MiddleButton(bool, i32, i32),
     KeyUp(usize),
-    Wheel(f32),
+    Wheel(f32, i32, i32),
     Key(usize),
     Character(char),
     ControlKey(usize),
@@ -130,7 +130,14 @@ impl FWindowsApplication {
                 WM_MBUTTONDOWN | WM_MBUTTONUP => {
                     Some(Event::MiddleButton(msg.message == WM_MBUTTONDOWN, x, y))
                 }
-                WM_MOUSEWHEEL => Some(Event::Wheel((msg.wParam.0 >> 16) as i16 as f32 / 120.)),
+                WM_MOUSEWHEEL if msg.hwnd == self.window.handle() => {
+                    let delta = (msg.wParam.0 >> 16) as i16;
+                    let (x, y) = self
+                        .window
+                        .screen_to_client(x, y)
+                        .map_err(|e| format!("Resolve wheel position: {e}"))?;
+                    (delta != 0).then_some(Event::Wheel(f32::from(delta) / 120., x, y))
+                }
                 WM_CHAR if msg.hwnd == self.window.handle() => {
                     let unit = msg.wParam.0 as u16;
                     if (0xd800..=0xdbff).contains(&unit) {

@@ -378,7 +378,7 @@ impl EditorWindow {
                 | Event::Button(..)
                 | Event::RightButton(..)
                 | Event::MiddleButton(..)
-                | Event::Wheel(_)
+                | Event::Wheel(..)
                 | Event::Key(27)
         ) {
             self.editor.tooltip = None;
@@ -669,24 +669,24 @@ impl EditorWindow {
                 }
                 self.pointer = Point { x, y };
             }
-            Event::Wheel(n) if self.editor.home.active => self.editor.home.scroll(n),
+            Event::Wheel(n, ..) if self.editor.home.active => self.editor.home.scroll(n),
             Event::Key(27) if self.editor.home.active => self.editor.execute(Action::LevelTab),
             Event::Key(key) if self.editor.home.active && key != 120 => {}
             Event::ControlKey(_) | Event::Character(_) if self.editor.home.active => {}
-            Event::Wheel(n) if self.navigation.is_some() || self.anchor.is_some() => {
+            Event::Wheel(n, x, y) if self.navigation.is_some() || self.anchor.is_some() => {
+                let cursor = transform.local(Point { x, y });
                 let bounds = self.canvas.draw.bounds;
                 let view = self.editor.view(bounds.width(), bounds.height());
                 self.dragging |= self.anchor.is_some();
                 if view.parallel {
-                    self.editor.zoom(&view, Some(self.pointer), n);
+                    self.editor.zoom(&view, Some(cursor), n);
                 } else {
                     self.editor.flight_speed(n);
                 }
             }
-            Event::Wheel(n) => {
+            Event::Wheel(n, x, y) => {
+                self.pointer = transform.local(Point { x, y });
                 let bounds = self.canvas.draw.bounds;
-                self.editor.focus_viewport(bounds, self.pointer);
-                let view = self.editor.view(bounds.width(), bounds.height());
                 if self
                     .editor
                     .scroll_log(bounds, self.pointer, (-n.signum() * 3.) as i32)
@@ -696,6 +696,8 @@ impl EditorWindow {
                 if self.editor.scroll_panel(&self.canvas, self.pointer, n) {
                     return Ok(true);
                 }
+                self.editor.focus_viewport(bounds, self.pointer);
+                let view = self.editor.view(bounds.width(), bounds.height());
                 if view.rect.contains(self.pointer) {
                     self.editor.zoom(&view, Some(self.pointer), n);
                 } else if let Some(r) =

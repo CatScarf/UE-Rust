@@ -14,6 +14,17 @@ pub struct FWindowsWindow {
 }
 
 impl FWindowsWindow {
+    /// Map a wheel message's signed screen coordinates to client pixels.
+    pub fn screen_to_client(&self, x: i32, y: i32) -> Result<(i32, i32), String> {
+        let mut point = POINT { x, y };
+        #[allow(unsafe_code)]
+        // SAFETY: The current thread owns the live HWND and the point stays writable for this call.
+        unsafe { Gdi::ScreenToClient(self.handle, &mut point) }
+            .ok()
+            .map_err(|e| format!("Map desktop point ({x}, {y}) to the window: {e}"))?;
+        Ok((point.x, point.y))
+    }
+
     /// Query the desktop session of the calling application.
     pub fn is_remote_session(&self) -> bool {
         #[allow(unsafe_code)]

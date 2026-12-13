@@ -6,6 +6,16 @@ impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
             (
+                "Docking.UnhideTabwellButton",
+                "Slate/Starship/Docking/show-tab-well.svg",
+                8,
+            ),
+            (
+                "LevelEditor.Tabs.Viewports",
+                "Editor/Slate/Starship/Common/Viewports.svg",
+                16,
+            ),
+            (
                 "LevelViewport.ViewportConfig_OnePane",
                 "Editor/Slate/Starship/ViewportLayout/Layouts1Pane.svg",
                 37,

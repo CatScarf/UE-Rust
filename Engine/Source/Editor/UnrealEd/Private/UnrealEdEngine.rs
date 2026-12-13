@@ -381,6 +381,12 @@ impl EditorWindow {
                 self.pointer = transform.local(Point { x, y });
                 if down && !self.captured {
                     let b = self.canvas.draw.bounds;
+                    if matches!(event, Event::RightButton(..))
+                        && self.canvas.at(self.pointer) == Some(Action::ViewportTab(true))
+                    {
+                        self.editor
+                            .open_menu(30, self.canvas.anchor_at(self.pointer));
+                    }
                     let in_view = if self.editor.preview && !self.editor.immersive() {
                         b.contains(self.pointer)
                     } else {

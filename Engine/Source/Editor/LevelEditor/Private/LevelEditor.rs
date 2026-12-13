@@ -259,6 +259,9 @@ impl SLevelEditor {
 
     /// Paint inactive panes first so command anchors resolve to the focused pane.
     pub(super) fn paint_panes(&self, ui: &mut Canvas, g: &Geometry) {
+        if !self.layout.viewport_open {
+            return;
+        }
         let active = self.panes.active;
         if self.panes.split {
             let split = self.panes.arrange(g.client());
@@ -305,7 +308,7 @@ impl SLevelEditor {
 
     /// Keep the perspective view first for screen probes and resolution scaling.
     pub fn views(&self, width: i32, height: i32) -> Vec<ue_engine::FSceneView> {
-        if self.home.active {
+        if self.home.active || (!self.layout.viewport_open && !self.preview) {
             return Vec::new();
         }
         let mut views = vec![self.view(width, height)];
@@ -352,7 +355,22 @@ impl Geometry {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FViewportTab;
+
+impl SDockTab for FViewportTab {
+    /// Resolve the primary viewport tab caption from the level editor resources.
+    fn label(self) -> (slate::Icon, &'static str) {
+        (
+            slate::Icon::Viewports,
+            FText::localized("LevelViewportTypes", "LevelEditorViewport", "Viewport 1"),
+        )
+    }
+}
+
 pub(super) struct LevelLayout {
+    pub viewport_open: bool,
+    pub hide_viewport_tabs: bool,
     pub tabs: FTabManager<Panel, 3>,
     ratios: [Option<f32>; 3],
     project: bool,
@@ -363,6 +381,8 @@ impl Default for LevelLayout {
     /// Start with a bottom browser and two separate inspector wells.
     fn default() -> Self {
         Self {
+            viewport_open: true,
+            hide_viewport_tabs: true,
             tabs: FTabManager::new([Panel::Content, Panel::Outliner, Panel::Details]),
             ratios: [None; 3],
             project: false,
@@ -377,6 +397,7 @@ pub(super) struct Geometry {
     pub major: Rect,
     pub tools: Rect,
     pub viewport_tools: Rect,
+    viewport_tab: Rect,
     pub viewport: Rect,
     pub wells: [Rect; 3],
     handles: [Option<SSplitter>; 3],
@@ -774,6 +795,7 @@ impl Geometry {
         tabs: &FTabManager<Panel, 3>,
         ratios: [Option<f32>; 3],
         project: bool,
+        show_tabs: bool,
         w: i32,
         h: i32,
     ) -> Self {
@@ -813,6 +835,12 @@ impl Geometry {
             }
         }
         if project {
+            if show_tabs {
+                g.viewport_tab = main;
+                main.min.y = (main.min.y + slate::SDockingTabStack::<FViewportTab>::MINOR_HEIGHT)
+                    .min(main.max.y);
+                g.viewport_tab.max.y = main.min.y;
+            }
             (g.viewport_tools, main) = Geometry::viewport_rows(main);
         } else {
             main.min.y = 100;
@@ -867,6 +895,8 @@ use std::path::Path;
 use ue_core::config::FConfigFile;
 
 impl LevelLayout {
+    const VIEWPORT: &'static [usize] = &[0, 0, 2];
+    const VIEWPORT_ID: &'static str = "LevelEditorViewport";
     const NAME: &'static str = "LevelEditor_Layout_v1.8";
     const PANELS: [Panel; 3] = [Panel::Content, Panel::Outliner, Panel::Details];
     const IDS: [&'static str; 3] = [
@@ -890,6 +920,13 @@ impl LevelLayout {
                 .map_err(|e| format!("Unsupported editor layout: {e}"))?;
         }
         let mut layout = Self::project();
+        layout.hide_viewport_tabs = tree
+            .hide_tab_well(Self::VIEWPORT)
+            .map_err(|e| format!("Read viewport strip: {e}"))?;
+        let tabs = tree
+            .tabs(Self::VIEWPORT, &[Self::VIEWPORT_ID])
+            .map_err(|e| format!("Read viewport tab: {e}"))?;
+        layout.viewport_open = tabs.first().ok_or("Missing viewport tab")?.1;
         for (i, (path, pair)) in Self::SPLITS.into_iter().enumerate() {
             layout.ratios[i] = Some(
                 tree.ratio(path, pair)
@@ -934,6 +971,14 @@ impl LevelLayout {
                     .map_err(|e| format!("Save splitter {i}: {e}"))?;
             }
         }
+        tree.set_hide_tab_well(Self::VIEWPORT, self.hide_viewport_tabs)
+            .map_err(|e| format!("Save viewport strip: {e}"))?;
+        tree.update_tabs(
+            &[Self::VIEWPORT],
+            &[Self::VIEWPORT_ID],
+            &[vec![(0, self.viewport_open, self.viewport_open)]],
+        )
+        .map_err(|e| format!("Save viewport tab: {e}"))?;
         let mut order = Vec::new();
         for stack in &self.tabs.stacks {
             let mut entries = Vec::new();
@@ -968,7 +1013,14 @@ impl LevelLayout {
 
     /// Resolve physical bounds from the current splitter coefficients.
     pub fn geometry(&self, w: i32, h: i32) -> Geometry {
-        Geometry::arrange(&self.tabs, self.ratios, self.project, w, h)
+        Geometry::arrange(
+            &self.tabs,
+            self.ratios,
+            self.project,
+            self.viewport_open && !self.hide_viewport_tabs,
+            w,
+            h,
+        )
     }
 
     /// Calculate the actual result of the proposed drop without modifying the live layout.
@@ -994,6 +1046,22 @@ impl LevelLayout {
 
     /// Render the active tab strip, divider handles and pending drop outline.
     pub fn paint(&self, ui: &mut Canvas, g: &Geometry) {
+        if self.project && self.viewport_open {
+            if self.hide_viewport_tabs {
+                slate::SDockingTabStack::<FViewportTab>::paint_unhide(
+                    ui,
+                    g.client(),
+                    Action::HideViewportTabs(false),
+                );
+            } else {
+                slate::SDockingTabStack::new(FViewportTab).paint(
+                    ui,
+                    g.viewport_tab,
+                    |_| Action::ViewportTab(true),
+                    |_| Action::ViewportTab(false),
+                );
+            }
+        }
         for (i, &r) in g.wells.iter().enumerate() {
             if self.tabs.active(i).is_some() {
                 self.tabs.stacks[i].paint(ui, r, Action::Tab, Action::Close);
@@ -1016,8 +1084,15 @@ impl LevelLayout {
             let b = ui.draw.bounds;
             let candidate = self.candidate(b.width(), b.height(), p);
             if let Some((tabs, index)) = &candidate {
-                let r = Geometry::arrange(tabs, self.ratios, self.project, b.width(), b.height())
-                    .wells[*index];
+                let r = Geometry::arrange(
+                    tabs,
+                    self.ratios,
+                    self.project,
+                    self.viewport_open && !self.hide_viewport_tabs,
+                    b.width(),
+                    b.height(),
+                )
+                .wells[*index];
                 let (x, y, u, v) = (r.min.x, r.min.y, r.max.x, r.max.y);
                 for edge in [
                     Rect::new(x, y, u, y + 3),

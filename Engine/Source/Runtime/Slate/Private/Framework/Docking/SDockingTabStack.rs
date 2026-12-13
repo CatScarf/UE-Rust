@@ -14,11 +14,46 @@ pub struct SDockingTabStack<T> {
 
 impl<T: SDockTab> SDockingTabStack<T> {
     /// Open a dock well with one foreground tab.
-    pub(crate) fn new(tab: T) -> Self {
+    pub fn new(tab: T) -> Self {
         Self {
             tabs: vec![(tab, true)],
             active: Some(tab),
         }
+    }
+
+    /// Overlay the Starship reveal button at the start of the tab content.
+    pub fn paint_unhide<A: Copy>(ui: &mut SCanvas<A>, area: Rect, action: A) {
+        use slate_core::{
+            app_style::FAppStyle,
+            layout::{Align, Slot},
+            style::FStyleColors as Style,
+        };
+        let Some(brush) = FAppStyle::brush("Docking.UnhideTabwellButton") else {
+            return;
+        };
+        let mut button = Slot::auto(brush.size, brush.size);
+        button.horizontal = Align::Start;
+        button.vertical = Align::Start;
+        let [mut r] = slate_core::SOverlay::on_arrange_children(area, [button]);
+        r.clip(area);
+        if r.width() <= 0 || r.height() <= 0 {
+            return;
+        }
+        ui.hit(r, action);
+        let tint = if r.contains(ui.pointer) {
+            Style::PRIMARY_HOVER
+        } else {
+            Style::PRIMARY
+        };
+        let saved = ui.draw.clip;
+        ui.draw.set_clip(r);
+        ui.icon(
+            r.min.x + brush.size / 2,
+            r.min.y + brush.size / 2,
+            crate::Icon::UnhideTabWell,
+            tint,
+        );
+        ui.draw.set_clip(saved);
     }
 
     /// Enumerate persisted tab order, including closed tabs.

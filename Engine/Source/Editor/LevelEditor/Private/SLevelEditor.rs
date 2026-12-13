@@ -114,6 +114,8 @@ pub enum Action {
     Exit,
     Sidebar,
     ViewportConfig(EViewportConfig),
+    ViewportTab(bool),
+    HideViewportTabs(bool),
     ToggleMaximize,
     New,
     Preview,
@@ -1188,6 +1190,15 @@ impl SLevelEditor {
                     self.error = Some(e);
                 }
             }
+            Action::ViewportTab(open) => {
+                self.layout_dirty |= self.layout.viewport_open != open;
+                self.layout.viewport_open = open;
+                self.home.active = false;
+            }
+            Action::HideViewportTabs(hidden) => {
+                self.layout.hide_viewport_tabs = hidden;
+                self.layout_dirty = true;
+            }
             Action::ToggleMaximize => self.toggle_maximize(),
             Action::Sidebar => {
                 let both = [Panel::Outliner, Panel::Details];
@@ -1644,7 +1655,9 @@ impl SLevelEditor {
         if self.home.active {
             return false;
         }
-        (self.camera.realtime || self.panes.split && self.panes.cameras.iter().any(|c| c.realtime))
+        (self.layout.viewport_open || self.preview)
+            && (self.camera.realtime
+                || self.panes.split && self.panes.cameras.iter().any(|c| c.realtime))
             && !self.realtime_overridden()
     }
 

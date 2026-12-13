@@ -146,6 +146,37 @@ fn scale_preference() -> Result<(), String> {
             let bounds = Rect::new(0, 0, 1280, 720);
             let panel = |e: &SLevelEditor, tab| e.panel(bounds.width(), bounds.height(), tab);
             assert!(panel(&editor, Panel::Content).is_none());
+            let reveal = Action::HideViewportTabs(false);
+            let before = editor.view(1280, 720).rect;
+            let hidden = editor.paint(1280, 720, bounds.min);
+            let corner = hidden.anchor(reveal).ok_or("Missing viewport tab reveal")?;
+            assert_eq!((corner.width(), corner.height()), (8, 8));
+            editor.execute(hidden.at(corner.min).ok_or("Inactive tab reveal")?);
+            let shown = editor.paint(1280, 720, bounds.min);
+            let tab = shown
+                .anchor(Action::ViewportTab(true))
+                .ok_or("Missing viewport header")?;
+            assert_eq!(
+                editor.view(1280, 720).rect.min.y - before.min.y,
+                tab.height()
+            );
+            editor
+                .save_layout()
+                .map_err(|e| format!("Save tab visibility: {e}"))?;
+            editor
+                .restore_layout(&defaults, &saved)
+                .map_err(|e| format!("Read tab visibility: {e}"))?;
+            assert!(editor.paint(1280, 720, bounds.min).anchor(reveal).is_none());
+            editor.execute(Action::ViewportTab(false));
+            assert!(editor.views(1280, 720).is_empty());
+            editor.execute(Action::ViewportTab(true));
+            editor.open_menu(30, Some(tab));
+            let menu = editor.paint(1280, 720, bounds.min);
+            let hide = menu
+                .anchor(Action::HideViewportTabs(true))
+                .ok_or("Missing Hide Tabs")?;
+            editor.execute(menu.at(hide.min).ok_or("Inactive Hide Tabs")?);
+            assert_eq!(editor.view(1280, 720).rect, before);
             let side = panel(&editor, Panel::Outliner).ok_or("Missing native outliner")?;
             let at = Point {
                 x: side.min.x - 2,

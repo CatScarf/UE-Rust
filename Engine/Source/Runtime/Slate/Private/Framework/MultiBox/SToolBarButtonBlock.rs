@@ -6,6 +6,8 @@ pub enum Icon {
     AppIcon,
     Check,
     TabClose,
+    UnhideTabWell,
+    Viewports,
     Outliner,
     Details,
     TreeArrow(bool),
@@ -170,6 +172,8 @@ impl<A: Copy> SCanvas<A> {
         let key = match icon {
             Icon::AppIcon => "AppIcon",
             Icon::Check => "CheckBox.Checked",
+            Icon::UnhideTabWell => "Docking.UnhideTabwellButton",
+            Icon::Viewports => "LevelEditor.Tabs.Viewports",
             Icon::TabClose => "Docking.Tab.CloseButton",
             Icon::Outliner => "LevelEditor.Tabs.Outliner",
             Icon::Details => "LevelEditor.Tabs.Details",

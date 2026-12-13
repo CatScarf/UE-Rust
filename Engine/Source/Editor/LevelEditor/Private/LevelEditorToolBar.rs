@@ -1167,6 +1167,16 @@ impl SLevelEditor {
                 slate::EMenuPlacement::BelowAnchor
             },
         };
+        if n == 30 {
+            let entries = vec![SMenuEntryBlock {
+                label: FText::localized("DockTabStack", "CollapseTabWell", "Hide Tabs").to_owned(),
+                kind: Entry::Button,
+                command: Action::HideViewportTabs(true),
+                submenu: None,
+            }];
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            return;
+        }
         if n == 29 {
             let (key, caption) = if self.panes.split {
                 ("MaximizeRestoreLabel_Maximize", "Maximize Viewport")
@@ -1533,6 +1543,16 @@ impl SLevelEditor {
             ],
             4 if self.session.is_some() => &[("Return to Level", Action::ReturnToLevel)],
             1 => &[("Duplicate", Action::Duplicate), ("Delete", Action::Remove)],
+            2 if self.project.is_some() => &[
+                (
+                    FText::localized("LevelEditorTabs", "LevelEditorViewport", "Viewport 1"),
+                    Action::ViewportTab(true),
+                ),
+                ("Content Browser", Action::Tab(Panel::Content)),
+                ("Outliner", Action::Tab(Panel::Outliner)),
+                ("Details", Action::Tab(Panel::Details)),
+                ("Reset Layout", Action::ResetLayout),
+            ],
             2 => &[
                 ("Content Browser", Action::Tab(Panel::Content)),
                 ("Outliner", Action::Tab(Panel::Outliner)),

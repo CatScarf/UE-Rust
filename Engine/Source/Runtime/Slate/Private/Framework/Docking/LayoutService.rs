@@ -130,6 +130,26 @@ impl FLayoutSaveRestore {
         Ok(())
     }
 
+    /// Read the native tab strip visibility from a persisted docking stack.
+    pub fn hide_tab_well(&self, path: &[usize]) -> Result<bool, String> {
+        self.node(path)
+            .map_err(|e| format!("Read tab strip: {e}"))?["HideTabWell"]
+            .as_bool()
+            .ok_or_else(|| format!("Missing HideTabWell at {path:?}"))
+    }
+
+    /// Update just the native visibility flag, retaining tab and extension metadata.
+    pub fn set_hide_tab_well(&mut self, path: &[usize], hidden: bool) -> Result<(), String> {
+        let stack = self
+            .node_mut(path)
+            .map_err(|e| format!("Find tab strip: {e}"))?;
+        if stack["Type"] != "Stack" {
+            return Err(format!("Expected stack at {path:?}"));
+        }
+        stack["HideTabWell"] = Value::from(hidden);
+        Ok(())
+    }
+
     /// Read the supported tab order and visibility from one docking stack.
     pub fn tabs(&self, path: &[usize], ids: &[&str]) -> Result<Vec<(usize, bool, bool)>, String> {
         let stack = self.node(path).map_err(|e| format!("Read tabs: {e}"))?;

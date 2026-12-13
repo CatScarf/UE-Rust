@@ -2,7 +2,9 @@ use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::FText;
 use slate_core::Rect;
 use ue_engine::mesh::EMeshView;
+type TransformControls<A> = (fn(usize, usize) -> A, A);
 pub struct SDetailsView<'a> {
+    pub preserve_scale_ratio: bool,
     pub geometry: Option<&'a ue_engine::mesh::FStaticMeshScene>,
     pub partition: Option<&'a ue_engine::partition::UWorldPartition>,
     pub asset: Option<&'a asset_registry::FAssetData>,
@@ -15,7 +17,7 @@ impl SDetailsView<'_> {
         ui: &mut SCanvas<A>,
         r: Rect,
         movement: fn(usize, i32) -> A,
-        scrub: fn(usize, usize) -> A,
+        controls: TransformControls<A>,
         toggle: fn(usize) -> A,
     ) {
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
@@ -133,7 +135,7 @@ impl SDetailsView<'_> {
         } else if let Some((index, actor)) = self.actor
             && let Some(p) = self.partition
         {
-            self.bounds(ui, r, (index, actor), p, toggle, scrub);
+            self.bounds(ui, r, (index, actor), p, toggle, controls);
         } else if let Some((index, actor)) = self.actor {
             ui.draw.text(
                 x + 16,
@@ -217,7 +219,7 @@ impl SDetailsView<'_> {
         (index, actor): (usize, &ue_engine::AActor),
         p: &ue_engine::partition::UWorldPartition,
         toggle: fn(usize) -> A,
-        scrub: fn(usize, usize) -> A,
+        controls: TransformControls<A>,
     ) {
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
         let desc = &p.actors[index];
@@ -230,12 +232,20 @@ impl SDetailsView<'_> {
             || actor.size.iter().all(|&v| v > 0.),
             |c| c.components[index].is_some(),
         );
+        let (scrub, lock) = controls;
+        let ns = "FComponentTransformDetails";
         let [pitch, yaw, roll] = t.rotation.rotator();
         let editable = self.geometry.is_some() && drawable;
         let fields = [
-            ("Location", t.translation),
-            ("Rotation", [roll, pitch, yaw]),
-            ("Scale", t.scale),
+            (
+                FText::localized(ns, "LocationLabel", "Location"),
+                t.translation,
+            ),
+            (
+                FText::localized(ns, "RotationLabel", "Rotation"),
+                [roll, pitch, yaw],
+            ),
+            (FText::localized(ns, "ScaleLabel", "Scale"), t.scale),
             ("Center", actor.location.map(f64::from)),
             ("Size", actor.size.map(f64::from)),
         ];
@@ -253,7 +263,18 @@ impl SDetailsView<'_> {
             if w < 18 {
                 continue;
             }
+            if i == 2 && editable && top + 22 <= r.max.y {
+                ui.tool(
+                    Rect::new(x + 47, top, x + 68, top + 22),
+                    slate::Icon::Lock(self.preserve_scale_ratio),
+                    "",
+                    lock,
+                    self.preserve_scale_ratio,
+                    false,
+                );
+            }
             for (j, val) in values.iter().enumerate() {
+                let val = if val.abs() < 0.005 { 0. } else { *val };
                 let left = x + 70 + j as i32 * w;
                 let cell = Rect::new(left, top, left + w - 2, top + 22);
                 let active = editable && i < 3;

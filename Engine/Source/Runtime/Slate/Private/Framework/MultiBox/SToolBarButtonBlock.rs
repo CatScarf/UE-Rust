@@ -3,6 +3,7 @@ use slate_core::{Color, Point, Rect, style::FStyleColors as Style};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Lock(bool),
     Save,
     Browse,
     Blueprint,
@@ -117,6 +118,15 @@ impl<A: Copy> SCanvas<A> {
             }
         };
         match icon {
+            Icon::Lock(locked) => {
+                let end = if locked { -1 } else { -4 };
+                lines(
+                    self,
+                    &[(-4, -1), (-4, -6), (-2, -8), (2, -8), (4, -6), (4, end)],
+                );
+                self.draw.rounded(r(-6, -1, 7, 8), c, 2);
+                self.draw.fill(r(0, 1, 2, 5), Style::PANEL);
+            }
             Icon::Save => {
                 self.draw.fill(r(-8, -8, 6, 9), c);
                 self.draw.fill(r(6, -5, 9, 9), c);

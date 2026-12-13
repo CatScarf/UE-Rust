@@ -289,6 +289,28 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
                 .all(|(a, b)| (a - b).abs() < 1e-9)
         );
     }
+    let lock = ue_core::FIntPoint {
+        x: panel.min.x + 55,
+        y: panel.min.y + 182,
+    };
+    assert!(editor.paint(1920, 1080, lock).at(lock) == Some(Action::PreserveScaleRatio));
+    let size = editor.world.actors[0].size;
+    editor.begin_axis();
+    editor.scrub(2, 0, 100);
+    editor.end_axis();
+    editor.execute(Action::PreserveScaleRatio);
+    editor.begin_axis();
+    editor.scrub(2, 0, 50);
+    editor.scrub(2, 0, 50);
+    editor.end_axis();
+    assert_eq!(
+        editor.world.actors[0].size,
+        [size[0] * 3., size[1] * 1.5, size[2] * 1.5]
+    );
+    editor.execute(Action::Undo);
+    editor.execute(Action::Undo);
+    editor.execute(Action::PreserveScaleRatio);
+    assert_eq!(editor.world.actors[0].size, size);
     let dx = (top.focal * 20.).round() as i32;
     editor.begin_axis();
     editor.drag_axis(1920, 1080, 1, dx / 2, 0);

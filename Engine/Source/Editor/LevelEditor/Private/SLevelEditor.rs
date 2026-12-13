@@ -56,6 +56,7 @@ pub enum Action {
     Move(usize, i32),
     Axis(usize),
     Scrub(usize, usize),
+    PreserveScaleRatio,
     Drawer,
     ResetView,
     Grid,
@@ -110,6 +111,7 @@ pub struct SLevelEditor {
     texture: Option<texture_editor::STextureEditorViewport>,
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
+    preserve_scale_ratio: bool,
     spin: Option<(ue_core::transform::FTransform, f64)>,
     transactions: transaction::UTransBuffer,
     error: Option<String>,
@@ -148,6 +150,7 @@ impl SLevelEditor {
             material: None,
             session: None,
             spin: None,
+            preserve_scale_ratio: false,
             transactions: Default::default(),
             error: None,
             world: UWorld::basic(),
@@ -861,6 +864,7 @@ impl SLevelEditor {
                 self.flight_speed(f32::from(n));
                 self.menu = open;
             }
+            Action::PreserveScaleRatio => self.preserve_scale_ratio = !self.preserve_scale_ratio,
             Action::Widget(mode) => self.camera.widget.mode = mode,
             Action::LocalAxes => self.camera.widget.local = !self.camera.widget.local,
             Action::Snap(i) => {
@@ -1176,6 +1180,10 @@ impl SLevelEditor {
             }
             2 => {
                 next.scale[axis] += delta / 100.;
+                if self.preserve_scale_ratio && start.scale[axis] != 0. {
+                    let ratio = next.scale[axis] / start.scale[axis];
+                    next.scale = start.scale.map(|s| s * ratio);
+                }
                 if next.scale[axis].abs() < 1e-5 {
                     return;
                 }
@@ -1267,12 +1275,19 @@ impl SLevelEditor {
                     }
                 }
                 Some(Panel::Details) => property_editor::SDetailsView {
+                    preserve_scale_ratio: self.preserve_scale_ratio,
                     geometry: self.world.geometry.as_ref(),
                     partition: self.world.partition.as_ref(),
                     asset: self.asset.and_then(|i| self.assets().get(i)),
                     actor: self.selected.map(|i| (i, &self.world.actors[i])),
                 }
-                .paint(&mut ui, r, Action::Move, Action::Scrub, Action::Toggle),
+                .paint(
+                    &mut ui,
+                    r,
+                    Action::Move,
+                    (Action::Scrub, Action::PreserveScaleRatio),
+                    Action::Toggle,
+                ),
                 Some(Panel::Content) => {
                     let browser = content_browser::SContentBrowser { bounds: r };
                     if self.shapes {

@@ -1,7 +1,7 @@
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::FText;
 use slate_core::Rect;
-use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+use slate_core::font::FSlateFontInfo;
 use slate_core::layout::{Align, FMargin, SHorizontalBox, Slot};
 use ue_engine::mesh::EMeshView;
 type TransformControls<A> = (fn(usize, usize) -> A, A);
@@ -245,8 +245,10 @@ impl SDetailsView<'_> {
                 "NoObjectsSelected",
                 "Select an object to view details.",
             );
-            let (width, height, _) =
-                FSlateFontRenderer::measure(tip, FSlateFontInfo::HINT).unwrap_or_default();
+            let (width, height, _) = ui
+                .transform
+                .measure(tip, FSlateFontInfo::HINT)
+                .unwrap_or_default();
             let mut text = Slot::fill(1);
             text.horizontal = Align::Center;
             text.desired.x = width;

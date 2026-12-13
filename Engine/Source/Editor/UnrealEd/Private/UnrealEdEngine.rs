@@ -165,10 +165,10 @@ impl EditorWindow {
         let (w, h) = window
             .size()
             .map_err(|e| format!("Initial client size failed: {e}"))?;
-        let (width, height) = FSlateLayoutTransform::new(window.dpi())
-            .map_err(|e| format!("Initial layout failed: {e}"))?
-            .extent(w, h);
-        let canvas = editor.paint(width, height, pointer);
+        let transform = FSlateLayoutTransform::new(window.dpi())
+            .map_err(|e| format!("Initial layout failed: {e}"))?;
+        let (width, height) = transform.extent(w, h);
+        let canvas = editor.paint_scaled(width, height, pointer, transform);
         tracing::info!(dpi = window.dpi(), "Native Win32 and D3D12 initialized");
         Ok(Self {
             renderer: FSlateRHIRenderer::default(),
@@ -199,7 +199,9 @@ impl EditorWindow {
         let transform = FSlateLayoutTransform::new(window.dpi())
             .map_err(|e| format!("Frame layout failed: {e}"))?;
         let (width, height) = transform.extent(w, h);
-        self.canvas = self.editor.paint(width, height, self.pointer);
+        self.canvas = self
+            .editor
+            .paint_scaled(width, height, self.pointer, transform);
         let draw = transform.physical(&mut self.canvas.draw, w, h);
         let ui = self
             .renderer
@@ -342,7 +344,9 @@ impl EditorWindow {
                 self.pointer = Point { x, y };
                 self.editor.blur();
                 let b = self.canvas.draw.bounds;
-                self.canvas = self.editor.paint(b.width(), b.height(), self.pointer);
+                self.canvas =
+                    self.editor
+                        .paint_scaled(b.width(), b.height(), self.pointer, transform);
                 let action = self.canvas.at(self.pointer);
                 if matches!(
                     action,

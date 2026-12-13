@@ -1,5 +1,5 @@
 use crate::{FG, Icon, MUTED, SCanvas};
-use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+use slate_core::font::FSlateFontInfo;
 use slate_core::layout::{FMargin, SHorizontalBox, Slot};
 use slate_core::{Rect, style::FStyleColors as Style};
 
@@ -40,14 +40,16 @@ struct Block<A> {
 
 pub struct SMultiBoxWidget<A> {
     style: FToolBarStyle,
+    transform: slate_core::FSlateLayoutTransform,
     blocks: Vec<Block<A>>,
 }
 
 impl<A: Copy> SMultiBoxWidget<A> {
     /// Start a toolbar using the chosen Starship metrics.
-    pub fn new(style: FToolBarStyle) -> Self {
+    pub fn new(style: FToolBarStyle, transform: slate_core::FSlateLayoutTransform) -> Self {
         Self {
             style,
+            transform,
             blocks: Vec::new(),
         }
     }
@@ -67,7 +69,10 @@ impl<A: Copy> SMultiBoxWidget<A> {
             if icon.is_some() {
                 width += 4;
             }
-            width += FSlateFontRenderer::measure(label, FSlateFontInfo::NORMAL).map_or(0, |m| m.0);
+            width += self
+                .transform
+                .measure(label, FSlateFontInfo::NORMAL)
+                .map_or(0, |m| m.0);
         }
         if menu {
             width += s.arrow;

@@ -6,7 +6,7 @@ use slate_core::Rect;
 use slate_core::style::FStyleColors as Style;
 use ue_engine::{EViewModeIndex as Mode, mesh::EMeshView};
 
-use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+use slate_core::font::FSlateFontInfo;
 use slate_core::layout::{FMargin, SHorizontalBox, Slot};
 
 const MENUS: [(usize, &str, &str, &str); 9] = [
@@ -31,13 +31,14 @@ impl SLevelEditor {
     const APP_PADDING: FMargin = FMargin::symmetric(5, 5);
 
     /// Compute the menu geometry from the active culture and the title bar's leading brush.
-    fn menu_slots(width: i32) -> Vec<Rect> {
+    fn menu_slots(width: i32, transform: slate_core::FSlateLayoutTransform) -> Vec<Rect> {
         let app = slate_core::app_style::FAppStyle::brush("AppIcon").map_or(0, |b| b.size);
         let x = app + Self::APP_PADDING.left + Self::APP_PADDING.right;
         let slots = MENUS.map(|(_, source, ns, key)| {
             let text = FText::localized(ns, key, source);
-            let (width, height, _) =
-                FSlateFontRenderer::measure(text, FSlateFontInfo::NORMAL).unwrap_or_default();
+            let (width, height, _) = transform
+                .measure(text, FSlateFontInfo::NORMAL)
+                .unwrap_or_default();
             let mut slot = Slot::auto(width, height);
             slot.padding = Self::MENU_PADDING;
             let size = slot.compute_desired_size();
@@ -59,7 +60,7 @@ impl SLevelEditor {
                 0xffffff,
             );
         }
-        let menus = Self::menu_slots(w);
+        let menus = Self::menu_slots(w, ui.transform);
         for ((id, source, ns, key), &rect) in MENUS.into_iter().zip(&menus) {
             if rect.max.x > w - 3 * 42 {
                 break;
@@ -92,8 +93,10 @@ impl SLevelEditor {
         ];
         let mut caption = Slot::fill(1);
         caption.horizontal = slate_core::layout::Align::End;
-        caption.desired.x =
-            FSlateFontRenderer::measure(name, FSlateFontInfo::NORMAL).map_or(0, |m| m.0);
+        caption.desired.x = ui
+            .transform
+            .measure(name, FSlateFontInfo::NORMAL)
+            .map_or(0, |m| m.0);
         caption.padding = Self::MENU_PADDING;
         let button = Slot::auto(42, 23);
         let title = SHorizontalBox::on_arrange_children(
@@ -216,7 +219,7 @@ impl SLevelEditor {
 
     /// Keep project navigation and viewport commands grouped around the mode switcher.
     fn project_tools(&self, ui: &mut Canvas, w: i32) {
-        let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM);
+        let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
         bar.button(Some(Icon::Save), "", None, false, false);
         bar.button(Some(Icon::Browse), "", Some(Action::Drawer), false, false);
         bar.divider(false);
@@ -269,7 +272,7 @@ impl SLevelEditor {
     fn project_bar(&self, ui: &mut Canvas, right: i32) {
         use super::EWidgetMode as Mode;
         let widget = &self.camera.widget;
-        let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::VIEWPORT);
+        let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::VIEWPORT, ui.transform);
         bar.button(Some(Icon::Box), "", Some(Action::Menu(5)), true, false);
         for (icon, mode) in [
             (Icon::Arrow, Mode::Select),

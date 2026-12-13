@@ -26,10 +26,10 @@ impl SStatusBar {
             self.log
                 .paint(ui, SOutputLog::bounds(w, h), toggle, clear_log, focus);
         }
-        use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+        use slate_core::font::FSlateFontInfo;
         use slate_core::layout::{FMargin, SHorizontalBox, Slot};
         let normal = FSlateFontInfo::NORMAL;
-        let measure = |s: &str| FSlateFontRenderer::measure(s, normal).map_or(0, |m| m.0);
+        let measure = |s: &str| ui.transform.measure(s, normal).map_or(0, |m| m.0);
         let slot = |s: &str| {
             let mut item = Slot::auto(16 + 12 + if s.is_empty() { 0 } else { 6 + measure(s) }, 32);
             item.padding = FMargin::symmetric(1, 0);

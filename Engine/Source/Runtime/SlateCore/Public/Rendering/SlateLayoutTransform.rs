@@ -6,6 +6,25 @@ pub struct FSlateLayoutTransform {
 }
 
 impl FSlateLayoutTransform {
+    pub const IDENTITY: Self = Self { dpi: 96 };
+
+    /// Measure at the monitor's pixel size before returning logical layout units.
+    pub fn measure(
+        self,
+        text: &str,
+        mut info: crate::font::FSlateFontInfo,
+    ) -> Option<(i32, i32, i32)> {
+        info.dpi = self.dpi;
+        let (width, height, ascent) = crate::font::FSlateFontRenderer::measure(text, info)?;
+        let dpi = i64::from(self.dpi);
+        let extent = |n: i32| ((i64::from(n) * 96 + dpi - 1) / dpi) as i32;
+        Some((
+            extent(width),
+            extent(height),
+            ((i64::from(ascent) * 96 + dpi / 2) / dpi) as i32,
+        ))
+    }
+
     /// Associate logical Slate units with a live monitor's reported density.
     pub fn new(dpi: u32) -> Result<Self, String> {
         if dpi == 0 {

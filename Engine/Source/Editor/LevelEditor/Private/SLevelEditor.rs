@@ -1293,7 +1293,24 @@ impl SLevelEditor {
 
     /// Arrange docks, viewport and overlays from the current physical size.
     pub fn paint(&self, width: i32, height: i32, pointer: Point) -> Canvas {
+        self.paint_scaled(
+            width,
+            height,
+            pointer,
+            slate_core::FSlateLayoutTransform::IDENTITY,
+        )
+    }
+
+    /// Use the same monitor transform for text layout, hit testing and painting.
+    pub fn paint_scaled(
+        &self,
+        width: i32,
+        height: i32,
+        pointer: Point,
+        transform: slate_core::FSlateLayoutTransform,
+    ) -> Canvas {
         let mut ui = Canvas::new(width, height, pointer);
+        ui.transform = transform;
         ui.draw.fill(ui.draw.bounds, BACKGROUND);
         if self.preview {
             self.camera

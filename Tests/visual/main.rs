@@ -320,6 +320,32 @@ fn dpi() -> Result<(), String> {
         let t = FSlateLayoutTransform::new(density)
             .map_err(|e| format!("Layout transform failed: {e}"))?;
         let (w, h) = t.extent(1919, 1079);
+        use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+        for label in ["Window", "编辑器", "AV 123.5"] {
+            let info = FSlateFontInfo::NORMAL;
+            let (width, height, _) = t
+                .measure(label, info)
+                .ok_or("Missing scaled measurements")?;
+            let pixel = FSlateFontRenderer::measure(
+                label,
+                FSlateFontInfo {
+                    dpi: density,
+                    ..info
+                },
+            )
+            .ok_or("Missing physical measurements")?;
+            for start in 0..4 {
+                let rect = t.rect(Rect::new(start, start, start + width, start + height));
+                assert!(rect.width() >= pixel.0 && rect.height() >= pixel.1);
+            }
+        }
+        let editor = level_editor::SLevelEditor::new("DPI".into());
+        let canvas = editor.paint_scaled(w, h, Point { x: 0, y: 0 }, t);
+        let edit = canvas
+            .anchor(level_editor::Action::Menu(1))
+            .ok_or("Missing Edit menu")?;
+        let edge = t.rect(edit).min;
+        assert!(canvas.at(t.local(edge)) == Some(level_editor::Action::Menu(1)));
         let mut list = FSlateWindowElementList::new(w, h);
         list.fill(Rect::new(0, 0, 37, h), 0xff0000);
         list.fill(Rect::new(37, 0, w, h), 0x00ff00);

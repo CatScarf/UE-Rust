@@ -39,6 +39,7 @@ pub const MUTED: Color = 0x969696;
 pub struct SCanvas<A> {
     pub draw: FSlateWindowElementList,
     pub pointer: Point,
+    pub transform: slate_core::FSlateLayoutTransform,
     hits: Vec<(Rect, A)>,
 }
 
@@ -48,6 +49,7 @@ impl<A: Copy> SCanvas<A> {
         Self {
             draw: FSlateWindowElementList::new(width, height),
             pointer,
+            transform: slate_core::FSlateLayoutTransform::IDENTITY,
             hits: Vec::new(),
         }
     }
@@ -64,7 +66,9 @@ impl<A: Copy> SCanvas<A> {
         let mut clip = bounds;
         clip.clip(prev);
         self.draw.set_clip(clip);
-        let baseline = slate_core::font::FSlateFontRenderer::measure(label, info)
+        let baseline = self
+            .transform
+            .measure(label, info)
             .map_or(bounds.max.y, |(_, height, ascent)| {
                 bounds.min.y + (bounds.height() - height) / 2 + ascent
             });

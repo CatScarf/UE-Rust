@@ -192,7 +192,7 @@ impl FSceneRenderer {
             }
         }
         for (i, actor) in visible.clone() {
-            data.push(actor.location, f32::from(view.selected == Some(i)));
+            data.push(actor.location, f32::from(view.is_selected(i)));
             data.push(
                 actor.size.map(|v| v * 0.5),
                 f32::from(actor.label.starts_with("Floor")),

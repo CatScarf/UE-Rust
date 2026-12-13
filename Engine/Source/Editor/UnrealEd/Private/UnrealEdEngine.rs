@@ -373,6 +373,18 @@ impl EditorWindow {
                         self.editor
                             .begin_dock(self.canvas.draw.bounds, self.pointer, a)
                     }
+                    Some(Action::Select(i)) if modifiers.control || modifiers.shift => {
+                        if self
+                            .editor
+                            .panel(b.width(), b.height(), Panel::Outliner)
+                            .is_some_and(|rect| rect.contains(self.pointer))
+                        {
+                            self.editor.click_row(i, modifiers.control, modifiers.shift);
+                        } else {
+                            self.editor
+                                .click_viewport(Some(i), modifiers.control, modifiers.shift);
+                        }
+                    }
                     Some(Action::DetailCategory(_)) if modifiers.shift => {}
                     Some(Action::Exit) => return Ok(false),
                     Some(Action::Maximize) => window.maximize(),
@@ -402,7 +414,7 @@ impl EditorWindow {
                     None => self.editor.execute(Action::Dismiss),
                 }
             }
-            Event::Button(false, x, y, _) => {
+            Event::Button(false, x, y, modifiers) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
                 if self.captured {
@@ -418,7 +430,11 @@ impl EditorWindow {
                 {
                     let b = self.canvas.draw.bounds;
                     let view = self.editor.view(b.width(), b.height());
-                    self.editor.select_actor(view.pick(&self.editor.world, p));
+                    self.editor.click_viewport(
+                        view.pick(&self.editor.world, p),
+                        modifiers.control,
+                        modifiers.shift,
+                    );
                 }
                 self.editor.end_axis();
                 self.axis = None;

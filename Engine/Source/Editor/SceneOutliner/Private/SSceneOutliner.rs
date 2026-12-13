@@ -16,6 +16,7 @@ pub struct SSceneOutliner<'a> {
     pub hierarchy: &'a FActorHierarchy,
     pub world: &'a ue_engine::UWorld,
     pub selected: Option<usize>,
+    pub earlier: &'a [usize],
     pub scroll: FOutlinerScroll,
     pub search: &'a slate::SSearchBox,
     pub collapsed: bool,
@@ -296,7 +297,7 @@ impl SSceneOutliner<'_> {
             let mid = top + row_height / 2;
             let bottom = top + row_height;
             let body = Rect::new(x, top, right, bottom);
-            let selected = matches!(entry.item,Item::Actor(i) if Some(i)==self.selected);
+            let selected = matches!(entry.item,Item::Actor(i) if Some(i)==self.selected || self.earlier.contains(&i));
             if selected || body.contains(ui.pointer) {
                 ui.draw
                     .fill(body, if selected { slate::ACCENT } else { 0x393939 });
@@ -389,7 +390,7 @@ impl SSceneOutliner<'_> {
                     "{0} actors ({1} selected)",
                 )
                 .replace("{0}", &total.to_string())
-                .replace("{1}", "1")
+                .replace("{1}", &(1 + self.earlier.len()).to_string())
             } else if let Some(partition) = &self.world.partition {
                 FText::localized(ns, "ShowingAllLoadedActorsFmt", "{0} actors ({1} loaded)")
                     .replace("{0}", &total.to_string())
@@ -403,9 +404,19 @@ impl SSceneOutliner<'_> {
                 .iter()
                 .filter(|row| matches!(row.item, Item::Actor(_)))
                 .count();
-            FText::localized(ns, "ShowingOnlySomeActorsFmt", "Showing {0} of {1} actors")
-                .replace("{0}", &shown.to_string())
-                .replace("{1}", &total.to_string())
+            if self.selected.is_some() {
+                FText::localized(
+                    ns,
+                    "ShowingOnlySomeActorsSelectedFmt",
+                    "Showing {0} of {1} actors ({2} selected)",
+                )
+                .replace("{2}", &(1 + self.earlier.len()).to_string())
+            } else {
+                FText::localized(ns, "ShowingOnlySomeActorsFmt", "Showing {0} of {1} actors")
+                    .to_owned()
+            }
+            .replace("{0}", &shown.to_string())
+            .replace("{1}", &total.to_string())
         };
         if compact {
             ui.draw.fill(bands[5], HEADER);

@@ -100,11 +100,18 @@ pub enum Action {
     Shapes(bool),
 }
 
+#[derive(Default)]
+struct ActorSelection {
+    earlier: Vec<usize>,
+    anchor: Option<usize>,
+}
+
 struct EditingSession {
     transactions: transaction::UTransBuffer,
     world: UWorld,
     camera: Camera,
     selected: Option<usize>,
+    selection: ActorSelection,
     scroll: scene_outliner::FOutlinerScroll,
 }
 
@@ -123,6 +130,7 @@ pub struct SLevelEditor {
     error: Option<String>,
     pub world: UWorld,
     pub selected: Option<usize>,
+    selection: ActorSelection,
     camera: Camera,
     post_process: ue_engine::FPostProcessSettings,
     layout: layout::LevelLayout,
@@ -170,6 +178,10 @@ impl SLevelEditor {
             error: None,
             world: UWorld::basic(),
             selected: Some(1),
+            selection: ActorSelection {
+                anchor: Some(1),
+                ..Default::default()
+            },
             camera: Camera::default(),
             post_process: Default::default(),
             layout: Default::default(),
@@ -335,6 +347,7 @@ impl SLevelEditor {
             .map(|_| 0);
         if self.asset.is_some() {
             self.selected = None;
+            self.selection = Default::default();
         }
     }
 
@@ -378,6 +391,7 @@ impl SLevelEditor {
         self.texture = texture;
         self.asset = Some(index);
         self.selected = None;
+        self.selection = Default::default();
         Ok(())
     }
 
@@ -419,10 +433,12 @@ impl SLevelEditor {
                 transactions,
                 camera: std::mem::take(&mut self.camera),
                 selected: self.selected,
+                selection: std::mem::take(&mut self.selection),
                 scroll: self.scroll,
             });
         }
         self.selected = None;
+        self.selection = Default::default();
         self.material = None;
         self.texture = None;
         self.asset = Some(index);
@@ -466,6 +482,7 @@ impl SLevelEditor {
             self.hierarchy = scene_outliner::FActorHierarchy::load(&self.world);
             self.camera = state.camera;
             self.selected = state.selected;
+            self.selection = state.selection;
             self.scroll = state.scroll;
             self.asset = None;
             self.material = None;
@@ -600,6 +617,10 @@ impl SLevelEditor {
 
     /// Switch from package details to a live actor selection.
     pub fn select_actor(&mut self, actor: Option<usize>) {
+        self.selection = ActorSelection {
+            anchor: actor,
+            ..Default::default()
+        };
         self.detail_offset = 0;
         self.asset = None;
         self.material = None;
@@ -612,12 +633,88 @@ impl SLevelEditor {
         }
     }
 
+    /// Collect selectable items in display order without changing world indices.
+    fn visible_actors(&self) -> Vec<usize> {
+        self.outliner()
+            .rows()
+            .iter()
+            .filter_map(|r| match r.item {
+                scene_outliner::Item::Actor(i) => Some(i),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Extend the current selection in the direction of the clicked tree row.
+    pub fn click_row(&mut self, i: usize, control: bool, shift: bool) {
+        self.execute(Action::Dismiss);
+        if !shift {
+            self.click_viewport(Some(i), control, false);
+            return;
+        }
+        let rows = self.visible_actors();
+        let Some(end) = rows.iter().position(|&item| item == i) else {
+            return;
+        };
+        let anchor = self.selection.anchor;
+        let start = rows
+            .iter()
+            .position(|&item| Some(item) == anchor)
+            .unwrap_or_default();
+        let mut order = std::mem::take(&mut self.selection.earlier);
+        order.extend(self.selected);
+        let mut seen: std::collections::HashSet<_> = order.iter().copied().collect();
+        let mut range = rows[start.min(end)..=start.max(end)].to_vec();
+        if start > end {
+            range.reverse();
+        }
+        order.extend(range.into_iter().filter(|item| seen.insert(*item)));
+        order.retain(|&item| item != i);
+        self.select_actor(Some(i));
+        self.selection = ActorSelection {
+            earlier: order,
+            anchor,
+        };
+    }
+
+    /// Toggle actors with Control and append new hits with Shift.
+    pub fn click_viewport(&mut self, hit: Option<usize>, control: bool, shift: bool) {
+        let Some(i) = hit else {
+            if !control {
+                self.select_actor(None);
+            }
+            return;
+        };
+        if i >= self.world.actors.len() {
+            return;
+        }
+        if !control && !shift {
+            self.select_actor(hit);
+            return;
+        }
+        let mut order = std::mem::take(&mut self.selection.earlier);
+        order.extend(self.selected);
+        if let Some(index) = order.iter().position(|&item| item == i) {
+            if control {
+                order.remove(index);
+            }
+        } else {
+            order.push(i);
+        }
+        self.select_actor(order.pop());
+        self.selection = ActorSelection {
+            earlier: order,
+            anchor: hit,
+        };
+    }
+
     /// Share the same filtered order between selection, scrolling and paint.
     fn outliner(&self) -> scene_outliner::SSceneOutliner<'_> {
         scene_outliner::SSceneOutliner {
             hierarchy: &self.hierarchy,
             world: &self.world,
             selected: self.selected,
+            earlier: &self.selection.earlier,
             scroll: self.scroll,
             search: &self.actor_search,
             collapsed: self.collapsed,
@@ -783,15 +880,7 @@ impl SLevelEditor {
             }
             Action::SelectNone => self.select_actor(None),
             Action::NextActor | Action::PreviousActor => {
-                let rows: Vec<_> = self
-                    .outliner()
-                    .rows()
-                    .iter()
-                    .filter_map(|r| match r.item {
-                        scene_outliner::Item::Actor(i) => Some(i),
-                        _ => None,
-                    })
-                    .collect();
+                let rows = self.visible_actors();
                 if !rows.is_empty() {
                     let current = rows.iter().position(|&i| Some(i) == self.selected);
                     let next = if action == Action::NextActor {
@@ -926,12 +1015,14 @@ impl SLevelEditor {
                     let actor = self.world.actors[i].clone();
                     let mut p = actor.location;
                     p[0] += actor.size[0] + 15.;
-                    self.selected = Some(self.world.spawn_box(&actor.label, p, actor.size));
+                    let id = self.world.spawn_box(&actor.label, p, actor.size);
+                    self.select_actor(Some(id));
                 }
             }
             Action::Remove => {
                 if let Some(i) = self.selected.take() {
                     self.world.actors.remove(i);
+                    self.selection = Default::default();
                     self.scroll.reveal = None;
                 }
             }
@@ -1097,7 +1188,8 @@ impl SLevelEditor {
             (index / 5) as f32 * 160.,
             size[2] * 0.5,
         ];
-        self.selected = Some(self.world.spawn_box(name, p, size));
+        let id = self.world.spawn_box(name, p, size);
+        self.select_actor(Some(id));
     }
 
     /// Orbit the camera while keeping its elevation above the ground.
@@ -1213,6 +1305,9 @@ impl SLevelEditor {
         let mut scene = self
             .camera
             .view(self.layout.geometry(width, height).viewport, self.selected);
+        scene
+            .additional_selected
+            .extend(self.selection.earlier.iter().copied());
         scene.post_process = self.view_settings();
         if let Some(editor) = &self.material
             && let Some(panel) = self.panel(width, height, Panel::Details)

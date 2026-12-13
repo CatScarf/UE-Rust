@@ -27,9 +27,15 @@ pub struct FSceneView {
     pub mode: crate::EViewModeIndex,
     pub mesh_edges: bool,
     pub selected: Option<usize>,
+    pub additional_selected: std::collections::BTreeSet<usize>,
 }
 
 impl FSceneView {
+    /// Test the editor selection mask for a scene instance.
+    pub fn is_selected(&self, index: usize) -> bool {
+        self.selected == Some(index) || self.additional_selected.contains(&index)
+    }
+
     /// Construct an orthonormal camera around the construction plane.
     pub fn orbit(rect: FIntRect, yaw: f32, tilt: f32, zoom: f32) -> Self {
         let (s, c) = yaw.sin_cos();
@@ -56,6 +62,7 @@ impl FSceneView {
             mode: Default::default(),
             mesh_edges: false,
             selected: None,
+            additional_selected: Default::default(),
         }
     }
 

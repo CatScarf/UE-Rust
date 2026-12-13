@@ -23,6 +23,7 @@ fn drag(editor: &mut SLevelEditor, start: Point, end: Point) -> Result<(), Strin
 
 /// Move a content tab between wells, switch siblings and verify picking after resize.
 pub fn run() -> Result<(), String> {
+    multiple_selection();
     scroll_tree().map_err(|e| format!("Outliner scroll failed: {e}"))?;
     let mut e = SLevelEditor::new("Headless".into());
     let search = hit(&e, Point { x: 1550, y: 147 }).map_err(|e| format!("Outliner search: {e}"))?;
@@ -155,6 +156,45 @@ fn scroll_tree() -> Result<(), String> {
     editor.execute(Action::ClearOutliner);
     assert_eq!(frame(&editor).anchor(Action::Select(0)), Some(first));
     Ok(())
+}
+
+/// Check directional range selection, filtering and viewport selection masks.
+fn multiple_selection() {
+    let mut e = SLevelEditor::new("Selection".into());
+    for _ in 0..6 {
+        e.execute(Action::Spawn(0));
+    }
+    for (index, actor) in e.world.actors.iter_mut().enumerate() {
+        actor.label = format!("{} {index}", if index % 2 == 0 { "Even" } else { "Odd" });
+    }
+    e.select_actor(Some(5));
+    e.click_row(3, true, false);
+    e.click_row(1, false, true);
+    assert_eq!(e.selected, Some(1));
+    let view = e.view(1280, 720);
+    for i in 0..6 {
+        assert_eq!(view.is_selected(i), matches!(i, 1..=3 | 5));
+    }
+    e.click_viewport(Some(1), true, false);
+    assert_eq!(e.selected, Some(2));
+    e.click_viewport(Some(5), false, true);
+    e.click_viewport(None, true, false);
+    assert_eq!(e.selected, Some(2));
+    e.select_actor(Some(0));
+    e.execute(Action::OutlinerSearch);
+    for ch in "Even".chars() {
+        e.character(ch);
+    }
+    e.click_row(4, true, true);
+    let view = e.view(1280, 720);
+    assert_eq!(view.selected, Some(4));
+    assert_eq!(view.additional_selected, [0, 2].into());
+    e.execute(Action::Preview);
+    assert!(!(0..6).any(|i| e.view(1280, 720).is_selected(i)));
+    e.execute(Action::Preview);
+    e.click_viewport(None, false, false);
+    let view = e.view(1280, 720);
+    assert!(view.selected.is_none() && view.additional_selected.is_empty());
 }
 
 /// Verify minimum sizes, proportional sizing, Escape and invalid drops.

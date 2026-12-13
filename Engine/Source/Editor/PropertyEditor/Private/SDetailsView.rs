@@ -120,7 +120,12 @@ impl FDetailLayout {
                 .enumerate()
                 .filter_map(|(index, field)| {
                     let label = labels.get(index).copied().unwrap_or_default();
-                    let candidate = format!("{title} {field} {label}").to_lowercase();
+                    let category = if *key == Category::WorldTransform {
+                        "World Transform"
+                    } else {
+                        ""
+                    };
+                    let candidate = format!("{category} {title} {field} {label}").to_lowercase();
                     words
                         .iter()
                         .all(|word| candidate.contains(word))
@@ -237,7 +242,7 @@ impl<A: Copy> SDetailsView<'_, A> {
             layout.heading = Self::TAB_HEIGHT + 2 * 22;
             add(
                 Category::WorldTransform,
-                "World Transform".into(),
+                FText::localized("ActorDetails", "TransformCommonCategory", "Transform").into(),
                 2 + 3 * 25,
             );
             if !self.earlier.is_empty() {
@@ -670,8 +675,12 @@ impl<A: Copy> SDetailsView<'_, A> {
         let (scrub, lock) = controls;
         let ns = "FComponentTransformDetails";
         let [pitch, yaw, roll] = t.rotation.rotator();
-        let editable =
-            self.earlier.is_empty() && self.geometry.is_some() && (drawable || p.has_sprite(index));
+        let editable = self.geometry.is_some_and(|scene| {
+            (drawable || p.has_sprite(index))
+                && self.earlier.iter().all(|&other| {
+                    scene.components.get(other).is_some_and(Option::is_some) || p.has_sprite(other)
+                })
+        });
         let kind = layout.properties;
         let properties = kind.and_then(|k| layout.body(k));
         let mut mixed = [[false; 3]; 3];

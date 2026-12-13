@@ -36,6 +36,22 @@ impl SSpinBox {
         self.input.select_all();
     }
 
+    /// Select the undetermined label so typing replaces it without changing untouched axes.
+    pub fn enter_mixed(&mut self, rotation: bool) {
+        let ns = if rotation {
+            "SRotatorInputBox"
+        } else {
+            "SVectorInputBox"
+        };
+        self.input.set_text(slate_core::FText::localized(
+            ns,
+            "MultipleValues",
+            "Multiple Values",
+        ));
+        self.input.focused = true;
+        self.input.select_all();
+    }
+
     /// Reject invalid and non-finite values before notifying a property editor.
     pub fn number(&self) -> Option<f64> {
         self.input
@@ -57,7 +73,7 @@ impl SSpinBox {
         clip.clip(saved);
         ui.draw.set_clip(clip);
         self.input
-            .paint_run(ui, text, FSlateFontInfo::NORMAL, action);
+            .paint_run(ui, text, FSlateFontInfo::SMALL, action);
         ui.draw.set_clip(saved);
     }
 }

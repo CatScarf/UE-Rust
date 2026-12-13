@@ -1303,6 +1303,24 @@ fn group_drag(
             .is_none()
     );
     let positions = |e: &SLevelEditor| [0, 1].map(|i| e.world.actors[i].location[1]);
+    let y = frame
+        .anchor(Action::EditNumber(0, 1))
+        .ok_or("Missing mixed location field")?;
+    editor.execute(frame.at(y.min).ok_or("Mixed location hit test failed")?);
+    assert!(editor.numeric.number().is_none());
+    editor.blur();
+    assert_eq!(editor.unsaved_packages(), 0);
+    editor.execute(Action::EditNumber(0, 1));
+    for ch in "-12.5".chars() {
+        editor.character(ch);
+    }
+    assert!(editor.search_key(13));
+    assert_eq!(positions(editor), [-12.5, -12.5]);
+    assert_eq!(editor.numeric.number(), Some(-12.5));
+    assert_eq!(editor.unsaved_packages(), 2);
+    editor.execute(Action::Undo);
+    assert_eq!(positions(editor), [200., 280.]);
+    assert_eq!(editor.unsaved_packages(), 0);
     editor.begin_axis();
     editor.drag_axis(1920, 1080, 1, dx, 0);
     editor.end_axis();

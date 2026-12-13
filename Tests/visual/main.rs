@@ -395,6 +395,37 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     assert_ne!(samples[0], samples[1]);
     assert_eq!(samples[0], samples[2]);
     assert_eq!(samples[0], samples[3]);
+    world.spawn_box("Material probe", [0.; 3], [100.; 3]);
+    view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
+        base_color: [1., 0., 0.],
+        roughness: 0.25,
+        metallic: 0.75,
+    });
+    view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
+    slate[4..8].fill(0);
+    use ue_engine::ESceneTextureId as Channel;
+    for channel in Channel::CHANNELS {
+        view.buffer = channel;
+        let expected = match channel {
+            Channel::BaseColor => [0u8, 0, 255],
+            Channel::Roughness => [137; 3],
+            Channel::Metallic => [225; 3],
+            Channel::WorldNormal => [128, 0, 128],
+        };
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Inspect {channel:?}: {e}"))?
+            .ok_or("No material buffer readback")?;
+        assert_eq!(&frame[4..7], &[0; 3]);
+        let actual = &frame[center..center + 3];
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(&a, b)| a.abs_diff(b) <= 1),
+            "{channel:?} returned {actual:?}"
+        );
+    }
     Ok(())
 }
 

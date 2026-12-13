@@ -211,6 +211,8 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
     if(selected != 0 && selected != hit) selected |= HIDDEN_SELECTION;
     if(hit==0)
     {
+        // Uncovered pixels retain the clear value of the geometry buffers.
+        if((uint)Scene[3].w==12) return 0;
         if(!parallel && skyRows>0)
         {
             float3 background=AtmosphereView(skyStart,skyRows,ray);
@@ -255,9 +257,17 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
     bool material=Scene[hit+4].w>0.5;
     float4 surface=Scene[hit+3];
     uint program=(uint)Scene[hit+4].y;
-    if(program!=0 && (mode==2 || mode==3)) surface.rgb=MaterialColor(program,p,normal);
+    uint channel=(uint)Scene[hit+4].z;
+    if(program!=0 && (mode==2 || mode==3 || (mode==12 && channel==5))) surface.rgb=MaterialColor(program,p,normal);
     if(material) albedo=LinearToDisplay(surface.rgb);
-    if(mode==12) return lerp(normal*0.5+0.5,ink,outline);
+    if(mode==12)
+    {
+        float3 buffer=normal*0.5+0.5;
+        if(channel==5) buffer=albedo;
+        if(channel==7) buffer=LinearToDisplay(Scene[hit+4].xxx);
+        if(channel==11) buffer=LinearToDisplay(surface.www);
+        return lerp(buffer,ink,outline);
+    }
     if(mode==2) return lerp(albedo,ink,outline);
     if(mode==5) albedo=0.72;
     if(lightCount>0 || hasSkyLight)

@@ -1,4 +1,35 @@
 use ue_core::internationalization::FText;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ESceneTextureId {
+    BaseColor = 5,
+    Metallic = 7,
+    #[default]
+    WorldNormal = 8,
+    Roughness = 11,
+}
+
+impl ESceneTextureId {
+    pub const CHANNELS: [Self; 4] = [
+        Self::BaseColor,
+        Self::Metallic,
+        Self::Roughness,
+        Self::WorldNormal,
+    ];
+
+    /// Resolve the display name registered by the engine buffer visualization materials.
+    pub fn caption(self) -> &'static str {
+        let (key, label) = match self {
+            Self::BaseColor => ("BaseColorMat", "Base Color"),
+            Self::Metallic => ("BaseMetallicMat", "Metallic"),
+            Self::Roughness => ("BaseRoughnessMat", "Roughness"),
+            Self::WorldNormal => ("BaseWorldNormalMat", "World Normal"),
+        };
+        FText::localized("Engine.BufferVisualizationMaterials", key, label)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(i32)]
 pub enum EViewModeIndex {
@@ -20,7 +51,11 @@ impl EViewModeIndex {
                 "UViewModeUtils_VMI_LightingOnly",
                 "Lighting Only",
             ),
-            Self::VisualizeBuffer => "World Normal",
+            Self::VisualizeBuffer => FText::localized(
+                "LevelEditorViewportToolbar",
+                "VisualizeBufferViewModeDisplayName",
+                "Buffer Visualization",
+            ),
         }
     }
 }

@@ -371,6 +371,21 @@ impl FAppStyle {
                 16,
             ),
             (
+                "EditorViewport.UnlitMode",
+                "Editor/Slate/Starship/Common/UnlitCube.svg",
+                16,
+            ),
+            (
+                "EditorViewport.LightingOnlyMode",
+                "Editor/Slate/Starship/Common/LightBulb.svg",
+                16,
+            ),
+            (
+                "EditorViewport.VisualizeBufferMode",
+                "Editor/Slate/Starship/Common/BufferVisualization.svg",
+                16,
+            ),
+            (
                 "EditorViewport.LitMode",
                 "Editor/Slate/Starship/Common/LitCube.svg",
                 16,

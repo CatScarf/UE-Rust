@@ -526,8 +526,8 @@ impl SLevelEditor {
             false,
         );
         bar.button(
-            Some(Icon::Light),
-            self.camera.mode.caption(),
+            Some(self.view_icon()),
+            self.view_label(),
             Some(Action::Menu(10)),
             true,
             false,
@@ -584,8 +584,8 @@ impl SLevelEditor {
             ui,
             148,
             134,
-            Icon::Light,
-            self.camera.mode.caption(),
+            self.view_icon(),
+            self.view_label(),
             Action::Menu(10),
             self.menu == Some(10),
         );
@@ -730,6 +730,76 @@ impl SLevelEditor {
             Action::SpeedStep(1),
             false,
         );
+    }
+
+    /// Follow the active shading command when drawing either viewport toolbar.
+    fn view_icon(&self) -> Icon {
+        match self.camera.mode {
+            Mode::Lit => Icon::Light,
+            Mode::Unlit => Icon::Unlit,
+            Mode::LightingOnly => Icon::LightingOnly,
+            Mode::VisualizeBuffer => Icon::VisualizeBuffer,
+        }
+    }
+
+    /// Name the active material channel in the collapsed view mode combo.
+    fn view_label(&self) -> &'static str {
+        if self.camera.mode == Mode::VisualizeBuffer {
+            self.camera.buffer.caption()
+        } else {
+            self.camera.mode.caption()
+        }
+    }
+
+    /// Share view mode selection between the parent menu and its buffer list.
+    fn view_menu(&self, ui: &mut Canvas, origin: slate::SMenuAnchor, buffers: bool) {
+        let mode = self.camera.mode;
+        let mut entries = Vec::new();
+        if buffers {
+            for channel in ue_engine::ESceneTextureId::CHANNELS {
+                entries.push(SMenuEntryBlock {
+                    label: channel.caption().to_owned(),
+                    command: Action::VisualizeBuffer(channel),
+                    kind: Entry::RadioButton(
+                        mode == Mode::VisualizeBuffer && channel == self.camera.buffer,
+                    ),
+                    submenu: None,
+                });
+            }
+        } else {
+            for view in [
+                Mode::Lit,
+                Mode::Unlit,
+                Mode::LightingOnly,
+                Mode::VisualizeBuffer,
+            ] {
+                let submenu = (view == Mode::VisualizeBuffer).then_some(Action::SubMenu(26));
+                entries.push(SMenuEntryBlock {
+                    label: view.caption().to_owned(),
+                    command: submenu.unwrap_or(Action::ViewMode(view)),
+                    kind: Entry::RadioButton(view == mode),
+                    submenu,
+                });
+            }
+            entries.push(SMenuEntryBlock {
+                label: FText::localized(
+                    "UICommands.EditorViewportCommands",
+                    "ToggleInGameExposure",
+                    "Game Settings",
+                )
+                .to_owned(),
+                command: Action::GameExposure,
+                kind: Entry::ToggleButton(!self.camera.fixed_exposure),
+                submenu: None,
+            });
+            entries.push(SMenuEntryBlock {
+                label: "EV100".to_owned(),
+                command: Action::ExposureStep(0),
+                kind: Entry::Numeric(self.camera.ev100),
+                submenu: None,
+            });
+        }
+        SMenuEntryBlock::popup(ui, origin, Action::Dismiss, &[("", entries)]);
     }
 
     /// Resolve the parent entry for each level below the camera popup.
@@ -892,6 +962,10 @@ impl SLevelEditor {
             SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
             return;
         }
+        if n == 10 || n == 26 {
+            self.view_menu(ui, anchor, n == 26);
+            return;
+        }
         if n == 25 {
             let label = FText::localized(
                 "UnrealEdViewportToolbar",
@@ -1010,14 +1084,6 @@ impl SLevelEditor {
                 ("Output Log", Action::OutputLog),
             ],
             5 => &[],
-            10 => &[
-                ("Lit", Action::ViewMode(Mode::Lit)),
-                ("Unlit", Action::ViewMode(Mode::Unlit)),
-                ("Lighting Only", Action::ViewMode(Mode::LightingOnly)),
-                ("World Normal", Action::ViewMode(Mode::VisualizeBuffer)),
-                ("Game Settings", Action::GameExposure),
-                ("EV100", Action::ExposureStep(0)),
-            ],
             9 => &[
                 ("Toggle Panels", Action::Sidebar),
                 ("Reset Layout", Action::ResetLayout),
@@ -1047,7 +1113,6 @@ impl SLevelEditor {
         let mut add = |i: usize, label: &str, cmd| {
             let label = match cmd {
                 Action::Tab(tab) => slate::SDockTab::label(tab).1,
-                Action::ViewMode(mode) => mode.caption(),
                 Action::New => FText::localized("NewLevelDialog", "WindowHeader", "New Level"),
                 Action::Exit => FText::localized("FMainFrameModule", "Exit", "Exit"),
                 Action::Duplicate => {
@@ -1070,35 +1135,11 @@ impl SLevelEditor {
                 _ => label,
             };
             let top = y + 4 + i as i32 * 27;
-            if cmd == Action::ExposureStep(0) {
-                ui.button(
-                    Rect::new(x + 4, top, x + 38, top + 27),
-                    "−",
-                    Action::ExposureStep(-1),
-                    false,
-                );
-                ui.button(
-                    Rect::new(x + 167, top, x + 201, top + 27),
-                    "+",
-                    Action::ExposureStep(1),
-                    false,
-                );
-                ui.draw.text(
-                    x + 48,
-                    top + 19,
-                    format!("EV100    {:.1}", self.camera.ev100),
-                    14,
-                    FG,
-                );
-                return;
-            }
             ui.button(
                 Rect::new(x + 4, top, x + 201, top + 27),
                 label,
                 cmd,
-                cmd == Action::ViewMode(self.camera.mode)
-                    || (cmd == Action::GameExposure && !self.camera.fixed_exposure)
-                    || (cmd == Action::MeshEdges && self.camera.mesh_edges)
+                (cmd == Action::MeshEdges && self.camera.mesh_edges)
                     || (cmd == Action::Grid && self.camera.grid),
             );
         };

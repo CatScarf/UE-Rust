@@ -144,7 +144,21 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Perspective: {e}"))?;
     assert!(!editor.view(1920, 1080).parallel);
     click(&mut editor, 180, 121).map_err(|e| format!("Shading menu: {e}"))?;
-    click(&mut editor, 180, 233).map_err(|e| format!("Normal buffer: {e}"))?;
+    for channel in ue_engine::ESceneTextureId::CHANNELS {
+        camera_entry(&mut editor, Action::SubMenu(26)).map_err(|e| format!("Buffer menu: {e}"))?;
+        camera_entry(&mut editor, Action::VisualizeBuffer(channel))
+            .map_err(|e| format!("Select channel: {e}"))?;
+        let channel_view = editor.view(1920, 1080);
+        assert_eq!(
+            channel_view.mode,
+            ue_engine::EViewModeIndex::VisualizeBuffer
+        );
+        assert_eq!(channel_view.buffer, channel);
+        if channel != ue_engine::ESceneTextureId::WorldNormal {
+            camera_entry(&mut editor, Action::Menu(10))
+                .map_err(|e| format!("Reopen shading: {e}"))?;
+        }
+    }
     assert_eq!(
         editor.view(1920, 1080).mode,
         ue_engine::EViewModeIndex::VisualizeBuffer

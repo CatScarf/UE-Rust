@@ -22,7 +22,7 @@ pub mod static_material;
 pub use render_assets as materials;
 #[path = "EngineBaseTypes.rs"]
 mod types;
-pub use types::EViewModeIndex;
+pub use types::{ESceneTextureId, EViewModeIndex};
 #[path = "../../Private/PhysicsEngine/BodySetup.rs"]
 pub mod body;
 #[path = "../PhysicsEngine/BoxElem.rs"]

@@ -13,13 +13,12 @@ pub fn run() -> Result<(), String> {
     let mut editor = SLevelEditor::new("Headless".into());
     let view = editor.view(1920, 1080);
     editor.execute(Action::Menu(10));
-    let plus = FIntPoint { x: 334, y: 286 };
-    let step = editor
-        .paint(1920, 1080, plus)
-        .at(plus)
-        .ok_or("Missing fixed exposure control")?;
-    assert!(step == Action::ExposureStep(1));
-    editor.execute(step);
+    let menu = editor.paint(1920, 1080, FIntPoint { x: 0, y: 0 });
+    let field = menu
+        .anchor(Action::ExposureStep(0))
+        .ok_or("Missing EV100 input")?;
+    assert!(menu.at(field.min) == Some(Action::ExposureStep(0)));
+    editor.adjust_exposure(5);
     assert_eq!(
         editor.view(1920, 1080).post_process.auto_exposure_bias,
         -0.5
@@ -159,6 +158,26 @@ fn console() -> Result<(), String> {
     }
     assert!(e.search_key(13));
     assert_eq!(e.view(1920, 1080).mode, ue_engine::EViewModeIndex::Unlit);
+    for cmd in [
+        "r.BufferVisualizationTarget Roughness",
+        "r.BufferVisualizationTarget Invalid",
+    ] {
+        for ch in cmd.chars() {
+            e.character(ch);
+        }
+        assert!(e.search_key(13));
+        let view = e.view(1920, 1080);
+        assert_eq!(view.mode, ue_engine::EViewModeIndex::Unlit);
+        assert_eq!(view.buffer, ue_engine::ESceneTextureId::Roughness);
+    }
+    for ch in "viewmode VisualizeBuffer".chars() {
+        e.character(ch);
+    }
+    assert!(e.search_key(13));
+    assert_eq!(
+        e.view(1920, 1080).mode,
+        ue_engine::EViewModeIndex::VisualizeBuffer
+    );
     for c in "show grid".chars() {
         e.character(c);
     }

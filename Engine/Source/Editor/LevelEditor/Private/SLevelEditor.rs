@@ -75,6 +75,7 @@ pub enum Action {
     GameView,
     ToggleRealtime,
     ViewMode(ue_engine::EViewModeIndex),
+    VisualizeBuffer(ue_engine::ESceneTextureId),
     Widget(EWidgetMode),
     LocalAxes,
     ToggleGridAlignment,
@@ -545,6 +546,7 @@ impl SLevelEditor {
             last_mesh_edges: self.camera.last_mesh_edges,
             alignment: self.camera.alignment,
             mode: self.camera.mode,
+            buffer: self.camera.buffer,
             speed: self.camera.speed,
             widget: self.camera.widget,
             fixed_exposure: self.camera.fixed_exposure,
@@ -1203,6 +1205,10 @@ impl SLevelEditor {
             Action::ResetView => self.reset_view(),
             Action::Grid => self.camera.grid = !self.camera.grid,
             Action::ViewMode(mode) => self.camera.mode = mode,
+            Action::VisualizeBuffer(channel) => {
+                self.camera.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
+                self.camera.buffer = channel;
+            }
             Action::SpeedSlider(_) => self.menu = open,
             Action::SpeedReset => {
                 self.camera.speed = Default::default();
@@ -1498,6 +1504,14 @@ impl SLevelEditor {
     /// Request another scene frame only while the viewport can present it.
     pub fn realtime(&self) -> bool {
         self.camera.realtime
+    }
+
+    /// Scrub EV100 in tenths of a stop and switch to fixed exposure on movement.
+    pub fn adjust_exposure(&mut self, dx: i32) {
+        if dx != 0 {
+            self.camera.fixed_exposure = true;
+            self.camera.ev100 = (self.camera.ev100 + dx as f32 * 0.1).clamp(-10., 20.);
+        }
     }
 
     /// Apply bounded spin-box motion to the horizontal perspective angle.
@@ -1826,6 +1840,22 @@ impl SLevelEditor {
         let lower = command.to_ascii_lowercase();
         let words: Vec<_> = lower.split_whitespace().collect();
         let action = match words.as_slice() {
+            ["viewmode", "visualizebuffer"] => Action::ViewMode(EViewModeIndex::VisualizeBuffer),
+            ["r.buffervisualizationtarget", name] => {
+                use ue_engine::ESceneTextureId as Channel;
+                self.camera.buffer = match *name {
+                    "basecolor" => Channel::BaseColor,
+                    "worldnormal" => Channel::WorldNormal,
+                    "metallic" => Channel::Metallic,
+                    "roughness" => Channel::Roughness,
+                    _ => {
+                        tracing::warn!(target:"Cmd","Unavailable buffer: {name}");
+                        return;
+                    }
+                };
+                tracing::info!(target:"Cmd","{command}");
+                return;
+            }
             ["viewmode", "lit"] => Action::ViewMode(EViewModeIndex::Lit),
             ["viewmode", "unlit"] => Action::ViewMode(EViewModeIndex::Unlit),
             ["viewmode", "lightingonly"] => Action::ViewMode(EViewModeIndex::LightingOnly),

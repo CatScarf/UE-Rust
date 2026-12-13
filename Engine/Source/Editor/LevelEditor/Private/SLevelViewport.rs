@@ -78,6 +78,7 @@ pub struct Camera {
     pub grid: bool,
     pub alignment: super::grid_alignment::UGridAlignmentSubsystem,
     pub mode: ue_engine::EViewModeIndex,
+    pub buffer: ue_engine::ESceneTextureId,
     pub mesh_edges: bool,
 }
 
@@ -107,6 +108,7 @@ impl Default for Camera {
             alignment: Default::default(),
             mode: Default::default(),
             mesh_edges: false,
+            buffer: Default::default(),
         }
     }
 }
@@ -148,6 +150,7 @@ impl Camera {
         view.grid_transform = self.alignment.offset();
         view.grid_size = self.widget.increments[0];
         view.mode = self.mode;
+        view.buffer = self.buffer;
         view.mesh_edges = self.mesh_edges;
         view.selected = selected.filter(|_| !self.game_view);
         view

@@ -275,10 +275,10 @@ impl FSceneRenderer {
                     0.
                 };
                 data.push(m.base_color, m.roughness);
-                data.push([m.metallic, address, 0.], 1.);
+                data.push([m.metallic, address, view.buffer as u32 as f32], 1.);
             } else {
                 data.push([0.; 3], 0.);
-                data.push([0.; 3], 0.);
+                data.push([0., 0., view.buffer as u32 as f32], 0.);
             }
             offset += rows;
         }

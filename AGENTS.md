@@ -73,4 +73,4 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
   - Commit and push verified incremental progress roughly every 20 minutes during active development.
   - Initial reference-environment setup and initial toolchain/baseline compilation are excluded from this cadence.
   - **Quality Gate**: Never commit broken builds, formatting errors, Clippy warnings, or failing tests just to meet the 20-minute window. Break large tasks into small, compilable, test-passing increments.
-  - Update `docs/PARITY.md` (and `docs/MAPPING.md` / `docs/DEVIATIONS.md` when applicable) alongside relevant commits.
+  - Update `docs/PARITY.md` (and `docs/MAPPING.md` / `docs/DEVIATIONS.md` when applicable) alongside relevant commits, and update the progress table in `README.md` whenever module progress changes.

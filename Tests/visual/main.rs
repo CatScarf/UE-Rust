@@ -685,33 +685,50 @@ fn thumbnail() -> Result<(), String> {
     }
     let mut mask = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut mask, 2, 1);
+        let mut encoder = png::Encoder::new(&mut mask, 4, 1);
         encoder.set_color(png::ColorType::Rgba);
         let mut writer = encoder
             .write_header()
             .map_err(|e| format!("Mask header: {e}"))?;
         writer
-            .write_image_data(&[255, 255, 255, 127, 255, 255, 255, 128])
+            .write_image_data(&[
+                255, 255, 255, 0, 255, 255, 255, 1, 255, 255, 255, 127, 255, 255, 255, 128,
+            ])
             .map_err(|e| format!("Mask coverage: {e}"))?;
         writer.finish().map_err(|e| format!("Finish mask: {e}"))?;
     }
-    let mut masked = slate_core::FSlateWindowElementList::new(2, 1);
-    masked.viewport(masked.bounds);
+    let mut masked = slate::SCanvas::new(4, 1, slate_core::Point { x: 0, y: 0 });
+    masked.hit(masked.draw.bounds, 1);
+    masked.draw.viewport(masked.draw.bounds);
     masked.sprite(
-        masked.bounds,
+        masked.draw.bounds,
         std::sync::Arc::new(slate_core::FObjectThumbnail {
-            width: 2,
+            width: 4,
             height: 1,
             jpeg: false,
             swap_red_blue: false,
             compressed: mask,
         }),
+        2,
     );
     assert_eq!(
         renderer
-            .draw(&masked)
+            .draw(&masked.draw)
             .map_err(|e| format!("Mask test: {e}"))?,
-        &[0, 0, 0, 0, 255, 255, 255, 255]
+        &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]
+    );
+    for (x, expected) in [(0, 1), (1, 2), (2, 2), (3, 2)] {
+        let pixel = slate_core::Point { x, y: 0 };
+        assert_eq!(
+            masked.hit_test(pixel, |rect, source| renderer
+                .sprite_hit(rect, source, pixel)),
+            Some(expected)
+        );
+    }
+    masked.hit(masked.draw.bounds, 3);
+    assert_eq!(
+        masked.hit_test(slate_core::Point { x: 0, y: 0 }, |_, _| false),
+        Some(3)
     );
     let mut sprites = slate_core::FSlateWindowElementList::new(4, 1);
     sprites.sprite(slate_core::Rect::new(0, 0, 1, 1), swapped.clone());

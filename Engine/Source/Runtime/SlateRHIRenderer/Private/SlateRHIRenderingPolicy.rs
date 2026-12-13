@@ -2,12 +2,46 @@ use super::CachedImage;
 use image_wrapper::FImage;
 use ue_core::color::FLinearColor;
 
+impl super::FSlateRHIRenderer {
+    /// Sample the hit-proxy shader's lower alpha threshold at the actual physical pixel.
+    pub fn sprite_hit(
+        &self,
+        r: super::Rect,
+        source: &super::Arc<slate_core::FObjectThumbnail>,
+        point: super::Point,
+    ) -> bool {
+        if !r.contains(point) {
+            return false;
+        }
+        let Some(image) = self
+            .images
+            .iter()
+            .find(|c| super::Arc::ptr_eq(&c.source, source))
+        else {
+            return false;
+        };
+        let uv = [
+            ((point.x - r.min.x) as f32 + 0.5) / r.width() as f32,
+            ((point.y - r.min.y) as f32 + 0.5) / r.height() as f32,
+        ];
+        let lod = image
+            .footprint(r.width(), r.height())
+            .max(1.)
+            .log2()
+            .min(image.mips.len() as f32);
+        image.filtered(uv, lod)[3] >= 1. / 255.
+    }
+}
+
 impl CachedImage {
+    /// Compute the source texel span of one output pixel.
+    fn footprint(&self, width: i32, height: i32) -> f32 {
+        (self.image.width as f32 / width as f32).max(self.image.height as f32 / height as f32)
+    }
     /// Cache the filtered tail only for scene sprites that use a mip sampler.
     pub(super) fn sprite_lod(&mut self, width: i32, height: i32) -> Result<f32, String> {
         let source = &self.image;
-        let footprint =
-            (source.width as f32 / width as f32).max(source.height as f32 / height as f32);
+        let footprint = self.footprint(width, height);
         if footprint <= 1. {
             return Ok(0.);
         }
@@ -33,7 +67,7 @@ impl CachedImage {
     }
 
     /// Filter between adjacent texture levels before applying the billboard opacity mask.
-    pub(super) fn sprite(&self, uv: [f32; 2], lod: f32) -> Option<[u8; 4]> {
+    fn filtered(&self, uv: [f32; 2], lod: f32) -> [f32; 4] {
         let level = lod as usize;
         let image = if level == 0 {
             &self.image
@@ -45,6 +79,12 @@ impl CachedImage {
             let other = Self::bilinear(&self.mips[level], uv);
             pixel = Self::lerp(pixel, other, lod.fract());
         }
+        pixel
+    }
+
+    /// Resolve the opaque scene pass with the default billboard cutoff.
+    pub(super) fn sprite(&self, uv: [f32; 2], lod: f32) -> Option<[u8; 4]> {
+        let mut pixel = self.filtered(uv, lod);
         if pixel[3] < 0.5 {
             return None;
         }

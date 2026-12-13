@@ -103,6 +103,13 @@ struct EditorWindow {
 }
 
 impl EditorWindow {
+    /// Resolve overlay commands against the last rendered sprite resources.
+    fn hit_test(&self, physical: Point) -> Option<Action> {
+        self.canvas.hit_test(physical, |r, image| {
+            self.renderer.sprite_hit(r, image, physical)
+        })
+    }
+
     /// Load a project with its layout, mounted content and scene preferences.
     fn load_level(window: &FWindowsWindow, options: &Options) -> Result<SLevelEditor, String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
@@ -400,7 +407,7 @@ impl EditorWindow {
                     let in_view = if self.editor.preview && !self.editor.immersive() {
                         b.contains(self.pointer)
                     } else {
-                        self.canvas.at(self.pointer) == Some(Action::Orbit)
+                        self.hit_test(Point { x, y }) == Some(Action::Orbit)
                     };
                     if in_view {
                         self.editor.focus_viewport(b, self.pointer);
@@ -422,9 +429,10 @@ impl EditorWindow {
             }
             Event::Button(..) if self.navigation.is_some() => {}
             Event::Button(true, x, y, modifiers) => {
-                let Point { x, y } = transform.local(Point { x, y });
+                let physical = Point { x, y };
+                let Point { x, y } = transform.local(physical);
                 self.pointer = Point { x, y };
-                let pressed = self.canvas.at(self.pointer);
+                let pressed = self.hit_test(physical);
                 let text = pressed.filter(|&action| {
                     self.editor
                         .place_cursor(&self.canvas, action, x, modifiers.shift)
@@ -449,7 +457,7 @@ impl EditorWindow {
                 self.canvas =
                     self.editor
                         .paint_scaled(b.width(), b.height(), self.pointer, transform);
-                let action = text.or(popup).or_else(|| self.canvas.at(self.pointer));
+                let action = text.or(popup).or_else(|| self.hit_test(physical));
                 if text.is_some()
                     || matches!(
                         action,

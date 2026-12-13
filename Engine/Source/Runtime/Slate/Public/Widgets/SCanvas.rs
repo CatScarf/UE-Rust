@@ -70,11 +70,18 @@ impl SComplexGradient<'_> {
     }
 }
 
+struct FSpriteHitProxy {
+    index: usize,
+    bounds: Rect,
+    source: std::sync::Arc<slate_core::FObjectThumbnail>,
+}
+
 pub struct SCanvas<A> {
     pub draw: FSlateWindowElementList,
     pub pointer: Point,
     pub transform: slate_core::FSlateLayoutTransform,
     hits: Vec<(Rect, A)>,
+    sprites: Vec<FSpriteHitProxy>,
     edit_runs: Vec<(A, i32, slate_core::font::FSlateFontInfo)>,
 }
 
@@ -86,6 +93,7 @@ impl<A: Copy> SCanvas<A> {
             pointer,
             transform: slate_core::FSlateLayoutTransform::IDENTITY,
             hits: Vec::new(),
+            sprites: Vec::new(),
             edit_runs: Vec::new(),
         }
     }
@@ -145,6 +153,46 @@ impl<A: Copy> SCanvas<A> {
     pub fn hit(&mut self, mut rect: Rect, action: A) {
         rect.clip(self.draw.clip);
         self.hits.push((rect, action));
+    }
+
+    /// Retain the unclipped billboard extent for texture-coordinate hit testing.
+    pub fn sprite(
+        &mut self,
+        bounds: Rect,
+        source: std::sync::Arc<slate_core::FObjectThumbnail>,
+        action: A,
+    ) {
+        self.draw.sprite(bounds, source.clone());
+        self.sprites.push(FSpriteHitProxy {
+            index: self.hits.len(),
+            bounds,
+            source,
+        });
+        self.hit(bounds, action);
+    }
+
+    /// Walk the hit grid until the pointer reaches an opaque sprite or an ordinary widget.
+    pub fn hit_test(
+        &self,
+        physical: Point,
+        mut accepts: impl FnMut(Rect, &std::sync::Arc<slate_core::FObjectThumbnail>) -> bool,
+    ) -> Option<A> {
+        let point = self.transform.local(physical);
+        self.hits
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, (bounds, action))| {
+                if !bounds.contains(point) {
+                    return None;
+                }
+                if let Some(sprite) = self.sprites.iter().find(|s| s.index == index)
+                    && !accepts(self.transform.rect(sprite.bounds), &sprite.source)
+                {
+                    return None;
+                }
+                Some(*action)
+            })
     }
 
     /// Resolve the topmost interactive widget in reverse paint order.

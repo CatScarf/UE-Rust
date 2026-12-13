@@ -1,0 +1,17 @@
+[package]
+name = "slate"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Public/Widgets/SCanvas.rs"
+test = false
+doctest = false
+
+[dependencies]
+slate-core = { path = "../SlateCore" }
+
+[lints]
+workspace = true

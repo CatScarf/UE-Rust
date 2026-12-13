@@ -1,0 +1,18 @@
+[package]
+name = "ue-engine"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Classes/Engine/World.rs"
+test = false
+doctest = false
+
+
+[dependencies]
+core-uobject = { path = "../CoreUObject" }
+
+[lints]
+workspace = true

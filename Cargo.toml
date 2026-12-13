@@ -1,0 +1,31 @@
+[workspace]
+members = [
+    "Engine/Source/Programs/UnrealBuildTool",
+    "Tests",
+    "Engine/Source/Runtime/Core",
+    "Engine/Source/Runtime/ApplicationCore",
+    "Engine/Source/Runtime/RHI",
+    "Engine/Source/Runtime/SlateCore",
+    "Engine/Source/Runtime/Slate",
+    "Engine/Source/Runtime/SlateRHIRenderer",
+    "Engine/Source/Runtime/Engine",
+    "Engine/Source/Editor/LevelEditor",
+    "Engine/Source/Editor/UnrealEd",
+    "Engine/Source/Editor/SceneOutliner",
+    "Engine/Source/Editor/PropertyEditor",
+    "Engine/Source/Editor/ContentBrowser",
+    "Engine/Source/Runtime/CoreUObject",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+todo = "deny"
+unimplemented = "deny"

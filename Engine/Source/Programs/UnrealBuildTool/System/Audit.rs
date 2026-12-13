@@ -1,0 +1,70 @@
+use crate::Outcome;
+use std::{fs, path::Path};
+
+/// Check independent tests and localized safety annotations.
+pub fn source(text: &str, engine: bool) -> Outcome<()> {
+    let mut previous = "";
+    let mut before = "";
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        let compact = line.split_whitespace().collect::<String>();
+        if engine && (compact.starts_with("#[test]") || compact.starts_with("#[cfg(test)]")) {
+            return Err(format!("Test inside Engine at line {}", i + 1));
+        }
+        if line.starts_with("unsafe ")
+            && !(previous.starts_with("// SAFETY: ") && before == "#[allow(unsafe_code)]")
+        {
+            return Err(format!(
+                "Missing local safety justification at line {}",
+                i + 1
+            ));
+        }
+        before = previous;
+        previous = line;
+    }
+    Ok(())
+}
+
+/// Count nested sources up to the next package boundary.
+fn scan(dir: &Path, engine: bool) -> Outcome<usize> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read {}: {e}", dir.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Failed to enumerate {}: {e}", dir.display()))?;
+    let package = dir.join("Cargo.toml").is_file();
+    if engine && (dir.ends_with("tests") || dir.ends_with("Tests")) {
+        return Err(format!("Test directory inside Engine: {}", dir.display()));
+    }
+    let mut count = 0;
+    for entry in entries {
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("Failed to inspect {}: {e}", path.display()))?;
+        if kind.is_symlink() {
+            return Err(format!("Unexpected symlink {}", path.display()));
+        }
+        if kind.is_dir() {
+            count += scan(&path, engine)
+                .map_err(|e| format!("Failed to audit {}: {e}", path.display()))?;
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            let text = fs::read_to_string(&path)
+                .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+            source(&text, engine).map_err(|e| format!("{}: {e}", path.display()))?;
+            count += 1;
+        }
+    }
+    Ok(if package { 0 } else { count })
+}
+
+/// Keep all engine and test sources inside auditable packages.
+pub fn workspace(root: &Path) -> Outcome<()> {
+    for name in ["Engine", "Tests"] {
+        let count = scan(&root.join(name), name == "Engine")
+            .map_err(|e| format!("{name} audit failed: {e}"))?;
+        if count != 0 {
+            return Err(format!("{count} sources outside crates in {name}"));
+        }
+    }
+    Ok(())
+}

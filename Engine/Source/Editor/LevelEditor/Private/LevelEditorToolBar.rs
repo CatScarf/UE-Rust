@@ -1,0 +1,198 @@
+use super::{Action, Canvas, SLevelEditor};
+use slate::{ACCENT, FG, HEADER, MUTED, PANEL, RECESSED};
+use slate_core::Rect;
+
+const MENUS: [(&str, i32); 6] = [
+    ("File", 48),
+    ("Edit", 97),
+    ("Window", 147),
+    ("Tools", 222),
+    ("Build", 281),
+    ("Select", 335),
+];
+
+impl SLevelEditor {
+    /// Lay out the native caption controls and docked level tab.
+    pub(super) fn toolbar(&self, ui: &mut Canvas, w: i32, right: i32) {
+        ui.hit(Rect::new(0, 0, w, 55), Action::DragWindow);
+        ui.draw.fill(Rect::new(9, 8, 40, 39), HEADER);
+        ui.draw.text(17, 31, "R", 22, 0xf1f1f1);
+        for (i, (label, x)) in MENUS.iter().enumerate() {
+            let end = MENUS.get(i + 1).map_or(*x + 64, |(_, v)| *v);
+            ui.button(
+                Rect::new(*x, 0, end, 25),
+                label,
+                Action::Menu(i),
+                self.menu == Some(i),
+            );
+        }
+        ui.draw
+            .text(w - 303, 18, "UE-Rust    |    Unreal Editor", 13, MUTED);
+        for (i, (label, cmd)) in [
+            ("—", Action::Minimize),
+            ("□", Action::Maximize),
+            ("×", Action::Exit),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = w - 114 + i as i32 * 38;
+            ui.button(Rect::new(x, 0, x + 38, 26), label, cmd, false);
+        }
+        ui.draw.fill(Rect::new(48, 28, 282, 57), PANEL);
+        ui.draw.text(61, 49, "◆", 14, 0xe7a453);
+        ui.draw.text(87, 49, "Untitled", 14, 0xeeeeee);
+        ui.draw.fill(Rect::new(0, 56, w, 94), PANEL);
+        self.tools(ui, w);
+        self.viewport_bar(ui, right);
+    }
+
+    /// Expose object creation, editing, and preview actions.
+    fn tools(&self, ui: &mut Canvas, w: i32) {
+        let mut x = 8;
+        for (label, width, cmd) in [
+            ("+   Add   ▾", 97, Action::Menu(6)),
+            ("Content Drawer", 130, Action::Drawer),
+            ("Duplicate", 94, Action::Duplicate),
+            ("Delete", 74, Action::Remove),
+            ("Reset View", 104, Action::ResetView),
+        ] {
+            ui.button(Rect::new(x, 60, x + width, 90), label, cmd, false);
+            x += width + 3;
+            ui.draw.fill(Rect::new(x, 64, x + 1, 86), 0x424242);
+            x += 7;
+        }
+        let mid = (w / 2 - 47).max(x);
+        ui.draw.fill(Rect::new(mid, 60, mid + 110, 90), RECESSED);
+        ui.draw.text(mid + 9, 80, "▶", 15, 0x58d280);
+        ui.button(
+            Rect::new(mid + 27, 60, mid + 110, 90),
+            "Preview",
+            Action::Preview,
+            false,
+        );
+        ui.button(
+            Rect::new(w - 132, 60, w - 6, 90),
+            "Toggle Panels",
+            Action::Sidebar,
+            false,
+        );
+    }
+
+    /// Draw floating controls over the live viewport.
+    fn viewport_bar(&self, ui: &mut Canvas, right: i32) {
+        for (x, w, label, cmd) in [
+            (14, 110, "Perspective  ▾", Action::Menu(7)),
+            (
+                130,
+                73,
+                if self.camera.lit {
+                    "Lit   ▾"
+                } else {
+                    "Unlit   ▾"
+                },
+                Action::Lighting,
+            ),
+            (209, 85, "Show   ▾", Action::Menu(8)),
+            (
+                right - 105,
+                90,
+                if self.camera.grid {
+                    "Grid   On"
+                } else {
+                    "Grid   Off"
+                },
+                Action::Grid,
+            ),
+        ] {
+            ui.draw.fill(Rect::new(x, 108, x + w, 135), 0x262b30);
+            ui.button(Rect::new(x, 108, x + w, 135), label, cmd, false);
+        }
+    }
+
+    /// Route drop-down choices through the same editor command handlers.
+    pub(super) fn popup(&self, ui: &mut Canvas, n: usize) {
+        let (x, y) = match n {
+            6 => (8, 90),
+            7 => (14, 136),
+            8 => (209, 136),
+            _ => (MENUS[n].1, 25),
+        };
+        let items: &[(&str, Action)] = match n {
+            0 => &[("New Level", Action::New), ("Exit", Action::Exit)],
+            1 => &[("Duplicate", Action::Duplicate), ("Delete", Action::Remove)],
+            2 => &[
+                ("Content Drawer", Action::Drawer),
+                ("Outliner and Details", Action::Sidebar),
+            ],
+            3 | 7 => &[
+                ("Reset Camera", Action::ResetView),
+                ("Full Viewport", Action::Preview),
+            ],
+            4 | 6 => &[
+                ("Add Cube", Action::Spawn(0)),
+                ("Add Column", Action::Spawn(1)),
+                ("Add Platform", Action::Spawn(2)),
+            ],
+            5 => &[],
+            _ => &[
+                ("Toggle Grid", Action::Grid),
+                ("Toggle Lighting", Action::Lighting),
+            ],
+        };
+        ui.hit(ui.draw.bounds, Action::Dismiss);
+        let rows = if n == 5 {
+            self.world.actors.len().max(1)
+        } else {
+            items.len()
+        };
+        ui.draw
+            .fill(Rect::new(x, y, x + 205, y + 8 + rows as i32 * 27), 0x383838);
+        let mut add = |i: usize, label: &str, cmd| {
+            let top = y + 4 + i as i32 * 27;
+            ui.button(Rect::new(x + 4, top, x + 201, top + 27), label, cmd, false);
+        };
+        if n == 5 {
+            for (i, a) in self.world.actors.iter().enumerate() {
+                add(i, &a.label, Action::Select(i));
+            }
+        } else {
+            for (i, (name, cmd)) in items.iter().enumerate() {
+                add(i, name, *cmd);
+            }
+        }
+    }
+
+    /// Report actual backend and selection state in the lower status strip.
+    pub(super) fn status(&self, ui: &mut Canvas, w: i32, y: i32) {
+        ui.draw.fill(Rect::new(0, y, w, y + 30), PANEL);
+        ui.draw.fill(Rect::new(4, y + 3, 167, y + 27), RECESSED);
+        ui.draw.text(13, y + 20, "▣", 15, ACCENT);
+        ui.button(
+            Rect::new(30, y + 2, 167, y + 28),
+            "Content Drawer",
+            Action::Drawer,
+            false,
+        );
+        ui.draw.text(
+            184,
+            y + 20,
+            "Drag to orbit    •    Wheel to zoom    •    Delete to remove",
+            13,
+            MUTED,
+        );
+        let selection = self
+            .selected
+            .map_or("None", |i| self.world.actors[i].label.as_str());
+        ui.draw.text(
+            w - 257,
+            y + 20,
+            format!(
+                "Selected: {selection}     |     {} actors",
+                self.world.actors.len()
+            ),
+            13,
+            FG,
+        );
+    }
+}

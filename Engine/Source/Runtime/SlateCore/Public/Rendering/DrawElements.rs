@@ -1,0 +1,62 @@
+pub use ue_core::{FIntPoint as Point, FIntRect as Rect};
+
+pub type Color = u32;
+
+pub enum FSlateDrawElement {
+    Box(Rect, Color),
+    Line(Point, Point, Color),
+    Text(Point, String, u16, Color),
+    Triangle([Point; 3], Color),
+}
+
+pub struct FSlateWindowElementList {
+    pub elements: Vec<(Rect, FSlateDrawElement)>,
+    pub bounds: Rect,
+    pub clip: Rect,
+}
+
+impl FSlateWindowElementList {
+    /// Start an empty display list in physical client coordinates.
+    pub fn new(width: i32, height: i32) -> Self {
+        let bounds = Rect::new(0, 0, width, height);
+        Self {
+            elements: Vec::new(),
+            bounds,
+            clip: bounds,
+        }
+    }
+
+    /// Intersect a local clipping zone with the client area.
+    pub fn set_clip(&mut self, mut rect: Rect) {
+        rect.clip(self.bounds);
+        self.clip = rect;
+    }
+
+    /// Append a solid rectangular brush.
+    pub fn fill(&mut self, rect: Rect, color: Color) {
+        self.elements
+            .push((self.clip, FSlateDrawElement::Box(rect, color)));
+    }
+
+    /// Append a single text run positioned by its baseline.
+    pub fn text(&mut self, x: i32, y: i32, text: impl Into<String>, size: u16, color: Color) {
+        self.elements.push((
+            self.clip,
+            FSlateDrawElement::Text(Point { x, y }, text.into(), size, color),
+        ));
+    }
+
+    /// Append a one-pixel line segment.
+    pub fn line(&mut self, x: i32, y: i32, u: i32, v: i32, color: Color) {
+        self.elements.push((
+            self.clip,
+            FSlateDrawElement::Line(Point { x, y }, Point { x: u, y: v }, color),
+        ));
+    }
+
+    /// Append a filled screen-space triangle.
+    pub fn triangle(&mut self, points: [Point; 3], color: Color) {
+        self.elements
+            .push((self.clip, FSlateDrawElement::Triangle(points, color)));
+    }
+}

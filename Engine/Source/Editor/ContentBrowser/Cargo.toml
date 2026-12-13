@@ -1,0 +1,18 @@
+[package]
+name = "content-browser"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SContentBrowser.rs"
+test = false
+doctest = false
+
+[dependencies]
+slate-core = { path = "../../Runtime/SlateCore" }
+slate = { path = "../../Runtime/Slate" }
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "property-editor"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SDetailsView.rs"
+test = false
+doctest = false
+
+[dependencies]
+slate-core = { path = "../../Runtime/SlateCore" }
+slate = { path = "../../Runtime/Slate" }
+ue-engine = { path = "../../Runtime/Engine" }
+
+[lints]
+workspace = true

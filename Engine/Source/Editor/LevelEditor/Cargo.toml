@@ -1,0 +1,22 @@
+[package]
+name = "level-editor"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SLevelEditor.rs"
+test = false
+doctest = false
+
+[dependencies]
+scene-outliner = { path = "../SceneOutliner" }
+property-editor = { path = "../PropertyEditor" }
+content-browser = { path = "../ContentBrowser" }
+ue-engine = { path = "../../Runtime/Engine" }
+slate-core = { path = "../../Runtime/SlateCore" }
+slate = { path = "../../Runtime/Slate" }
+
+[lints]
+workspace = true

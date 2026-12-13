@@ -1,0 +1,20 @@
+[package]
+name = "slate-rhi-renderer"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SlateRHIRenderer.rs"
+test = false
+doctest = false
+
+[dependencies]
+slate-core = { path = "../SlateCore" }
+rhi = { path = "../RHI" }
+fontdue = "0.9"
+png = "0.18"
+
+[lints]
+workspace = true

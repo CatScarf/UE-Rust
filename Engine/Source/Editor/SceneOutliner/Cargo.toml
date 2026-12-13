@@ -1,0 +1,19 @@
+[package]
+name = "scene-outliner"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SSceneOutliner.rs"
+test = false
+doctest = false
+
+[dependencies]
+slate-core = { path = "../../Runtime/SlateCore" }
+slate = { path = "../../Runtime/Slate" }
+ue-engine = { path = "../../Runtime/Engine" }
+
+[lints]
+workspace = true

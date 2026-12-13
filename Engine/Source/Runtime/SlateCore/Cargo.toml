@@ -1,0 +1,17 @@
+[package]
+name = "slate-core"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Public/Rendering/DrawElements.rs"
+test = false
+doctest = false
+
+[dependencies]
+ue-core = { path = "../Core" }
+
+[lints]
+workspace = true

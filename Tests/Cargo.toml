@@ -1,0 +1,33 @@
+[package]
+name = "ue-tests"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[dependencies]
+ue-core = { path = "../Engine/Source/Runtime/Core" }
+level-editor = { path = "../Engine/Source/Editor/LevelEditor" }
+ubt = { path = "../Engine/Source/Programs/UnrealBuildTool" }
+
+[[test]]
+name = "unit"
+path = "unit/main.rs"
+harness = false
+
+[[test]]
+name = "integration"
+path = "integration/main.rs"
+harness = false
+
+[[test]]
+name = "visual"
+path = "visual/main.rs"
+harness = false
+required-features = ["visual"]
+
+[features]
+visual = []
+
+[lints]
+workspace = true

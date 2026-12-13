@@ -1,0 +1,161 @@
+use std::path::PathBuf;
+
+#[path = "../System/Audit.rs"]
+pub mod audit;
+#[path = "BuildMode.rs"]
+mod build;
+#[path = "TestMode.rs"]
+pub mod test_mode;
+#[path = "VisualDiff.rs"]
+pub mod visual;
+
+#[path = "UnrealHeaderToolMode.rs"]
+pub mod header;
+
+pub type Outcome<T> = Result<T, String>;
+
+const USAGE: &str = "cargo ubt build [--release] [--target all|editor|runtime]
+cargo ubt test [--unit|--integration|--visual]
+cargo ubt verify
+cargo ubt launch editor|runtime [--release] [-- ARGS...]
+cargo ubt codegen
+cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
+cargo ubt fmt";
+
+#[derive(Debug, PartialEq)]
+pub enum Mode {
+    Build {
+        target: Target,
+        release: bool,
+    },
+    Test(Suite),
+    Launch {
+        target: Target,
+        release: bool,
+        args: Vec<String>,
+    },
+    Codegen,
+    Visual(Vec<String>),
+    Verify,
+    Format,
+    Help,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Suite {
+    Fast,
+    Unit,
+    Integration,
+    Visual,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Target {
+    All,
+    Editor,
+    Runtime,
+}
+
+impl Target {
+    /// Resolve a logical target without accepting arbitrary Cargo switches.
+    fn parse(value: &str) -> Outcome<Self> {
+        match value {
+            "editor" => Ok(Self::Editor),
+            "runtime" => Ok(Self::Runtime),
+            "all" => Ok(Self::All),
+            _ => Err(format!("Unknown target {value}")),
+        }
+    }
+}
+
+impl Mode {
+    /// Validate a complete command line before starting Cargo or reading files.
+    pub fn parse(args: &[String]) -> Outcome<Self> {
+        let words: Vec<_> = args.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            [] | ["--help" | "-h" | "help"] => Ok(Self::Help),
+            ["build", options @ ..] => {
+                Self::build_options(options).map_err(|e| format!("Invalid build options: {e}"))
+            }
+            ["test"] => Ok(Self::Test(Suite::Fast)),
+            ["test", "--unit"] => Ok(Self::Test(Suite::Unit)),
+            ["test", "--integration"] => Ok(Self::Test(Suite::Integration)),
+            ["test", "--visual"] => Ok(Self::Test(Suite::Visual)),
+            ["verify"] => Ok(Self::Verify),
+            ["fmt"] => Ok(Self::Format),
+            ["codegen"] => Ok(Self::Codegen),
+            ["visual-diff", _, _] | ["visual-diff", _, _, _] => {
+                Ok(Self::Visual(args[1..].to_vec()))
+            }
+            ["launch", name, options @ ..] => {
+                let target =
+                    Target::parse(name).map_err(|e| format!("Invalid launch target: {e}"))?;
+                let release = options.first() == Some(&"--release");
+                let args = match &options[usize::from(release)..] {
+                    [] => Vec::new(),
+                    ["--", rest @ ..] => rest.iter().map(|s| s.to_string()).collect(),
+                    _ => return Err(format!("Expected -- before application arguments\n{USAGE}")),
+                };
+                if target == Target::All {
+                    return Err("Launch requires one executable".into());
+                }
+                Ok(Self::Launch {
+                    target,
+                    release,
+                    args,
+                })
+            }
+            _ => Err(format!("Invalid command: {}\n{USAGE}", args.join(" "))),
+        }
+    }
+
+    /// Accept each build option once in either order.
+    fn build_options(mut words: &[&str]) -> Outcome<Self> {
+        let mut release = false;
+        let mut target = None;
+        while !words.is_empty() {
+            words = match words {
+                ["--release", rest @ ..] if !release => {
+                    release = true;
+                    rest
+                }
+                ["--target", name, rest @ ..] if target.is_none() => {
+                    target =
+                        Some(Target::parse(name).map_err(|e| format!("Invalid --target: {e}"))?);
+                    rest
+                }
+                _ => return Err(format!("Unexpected or incomplete option {}", words[0])),
+            };
+        }
+        Ok(Self::Build {
+            target: target.unwrap_or(Target::All),
+            release,
+        })
+    }
+
+    /// Dispatch only validated operations to workspace tools.
+    pub fn run(self) -> Outcome<()> {
+        match self {
+            Self::Help => {
+                println!("{USAGE}");
+                Ok(())
+            }
+            Self::Build { target, release } => build::compile(target, release),
+            Self::Test(suite) => test_mode::run(suite),
+            Self::Verify => build::verify(),
+            Self::Format => build::cargo(&["fmt", "--all"]),
+            Self::Launch {
+                target,
+                release,
+                args,
+            } => build::launch(target, release, &args),
+            Self::Codegen => header::generate(&root()),
+            Self::Visual(paths) => visual::compare(&paths),
+        }
+    }
+}
+
+/// Locate the checkout independently of the invoking working directory.
+pub fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..")
+}

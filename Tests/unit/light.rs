@@ -85,6 +85,33 @@ pub fn component() {
         panic!("Valid sky rejected")
     };
     assert!(!sky.visible);
+    let Ok(mut light) = ue_engine::sky_light::USkyLightComponent::from_fields(&[], 0) else {
+        panic!("Sky light unavailable");
+    };
+    let mut camera = ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 64, 64), 0., 0., 1.);
+    camera.origin = [0.; 3];
+    let mut state = renderer::sky_atmosphere::FSkyAtmosphereViewState::default();
+    let proxy = renderer::sky_atmosphere::FSkyAtmosphereSceneProxy {
+        sky: &sky,
+        sun: &sun,
+    };
+    let initial = state.update(&proxy, &camera, 3, Some((&light, 0.)));
+    assert!(!initial.reused_view && !initial.reused_capture);
+    let first = initial.table.bytes().to_vec();
+    camera.origin[2] = 100.;
+    let nearby = state.update(&proxy, &camera, 3, Some((&light, 0.)));
+    assert!(nearby.reused_view && nearby.reused_capture);
+    assert_eq!(nearby.table.bytes(), first);
+    camera.origin[2] = 101.;
+    let moved = state.update(&proxy, &camera, 3, Some((&light, 0.)));
+    assert!(!moved.reused_view && moved.reused_capture);
+    assert_ne!(moved.table.bytes(), first);
+    light.intensity += 1.;
+    let relit = state.update(&proxy, &camera, 3, Some((&light, 0.)));
+    assert!(relit.reused_view && !relit.reused_capture);
+    let inactive = state.update(&proxy, &camera, 2, Some((&light, 0.)));
+    assert!(!inactive.reused_view && !inactive.reused_capture);
+    assert_eq!(inactive.irradiance.coefficients, [[0.; 3]; 9]);
     assert_eq!(sky.rayleigh[2], 0.5);
     assert!(sky.rayleigh[0] < sky.rayleigh[1]);
     assert!(

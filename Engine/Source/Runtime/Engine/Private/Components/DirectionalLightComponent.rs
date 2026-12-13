@@ -2,7 +2,7 @@ use core_uobject::property::FPropertyTag;
 use ue_core::color::FLinearColor;
 use ue_core::transform::FQuat;
 
-#[derive(Clone, Debug, core_uobject_macros::UClass)]
+#[derive(Clone, Debug, PartialEq, core_uobject_macros::UClass)]
 pub struct UDirectionalLightComponent {
     pub owner: usize,
     pub direction: [f32; 3],

@@ -1,6 +1,6 @@
 use core_uobject::property::FPropertyTag;
 
-#[derive(Clone, Debug, core_uobject_macros::UClass)]
+#[derive(Clone, Debug, PartialEq, core_uobject_macros::UClass)]
 pub struct USkyAtmosphereComponent {
     pub owner: usize,
     pub visible: bool,

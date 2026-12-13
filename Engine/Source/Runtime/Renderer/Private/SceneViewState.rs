@@ -19,12 +19,18 @@ struct History {
 
 #[derive(Default)]
 pub struct FSceneViewState {
+    pub culling: FInstanceCullingHistory,
+    pub atmosphere: crate::sky_atmosphere::FSkyAtmosphereViewState,
+}
+
+#[derive(Default)]
+pub struct FInstanceCullingHistory {
     previous: Option<History>,
 }
 
-impl FSceneViewState {
+impl FInstanceCullingHistory {
     /// Reuse masks only when camera, ordered visible bounds and shadow directions still match.
-    pub fn culling(
+    pub fn update(
         &mut self,
         view: &FSceneView,
         size: (u32, u32),

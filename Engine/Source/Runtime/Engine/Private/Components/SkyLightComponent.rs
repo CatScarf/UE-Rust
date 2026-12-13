@@ -2,7 +2,7 @@ use core_uobject::property::FPropertyTag;
 use ue_core::color::FLinearColor;
 pub use ue_core::sh_math::FSHVectorRGB3;
 
-#[derive(Clone, Debug, core_uobject_macros::UClass)]
+#[derive(Clone, Debug, PartialEq, core_uobject_macros::UClass)]
 pub struct USkyLightComponent {
     pub owner: usize,
     pub visible: bool,

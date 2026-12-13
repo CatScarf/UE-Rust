@@ -4,7 +4,7 @@ pub mod ray_tracing_instance_culling;
 pub mod scene_view_state;
 use scene_view_state::FSceneViewState;
 #[path = "SkyAtmosphereRendering.rs"]
-mod sky_atmosphere;
+pub mod sky_atmosphere;
 use render_core::{FShaderParameters, vertex::FVertexFactory};
 use rhi::{FDynamicRHI, FRHIFrame};
 use sky_atmosphere::FSkyAtmosphereSceneProxy;
@@ -104,7 +104,7 @@ impl FSceneRenderer {
         let film = response.film_table();
         let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
         let candidates: Vec<_> = visible.clone().map(|(_, actor)| actor).collect();
-        let (bins, reused) = state.culling(view, size, &candidates, lights);
+        let (bins, reused) = state.culling.update(view, size, &candidates, lights);
         timings.reused_culling += usize::from(reused);
         let mut offset = film.len()
             + bins.row_count()
@@ -179,9 +179,14 @@ impl FSceneRenderer {
                     .find(|m| m.sky_terms != 0)
             })
             .map_or(3, |m| m.sky_terms);
-        let ambient = atmosphere
-            .as_ref()
-            .map_or([0.; 3], |proxy| proxy.upload(data, view.origin[2], terms));
+        let (ambient, sh) = if let Some(proxy) = &atmosphere {
+            let result = state.atmosphere.update(proxy, view, terms, sky_light);
+            data.append_rows(result.table);
+            (result.ambient, result.irradiance)
+        } else {
+            state.atmosphere = Default::default();
+            ([0.; 3], ue_engine::sky_light::FSHVectorRGB3::default())
+        };
         if let Some((layer, z)) = fog {
             data.push(
                 [
@@ -198,10 +203,6 @@ impl FSceneRenderer {
             data.push([layer.end, 0., 0.], 0.);
         }
         if sh_rows > 0 {
-            let sh = match (atmosphere.as_ref(), sky_light) {
-                (Some(proxy), Some((light, z))) if terms & 1 != 0 => proxy.capture(light, z),
-                _ => ue_engine::sky_light::FSHVectorRGB3::default(),
-            };
             let mut capture = [0.; 9];
             if let Some((light, _)) = sky_light
                 && terms & 1 != 0

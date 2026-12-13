@@ -4,9 +4,102 @@ use ue_engine::{
     directional_light::UDirectionalLightComponent, sky_atmosphere::USkyAtmosphereComponent,
 };
 
-pub(super) struct FSkyAtmosphereSceneProxy<'a> {
+pub struct FSkyAtmosphereSceneProxy<'a> {
     pub sky: &'a USkyAtmosphereComponent,
     pub sun: &'a UDirectionalLightComponent,
+}
+
+#[derive(Default)]
+pub struct FSkyAtmosphereViewState {
+    view: Option<SkyView>,
+    capture: Option<(USkyLightComponent, f32, FSHVectorRGB3)>,
+}
+
+struct SkyView {
+    sky: USkyAtmosphereComponent,
+    sun: UDirectionalLightComponent,
+    terms: u8,
+    origin: [f32; 3],
+    basis: [[f32; 3]; 3],
+    table: FShaderParameters,
+    ambient: [f32; 3],
+}
+
+pub struct FSkyAtmosphereLUTs<'a> {
+    pub table: &'a FShaderParameters,
+    pub ambient: [f32; 3],
+    pub irradiance: FSHVectorRGB3,
+    pub reused_view: bool,
+    pub reused_capture: bool,
+}
+
+impl FSkyAtmosphereViewState {
+    /// Reuse view scattering near the original camera and invalidate the sky capture independently.
+    pub fn update(
+        &mut self,
+        proxy: &FSkyAtmosphereSceneProxy<'_>,
+        camera: &ue_engine::FSceneView,
+        terms: u8,
+        light: Option<(&USkyLightComponent, f32)>,
+    ) -> FSkyAtmosphereLUTs<'_> {
+        let basis = [camera.right, camera.up, camera.forward];
+        let same_medium = self.view.as_ref().is_some_and(|old| {
+            &old.sky == proxy.sky && &old.sun == proxy.sun && old.terms == terms
+        });
+        let reused_view = same_medium
+            && self.view.as_ref().is_some_and(|old| {
+                let distance = old
+                    .origin
+                    .iter()
+                    .zip(camera.origin)
+                    .map(|(a, b)| (a - b) * (a - b))
+                    .sum::<f32>();
+                distance <= 100. * 100.
+                    && old
+                        .basis
+                        .as_flattened()
+                        .iter()
+                        .zip(basis.as_flattened())
+                        .all(|(a, b)| (a - b).abs() <= 1e-3)
+            });
+        if !reused_view {
+            self.view = None;
+        }
+        let view = self.view.get_or_insert_with(|| {
+            let mut table = FShaderParameters::default();
+            let ambient = proxy.upload(&mut table, camera.origin[2], terms);
+            SkyView {
+                sky: proxy.sky.clone(),
+                sun: proxy.sun.clone(),
+                origin: camera.origin,
+                basis,
+                terms,
+                table,
+                ambient,
+            }
+        });
+        let light = light.filter(|_| terms & 1 != 0);
+        let reused_capture = same_medium
+            && self
+                .capture
+                .as_ref()
+                .is_some_and(|(old, z, _)| light == Some((old, *z)));
+        if !reused_capture {
+            self.capture = light.map(|(source, z)| (source.clone(), z, proxy.capture(source, z)));
+        }
+        let irradiance = self
+            .capture
+            .as_ref()
+            .map(|(_, _, sh)| sh.clone())
+            .unwrap_or_default();
+        FSkyAtmosphereLUTs {
+            table: &view.table,
+            ambient: view.ambient,
+            irradiance,
+            reused_view,
+            reused_capture,
+        }
+    }
 }
 
 impl FSkyAtmosphereSceneProxy<'_> {

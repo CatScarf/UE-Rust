@@ -67,14 +67,14 @@ pub fn run() {
     let reversed = masks(&view, &[&left, &right], std::slice::from_ref(&light));
     assert_eq!(reversed[16], 1);
     assert_eq!(reversed[20], 3);
-    let mut cache = renderer::scene_view_state::FSceneViewState::default();
+    let mut cache = renderer::scene_view_state::FInstanceCullingHistory::default();
     let mut check = |camera: &FSceneView,
                      size,
                      actors: &[&AActor],
                      light: &UDirectionalLightComponent,
                      expected| {
         let lights = std::slice::from_ref(light);
-        let (cached, reused) = cache.culling(camera, size, actors, lights);
+        let (cached, reused) = cache.update(camera, size, actors, lights);
         assert_eq!(reused, expected);
         let fresh = FRayTracingInstanceCulling::build(camera, size, actors, lights);
         let bytes = |bins: &FRayTracingInstanceCulling| {

@@ -34,6 +34,8 @@ pub struct SOutputLog {
     lines: VecDeque<String>,
     pub open: bool,
     pub input: slate::SSearchBox,
+    suggestions: Vec<&'static str>,
+    active: Option<usize>,
     history: VecDeque<String>,
     position: Option<usize>,
     draft: String,
@@ -89,14 +91,108 @@ impl SOutputLog {
         }
     }
 
+    /// Rebuild completions on edits, prioritizing command prefixes over substring matches.
+    pub fn suggest(&mut self, names: impl Iterator<Item = &'static str>) {
+        self.dismiss();
+        self.position = None;
+        let query = self.input.text().to_ascii_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        self.suggestions
+            .extend(names.filter(|s| s.to_ascii_lowercase().contains(&query)));
+        self.suggestions
+            .sort_by_key(|s| (!s.to_ascii_lowercase().starts_with(&query), *s));
+    }
+
+    /// Close the popup without discarding the current command.
+    pub fn dismiss(&mut self) {
+        self.suggestions.clear();
+        self.active = None;
+    }
+
+    /// Place the suggestion menu above the console and keep the active row in view.
+    pub fn paint_suggestions<A: Copy>(
+        &self,
+        ui: &mut slate::SCanvas<A>,
+        input: Rect,
+        choose: fn(&'static str) -> A,
+        focus: A,
+    ) {
+        if !self.input.focused || self.suggestions.is_empty() {
+            return;
+        }
+        use slate_core::font::FSlateFontInfo;
+        use slate_core::layout::FMargin;
+        let bounds = ui.draw.bounds;
+        let font = FSlateFontInfo::LOG;
+        let size = |s: &str| {
+            ui.transform
+                .measure(s, font)
+                .map_or((0, i32::from(font.pixels())), |m| (m.0, m.1))
+        };
+        let width = self
+            .suggestions
+            .iter()
+            .map(|s| size(s).0)
+            .max()
+            .unwrap_or_default()
+            .max(300)
+            .min((bounds.width() - 12).max(0));
+        let height = 250.min(input.min.y - bounds.min.y - 4);
+        let line = size("M").1.max(1);
+        if height < line || width == 0 {
+            return;
+        }
+        let x = input.min.x.min(bounds.max.x - width - 4);
+        let menu = Rect::new(x, input.min.y - height - 4, x + width + 4, input.min.y);
+        let inner = FMargin::symmetric(2, 2).inset(menu);
+        let visible = (height / line) as usize;
+        let first = (self.active.unwrap_or_default() + 1).saturating_sub(visible);
+        ui.draw.fill(menu, slate::PANEL);
+        ui.hit(menu, focus);
+        for (index, name) in self
+            .suggestions
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(visible)
+        {
+            let y = inner.min.y + line * (index - first) as i32;
+            let row = Rect::new(inner.min.x, y, inner.max.x, y + line);
+            ui.hit(row, choose(name));
+            if self.active == Some(index) {
+                ui.draw.fill(row, slate::ACCENT);
+            } else if row.contains(ui.pointer) {
+                ui.draw.fill(row, slate::HEADER);
+            }
+            ui.label(row, name, font, slate::FG);
+        }
+    }
+
     /// Route command editing keys and return completed commands to the owning editor.
     pub fn key(&mut self, key: usize) -> Option<String> {
         if !self.input.focused {
             return None;
         }
+        let count = self.suggestions.len();
         match key {
+            9 | 38 | 40 if count > 0 => {
+                let index = if key == 38 {
+                    self.active
+                        .unwrap_or_default()
+                        .checked_sub(1)
+                        .unwrap_or(count - 1)
+                } else {
+                    self.active.map_or(0, |i| (i + 1) % count)
+                };
+                self.active = Some(index);
+                self.input.set_text(self.suggestions[index]);
+            }
+            27 if count > 0 => self.dismiss(),
             38 | 40 => self.recall(key == 38),
             13 => {
+                self.dismiss();
                 let cmd = self.input.text().trim().to_string();
                 self.input.clear();
                 self.position = None;

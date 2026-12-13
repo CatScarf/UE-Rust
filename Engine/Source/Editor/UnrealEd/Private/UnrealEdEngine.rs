@@ -414,13 +414,19 @@ impl EditorWindow {
             Event::Button(true, x, y, modifiers) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
+                let popup = self
+                    .canvas
+                    .at(self.pointer)
+                    .filter(|a| matches!(a, Action::CompleteCommand(_) | Action::Console));
                 self.editor.blur();
                 let b = self.canvas.draw.bounds;
-                self.editor.focus_viewport(b, self.pointer);
+                if popup.is_none() {
+                    self.editor.focus_viewport(b, self.pointer);
+                }
                 self.canvas =
                     self.editor
                         .paint_scaled(b.width(), b.height(), self.pointer, transform);
-                let action = self.canvas.at(self.pointer);
+                let action = popup.or_else(|| self.canvas.at(self.pointer));
                 if matches!(
                     action,
                     Some(

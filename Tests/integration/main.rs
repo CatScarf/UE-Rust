@@ -176,6 +176,38 @@ fn console() -> Result<(), String> {
         }
     }
     e.execute(Action::Console);
+    for c in "ViEwMo".chars() {
+        e.character(c);
+    }
+    let choice = Action::CompleteCommand("viewmode unlit");
+    let canvas = e.paint(1920, 1080, FIntPoint::default());
+    let row = canvas
+        .anchor(choice)
+        .ok_or("Missing unlit command suggestion")?;
+    assert!(canvas.at(row.min) == Some(choice));
+    assert!(
+        canvas
+            .anchor(Action::CompleteCommand("show grid"))
+            .is_none()
+    );
+    e.execute(choice);
+    assert!(e.paint(1920, 1080, row.min).anchor(choice).is_none());
+    assert_ne!(e.view(1920, 1080).mode, ue_engine::EViewModeIndex::Unlit);
+    assert!(e.search_key(13));
+    assert_eq!(e.view(1920, 1080).mode, ue_engine::EViewModeIndex::Unlit);
+    for c in "viewmode".chars() {
+        e.character(c);
+    }
+    assert!(e.search_key(9));
+    assert!(e.search_key(38));
+    assert!(e.search_key(40));
+    assert!(e.search_key(27));
+    assert!(e.paint(1920, 1080, row.min).anchor(choice).is_none());
+    assert!(e.search_key(13));
+    assert_eq!(
+        e.view(1920, 1080).mode,
+        ue_engine::EViewModeIndex::LightingOnly
+    );
     for c in "viewmode unlit".chars() {
         e.character(c);
     }

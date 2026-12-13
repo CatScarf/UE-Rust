@@ -44,6 +44,7 @@ pub enum Action {
     OutputLog,
     Console,
     ClearCommand,
+    CompleteCommand(&'static str),
     ClearLog,
     Texture(slate_core::EImageChannel),
     Material(material_editor::MaterialAction),
@@ -887,9 +888,65 @@ impl SLevelEditor {
         self.filtered_expansion = Default::default();
     }
 
+    const BUFFERS: [(&str, ue_engine::ESceneTextureId); 4] = [
+        (
+            "r.BufferVisualizationTarget BaseColor",
+            ue_engine::ESceneTextureId::BaseColor,
+        ),
+        (
+            "r.BufferVisualizationTarget Metallic",
+            ue_engine::ESceneTextureId::Metallic,
+        ),
+        (
+            "r.BufferVisualizationTarget Roughness",
+            ue_engine::ESceneTextureId::Roughness,
+        ),
+        (
+            "r.BufferVisualizationTarget WorldNormal",
+            ue_engine::ESceneTextureId::WorldNormal,
+        ),
+    ];
+
+    /// Enumerate executable commands for both dispatch and completion.
+    fn commands(selected: bool) -> impl Iterator<Item = (&'static str, Action)> {
+        use ue_engine::EViewModeIndex;
+        [
+            (
+                "viewmode visualizebuffer",
+                Action::ViewMode(EViewModeIndex::VisualizeBuffer),
+            ),
+            ("viewmode lit", Action::ViewMode(EViewModeIndex::Lit)),
+            ("viewmode unlit", Action::ViewMode(EViewModeIndex::Unlit)),
+            (
+                "viewmode lightingonly",
+                Action::ViewMode(EViewModeIndex::LightingOnly),
+            ),
+            ("show vignette", Action::Vignette),
+            ("show fog", Action::Fog),
+            ("show billboardsprites", Action::BillboardSprites),
+            ("show grid", Action::Grid),
+            ("show meshedges", Action::MeshEdges),
+            ("select none", Action::SelectNone),
+            ("help", Action::Shortcuts),
+            ("stat platform", Action::PlatformInfo),
+        ]
+        .into_iter()
+        .chain(selected.then_some(("camera align", Action::FrameSelection)))
+    }
+
+    /// Refresh suggestions only when the user edits the expression.
+    fn suggest_commands(&mut self) {
+        self.status_bar.log.suggest(
+            Self::commands(self.selected.is_some())
+                .map(|(name, _)| name)
+                .chain(Self::BUFFERS.map(|(name, _)| name)),
+        );
+    }
+
     /// Send text input to the focused field.
     pub fn character(&mut self, ch: char) {
         if self.status_bar.log.input.insert(ch) {
+            self.suggest_commands();
             return;
         }
         if self.detail_search.insert(ch) {
@@ -915,6 +972,8 @@ impl SLevelEditor {
             if let Some(command) = self.status_bar.log.key(key) {
                 self.command(&command);
                 self.status_bar.log.input.focused = true;
+            } else if matches!(key, 8 | 46) {
+                self.suggest_commands();
             }
             return true;
         }
@@ -964,6 +1023,7 @@ impl SLevelEditor {
         }
         self.actor_search.input.focused = false;
         self.status_bar.log.input.focused = false;
+        self.status_bar.log.dismiss();
     }
 
     /// Apply a grid change and merge it with the latest saved editor settings.
@@ -1046,6 +1106,10 @@ impl SLevelEditor {
             Action::OutputLog => {
                 self.status_bar.log.open = !self.status_bar.log.open;
                 self.status_bar.log.input.focused = self.status_bar.log.open;
+            }
+            Action::CompleteCommand(name) => {
+                self.status_bar.log.input.set_text(name);
+                self.status_bar.log.input.focused = true;
             }
             Action::ClearLog => self.status_bar.log.clear(),
             Action::Console | Action::ClearCommand => {
@@ -2121,6 +2185,14 @@ impl SLevelEditor {
         }
         self.layout.paint(&mut ui, &g);
         self.status(&mut ui);
+        if let Some(field) = ui.anchor(Action::Console) {
+            self.status_bar.log.paint_suggestions(
+                &mut ui,
+                field,
+                Action::CompleteCommand,
+                Action::Console,
+            );
+        }
         self.actor_search.paint_history(
             &mut ui,
             Action::OutlinerSearch,
@@ -2191,43 +2263,28 @@ impl SLevelEditor {
 
     /// Execute the supported editor console commands through normal UI actions.
     fn command(&mut self, command: &str) {
-        use ue_engine::EViewModeIndex;
-        let lower = command.to_ascii_lowercase();
-        let words: Vec<_> = lower.split_whitespace().collect();
-        let action = match words.as_slice() {
-            ["viewmode", "visualizebuffer"] => Action::ViewMode(EViewModeIndex::VisualizeBuffer),
-            ["r.buffervisualizationtarget", name] => {
-                use ue_engine::ESceneTextureId as Channel;
-                self.camera.buffer = match *name {
-                    "basecolor" => Channel::BaseColor,
-                    "worldnormal" => Channel::WorldNormal,
-                    "metallic" => Channel::Metallic,
-                    "roughness" => Channel::Roughness,
-                    _ => {
-                        tracing::warn!(target:"Cmd","Unavailable buffer: {name}");
-                        return;
-                    }
-                };
-                tracing::info!(target:"Cmd","{command}");
-                return;
-            }
-            ["viewmode", "lit"] => Action::ViewMode(EViewModeIndex::Lit),
-            ["viewmode", "unlit"] => Action::ViewMode(EViewModeIndex::Unlit),
-            ["viewmode", "lightingonly"] => Action::ViewMode(EViewModeIndex::LightingOnly),
-            ["show", "vignette"] => Action::Vignette,
-            ["show", "fog"] => Action::Fog,
-            ["show", "billboardsprites"] => Action::BillboardSprites,
-            ["show", "grid"] => Action::Grid,
-            ["show", "meshedges"] => Action::MeshEdges,
-            ["select", "none"] => Action::SelectNone,
-            ["help"] => Action::Shortcuts,
-            ["stat", "platform"] => Action::PlatformInfo,
-            ["camera", "align"] if self.selected.is_some() => Action::FrameSelection,
-            _ => {
+        let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some((_, channel)) = Self::BUFFERS
+            .iter()
+            .find(|(s, _)| s.eq_ignore_ascii_case(&normalized))
+        {
+            self.camera.buffer = *channel;
+            tracing::info!(target:"Cmd","{command}");
+            return;
+        }
+        let Some((_, action)) = Self::commands(self.selected.is_some())
+            .find(|(s, _)| s.eq_ignore_ascii_case(&normalized))
+        else {
+            if normalized
+                .to_ascii_lowercase()
+                .starts_with("r.buffervisualizationtarget ")
+            {
+                tracing::warn!(target:"Cmd","Unavailable buffer: {command}");
+            } else {
                 self.status_bar.log.open = true;
                 tracing::warn!(target:"Cmd","Unknown or unavailable command: {command}");
-                return;
             }
+            return;
         };
         self.execute(action);
         tracing::info!(target:"Cmd","{command}");

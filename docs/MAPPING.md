@@ -1,12 +1,11 @@
 # UE 6 to UE-Rust Structure Mapping
 
-This document tracks every structural split or path adaptation made to satisfy Rust crate/module/file size limits while preserving 1:1 traceability to Unreal Engine 6 (`ue6-main`).
+This document tracks any path adaptation strictly required by Rust/Cargo module, syntax, or compilation constraints while preserving 1:1 traceability to Unreal Engine 6 (`ue6-main`).
 
 ## Rules
 
-- Default rule: mirror `Engine/Source/<Category>/<Module>/...` directly.
-- When a crate exceeds 100 files, split it into cohesive sub-crates under the same module tree and log the mapping below.
-- When a module exceeds 15 entries or a file exceeds 500 lines, subdivide into named submodules reflecting the original UE file and log the mapping below.
+- Default rule: mirror `Engine/Source/<Category>/<Module>/...` directly 1:1 with UE 6 (`ue6-main`), preserving file and directory organization without artificial splits.
+- Only when Rust/Cargo compilation or module rules strictly require an adaptation, keep the original UE path clearly recognizable and log the mapping below.
 
 ## Mapping Table
 

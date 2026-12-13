@@ -6,8 +6,8 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 
 - **Reference Baseline**: Unreal Engine 6 latest development branch (`ue6-main`).
 - **1:1 Structure & Naming Parity**: Replicate the UE 6 directory hierarchy, module boundaries, and core conceptual naming 1:1.
-  - Structural adjustments are allowed only when required to satisfy the Rust/module size limits in Section 4.
-  - Any split or renamed path must remain unmistakably traceable to its original UE path and must be recorded in `docs/MAPPING.md`.
+  - Structural adjustments are allowed only when strictly required by Rust/Cargo module, syntax, or compilation constraints.
+  - Any adapted path must remain unmistakably traceable to its original UE path and must be recorded in `docs/MAPPING.md`.
 - **Feature Parity**: Implement real, complete behavior matching UE 6 semantics rather than superficial approximations.
 - **Pixel-Aligned Editor UI**: Reimplement the editor UI using a pure Rust `SlateCore` / `Slate` architecture (layout, styling, docking, tabs, splitters, typography), prioritizing getting a visually recognizable UE 6 Editor shell running quickly and iteratively refining toward pixel alignment against UE 6 Editor reference screenshots at fixed `1920x1080` (`100%` DPI).
 - **Upstream Bug Deviations**: If an intentional behavioral difference is introduced because UE 6 itself contains a bug, document the upstream file path, line range, reproduction steps, and rationale in `docs/DEVIATIONS.md`.
@@ -39,9 +39,6 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 
 - Keep comments concise and high-signal (Linus style); avoid redundant narration. All comments must be in English.
 - Every function must have a single-line English doc/line comment summarizing its purpose; omit boilerplate `Args` / `Returns` sections.
-- Keep functions to <= 50 lines whenever practical; strongly avoid exceeding 100 lines.
-- Keep source files to <= 500 lines whenever practical; strongly avoid exceeding 1000 lines.
-- Keep each module directory to <= 15 entries (files and subdirectories combined); create submodules when a module grows beyond 15 entries.
 - Prefer methods and associated items on structs/enums/traits over large collections of free functions and bare module globals.
 
 ### Rust Rules
@@ -50,7 +47,6 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 - Pass strict linting with `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
 - Never use `.unwrap()`. Propagate errors upward with contextual wrapping (e.g., `Failed to <operation>: <inner error>`) so failures preserve a clear causal chain. `.unwrap_or` / `.unwrap_or_else` may be used for expected default fallbacks.
 - When a single `use` statement would import more than 5 items from a module, import the parent module instead and qualify calls with `::`.
-- Keep every crate to <= 100 source files to maintain fast incremental builds.
 - Use `tracing` with timestamps for all engine and editor logging; avoid raw `println!` outside CLI entrypoints or explicit diagnostic tools.
 - Configure fast build defaults early (workspace crate layering, fast linker such as `lld-link` where available, and clean feature gates) to prevent incremental compile times from degrading.
 

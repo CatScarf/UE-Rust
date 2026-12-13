@@ -1,0 +1,43 @@
+#define SCENE_ROOT "SRV(t0), SRV(t1), RootConstants(num32BitConstants=6, b0)"
+StructuredBuffer<float4> Scene : register(t0);
+ByteAddressBuffer Slate : register(t1);
+cbuffer Positions : register(b0) { float4 XY01; float2 XY2; };
+
+// Intersect a ray with an axis-aligned primitive in world coordinates.
+float HitBox(float3 origin, float3 invRay, uint id)
+{
+    float3 center = (Scene[id].xyz - origin) * invRay;
+    float3 radius = Scene[id+1].xyz * abs(invRay);
+    float3 lo = center - radius;
+    float3 hi = center + radius;
+    float start = max(lo.x, max(lo.y, lo.z));
+    float finish = min(hi.x, min(hi.y, hi.z));
+    return start > 0.001 && start <= finish ? start : -1.0;
+}
+
+// Hash a sky lattice point.
+float HashCell(float2 p)
+{
+    float3 q = frac(p.xyx * float3(0.1031, 0.103, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    return frac((q.x + q.y) * q.z);
+}
+
+// Filter lattice noise to avoid discontinuities in the sky.
+float Clouds(float2 p)
+{
+    float2 cell = floor(p);
+    float2 t = smoothstep(0.0, 1.0, frac(p));
+    return lerp(lerp(HashCell(cell), HashCell(cell+float2(1,0)),t.x),
+        lerp(HashCell(cell+float2(0,1)),HashCell(cell+1),t.x),t.y);
+}
+
+// Evaluate a sky gradient and a procedural cloud layer.
+float3 Sky(float3 ray)
+{
+    float h = saturate(ray.z + 0.54);
+    float3 base = lerp(float3(0.84,0.88,0.92),float3(0.18,0.41,0.68),smoothstep(0.02,0.57,h));
+    float2 uv = ray.xy * 5.0 / max(0.14,h+0.05);
+    float density = Clouds(uv)*0.56 + Clouds(uv*2.7)*0.28 + Clouds(uv*7.3)*0.16;
+    return lerp(base, float3(0.97,0.98,1.0), smoothstep(0.48,0.79,density)*h);
+}

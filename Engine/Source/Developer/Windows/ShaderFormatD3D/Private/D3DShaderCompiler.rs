@@ -1,0 +1,67 @@
+use render_core::global::FGlobalShader;
+use shader_compiler_common::{resolve, stale};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+/// Resolve DXC from an explicit override or an installed Windows SDK.
+fn compiler() -> Result<PathBuf, String> {
+    if let Some(path) = env::var_os("UE_DXC") {
+        return Ok(path.into());
+    }
+    let base = PathBuf::from(env::var_os("ProgramFiles(x86)").ok_or("Windows SDK root missing")?)
+        .join("Windows Kits/10/bin");
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(&base).map_err(|e| format!("Failed to enumerate SDKs: {e}"))? {
+        let p = entry
+            .map_err(|e| format!("Invalid SDK entry: {e}"))?
+            .path()
+            .join("x64/dxc.exe");
+        if p.is_file() {
+            candidates.push(p);
+        }
+    }
+    candidates
+        .into_iter()
+        .max()
+        .ok_or_else(|| format!("DXC missing under {}", base.display()))
+}
+
+/// Compile global shader permutations with embedded D3D12 root signatures.
+pub fn compile(root: &Path) -> Result<(), String> {
+    let dxc = compiler().map_err(|e| format!("Failed to locate DXC: {e}"))?;
+    for shader in FGlobalShader::scene() {
+        let source = resolve(root, shader.source)
+            .map_err(|e| format!("Failed to resolve scene pass: {e}"))?;
+        let common = resolve(root, "/Engine/Private/RayTracing/RayTracingCommon.ush")
+            .map_err(|e| format!("Invalid common include: {e}"))?;
+        let output = shader.output(root);
+        if !stale(&output, &[&source, &common, &dxc])
+            .map_err(|e| format!("Failed to check {}: {e}", shader.entry))?
+        {
+            continue;
+        }
+        fs::create_dir_all(output.parent().ok_or("Invalid shader directory")?)
+            .map_err(|e| format!("Shader output directory failed: {e}"))?;
+        let status = Command::new(&dxc)
+            .args([
+                "-WX",
+                "-Ges",
+                "-T",
+                shader.profile,
+                "-E",
+                shader.entry,
+                "-Fo",
+            ])
+            .arg(&output)
+            .arg(&source)
+            .status()
+            .map_err(|e| format!("Failed to start {}: {e}", dxc.display()))?;
+        if !status.success() {
+            return Err(format!("DXC failed for {} with {status}", shader.entry));
+        }
+    }
+    Ok(())
+}

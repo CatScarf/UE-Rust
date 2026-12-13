@@ -1,0 +1,18 @@
+[package]
+name = "shader-format-d3d"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/D3DShaderCompiler.rs"
+test = false
+doctest = false
+
+[dependencies]
+shader-compiler-common = { path = "../../ShaderCompilerCommon" }
+render-core = { path = "../../../Runtime/RenderCore" }
+
+[lints]
+workspace = true

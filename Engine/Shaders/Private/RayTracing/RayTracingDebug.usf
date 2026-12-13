@@ -1,0 +1,73 @@
+#include "RayTracingCommon.ush"
+
+// Expand the bound vertex-factory constants into clip space.
+[RootSignature(SCENE_ROOT)]
+float4 MainVS(uint id : SV_VertexID) : SV_Position
+{
+    return float4(id == 0 ? XY01.xy : (id == 1 ? XY01.zw : XY2), 0, 1);
+}
+
+// Shade the closest hit and trace secondary directional shadow rays.
+float3 TraceScene(float2 pixel)
+{
+    float3 origin = Scene[0].xyz;
+    float2 delta = float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float3 ray = normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
+    float3 invRay = (step(0.0,ray)*2.0-1.0)/max(abs(ray),1e-7);
+    uint end = 5 + 2*(uint)Scene[4].x;
+    uint hit = 0;
+    float depth = 1e9;
+    for(uint i=5; i<end; i+=2)
+    {
+        float t = HitBox(origin, invRay, i);
+        if(t>0 && t<depth) { hit=i; depth=t; }
+    }
+    if(hit==0) return Sky(ray);
+    float3 p = origin+depth*ray;
+    float3 local = p-Scene[hit].xyz;
+    float4 size = Scene[hit+1];
+    float3 gap = abs(size.xyz-abs(local));
+    float closest = min(gap.x,min(gap.y,gap.z));
+    float3 normal = normalize(sign(local)*step(gap,closest));
+    float edge = max(min(gap.x,gap.y),min(max(gap.x,gap.y),gap.z));
+    float footprint = max(0.01,depth/Scene[0].w);
+    if(Scene[hit].w>0.5 && edge<footprint*1.65) return float3(1.0,0.55,0.035);
+    float3 albedo = float3(0.80,0.82,0.85);
+    if(size.w>0.5)
+    {
+        float2 cell = floor(local.xy/100.0);
+        float checker = frac((cell.x+cell.y)*0.5);
+        albedo = float3(0.55,0.57,0.59)+checker*0.095;
+        if(Scene[4].y>0.5 && normal.z>0.5)
+        {
+            float2 lines = abs(frac(local.xy/50.0+0.5)-0.5)*50.0;
+            albedo *= 0.78+0.22*smoothstep(0.1,0.95,min(lines.x,lines.y)/footprint);
+        }
+    }
+    if(Scene[3].w<0.5) return albedo;
+    float3 light = normalize(float3(-0.85,-0.35,1.0));
+    float occlusion = 1;
+    float visibility = 1;
+    for(uint j=5;j<end;j+=2)
+    {
+        if(j==hit)continue;
+        if(HitBox(p+normal*0.025,1.0/light,j)>0)visibility=0;
+        float3 separation = max(abs(p-Scene[j].xyz)-Scene[j+1].xyz,0.0);
+        occlusion = min(occlusion,1.0-0.34*exp(-length(separation)*0.07));
+    }
+    float3 ambient = float3(0.27,0.33,0.42)*(0.92+0.18*normal.z)*occlusion;
+    return albedo*sqrt(ambient+float3(0.92,0.85,0.75)*saturate(dot(normal,light))*visibility);
+}
+
+// Blend the Slate upload over four subpixel rays in the editor viewport.
+[RootSignature(SCENE_ROOT)]
+float4 MainPS(float4 pos : SV_Position) : SV_Target0
+{
+    uint address = 4*((uint)pos.y*(uint)Scene[4].z+(uint)pos.x);
+    uint packed = Slate.Load(address);
+    float4 ui = float4((packed>>16)&255,(packed>>8)&255,packed&255,packed>>24)/255.0;
+    if(ui.a>=1.0)return ui;
+    float3 scene = (TraceScene(pos.xy+0.25)+TraceScene(pos.xy-0.25)
+        +TraceScene(pos.xy+float2(-0.25,0.25))+TraceScene(pos.xy+float2(0.25,-0.25)))*0.25;
+    return float4(ui.rgb+scene*(1.0-ui.a),1);
+}

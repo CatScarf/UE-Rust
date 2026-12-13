@@ -1,0 +1,20 @@
+[package]
+name = "d3d12-rhi"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/D3D12RHI.rs"
+test = false
+doctest = false
+
+[dependencies]
+application-core = { path = "../ApplicationCore" }
+rhi = { path = "../RHI" }
+render-core = { path = "../RenderCore" }
+windows = { version = "0.58", features = ["Win32_Foundation","Win32_Graphics_Direct3D","Win32_Graphics_Direct3D12","Win32_Graphics_Dxgi","Win32_Graphics_Dxgi_Common","Win32_System_Threading","Win32_Security"] }
+
+[lints]
+workspace = true

@@ -1,8 +1,11 @@
+#[path = "../../Private/Fonts/SlateFontRenderer.rs"]
+pub mod font;
 pub use ue_core::{FIntPoint as Point, FIntRect as Rect};
 
 pub type Color = u32;
 
 pub enum FSlateDrawElement {
+    Viewport(Rect),
     Box(Rect, Color),
     Line(Point, Point, Color),
     Text(Point, String, u16, Color),
@@ -30,6 +33,12 @@ impl FSlateWindowElementList {
     pub fn set_clip(&mut self, mut rect: Rect) {
         rect.clip(self.bounds);
         self.clip = rect;
+    }
+
+    /// Reserve transparent pixels for the scene pass.
+    pub fn viewport(&mut self, rect: Rect) {
+        self.elements
+            .push((self.clip, FSlateDrawElement::Viewport(rect)));
     }
 
     /// Append a solid rectangular brush.

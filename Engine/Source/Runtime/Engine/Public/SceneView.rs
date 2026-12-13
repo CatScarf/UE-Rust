@@ -1,0 +1,95 @@
+use crate::{AActor, UWorld};
+use ue_core::{FIntPoint, FIntRect};
+
+#[derive(Clone, Copy)]
+pub struct FSceneView {
+    pub rect: FIntRect,
+    pub center: [f32; 2],
+    pub focal: f32,
+    pub origin: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub forward: [f32; 3],
+    pub grid: bool,
+    pub lit: bool,
+    pub selected: Option<usize>,
+}
+
+impl FSceneView {
+    /// Construct an orthonormal camera around the construction plane.
+    pub fn orbit(rect: FIntRect, yaw: f32, tilt: f32, zoom: f32) -> Self {
+        let (s, c) = yaw.sin_cos();
+        let (st, ct) = tilt.sin_cos();
+        let forward = [s * ct, c * ct, -st];
+        let center = [
+            (rect.min.x + rect.max.x) as f32 * 0.5,
+            (rect.min.y + rect.max.y) as f32 * 0.5 + 55.,
+        ];
+        Self {
+            rect,
+            center,
+            focal: rect.width() as f32 * 0.82 * zoom,
+            origin: forward.map(|x| -1200. * x),
+            right: [c, -s, 0.],
+            up: [s * st, c * st, ct],
+            forward,
+            grid: true,
+            lit: true,
+            selected: None,
+        }
+    }
+
+    /// Project a point through the same basis used by the GPU.
+    pub fn project(&self, p: [f32; 3]) -> Option<FIntPoint> {
+        let dot = |d: [f32; 3]| (0..3).map(|i| (p[i] - self.origin[i]) * d[i]).sum::<f32>();
+        let z = dot(self.forward);
+        if z <= 1. {
+            return None;
+        }
+        let x = self.center[0] + dot(self.right) * self.focal / z;
+        let y = self.center[1] - dot(self.up) * self.focal / z;
+        Some(FIntPoint {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        })
+    }
+
+    /// Intersect the three slabs of one world-space box.
+    fn distance(&self, actor: &AActor, ray: [f32; 3]) -> Option<f32> {
+        let mut near = 0.001_f32;
+        let mut far = f32::INFINITY;
+        for (i, &d) in ray.iter().enumerate() {
+            let center = actor.location[i] - self.origin[i];
+            let half = actor.size[i] * 0.5;
+            if d.abs() < 1e-8 {
+                if center.abs() > half {
+                    return None;
+                }
+                continue;
+            }
+            let a = (center - half) / d;
+            let b = (center + half) / d;
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+        }
+        (near <= far).then_some(near)
+    }
+
+    /// Pick the closest visible actor through a physical pixel center.
+    pub fn pick(&self, world: &UWorld, point: FIntPoint) -> Option<usize> {
+        if !self.rect.contains(point) {
+            return None;
+        }
+        let x = (point.x as f32 + 0.5 - self.center[0]) / self.focal;
+        let y = (self.center[1] - point.y as f32 - 0.5) / self.focal;
+        let ray = std::array::from_fn(|i| self.forward[i] + x * self.right[i] + y * self.up[i]);
+        world
+            .actors
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.visible)
+            .filter_map(|(i, a)| self.distance(a, ray).map(|t| (i, t)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+}

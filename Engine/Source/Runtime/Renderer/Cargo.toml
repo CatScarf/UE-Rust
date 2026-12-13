@@ -1,0 +1,19 @@
+[package]
+name = "renderer"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SceneRendering.rs"
+test = false
+doctest = false
+
+[dependencies]
+rhi = { path = "../RHI" }
+render-core = { path = "../RenderCore" }
+ue-engine = { path = "../Engine" }
+
+[lints]
+workspace = true

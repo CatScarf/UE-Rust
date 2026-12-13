@@ -88,6 +88,7 @@ fn packages(target: Target) -> Outcome<Vec<String>> {
 
 /// Let Cargo resolve transitive module dependencies for the selected roots.
 pub fn compile(target: Target, release: bool) -> Outcome<()> {
+    shader_format_d3d::compile(&root()).map_err(|e| format!("Shader build failed: {e}"))?;
     let names = packages(target).map_err(|e| format!("Failed to plan {target:?}: {e}"))?;
     let mut args = vec!["build"];
     if release {
@@ -101,6 +102,7 @@ pub fn compile(target: Target, release: bool) -> Outcome<()> {
 
 /// Build and run one application, preserving application arguments verbatim.
 pub fn launch(target: Target, release: bool, forwarded: &[String]) -> Outcome<()> {
+    shader_format_d3d::compile(&root()).map_err(|e| format!("Launch shader build failed: {e}"))?;
     let bin = match target {
         Target::Editor => "UnrealEditor",
         Target::Runtime => "UnrealGame",

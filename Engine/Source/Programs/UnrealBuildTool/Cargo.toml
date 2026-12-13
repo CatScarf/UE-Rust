@@ -16,6 +16,7 @@ path = "UnrealBuildTool.rs"
 test = false
 
 [dependencies]
+shader-format-d3d = { path = "../../Developer/Windows/ShaderFormatD3D" }
 ue-engine = { path = "../../Runtime/Engine" }
 serde_json = "1"
 png = "0.18"

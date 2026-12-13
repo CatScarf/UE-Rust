@@ -11,9 +11,7 @@ test = false
 doctest = false
 
 [dependencies]
-application-core = { path = "../ApplicationCore" }
-wgpu = "24"
-pollster = "0.4"
+render-core = { path = "../RenderCore" }
 
 [lints]
 workspace = true

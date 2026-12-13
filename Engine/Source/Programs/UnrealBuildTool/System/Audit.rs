@@ -11,7 +11,12 @@ pub fn source(text: &str, engine: bool) -> Outcome<()> {
         if engine && (compact.starts_with("#[test]") || compact.starts_with("#[cfg(test)]")) {
             return Err(format!("Test inside Engine at line {}", i + 1));
         }
-        if line.starts_with("unsafe ")
+        let code = line.split('"').next().unwrap_or_default();
+        if code.starts_with("let ") && code.ends_with('=') && previous.starts_with("// SAFETY: ") {
+            continue;
+        }
+        if !code.starts_with("//")
+            && (code.starts_with("unsafe ") || code.contains(" unsafe {"))
             && !(previous.starts_with("// SAFETY: ") && before == "#[allow(unsafe_code)]")
         {
             return Err(format!(

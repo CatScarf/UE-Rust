@@ -1,0 +1,86 @@
+#[path = "WindowsWindow.rs"]
+mod native;
+pub use native::FWindowsWindow;
+use windows::Win32::UI::{HiDpi, WindowsAndMessaging::*};
+
+pub enum Event {
+    Paint,
+    Pointer(i32, i32),
+    Button(bool, i32, i32),
+    Wheel(f32),
+    Key(usize),
+    Blur,
+}
+
+pub struct FWindowsApplication {
+    pub window: FWindowsWindow,
+}
+
+impl FWindowsApplication {
+    /// Choose per-monitor coordinates before registering any window.
+    pub fn new() -> Result<Self, String> {
+        #[allow(unsafe_code)]
+        // SAFETY: Process DPI awareness is set once before creating the first HWND.
+        unsafe {
+            HiDpi::SetProcessDpiAwarenessContext(HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        }
+        .map_err(|e| format!("Failed to set process DPI: {e}"))?;
+        let window = FWindowsWindow::create(1920, 1080)
+            .map_err(|e| format!("Failed to open editor: {e}"))?;
+        Ok(Self { window })
+    }
+
+    /// Translate OS messages into editor input without storing Rust pointers in Win32.
+    pub fn run(
+        &self,
+        mut handler: impl FnMut(Event) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let mut msg = MSG::default();
+        loop {
+            #[allow(unsafe_code)]
+            // SAFETY: MSG is writable for the duration of the blocking call.
+            let status = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
+            if status < 0 {
+                return Err(format!(
+                    "Message retrieval failed: {}",
+                    windows::core::Error::from_win32()
+                ));
+            }
+            if status == 0 {
+                return Ok(());
+            }
+            let x = msg.lParam.0 as i16 as i32;
+            let y = (msg.lParam.0 >> 16) as i16 as i32;
+            let input = match msg.message {
+                WM_PAINT => Some(Event::Paint),
+                WM_MOUSEMOVE => Some(Event::Pointer(x, y)),
+                WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                    Some(Event::Button(msg.message == WM_LBUTTONDOWN, x, y))
+                }
+                WM_MOUSEWHEEL => Some(Event::Wheel((msg.wParam.0 >> 16) as i16 as f32 / 120.)),
+                WM_KEYDOWN if msg.lParam.0 & (1 << 30) == 0 => Some(Event::Key(msg.wParam.0)),
+                WM_KILLFOCUS => Some(Event::Blur),
+                _ => None,
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: Dispatch uses the unchanged MSG returned on the owning UI thread.
+            unsafe {
+                let _translated = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if msg.hwnd == self.window.handle()
+                && let Some(event) = input
+            {
+                let paint = matches!(event, Event::Paint);
+                if !handler(event).map_err(|e| format!("Window event failed: {e}"))? {
+                    return Ok(());
+                }
+                if !paint {
+                    self.window
+                        .invalidate()
+                        .map_err(|e| format!("Input redraw failed: {e}"))?;
+                }
+            }
+        }
+    }
+}

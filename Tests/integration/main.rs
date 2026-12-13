@@ -11,6 +11,16 @@ fn main() -> Result<(), String> {
     assert_eq!(fields[1]["name"], "location");
     assert_eq!(fields[1]["size"], 12);
     let mut editor = SLevelEditor::new("Headless".into());
+    let view = editor.view(1920, 1080);
+    let projected = view
+        .project(editor.world.actors[1].location)
+        .ok_or("Cube behind camera")?;
+    assert_eq!(view.pick(&editor.world, projected), Some(1));
+    editor.execute(Action::Toggle(1));
+    assert_ne!(view.pick(&editor.world, projected), Some(1));
+    editor.execute(Action::Toggle(1));
+    editor.drag_axis(1920, 1080, 0, 18, 0);
+    assert!(editor.world.actors[1].location[0] > 0.);
     let point = FIntPoint { x: 370, y: 900 };
     let canvas = editor.paint(1920, 1080, point);
     let hit = canvas.at(point).ok_or("Missing column tile")?;

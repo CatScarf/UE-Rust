@@ -46,12 +46,13 @@ fn main() -> Result<(), String> {
         );
     })
     .map_err(|e| format!("Command routing: {e}"))?;
-    check("audit", || {
-        assert!(audit::source("#[test]", true).is_err());
-        assert!(audit::source("#[test]", false).is_ok());
-        assert!(audit::source("unsafe { operation() }", false).is_err());
-    })
-    .map_err(|e| format!("Source policy: {e}"))?;
+    check("audit",||{
+        assert!(audit::source("#[test]",true).is_err());
+        assert!(audit::source("#[test]",false).is_ok());
+        assert!(audit::source("unsafe { operation() }",false).is_err());
+        assert!(audit::source("let value = unsafe { operation() };",false).is_err());
+        assert!(audit::source("#[allow(unsafe_code)]\n// SAFETY: Live handle.\nlet value =\nunsafe { operation() };",false).is_ok());
+    }).map_err(|e| format!("Source policy: {e}"))?;
     check("rectangles", || {
         use ue_core::{FIntPoint, FIntRect};
         let mut rect = FIntRect::new(-10, 0, 20, 30);

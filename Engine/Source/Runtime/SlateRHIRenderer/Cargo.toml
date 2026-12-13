@@ -12,8 +12,6 @@ doctest = false
 
 [dependencies]
 slate-core = { path = "../SlateCore" }
-rhi = { path = "../RHI" }
-fontdue = "0.9"
 png = "0.18"
 
 [lints]

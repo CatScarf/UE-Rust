@@ -1,0 +1,214 @@
+use application_core::FWindowsWindow;
+use render_core::shader::FShaderMap;
+use rhi::{FDynamicRHI, FRHIFrame};
+use std::mem::ManuallyDrop;
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct3D::*,
+            Direct3D12::*,
+            Dxgi::{Common::*, *},
+        },
+        System::Threading::*,
+    },
+    core::Interface,
+};
+
+#[path = "D3D12Commands.rs"]
+mod commands;
+#[path = "D3D12Viewport.rs"]
+mod viewport;
+
+pub struct FD3D12DynamicRHI {
+    device: ID3D12Device,
+    queue: ID3D12CommandQueue,
+    chain: IDXGISwapChain3,
+    pipeline: ID3D12PipelineState,
+    root: ID3D12RootSignature,
+    rtv: ID3D12DescriptorHeap,
+    fence: ID3D12Fence,
+    serial: u64,
+    size: (u32, u32),
+    uploads: Option<(ID3D12Resource, ID3D12Resource, usize, usize)>,
+}
+
+impl FD3D12DynamicRHI {
+    /// Open a hardware D3D12 device and a two-buffer flip-model swap chain.
+    pub fn new(window: &FWindowsWindow, shaders: &FShaderMap) -> Result<Self, String> {
+        let size = window
+            .size()
+            .map_err(|e| format!("Missing swap-chain size: {e}"))?;
+        let mut device: Option<ID3D12Device> = None;
+        #[allow(unsafe_code)]
+        // SAFETY: The adapter is system-selected and the COM out slot is initialized.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device) }
+            .map_err(|e| format!("D3D12CreateDevice failed: {e}"))?;
+        let device = device.ok_or("D3D12 returned a null device")?;
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: size.0,
+            Height: size.1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: All descriptors live through their calls and the window owns the HWND.
+        let (queue, chain, rtv, fence) = unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))
+                .map_err(|e| format!("DXGI factory failed: {e}"))?;
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
+                .map_err(|e| format!("Direct queue failed: {e}"))?;
+            let chain: IDXGISwapChain3 = factory
+                .CreateSwapChainForHwnd(&queue, window.handle(), &desc, None, None)
+                .map_err(|e| format!("Swap chain failed: {e}"))?
+                .cast()
+                .map_err(|e| format!("Missing IDXGISwapChain3: {e}"))?;
+            let heap = device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                    NumDescriptors: 1,
+                    ..Default::default()
+                })
+                .map_err(|e| format!("RTV heap failed: {e}"))?;
+            let fence = device
+                .CreateFence(0, D3D12_FENCE_FLAG_NONE)
+                .map_err(|e| format!("Frame fence failed: {e}"))?;
+            (queue, chain, heap, fence)
+        };
+        let (root, pipeline) = Self::pipeline(&device, shaders)
+            .map_err(|e| format!("Failed to create scene PSO: {e}"))?;
+        Ok(Self {
+            device,
+            queue,
+            chain,
+            rtv,
+            fence,
+            root,
+            pipeline,
+            size,
+            serial: 0,
+            uploads: None,
+        })
+    }
+
+    /// Build a native PSO from the embedded root signature and paired DXIL stages.
+    fn pipeline(
+        device: &ID3D12Device,
+        shaders: &FShaderMap,
+    ) -> Result<(ID3D12RootSignature, ID3D12PipelineState), String> {
+        #[allow(unsafe_code)]
+        // SAFETY: The DXIL slice remains immutable through root-signature extraction.
+        let root: ID3D12RootSignature =
+            unsafe { device.CreateRootSignature(0, &shaders.vertex) }
+                .map_err(|e| format!("Root signature creation failed: {e}"))?;
+        let bytecode = |data: &[u8]| D3D12_SHADER_BYTECODE {
+            pShaderBytecode: data.as_ptr().cast(),
+            BytecodeLength: data.len(),
+        };
+        let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            pRootSignature: ManuallyDrop::new(Some(root.clone())),
+            VS: bytecode(&shaders.vertex),
+            PS: bytecode(&shaders.pixel),
+            SampleMask: u32::MAX,
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 1,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            ..Default::default()
+        };
+        desc.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        desc.RasterizerState.DepthClipEnable = TRUE;
+        desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
+            SrcBlend: D3D12_BLEND_ONE,
+            DestBlend: D3D12_BLEND_ZERO,
+            BlendOp: D3D12_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D12_BLEND_ONE,
+            DestBlendAlpha: D3D12_BLEND_ZERO,
+            BlendOpAlpha: D3D12_BLEND_OP_ADD,
+            LogicOp: D3D12_LOGIC_OP_NOOP,
+            RenderTargetWriteMask: 15,
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Both bytecode slices and the cloned root remain alive until synchronous PSO creation returns.
+        let result = unsafe { device.CreateGraphicsPipelineState(&desc) };
+        drop(ManuallyDrop::into_inner(desc.pRootSignature));
+        Ok((
+            root,
+            result.map_err(|e| format!("Graphics pipeline creation failed: {e}"))?,
+        ))
+    }
+
+    /// Allocate an upload or readback buffer sized for its exact use.
+    fn buffer(&self, bytes: usize, readback: bool) -> Result<ID3D12Resource, String> {
+        let (kind, state) = if readback {
+            (D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)
+        } else {
+            (D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)
+        };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: kind,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: bytes as u64,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut out = None;
+        #[allow(unsafe_code)]
+        // SAFETY: The buffer descriptor and heap type agree with the initial state and the output is writable.
+        unsafe {
+            self.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                state,
+                None,
+                &mut out,
+            )
+        }
+        .map_err(|e| format!("Failed to allocate {bytes} GPU bytes: {e}"))?;
+        out.ok_or_else(|| "Null D3D12 resource".into())
+    }
+
+    /// Write only the checked byte range and release the CPU mapping.
+    fn upload(resource: &ID3D12Resource, bytes: &[u8]) -> Result<(), String> {
+        let mut ptr = std::ptr::null_mut();
+        #[allow(unsafe_code)]
+        // SAFETY: Capacity is checked before copying from a disjoint Rust slice into a fenced upload heap.
+        unsafe {
+            if resource.GetDesc().Width < bytes.len() as u64 {
+                return Err("Upload exceeds buffer".into());
+            }
+            resource
+                .Map(0, Some(&D3D12_RANGE::default()), Some(&mut ptr))
+                .map_err(|e| format!("Upload map failed: {e}"))?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
+            resource.Unmap(0, None);
+        }
+        Ok(())
+    }
+}

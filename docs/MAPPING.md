@@ -19,5 +19,12 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Classes/Engine/World.h`, `Classes/GameFramework/Actor.h` | Same stems under `Classes/` | Type definitions | The world crate re-exports its actor. |
 | `Runtime/{ApplicationCore,RHI,SlateCore,Slate,SlateRHIRenderer}` | Same relative module and source paths with `.rs` extensions | Rust module roots | WindowsWindow, RHI, DrawElements, SCanvas and SlateRHIRenderer. |
 | `Editor/{LevelEditor,SceneOutliner,PropertyEditor,ContentBrowser,UnrealEd}` | Corresponding `Private/*.rs` files | Cargo crate roots | SLevelEditor, LevelEditorToolBar, SLevelViewport, SSceneOutliner, SDetailsView, SContentBrowser and UnrealEdEngine. |
+| `Runtime/ApplicationCore/Private/Windows/WindowsApplication.cpp` | Same directory, `WindowsApplication.rs` | Win32 crate root | Owns the message pump and imports WindowsWindow. |
+| `Runtime/D3D12RHI/Private/{D3D12RHI,D3D12Commands,D3D12Viewport}.cpp` | Matching `.rs` files | Native backend crate | COM ownership, resource transitions, synchronization and DXGI presentation. |
+| `Runtime/SlateCore/Private/Fonts/SlateFontRenderer.cpp` | Same stem with `.rs` | Platform glyph access | Win32 grayscale masks are cached by SlateRHIRenderer. |
+| `Runtime/RenderCore/Public/{GlobalShader,ShaderCore,ShaderParameterStruct,VertexFactory}.h` | Matching `.rs` files | RenderCore crate | Shared by the renderer and the build tool without a graphics device dependency. |
+| `Runtime/Engine/Public/SceneView.h`, `Runtime/Renderer/Private/SceneRendering.cpp` | Same relative paths with `.rs` | Camera and frame submission | Camera basis and picking are independent of platform bindings. |
+| `Developer/ShaderCompilerCommon/Private/ShaderCompilerCommon.cpp`, `Developer/Windows/ShaderFormatD3D/Private/D3DShaderCompiler.cpp` | Matching `.rs` files | DXC build integration | Shader metadata and compiler code have no window dependency. |
+| `Engine/Shaders/Private/RayTracing/{RayTracingCommon.ush,RayTracingDebug.usf}` | Same paths | Native HLSL sources | Original analytic box shader, without a dependency on hardware ray tracing. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

@@ -1,0 +1,15 @@
+[package]
+name = "shader-compiler-common"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/ShaderCompilerCommon.rs"
+test = false
+doctest = false
+
+
+[lints]
+workspace = true

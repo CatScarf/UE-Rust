@@ -18,6 +18,7 @@ pub enum Action {
     Remove,
     Duplicate,
     Move(usize, i32),
+    Axis(usize),
     Drawer,
     ResetView,
     Grid,
@@ -110,7 +111,8 @@ impl SLevelEditor {
                     .saturating_add_signed(delta as isize)
                     .min(self.world.actors.len().saturating_sub(1))
             }
-            Action::Dismiss
+            Action::Axis(_)
+            | Action::Dismiss
             | Action::Orbit
             | Action::Exit
             | Action::Minimize
@@ -146,6 +148,45 @@ impl SLevelEditor {
         self.camera.zoom = (self.camera.zoom * 1.12_f32.powf(steps)).clamp(0.25, 3.);
     }
 
+    /// Share the exact dock geometry with picking and the scene renderer.
+    pub fn view(&self, width: i32, height: i32) -> ue_engine::FSceneView {
+        if self.preview {
+            return self.camera.view(Rect::new(0, 0, width, height), None);
+        }
+        let right = if self.sidebar {
+            width - (width / 4).clamp(330, 455)
+        } else {
+            width
+        };
+        let split = height
+            - 30
+            - if self.drawer {
+                (height / 4).clamp(150, 300)
+            } else {
+                0
+            };
+        self.camera
+            .view(Rect::new(5, 100, right - 4, split - 4), self.selected)
+    }
+
+    /// Convert screen-space movement to a constrained world-axis translation.
+    pub fn drag_axis(&mut self, width: i32, height: i32, axis: usize, dx: i32, dy: i32) {
+        let view = self.view(width, height);
+        if let Some(i) = self.selected
+            && axis < 3
+        {
+            let a = &mut self.world.actors[i];
+            let mut end = a.location;
+            end[axis] += 10.;
+            if let (Some(p), Some(q)) = (view.project(a.location), view.project(end)) {
+                let x = (q.x - p.x) as f32;
+                let y = (q.y - p.y) as f32;
+                let scale = (x * x + y * y).max(1.);
+                a.location[axis] += 10. * (dx as f32 * x + dy as f32 * y) / scale;
+            }
+        }
+    }
+
     /// Arrange docks, viewport and overlays from the current physical size.
     pub fn paint(&self, width: i32, height: i32, pointer: Point) -> Canvas {
         let mut ui = Canvas::new(width, height, pointer);
@@ -162,24 +203,11 @@ impl SLevelEditor {
             );
             return ui;
         }
-        let right = if self.sidebar {
-            width - (width / 4).clamp(330, 455)
-        } else {
-            width
-        };
+        let rect = self.view(width, height).rect;
+        let right = rect.max.x + 4;
+        let split = rect.max.y + 4;
         let bottom = height - 30;
-        let split = bottom
-            - if self.drawer {
-                (height / 4).clamp(150, 300)
-            } else {
-                0
-            };
-        self.camera.paint(
-            &mut ui,
-            Rect::new(5, 100, right - 4, split - 4),
-            &self.world,
-            self.selected,
-        );
+        self.camera.paint(&mut ui, rect, &self.world, self.selected);
         self.toolbar(&mut ui, width, right);
         if self.sidebar {
             let r = Rect::new(right, 98, width - 4, bottom - 4);

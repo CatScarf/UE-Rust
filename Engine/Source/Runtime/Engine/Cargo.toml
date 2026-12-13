@@ -12,6 +12,7 @@ doctest = false
 
 
 [dependencies]
+ue-core = { path = "../Core" }
 core-uobject = { path = "../CoreUObject" }
 
 [lints]

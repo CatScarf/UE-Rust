@@ -11,10 +11,12 @@ path = "Private/UnrealEdEngine.rs"
 test = false
 
 [dependencies]
+renderer = { path = "../../Runtime/Renderer" }
 application-core = { path = "../../Runtime/ApplicationCore" }
 slate-core = { path = "../../Runtime/SlateCore" }
 slate-rhi-renderer = { path = "../../Runtime/SlateRHIRenderer" }
-rhi = { path = "../../Runtime/RHI" }
+d3d12-rhi = { path = "../../Runtime/D3D12RHI" }
+render-core = { path = "../../Runtime/RenderCore" }
 level-editor = { path = "../LevelEditor" }
 tracing = "0.1"
 tracing-subscriber = "0.3"

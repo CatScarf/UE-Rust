@@ -1,40 +1,19 @@
-use fontdue::{Font, Metrics};
+use slate_core::font;
 use slate_core::{Color, FSlateDrawElement as Draw, FSlateWindowElementList, Point, Rect};
 use std::{collections::HashMap, fs, path::Path};
+
+#[derive(Default)]
 
 pub struct FSlateRHIRenderer {
     pixels: Vec<u8>,
     stride: usize,
     clip: Rect,
-    font: Font,
-    symbols: Font,
-    glyphs: HashMap<(char, u16), (Metrics, Vec<u8>)>,
+    glyphs: HashMap<(char, u16), font::Glyph>,
 }
 
 impl FSlateRHIRenderer {
-    /// Load the desktop typeface once and cache rasterized glyphs across frames.
-    pub fn new(path: &Path) -> Result<Self, String> {
-        let bytes =
-            fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-        let font = Font::from_bytes(bytes, Default::default())
-            .map_err(|e| format!("Invalid font {}: {e}", path.display()))?;
-        let symbol_path = path.with_file_name("seguisym.ttf");
-        let data = fs::read(&symbol_path)
-            .map_err(|e| format!("Failed to read {}: {e}", symbol_path.display()))?;
-        let symbols = Font::from_bytes(data, Default::default())
-            .map_err(|e| format!("Invalid symbol font: {e}"))?;
-        Ok(Self {
-            font,
-            symbols,
-            glyphs: HashMap::new(),
-            pixels: Vec::new(),
-            stride: 0,
-            clip: Rect::default(),
-        })
-    }
-
     /// Rasterize elements in painter order into a tightly packed BGRA image.
-    pub fn draw(&mut self, list: &FSlateWindowElementList) {
+    pub fn draw(&mut self, list: &FSlateWindowElementList) -> Result<&[u8], String> {
         self.stride = list.bounds.width() as usize * 4;
         self.pixels
             .resize(self.stride * list.bounds.height() as usize, 0);
@@ -42,24 +21,21 @@ impl FSlateRHIRenderer {
         for (clip, element) in &list.elements {
             self.clip = *clip;
             match element {
-                Draw::Box(r, c) => self.fill(*r, *c),
+                Draw::Viewport(r) => self.fill(*r, 0),
+                Draw::Box(r, c) => self.fill(*r, *c | 0xff000000),
                 Draw::Line(a, b, c) => self.line(*a, *b, *c),
-                Draw::Text(p, s, h, c) => self.text(*p, s, *h, *c),
+                Draw::Text(p, s, h, c) => self
+                    .text(*p, s, *h, *c)
+                    .map_err(|e| format!("Failed to draw {s}: {e}"))?,
                 Draw::Triangle(points, c) => self.triangle(*points, *c),
             }
         }
-    }
-
-    /// Upload the current draw buffer to the native swap chain.
-    pub fn present(&self, viewport: &rhi::FRHIViewport) -> Result<(), String> {
-        viewport
-            .present(&self.pixels)
-            .map_err(|e| format!("Slate presentation failed: {e}"))
+        Ok(&self.pixels)
     }
 
     /// Write the exact RGB channels sent for presentation.
-    pub fn capture(&self, path: &Path) -> Result<(), String> {
-        if self.stride == 0 || self.pixels.is_empty() {
+    pub fn capture(&self, path: &Path, frame: &[u8]) -> Result<(), String> {
+        if self.stride == 0 || self.pixels.is_empty() || frame.len() != self.pixels.len() {
             return Err("No rendered frame available".into());
         }
         let file = fs::File::create_new(path)
@@ -74,8 +50,7 @@ impl FSlateRHIRenderer {
         let mut writer = encoder
             .write_header()
             .map_err(|e| format!("Failed to write PNG header: {e}"))?;
-        let data: Vec<_> = self
-            .pixels
+        let data: Vec<_> = frame
             .as_chunks::<4>()
             .0
             .iter()
@@ -97,7 +72,7 @@ impl FSlateRHIRenderer {
         }
         let offset = r.min.y as usize * self.stride + 4 * r.min.x as usize;
         let end = offset + 4 * r.width() as usize;
-        let pixel = (color | 0xff000000).to_le_bytes();
+        let pixel = color.to_le_bytes();
         self.pixels[offset..end].as_chunks_mut::<4>().0.fill(pixel);
         for row in 1..r.height() as usize {
             self.pixels
@@ -133,26 +108,24 @@ impl FSlateRHIRenderer {
             };
             let l = edge(a, c);
             let r = if y < b.y { edge(a, b) } else { edge(b, c) };
-            self.fill(Rect::new(l.min(r), y, l.max(r), y + 1), color);
+            self.fill(Rect::new(l.min(r), y, l.max(r), y + 1), color | 0xff000000);
         }
     }
 
     /// Blend coverage masks onto the current background at fractional advances.
-    fn text(&mut self, p: Point, text: &str, size: u16, color: Color) {
-        let mut x = p.x as f32;
+    fn text(&mut self, p: Point, text: &str, size: u16, color: Color) -> Result<(), String> {
+        let mut x = p.x;
         let rgb = color.to_le_bytes();
         for ch in text.chars() {
-            let (m, mask) = self.glyphs.entry((ch, size)).or_insert_with(|| {
-                let face = if self.font.has_glyph(ch) {
-                    &self.font
-                } else {
-                    &self.symbols
-                };
-                face.rasterize(ch, size as f32)
-            });
-            let left = x.round() as i32 + m.xmin;
-            let top = p.y - m.height as i32 - m.ymin;
-            for (i, &alpha) in mask.iter().enumerate() {
+            let m = match self.glyphs.entry((ch, size)) {
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                    font::rasterize(ch, size).map_err(|e| format!("Failed to cache {ch}: {e}"))?,
+                ),
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            };
+            let left = x + m.left;
+            let top = p.y - m.top;
+            for (i, &alpha) in m.mask.iter().enumerate() {
                 if alpha == 0 {
                     continue;
                 }
@@ -164,6 +137,8 @@ impl FSlateRHIRenderer {
                     continue;
                 }
                 let offset = pt.y as usize * self.stride + pt.x as usize * 4;
+                let a = u32::from(self.pixels[offset + 3]);
+                self.pixels[offset + 3] = (a + (255 - a) * u32::from(alpha) / 255) as u8;
                 for (dst, &src) in self.pixels[offset..offset + 3].iter_mut().zip(&rgb) {
                     *dst = ((u32::from(*dst) * (255 - u32::from(alpha))
                         + u32::from(src) * u32::from(alpha)
@@ -171,7 +146,8 @@ impl FSlateRHIRenderer {
                         / 255) as u8;
                 }
             }
-            x += m.advance_width;
+            x += m.advance;
         }
+        Ok(())
     }
 }

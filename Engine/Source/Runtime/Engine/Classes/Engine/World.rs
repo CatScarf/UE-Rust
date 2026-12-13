@@ -1,3 +1,6 @@
+#[path = "../../Public/SceneView.rs"]
+mod scene_view;
+pub use scene_view::FSceneView;
 #[path = "../GameFramework/Actor.rs"]
 mod actor;
 pub use actor::AActor;

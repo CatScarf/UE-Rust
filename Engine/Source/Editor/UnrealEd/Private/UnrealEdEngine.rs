@@ -94,7 +94,7 @@ struct EditorWindow {
     dragging: bool,
     captured: bool,
     slider: Option<i32>,
-    axis: Option<usize>,
+    axis: Option<Action>,
     anchor: Option<Point>,
     scene: renderer::FSceneRenderer,
 }
@@ -335,6 +335,7 @@ impl EditorWindow {
                             | Action::Tab(_)
                             | Action::Orbit
                             | Action::Axis(_)
+                            | Action::Scrub(..)
                             | Action::SpeedSlider(_)
                     )
                 ) {
@@ -360,7 +361,7 @@ impl EditorWindow {
                         self.slider = Some(left);
                         self.editor.slide_speed(left, x);
                     }
-                    Some(Action::Axis(axis)) => {
+                    Some(axis @ (Action::Axis(_) | Action::Scrub(..))) => {
                         self.editor.begin_axis();
                         self.axis = Some(axis);
                     }
@@ -405,7 +406,9 @@ impl EditorWindow {
                     self.update_flight();
                     self.editor
                         .navigate(self.canvas.draw.bounds, dx, dy, mode == Navigation::Pan);
-                } else if let Some(axis) = self.axis {
+                } else if let Some(Action::Scrub(field, axis)) = self.axis {
+                    self.editor.scrub(field, axis, dx);
+                } else if let Some(Action::Axis(axis)) = self.axis {
                     let b = self.canvas.draw.bounds;
                     self.editor.drag_axis(b.width(), b.height(), axis, dx, dy);
                 } else if let Some(a) = self.anchor {

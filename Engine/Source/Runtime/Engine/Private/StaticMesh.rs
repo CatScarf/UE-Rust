@@ -52,6 +52,7 @@ pub struct FStaticMeshInstance {
     pub center: [f32; 3],
     pub size: [f32; 3],
     pub faces: Vec<Triangle>,
+    reference_pose: Option<(FTransform, Vec<Triangle>)>,
     pub tree: geometry_core::TMeshAABBTree3,
 }
 
@@ -61,17 +62,27 @@ impl FStaticMeshInstance {
         if self.faces.is_empty() || old.scale.iter().any(|v| v.abs() < 1e-8) {
             return Err("Non-invertible mesh transform".into());
         }
-        let [x, y, z, w] = old.rotation.0;
+        // Reproject from the first pose to avoid accumulating f32 drift across edits.
+        let (base, original) = self
+            .reference_pose
+            .get_or_insert_with(|| (old, self.faces.clone()));
+        let [x, y, z, w] = base.rotation.0;
         let inverse = ue_core::transform::FQuat([-x, -y, -z, w]);
-        let mut faces = self.faces.clone();
+        let mut faces = original.clone();
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];
+        let restore = next.translation == base.translation
+            && next.rotation.0 == base.rotation.0
+            && next.scale == base.scale;
         for point in faces.iter_mut().flatten() {
-            let local =
-                inverse.rotate(array::from_fn(|i| f64::from(point[i]) - old.translation[i]));
-            *point = next
-                .position(array::from_fn(|i| local[i] / old.scale[i]))
-                .map(|v| v as f32);
+            if !restore {
+                let local = inverse.rotate(array::from_fn(|i| {
+                    f64::from(point[i]) - base.translation[i]
+                }));
+                *point = next
+                    .position(array::from_fn(|i| local[i] / base.scale[i]))
+                    .map(|v| v as f32);
+            }
             for i in 0..3 {
                 if !point[i].is_finite() {
                     return Err(format!("Invalid vertex in {}", self.package));
@@ -131,6 +142,7 @@ impl FStaticMeshInstance {
             size,
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
+            reference_pose: None,
             material: None,
             surface: None,
             uv0: mesh.uv0.clone(),
@@ -178,6 +190,7 @@ impl FStaticMeshInstance {
             size,
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
+            reference_pose: None,
             material: None,
             surface: None,
             uv0: Vec::new(),

@@ -55,6 +55,7 @@ pub enum Action {
     Duplicate,
     Move(usize, i32),
     Axis(usize),
+    Scrub(usize, usize),
     Drawer,
     ResetView,
     Grid,
@@ -109,6 +110,7 @@ pub struct SLevelEditor {
     texture: Option<texture_editor::STextureEditorViewport>,
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
+    spin: Option<(ue_core::transform::FTransform, f64)>,
     transactions: transaction::UTransBuffer,
     error: Option<String>,
     pub world: UWorld,
@@ -145,6 +147,7 @@ impl SLevelEditor {
             texture: None,
             material: None,
             session: None,
+            spin: None,
             transactions: Default::default(),
             error: None,
             world: UWorld::basic(),
@@ -897,6 +900,7 @@ impl SLevelEditor {
                     .min(self.outliner().rows().len().saturating_sub(1))
             }
             Action::Axis(_)
+            | Action::Scrub(..)
             | Action::Dismiss
             | Action::Orbit
             | Action::Exit
@@ -1087,6 +1091,7 @@ impl SLevelEditor {
 
     /// Finalize the current transform as one undoable edit.
     pub fn end_axis(&mut self) {
+        self.spin = None;
         self.transactions.end(&mut self.world);
     }
 
@@ -1116,19 +1121,9 @@ impl SLevelEditor {
         let Some(p) = view.project(pivot) else {
             return Ok(());
         };
-        let Some(partition) = self.world.partition.as_mut() else {
+        let Some(old) = self.world.partition.as_ref().map(|p| p.transforms[i]) else {
             return Ok(());
         };
-        let Some(instance) = self
-            .world
-            .geometry
-            .as_mut()
-            .and_then(|s| s.components.get_mut(i))
-            .and_then(Option::as_mut)
-        else {
-            return Ok(());
-        };
-        let old = partition.transforms[i];
         let direction = self.camera.widget.axis(old, axis);
         let Some(q) = view.project(std::array::from_fn(|j| pivot[j] + direction[j] * 100.)) else {
             return Ok(());
@@ -1146,15 +1141,66 @@ impl SLevelEditor {
             .widget
             .drag(&mut next, axis, pixels * 100. / length, pixels)
         {
-            instance
-                .transform(old, next)
-                .map_err(|e| format!("Transform failed: {e}"))?;
-            self.transactions.track(i, old);
-            partition.transforms[i] = next;
-            self.world.actors[i].location = instance.center;
-            self.world.actors[i].size = instance.size;
-            self.world.modified = true;
+            self.apply_pose(i, next)
+                .map_err(|e| format!("Widget drag failed: {e}"))?;
         }
+        Ok(())
+    }
+
+    /// Adjust a single world transform coordinate from a Details panel drag.
+    pub fn scrub(&mut self, field: usize, axis: usize, dx: i32) {
+        let (Some(i), Some(p)) = (self.selected, &self.world.partition) else {
+            return;
+        };
+        if axis >= 3 || dx == 0 {
+            return;
+        }
+        let (start, distance) = self.spin.get_or_insert((p.transforms[i], 0.));
+        *distance += f64::from(dx);
+        let mut next = *start;
+        let delta = *distance;
+        match field {
+            0 => next.translation[axis] += delta,
+            1 => {
+                let mut rotation = next.rotation.rotator();
+                rotation[[2, 0, 1][axis]] += delta;
+                next.rotation = ue_core::transform::FQuat::from_rotator(rotation);
+            }
+            2 => {
+                next.scale[axis] += delta / 100.;
+                if next.scale[axis].abs() < 1e-5 {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        if delta == 0. {
+            next = *start;
+        }
+        if let Err(e) = self.apply_pose(i, next) {
+            self.error = Some(format!("Details drag failed: {e}"));
+        }
+    }
+
+    /// Keep the actor bounds, mesh vertices and transaction record in sync.
+    fn apply_pose(&mut self, i: usize, next: ue_core::transform::FTransform) -> Result<(), String> {
+        let partition = self.world.partition.as_mut().ok_or("Missing partition")?;
+        let instance = self
+            .world
+            .geometry
+            .as_mut()
+            .and_then(|s| s.components.get_mut(i))
+            .and_then(Option::as_mut)
+            .ok_or_else(|| format!("No editable geometry for actor {i}"))?;
+        let old = partition.transforms[i];
+        instance
+            .transform(old, next)
+            .map_err(|e| format!("Transform failed: {e}"))?;
+        self.transactions.track(i, old);
+        partition.transforms[i] = next;
+        self.world.actors[i].location = instance.center;
+        self.world.actors[i].size = instance.size;
+        self.world.modified = true;
         Ok(())
     }
 
@@ -1218,7 +1264,7 @@ impl SLevelEditor {
                     asset: self.asset.and_then(|i| self.assets().get(i)),
                     actor: self.selected.map(|i| (i, &self.world.actors[i])),
                 }
-                .paint(&mut ui, r, Action::Move, Action::Toggle),
+                .paint(&mut ui, r, Action::Move, Action::Scrub, Action::Toggle),
                 Some(Panel::Content) => {
                     let browser = content_browser::SContentBrowser { bounds: r };
                     if self.shapes {

@@ -256,6 +256,39 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .ok_or("Parallel mesh center hidden")?;
     assert_eq!(top.pick(&editor.world, pixel), Some(0));
     editor.execute(Action::Select(0));
+    let panel = editor
+        .panel(1920, 1080, level_editor::Panel::Details)
+        .ok_or("Missing details")?;
+    let field = ue_core::FIntPoint {
+        x: panel.min.x + 80,
+        y: panel.min.y + 135,
+    };
+    assert!(editor.paint(1920, 1080, field).at(field) == Some(Action::Scrub(0, 0)));
+    editor.begin_axis();
+    editor.scrub(0, 0, 15);
+    editor.end_axis();
+    assert_eq!(editor.world.actors[0].location, [115., 200., 10.]);
+    editor.execute(Action::Undo);
+    editor.begin_axis();
+    for _ in 0..12 {
+        editor.scrub(1, 1, 10);
+    }
+    editor.end_axis();
+    let partition = editor.world.partition.as_ref().ok_or("Missing rotation")?;
+    let forward = partition.transforms[0].rotation.rotate([1., 0., 0.]);
+    assert!((forward[0] + 0.5).abs() < 1e-9);
+    editor.execute(Action::Undo);
+    for pitch in [-90., -45., 30., 90.] {
+        let q = ue_core::transform::FQuat::from_rotator([pitch, 32., -50.]);
+        let restored = ue_core::transform::FQuat::from_rotator(q.rotator());
+        let v = [2., 4., 8.];
+        assert!(
+            q.rotate(v)
+                .into_iter()
+                .zip(restored.rotate(v))
+                .all(|(a, b)| (a - b).abs() < 1e-9)
+        );
+    }
     let dx = (top.focal * 20.).round() as i32;
     editor.begin_axis();
     editor.drag_axis(1920, 1080, 1, dx / 2, 0);

@@ -26,6 +26,23 @@ impl FQuat {
             .compose(Self([r, 0., 0., t]))
     }
 
+    /// Recover pitch, yaw and roll in degrees with zero roll at either pole.
+    pub fn rotator(self) -> FVector {
+        let forward = self.rotate([1., 0., 0.]);
+        if forward[2].abs() > 0.999999 {
+            let sign = forward[2].signum();
+            let turn = (sign * 2. * self.0[0].atan2(self.0[3]).to_degrees()).rem_euclid(360.);
+            return [90. * sign, if turn > 180. { turn - 360. } else { turn }, 0.];
+        }
+        let right = self.rotate([0., 1., 0.]);
+        let up = self.rotate([0., 0., 1.]);
+        [
+            forward[2].asin().to_degrees(),
+            forward[1].atan2(forward[0]).to_degrees(),
+            (-right[2]).atan2(up[2]).to_degrees(),
+        ]
+    }
+
     /// Rotate a point by the vector and scalar parts of a unit quaternion.
     pub fn rotate(self, v: FVector) -> FVector {
         let [x, y, z, w] = self.0;

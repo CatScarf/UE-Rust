@@ -15,6 +15,7 @@ impl SDetailsView<'_> {
         ui: &mut SCanvas<A>,
         r: Rect,
         movement: fn(usize, i32) -> A,
+        scrub: fn(usize, usize) -> A,
         toggle: fn(usize) -> A,
     ) {
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
@@ -132,7 +133,7 @@ impl SDetailsView<'_> {
         } else if let Some((index, actor)) = self.actor
             && let Some(p) = self.partition
         {
-            self.bounds(ui, r, index, actor, p, toggle);
+            self.bounds(ui, r, (index, actor), p, toggle, scrub);
         } else if let Some((index, actor)) = self.actor {
             ui.draw.text(
                 x + 16,
@@ -213,10 +214,10 @@ impl SDetailsView<'_> {
         &self,
         ui: &mut SCanvas<A>,
         r: Rect,
-        index: usize,
-        actor: &ue_engine::AActor,
+        (index, actor): (usize, &ue_engine::AActor),
         p: &ue_engine::partition::UWorldPartition,
         toggle: fn(usize) -> A,
+        scrub: fn(usize, usize) -> A,
     ) {
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
         let desc = &p.actors[index];
@@ -229,29 +230,61 @@ impl SDetailsView<'_> {
             || actor.size.iter().all(|&v| v > 0.),
             |c| c.components[index].is_some(),
         );
+        let [pitch, yaw, roll] = t.rotation.rotator();
+        let editable = self.geometry.is_some() && drawable;
         let fields = [
             ("Location", t.translation),
+            ("Rotation", [roll, pitch, yaw]),
             ("Scale", t.scale),
             ("Center", actor.location.map(f64::from)),
             ("Size", actor.size.map(f64::from)),
         ];
         for (i, (key, values)) in fields.into_iter().enumerate() {
-            if i >= 2 && !drawable {
+            if i >= 3 && !drawable {
                 break;
             }
-            let top = y + 130 + i as i32 * 33 + if i >= 2 { 35 } else { 0 };
-            ui.draw.text(x + 14, top + 18, key, 14, FG);
-            let w = (r.width() - 105) / 3;
+            let top = y + if i < 3 {
+                123 + i as i32 * 25
+            } else {
+                231 + (i as i32 - 3) * 33
+            };
+            ui.draw.text(x + 7, top + 16, key, 13, FG);
+            let w = (r.width() - 74) / 3;
+            if w < 18 {
+                continue;
+            }
             for (j, val) in values.iter().enumerate() {
-                let left = x + 95 + j as i32 * w;
-                ui.draw
-                    .fill(Rect::new(left, top, left + w - 3, top + 25), RECESSED);
+                let left = x + 70 + j as i32 * w;
+                let cell = Rect::new(left, top, left + w - 2, top + 22);
+                let active = editable && i < 3;
+                if active && cell.max.y <= r.max.y {
+                    ui.hit(cell, scrub(i, j));
+                }
                 ui.draw.fill(
-                    Rect::new(left, top, left + 3, top + 25),
+                    cell,
+                    if active && cell.contains(ui.pointer) {
+                        HEADER
+                    } else {
+                        RECESSED
+                    },
+                );
+                ui.draw.fill(
+                    Rect::new(left, top, left + 3, top + 22),
                     [0xea5159, 0x83c744, 0x318ee8][j],
                 );
-                ui.draw
-                    .text(left + 9, top + 18, format!("{val:.2}"), 13, FG);
+                if cell.max.y <= r.max.y {
+                    ui.draw.set_clip(cell);
+                    let digits = if w >= 79 || val.abs() < 100. {
+                        2
+                    } else if val.abs() < 1000. {
+                        1
+                    } else {
+                        0
+                    };
+                    ui.draw
+                        .text(left + 6, top + 16, format!("{val:.digits$}"), 12, FG);
+                    ui.draw.set_clip(r);
+                }
             }
         }
         ui.draw.fill(Rect::new(x, y + 198, right, y + 224), HEADER);

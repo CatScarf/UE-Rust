@@ -17,9 +17,9 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 3.5% | Native Win32 window, DPI handling, mouse capture, keyboard and UTF-16 character input |
 | | `InputCore` / `EnhancedInput` | 0.0% | Not started |
-| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 0.8% | Native DXGI flip chain, D3D12 queues, fences, barriers, and readback; Bindless/PSO/RTAS pending |
-| | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.6% | DXC with content-checked shader caching; full preprocessor/permutations/DDC pending |
-| | `RenderCore` | 0.5% | Minimal `GlobalShader`, `VertexFactory`, and parameter structs; RDG pending |
+| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 0.9% | DXGI flip chain, native PSOs, queues, fences, barriers and verified visibility clear readback |
+| | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.8% | DXC virtual includes, external UE 6 ClearPS permutation and content-checked shader cache |
+| | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.5% | Perspective and parallel rays, triangle edges, face normals, GGX lighting and directional shadows |
 | | Static/Skeletal Render Geometry & Textures | 0.2% | Dense static mesh source data, corner UVs, slot names and a UV checker for supported Kraken packets |
@@ -41,4 +41,4 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 90 engine source files / 12,300 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 91 engine source files / 12,643 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |

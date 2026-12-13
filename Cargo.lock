@@ -447,6 +447,8 @@ version = "0.1.0"
 dependencies = [
  "render-core",
  "shader-compiler-common",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -637,13 +639,16 @@ dependencies = [
 name = "ue-tests"
 version = "0.1.0"
 dependencies = [
+ "application-core",
  "asset-registry",
  "blake3",
  "core-uobject",
+ "d3d12-rhi",
  "game-project-generation",
  "level-editor",
  "material-editor",
  "png",
+ "render-core",
  "shader-compiler-common",
  "slate-core",
  "slate-rhi-renderer",

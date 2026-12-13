@@ -33,6 +33,8 @@ pub fn run(suite: Suite) -> Outcome<()> {
         name,
     ];
     if suite == Suite::Visual {
+        shader_format_d3d::compile(&root())
+            .map_err(|e| format!("Visual shader build failed: {e}"))?;
         args.extend(["--features", "visual"]);
     }
     let messages = build::messages(&args).map_err(|e| format!("Failed to compile tests: {e}"))?;

@@ -5,16 +5,25 @@ use std::{
 
 /// Map an engine shader virtual path into the project shader tree.
 pub fn resolve(root: &Path, virtual_path: &str) -> Result<PathBuf, String> {
+    mounted(&root.join("Engine/Shaders"), virtual_path)
+}
+
+/// Restrict UE virtual shader names to files beneath a single logical mount.
+pub fn mounted(root: &Path, virtual_path: &str) -> Result<PathBuf, String> {
     let relative = virtual_path
         .strip_prefix("/Engine/")
         .ok_or_else(|| format!("Unknown shader root {virtual_path}"))?;
-    if relative
-        .split('/')
-        .any(|p| p.is_empty() || p == ".." || p.contains(['\\', ':']))
-    {
+    if relative.split('/').any(|p| {
+        p.is_empty()
+            || p == ".."
+            || p == "."
+            || p.ends_with([' ', '.'])
+            || p.chars().any(char::is_control)
+            || p.contains(['\\', ':'])
+    }) {
         return Err(format!("Invalid shader path {virtual_path}"));
     }
-    Ok(root.join("Engine/Shaders").join(relative))
+    Ok(root.join(relative))
 }
 
 #[derive(Clone, Default)]

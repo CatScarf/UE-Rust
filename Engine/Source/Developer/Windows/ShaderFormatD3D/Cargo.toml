@@ -12,6 +12,8 @@ test = false
 doctest = false
 
 [dependencies]
+windows = { version = "0.58", features = ["implement","Win32_Graphics_Direct3D_Dxc","Win32_System_LibraryLoader","Win32_Foundation"] }
+windows-core = "0.58"
 shader-compiler-common = { path = "../../ShaderCompilerCommon" }
 render-core = { path = "../../../Runtime/RenderCore" }
 

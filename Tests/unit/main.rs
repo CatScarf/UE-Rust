@@ -29,6 +29,27 @@ pub fn run() -> Result<(), String> {
         assert_eq!(ini.startup_map(),Some("/Game/Test"));
         assert_eq!(parse("launch runtime"),Ok(Mode::Launch{target:Target::Runtime,release:true,args:vec![]}));
     }).map_err(|e|format!("Runtime dispatch failed: {e}"))?;
+    check("shader mount", || {
+        let mount = std::path::Path::new("Shaders");
+        let path = |name| shader_compiler_common::mounted(mount, name);
+        assert_eq!(
+            path("/Engine/Public/Platform.ush"),
+            Ok(mount.join("Public/Platform.ush"))
+        );
+        for name in [
+            "/Engine/../Private/Test.usf",
+            "/Engine/X/.. /Test.ush",
+            "/Engine/A//B",
+            "/Engine/C:/X",
+            "/Engine/X\\Y",
+            "/Engine/./X",
+            "/Other/X",
+            "/Engine/A\nB",
+        ] {
+            assert!(path(name).is_err(), "{name}");
+        }
+    })
+    .map_err(|e| format!("Shader mount validation failed: {e}"))?;
     check("shader cache", || {
         let mut input = shader_compiler_common::FShaderCompilerInput::default();
         input.append(b"VS");

@@ -34,7 +34,7 @@ impl FD3D12DynamicRHI {
         list: &ID3D12GraphicsCommandList,
         texture: &ID3D12Resource,
         out: &ID3D12Resource,
-        frame: &FRHIFrame<'_>,
+        size: (u32, u32),
         pitch: u32,
     ) {
         let source = D3D12_TEXTURE_COPY_LOCATION {
@@ -52,8 +52,8 @@ impl FD3D12DynamicRHI {
                     Offset: 0,
                     Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        Width: frame.width,
-                        Height: frame.height,
+                        Width: size.0,
+                        Height: size.1,
                         Depth: 1,
                         RowPitch: pitch,
                     },

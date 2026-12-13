@@ -7,6 +7,9 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+application-core = { path = "../Engine/Source/Runtime/ApplicationCore", optional = true }
+d3d12-rhi = { path = "../Engine/Source/Runtime/D3D12RHI", optional = true }
+render-core = { path = "../Engine/Source/Runtime/RenderCore", optional = true }
 shader-compiler-common = { path = "../Engine/Source/Developer/ShaderCompilerCommon" }
 material-editor = { path = "../Engine/Source/Editor/MaterialEditor" }
 game-project-generation = { path = "../Engine/Source/Editor/GameProjectGeneration" }
@@ -34,7 +37,7 @@ harness = false
 required-features = ["visual"]
 
 [features]
-visual = ["dep:slate-core","dep:slate-rhi-renderer","dep:png"]
+visual = ["dep:application-core","dep:d3d12-rhi","dep:render-core","dep:slate-core","dep:slate-rhi-renderer","dep:png"]
 
 [lints]
 workspace = true

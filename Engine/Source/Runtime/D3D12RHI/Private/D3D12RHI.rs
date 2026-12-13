@@ -25,6 +25,7 @@ pub struct FD3D12DynamicRHI {
     queue: ID3D12CommandQueue,
     chain: IDXGISwapChain3,
     pipeline: ID3D12PipelineState,
+    visibility_clear: Option<ID3D12PipelineState>,
     root: ID3D12RootSignature,
     rtv: ID3D12DescriptorHeap,
     fence: ID3D12Fence,
@@ -83,8 +84,19 @@ impl FD3D12DynamicRHI {
                 .map_err(|e| format!("Frame fence failed: {e}"))?;
             (queue, chain, heap, fence)
         };
-        let (root, pipeline) = Self::pipeline(&device, shaders)
-            .map_err(|e| format!("Failed to create scene PSO: {e}"))?;
+        #[allow(unsafe_code)]
+        // SAFETY: The DXIL slice remains immutable through root-signature extraction.
+        let root: ID3D12RootSignature =
+            unsafe { device.CreateRootSignature(0, &shaders.vertex) }
+                .map_err(|e| format!("Root signature creation failed: {e}"))?;
+        let pipeline = Self::pipeline(&device, &root, &shaders.vertex, &shaders.pixel)
+            .map_err(|e| format!("Scene PSO failed: {e}"))?;
+        let visibility_clear = shaders
+            .visibility_clear
+            .as_ref()
+            .map(|code| Self::pipeline(&device, &root, &shaders.vertex, code))
+            .transpose()
+            .map_err(|e| format!("Visibility clear PSO failed: {e}"))?;
         Ok(Self {
             device,
             queue,
@@ -93,30 +105,28 @@ impl FD3D12DynamicRHI {
             fence,
             root,
             pipeline,
+            visibility_clear,
             size,
             serial: 0,
             uploads: None,
         })
     }
 
-    /// Build a native PSO from the embedded root signature and paired DXIL stages.
+    /// Build a fullscreen PSO against the shared root signature.
     fn pipeline(
         device: &ID3D12Device,
-        shaders: &FShaderMap,
-    ) -> Result<(ID3D12RootSignature, ID3D12PipelineState), String> {
-        #[allow(unsafe_code)]
-        // SAFETY: The DXIL slice remains immutable through root-signature extraction.
-        let root: ID3D12RootSignature =
-            unsafe { device.CreateRootSignature(0, &shaders.vertex) }
-                .map_err(|e| format!("Root signature creation failed: {e}"))?;
+        root: &ID3D12RootSignature,
+        vertex: &[u8],
+        pixel: &[u8],
+    ) -> Result<ID3D12PipelineState, String> {
         let bytecode = |data: &[u8]| D3D12_SHADER_BYTECODE {
             pShaderBytecode: data.as_ptr().cast(),
             BytecodeLength: data.len(),
         };
         let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
             pRootSignature: ManuallyDrop::new(Some(root.clone())),
-            VS: bytecode(&shaders.vertex),
-            PS: bytecode(&shaders.pixel),
+            VS: bytecode(vertex),
+            PS: bytecode(pixel),
             SampleMask: u32::MAX,
             PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
             NumRenderTargets: 1,
@@ -145,10 +155,7 @@ impl FD3D12DynamicRHI {
         // SAFETY: Both bytecode slices and the cloned root remain alive until synchronous PSO creation returns.
         let result = unsafe { device.CreateGraphicsPipelineState(&desc) };
         drop(ManuallyDrop::into_inner(desc.pRootSignature));
-        Ok((
-            root,
-            result.map_err(|e| format!("Graphics pipeline creation failed: {e}"))?,
-        ))
+        result.map_err(|e| format!("Graphics pipeline creation failed: {e}"))
     }
 
     /// Allocate an upload or readback buffer sized for its exact use.

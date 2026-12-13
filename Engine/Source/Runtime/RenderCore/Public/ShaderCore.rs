@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 pub struct FShaderMap {
     pub vertex: Vec<u8>,
     pub pixel: Vec<u8>,
+    pub visibility_clear: Option<Vec<u8>>,
 }
 
 impl FShaderMap {
@@ -19,7 +20,12 @@ impl FShaderMap {
             }
             Ok(bytes)
         };
+        let visibility_clear = FGlobalShader::external_root()
+            .map(|_| load(FGlobalShader::visibility_clear()))
+            .transpose()
+            .map_err(|e| format!("Visibility clear shader failed: {e}"))?;
         Ok(Self {
+            visibility_clear,
             vertex: load(vs).map_err(|e| format!("Vertex shader failed: {e}"))?,
             pixel: load(ps).map_err(|e| format!("Pixel shader failed: {e}"))?,
         })

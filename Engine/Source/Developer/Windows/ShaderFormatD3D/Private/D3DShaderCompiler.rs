@@ -1,3 +1,5 @@
+#[path = "D3DShaderCompilerDXC.rs"]
+mod native;
 use render_core::global::FGlobalShader;
 use shader_compiler_common::{FShaderCompilerInput, resolve};
 use std::{
@@ -43,6 +45,10 @@ pub fn compile(root: &Path) -> Result<(), String> {
                 .file(&path)
                 .map_err(|e| format!("DXC library fingerprint failed: {e}"))?;
         }
+    }
+    if let Some(mount) = FGlobalShader::external_root() {
+        native::compile(root, &mount, &dxc, &compiler_key)
+            .map_err(|e| format!("External UE shader build failed: {e}"))?;
     }
     for shader in FGlobalShader::scene() {
         let source = resolve(root, shader.source)

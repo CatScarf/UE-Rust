@@ -2,6 +2,9 @@ use ubt::visual;
 
 /// Check exact per-pixel counting at both frame boundaries.
 fn main() -> Result<(), String> {
+    if render_core::global::FGlobalShader::external_root().is_some() {
+        external_clear().map_err(|e| format!("Upstream visibility clear: {e}"))?;
+    }
     let a = vec![0; (visual::WIDTH * visual::HEIGHT * 3) as usize];
     let mut b = a.clone();
     let last = b.len() - 1;
@@ -104,5 +107,38 @@ fn rounded() -> Result<(), String> {
     assert_eq!(pixel(2, 0), pixel(2, 9));
     assert!((1..255).contains(&pixel(2, 0)[3]));
     assert_eq!(pixel(2, 0)[2], pixel(2, 0)[3]);
+    Ok(())
+}
+/// Verify every red byte from two distinct upstream floating-point clear values.
+fn external_clear() -> Result<(), String> {
+    let shaders = render_core::shader::FShaderMap::load(&ubt::root())
+        .map_err(|e| format!("Shader load failed: {e}"))?;
+    let app = application_core::FWindowsApplication::with_title("UE-Rust | Shader validation")
+        .map_err(|e| format!("Test window failed: {e}"))?;
+    let (w, h) = app
+        .window
+        .size()
+        .map_err(|e| format!("Window dimensions failed: {e}"))?;
+    let mut device = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
+        .map_err(|e| format!("Clear PSO failed: {e}"))?;
+    for red in [37_u8, 193] {
+        let pixels = device
+            .clear_visibility(f32::from(red) / 255., true)
+            .map_err(|e| format!("Clear pass failed: {e}"))?
+            .ok_or("Missing visibility readback")?;
+        if pixels.len() != w as usize * h as usize * 4 {
+            return Err(format!("Unexpected clear size {}", pixels.len()));
+        }
+        if let Some((i, p)) = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p[2] != red)
+        {
+            return Err(format!("Expected red {red} at pixel {i}, got {}", p[2]));
+        }
+        eprintln!("ClearPS verified {w}x{h} red={red}");
+    }
     Ok(())
 }

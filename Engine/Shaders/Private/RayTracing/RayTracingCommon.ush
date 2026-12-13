@@ -1,7 +1,7 @@
-#define SCENE_ROOT "SRV(t0), SRV(t1), RootConstants(num32BitConstants=6, b0)"
+#define SCENE_ROOT "SRV(t0), SRV(t1), RootConstants(num32BitConstants=6, b1), RootConstants(num32BitConstants=2, b0)"
 StructuredBuffer<float4> Scene : register(t0);
 ByteAddressBuffer Slate : register(t1);
-cbuffer Positions : register(b0) { float4 XY01; float2 XY2; };
+cbuffer Positions : register(b1) { float4 XY01; float2 XY2; };
 
 // Intersect a ray with an axis-aligned primitive in world coordinates.
 float HitBox(float3 origin, float3 invRay, uint id)

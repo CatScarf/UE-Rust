@@ -45,8 +45,43 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         let (scene, slate, _, _) = self.uploads.as_ref().ok_or("Missing upload buffers")?;
         Self::upload(scene, frame.scene).map_err(|e| format!("Scene upload failed: {e}"))?;
         Self::upload(slate, frame.slate).map_err(|e| format!("Slate upload failed: {e}"))?;
+        self.present(frame.vertices.constants(), None, frame.capture)
+            .map_err(|e| format!("Scene submission failed: {e}"))
+    }
+}
+
+impl FD3D12DynamicRHI {
+    /// Run the external floating-point visibility clear on the current swap chain.
+    pub fn clear_visibility(
+        &mut self,
+        value: f32,
+        capture: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if !value.is_finite() {
+            return Err("Non-finite visibility value".into());
+        }
+        let geometry = render_core::vertex::FVertexFactory::fullscreen();
+        self.present(geometry.constants(), Some(value), capture)
+            .map_err(|e| format!("Visibility clear failed: {e}"))
+    }
+
+    /// Submit a fullscreen pass and optionally return a tightly packed BGRA readback.
+    fn present(
+        &mut self,
+        vertices: [u32; 6],
+        clear: Option<f32>,
+        capture: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let (w, h) = self.size;
+        let pipeline = if clear.is_some() {
+            self.visibility_clear
+                .as_ref()
+                .ok_or("No external visibility shader configured")?
+        } else {
+            &self.pipeline
+        };
         let pitch = (w * 4).next_multiple_of(256);
-        let readback = if frame.capture {
+        let readback = if capture {
             Some(
                 self.buffer((pitch * h) as usize, true)
                     .map_err(|e| format!("Readback allocation failed: {e}"))?,
@@ -67,12 +102,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .map_err(|e| format!("Command allocator failed: {e}"))?;
             let list: ID3D12GraphicsCommandList = self
                 .device
-                .CreateCommandList(
-                    0,
-                    D3D12_COMMAND_LIST_TYPE_DIRECT,
-                    &allocator,
-                    &self.pipeline,
-                )
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, pipeline)
                 .map_err(|e| format!("Command list failed: {e}"))?;
             (target, allocator, list)
         };
@@ -82,9 +112,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             D3D12_RESOURCE_STATE_PRESENT,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
         );
-        let vertices = frame.vertices.constants();
+        let values = [0, clear.unwrap_or_default().to_bits()];
         #[allow(unsafe_code)]
-        // SAFETY: Root slots match the embedded signature and all six constants and both SRVs are initialized.
+        // SAFETY: Both constant arrays are live and the scene PSO uses the two retained upload buffers.
         unsafe {
             let rtv = self.rtv.GetCPUDescriptorHandleForHeapStart();
             self.device.CreateRenderTargetView(&target, None, rtv);
@@ -101,8 +131,15 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 ..Default::default()
             }]);
             list.SetGraphicsRootSignature(&self.root);
-            list.SetGraphicsRootShaderResourceView(0, scene.GetGPUVirtualAddress());
-            list.SetGraphicsRootShaderResourceView(1, slate.GetGPUVirtualAddress());
+            if clear.is_none() {
+                let (scene, slate, _, _) = self
+                    .uploads
+                    .as_ref()
+                    .ok_or("Missing scene upload buffers")?;
+                list.SetGraphicsRootShaderResourceView(0, scene.GetGPUVirtualAddress());
+                list.SetGraphicsRootShaderResourceView(1, slate.GetGPUVirtualAddress());
+            }
+            list.SetGraphicsRoot32BitConstants(3, 2, values.as_ptr().cast(), 0);
             list.SetGraphicsRoot32BitConstants(2, 6, vertices.as_ptr().cast(), 0);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             list.DrawInstanced(3, 1, 0, 0);
@@ -111,7 +148,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         if let Some(buffer) = &readback {
             Self::transition(&list, &target, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
             state = D3D12_RESOURCE_STATE_COPY_SOURCE;
-            Self::copy(&list, &target, buffer, &frame, pitch);
+            Self::copy(&list, &target, buffer, self.size, pitch);
         }
         Self::transition(&list, &target, state, D3D12_RESOURCE_STATE_PRESENT);
         let commands: ID3D12CommandList = list
@@ -134,7 +171,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         let Some(buffer) = readback else {
             return Ok(None);
         };
-        let mut pixels = Vec::with_capacity(frame.slate.len());
+        let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
         let mut ptr = std::ptr::null_mut();
         #[allow(unsafe_code)]
         // SAFETY: The fence completed, mapped length equals the allocation, and all rows are copied before unmapping.

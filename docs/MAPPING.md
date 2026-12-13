@@ -54,5 +54,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Engine/Shaders/Private/{BRDF,MaterialTemplate}.ush` | Same virtual shader paths | Shader includes | Original Rust-engine HLSL for GGX shading and the material preview sphere. |
 | `Programs/UnrealBuildTool/{UnrealBuildTool,Modes/IToolMode}.cs` | `Programs/UnrealBuildTool/{UnrealBuildTool.rs,Modes/{Cargo.toml,ModeRunner.rs,IToolMode.rs}}` | ubt and ubt-modes | The small bootstrap selects the linker before Cargo resolves shared Rust dependencies. A separate dispatch binary keeps the tool and tests on the same Release graph. |
 | `Runtime/Launch/Private/{Launch,LaunchLoop}.cpp` | Matching Rust stems under Launch/Private | UnrealGame | Standalone project startup, game map selection, interactive D3D12 viewport and frame readback without editor dependencies. |
+| `Developer/Windows/ShaderFormatD3D/Private/D3DShaderCompilerDXC.cpp` | Matching Rust stem | SDK compiler and virtual include handler | Loads DXC from the selected SDK and sends external source to the compiler in memory. |
+| `Engine/Shaders/Private/HairStrands/HairStrandsVisibilityClearPS.usf` | External `/Engine/Private/HairStrands/HairStrandsVisibilityClearPS.usf` | FGlobalShader and FShaderMap | Mount-only floating-point permutation. D3D12Viewport binds the scalar and the independent visual suite checks native readback. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

@@ -24,6 +24,22 @@ impl FGlobalShader {
         ]
     }
 
+    /// Request the floating-point permutation of the upstream visibility clear.
+    pub fn visibility_clear() -> Self {
+        Self {
+            source: "/Engine/Private/HairStrands/HairStrandsVisibilityClearPS.usf",
+            entry: "ClearPS",
+            profile: "ps_6_0",
+        }
+    }
+
+    /// Resolve the configured external engine mount without changing the fallback shader tree.
+    pub fn external_root() -> Option<PathBuf> {
+        std::env::var_os("UE_SHADER_ROOT")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("UE_ENGINE_DIR").map(|v| PathBuf::from(v).join("Shaders")))
+    }
+
     /// Isolate shader objects from authored HLSL.
     pub fn output(&self, root: &Path) -> PathBuf {
         root.join("Intermediate/Shaders/D3D12")

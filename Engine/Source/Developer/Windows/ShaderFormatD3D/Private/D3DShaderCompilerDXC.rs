@@ -1,0 +1,260 @@
+use render_core::global::FGlobalShader;
+use shader_compiler_common::{FShaderCompilerInput, mounted};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use windows::Win32::{Graphics::Direct3D::Dxc as dx, System::LibraryLoader as loader};
+use windows::core as win;
+use windows::core::{HSTRING, Interface, PCWSTR};
+
+type Export = unsafe extern "system" fn() -> isize;
+type Factory = unsafe extern "system" fn(
+    *const win::GUID,
+    *const win::GUID,
+    *mut *mut std::ffi::c_void,
+) -> win::HRESULT;
+
+/// Load the SDK compiler from the same folder as the selected DXC executable.
+fn factory(dxc: &Path) -> Result<Factory, String> {
+    let dll = dxc
+        .with_file_name("dxcompiler.dll")
+        .canonicalize()
+        .map_err(|e| format!("Missing DXC library: {e}"))?;
+    let filename = HSTRING::from(dll.as_os_str());
+    #[allow(unsafe_code)]
+    // SAFETY: The SDK path is absolute and UBT retains the library until process exit.
+    let module = unsafe {
+        loader::LoadLibraryExW(
+            &filename,
+            None,
+            loader::LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | loader::LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    }
+    .map_err(|e| format!("DXC library load failed: {e}"))?;
+    #[allow(unsafe_code)]
+    // SAFETY: The named DXC export uses the documented DxcCreateInstance system ABI.
+    unsafe {
+        let address = loader::GetProcAddress(module, win::s!("DxcCreateInstance"))
+            .ok_or("Missing DXC factory")?;
+        Ok(std::mem::transmute::<Export, Factory>(address))
+    }
+}
+
+/// Acquire one owned COM reference for the requested compiler interface.
+fn create<T: Interface>(factory: Factory, class: &win::GUID) -> Result<T, String> {
+    let mut object = std::ptr::null_mut();
+    #[allow(unsafe_code)]
+    // SAFETY: The factory receives the requested IID and an initialized writable out pointer.
+    unsafe {
+        factory(class, &T::IID, &mut object)
+            .ok()
+            .map_err(|e| format!("DXC factory failed: {e}"))?;
+        if object.is_null() {
+            return Err("Null DXC interface".into());
+        }
+        Ok(T::from_raw(object))
+    }
+}
+
+#[windows::core::implement(dx::IDxcIncludeHandler)]
+struct Includes {
+    mount: PathBuf,
+    utils: dx::IDxcUtils,
+    paths: Arc<Mutex<Vec<String>>>,
+}
+
+impl dx::IDxcIncludeHandler_Impl for Includes_Impl {
+    /// Resolve virtual and relative includes on demand while recording actual dependencies.
+    fn LoadSource(&self, filename: &PCWSTR) -> win::Result<dx::IDxcBlob> {
+        #[allow(unsafe_code)]
+        // SAFETY: DXC supplies a terminated wide include name for the duration of the callback.
+        let input = unsafe { filename.to_string() }
+            .map_err(|_| win::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG))?;
+        let clean = input.replace('\\', "/");
+        let name = format!(
+            "/{}",
+            clean.trim_start_matches("./").trim_start_matches('/')
+        );
+        let missing = || win::Error::from_hresult(win::HRESULT::from_win32(2));
+        let path = source_file(&self.mount, &name).map_err(|_| missing())?;
+        let path = HSTRING::from(path.as_os_str());
+        #[allow(unsafe_code)]
+        // SAFETY: The owned filename is live and DXC allocates the returned blob.
+        let file = unsafe { self.utils.LoadFile(&path, None) }
+            .map_err(|e| win::Error::new(e.code(), format!("Include {name}: {e}")))?;
+        self.paths
+            .lock()
+            .map_err(|_| win::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?
+            .push(name);
+        file.cast()
+            .map_err(|e| win::Error::new(e.code(), format!("DXC blob cast failed: {e}")))
+    }
+}
+
+/// Copy initialized output while the compiler blob still owns its storage.
+fn bytes(blob: &dx::IDxcBlob) -> Vec<u8> {
+    #[allow(unsafe_code)]
+    // SAFETY: IDxcBlob exposes a contiguous buffer valid for its advertised byte count.
+    unsafe {
+        let size = blob.GetBufferSize();
+        if size == 0 {
+            return Vec::new();
+        }
+        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), size).to_vec()
+    }
+}
+
+/// Feed unmodified UTF-8 shader bytes and a virtual include handler to DXC.
+fn run(
+    dxc: &Path,
+    mount: &Path,
+    source: &[u8],
+    args: &[&str],
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    let make = factory(dxc).map_err(|e| format!("Compiler initialization failed: {e}"))?;
+    let compiler: dx::IDxcCompiler3 = create(make, &dx::CLSID_DxcCompiler)
+        .map_err(|e| format!("Compiler interface failed: {e}"))?;
+    let utils =
+        create(make, &dx::CLSID_DxcUtils).map_err(|e| format!("Compiler utilities failed: {e}"))?;
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let handler: dx::IDxcIncludeHandler = Includes {
+        mount: mount.into(),
+        utils,
+        paths: paths.clone(),
+    }
+    .into();
+    let strings: Vec<_> = args.iter().map(|s| HSTRING::from(*s)).collect();
+    let pointers: Vec<_> = strings.iter().map(|s| PCWSTR(s.as_ptr())).collect();
+    let input = dx::DxcBuffer {
+        Ptr: source.as_ptr().cast(),
+        Size: source.len(),
+        Encoding: dx::DXC_CP_UTF8.0,
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: The input, arguments, callback and result references remain live during synchronous compilation.
+    let result = unsafe {
+        let result: dx::IDxcResult = compiler
+            .Compile(&input, Some(&pointers), &handler)
+            .map_err(|e| format!("DXC invocation failed: {e}"))?;
+        let status = result
+            .GetStatus()
+            .map_err(|e| format!("DXC status failed: {e}"))?;
+        if status.is_err() {
+            let error = result
+                .GetErrorBuffer()
+                .map_err(|e| format!("Missing DXC errors for {status:?}: {e}"))?;
+            return Err(format!(
+                "DXC {status:?}: {}",
+                String::from_utf8_lossy(&bytes(&error))
+            ));
+        }
+        result
+            .GetResult()
+            .map_err(|e| format!("Missing compiled object: {e}"))?
+    };
+    let mut deps = paths
+        .lock()
+        .map_err(|e| format!("Shader dependency lock failed: {e}"))?
+        .clone();
+    deps.sort();
+    deps.dedup();
+    Ok((bytes(&result), deps))
+}
+
+/// Resolve existing shader dependencies without crossing the canonical mount.
+fn source_file(mount: &Path, name: &str) -> Result<PathBuf, String> {
+    let file = mounted(mount, name).map_err(|e| format!("Shader name rejected: {e}"))?;
+    let target = file
+        .canonicalize()
+        .map_err(|e| format!("Shader resolution failed for {name}: {e}"))?;
+    if !target.starts_with(mount) {
+        return Err(format!("Shader outside mount: {name}"));
+    }
+    Ok(target)
+}
+
+/// Build a content key from the live include set reported by the DXC preprocessor.
+fn fingerprint(
+    mut key: FShaderCompilerInput,
+    mount: &Path,
+    includes: &str,
+) -> Result<FShaderCompilerInput, String> {
+    for name in includes.lines() {
+        let path = source_file(mount, name).map_err(|e| format!("Invalid dependency: {e}"))?;
+        key.file(&path)
+            .map_err(|e| format!("Include fingerprint failed: {e}"))?;
+    }
+    Ok(key)
+}
+
+/// Compile and cache the external clear permutation without staging upstream files.
+pub(super) fn compile(
+    root: &Path,
+    mount: &Path,
+    dxc: &Path,
+    base: &FShaderCompilerInput,
+) -> Result<(), String> {
+    let mount = mount
+        .canonicalize()
+        .map_err(|e| format!("Invalid shader mount {}: {e}", mount.display()))?;
+    let shader = FGlobalShader::visibility_clear();
+    let path =
+        source_file(&mount, shader.source).map_err(|e| format!("Shader path failed: {e}"))?;
+    let source = fs::read(&path).map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
+    let args = [
+        shader.source,
+        "-T",
+        shader.profile,
+        "-E",
+        shader.entry,
+        "-HV",
+        "2021",
+        "-DCOMPILER_HLSL=1",
+        "-DCOMPILER_DXC=1",
+        "-DSM6_PROFILE=1",
+        "-DPIXELSHADER=1",
+        "-DPERMUTATION_OUTPUT_FORMAT=2",
+    ];
+    let mut key = base.clone();
+    key.append(&source);
+    for arg in args {
+        key.append(arg.as_bytes());
+    }
+    let output = shader.output(root);
+    let deps = output.with_extension("includes");
+    if deps.is_file() {
+        let names =
+            fs::read_to_string(&deps).map_err(|e| format!("Dependency read failed: {e}"))?;
+        match fingerprint(key.clone(), &mount, &names) {
+            Ok(cache)
+                if cache
+                    .matches(&output)
+                    .map_err(|e| format!("DXIL check failed: {e}"))? =>
+            {
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("Invalidating stale shader dependencies: {error}"),
+        }
+    }
+    let (code, paths) = run(dxc, &mount, &source, &args)
+        .map_err(|e| format!("{} compilation failed: {e}", shader.source))?;
+    let names = paths.join("\n");
+    let cache = fingerprint(key, &mount, &names).map_err(|e| format!("DXIL key failed: {e}"))?;
+    fs::create_dir_all(output.parent().ok_or("Invalid shader cache")?)
+        .map_err(|e| format!("DXIL directory failed: {e}"))?;
+    fs::write(&output, &code).map_err(|e| format!("DXIL write failed: {e}"))?;
+    fs::write(deps, names).map_err(|e| format!("Shader dependencies failed: {e}"))?;
+    cache
+        .save(&output)
+        .map_err(|e| format!("DXIL cache failed: {e}"))?;
+    eprintln!(
+        "Compiled {} ({} includes, {} bytes)",
+        shader.source,
+        paths.len(),
+        code.len()
+    );
+    Ok(())
+}

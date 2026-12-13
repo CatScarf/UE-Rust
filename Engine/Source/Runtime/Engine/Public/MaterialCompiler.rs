@@ -8,6 +8,11 @@ type Guid = [u32; 4];
 type Resolve<'a> = dyn Fn(&str) -> Result<Option<PathBuf>, String> + 'a;
 type Register = usize;
 
+enum Folded {
+    Existing(Register),
+    Constant([f32; 3]),
+}
+
 #[derive(Default)]
 pub struct FMaterialProgram {
     pub instructions: Vec<[f32; 4]>,
@@ -149,7 +154,9 @@ impl<'a> FMaterialCompiler<'a> {
             }
         }
         compiler.program.color = color.ok_or("Missing base color")?;
-        Ok(compiler.program)
+        compiler
+            .finish()
+            .map_err(|e| format!("Finalize material graph: {e}"))
     }
 
     /// Restrict unused material pins to the default opaque surface configuration.
@@ -183,15 +190,113 @@ impl<'a> FMaterialCompiler<'a> {
         fs::read(&file).map_err(|e| format!("Read {} failed: {e}", file.display()))
     }
 
-    /// Deduplicate common subexpressions and enforce the pixel shader register bound.
+    /// Count register operands separately from swizzles, texture IDs and literals.
+    fn arity(op: f32) -> usize {
+        match op as u8 {
+            3 | 8 | 9 | 11 => 1,
+            4..=7 => 2,
+            10 => 3,
+            _ => 0,
+        }
+    }
+
+    /// Keep only instructions reachable from base color and load live texture sources once.
+    fn finish(mut self) -> Result<FMaterialProgram, String> {
+        let code = std::mem::take(&mut self.program.instructions);
+        let mut live = vec![false; code.len()];
+        live[self.program.color] = true;
+        for (index, row) in code.iter().enumerate().rev() {
+            if live[index] {
+                for &operand in &row[1..1 + Self::arity(row[0])] {
+                    live[operand as usize] = true;
+                }
+            }
+        }
+        let mut registers = vec![0; code.len()];
+        let sources = std::mem::take(&mut self.textures);
+        let paths: BTreeMap<_, _> = sources.into_iter().map(|(path, id)| (id, path)).collect();
+        for (index, mut row) in code.into_iter().enumerate() {
+            if !live[index] {
+                continue;
+            }
+            let count = self.program.instructions.len();
+            if count >= 64 {
+                return Err("Material needs more than 64 live instructions".into());
+            }
+            registers[index] = count;
+            let arity = Self::arity(row[0]);
+            for operand in &mut row[1..1 + arity] {
+                *operand = registers[*operand as usize] as f32;
+            }
+            if row[0] == 11. {
+                let path = paths
+                    .get(&(row[3] as usize))
+                    .ok_or("Missing material texture binding")?;
+                row[3] = self
+                    .texture(path)
+                    .map_err(|e| format!("Bind live texture {path}: {e}"))?
+                    as f32;
+            }
+            self.program.instructions.push(row);
+        }
+        self.program.color = registers[self.program.color];
+        Ok(self.program)
+    }
+
+    /// Reduce arithmetic with known inputs before assigning shader registers.
+    fn simplify(&self, op: u8, args: [f32; 3]) -> Option<Folded> {
+        let [a, b, t] = args.map(|v| v as usize);
+        let literal = |i: usize| {
+            let [kind, x, y, z] = *self.program.instructions.get(i)?;
+            (kind == 0.).then_some([x, y, z])
+        };
+        let zero = Some([0.; 3]);
+        let one = Some([1.; 3]);
+        match op {
+            6 | 7 if literal(a) == zero || literal(b) == one => return Some(Folded::Existing(a)),
+            6 if literal(b) == zero || literal(a) == one => return Some(Folded::Existing(b)),
+            10 if a == b || literal(t) == zero => return Some(Folded::Existing(a)),
+            10 if literal(t) == one => return Some(Folded::Existing(b)),
+            3..=10 => (),
+            _ => return None,
+        }
+        let x = literal(a)?;
+        let value = match op {
+            3 => [x[b], x[t], x[b]],
+            8 => x.map(f32::abs),
+            9 => x.map(|v| v.clamp(0., 1.)),
+            _ => {
+                let y = literal(b)?;
+                let alpha = if op == 10 { literal(t)? } else { [0.; 3] };
+                if op == 7 && y.iter().any(|v| v.abs() < 1e-8) {
+                    return None;
+                }
+                std::array::from_fn(|i| match op {
+                    4 => x[i] + y[i],
+                    5 => x[i] - y[i],
+                    6 => x[i] * y[i],
+                    7 => x[i] / y[i],
+                    _ => x[i] + alpha[i] * (y[i] - x[i]),
+                })
+            }
+        };
+        Some(Folded::Constant(value))
+    }
+
+    /// Deduplicate common subexpressions before the final live register count.
     fn push(&mut self, op: u8, values: [f32; 3]) -> Result<Register, String> {
+        let (op, values) = match self.simplify(op, values) {
+            Some(Folded::Existing(index)) => return Ok(index),
+            Some(Folded::Constant(constant)) => (0, constant),
+            None => (op, values),
+        };
         let row = [f32::from(op), values[0], values[1], values[2]];
         if let Some(i) = self.program.instructions.iter().position(|r| *r == row) {
             return Ok(i);
         }
         let index = self.program.instructions.len();
-        if index >= 64 || !values.iter().all(|v| v.is_finite()) {
-            return Err("Invalid or oversized material program".into());
+        if !values.iter().all(|v| v.is_finite()) {
+            return Err("Non-finite material operand".into());
         }
         self.program.instructions.push(row);
         Ok(index)
@@ -524,10 +629,9 @@ impl<'a> FMaterialCompiler<'a> {
                     self.push(12, [1., 1., 0.])
                         .map_err(|e| format!("Bind default mesh UV: {e}"))?
                 };
-                let offset = self
-                    .texture(path)
-                    .map_err(|e| format!("Texture sample failed: {e}"))?;
-                self.push(11, [uv as f32, output as f32, offset as f32])
+                let next = self.textures.len();
+                let id = *self.textures.entry(path.to_owned()).or_insert(next);
+                self.push(11, [uv as f32, output as f32, id as f32])
             }
             _ => Err(format!("Unsupported material expression {kind}")),
         }

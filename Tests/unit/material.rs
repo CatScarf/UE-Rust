@@ -176,6 +176,8 @@ pub fn graph() {
         "VTiling",
         "CoordinateIndex",
         "IntProperty",
+        "R",
+        "ConstAlpha",
     ];
     let empty = Table {
         count: 0,
@@ -382,16 +384,32 @@ pub fn graph() {
     };
     assert_eq!(
         program.instructions,
-        [
-            [1., 0., 0., 0.],
-            [0., 2., 2., 2.],
-            [7., 0., 1., 0.],
-            [0., 0.5, 0.5, 0.5],
-            [10., 2., 2., 3.],
-        ]
+        [[1., 0., 0., 0.], [0., 2., 2., 2.], [7., 0., 1., 0.],]
     );
-    assert_eq!(program.color, 4);
+    assert_eq!(program.color, 2);
     assert!(program.textures.is_empty());
+    package.imports[6].name = "MaterialExpressionConstant".into();
+    let source = &mut package.exports[5];
+    source.offset = bytes.len() as u64;
+    bytes.push(0);
+    bytes.extend(tag(32, &[(16, 0)], &0.75f32.to_le_bytes()));
+    bytes.extend([0; 8]);
+    source.size = bytes.len() as u64 - source.offset;
+    source.script = 0..source.size;
+    let Ok(folded) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
+        panic!("Literal divide rejected");
+    };
+    assert_eq!(folded.instructions, [[0., 0.375, 0.375, 0.375]]);
+    assert_eq!(folded.color, 0);
+    let lerp = &mut package.exports[7];
+    lerp.offset = bytes.len() as u64;
+    bytes.push(0);
+    bytes.extend(edge(24, 7));
+    bytes.extend(edge(25, 6));
+    bytes.extend(tag(33, &[(16, 0)], &1f32.to_le_bytes()));
+    bytes.extend([0; 8]);
+    lerp.size = bytes.len() as u64 - lerp.offset;
+    lerp.script = 0..lerp.size;
     package.imports[6].name = "MaterialExpressionTextureCoordinate".into();
     let source = &mut package.exports[5];
     source.offset = bytes.len() as u64;
@@ -404,7 +422,8 @@ pub fn graph() {
     let Ok(uv) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
         panic!("Texture coordinate graph rejected");
     };
-    assert_eq!(uv.instructions[0], [12., 2., 3., 0.]);
+    assert_eq!(uv.instructions, [[12., 2., 3., 0.]]);
+    assert_eq!(uv.color, 0);
     let source = &mut package.exports[5];
     let end = bytes.len();
     bytes.truncate(end - 8);

@@ -107,6 +107,31 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
     editor.end_axis();
     assert_eq!(editor.world.pivot(0), [115., 200., 0.]);
     assert!(editor.selected.is_none());
+    editor.numeric.begin(144);
+    assert!(!editor.numeric.drag(2, 1.5));
+    assert!(editor.numeric.clicked());
+    assert!(!editor.numeric.drag(-3, 1.5));
+    assert!(!editor.numeric.clicked());
+    assert!(editor.numeric.drag(1, 1.5));
+    editor.edit_number(0, 0);
+    for c in "-7.625".chars() {
+        editor.character(c);
+    }
+    assert!(editor.search_key(13));
+    assert_eq!(editor.world.pivot(0), [-7.625, 200., 0.]);
+    editor.character('8');
+    assert!(editor.search_key(27));
+    assert_eq!(editor.world.pivot(0), [-7.625, 200., 0.]);
+    editor.execute(Action::Undo);
+    assert_eq!(editor.world.pivot(0), [115., 200., 0.]);
+    for bad in ["NaN", "inf", "1e300", "not a value"] {
+        editor.edit_number(0, 0);
+        for c in bad.chars() {
+            editor.character(c);
+        }
+        editor.blur();
+        assert_eq!(editor.world.pivot(0), [115., 200., 0.]);
+    }
     editor.execute(Action::LockDetails);
     let empty = editor.paint(1280, 720, pointer);
     assert!(empty.anchor(Action::LockDetails).is_none());

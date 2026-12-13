@@ -176,6 +176,8 @@ pub struct SLevelEditor {
     locked_details: Vec<usize>,
     detail_expansion: property_editor::FDetailExpansion,
     preserve_scale_ratio: bool,
+    pub numeric: slate::SSpinBox,
+    numeric_target: Option<(usize, usize, usize)>,
     spin: Option<(ue_core::transform::FTransform, f64)>,
     transactions: transaction::UTransBuffer,
     error: Option<String>,
@@ -239,6 +241,8 @@ impl SLevelEditor {
             texture: None,
             material: None,
             session: None,
+            numeric: Default::default(),
+            numeric_target: None,
             spin: None,
             detail_offset: 0,
             locked_details: Vec::new(),
@@ -682,6 +686,9 @@ impl SLevelEditor {
     ) -> property_editor::SDetailsView<'_, Action> {
         let (active, earlier) = self.detail_selection();
         property_editor::SDetailsView {
+            numeric: self
+                .numeric_target
+                .map(|(_, field, axis)| (field, axis, &self.numeric)),
             lock: (Action::LockDetails, !self.locked_details.is_empty()),
             name_area_padding: slate_core::layout::FMargin {
                 left: 10,
@@ -787,6 +794,7 @@ impl SLevelEditor {
 
     /// Switch from package details to a live actor selection.
     pub fn select_actor(&mut self, actor: Option<usize>) {
+        self.commit_number(false);
         self.selection = ActorSelection {
             anchor: actor,
             ..Default::default()
@@ -1024,6 +1032,9 @@ impl SLevelEditor {
 
     /// Send text input to the focused field.
     pub fn character(&mut self, ch: char) {
+        if self.numeric.input.insert(ch) {
+            return;
+        }
         if self.status_bar.log.input.insert(ch) {
             self.suggest_commands();
             return;
@@ -1048,6 +1059,7 @@ impl SLevelEditor {
     /// Route selection shortcuts exclusively to the active editable field.
     pub fn select_text(&mut self, key: usize) {
         let fields = [
+            &mut self.numeric.input,
             &mut self.status_bar.log.input,
             &mut self.actor_search.input,
             &mut self.detail_search,
@@ -1113,6 +1125,8 @@ impl SLevelEditor {
                 self.scroll = Default::default();
                 self.collapsed = false;
             }
+        } else if self.numeric.input.focused {
+            edit(&mut self.numeric.input);
         } else if self.detail_search.focused {
             if edit(&mut self.detail_search) {
                 self.details_changed();
@@ -1133,6 +1147,19 @@ impl SLevelEditor {
 
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
+        if self.numeric.input.focused {
+            match key {
+                13 => self.commit_number(true),
+                27 => {
+                    self.numeric_target = None;
+                    self.numeric.input.commit();
+                }
+                _ => {
+                    self.numeric.input.key(key);
+                }
+            }
+            return true;
+        }
         if self.status_bar.log.input.focused {
             if let Some(command) = self.status_bar.log.key(key) {
                 self.command(&command);
@@ -1180,6 +1207,7 @@ impl SLevelEditor {
 
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
+        self.commit_number(false);
         self.search.commit();
         self.paths.search.commit();
         self.detail_search.commit();
@@ -1357,6 +1385,9 @@ impl SLevelEditor {
             Action::Search => self.search.focused,
             Action::Path(content_browser::PathAction::Search) => self.paths.search.focused,
             Action::OutlinerSearch => self.actor_search.input.focused,
+            Action::Scrub(f, a) => self
+                .numeric_target
+                .is_some_and(|(_, field, axis)| (f, a) == (field, axis)),
             Action::DetailSearch => self.detail_search.focused,
             _ => false,
         }
@@ -1369,6 +1400,7 @@ impl SLevelEditor {
             Action::Search => &mut self.search,
             Action::Path(content_browser::PathAction::Search) => &mut self.paths.search,
             Action::OutlinerSearch => &mut self.actor_search.input,
+            Action::Scrub(..) if self.editing(action) => &mut self.numeric.input,
             Action::DetailSearch => &mut self.detail_search,
             _ => return false,
         };
@@ -2414,6 +2446,81 @@ impl SLevelEditor {
                 .map_err(|e| format!("Widget drag failed: {e}"))?;
         }
         Ok(())
+    }
+
+    /// Enter a single component editor at the full precision of the current pose.
+    pub fn edit_number(&mut self, field: usize, axis: usize) {
+        self.blur();
+        let (Some(index), []) = self.detail_selection() else {
+            return;
+        };
+        let Some(pose) = self
+            .world
+            .partition
+            .as_ref()
+            .and_then(|p| p.transforms.get(index))
+        else {
+            return;
+        };
+        if axis >= 3 {
+            return;
+        }
+        let value = match field {
+            0 => pose.translation[axis],
+            1 => pose.rotation.rotator()[[2, 0, 1][axis]],
+            2 => pose.scale[axis],
+            _ => return,
+        };
+        self.numeric.enter(value);
+        self.numeric_target = Some((index, field, axis));
+    }
+
+    /// Apply typed values as one undoable transform without quantizing to drag steps.
+    fn commit_number(&mut self, stay: bool) {
+        let Some((index, field, axis)) = self.numeric_target.take() else {
+            return;
+        };
+        self.numeric.input.commit();
+        if self.detail_selection() != (Some(index), &[][..]) {
+            return;
+        }
+        let Some(mut pose) = self
+            .world
+            .partition
+            .as_ref()
+            .and_then(|p| p.transforms.get(index))
+            .copied()
+        else {
+            return;
+        };
+        if let Some(value) = self.numeric.number() {
+            let [pitch, yaw, roll] = pose.rotation.rotator();
+            let original = [pose.translation, [roll, pitch, yaw], pose.scale][field][axis];
+            if value != original {
+                match field {
+                    0 => pose.translation[axis] = value,
+                    1 => {
+                        let mut rotation = [pitch, yaw, roll];
+                        rotation[[2, 0, 1][axis]] = value;
+                        pose.rotation = ue_core::transform::FQuat::from_rotator(rotation);
+                    }
+                    _ if self.preserve_scale_ratio && original != 0. => {
+                        pose.scale = pose.scale.map(|s| s * (value / original));
+                    }
+                    _ => pose.scale[axis] = value,
+                }
+                if let Err(e) = self
+                    .transactions
+                    .transform(&mut self.world, [(index, pose)].into())
+                {
+                    self.error = Some(format!("Commit numeric transform: {e}"));
+                }
+                self.end_axis();
+            }
+        }
+        if stay {
+            self.edit_number(field, axis);
+        }
     }
 
     /// Adjust a single world transform coordinate from a Details panel drag.

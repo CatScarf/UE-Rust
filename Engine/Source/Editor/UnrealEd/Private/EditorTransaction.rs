@@ -205,6 +205,15 @@ impl UTransBuffer {
 
     /// Refresh derived bounds before exchanging one actor pose.
     fn swap_actor(world: &mut UWorld, i: usize, saved: &mut FTransform) -> Result<(), String> {
+        if saved
+            .translation
+            .iter()
+            .chain(&saved.scale)
+            .chain(&saved.rotation.0)
+            .any(|v| !(*v as f32).is_finite())
+        {
+            return Err(format!("Unrepresentable render transform on actor {i}"));
+        }
         if saved.scale.iter().any(|s| s.abs() < 1e-8) {
             return Err(format!("Non-invertible scale on actor {i}"));
         }

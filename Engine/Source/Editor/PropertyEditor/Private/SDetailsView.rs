@@ -169,6 +169,7 @@ impl FDetailLayout {
 }
 
 pub struct SDetailsView<'a, A> {
+    pub numeric: Option<(usize, usize, &'a slate::SSpinBox)>,
     pub name_area_padding: FMargin,
     pub lock: (A, bool),
     pub transform: slate_core::FSlateLayoutTransform,
@@ -739,6 +740,12 @@ impl<A: Copy> SDetailsView<'_, A> {
                 let active = editable && i < 3;
                 if active && cell.max.y <= r.max.y {
                     ui.hit(cell, scrub(i, j));
+                    if let Some((field, axis, spin)) = self.numeric
+                        && (i, j) == (field, axis)
+                    {
+                        spin.paint(ui, cell, scrub(i, j));
+                        continue;
+                    }
                 }
                 ui.draw.fill(
                     cell,

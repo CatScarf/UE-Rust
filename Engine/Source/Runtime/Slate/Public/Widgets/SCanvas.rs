@@ -16,6 +16,9 @@ pub use multibox::{EToolBarBlock, FToolBarStyle, SMultiBoxWidget};
 #[path = "../../Private/Widgets/Input/SSearchBox.rs"]
 mod search;
 pub use search::SSearchBox;
+#[path = "../../Private/Widgets/Input/SSpinBox.rs"]
+mod spin_box;
+pub use spin_box::SSpinBox;
 #[path = "../../Private/Widgets/Layout/SBorder.rs"]
 mod border;
 #[path = "../../Private/Widgets/Views/SHeaderRow.rs"]

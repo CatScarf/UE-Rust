@@ -309,7 +309,7 @@ impl SSearchBox {
     }
 
     /// Keep the caret in view using the measured prefix without modifying the text run.
-    fn paint_run<A: Copy>(
+    pub(crate) fn paint_run<A: Copy>(
         &self,
         ui: &mut SCanvas<A>,
         mut text: Rect,

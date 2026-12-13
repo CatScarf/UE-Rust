@@ -570,6 +570,9 @@ impl EditorWindow {
                                 .begin_resolution_drag(self.canvas.draw.bounds, transform);
                         }
                         self.editor.begin_axis();
+                        if matches!(axis, Action::Scrub(..)) {
+                            self.editor.numeric.begin(window.dpi());
+                        }
                         self.axis = Some(axis);
                     }
                     Some(Action::Menu(n)) => self
@@ -617,6 +620,11 @@ impl EditorWindow {
                     );
                 }
                 self.editor.end_axis();
+                if let Some(Action::Scrub(field, axis)) = self.axis
+                    && self.editor.numeric.clicked()
+                {
+                    self.editor.edit_number(field, axis);
+                }
                 self.axis = None;
                 self.slider = None;
                 self.scroll_grab = None;
@@ -664,7 +672,9 @@ impl EditorWindow {
                 } else if self.axis == Some(Action::SurfaceOffset) {
                     self.editor.adjust_surface_offset(dx);
                 } else if let Some(Action::Scrub(field, axis)) = self.axis {
-                    self.editor.scrub(field, axis, dx);
+                    if self.editor.numeric.drag(dx, transform.scale()) {
+                        self.editor.scrub(field, axis, dx);
+                    }
                 } else if let Some(Action::Axis(axis)) = self.axis {
                     let b = self.canvas.draw.bounds;
                     self.editor.drag_axis(b.width(), b.height(), axis, dx, dy);
@@ -817,6 +827,11 @@ impl EditorWindow {
                 self.anchor = None;
                 self.dragging = false;
                 self.editor.end_axis();
+                if let Some(Action::Scrub(field, axis)) = self.axis
+                    && self.editor.numeric.clicked()
+                {
+                    self.editor.edit_number(field, axis);
+                }
                 self.axis = None;
                 self.slider = None;
                 self.scroll_grab = None;

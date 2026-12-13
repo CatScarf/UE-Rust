@@ -110,8 +110,50 @@ fn hover_sprites() -> Result<(), String> {
     Ok(())
 }
 
+/// Preserve camera rotation while fitting a discontiguous selection through the active lens.
+fn focus_selection() -> Result<(), String> {
+    let mut editor = SLevelEditor::new("Focus".into());
+    editor.world.editor_views = vec![
+        None,
+        None,
+        None,
+        Some(ue_engine::FLevelViewportInfo {
+            cam_position: [30., 20., 10.],
+            cam_rotation: [-25., 42., 18.],
+        }),
+    ];
+    editor.execute(Action::ResetView);
+    let first = editor.world.spawn_box("Near", [-100., 60., 50.], [100.; 3]);
+    editor.world.spawn_box("Ignore", [10000.; 3], [10.; 3]);
+    let last = editor.world.spawn_box("Far", [300., 60., 50.], [100.; 3]);
+    editor.select_actor(Some(first));
+    editor.click_viewport(Some(last), true, false);
+    let before = editor.view(1920, 1080);
+    editor.execute(Action::FrameSelection);
+    let view = editor.view(1920, 1080);
+    assert_eq!(before.forward, view.forward);
+    assert_eq!(before.up, view.up);
+    let center = [100., 60., 50.];
+    let aspect = view.rect.width() as f32 / view.rect.height() as f32;
+    let radius = (250_f32.powi(2) + 2. * 50_f32.powi(2)).sqrt();
+    for (i, coordinate) in center.into_iter().enumerate() {
+        assert!((coordinate - view.origin[i] - radius * aspect * view.forward[i]).abs() < 0.001);
+    }
+    for i in [first, last] {
+        let point = view
+            .project(editor.world.actors[i].location)
+            .ok_or("Actor behind camera")?;
+        assert!(view.rect.contains(point));
+    }
+    editor.select_actor(None);
+    editor.execute(Action::FrameSelection);
+    assert_eq!(editor.view(1920, 1080).origin, view.origin);
+    Ok(())
+}
+
 /// Exercise all seven view commands and the matching pixel and world coordinates.
 pub fn run() -> Result<(), String> {
+    focus_selection().map_err(|e| format!("Focus selection: {e}"))?;
     menu_keys().map_err(|e| format!("Menu navigation: {e}"))?;
     hover_sprites().map_err(|e| format!("Hover sprites: {e}"))?;
     flight().map_err(|e| format!("Camera navigation failed: {e}"))?;

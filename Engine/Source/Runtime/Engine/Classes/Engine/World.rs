@@ -250,10 +250,21 @@ impl UWorld {
 
     /// Return a viewport center and extent for all visible geometry or one row.
     pub fn frame(&self, selection: Option<usize>) -> Option<([f32; 3], [f32; 3])> {
+        self.frame_actors((0..self.actors.len()).filter(|&i| selection.is_none_or(|s| s == i)))
+    }
+
+    /// Accumulate selected world bounds without including intervening outliner rows.
+    pub fn frame_actors(
+        &self,
+        rows: impl IntoIterator<Item = usize>,
+    ) -> Option<([f32; 3], [f32; 3])> {
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];
-        for (i, a) in self.actors.iter().enumerate() {
-            if !a.visible || selection.is_some_and(|s| s != i) {
+        for i in rows {
+            let Some(a) = self.actors.get(i) else {
+                continue;
+            };
+            if !a.visible {
                 continue;
             }
             for axis in 0..3 {

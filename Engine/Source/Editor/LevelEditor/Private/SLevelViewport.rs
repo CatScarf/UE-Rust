@@ -74,6 +74,8 @@ pub struct Camera {
     pub projection: ELevelViewportType,
     pub ortho: Option<([f32; 3], f32)>,
     pub frame: Option<([f32; 3], [f32; 3])>,
+    pub focus: Option<([f32; 3], f32)>,
+    pub aspect: std::cell::Cell<f32>,
     pub yaw: f32,
     pub tilt: f32,
     pub zoom: f32,
@@ -97,6 +99,8 @@ impl Default for Camera {
             ortho: None,
             projection: ELevelViewportType::Perspective,
             frame: None,
+            focus: None,
+            aspect: std::cell::Cell::new(1.),
             yaw: 0.63,
             tilt: 0.44,
             zoom: 1.,
@@ -143,6 +147,15 @@ impl Camera {
             view.frame(center, size);
         }
         if !view.parallel {
+            self.aspect
+                .set(rect.width().max(1) as f32 / rect.height().max(1) as f32);
+            if let Some((center, distance)) = self.focus {
+                view.origin = std::array::from_fn(|i| center[i] - view.forward[i] * distance);
+                view.center = [
+                    (rect.min.x + rect.max.x) as f32 * 0.5,
+                    (rect.min.y + rect.max.y) as f32 * 0.5,
+                ];
+            }
             view.focal = rect.width().max(1) as f32 * 0.5 * self.zoom
                 / (self.fov_angle.to_radians() * 0.5).tan();
             for (value, d) in view.origin.iter_mut().zip(self.offset) {

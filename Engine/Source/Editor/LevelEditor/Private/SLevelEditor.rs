@@ -1540,18 +1540,7 @@ impl SLevelEditor {
                 self.camera.projection = view;
                 self.reset_view();
             }
-            Action::FrameSelection => {
-                if let Some(i) = row
-                    && let Some(frame) = self.world.frame(Some(i))
-                {
-                    self.camera.offset = [0.; 3];
-                    self.camera.controller.reset();
-                    self.camera.ortho = None;
-                    self.camera.pose = None;
-                    self.camera.frame = Some(frame);
-                    self.camera.zoom = 1.;
-                }
-            }
+            Action::FrameSelection => self.focus_selection(),
             Action::Page(i) => {
                 self.synced_asset = None;
                 self.page = i;
@@ -1827,7 +1816,36 @@ impl SLevelEditor {
         self.select_actor(Some(id));
     }
 
-    /// Share a world-space center and pixels per unit across orthographic clients of this scene.
+    /// Fit the combined selection sphere using the current camera rotation and lens.
+    fn focus_selection(&mut self) {
+        let rows = self.selection.earlier.iter().copied().chain(self.selected);
+        let Some((center, size)) = self.world.frame_actors(rows) else {
+            return;
+        };
+        let radius = (0.5 * size.iter().map(|axis| axis * axis).sum::<f32>().sqrt()).max(10.);
+        self.camera.offset = [0.; 3];
+        self.camera.controller.reset();
+        if self.camera.projection == ELevelViewportType::Perspective {
+            let half_fov = self.camera.fov_angle.to_radians() * 0.5;
+            let distance = radius * self.camera.aspect.get().max(1.) / half_fov.tan();
+            if let Some(pose) = &mut self.camera.pose {
+                let [pitch, yaw, _] = pose.cam_rotation.map(f32::to_radians);
+                let forward = [
+                    pitch.cos() * yaw.cos(),
+                    pitch.cos() * yaw.sin(),
+                    pitch.sin(),
+                ];
+                pose.cam_position = std::array::from_fn(|i| center[i] - forward[i] * distance);
+            } else {
+                self.camera.focus = Some((center, distance));
+            }
+        } else {
+            let zoom = (radius * 30.).clamp(self.grids.minimum_orthographic_zoom, 1e25);
+            self.set_ortho(center, 7500. / zoom);
+        }
+    }
+
+    /// Translate in the active orthographic view plane.
     fn move_ortho(&mut self, view: &ue_engine::FSceneView, x: f32, y: f32, focal: f32) {
         let center = self
             .camera
@@ -1836,6 +1854,11 @@ impl SLevelEditor {
             .or_else(|| self.camera.frame.map(|frame| frame.0))
             .unwrap_or_default();
         let location = std::array::from_fn(|i| center[i] + view.right[i] * x - view.up[i] * y);
+        self.set_ortho(location, focal);
+    }
+
+    /// Copy the active center and scale to other linked orthographic cameras.
+    fn set_ortho(&mut self, location: [f32; 3], focal: f32) {
         self.camera.ortho = Some((location, focal));
         if self.grids.linked_orthographic_viewports {
             for &index in self.panes.config.slots() {

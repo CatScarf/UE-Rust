@@ -34,6 +34,7 @@ pub enum Action {
     Minimize,
     DragWindow,
     ReturnToLevel,
+    Collision,
     SwitchBounds,
     FrameSelection,
     OutlinerScroll(i32),
@@ -62,6 +63,7 @@ pub struct SLevelEditor {
     scroll: usize,
     pub backend: String,
     project: Option<String>,
+    mounts: Option<game_project_generation::UTemplateProjectDefs>,
     registry: asset_registry::FAssetRegistry,
     asset: Option<usize>,
     page: usize,
@@ -84,6 +86,7 @@ impl SLevelEditor {
             scroll: 0,
             backend,
             project: None,
+            mounts: None,
             registry: Default::default(),
             asset: None,
             page: 0,
@@ -146,11 +149,14 @@ impl SLevelEditor {
         {
             return Err(format!("Unknown map {target}"));
         }
+        let mounts = game_project_generation::UTemplateProjectDefs::read(&content)
+            .map_err(|e| format!("Project content mounts failed: {e}"))?;
         self.set_content(
             name.into(),
             registry,
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
+        self.mounts = Some(mounts);
         if let Some(i) = self.asset {
             self.show_map(i)
                 .map_err(|e| format!("Startup map failed: {e}"))?;
@@ -180,6 +186,7 @@ impl SLevelEditor {
             )
         });
         self.project = Some(name);
+        self.mounts = None;
         self.registry = registry;
         self.page = 0;
         self.shapes = false;
@@ -221,6 +228,31 @@ impl SLevelEditor {
         self.selected = None;
         self.asset = Some(index);
         self.scroll = 0;
+        self.reset_view();
+        Ok(())
+    }
+
+    /// Load native collision geometry or return to the previous descriptor view.
+    pub fn toggle_collision(&mut self) -> Result<(), String> {
+        let partition = self
+            .world
+            .partition
+            .as_ref()
+            .ok_or("Open a World Partition map first")?;
+        if self.world.collision.is_some() {
+            self.world
+                .set_runtime_bounds(partition.runtime_bounds)
+                .map_err(|e| format!("Failed to restore bounds: {e}"))?;
+        } else {
+            let mounts = self.mounts.as_ref().ok_or("No project content mounts")?;
+            let scene = ue_engine::mesh::FCollisionScene::load(partition, self.assets(), |name| {
+                mounts.resolve(name)
+            })
+            .map_err(|e| format!("Failed to resolve collision geometry: {e}"))?;
+            self.world
+                .show_collision(scene)
+                .map_err(|e| format!("Collision visualization failed: {e}"))?;
+        }
         self.reset_view();
         Ok(())
     }
@@ -276,7 +308,7 @@ impl SLevelEditor {
             )
         {
             self.error =
-                Some("World Partition bounds are read-only. Return to the level to edit.".into());
+                Some("The partition inspector is read-only. Return to the level to edit.".into());
             return;
         }
         let row = self.selected;
@@ -294,9 +326,20 @@ impl SLevelEditor {
                 }
             }
             Action::ReturnToLevel => self.restore(),
+            Action::Collision => {
+                if let Err(e) = self.toggle_collision() {
+                    self.error = Some(e);
+                }
+            }
             Action::SwitchBounds => {
                 if let Some(p) = &self.world.partition {
-                    match self.world.set_runtime_bounds(!p.runtime_bounds) {
+                    match self
+                        .world
+                        .set_runtime_bounds(if self.world.collision.is_some() {
+                            p.runtime_bounds
+                        } else {
+                            !p.runtime_bounds
+                        }) {
                         Ok(()) => self.reset_view(),
                         Err(e) => self.error = Some(format!("Failed to change bounds: {e}")),
                     }
@@ -483,6 +526,7 @@ impl SLevelEditor {
                 Action::OutlinerScroll,
             );
             property_editor::SDetailsView {
+                collision: self.world.collision.as_ref(),
                 partition: self.world.partition.as_ref(),
                 asset: self.asset.and_then(|i| self.assets().get(i)),
                 actor: self.selected.map(|i| (i, &self.world.actors[i])),

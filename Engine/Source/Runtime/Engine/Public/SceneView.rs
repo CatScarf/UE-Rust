@@ -96,6 +96,32 @@ impl FSceneView {
         (near > 0.001 && near <= far).then_some(near)
     }
 
+    /// Intersect one two-sided collision triangle with the same barycentric test as the shader.
+    pub fn triangle(origin: [f32; 3], ray: [f32; 3], face: crate::mesh::Triangle) -> Option<f32> {
+        let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let [a, b, c] = face;
+        let (e1, e2) = (sub(b, a), sub(c, a));
+        let h = cross(ray, e2);
+        let det = dot(e1, h);
+        if det.abs() < 1e-7 {
+            return None;
+        }
+        let s = sub(origin, a);
+        let u = dot(s, h) / det;
+        let q = cross(s, e1);
+        let v = dot(ray, q) / det;
+        let depth = dot(e2, q) / det;
+        (u >= 0. && v >= 0. && u + v <= 1. && depth > 0.001).then_some(depth)
+    }
+
     /// Pick the closest visible actor through a physical pixel center.
     pub fn pick(&self, world: &UWorld, point: FIntPoint) -> Option<usize> {
         if !self.rect.contains(point) {
@@ -104,6 +130,24 @@ impl FSceneView {
         let x = (point.x as f32 + 0.5 - self.center[0]) / self.focal;
         let y = (self.center[1] - point.y as f32 - 0.5) / self.focal;
         let ray = std::array::from_fn(|i| self.forward[i] + x * self.right[i] + y * self.up[i]);
+        if let Some(scene) = &world.collision {
+            return scene
+                .components
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| world.actors[*i].visible)
+                .filter_map(|(i, shape)| {
+                    shape
+                        .as_ref()?
+                        .faces
+                        .iter()
+                        .filter_map(|&f| Self::triangle(self.origin, ray, f))
+                        .min_by(f32::total_cmp)
+                        .map(|t| (i, t))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i);
+        }
         world
             .actors
             .iter()

@@ -16,6 +16,7 @@ path = "UnrealBuildTool.rs"
 test = false
 
 [dependencies]
+game-project-generation = { path = "../../Editor/GameProjectGeneration" }
 image-wrapper = { path = "../../Runtime/ImageWrapper" }
 ue-core = { path = "../../Runtime/Core" }
 core-uobject = { path = "../../Runtime/CoreUObject" }

@@ -14,13 +14,15 @@ float3 TraceScene(float2 pixel)
     float2 delta = float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
     float3 ray = normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
     float3 invRay = (step(0.0,ray)*2.0-1.0)/max(abs(ray),1e-7);
-    uint end = 5 + 2*(uint)Scene[4].x;
+    uint end = 5 + 3*(uint)Scene[4].x;
     uint hit = 0;
+    float3 faceNormal = 0;
     float depth = 1e9;
-    for(uint i=5; i<end; i+=2)
+    for(uint i=5; i<end; i+=3)
     {
-        float t = HitBox(origin, invRay, i);
-        if(t>0 && t<depth) { hit=i; depth=t; }
+        float3 candidate;
+        float t = TraceInstance(origin,ray,invRay,i,depth,candidate);
+        if(t>0 && t<depth) { hit=i; depth=t; faceNormal=candidate; }
     }
     if(hit==0) return Sky(ray);
     float3 p = origin+depth*ray;
@@ -28,11 +30,12 @@ float3 TraceScene(float2 pixel)
     float4 size = Scene[hit+1];
     float3 gap = abs(size.xyz-abs(local));
     float closest = min(gap.x,min(gap.y,gap.z));
-    float3 normal = normalize(sign(local)*step(gap,closest));
+    bool mesh = Scene[4].w>0.5;
+    float3 normal = mesh ? faceNormal : normalize(sign(local)*step(gap,closest));
     float edge = max(min(gap.x,gap.y),min(max(gap.x,gap.y),gap.z));
     float footprint = max(0.01,depth/Scene[0].w);
-    if(Scene[hit].w>0.5 && edge<footprint*1.65) return float3(1.0,0.55,0.035);
-    float3 albedo = float3(0.80,0.82,0.85);
+    if(!mesh && Scene[hit].w>0.5 && edge<footprint*1.65) return float3(1.0,0.55,0.035);
+    float3 albedo = mesh ? float3(0.38,0.76,0.79) : float3(0.80,0.82,0.85);
     if(size.w>0.5)
     {
         float2 cell = floor(local.xy/100.0);
@@ -44,14 +47,16 @@ float3 TraceScene(float2 pixel)
             albedo *= 0.78+0.22*smoothstep(0.1,0.95,min(lines.x,lines.y)/footprint);
         }
     }
+    if(mesh && Scene[hit].w>0.5) albedo=float3(1,0.61,0.12);
     if(Scene[3].w<0.5) return albedo;
     float3 light = normalize(float3(-0.85,-0.35,1.0));
     float occlusion = 1;
     float visibility = 1;
-    for(uint j=5;j<end;j+=2)
+    for(uint j=5;j<end;j+=3)
     {
         if(j==hit)continue;
-        if(HitBox(p+normal*0.025,1.0/light,j)>0)visibility=0;
+        float3 shadowNormal;
+        if(TraceInstance(p+normal*0.025,light,1.0/light,j,1e9,shadowNormal)>0)visibility=0;
         float3 separation = max(abs(p-Scene[j].xyz)-Scene[j+1].xyz,0.0);
         occlusion = min(occlusion,1.0-0.34*exp(-length(separation)*0.07));
     }

@@ -11,6 +11,7 @@ test = false
 doctest = false
 
 [dependencies]
+game-project-generation = { path = "../GameProjectGeneration" }
 asset-registry = { path = "../../Runtime/AssetRegistry" }
 ue-core = { path = "../../Runtime/Core" }
 ue-projects = { path = "../../Runtime/Projects" }

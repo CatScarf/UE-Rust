@@ -27,6 +27,16 @@ impl FConfigFile {
 
     /// Resolve scalar assignments and ordered array operations for a single key.
     pub fn values<'a>(&'a self, section: &str, key: &str) -> Vec<&'a str> {
+        self.entries(section, key, false)
+    }
+
+    /// Return successive unprefixed entries from a standalone configuration document.
+    pub fn repeated<'a>(&'a self, section: &str, key: &str) -> Vec<&'a str> {
+        self.entries(section, key, true)
+    }
+
+    /// Apply layer commands while respecting the selected scalar or array assignment mode.
+    fn entries<'a>(&'a self, section: &str, key: &str, repeated: bool) -> Vec<&'a str> {
         let mut active = false;
         let mut result = Vec::new();
         for raw in self.text.trim_start_matches('\u{feff}').lines() {
@@ -63,7 +73,7 @@ impl FConfigFile {
                     }
                 }
                 "+" if result.contains(&value) => {}
-                "" if !result.is_empty() => {
+                "" if !repeated && !result.is_empty() => {
                     let last = result.len() - 1;
                     result[last] = value;
                 }

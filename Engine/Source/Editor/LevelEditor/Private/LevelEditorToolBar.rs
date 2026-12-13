@@ -111,6 +111,24 @@ impl SLevelEditor {
                 Action::SwitchBounds,
                 false,
             );
+            let toggle = Rect::new(585, 108, 735, 135);
+            ui.draw.fill(toggle, 0x262b30);
+            ui.button(
+                toggle,
+                "Simple Collision",
+                Action::Collision,
+                self.world.collision.is_some(),
+            );
+            if let Some(scene) = &self.world.collision {
+                ui.draw.fill(Rect::new(741, 108, 929, 135), 0x262b30);
+                ui.draw.text(
+                    752,
+                    126,
+                    format!("{} triangles", scene.triangles()),
+                    14,
+                    0x8ce0d5,
+                );
+            }
         }
         for (x, w, label, cmd) in [
             (14, 110, "Perspective  ▾", Action::Menu(7)),
@@ -214,7 +232,9 @@ impl SLevelEditor {
             ui.draw.text(184, y + 20, error, 13, 0xff9966);
             return;
         }
-        let mode = if self.session.is_some() {
+        let mode = if self.world.collision.is_some() {
+            "Simple collision    •    F to frame selection"
+        } else if self.session.is_some() {
             "Read-only bounds    •    F to frame selection"
         } else {
             "Delete to remove"

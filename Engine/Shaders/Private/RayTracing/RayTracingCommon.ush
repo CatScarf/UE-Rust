@@ -15,6 +15,39 @@ float HitBox(float3 origin, float3 invRay, uint id)
     return start > 0.001 && start <= finish ? start : -1.0;
 }
 
+// Trace a two-sided triangle list after testing the instance bounds.
+float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float limit, out float3 normal)
+{
+    normal = 0;
+    float entry = HitBox(origin,invRay,id);
+    uint2 range = (uint2)Scene[id+2].xy;
+    if(range.y==0) return entry;
+    if(entry>=limit || (entry<0 && any(abs(origin-Scene[id].xyz)>Scene[id+1].xyz))) return -1;
+    float nearest = limit;
+    [loop] for(uint i=range.x; i<range.x+3*range.y; i+=3)
+    {
+        float3 a = Scene[i].xyz;
+        float3 e1 = Scene[i+1].xyz;
+        float3 e2 = Scene[i+2].xyz;
+        float3 h = cross(ray,e2);
+        float det = dot(e1,h);
+        if(abs(det)<1e-7) continue;
+        float3 s = origin-a;
+        float u = dot(s,h)/det;
+        if(u<0 || u>1) continue;
+        float3 q = cross(s,e1);
+        float v = dot(ray,q)/det;
+        if(v<0 || u+v>1) continue;
+        float t = dot(e2,q)/det;
+        if(t>0.001 && t<nearest)
+        {
+            nearest=t;
+            normal=sign(det)*normalize(cross(e1,e2));
+        }
+    }
+    return nearest<limit ? nearest : -1;
+}
+
 // Hash a sky lattice point.
 float HashCell(float2 p)
 {

@@ -123,8 +123,54 @@ pub fn run() -> Result<(), String> {
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     editor.execute(Action::Toggle(0));
     assert_eq!(view.pick(&editor.world, pixel), None);
+    collision(&mut editor).map_err(|e| format!("Collision view failed: {e}"))?;
     editor.execute(Action::ReturnToLevel);
     assert_eq!(editor.selected, saved);
     assert_eq!(editor.world.actors.len(), 3);
+    Ok(())
+}
+
+/// Install native shape geometry and verify that leaving the mode restores bounds.
+fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
+    use ue_engine::{
+        body::UBodySetup,
+        box_elem::FKBoxElem,
+        mesh::{FCollisionScene, FStaticMeshCollision},
+    };
+    let shape = FKBoxElem {
+        center: [0., 0., 10.],
+        dimensions: [20., 40., 20.],
+        rotation: ue_core::transform::FQuat([0., 0., 0., 1.]),
+    };
+    let body = UBodySetup {
+        hulls: vec![shape.hull()],
+    };
+    let transform = editor
+        .world
+        .partition
+        .as_ref()
+        .ok_or("Missing partition")?
+        .transforms[0];
+    let mesh = FStaticMeshCollision::build("/Game/Local".into(), &body, transform)
+        .map_err(|e| format!("Build failed: {e}"))?;
+    let scene = FCollisionScene {
+        components: vec![mesh],
+        unresolved: vec![],
+    };
+    assert_eq!(scene.triangles(), 12);
+    editor
+        .world
+        .show_collision(scene)
+        .map_err(|e| format!("Install failed: {e}"))?;
+    editor.execute(Action::ResetView);
+    let view = editor.view(1920, 1080);
+    assert_eq!(editor.world.actors[0].location, [100., 200., 10.]);
+    let pixel = view
+        .project([100., 200., 10.])
+        .ok_or("Collision center hidden")?;
+    assert_eq!(view.pick(&editor.world, pixel), Some(0));
+    editor.execute(Action::Collision);
+    assert!(editor.world.collision.is_none());
+    assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     Ok(())
 }

@@ -5,6 +5,9 @@ use ue_projects::FProjectDescriptor;
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
+    if args.get(1).is_some_and(|s| s == "--properties") {
+        return properties(path).map_err(|e| format!("{} failed: {e}", path.display()));
+    }
     if args.get(1).is_some_and(|s| s == "--world") {
         return world(path, &args[2]).map_err(|e| format!("Map inspection failed: {e}"));
     }
@@ -150,6 +153,18 @@ fn world(path: &Path, name: &str) -> crate::Outcome<()> {
     }
     let world = ue_engine::partition::UWorldPartition::load(&registry.assets, name)
         .map_err(|e| format!("Partition load failed: {e}"))?;
+    let mounts = game_project_generation::UTemplateProjectDefs::read(path)
+        .map_err(|e| format!("Mount lookup failed: {e}"))?;
+    let collision = ue_engine::mesh::FCollisionScene::load(&world, &registry.assets, |name| {
+        mounts.resolve(name)
+    })
+    .map_err(|e| format!("Collision view failed: {e}"))?;
+    eprintln!(
+        "Collision: {} components, {} triangles, unresolved {:?}",
+        collision.components.iter().flatten().count(),
+        collision.triangles(),
+        collision.unresolved
+    );
     for (a, &t) in world.actors.iter().zip(&world.transforms) {
         let bounds = a.editor.as_ref().map(|b| b.world_box(t));
         eprintln!(
@@ -158,5 +173,73 @@ fn world(path: &Path, name: &str) -> crate::Outcome<()> {
         );
     }
     eprintln!("{} external actors in {name}", world.actors.len());
+    Ok(())
+}
+
+/// Inspect native tagged export payloads without creating live UObjects.
+fn properties(path: &Path) -> crate::Outcome<()> {
+    use core_uobject::{package::FPackage, property::FPropertyTag};
+    let bytes = std::fs::read(path).map_err(|e| format!("Package read failed: {e}"))?;
+    let package = FPackage::read(&bytes).map_err(|e| format!("Header failed: {e}"))?;
+    let body = ue_engine::body::UBodySetup::read(&bytes, &package)
+        .map_err(|e| format!("Collision failed: {e}"))?;
+    eprintln!(
+        "{} hulls, {} vertices, {} triangles",
+        body.hulls.len(),
+        body.hulls.iter().map(|h| h.vertices.len()).sum::<usize>(),
+        body.hulls.iter().map(|h| h.indices.len()).sum::<usize>()
+    );
+    for export in &package.exports {
+        let class = package
+            .object(export.class)
+            .map_err(|e| format!("Class of {} failed: {e}", export.name))?;
+        eprintln!("{} {} script {:?}", class, export.name, export.script);
+        if package.summary.ue5 < 1010 && class != "BodySetup" {
+            eprintln!("  No recorded script range");
+            continue;
+        }
+        let props = FPropertyTag::read(&bytes, &package, export)
+            .map_err(|e| format!("{} tags failed: {e}", export.name))?;
+        for field in props {
+            let mut data = ue_core::archive::FArchive::new(field.data);
+            let value = match field.types[0].as_str() {
+                "ObjectProperty" if field.data.len() == 4 => {
+                    let i = data
+                        .i32("object reference")
+                        .map_err(|e| format!("Reference failed: {e}"))?;
+                    package
+                        .object(i)
+                        .map_err(|e| format!("Object lookup failed: {e}"))?
+                        .into()
+                }
+                "StructProperty"
+                    if field.data.len() == 24
+                        && matches!(
+                            field.types.get(1).map(String::as_str),
+                            Some("Vector" | "Rotator")
+                        ) =>
+                {
+                    format!(
+                        "{:.4?}",
+                        data.doubles::<3>()
+                            .map_err(|e| format!("Coordinate failed: {e}"))?
+                    )
+                }
+                "StrProperty" if !field.data.is_empty() => {
+                    data.string().map_err(|e| format!("String failed: {e}"))?
+                }
+                _ => String::new(),
+            };
+            eprintln!(
+                "  {}[{}] {} flags={:#x} bytes={} {}",
+                field.name,
+                field.index,
+                field.types.join("/"),
+                field.flags,
+                field.data.len(),
+                value
+            );
+        }
+    }
     Ok(())
 }

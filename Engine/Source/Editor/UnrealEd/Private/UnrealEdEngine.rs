@@ -12,6 +12,7 @@ struct Options {
     actor: Option<String>,
     exit_after_frame: bool,
     diagnostic: bool,
+    collision: bool,
 }
 
 impl Options {
@@ -22,6 +23,7 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--collision" => options.collision = true,
                 "--map" if options.map.is_none() => {
                     options.map = Some(args.next().ok_or("Missing map package")?)
                 }
@@ -75,6 +77,14 @@ impl EditorWindow {
                 .open_project(path, options.map.as_deref())
                 .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
             tracing::info!(?path,count=editor.assets().len(),map=?editor.world.map_name,actors=editor.world.actors.len(),"Indexed project packages");
+        }
+        if options.collision {
+            editor
+                .toggle_collision()
+                .map_err(|e| format!("Collision mode failed: {e}"))?;
+            if let Some(scene) = &editor.world.collision {
+                tracing::info!(triangles=scene.triangles(),unresolved=?scene.unresolved,"Loaded simple collision");
+            }
         }
         if let Some(label) = &options.actor {
             let i = editor

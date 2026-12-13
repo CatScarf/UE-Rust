@@ -1,3 +1,4 @@
+mod collision;
 use std::time::{Duration, Instant};
 use ubt::{Mode, Suite, Target, audit, test_mode};
 
@@ -142,6 +143,10 @@ fn main() -> Result<(), String> {
         assert_eq!(absolute.rotation.0, parent.rotation.0);
     })
     .map_err(|e| format!("World transforms: {e}"))?;
+    check("typed properties", collision::tags).map_err(|e| format!("Property headers: {e}"))?;
+    check("collision surfaces", collision::shapes)
+        .map_err(|e| format!("Collision geometry: {e}"))?;
+    check("template packs", collision::packs).map_err(|e| format!("Content roots: {e}"))?;
     check("time limits", || {
         for limit in [Duration::from_millis(10), Duration::from_secs(5)] {
             assert!(test_mode::budget("case", limit, limit).is_err());

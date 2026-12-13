@@ -1,6 +1,7 @@
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::Rect;
 pub struct SDetailsView<'a> {
+    pub collision: Option<&'a ue_engine::mesh::FCollisionScene>,
     pub partition: Option<&'a ue_engine::partition::UWorldPartition>,
     pub asset: Option<&'a asset_registry::FAssetData>,
     pub actor: Option<(usize, &'a ue_engine::AActor)>,
@@ -79,6 +80,28 @@ impl SDetailsView<'_> {
                     14,
                     FG,
                 );
+                if let Some(scene) = self.collision {
+                    let instances = scene.components.iter().flatten().count();
+                    ui.draw.text(
+                        x + 16,
+                        y + 393,
+                        format!(
+                            "{instances} collision meshes    •    {} triangles",
+                            scene.triangles()
+                        ),
+                        14,
+                        0x8ce0d5,
+                    );
+                    for (i, path) in scene.unresolved.iter().take(5).enumerate() {
+                        ui.draw.text(
+                            x + 16,
+                            y + 419 + 20 * i as i32,
+                            format!("Unavailable    {path}"),
+                            13,
+                            MUTED,
+                        );
+                    }
+                }
             } else if let Some(record) =
                 asset.records.iter().find(|r| r.object_name() == asset.name)
             {
@@ -198,6 +221,10 @@ impl SDetailsView<'_> {
         ui.draw.text(x + 16, y + 80, &desc.class, 14, MUTED);
         ui.draw.fill(Rect::new(x, y + 95, right, y + 121), HEADER);
         ui.draw.text(x + 10, y + 113, "▾   World Transform", 14, FG);
+        let drawable = self.collision.map_or_else(
+            || actor.size.iter().all(|&v| v > 0.),
+            |c| c.components[index].is_some(),
+        );
         let fields = [
             ("Location", t.translation),
             ("Scale", t.scale),
@@ -205,13 +232,7 @@ impl SDetailsView<'_> {
             ("Size", actor.size.map(f64::from)),
         ];
         for (i, (key, values)) in fields.into_iter().enumerate() {
-            if i >= 2
-                && (if p.runtime_bounds {
-                    desc.runtime.is_none()
-                } else {
-                    desc.editor.is_none()
-                })
-            {
+            if i >= 2 && !drawable {
                 break;
             }
             let top = y + 130 + i as i32 * 33 + if i >= 2 { 35 } else { 0 };
@@ -230,7 +251,9 @@ impl SDetailsView<'_> {
             }
         }
         ui.draw.fill(Rect::new(x, y + 198, right, y + 224), HEADER);
-        let label = if p.runtime_bounds {
+        let label = if self.collision.is_some() {
+            "Collision"
+        } else if p.runtime_bounds {
             "Runtime"
         } else {
             "Editor"
@@ -242,7 +265,26 @@ impl SDetailsView<'_> {
             14,
             FG,
         );
-        if actor.size.iter().all(|&v| v > 0.) {
+        if let Some(scene) = self.collision {
+            if let Some(mesh) = &scene.components[index] {
+                ui.draw.fill(Rect::new(x, y + 344, right, y + 370), HEADER);
+                ui.draw
+                    .text(x + 10, y + 362, "▾   Simple Collision", 14, FG);
+                ui.draw.text(x + 16, y + 395, &mesh.package, 14, FG);
+                ui.draw.text(
+                    x + 16,
+                    y + 419,
+                    format!("{} triangles", mesh.faces.len()),
+                    14,
+                    0x8ce0d5,
+                );
+            } else {
+                ui.draw
+                    .text(x + 16, y + 252, "No supported simple collision", 14, MUTED);
+                return;
+            }
+        }
+        if drawable {
             ui.button(
                 Rect::new(x + 10, y + 306, x + 185, y + 332),
                 if actor.visible {

@@ -33,5 +33,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Core/Private/Misc/Base64.cpp`, `Runtime/Core/Public/Math/TransformNonVectorized.h` | Matching Rust stems under Core | Shared primitive types | Standard Base64 and double-precision transforms used by descriptor readers. |
 | `Runtime/AssetRegistry/Private/PackageReader.cpp` | Same path with `.rs` extension | Embedded registry reader | Object paths, classes and tag maps from the package header. |
 | `Runtime/Engine/Private/WorldPartition/{WorldPartition,WorldPartitionActorDesc,WorldPartitionActorDescArchive}.cpp` | Matching Rust stems under WorldPartition | Engine submodules | Descriptor archive, custom version gates, relative bounds and attachment resolution. |
+| `Runtime/CoreUObject/Private/UObject/PropertyTag.cpp` | Same path with `.rs` extension | Tagged serialization | Script properties, type names and selected legacy tags. |
+| `Editor/GameProjectGeneration/Private/TemplateProjectDefs.cpp` | Same path with `.rs` extension | Template content | Resolve shared packs from TemplateDefs.ini. |
+| `Runtime/Engine/Private/{StaticMesh,Components/StaticMeshComponent,PhysicsEngine/BodySetup}.cpp` | Matching Rust stems under Engine | Static mesh collision | Component imports and aggregate geometry from saved packages. |
+| `Runtime/Engine/Classes/PhysicsEngine/{BoxElem,ConvexElem}.h` | Matching Rust stems under PhysicsEngine | Collision elements | Oriented boxes and indexed hulls. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

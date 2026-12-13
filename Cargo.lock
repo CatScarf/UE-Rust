@@ -160,6 +160,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-project-generation"
+version = "0.1.0"
+dependencies = [
+ "ue-core",
+]
+
+[[package]]
 name = "image-wrapper"
 version = "0.1.0"
 dependencies = [
@@ -192,6 +199,7 @@ version = "0.1.0"
 dependencies = [
  "asset-registry",
  "content-browser",
+ "game-project-generation",
  "property-editor",
  "scene-outliner",
  "slate",
@@ -534,6 +542,7 @@ version = "0.1.0"
 dependencies = [
  "asset-registry",
  "core-uobject",
+ "game-project-generation",
  "image-wrapper",
  "png",
  "serde_json",
@@ -570,6 +579,7 @@ dependencies = [
  "asset-registry",
  "blake3",
  "core-uobject",
+ "game-project-generation",
  "level-editor",
  "png",
  "slate-core",

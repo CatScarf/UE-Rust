@@ -16,6 +16,16 @@ impl FQuat {
         Ok(q)
     }
 
+    /// Convert Unreal pitch, yaw and roll in degrees to a unit rotation.
+    pub fn from_rotator([pitch, yaw, roll]: FVector) -> Self {
+        let (s, c) = (yaw.to_radians() * 0.5).sin_cos();
+        let (p, q) = (-pitch.to_radians() * 0.5).sin_cos();
+        let (r, t) = (-roll.to_radians() * 0.5).sin_cos();
+        Self([0., 0., s, c])
+            .compose(Self([0., p, 0., q]))
+            .compose(Self([r, 0., 0., t]))
+    }
+
     /// Rotate a point by the vector and scalar parts of a unit quaternion.
     pub fn rotate(self, v: FVector) -> FVector {
         let [x, y, z, w] = self.0;

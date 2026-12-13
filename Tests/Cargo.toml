@@ -6,6 +6,7 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
+game-project-generation = { path = "../Engine/Source/Editor/GameProjectGeneration" }
 ue-engine = { path = "../Engine/Source/Runtime/Engine" }
 asset-registry = { path = "../Engine/Source/Runtime/AssetRegistry" }
 core-uobject = { path = "../Engine/Source/Runtime/CoreUObject" }

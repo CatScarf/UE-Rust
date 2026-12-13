@@ -19,7 +19,7 @@ impl FNameMap {
     }
 
     /// Resolve an indexed FName with its internal number bias.
-    fn resolve(&self, ar: &mut FArchive<'_>) -> Result<String, String> {
+    pub fn resolve(&self, ar: &mut FArchive<'_>) -> Result<String, String> {
         let index = ar
             .count("name index")
             .map_err(|e| format!("Bad FName index: {e}"))?;
@@ -100,6 +100,7 @@ pub struct FObjectExport {
     pub offset: u64,
     pub size: u64,
     pub asset: bool,
+    pub script: std::ops::Range<u64>,
 }
 
 impl FObjectExport {
@@ -146,9 +147,21 @@ impl FObjectExport {
                 .i32("asset")
                 .map_err(|e| format!("Export {i} asset marker: {e}"))?
                 != 0;
-            let ranges = 16 * usize::from(s.ue5 >= 1010 && s.flags & 0x2000 == 0);
-            ar.take(20 + 4 * usize::from(s.ue5 >= 1003) + ranges)
+            ar.take(20 + 4 * usize::from(s.ue5 >= 1003))
                 .map_err(|e| format!("Export {i} dependencies: {e}"))?;
+            let script = if s.ue5 >= 1010 && s.flags & 0x2000 == 0 {
+                let start =
+                    Self::location(ar).map_err(|e| format!("Export {i} script start: {e}"))?;
+                let end = Self::location(ar).map_err(|e| format!("Export {i} script end: {e}"))?;
+                if start > end || end > size {
+                    return Err(format!(
+                        "Export {i} script {start}..{end} outside {size} bytes"
+                    ));
+                }
+                start..end
+            } else {
+                0..0
+            };
             rows.push(Self {
                 class,
                 outer,
@@ -156,6 +169,7 @@ impl FObjectExport {
                 offset,
                 size,
                 asset,
+                script,
             });
         }
         Ok(rows)

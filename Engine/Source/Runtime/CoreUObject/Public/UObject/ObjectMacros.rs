@@ -1,5 +1,7 @@
 #[path = "../../Private/UObject/PackageFileSummary.rs"]
 pub mod package;
+#[path = "../../Private/UObject/PropertyTag.rs"]
+pub mod property;
 #[path = "../../Private/UObject/ObjectResource.rs"]
 pub mod resource;
 #[path = "../../Private/UObject/SavePackage2.rs"]

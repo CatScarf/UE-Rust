@@ -1,3 +1,13 @@
+#[path = "../../Private/PhysicsEngine/BodySetup.rs"]
+pub mod body;
+#[path = "../PhysicsEngine/BoxElem.rs"]
+pub mod box_elem;
+#[path = "../../Private/Components/StaticMeshComponent.rs"]
+pub mod component;
+#[path = "../PhysicsEngine/ConvexElem.rs"]
+pub mod convex;
+#[path = "../../Private/StaticMesh.rs"]
+pub mod mesh;
 #[path = "../../Private/WorldPartition/WorldPartition.rs"]
 pub mod partition;
 #[path = "../../Public/SceneView.rs"]
@@ -12,6 +22,7 @@ pub struct UWorld {
     pub actors: Vec<AActor>,
     serial: usize,
     pub partition: Option<partition::UWorldPartition>,
+    pub collision: Option<mesh::FCollisionScene>,
     pub map_name: Option<String>,
 }
 
@@ -68,8 +79,31 @@ impl UWorld {
             }
         }
         partition.runtime_bounds = runtime;
+        self.collision = None;
         self.actors = actors;
         self.hide_enclosure();
+        Ok(())
+    }
+
+    /// Display only decoded collision triangles with their own broad-phase extents.
+    pub fn show_collision(&mut self, scene: mesh::FCollisionScene) -> Result<(), String> {
+        if self.partition.is_none() || scene.components.len() != self.actors.len() {
+            return Err("Collision rows do not match the current map".into());
+        }
+        if scene.triangles() == 0 {
+            return Err("No supported collision geometry was found for this map".into());
+        }
+        for (a, component) in self.actors.iter_mut().zip(&scene.components) {
+            if let Some(shape) = component {
+                a.location = shape.center;
+                a.size = shape.size;
+                a.visible = true;
+            } else {
+                a.size = [0.; 3];
+                a.visible = false;
+            }
+        }
+        self.collision = Some(scene);
         Ok(())
     }
 
@@ -94,6 +128,9 @@ impl UWorld {
 
     /// Test whether a row has geometry that can be displayed and picked.
     pub fn has_bounds(&self, index: usize) -> bool {
+        if let Some(scene) = &self.collision {
+            return scene.components.get(index).is_some_and(Option::is_some);
+        }
         self.actors
             .get(index)
             .is_some_and(|a| a.size.iter().all(|&d| d > 0.))

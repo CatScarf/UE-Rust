@@ -23,6 +23,7 @@ members = [
     "Engine/Source/Runtime/AssetRegistry",
     "Engine/Source/Runtime/Projects",
     "Engine/Source/Runtime/ImageWrapper",
+    "Engine/Source/Editor/GameProjectGeneration",
 ]
 resolver = "3"
 

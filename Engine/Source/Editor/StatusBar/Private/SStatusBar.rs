@@ -9,6 +9,16 @@ pub struct SStatusBar {
 }
 
 impl SStatusBar {
+    pub const HEIGHT: i32 = 32;
+
+    /// Anchor the panel strip inside the window frame.
+    pub fn bounds(w: i32, h: i32) -> Rect {
+        let mut bounds =
+            slate_core::app_style::FAppStyle::WINDOW_BORDER.inset(Rect::new(0, 0, w, h));
+        bounds.min.y = (bounds.max.y - Self::HEIGHT).max(bounds.min.y);
+        bounds
+    }
+
     /// Keep command input and output controls anchored to the bottom of the main frame.
     pub fn paint<A: Copy>(
         &self,
@@ -20,7 +30,7 @@ impl SStatusBar {
     ) {
         let (w, h) = (ui.draw.bounds.width(), ui.draw.bounds.height());
         let [drawer, toggle, focus, clear_input, clear_log, diagnose] = actions;
-        let y = h - 34;
+        let bounds = Self::bounds(w, h);
         let saved = ui.draw.clip;
         if self.log.open {
             self.log
@@ -113,7 +123,7 @@ impl SStatusBar {
                     matches!(icon, Icon::Terminal | Icon::Server | Icon::Branch),
                 )
             }));
-            if SHorizontalBox::compute_desired_size(&slots).x > w - 8 {
+            if SHorizontalBox::compute_desired_size(&slots).x > bounds.width() {
                 slots.truncate(5);
                 show = false;
             }
@@ -121,11 +131,11 @@ impl SStatusBar {
         if !show && !summary.is_empty() {
             slots.push(Slot::auto(measure(summary) + 12, 32));
         }
-        let overflow = SHorizontalBox::compute_desired_size(&slots).x - (w - 8);
+        let overflow = SHorizontalBox::compute_desired_size(&slots).x - (bounds.width());
         if overflow > 0 {
             slots[3].desired.x = (size.x - overflow).max(0);
         }
-        let cells = SHorizontalBox::on_arrange_children(Rect::new(4, y, w - 4, h - 2), &slots);
+        let cells = SHorizontalBox::on_arrange_children(bounds, &slots);
         for &r in &cells {
             ui.draw.fill(r, PANEL);
         }

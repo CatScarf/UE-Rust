@@ -115,6 +115,21 @@ pub fn run() -> Result<(), String> {
     assert_eq!(editor.world.actors.len(), 1);
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     let canvas = editor.paint(1920, 1080, ue_core::FIntPoint { x: 0, y: 0 });
+    for (w, h) in [(960, 540), (1280, 720), (1920, 1080)] {
+        let frame = editor.paint(w, h, ue_core::FIntPoint { x: 0, y: 0 });
+        let scene = editor.view(w, h).rect;
+        let tool = frame
+            .anchor(Action::Widget(level_editor::EWidgetMode::Translate))
+            .ok_or("Missing transform toolbar after resize")?;
+        let view_bar = slate::FToolBarStyle::VIEWPORT;
+        assert_eq!(tool.max.y + view_bar.background.bottom, scene.min.y);
+        assert!(tool.min.x >= scene.min.x && tool.max.x <= scene.max.x);
+        assert!(frame.at(tool.min) == Some(Action::Widget(level_editor::EWidgetMode::Translate)));
+        let content = editor
+            .panel(w, h, level_editor::Panel::Content)
+            .ok_or("Browser lost on resize")?;
+        assert!(scene.max.y <= content.min.y);
+    }
     let mut previous = 0;
     for action in [
         Action::Widget(level_editor::EWidgetMode::Select),

@@ -2,8 +2,14 @@ use super::style_set::{FSlateStyleSet, FSlateVectorImageBrush};
 pub struct FAppStyle;
 
 impl FAppStyle {
+    pub const WINDOW_BORDER: crate::layout::FMargin = crate::layout::FMargin::symmetric(3, 3);
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
+            (
+                "LevelEditor.Tab",
+                "Editor/Slate/Starship/AssetIcons/World_16.svg",
+                16,
+            ),
             ("Log.TabIcon", "Slate/Starship/Common/OutputLog.svg", 16),
             (
                 "Assets.AllSaved",

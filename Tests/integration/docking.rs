@@ -60,7 +60,12 @@ pub fn run() -> Result<(), String> {
     let panel = e
         .panel(1920, 1080, Panel::Content)
         .ok_or("Missing docked Content Browser")?;
-    assert_eq!(panel.min, Point { x: 1265, y: 481 });
+    let upper = e
+        .panel(1920, 1080, Panel::Outliner)
+        .ok_or("Missing upper well")?;
+    assert_eq!(panel.min.x - resized.rect.max.x, 5);
+    assert_eq!(panel.min.y - upper.max.y, 5);
+    assert_eq!(upper.max.y, 477);
     assert_eq!(e.view(1920, 1080).rect.max.y, 1046);
     assert!(e.panel(1920, 1080, Panel::Details).is_none());
     assert!(
@@ -119,7 +124,7 @@ fn splitters(e: &mut SLevelEditor) -> Result<(), String> {
         e.panel(1920, 606, Panel::Outliner)
             .ok_or("Missing resized Outliner")?
             .height(),
-        237
+        (474_f32 * (474. - 5.) / (948. - 5.)).round() as i32
     );
     drag(e, Point { x: 1495, y: 114 }, Point { x: 0, y: 0 })
         .map_err(|e| format!("Invalid drop: {e}"))?;

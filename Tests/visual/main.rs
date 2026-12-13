@@ -282,7 +282,10 @@ fn docking() -> Result<(), String> {
     let frame = renderer
         .draw(&preview.draw)
         .map_err(|e| format!("Preview raster failed: {e}"))?;
-    let outline = offset(1465, 680);
+    let target = editor
+        .panel(b.width(), b.height(), Panel::Details)
+        .ok_or("Missing target stack")?;
+    let outline = offset(target.min.x as usize, 680);
     assert_eq!(&frame[outline..outline + 4], &accent);
     editor.end_dock(b, end);
     let docked = editor.paint(b.width(), b.height(), end);
@@ -290,7 +293,7 @@ fn docking() -> Result<(), String> {
         .draw(&docked.draw)
         .map_err(|e| format!("Stack raster failed: {e}"))?;
     assert_ne!(&frame[outline..outline + 4], &accent);
-    let tab = offset(1660, 481);
+    let tab = offset(1660, target.min.y as usize);
     assert_eq!(&frame[tab..tab + 4], &accent);
     let scene = offset(900, 900);
     assert_eq!(frame[scene + 3], 0);

@@ -1,6 +1,6 @@
 use super::ELevelViewportType;
 use super::{Action, Canvas, Panel, SLevelEditor};
-use slate::{FG, Icon, PANEL, RECESSED};
+use slate::{FG, Icon, PANEL};
 use slate_core::FText;
 use slate_core::Rect;
 use slate_core::style::FStyleColors as Style;
@@ -30,10 +30,15 @@ impl SLevelEditor {
     const MENU_PADDING: FMargin = FMargin::symmetric(12, 4);
     const APP_PADDING: FMargin = FMargin::symmetric(5, 5);
 
-    /// Compute the menu geometry from the active culture and the title bar's leading brush.
-    fn menu_slots(width: i32, transform: slate_core::FSlateLayoutTransform) -> Vec<Rect> {
+    /// Measure the application brush and its surrounding title bar margins.
+    fn app_extent() -> i32 {
         let app = slate_core::app_style::FAppStyle::brush("AppIcon").map_or(0, |b| b.size);
-        let x = app + Self::APP_PADDING.left + Self::APP_PADDING.right;
+        app + Self::APP_PADDING.left + Self::APP_PADDING.right
+    }
+
+    /// Compute the menu geometry from the active culture and the title bar's leading brush.
+    fn menu_slots(title: Rect, transform: slate_core::FSlateLayoutTransform) -> Vec<Rect> {
+        let x = title.min.x + Self::app_extent();
         let slots = MENUS.map(|(_, source, ns, key)| {
             let text = FText::localized(ns, key, source);
             let (width, height, _) = transform
@@ -44,23 +49,45 @@ impl SLevelEditor {
             let size = slot.compute_desired_size();
             Slot::auto(size.x, size.y)
         });
-        let size = SHorizontalBox::compute_desired_size(&slots);
-        SHorizontalBox::on_arrange_children(Rect::new(x, 0, width, size.y), &slots)
+        SHorizontalBox::on_arrange_children(
+            Rect::new(x, title.min.y, title.max.x, title.max.y),
+            &slots,
+        )
     }
 
     /// Lay out the native caption controls and docked level tab.
-    pub(super) fn toolbar(&self, ui: &mut Canvas, w: i32, right: i32) {
-        ui.hit(Rect::new(0, 0, w, 55), Action::DragWindow);
+    pub(super) fn toolbar(&self, ui: &mut Canvas, g: &super::layout::Geometry) {
+        let w = ui.draw.bounds.width();
+        let right = g.viewport.max.x + 4;
+        let project = self.project.is_some();
+        let title_bar = if project {
+            g.title
+        } else {
+            Rect::new(0, 0, w, 23)
+        };
+        ui.hit(
+            Rect::new(
+                0,
+                0,
+                w,
+                if project {
+                    g.major.max.y
+                } else {
+                    Self::app_extent()
+                },
+            ),
+            Action::DragWindow,
+        );
         if let Some(brush) = slate_core::app_style::FAppStyle::brush("AppIcon") {
             let p = Self::APP_PADDING;
             ui.icon(
-                p.left + brush.size / 2,
-                p.top + brush.size / 2,
+                title_bar.min.x + p.left + brush.size / 2,
+                title_bar.min.y + p.top + brush.size / 2,
                 Icon::AppIcon,
                 0xffffff,
             );
         }
-        let menus = Self::menu_slots(w, ui.transform);
+        let menus = Self::menu_slots(title_bar, ui.transform);
         for ((id, source, ns, key), &rect) in MENUS.into_iter().zip(&menus) {
             if rect.max.x > w - 3 * 42 {
                 break;
@@ -99,10 +126,8 @@ impl SLevelEditor {
             .map_or(0, |m| m.0);
         caption.padding = Self::MENU_PADDING;
         let button = Slot::auto(42, 23);
-        let title = SHorizontalBox::on_arrange_children(
-            Rect::new(0, 0, w, menus[0].height().max(23)),
-            &[caption, button, button, button],
-        );
+        let title =
+            SHorizontalBox::on_arrange_children(title_bar, &[caption, button, button, button]);
         if title[0].min.x >= menus[MENUS.len() - 1].max.x {
             ui.label(title[0], name, FSlateFontInfo::NORMAL, FG);
         }
@@ -120,105 +145,98 @@ impl SLevelEditor {
                 ui.button(r, label, cmd, false);
             }
         }
-        let start = if self.project.is_some() {
-            ui.tool(
-                Rect::new(68, 29, 100, 58),
-                Icon::Home,
-                "",
-                Action::ResetView,
-                false,
-                false,
+        type Stack = slate::SDockingTabStack<Panel>;
+        let label = self.world.map_name.as_deref().unwrap_or("Untitled");
+        if project {
+            let leading = Slot::auto(Stack::window_margin_for_chromes().left, 0);
+            let mut home = Slot::auto(Stack::UNLABELED_WIDTH, Stack::MAJOR_HEIGHT);
+            home.padding.right = Stack::GAP;
+            let tabs = SHorizontalBox::on_arrange_children(
+                g.major,
+                &[
+                    leading,
+                    home,
+                    Slot::auto(Stack::MAJOR_WIDTH, Stack::MAJOR_HEIGHT),
+                ],
             );
-            102
-        } else {
-            48
-        };
-        ui.draw
-            .rounded(Rect::new(start, 28, start + 210, 63), PANEL, 5);
-        ui.icon(start + 16, 44, Icon::Map, 0xe7a453);
-        ui.draw.text(
-            start + 33,
-            49,
-            self.world.map_name.as_deref().unwrap_or("Untitled"),
-            14,
-            0xeeeeee,
-        );
-        ui.draw.fill(Rect::new(3, 59, w - 3, 99), PANEL);
-        self.tools(ui, w);
-        ui.draw.set_clip(Rect::new(5, 100, right - 4, 138));
-        if self.project.is_some() {
-            self.project_bar(ui, right);
+            ui.tool(tabs[1], Icon::Home, "", Action::ResetView, false, false);
+            Stack::paint_major(ui, tabs[2], Icon::LevelTab, label, 0xe7a453);
+            ui.draw.fill(g.tools, PANEL);
+            if self.session.is_some() {
+                self.project_tools(ui, g.tools);
+            } else {
+                self.tools(ui, g.tools);
+            }
+            ui.draw.set_clip(g.viewport_tools);
+            self.project_bar(ui, g.viewport_tools);
             ui.draw.set_clip(ui.draw.bounds);
             return;
         }
+        Stack::paint_major(
+            ui,
+            Rect::new(48, 28, 48 + Stack::MAJOR_WIDTH, 28 + Stack::MAJOR_HEIGHT),
+            Icon::LevelTab,
+            label,
+            0xe7a453,
+        );
+        let strip = Rect::new(3, 59, w - 3, 59 + slate::FToolBarStyle::SLIM.row_height());
+        ui.draw.fill(strip, PANEL);
+        self.tools(ui, strip);
+        ui.draw.set_clip(Rect::new(5, 100, right - 4, 138));
         self.viewport_bar(ui, right);
         ui.draw.set_clip(ui.draw.bounds);
     }
 
     /// Expose object creation, editing, and preview actions.
-    fn tools(&self, ui: &mut Canvas, w: i32) {
-        if self.project.is_some() && self.session.is_some() {
-            self.project_tools(ui, w);
-            return;
-        }
-        let mut x = 10;
-        let actions: &[(Icon, &str, i32, Action)] = if self.session.is_some() {
+    fn tools(&self, ui: &mut Canvas, rect: Rect) {
+        let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
+        let actions: &[(Icon, &str, Action)] = if self.session.is_some() {
             &[
-                (Icon::Back, "Return to Level", 135, Action::ReturnToLevel),
-                (Icon::Folder, "Content", 89, Action::Drawer),
-                (Icon::Focus, "Frame Selected", 137, Action::FrameSelection),
-                (Icon::Reset, "Reset View", 108, Action::ResetView),
+                (Icon::Back, "Return to Level", Action::ReturnToLevel),
+                (Icon::Folder, "Content", Action::Drawer),
+                (Icon::Focus, "Frame Selected", Action::FrameSelection),
+                (Icon::Reset, "Reset View", Action::ResetView),
             ]
         } else {
             &[
-                (Icon::Add, "Add", 78, Action::Menu(6)),
-                (Icon::Folder, "Content", 92, Action::Drawer),
-                (Icon::Copy, "Duplicate", 105, Action::Duplicate),
-                (Icon::Remove, "Delete", 82, Action::Remove),
-                (Icon::Reset, "Reset View", 108, Action::ResetView),
+                (Icon::Add, "Add", Action::Menu(6)),
+                (Icon::Folder, "Content", Action::Drawer),
+                (Icon::Copy, "Duplicate", Action::Duplicate),
+                (Icon::Remove, "Delete", Action::Remove),
+                (Icon::Reset, "Reset View", Action::ResetView),
             ]
         };
-        for &(icon, label, width, action) in actions {
+        for &(icon, label, action) in actions {
             let menu = matches!(action, Action::Menu(_));
-            ui.tool(
-                Rect::new(x, 61, x + width, 89),
-                icon,
+            bar.button(
+                Some(icon),
                 label,
-                action,
-                menu && self.menu == Some(6),
+                Some(action),
                 menu,
-            );
-            x += width + 5;
-            ui.draw.fill(Rect::new(x, 65, x + 1, 85), Style::OUTLINE);
-            x += 6;
-        }
-        let mid = (w / 2 - 50).max(x);
-        if mid + 102 < w - 124 {
-            let preview = Rect::new(mid, 61, mid + 101, 89);
-            ui.draw.rounded(preview, RECESSED, 5);
-            ui.tool(
-                preview,
-                Icon::Play,
-                FText::localized("UnrealEd", "Preview", "Preview"),
-                Action::Preview,
-                false,
-                false,
+                menu && self.menu == Some(6),
             );
         }
-        if w > x + 116 {
-            ui.tool(
-                Rect::new(w - 115, 61, w - 8, 89),
-                Icon::Settings,
-                FText::localized("LevelEditorToolBar", "QuickSettingsCombo", "Settings"),
-                Action::Menu(9),
-                self.menu == Some(9),
-                true,
-            );
-        }
+        bar.divider(true);
+        bar.button(
+            Some(Icon::Play),
+            FText::localized("UnrealEd", "Preview", "Preview"),
+            Some(Action::Preview),
+            false,
+            false,
+        );
+        bar.divider(true);
+        bar.button(
+            Some(Icon::Settings),
+            FText::localized("LevelEditorToolBar", "QuickSettingsCombo", "Settings"),
+            Some(Action::Menu(9)),
+            true,
+            self.menu == Some(9),
+        );
+        bar.paint(ui, rect);
     }
 
     /// Keep project navigation and viewport commands grouped around the mode switcher.
-    fn project_tools(&self, ui: &mut Canvas, w: i32) {
+    fn project_tools(&self, ui: &mut Canvas, rect: Rect) {
         let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
         bar.button(Some(Icon::Save), "", None, false, false);
         bar.button(Some(Icon::Browse), "", Some(Action::Drawer), false, false);
@@ -287,8 +305,7 @@ impl SLevelEditor {
             false,
             false,
         );
-        let size = bar.compute_desired_size();
-        bar.paint(ui, Rect::new(3, 59, w - 3, 59 + size.y));
+        bar.paint(ui, rect);
     }
 
     pub(super) const SNAP_VALUES: [[f32; 6]; 3] = [
@@ -298,7 +315,7 @@ impl SLevelEditor {
     ];
 
     /// Reserve a separate toolbar above the scene so widgets never hide picked geometry.
-    fn project_bar(&self, ui: &mut Canvas, right: i32) {
+    fn project_bar(&self, ui: &mut Canvas, rect: Rect) {
         use super::EWidgetMode as Mode;
         let widget = &self.camera.widget;
         let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::VIEWPORT, ui.transform);
@@ -415,8 +432,6 @@ impl SLevelEditor {
             false,
         );
         bar.button(Some(Icon::Panels), "", Some(Action::Sidebar), false, false);
-        let size = bar.compute_desired_size();
-        let rect = Rect::new(7, 105, right - 4, 105 + size.y);
         ui.draw.fill(rect, PANEL);
         bar.paint(ui, rect);
     }

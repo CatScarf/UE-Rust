@@ -312,6 +312,7 @@ impl SLevelEditor {
         self.material = None;
         self.texture = None;
         self.project = Some(name);
+        self.layout.use_project_frame();
         self.mounts = None;
         self.paths = content_browser::SPathView::new(&registry.assets);
         self.registry = registry;
@@ -1328,7 +1329,7 @@ impl SLevelEditor {
         let rect = g.viewport;
         self.camera.paint(&mut ui, rect, &self.world, self.selected);
         self.paint_sprites(&mut ui, rect);
-        self.toolbar(&mut ui, width, rect.max.x + 4);
+        self.toolbar(&mut ui, &g);
         for (i, &r) in g.wells.iter().enumerate() {
             match self.layout.tabs.active(i) {
                 Some(Panel::Outliner) => self.outliner().paint(

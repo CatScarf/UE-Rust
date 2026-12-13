@@ -57,12 +57,46 @@ impl Default for LevelLayout {
 
 #[derive(Default)]
 pub(super) struct Geometry {
+    pub title: Rect,
+    pub major: Rect,
+    pub tools: Rect,
+    pub viewport_tools: Rect,
     pub viewport: Rect,
     pub wells: [Rect; 3],
     handles: [Option<SSplitter>; 3],
 }
 
 impl Geometry {
+    /// Stack title, foreground dock tab and editor toolbars above the flexible content area.
+    fn frame(&mut self, w: i32, h: i32) -> Rect {
+        use slate_core::layout::{FMargin, SVerticalBox, Slot};
+        let mut bounds =
+            slate_core::app_style::FAppStyle::WINDOW_BORDER.inset(Rect::new(0, 0, w, h));
+        bounds.max.y = (status_bar::SStatusBar::bounds(w, h).min.y - 4).max(bounds.min.y);
+        let tab = slate::SDockingTabStack::<Panel>::MAJOR_HEIGHT;
+        let title = Slot::auto(
+            0,
+            slate::SDockingTabStack::<Panel>::window_margin_for_chromes().top,
+        );
+        let mut tools = Slot::auto(0, slate::FToolBarStyle::SLIM.row_height());
+        tools.padding.bottom = 2;
+        let mut secondary = Slot::auto(0, 0);
+        secondary.padding.bottom = 2;
+        let mut content = Slot::fill(1);
+        content.padding = FMargin {
+            top: 2,
+            ..FMargin::symmetric(4, 0)
+        };
+        let rows = SVerticalBox::on_arrange_children(
+            bounds,
+            &[title, Slot::auto(0, tab), tools, secondary, content],
+        );
+        self.title = rows[0];
+        self.major = rows[1];
+        self.tools = rows[2];
+        rows[4]
+    }
+
     /// Allocate child slots only for occupied wells.
     fn arrange(
         tabs: &FTabManager<Panel, 3>,
@@ -73,7 +107,7 @@ impl Geometry {
     ) -> Self {
         let mut g = Self::default();
         let mut main = if project {
-            Rect::new(7, 105, (w - 7).max(7), (h - 39).max(105))
+            g.frame(w, h)
         } else {
             Rect::new(5, 98, (w - 4).max(5), (h - 34).max(98))
         };
@@ -84,7 +118,11 @@ impl Geometry {
         let upper = tabs.active(1).is_some();
         let lower = tabs.active(2).is_some();
         if upper || lower {
-            let cut = preferred(0, main.width() - 4, w - (w / 4).clamp(330, 455) - 9);
+            let cut = preferred(
+                0,
+                SSplitter::child_space(main.width()),
+                w - (w / 4).clamp(330, 455) - 9,
+            );
             let side = SSplitter::arrange(main, EOrientation::Horizontal, cut, [480, 244]);
             main = side.first;
             g.handles[0] = Some(side);
@@ -92,7 +130,7 @@ impl Geometry {
                 let split = SSplitter::arrange(
                     side.second,
                     EOrientation::Vertical,
-                    preferred(1, extent, extent * 2 / 5),
+                    preferred(1, SSplitter::child_space(extent), extent * 2 / 5),
                     [164, 180],
                 );
                 g.wells[1] = split.first;
@@ -102,9 +140,24 @@ impl Geometry {
                 g.wells[if upper { 1 } else { 2 }] = side.second;
             }
         }
-        main.min.y = if project { 137.min(main.max.y) } else { 100 };
+        if project {
+            use slate_core::layout::{SVerticalBox, Slot};
+            let height = slate::FToolBarStyle::VIEWPORT
+                .row_height()
+                .min(main.height());
+            let rows =
+                SVerticalBox::on_arrange_children(main, &[Slot::auto(0, height), Slot::fill(1)]);
+            g.viewport_tools = rows[0];
+            main = rows[1];
+        } else {
+            main.min.y = 100;
+        }
         if tabs.active(0).is_some() {
-            let cut = preferred(2, main.height(), main.height() - (h / 4).clamp(150, 300));
+            let cut = preferred(
+                2,
+                SSplitter::child_space(main.height()),
+                main.height() - (h / 4).clamp(150, 300),
+            );
             let split = SSplitter::arrange(main, EOrientation::Vertical, cut, [160, 150]);
             main = split.first;
             g.wells[0] = split.second;
@@ -230,6 +283,11 @@ impl LevelLayout {
         }
         tree.update_tabs(&Self::WELLS, &Self::IDS, &order)
             .map_err(|e| format!("Persist docking state: {e}"))
+    }
+
+    /// Use the level editor frame while preserving the current browser visibility and split ratios.
+    pub(super) fn use_project_frame(&mut self) {
+        self.project = true;
     }
 
     /// Start a project with the Content Browser closed and the inspector split above Details.
@@ -407,10 +465,13 @@ impl SLevelEditor {
             let (delta, span) = if s.axis == EOrientation::Horizontal {
                 (
                     p.x - offset - s.first.min.x,
-                    s.second.max.x - s.first.min.x - 4,
+                    s.first.width() + s.second.width(),
                 )
             } else {
-                (p.y - offset - s.first.min.y, s.second.max.y - s.first.min.y)
+                (
+                    p.y - offset - s.first.min.y,
+                    s.first.height() + s.second.height(),
+                )
             };
             if span > 1 {
                 self.layout.ratios[i] = Some(delta.clamp(1, span - 1) as f32 / span as f32);

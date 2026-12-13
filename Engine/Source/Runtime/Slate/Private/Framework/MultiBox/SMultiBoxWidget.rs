@@ -48,6 +48,15 @@ impl FToolBarStyle {
         viewport: true,
     };
 
+    /// Reserve the natural row height before individual commands are populated.
+    pub fn row_height(self) -> i32 {
+        self.icon
+            + self.button.top
+            + self.button.bottom
+            + self.background.top
+            + self.background.bottom
+    }
+
     /// Resolve content insets, slot margins and icon extent before measuring children.
     fn metrics(self, kind: EToolBarBlock, menu: bool) -> (FMargin, FMargin, i32, i32) {
         use EToolBarBlock as B;

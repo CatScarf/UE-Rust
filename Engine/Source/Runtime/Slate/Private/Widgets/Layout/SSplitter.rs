@@ -16,11 +16,17 @@ pub struct SSplitter {
 }
 
 impl SSplitter {
+    pub const HANDLE_SIZE: i32 = 5;
+
+    /// Remove the physical handle before distributing space to resizable children.
+    pub fn child_space(length: i32) -> i32 {
+        (length - Self::HANDLE_SIZE).max(0)
+    }
     /// Divide a parent along its local axis, keeping both child extents non-negative.
     pub fn arrange(r: Rect, axis: EOrientation, preferred: i32, min: [i32; 2]) -> Self {
         let horizontal = axis == EOrientation::Horizontal;
         let length = if horizontal { r.width() } else { r.height() }.max(0);
-        let room = (length - 4).max(0);
+        let room = Self::child_space(length);
         let cut = if room < min[0] + min[1] {
             room * min[0] / (min[0] + min[1]).max(1)
         } else {
@@ -31,12 +37,12 @@ impl SSplitter {
         let mut handle = r;
         if horizontal {
             first.max.x = r.min.x + cut;
-            second.min.x = (first.max.x + 4).min(r.max.x);
+            second.min.x = (first.max.x + Self::HANDLE_SIZE).min(r.max.x);
             handle.min.x = first.max.x;
             handle.max.x = second.min.x;
         } else {
             first.max.y = r.min.y + cut;
-            second.min.y = (first.max.y + 4).min(r.max.y);
+            second.min.y = (first.max.y + Self::HANDLE_SIZE).min(r.max.y);
             handle.min.y = first.max.y;
             handle.max.y = second.min.y;
         }
@@ -57,16 +63,9 @@ impl SSplitter {
         }
     }
 
-    /// Draw a four-pixel divider with a slightly larger input region.
+    /// Use the same docking handle for hit testing and painting.
     pub fn paint<A: Copy>(&self, ui: &mut SCanvas<A>, action: A, active: bool) {
-        let mut hit = self.handle;
-        if self.axis == EOrientation::Horizontal {
-            hit.min.x -= 2;
-            hit.max.x += 2;
-        } else {
-            hit.min.y -= 2;
-            hit.max.y += 2;
-        }
+        let hit = self.handle;
         ui.hit(hit, action);
         ui.draw.fill(
             self.handle,

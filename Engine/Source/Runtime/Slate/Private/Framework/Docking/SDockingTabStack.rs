@@ -72,9 +72,69 @@ impl<T: SDockTab> SDockingTabStack<T> {
         self.active = Some(tab);
     }
 
+    /// Reserve Windows menu and application icon space above a major tab well.
+    pub fn window_margin_for_chromes() -> slate_core::layout::FMargin {
+        let icon = slate_core::app_style::FAppStyle::brush("AppIcon").map_or(0, |brush| brush.size);
+        slate_core::layout::FMargin {
+            left: icon + 20,
+            top: 25,
+            ..Default::default()
+        }
+    }
+
+    pub const MAJOR_WIDTH: i32 = 210;
+    pub const UNLABELED_WIDTH: i32 = 32;
+    const ICON_SIZE: i32 = 16;
+    const ICON_BORDER: i32 = 4;
+    const MAJOR_PADDING: i32 = 4;
+    pub const MAJOR_HEIGHT: i32 = Self::ICON_SIZE
+        + 2 * Self::ICON_BORDER
+        + (2.0 * Self::MAJOR_PADDING as f32 * 0.85 + 0.5) as i32;
+
+    /// Arrange the foreground major tab with its icon border and localized title.
+    pub fn paint_major<A: Copy>(
+        ui: &mut SCanvas<A>,
+        bounds: Rect,
+        icon: crate::Icon,
+        title: &str,
+        tint: slate_core::Color,
+    ) {
+        use slate_core::layout::{FMargin, SHorizontalBox, Slot};
+        let saved = ui.draw.clip;
+        let mut clip = bounds;
+        clip.clip(saved);
+        ui.draw.set_clip(clip);
+        let mut background = bounds;
+        background.max.y += 4;
+        ui.draw.rounded(background, PANEL, 4);
+        let content = FMargin {
+            left: Self::MAJOR_PADDING,
+            right: 10,
+            ..FMargin::default()
+        }
+        .inset(bounds);
+        let mut image = Slot::auto(Self::ICON_SIZE, Self::ICON_SIZE);
+        image.padding = FMargin::symmetric(Self::ICON_BORDER, Self::ICON_BORDER);
+        image.padding.right += 5;
+        let slots = SHorizontalBox::on_arrange_children(content, &[image, Slot::fill(1)]);
+        ui.icon(
+            slots[0].min.x + slots[0].width() / 2,
+            slots[0].min.y + slots[0].height() / 2,
+            icon,
+            tint,
+        );
+        ui.label(
+            slots[1],
+            title,
+            slate_core::font::FSlateFontInfo::NORMAL,
+            0xffffff,
+        );
+        ui.draw.set_clip(saved);
+    }
+
     pub const MINOR_WIDTH: i32 = 160;
     pub const MINOR_HEIGHT: i32 = 25;
-    const GAP: i32 = 2;
+    pub const GAP: i32 = 2;
 
     /// Share the minor tab well between visible siblings, including negative overlap.
     fn headers(&self, r: Rect) -> Vec<(T, Rect)> {

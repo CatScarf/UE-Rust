@@ -58,6 +58,7 @@ pub struct UWorld {
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
     pub map_name: Option<String>,
+    pub map_package: Option<String>,
     pub editor_views: Vec<Option<FLevelViewportInfo>>,
     pub bookmarks: [Option<UBookMark>; UBookMark::MAPPED],
 }
@@ -79,6 +80,7 @@ impl UWorld {
         let mut scene = Self {
             partition: Some(partition),
             map_name: Some(map.name.clone()),
+            map_package: Some(map.package_name.clone()),
             ..Default::default()
         };
         scene

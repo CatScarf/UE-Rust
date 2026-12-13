@@ -127,6 +127,7 @@ pub enum Action {
     Collision,
     SwitchBounds,
     FrameSelection,
+    BrowseLevel,
     Asset(usize),
     Page(usize),
     Shapes(bool),
@@ -190,6 +191,7 @@ pub struct SLevelEditor {
     registry: asset_registry::FAssetRegistry,
     asset: Option<usize>,
     page: usize,
+    synced_asset: Option<usize>,
     shapes: bool,
     paths: content_browser::SPathView,
     filtered: Vec<usize>,
@@ -244,6 +246,7 @@ impl SLevelEditor {
             registry: Default::default(),
             asset: None,
             page: 0,
+            synced_asset: None,
             shapes: true,
             paths: Default::default(),
             filtered: Vec::new(),
@@ -546,6 +549,7 @@ impl SLevelEditor {
     /// Resume the original level and camera after inspecting partition bounds.
     fn restore(&mut self) {
         if let Some(state) = self.session.take() {
+            self.synced_asset = None;
             self.world = state.world;
             self.transactions = state.transactions;
             self.sprites.clear();
@@ -808,12 +812,38 @@ impl SLevelEditor {
 
     /// Rebuild the result list only when the registry or query changes.
     fn refilter(&mut self) {
+        self.synced_asset = None;
         self.page = 0;
         self.filtered = content_browser::FAssetView::filter(
             self.assets(),
             self.search.text(),
             self.paths.prefix(),
         );
+    }
+
+    /// Select the current level package without activating it or changing the editing session.
+    fn browse_level(&mut self) -> Result<(), String> {
+        let package = self
+            .world
+            .map_package
+            .as_deref()
+            .ok_or("The active world has no package")?;
+        let i = self
+            .registry
+            .assets
+            .iter()
+            .position(|a| a.package_name == package && a.class == "World")
+            .ok_or_else(|| format!("Level {package} is missing from the asset registry"))?;
+        self.paths
+            .sync_to_package(package)
+            .map_err(|e| format!("Sync level folder: {e}"))?;
+        self.search.clear();
+        self.shapes = false;
+        self.refilter();
+        self.synced_asset = Some(i);
+        self.layout.tabs.show(Panel::Content, true);
+        self.layout_dirty = true;
+        Ok(())
     }
 
     /// Route Content Browser wheel events through the active dock geometry.
@@ -823,9 +853,10 @@ impl SLevelEditor {
         if self.project.is_none() {
             return;
         }
-        match browser.wheel(p, self.page, self.filtered.len(), delta) {
+        let page = browser.synced_page(&self.filtered, self.synced_asset, self.page);
+        match browser.wheel(p, page, self.filtered.len(), delta) {
             BrowserWheel::Tree(action) => self.execute(Action::Path(action)),
-            BrowserWheel::Page(n) => self.page = n,
+            BrowserWheel::Page(n) => self.execute(Action::Page(n)),
         }
     }
 
@@ -1061,7 +1092,15 @@ impl SLevelEditor {
                     editor.execute(action);
                 }
             }
+            Action::BrowseLevel => {
+                if let Err(e) = self.browse_level() {
+                    self.error = Some(e);
+                }
+            }
             Action::Asset(i) => {
+                if self.synced_asset.is_some() {
+                    self.synced_asset = Some(i);
+                }
                 if let Err(e) = self.activate(i) {
                     self.error = Some(e);
                 }
@@ -1126,7 +1165,10 @@ impl SLevelEditor {
                     self.camera.zoom = 1.;
                 }
             }
-            Action::Page(i) => self.page = i,
+            Action::Page(i) => {
+                self.synced_asset = None;
+                self.page = i;
+            }
             Action::Shapes(shapes) => {
                 if shapes {
                     self.restore();
@@ -1991,8 +2033,8 @@ impl SLevelEditor {
                             search: &self.search,
                             filtered: &self.filtered,
                             assets: self.assets(),
-                            selected: self.asset,
-                            page: self.page,
+                            selected: self.synced_asset.or(self.asset),
+                            page: browser.synced_page(&self.filtered, self.synced_asset, self.page),
                             shapes: self.shapes,
                         };
                         browser.project(

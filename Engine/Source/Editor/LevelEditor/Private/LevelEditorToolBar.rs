@@ -250,7 +250,13 @@ impl SLevelEditor {
     fn project_tools(&self, ui: &mut Canvas, rect: Rect) {
         let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
         bar.button(Some(Icon::Save), "", None, false, false);
-        bar.button(Some(Icon::Browse), "", Some(Action::Drawer), false, false);
+        let browse = self
+            .world
+            .map_package
+            .as_ref()
+            .filter(|name| !name.starts_with("/Temp/"))
+            .map(|_| Action::BrowseLevel);
+        bar.button(Some(Icon::Browse), "", browse, false, false);
         bar.divider(false);
         bar.styled_button(
             slate::EToolBarBlock::Mode,

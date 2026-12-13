@@ -162,6 +162,31 @@ pub fn run() -> Result<(), String> {
     editor.execute(Action::Asset(0));
     assert_eq!(editor.world.actors.len(), 1);
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
+    let cursor = ue_core::FIntPoint { x: 0, y: 0 };
+    let toolbar = editor.paint(1920, 1080, cursor);
+    let browse = toolbar
+        .anchor(Action::BrowseLevel)
+        .ok_or("Missing browse level command")?;
+    editor.execute(Action::Search);
+    editor.character('z');
+    assert!(
+        editor
+            .paint(1920, 1080, cursor)
+            .anchor(Action::Asset(0))
+            .is_none()
+    );
+    editor.execute(Action::Drawer);
+    editor.execute(toolbar.at(browse.min).ok_or("Browse level hit failed")?);
+    let browser = editor.paint(1920, 1080, cursor);
+    assert!(browser.anchor(Action::Asset(0)).is_some());
+    editor.execute(Action::BrowseLevel);
+    assert!(
+        editor
+            .paint(1920, 1080, cursor)
+            .anchor(Action::Asset(0))
+            .is_some()
+    );
+    assert_eq!(editor.world.map_package.as_deref(), Some("/Game/Demo"));
     let canvas = editor.paint(1920, 1080, ue_core::FIntPoint { x: 0, y: 0 });
     for (w, h) in [(960, 540), (1280, 720), (1920, 1080)] {
         let frame = editor.paint(w, h, ue_core::FIntPoint { x: 0, y: 0 });

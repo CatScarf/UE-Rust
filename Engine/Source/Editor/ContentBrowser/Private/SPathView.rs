@@ -72,6 +72,25 @@ impl SPathView {
         }
     }
 
+    /// Reveal the containing folder and record the same history as a manual path visit.
+    pub fn sync_to_package(&mut self, package: &str) -> Result<(), String> {
+        let (folder, _) = package
+            .rsplit_once('/')
+            .ok_or_else(|| format!("Missing folder in {package}"))?;
+        let i = if folder == "/Game" {
+            0
+        } else {
+            self.folders
+                .iter()
+                .position(|f| f.prefix.strip_suffix('/') == Some(folder))
+                .ok_or_else(|| format!("No browser path for {package}"))?
+        };
+        if !self.apply(PathAction::Visit(i)) {
+            return Err(format!("Cannot reveal folder {folder}"));
+        }
+        Ok(())
+    }
+
     /// Return the active recursive package filter.
     pub fn prefix(&self) -> &str {
         self.folders

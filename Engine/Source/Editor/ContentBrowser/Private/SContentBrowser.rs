@@ -127,6 +127,13 @@ impl SContentBrowser {
         ((r.width() - 225) / 147).max(1) as usize * ((r.height() - 61) / 163).max(1) as usize
     }
 
+    /// Resolve a synchronized asset against the current tile capacity after docking or resizing.
+    pub fn synced_page(&self, filtered: &[usize], selected: Option<usize>, page: usize) -> usize {
+        selected
+            .and_then(|id| filtered.iter().position(|&i| i == id))
+            .map_or(page, |i| i / Self::capacity(self.bounds))
+    }
+
     /// Page through the indexed project or switch to the local shape palette.
     pub fn project<A: Copy>(
         &self,

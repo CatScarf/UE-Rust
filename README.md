@@ -36,8 +36,8 @@ cargo ubt launch editor
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 3.3% | DPI-aware input, CJK glyphs, localized controls, vector icons, docking, splitters and Unicode search |
-| | `LevelEditor` + `UnrealEd` | 4.8% | `EditorViewport` flight/speed/bookmarks, `UnrealWidget` snapped transforms, `EditorTransaction` Undo/Redo, EV100 and selection silhouette |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 5.2% | Native `FCompositeFont` (`Roboto`+`DroidSansFallback`), `FAppStyle` Starship SVGs, `SBoxPanel`/`SOverlay`/`SBorder`/`SMultiBoxWidget`, `LayoutService` and monitor-DPI hit testing |
+| | `LevelEditor` + `UnrealEd` | 5.1% | `EditorViewport` flight/speed/bookmarks, `UnrealWidget` snapped transforms, `EditorTransaction` Undo/Redo, Starship toolbars/status bar, EV100 and selection silhouette |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 5.2% | Actor folders, subtree visibility, Details transform/locked-scale editing, scoped search and thumbnails |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.3%** | 126 engine source files / 20,343 lines across Rust and HLSL, with 55/55 TP_FirstPersonBP surfaces, flight/bookmarks, Undo/Redo and snapped editing |
+| **Total** | **UE-Rust Overall** | **~0.3%** | 135 engine source files / 21,620 lines across Rust and HLSL, with native Slate fonts/Starship SVGs/layouts and 55/55 TP_FirstPersonBP surfaces |

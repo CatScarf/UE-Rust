@@ -84,5 +84,11 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Classes/Engine/BookMark.h` | `Runtime/Engine/Classes/Engine/BookMark.rs` | UBookMark | Reads and updates serialized `.umap` camera bookmark slots. |
 | `Editor/UnrealEd/Private/{UnrealWidget,EditorTransaction}.cpp` | Matching Rust stems | FWidget and FEditorTransaction | Snapped transform manipulation and grouped undo/redo transaction history. |
 | `Shaders/Private/PostProcessSelectionOutline.usf` | `Engine/Shaders/Private/PostProcessSelectionOutline.usf` | Selection silhouette helper | Draws selected-actor outline without tinting underlying mesh shading. |
+| `Runtime/SlateCore/Private/Fonts/CompositeFont.cpp` | `Runtime/SlateCore/Private/Fonts/CompositeFont.rs` | FCompositeFont | Resolves external UE 6 `Roboto` and `DroidSansFallback` font faces via `fontdue` with system fallback. |
+| `Runtime/SlateCore/Private/Styling/{AppStyle,SlateStyleSet}.cpp` | Matching Rust stems | FAppStyle and FSlateStyleSet | Mounts and rasterizes external UE 6 Starship `.svg` brushes via `resvg` with clean fallback. |
+| `Runtime/SlateCore/Private/Widgets/{SBoxPanel,SOverlay}.cpp` | Matching Rust stems | SHorizontalBox, SVerticalBox, SOverlay | Declarative `ComputeDesiredSize` and `ArrangeChildren` layout containers. |
+| `Runtime/Slate/Private/Widgets/Layout/{SBorder,SBox}.cpp` | Matching Rust stems | SBorder and SBox | Margin, padding and size-override layout wrappers. |
+| `Runtime/Slate/Private/Framework/MultiBox/SMultiBoxWidget.cpp` | Matching Rust stem | SMultiBoxWidget | Arranges toolbar and menu blocks from measured style metrics. |
+| `Runtime/Slate/Private/Framework/Docking/LayoutService.cpp` | Matching Rust stem | FLayoutService | Restores and persists native `DefaultLayout.ini` tab stacks and splitter coefficients. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

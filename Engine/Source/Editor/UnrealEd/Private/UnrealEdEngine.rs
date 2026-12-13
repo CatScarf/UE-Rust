@@ -724,6 +724,7 @@ impl EditorWindow {
                 }
             }
             Event::KeyUp(_) => {}
+            Event::Key(key) if self.editor.menu_key(&self.canvas, key) => {}
             Event::Key(key)
                 if !(key == 120 && options.on_f9.is_some()) && self.editor.search_key(key) => {}
             Event::Key(27) if self.editor.preview => self.editor.execute(Action::Preview),

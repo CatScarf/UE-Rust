@@ -84,6 +84,7 @@ struct MenuRow<A> {
 }
 
 pub struct SCanvas<A> {
+    menu_focus: Option<A>,
     menu_owner: Option<A>,
     menu_rows: Vec<MenuRow<A>>,
     pub draw: FSlateWindowElementList,
@@ -102,6 +103,7 @@ impl<A: Copy> SCanvas<A> {
             pointer,
             transform: slate_core::FSlateLayoutTransform::IDENTITY,
             hits: Vec::new(),
+            menu_focus: None,
             menu_owner: None,
             menu_rows: Vec::new(),
             sprites: Vec::new(),
@@ -158,6 +160,39 @@ impl<A: Copy> SCanvas<A> {
             .rev()
             .find(|(r, _)| r.contains(point))
             .map(|(r, _)| *r)
+    }
+
+    /// Pass keyboard focus into menu painting independently of the pointer.
+    pub fn set_menu_focus(&mut self, focus: Option<A>) {
+        self.menu_focus = focus;
+    }
+
+    /// Follow the arranged focus path within one popup, counting each split row once.
+    pub fn next_menu_command(
+        &self,
+        owner: Option<A>,
+        current: Option<A>,
+        previous: bool,
+    ) -> Option<A>
+    where
+        A: PartialEq,
+    {
+        let mut commands = self
+            .menu_rows
+            .iter()
+            .filter(|row| row.owner == owner)
+            .map(|row| self.hits[row.hits.end - 1].1);
+        if previous {
+            if let Some(active) = current {
+                commands.rfind(|&command| command == active)?;
+            }
+            commands.next_back()
+        } else {
+            if let Some(active) = current {
+                commands.find(|&command| command == active)?;
+            }
+            commands.next()
+        }
     }
 
     /// Associate subsequent menu entries with the command that opened their popup.

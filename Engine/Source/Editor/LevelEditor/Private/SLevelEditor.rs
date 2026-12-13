@@ -190,6 +190,7 @@ pub struct SLevelEditor {
     menu: Option<usize>,
     menu_origin: Option<Rect>,
     submenu: Option<usize>,
+    menu_focus: Option<Action>,
     menu_hover: Option<(Option<Action>, Action)>,
     menu_opened: Vec<(usize, Instant)>,
     menu_pending: Option<(Instant, Option<usize>)>,
@@ -254,6 +255,7 @@ impl SLevelEditor {
             menu: None,
             menu_origin: None,
             submenu: None,
+            menu_focus: None,
             menu_hover: None,
             menu_opened: Vec::new(),
             menu_pending: None,
@@ -1213,6 +1215,7 @@ impl SLevelEditor {
         if key == self.menu_hover {
             return;
         }
+        self.menu_focus = None;
         self.menu_hover = key;
         self.menu_pending = None;
         let Some((owner, _, child)) = row else { return };
@@ -1240,6 +1243,31 @@ impl SLevelEditor {
         } else {
             self.summon(target, now);
         }
+    }
+
+    /// Route popup navigation before viewport shortcuts and immersive mode.
+    pub fn menu_key(&mut self, ui: &Canvas, key: usize) -> bool {
+        if self.menu.is_none() {
+            return false;
+        }
+        match key {
+            27 => self.execute(Action::Dismiss),
+            38 | 40 => {
+                self.menu_pending = None;
+                self.menu_hover = None;
+                let owner = self.submenu.map(Action::SubMenu);
+                if let Some(command) = ui.next_menu_command(owner, self.menu_focus, key == 38) {
+                    self.menu_focus = Some(command);
+                }
+            }
+            13 | 32 => {
+                if let Some(command) = self.menu_focus {
+                    self.execute(command);
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Apply a pending menu change during normal window repaint.
@@ -1288,6 +1316,7 @@ impl SLevelEditor {
         self.actor_search.open = action == Action::OutlinerHistory && !self.actor_search.open;
         self.menu_pending = None;
         self.menu_hover = None;
+        self.menu_focus = None;
         self.menu_opened.clear();
         let open = self.menu.take();
         let child = self.submenu.take();
@@ -2467,6 +2496,7 @@ impl SLevelEditor {
     /// Place popup layers above either the normal or immersive active viewport.
     fn paint_menus(&self, ui: &mut Canvas) {
         if let Some(n) = self.menu {
+            ui.set_menu_focus(self.menu_focus);
             self.popup(ui, n);
             if let Some(child) = self.submenu {
                 self.paint_submenus(ui, child);

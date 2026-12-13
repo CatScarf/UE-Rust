@@ -26,6 +26,36 @@ fn camera_entry(editor: &mut SLevelEditor, action: Action) -> Result<(), String>
     .map_err(|e| format!("Click camera entry: {e}"))
 }
 
+/// Traverse a nested menu and verify acceptance and dismissal through the painted focus path.
+fn menu_keys() -> Result<(), String> {
+    use ue_engine::billboard::FSpriteCategory;
+    let mut editor = SLevelEditor::new("Menu".into());
+    let origin = Point { x: 0, y: 0 };
+    editor.execute(Action::Menu(8));
+    let root = editor.paint(1920, 1080, origin);
+    assert!(editor.menu_key(&root, 38));
+    assert!(editor.menu_key(&root, 13));
+    let nested = editor.paint(1920, 1080, origin);
+    assert!(nested.anchor(Action::AllSprites(false)).is_some());
+    for key in [40, 40, 32] {
+        assert!(editor.menu_key(&nested, key));
+    }
+    for category in FSpriteCategory::ALL {
+        assert!(!editor.sprite_category_visible(category));
+    }
+    editor.execute(Action::Menu(8));
+    editor.execute(Action::SubMenu(32));
+    assert!(editor.menu_key(&nested, 27));
+    assert!(!editor.menu_key(&nested, 40));
+    assert!(
+        editor
+            .paint(1920, 1080, origin)
+            .anchor(Action::SubMenu(32))
+            .is_none()
+    );
+    Ok(())
+}
+
 /// Cross a sibling on the way to a submenu, then leave the pointer on that sibling.
 fn hover_sprites() -> Result<(), String> {
     use std::time::{Duration, Instant};
@@ -74,6 +104,7 @@ fn hover_sprites() -> Result<(), String> {
 
 /// Exercise all seven view commands and the matching pixel and world coordinates.
 pub fn run() -> Result<(), String> {
+    menu_keys().map_err(|e| format!("Menu navigation: {e}"))?;
     hover_sprites().map_err(|e| format!("Hover sprites: {e}"))?;
     flight().map_err(|e| format!("Camera navigation failed: {e}"))?;
     saved_pose().map_err(|e| format!("Saved viewport failed: {e}"))?;

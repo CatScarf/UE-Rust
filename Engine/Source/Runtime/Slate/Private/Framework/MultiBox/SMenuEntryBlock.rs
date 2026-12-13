@@ -161,7 +161,10 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
             return;
         }
         let disabled = matches!(self.kind, EUserInterfaceActionType::DisabledToggle(_));
-        let hover = !disabled && row.contains(ui.pointer);
+        let hover = !disabled
+            && ui
+                .menu_focus
+                .map_or_else(|| row.contains(ui.pointer), |focus| self.command == focus);
         if hover {
             ui.draw.rounded(row, Style::PRIMARY, 3);
         }

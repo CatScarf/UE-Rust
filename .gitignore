@@ -1,0 +1,34 @@
+# Rust build artifacts
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+*.d
+*.rlib
+*.rmeta
+*.exe
+*.dll
+*.lib
+*.exp
+
+# Unreal Engine / temporary runtime outputs
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+temp/
+tmp/
+
+# Logs, crash dumps, and OS/IDE files
+*.log
+*.err
+*.tmp
+*.dmp
+*.bak
+.DS_Store
+Thumbs.db
+.vs/
+.vscode/
+.idea/
+*.swp
+*.swo

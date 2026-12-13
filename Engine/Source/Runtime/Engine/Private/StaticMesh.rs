@@ -112,18 +112,18 @@ impl FStaticMeshInstance {
         })
     }
 
-    /// Apply the inverse transpose to each vertex instance without welding hard edges.
+    /// Remove axis lengths from the local vertex factory basis while retaining reflections.
     fn world_normals(source: &[Triangle], pose: FTransform) -> Vec<Triangle> {
-        let inverse = pose
+        let signs = pose
             .scale
-            .map(|s| if s.abs() < 1e-8 { 0. } else { s.recip() });
+            .map(|s| if s.abs() < 1e-8 { 0. } else { s.signum() });
         source
             .iter()
             .map(|face| {
                 face.map(|normal| {
                     let n = pose
                         .rotation
-                        .rotate(array::from_fn(|i| f64::from(normal[i]) * inverse[i]));
+                        .rotate(array::from_fn(|i| f64::from(normal[i]) * signs[i]));
                     let length = n.iter().map(|v| v * v).sum::<f64>().sqrt();
                     if length > 1e-12 {
                         n.map(|v| (v / length) as f32)

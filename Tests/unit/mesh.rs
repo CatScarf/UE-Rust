@@ -154,8 +154,8 @@ pub fn description() {
         panic!("Invalid normal transform")
     };
     let n = instance.normals()[0][0];
-    assert!((n[0] - 1. / 5_f32.sqrt()).abs() < 1e-6);
-    assert_eq!(n[1], 2. * n[0]);
+    assert!((n[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    assert_eq!(n[1], n[0]);
     let packed = instance.ray_tracing_geometry().bytes().to_vec();
     assert_eq!(packed.len(), instance.ray_tracing_layout().0 * 16);
     assert!(std::ptr::eq(
@@ -163,11 +163,12 @@ pub fn description() {
         instance.ray_tracing_geometry()
     ));
     let reflected = FTransform {
-        scale: [-1., 1., 1.],
+        scale: [-3., 2., 1.],
         ..pose
     };
     assert!(instance.transform(pose, reflected).is_ok());
     assert_ne!(instance.ray_tracing_geometry().bytes(), packed);
+    assert_eq!(instance.normals()[0][0], [-n[0], n[1], 0.]);
     assert_eq!(instance.normals()[0][1], [-1., 0., 0.]);
     assert!(instance.transform(reflected, pose).is_ok());
     assert_eq!(instance.normals()[0][0], n);

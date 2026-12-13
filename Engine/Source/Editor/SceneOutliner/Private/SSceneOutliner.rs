@@ -1,4 +1,5 @@
 use slate_core::FText;
+pub use tool_widgets::SFilterSearchBox;
 #[path = "ActorHierarchy.rs"]
 mod hierarchy;
 pub use hierarchy::{EOutlinerColumn, FActorHierarchy, Item, Row};
@@ -37,6 +38,25 @@ impl SSceneOutliner<'_> {
     pub fn rows(&self) -> Vec<Row> {
         self.hierarchy
             .rows(self.world, self.search.text(), self.drawable_only)
+    }
+
+    /// Select matching actors without selecting their structural ancestors.
+    pub fn matching_actors(&self) -> Vec<usize> {
+        let query = self.search.text().to_lowercase();
+        self.rows()
+            .into_iter()
+            .filter_map(|row| {
+                let Item::Actor(i) = row.item else {
+                    return None;
+                };
+                let actor = &self.world.actors[i];
+                let label = format!("{} {}", actor.label, self.kind(i)).to_lowercase();
+                (self.world.visibility(i) != Some(false)
+                    && (!self.drawable_only || self.world.has_bounds(i))
+                    && query.split_whitespace().all(|term| label.contains(term)))
+                .then_some(i)
+            })
+            .collect()
     }
 
     /// Resolve native actor class brushes and use the common actor style for unregistered subclasses.
@@ -143,7 +163,7 @@ impl SSceneOutliner<'_> {
         r: Rect,
         [select, toggle]: [fn(usize) -> A; 2],
         scroll: A,
-        actions: [A; 6],
+        actions: [A; 7],
         branch: [fn(Item) -> A; 2],
     ) {
         let (x, right) = (r.min.x, r.max.x);
@@ -176,12 +196,11 @@ impl SSceneOutliner<'_> {
             ui.icon(controls[3].min.x + 12, mid, slate::Icon::Settings, FG);
             ui.hit(controls[3], actions[3]);
         }
-        self.search.paint(
+        self.search.paint_filter(
             ui,
             controls[1],
             FText::localized("SSceneOutliner", "FilterSearch", "Search..."),
-            actions[0],
-            actions[1],
+            [actions[0], actions[1], actions[6]],
         );
         ui.draw
             .fill(Rect::new(x, header, right, start_y - row_height), HEADER);

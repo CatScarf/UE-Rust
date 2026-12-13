@@ -14,6 +14,12 @@ impl SSearchBox {
         &self.value
     }
 
+    /// Replace the full expression and position the cursor at the final UTF-8 boundary.
+    pub fn set_text(&mut self, text: &str) {
+        text.clone_into(&mut self.value);
+        self.cursor = text.len();
+    }
+
     /// Clear the expression without changing keyboard focus.
     pub fn clear(&mut self) {
         self.value.clear();
@@ -71,7 +77,19 @@ impl SSearchBox {
         focus: A,
         clear: A,
     ) {
-        self.paint_field(ui, r, placeholder, focus, clear, true);
+        self.paint_field(ui, r, placeholder, (focus, clear), true, None);
+    }
+
+    /// Include the filter bar's history button inside the editable field.
+    pub fn paint_filter<A: Copy>(
+        &self,
+        ui: &mut SCanvas<A>,
+        r: Rect,
+        placeholder: &str,
+        actions: [A; 3],
+    ) {
+        let [focus, clear, history] = actions;
+        self.paint_field(ui, r, placeholder, (focus, clear), true, Some(history));
     }
 
     /// Use the output log typeface and editable box padding for command input.
@@ -83,7 +101,7 @@ impl SSearchBox {
         focus: A,
         clear: A,
     ) {
-        self.paint_field(ui, r, placeholder, focus, clear, false);
+        self.paint_field(ui, r, placeholder, (focus, clear), false, None);
     }
 
     /// Clip the text and insertion caret to the editable portion of the control.
@@ -92,9 +110,9 @@ impl SSearchBox {
         ui: &mut SCanvas<A>,
         r: Rect,
         placeholder: &str,
-        focus: A,
-        clear: A,
+        (focus, clear): (A, A),
         search: bool,
+        history: Option<A>,
     ) {
         use slate_core::{font::FSlateFontInfo, layout::FMargin, style::FStyleColors};
         let saved = ui.draw.clip;
@@ -112,33 +130,55 @@ impl SSearchBox {
         } else {
             HEADER
         };
-        ui.draw.rounded(r, border, 4);
-        ui.draw
-            .rounded(FMargin::symmetric(1, 1).inset(r), FStyleColors::INPUT, 3);
+        let radius = if search { r.height() / 2 } else { 4 };
+        let radius = radius.clamp(0, i32::from(u16::MAX)) as u16;
+        ui.draw.rounded(r, border, radius);
+        ui.draw.rounded(
+            FMargin::symmetric(1, 1).inset(r),
+            FStyleColors::INPUT,
+            radius.saturating_sub(1),
+        );
         let mut text = FMargin {
             left: 8,
             top: 3,
-            right: 8,
+            right: if history.is_some() { 30 } else { 8 },
             bottom: 4,
         }
         .inset(r);
+        let mid = r.min.y + r.height() / 2;
         let font = if search {
-            ui.brush(
-                r.min.x + 4 + 7,
-                r.min.y + r.height() / 2,
-                crate::Icon::Search,
-                MUTED,
-                Some(14),
-            );
+            let icon = if self.value.is_empty() {
+                crate::Icon::Search
+            } else {
+                ui.hit(
+                    Rect::new(r.min.x, r.min.y, (r.min.x + 18).min(r.max.x), r.max.y),
+                    clear,
+                );
+                crate::Icon::ClearSearch
+            };
+            ui.brush(r.min.x + 4 + 7, mid, icon, MUTED, Some(14));
             text.min.x += 4 + 14;
             FSlateFontInfo::NORMAL
         } else {
+            if !self.value.is_empty() && r.width() > 48 {
+                let clear_rect = Rect::new(r.max.x - 24, r.min.y + 1, r.max.x - 1, r.max.y - 1);
+                ui.button(clear_rect, "×", clear, false);
+                text.max.x = clear_rect.min.x;
+            }
             FSlateFontInfo::LOG
         };
-        if !self.value.is_empty() && r.width() > 48 {
-            let clear_rect = Rect::new(r.max.x - 24, r.min.y + 1, r.max.x - 1, r.max.y - 1);
-            ui.button(clear_rect, "×", clear, false);
-            text.max.x = clear_rect.min.x;
+        if let Some(history) = history
+            && r.width() > 48
+        {
+            let size =
+                slate_core::app_style::FAppStyle::brush("Icons.ChevronDown").map_or(16, |b| b.size);
+            let right = r.max.x - 4;
+            let button = Rect::new(right - size, mid - size / 2, right, mid + size / 2);
+            ui.hit(button, history);
+            if button.contains(ui.pointer) {
+                ui.draw.fill(button, HEADER);
+            }
+            ui.icon(right - size / 2, mid, crate::Icon::Chevron, FG);
         }
         if text.width() > 0 && text.height() > 0 {
             let mut clip = text;

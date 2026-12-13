@@ -44,6 +44,8 @@ pub enum Action {
     ClearSearch,
     OutlinerSearch,
     ClearOutliner,
+    OutlinerHistory,
+    RecallOutliner(usize),
     Collapse,
     DrawableOnly,
     Tab(Panel),
@@ -155,7 +157,7 @@ pub struct SLevelEditor {
     paths: content_browser::SPathView,
     filtered: Vec<usize>,
     search: slate::SSearchBox,
-    actor_search: slate::SSearchBox,
+    actor_search: scene_outliner::SFilterSearchBox,
     collapsed: bool,
     drawable_only: bool,
 }
@@ -718,7 +720,7 @@ impl SLevelEditor {
             earlier: &self.selection.earlier,
             dirty_actors: &self.transactions.dirty_actors,
             scroll: self.scroll,
-            search: &self.actor_search,
+            search: &self.actor_search.input,
             collapsed: self.collapsed,
             drawable_only: self.drawable_only,
         }
@@ -755,7 +757,7 @@ impl SLevelEditor {
         if self.search.insert(ch) {
             self.refilter();
         }
-        if self.actor_search.insert(ch) {
+        if self.actor_search.input.insert(ch) {
             self.scroll = Default::default();
             self.collapsed = false;
         }
@@ -770,17 +772,15 @@ impl SLevelEditor {
             }
             return true;
         }
-        if self.actor_search.focused {
-            if self.actor_search.key(key) {
+        if self.actor_search.input.focused {
+            if self.actor_search.input.key(key) {
                 self.scroll = Default::default();
             }
-            if key == 13
-                && let Some(i) = self.outliner().rows().iter().find_map(|r| match r.item {
-                    scene_outliner::Item::Actor(i) => Some(i),
-                    _ => None,
-                })
-            {
-                self.select_actor(Some(i));
+            if key == 13 && !self.actor_search.input.text().is_empty() {
+                self.actor_search.commit();
+                let mut matches = self.outliner().matching_actors();
+                self.select_actor(matches.pop());
+                self.selection.earlier = matches;
             }
             return true;
         }
@@ -796,7 +796,10 @@ impl SLevelEditor {
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
         self.search.focused = false;
-        self.actor_search.focused = false;
+        if self.actor_search.input.focused {
+            self.actor_search.commit();
+        }
+        self.actor_search.input.focused = false;
         self.status_bar.log.input.focused = false;
     }
 
@@ -831,6 +834,7 @@ impl SLevelEditor {
     pub fn execute(&mut self, action: Action) {
         self.end_axis();
         self.blur();
+        self.actor_search.open = action == Action::OutlinerHistory && !self.actor_search.open;
         let open = self.menu.take();
         self.menu_origin = None;
         self.error = None;
@@ -905,11 +909,16 @@ impl SLevelEditor {
                 self.drawable_only = !self.drawable_only;
                 self.scroll = Default::default();
             }
+            Action::OutlinerHistory => {}
+            Action::RecallOutliner(index) => {
+                self.actor_search.recall(index);
+                self.scroll = Default::default();
+            }
             Action::OutlinerSearch | Action::ClearOutliner => {
-                self.actor_search.focused = !self.preview
+                self.actor_search.input.focused = !self.preview
                     && (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Outliner));
                 if action == Action::ClearOutliner {
-                    self.actor_search.clear();
+                    self.actor_search.input.clear();
                     self.scroll = Default::default();
                 }
             }
@@ -1528,6 +1537,7 @@ impl SLevelEditor {
                         Action::DrawableOnly,
                         Action::SortOutliner(EOutlinerColumn::Label),
                         Action::SortOutliner(EOutlinerColumn::Type),
+                        Action::OutlinerHistory,
                     ],
                     [Action::Branch, Action::BranchVisibility],
                 ),
@@ -1590,6 +1600,12 @@ impl SLevelEditor {
         }
         self.layout.paint(&mut ui, &g);
         self.status(&mut ui);
+        self.actor_search.paint_history(
+            &mut ui,
+            Action::OutlinerSearch,
+            Action::Dismiss,
+            Action::RecallOutliner,
+        );
         if let Some(n) = self.menu {
             self.popup(&mut ui, n);
         }

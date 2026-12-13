@@ -374,9 +374,14 @@ impl FAppStyle {
             ("Icons.Home", "Editor/Slate/Starship/Common/Home.svg", 16),
             ("Icons.Console", "Slate/Starship/Common/Console.svg", 16),
             (
+                "SearchBox.ClearImage",
+                "Slate/Starship/Common/close.svg",
+                16,
+            ),
+            (
                 "Icons.ChevronDown",
                 "Slate/Starship/Common/chevron-down.svg",
-                8,
+                16,
             ),
             (
                 "ViewportToolbar.SnapLocation",

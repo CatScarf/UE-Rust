@@ -691,6 +691,26 @@ fn sort_outliner() -> Result<(), String> {
         order(&e).map_err(|e| format!("Stable type sort: {e}"))?,
         [small, child, large]
     );
+    let query = |editor: &mut SLevelEditor, s: &str| {
+        editor.execute(Action::ClearOutliner);
+        for ch in s.chars() {
+            editor.character(ch);
+        }
+        assert!(editor.search_key(13));
+    };
+    query(&mut e, "Child");
+    assert_eq!(e.selected, Some(child));
+    assert!(!e.view(1920, 1080).is_selected(small));
+    query(&mut e, "Cube");
+    let result = e.view(1920, 1080);
+    assert!(result.is_selected(small) && result.is_selected(large) && !result.is_selected(child));
+    query(&mut e, "");
+    assert_eq!(
+        e.view(1920, 1080).additional_selected,
+        result.additional_selected
+    );
+    query(&mut e, "没有匹配");
+    assert!(e.selected.is_none());
     Ok(())
 }
 

@@ -23,6 +23,7 @@ fn drag(editor: &mut SLevelEditor, start: Point, end: Point) -> Result<(), Strin
 
 /// Move a content tab between wells, switch siblings and verify picking after resize.
 pub fn run() -> Result<(), String> {
+    search_history().map_err(|e| format!("Filter history: {e}"))?;
     multiple_selection();
     scroll_tree().map_err(|e| format!("Outliner scroll failed: {e}"))?;
     let mut e = SLevelEditor::new("Headless".into());
@@ -155,6 +156,52 @@ fn scroll_tree() -> Result<(), String> {
     assert!(frame(&editor).anchor(target).is_none());
     editor.execute(Action::ClearOutliner);
     assert_eq!(frame(&editor).anchor(Action::Select(0)), Some(first));
+    Ok(())
+}
+
+/// Reopen recent searches by their actual popup hit rectangles.
+fn search_history() -> Result<(), String> {
+    let mut e = SLevelEditor::new("History".into());
+    let canvas = |e: &SLevelEditor| e.paint(1920, 1080, Point { x: 0, y: 0 });
+    let trigger = canvas(&e)
+        .anchor(Action::OutlinerHistory)
+        .ok_or("Missing filter arrow")?;
+    assert!(canvas(&e).at(trigger.min) == Some(Action::OutlinerHistory));
+    e.execute(Action::OutlinerHistory);
+    assert!(canvas(&e).anchor(Action::RecallOutliner(0)).is_none());
+    e.execute(Action::Dismiss);
+    e.world.actors[0].label = "立方体".into();
+    for label in [
+        "first",
+        "second",
+        "立方体",
+        "fourth",
+        "fifth",
+        "sixth",
+        "立方体",
+    ] {
+        e.execute(Action::ClearOutliner);
+        for ch in label.chars() {
+            e.character(ch);
+        }
+        e.blur();
+    }
+    assert_eq!(e.selected, Some(1));
+    e.execute(Action::ClearOutliner);
+    e.execute(Action::OutlinerHistory);
+    let ui = canvas(&e);
+    let recent = ui
+        .anchor(Action::RecallOutliner(0))
+        .ok_or("No recent query")?;
+    assert!(recent.min.y >= trigger.max.y);
+    assert!(ui.anchor(Action::RecallOutliner(4)).is_some());
+    assert!(ui.anchor(Action::RecallOutliner(5)).is_none());
+    e.execute(ui.at(recent.min).ok_or("Cannot recall query")?);
+    let result = canvas(&e);
+    assert!(result.anchor(Action::RecallOutliner(0)).is_none());
+    assert!(result.anchor(Action::Select(0)).is_some());
+    assert!(result.anchor(Action::Select(1)).is_none());
+    assert_eq!(e.selected, Some(1));
     Ok(())
 }
 

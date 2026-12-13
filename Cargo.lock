@@ -562,6 +562,7 @@ version = "0.1.0"
 dependencies = [
  "slate",
  "slate-core",
+ "tool-widgets",
  "ue-core",
  "ue-engine",
 ]
@@ -786,6 +787,14 @@ dependencies = [
  "arrayref",
  "bytemuck",
  "strict-num",
+]
+
+[[package]]
+name = "tool-widgets"
+version = "0.1.0"
+dependencies = [
+ "slate",
+ "slate-core",
 ]
 
 [[package]]

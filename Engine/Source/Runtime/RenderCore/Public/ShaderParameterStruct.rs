@@ -17,6 +17,13 @@ impl FShaderParameters {
         }
     }
 
+    /// Append an independently indexed view and return its byte offset.
+    pub fn append_view(&mut self, other: Self) -> usize {
+        let offset = self.data.len();
+        self.data.extend_from_slice(other.bytes());
+        offset
+    }
+
     /// Expose the contiguous upload without transmuting Rust types.
     pub fn bytes(&self) -> &[u8] {
         &self.data

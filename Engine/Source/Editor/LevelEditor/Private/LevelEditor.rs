@@ -30,8 +30,166 @@ impl SDockTab for Panel {
     }
 }
 
+pub(super) struct FEditorViewportLayout2x2 {
+    pub split: bool,
+    pub cameras: [super::Camera; 4],
+    active: usize,
+    ratio: [f32; 2],
+}
+
+impl Default for FEditorViewportLayout2x2 {
+    /// Start with the perspective pane maximized.
+    fn default() -> Self {
+        use super::ELevelViewportType as View;
+        Self {
+            split: false,
+            cameras: [View::Top, View::Front, View::Perspective, View::Right].map(|projection| {
+                super::Camera {
+                    projection,
+                    mode: ue_engine::EViewModeIndex::Unlit,
+                    realtime: false,
+                    ..Default::default()
+                }
+            }),
+            active: 2,
+            ratio: [0.5; 2],
+        }
+    }
+}
+
+impl Geometry {
+    /// Include the viewport toolbar when dividing the client area.
+    fn client(&self) -> Rect {
+        let mut area = self.viewport;
+        if self.viewport_tools.height() > 0 {
+            area.min.y = self.viewport_tools.min.y;
+        }
+        area
+    }
+}
+
+impl SLevelEditor {
+    /// Preserve each camera while switching between one pane and four.
+    pub(super) fn toggle_maximize(&mut self) {
+        if self.project.is_none() {
+            return;
+        }
+        self.panes.split = !self.panes.split;
+        if self.panes.split {
+            for camera in &mut self.panes.cameras {
+                camera.widget = self.camera.widget;
+                if camera.projection != super::ELevelViewportType::Perspective
+                    && camera.frame.is_none()
+                {
+                    camera.frame = self.world.frame(None);
+                }
+            }
+        }
+    }
+
+    /// Resolve the active client and its sibling camera slots.
+    fn pane_camera(&self, index: usize) -> &super::Camera {
+        if index == self.panes.active {
+            &self.camera
+        } else {
+            &self.panes.cameras[index]
+        }
+    }
+
+    /// Divide each pane into a toolbar and an independently clipped scene.
+    fn pane_rect(&self, g: &Geometry, index: usize) -> (Rect, Rect) {
+        if !self.panes.split {
+            return (g.viewport_tools, g.viewport);
+        }
+        let pane = slate::SSplitter2x2::arrange(g.client(), self.panes.ratio).panes[index];
+        let mut tools = pane;
+        tools.max.y = (pane.min.y + g.viewport_tools.height()).min(pane.max.y);
+        let mut scene = pane;
+        scene.min.y = tools.max.y;
+        (tools, scene)
+    }
+
+    /// Keep active picking and drag math in the same coordinates as Slate.
+    pub(super) fn active_pane(&self, width: i32, height: i32) -> (Rect, Rect) {
+        self.pane_rect(&self.layout.geometry(width, height), self.panes.active)
+    }
+
+    /// Direct pointer input to the camera under the cursor before dispatch.
+    pub fn focus_viewport(&mut self, bounds: Rect, p: Point) {
+        if !self.panes.split || self.preview || self.menu.is_some() {
+            return;
+        }
+        let g = self.layout.geometry(bounds.width(), bounds.height());
+        let split = slate::SSplitter2x2::arrange(g.client(), self.panes.ratio);
+        if let Some(i) = split.panes.iter().position(|r| r.contains(p))
+            && i != self.panes.active
+        {
+            let old = self.panes.active;
+            self.panes.cameras[i].widget = self.camera.widget;
+            std::mem::swap(&mut self.camera, &mut self.panes.cameras[old]);
+            std::mem::swap(&mut self.camera, &mut self.panes.cameras[i]);
+            self.panes.active = i;
+        }
+    }
+
+    /// Paint inactive panes first so command anchors resolve to the focused pane.
+    pub(super) fn paint_panes(&self, ui: &mut Canvas, g: &Geometry) {
+        let active = self.panes.active;
+        if self.panes.split {
+            let split = slate::SSplitter2x2::arrange(g.client(), self.panes.ratio);
+            for (i, r) in split.handles.into_iter().enumerate() {
+                ui.draw.fill(r, slate::BACKGROUND);
+                ui.hit(r, Action::Resize(3 + i));
+            }
+        }
+        for i in (0..4)
+            .filter(|&i| self.panes.split && i != active)
+            .chain([active])
+        {
+            let (tools, scene) = self.pane_rect(g, i);
+            let camera = self.pane_camera(i);
+            if scene.width() > 0 && scene.height() > 0 {
+                camera.paint(ui, scene, &self.world, self.selected);
+                self.paint_sprites(ui, scene, camera);
+            }
+            if tools.height() > 0 {
+                ui.draw.set_clip(tools);
+                self.project_bar(ui, tools, camera);
+            }
+            ui.draw.set_clip(ui.draw.bounds);
+        }
+    }
+
+    /// Keep the perspective view first for screen probes and resolution scaling.
+    pub fn views(&self, width: i32, height: i32) -> Vec<ue_engine::FSceneView> {
+        let mut views = vec![self.view(width, height)];
+        if self.panes.split && !self.preview {
+            let g = self.layout.geometry(width, height);
+            for i in 0..4 {
+                let (_, r) = self.pane_rect(&g, i);
+                if i == self.panes.active || r.width() <= 0 || r.height() <= 0 {
+                    continue;
+                }
+                let camera = self.pane_camera(i);
+                let mut view = camera.view(r, self.selected);
+                if !camera.game_view {
+                    view.additional_selected
+                        .extend(self.selection.earlier.iter().copied());
+                }
+                view.grid_interval = self.grids.interval();
+                view.grid_power_of_two = self.grids.power_of_two;
+                view.post_process = self.view_settings(camera);
+                views.push(view);
+            }
+            views.sort_by_key(|v| v.parallel);
+        }
+        views
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Gesture {
+    Quad(usize, Point, [f32; 2]),
     Tab(Panel, Point),
     Divider(usize, i32, [Option<f32>; 3]),
 }
@@ -446,6 +604,9 @@ impl SLevelEditor {
                 self.layout.tabs.show(t, true);
                 Some(Gesture::Tab(t, p))
             }
+            Action::Resize(i @ 3..=4) if self.panes.split => {
+                Some(Gesture::Quad(i - 3, p, self.panes.ratio))
+            }
             Action::Resize(i) => self
                 .layout
                 .geometry(b.width(), b.height())
@@ -459,6 +620,12 @@ impl SLevelEditor {
 
     /// Resize relative to the parent so maximizing the window preserves the split.
     pub fn drag_dock(&mut self, b: Rect, p: Point) {
+        if let Some(Gesture::Quad(axis, start, initial)) = self.layout.gesture {
+            let r = self.layout.geometry(b.width(), b.height()).client();
+            let span = SSplitter::child_space([r.width(), r.height()][axis]).max(1);
+            let delta = [p.x - start.x, p.y - start.y][axis];
+            self.panes.ratio[axis] = (initial[axis] + delta as f32 / span as f32).clamp(0., 1.);
+        }
         if let Some(Gesture::Divider(i, offset, _)) = self.layout.gesture
             && let Some(s) = self.layout.geometry(b.width(), b.height()).handles[i]
         {
@@ -491,6 +658,9 @@ impl SLevelEditor {
 
     /// Discard an unfinished tab drag or restore the original divider positions.
     pub fn cancel_dock(&mut self) {
+        if let Some(Gesture::Quad(_, _, ratio)) = self.layout.gesture {
+            self.panes.ratio = ratio;
+        }
         if let Some(Gesture::Divider(_, _, ratios)) = self.layout.gesture.take() {
             self.layout.ratios = ratios;
         }

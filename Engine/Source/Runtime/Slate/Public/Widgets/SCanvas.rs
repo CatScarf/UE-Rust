@@ -34,7 +34,7 @@ pub use text_layout::FSlateTextBlockLayout;
 #[path = "../../Private/Framework/Docking/SDockingTabStack.rs"]
 mod stack;
 pub use manager::FTabManager;
-pub use splitter::{EOrientation, SSplitter};
+pub use splitter::{EOrientation, SSplitter, SSplitter2x2};
 pub use stack::{SDockTab, SDockingTabStack};
 
 use slate_core::{Color, FSlateWindowElementList, Point, Rect};

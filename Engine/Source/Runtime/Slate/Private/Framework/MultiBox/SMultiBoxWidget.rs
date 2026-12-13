@@ -23,6 +23,7 @@ pub enum EToolBarBlock {
     Middle,
     Settings,
     EndSettings,
+    MaximizeRestore,
     Raised,
     Warning,
     Wrap,
@@ -118,6 +119,15 @@ impl FToolBarStyle {
                 },
                 6,
                 24,
+            ),
+            B::MaximizeRestore => (
+                FMargin {
+                    right: 3,
+                    ..FMargin::symmetric(4, 4)
+                },
+                zero,
+                self.icon,
+                self.icon,
             ),
             B::Settings => (
                 FMargin::symmetric(if self.viewport { 3 } else { 5 }, 4),
@@ -355,7 +365,10 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 ui.hit(clip, action);
             }
             use EToolBarBlock as B;
-            let grouped = matches!(block.kind, B::Start | B::Middle | B::EndSettings);
+            let grouped = matches!(
+                block.kind,
+                B::Start | B::Middle | B::EndSettings | B::MaximizeRestore
+            );
             if hovered
                 || matches!(block.kind, B::Warning | B::Wrap)
                 || grouped

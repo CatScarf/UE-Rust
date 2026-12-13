@@ -395,6 +395,31 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     assert_ne!(samples[0], samples[1]);
     assert_eq!(samples[0], samples[2]);
     assert_eq!(samples[0], samples[3]);
+    let mut adjacent = view.clone();
+    adjacent.rect = ue_core::FIntRect::new(0, 0, w as i32 / 2, h as i32);
+    adjacent.center[0] = (w / 4) as f32;
+    let left = ((h / 2 * w + w / 4) * 4) as usize;
+    slate[left..left + 4].fill(0);
+    world.spawn_box("Adjacent viewport", [0.; 3], [100.; 3]);
+    let mut primary = view.clone();
+    primary.rect.min.x = w as i32 / 2;
+    primary.screen_percentage = 50;
+    let family = renderer
+        .render_timed(
+            &[primary, adjacent],
+            &world,
+            (w, h),
+            &slate,
+            true,
+            &mut Default::default(),
+        )
+        .map_err(|e| format!("Draw view family: {e}"))?
+        .ok_or("Missing view family readback")?;
+    assert_eq!(family[left..left + 3], samples[1]);
+    assert_eq!(family[left + 4..left + 8], slate[left + 4..left + 8]);
+    assert_ne!(family[center..center + 3], samples[0]);
+    slate[left..left + 4].fill(255);
+    world.actors.clear();
     let original = view.rect;
     let (cx, cy) = ((w / 2) as i32, (h / 2) as i32);
     view.rect = ue_core::FIntRect::new(cx - 16, cy - 8, cx + 17, cy + 9);

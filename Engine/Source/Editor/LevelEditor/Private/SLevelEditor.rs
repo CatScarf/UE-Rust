@@ -110,6 +110,7 @@ pub enum Action {
     Dismiss,
     Exit,
     Sidebar,
+    ToggleMaximize,
     New,
     Preview,
     Maximize,
@@ -135,6 +136,7 @@ struct EditingSession {
     transactions: transaction::UTransBuffer,
     world: UWorld,
     camera: Camera,
+    panes: layout::FEditorViewportLayout2x2,
     selected: Option<usize>,
     selection: ActorSelection,
     scroll: scene_outliner::FOutlinerScroll,
@@ -157,6 +159,7 @@ pub struct SLevelEditor {
     pub selected: Option<usize>,
     selection: ActorSelection,
     camera: Camera,
+    panes: layout::FEditorViewportLayout2x2,
     post_process: ue_engine::FPostProcessSettings,
     layout: layout::LevelLayout,
     layout_store: Option<(
@@ -212,6 +215,7 @@ impl SLevelEditor {
                 ..Default::default()
             },
             camera: Camera::default(),
+            panes: Default::default(),
             post_process: Default::default(),
             layout: Default::default(),
             layout_store: None,
@@ -342,6 +346,7 @@ impl SLevelEditor {
         self.preserve_scale_ratio = preserve;
         self.post_process = post_process;
         self.layout = layout::LevelLayout::project();
+        self.panes = Default::default();
         self.mounts = Some(mounts);
         if let Some(i) = self.asset {
             self.show_map(i)
@@ -482,11 +487,14 @@ impl SLevelEditor {
                 world: old,
                 transactions,
                 camera: std::mem::take(&mut self.camera),
+                panes: std::mem::take(&mut self.panes),
                 selected: self.selected,
                 selection: std::mem::take(&mut self.selection),
                 scroll: self.scroll,
             });
         }
+        self.panes = Default::default();
+        self.camera.projection = ELevelViewportType::Perspective;
         self.selected = None;
         self.selection = Default::default();
         self.material = None;
@@ -532,6 +540,7 @@ impl SLevelEditor {
             self.sprites.clear();
             self.hierarchy = scene_outliner::FActorHierarchy::load(&self.world);
             self.camera = state.camera;
+            self.panes = state.panes;
             self.grids.apply(&mut self.camera.widget);
             self.selected = state.selected;
             self.selection = state.selection;
@@ -1164,6 +1173,7 @@ impl SLevelEditor {
                 let active = (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content));
                 self.layout.tabs.show(Panel::Content, !active);
             }
+            Action::ToggleMaximize => self.toggle_maximize(),
             Action::Sidebar => {
                 let both = [Panel::Outliner, Panel::Details];
                 let open = !both.iter().all(|&t| self.layout.tabs.visible(t));
@@ -1292,6 +1302,7 @@ impl SLevelEditor {
                 self.transactions = Default::default();
                 self.select_actor(Some(1));
                 self.camera = Camera::default();
+                self.panes = Default::default();
                 self.grids.apply(&mut self.camera.widget);
                 self.scroll = Default::default();
             }
@@ -1443,12 +1454,12 @@ impl SLevelEditor {
     pub fn view(&self, width: i32, height: i32) -> ue_engine::FSceneView {
         if self.preview {
             let mut view = self.camera.view(Rect::new(0, 0, width, height), None);
-            view.post_process = self.view_settings();
+            view.post_process = self.view_settings(&self.camera);
             return view;
         }
         let mut scene = self
             .camera
-            .view(self.layout.geometry(width, height).viewport, self.selected);
+            .view(self.active_pane(width, height).1, self.selected);
         if !self.camera.game_view {
             scene
                 .additional_selected
@@ -1456,7 +1467,7 @@ impl SLevelEditor {
         }
         scene.grid_interval = self.grids.interval();
         scene.grid_power_of_two = self.grids.power_of_two;
-        scene.post_process = self.view_settings();
+        scene.post_process = self.view_settings(&self.camera);
         if let Some(editor) = &self.material
             && let Some(panel) = self.panel(width, height, Panel::Details)
         {
@@ -1599,21 +1610,36 @@ impl SLevelEditor {
 
     /// Request another scene frame only while the viewport can present it.
     pub fn realtime(&self) -> bool {
-        self.camera.realtime && !self.realtime_overridden()
+        (self.camera.realtime || self.panes.split && self.panes.cameras.iter().any(|c| c.realtime))
+            && !self.realtime_overridden()
     }
 
     /// Resolve the automatic scale only after Slate has converted the rectangle to device pixels.
     pub fn configure_resolution(&self, view: &mut ue_engine::FSceneView, dpi: f32) {
-        view.resolution_fraction = ((!self.camera.preview_resolution
-            || self.camera.screen_percentage.is_none())
-            && self.supports_resolution_fraction())
-        .then(|| {
-            self.resolution.resolve(
-                [view.rect.width(), view.rect.height()],
-                dpi,
-                self.realtime(),
-            )
-        });
+        let camera = if self.panes.split
+            && !self.preview
+            && !view.parallel
+            && self.camera.projection != ELevelViewportType::Perspective
+        {
+            self.panes
+                .cameras
+                .iter()
+                .find(|camera| camera.projection == ELevelViewportType::Perspective)
+                .unwrap_or(&self.camera)
+        } else {
+            &self.camera
+        };
+        view.resolution_fraction = ((!camera.preview_resolution
+            || camera.screen_percentage.is_none())
+            && !view.mesh_edges
+            && view.mode != ue_engine::EViewModeIndex::VisualizeBuffer)
+            .then(|| {
+                self.resolution.resolve(
+                    [view.rect.width(), view.rect.height()],
+                    dpi,
+                    self.realtime(),
+                )
+            });
     }
 
     /// Buffer inspection and mesh edges require a native pixel grid.
@@ -1840,9 +1866,7 @@ impl SLevelEditor {
             return ui;
         }
         let g = self.layout.geometry(width, height);
-        let rect = g.viewport;
-        self.camera.paint(&mut ui, rect, &self.world, self.selected);
-        self.paint_sprites(&mut ui, rect);
+        self.paint_panes(&mut ui, &g);
         self.toolbar(&mut ui, &g);
         for (i, &r) in g.wells.iter().enumerate() {
             match self.layout.tabs.active(i) {
@@ -1973,13 +1997,13 @@ impl SLevelEditor {
     }
 
     /// Apply the viewport EV100 override with the default lens attenuation.
-    fn view_settings(&self) -> ue_engine::FPostProcessSettings {
+    fn view_settings(&self, camera: &Camera) -> ue_engine::FPostProcessSettings {
         let mut settings = self.post_process;
-        if !self.camera.flags.vignette {
+        if !camera.flags.vignette {
             settings.vignette_intensity = 0.;
         }
-        if self.camera.fixed_exposure {
-            settings.auto_exposure_bias = -self.camera.ev100;
+        if camera.fixed_exposure {
+            settings.auto_exposure_bias = -camera.ev100;
         }
         settings
     }

@@ -168,8 +168,6 @@ impl SLevelEditor {
             } else {
                 self.tools(ui, g.tools);
             }
-            ui.draw.set_clip(g.viewport_tools);
-            self.project_bar(ui, g.viewport_tools);
             ui.draw.set_clip(ui.draw.bounds);
             return;
         }
@@ -414,8 +412,8 @@ impl SLevelEditor {
     }
 
     /// Reserve a separate toolbar above the scene so widgets never hide picked geometry.
-    fn project_bar(&self, ui: &mut Canvas, rect: Rect) {
-        let mut bar = self.viewport_commands(ui);
+    pub(super) fn project_bar(&self, ui: &mut Canvas, rect: Rect, camera: &super::Camera) {
+        let mut bar = self.viewport_commands(ui, camera);
         Self::clip_commands(&mut bar, rect.width());
         ui.draw.fill(rect, PANEL);
         bar.paint(ui, rect);
@@ -424,6 +422,7 @@ impl SLevelEditor {
     /// Rank the viewport submenus independently of their visual order.
     fn clip_commands(bar: &mut slate::SMultiBoxWidget<Action>, width: i32) -> Vec<(Action, bool)> {
         bar.clip_horizontal(width, Action::Menu(27), |action| match action {
+            Action::ToggleMaximize => 1100,
             Action::Menu(9 | 19) => 1000,
             Action::Menu(21) => 900,
             Action::Menu(7 | 8 | 10 | 25) => 800,
@@ -432,9 +431,13 @@ impl SLevelEditor {
     }
 
     /// Build one set of blocks for both the viewport and its overflow menu.
-    fn viewport_commands(&self, ui: &Canvas) -> slate::SMultiBoxWidget<Action> {
+    fn viewport_commands(
+        &self,
+        ui: &Canvas,
+        camera: &super::Camera,
+    ) -> slate::SMultiBoxWidget<Action> {
         use super::EWidgetMode as Mode;
-        let widget = &self.camera.widget;
+        let widget = &camera.widget;
         let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::VIEWPORT, ui.transform);
         bar.button(
             Some(Icon::SelectMode),
@@ -513,15 +516,15 @@ impl SLevelEditor {
         }
         bar.divider(false);
         bar.button(
-            Some(Icon::AlignGrid(self.camera.alignment.enabled)),
+            Some(Icon::AlignGrid(camera.alignment.enabled)),
             "",
             Some(Action::Menu(13)),
             true,
-            self.camera.alignment.enabled,
+            camera.alignment.enabled,
         );
         bar.divider(true);
         bar.button(
-            Some(match self.camera.projection {
+            Some(match camera.projection {
                 ELevelViewportType::Perspective => Icon::ViewCamera,
                 ELevelViewportType::Top => Icon::ViewTop,
                 ELevelViewportType::Bottom => Icon::ViewBottom,
@@ -530,21 +533,21 @@ impl SLevelEditor {
                 ELevelViewportType::Left => Icon::ViewLeft,
                 ELevelViewportType::Right => Icon::ViewRight,
             }),
-            self.camera.projection.caption(),
+            camera.projection.caption(),
             Some(Action::Menu(7)),
             true,
             false,
         );
-        if self.camera.projection == ELevelViewportType::Perspective {
+        if camera.projection == ELevelViewportType::Perspective {
             bar.styled_button(
                 slate::EToolBarBlock::Raised,
                 Some(Icon::CameraSpeed),
-                &self.camera_speed_label(),
+                &Self::camera_speed_label(camera),
                 Some(Action::Menu(15)),
                 true,
                 false,
             );
-            if self.camera.speed.low_speed_warning() {
+            if camera.speed.low_speed_warning() {
                 bar.styled_button(
                     slate::EToolBarBlock::Warning,
                     Some(Icon::CameraSpeedReset),
@@ -556,8 +559,8 @@ impl SLevelEditor {
             }
         }
         bar.button(
-            Some(self.view_icon()),
-            self.view_label(),
+            Some(Self::view_icon(camera)),
+            Self::view_label(camera),
             Some(Action::Menu(10)),
             true,
             false,
@@ -570,7 +573,7 @@ impl SLevelEditor {
             true,
             false,
         );
-        if !self.camera.realtime && self.camera.projection == ELevelViewportType::Perspective {
+        if !camera.realtime && camera.projection == ELevelViewportType::Perspective {
             bar.styled_button(
                 slate::EToolBarBlock::Warning,
                 Some(if self.realtime_overridden() {
@@ -593,13 +596,20 @@ impl SLevelEditor {
             false,
             false,
         );
-        bar.button(Some(Icon::Panels), "", Some(Action::Sidebar), false, false);
+        bar.styled_button(
+            slate::EToolBarBlock::MaximizeRestore,
+            Some(Icon::MaximizeViewport(!self.panes.split)),
+            "",
+            Some(Action::ToggleMaximize),
+            false,
+            !self.panes.split,
+        );
         bar
     }
 
     /// Show finer increments at and below normal flight speed.
-    fn camera_speed_label(&self) -> String {
-        let speed = self.camera_speed();
+    fn camera_speed_label(camera: &super::Camera) -> String {
+        let speed = camera.speed.current();
         let precision = if speed > 1. { 1 } else { 3 };
         format!("{speed:.precision$}")
             .trim_end_matches('0')
@@ -611,12 +621,8 @@ impl SLevelEditor {
     fn overflow_entries(&self, ui: &Canvas) -> Vec<SMenuEntryBlock<Action>> {
         use super::EWidgetMode as Mode;
         let bounds = ui.draw.bounds;
-        let width = self
-            .layout
-            .geometry(bounds.width(), bounds.height())
-            .viewport_tools
-            .width();
-        let mut bar = self.viewport_commands(ui);
+        let width = self.active_pane(bounds.width(), bounds.height()).0.width();
+        let mut bar = self.viewport_commands(ui, &self.camera);
         let ns = "UnrealEdViewportToolbar";
         let cmd = "UICommands.EditorViewportCommands";
         let level = "LevelEditorViewportToolbar";
@@ -647,7 +653,7 @@ impl SLevelEditor {
                     Action::Menu(7) => self.camera.projection.caption(),
                     Action::Menu(8) => FText::localized(ns, "ShowSubmenuLabel", "Show"),
                     Action::Menu(9) => FText::localized(level, "SettingsSubmenuLabel", "Settings"),
-                    Action::Menu(10) => self.view_label(),
+                    Action::Menu(10) => Self::view_label(&self.camera),
                     Action::Menu(11) => "Geometry",
                     Action::Menu(13) => FText::localized(ns, "AlignGridToActorLabel", "Align Grid"),
                     Action::Menu(15) => FText::localized(ns, "CameraSpeedLabel", "Camera Speed"),
@@ -667,7 +673,9 @@ impl SLevelEditor {
                         "PerformanceAndScalabilityLabel",
                         "Performance & Scalability",
                     ),
-                    Action::Sidebar => "Toggle Panels",
+                    Action::ToggleMaximize => {
+                        FText::localized(cmd, "ToggleMaximize", "Maximize Viewport")
+                    }
                     _ => return None,
                 };
                 let kind = match command {
@@ -707,8 +715,8 @@ impl SLevelEditor {
             ui,
             148,
             134,
-            self.view_icon(),
-            self.view_label(),
+            Self::view_icon(&self.camera),
+            Self::view_label(&self.camera),
             Action::Menu(10),
             self.menu == Some(10),
         );
@@ -786,7 +794,7 @@ impl SLevelEditor {
                 right - 225,
                 94,
                 Icon::Camera,
-                &self.camera_speed_label(),
+                &Self::camera_speed_label(&self.camera),
                 Action::Menu(15),
                 self.menu == Some(15),
             );
@@ -871,8 +879,8 @@ impl SLevelEditor {
     }
 
     /// Follow the active shading command when drawing either viewport toolbar.
-    fn view_icon(&self) -> Icon {
-        match self.camera.mode {
+    fn view_icon(camera: &super::Camera) -> Icon {
+        match camera.mode {
             Mode::Lit => Icon::Light,
             Mode::Unlit => Icon::Unlit,
             Mode::LightingOnly => Icon::LightingOnly,
@@ -881,11 +889,11 @@ impl SLevelEditor {
     }
 
     /// Name the active material channel in the collapsed view mode combo.
-    fn view_label(&self) -> &'static str {
-        if self.camera.mode == Mode::VisualizeBuffer {
-            self.camera.buffer.caption()
+    fn view_label(camera: &super::Camera) -> &'static str {
+        if camera.mode == Mode::VisualizeBuffer {
+            camera.buffer.caption()
         } else {
-            self.camera.mode.caption()
+            camera.mode.caption()
         }
     }
 
@@ -1288,9 +1296,7 @@ impl SLevelEditor {
                     command: Action::ScreenPercentage,
                     kind: Entry::Integer(self.camera.screen_percentage.unwrap_or_else(|| {
                         let b = ui.draw.bounds;
-                        let rect = ui
-                            .transform
-                            .rect(self.layout.geometry(b.width(), b.height()).viewport);
+                        let rect = ui.transform.rect(self.active_pane(b.width(), b.height()).1);
                         (self.resolution.resolve(
                             [rect.width(), rect.height()],
                             ui.transform.scale(),

@@ -193,6 +193,7 @@ pub fn run() -> Result<(), String> {
         previous = rect.max.x;
         assert!(canvas.at(rect.min) == Some(action));
     }
+    check_viewport_layout(&mut editor).map_err(|e| format!("Viewport layout: {e}"))?;
     assert!(canvas.anchor(Action::Menu(27)).is_none());
     assert!(canvas.anchor(Action::SpeedReset).is_none());
     let origin = ue_core::FIntPoint { x: 0, y: 0 };
@@ -430,6 +431,61 @@ pub fn run() -> Result<(), String> {
     editor.execute(Action::ReturnToLevel);
     assert_eq!(editor.selected, saved);
     assert_eq!(editor.world.actors.len(), 3);
+    Ok(())
+}
+
+/// Switch the active camera, resize a column and restore the perspective pane.
+fn check_viewport_layout(editor: &mut SLevelEditor) -> Result<(), String> {
+    use ue_core::{FIntPoint as Point, FIntRect as Rect};
+    let b = Rect::new(0, 0, 1920, 1080);
+    let before = editor.view(1920, 1080);
+    let toggle = Action::ToggleMaximize;
+    let button = editor
+        .paint(1920, 1080, b.min)
+        .anchor(toggle)
+        .ok_or("Missing viewport toggle")?;
+    assert!(editor.paint(1920, 1080, button.min).at(button.min) == Some(toggle));
+    editor.execute(toggle);
+    let views = editor.views(1920, 1080);
+    assert_eq!(views.len(), 4);
+    assert!(!views[0].parallel && views[1..].iter().all(|v| v.parallel));
+    assert!(
+        views[1..]
+            .iter()
+            .all(|v| v.mode == ue_engine::EViewModeIndex::Unlit)
+    );
+    let top = views[1].rect;
+    assert!(top.max.x < views[0].rect.min.x && top.max.y < views[2].rect.min.y);
+    assert_eq!(views[3].rect.min.x, views[0].rect.min.x);
+    editor.focus_viewport(b, top.min);
+    assert_eq!(editor.view(1920, 1080).forward, views[1].forward);
+    let handle = Point {
+        x: top.max.x + 1,
+        y: top.min.y,
+    };
+    let resize = Action::Resize(3);
+    assert!(editor.paint(1920, 1080, handle).at(handle) == Some(resize));
+    editor.begin_dock(b, handle, resize);
+    editor.drag_dock(
+        b,
+        Point {
+            x: handle.x + 60,
+            ..handle
+        },
+    );
+    assert_eq!(editor.view(1920, 1080).rect.width(), top.width() + 60);
+    editor.cancel_dock();
+    assert_eq!(editor.view(1920, 1080).rect, top);
+    editor.execute(toggle);
+    assert!(editor.view(1920, 1080).parallel);
+    assert_eq!(editor.views(1920, 1080).len(), 1);
+    editor.execute(toggle);
+    editor.focus_viewport(b, views[0].rect.min);
+    editor.execute(toggle);
+    let after = editor.view(1920, 1080);
+    assert_eq!(after.rect, before.rect);
+    assert_eq!(after.origin, before.origin);
+    assert_eq!(after.forward, before.forward);
     Ok(())
 }
 

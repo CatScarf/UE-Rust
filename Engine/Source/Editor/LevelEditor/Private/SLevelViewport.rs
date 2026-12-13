@@ -386,11 +386,11 @@ impl super::SLevelEditor {
     }
 
     /// Paint distant sprites first so the closest actor owns overlapping hit regions.
-    pub(super) fn paint_sprites(&self, ui: &mut Canvas, rect: Rect) {
-        if self.camera.game_view || !self.camera.flags.billboard_sprites {
+    pub(super) fn paint_sprites(&self, ui: &mut Canvas, rect: Rect, camera: &Camera) {
+        if camera.game_view || !camera.flags.billboard_sprites {
             return;
         }
-        let view = self.camera.view(rect, self.selected);
+        let view = camera.view(rect, self.selected);
         let mut visible: Vec<_> = self
             .sprites
             .iter()

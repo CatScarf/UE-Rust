@@ -378,7 +378,7 @@ impl FSceneRenderer {
         capture: bool,
     ) -> Result<Option<Vec<u8>>, String> {
         self.render_timed(
-            view,
+            std::slice::from_ref(view),
             world,
             size,
             slate,
@@ -391,7 +391,7 @@ impl FSceneRenderer {
     /// Separate CPU parameter generation from the synchronous RHI submission and readback.
     pub fn render_timed(
         &mut self,
-        view: &FSceneView,
+        views: &[FSceneView],
         world: &UWorld,
         size: (u32, u32),
         slate: &[u8],
@@ -400,8 +400,19 @@ impl FSceneRenderer {
     ) -> Result<Option<Vec<u8>>, String> {
         let begin = std::time::Instant::now();
         let (width, height) = size;
-        let params = Self::parameters(view, world, size)
+        let (view, others) = views.split_first().ok_or("Missing primary scene view")?;
+        let mut params = Self::parameters(view, world, size)
             .map_err(|e| format!("Scene upload preparation failed: {e}"))?;
+        let mut additional_views = Vec::with_capacity(others.len());
+        for other in others {
+            let r = other.rect;
+            let data = Self::parameters(other, world, size)
+                .map_err(|e| format!("Prepare secondary scene at {r:?}: {e}"))?;
+            additional_views.push(rhi::FRHIView {
+                scissor: [r.min.x, r.min.y, r.max.x, r.max.y],
+                scene_offset: params.append_view(data),
+            });
+        }
         let bytes = params.bytes();
         timings.scene = begin.elapsed();
         timings.scene_bytes = bytes.len();
@@ -442,6 +453,7 @@ impl FSceneRenderer {
                         y,
                     ])
                 },
+                additional_views: &additional_views,
                 scene: bytes,
                 slate,
                 vertices: FVertexFactory::fullscreen(),

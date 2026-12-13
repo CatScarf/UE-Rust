@@ -220,20 +220,21 @@ impl EditorWindow {
             .draw(&draw)
             .map_err(|e| format!("Slate draw failed: {e}"))?;
         let slate_time = start.elapsed();
-        let mut view = self.editor.view(width, height);
-        view.rect = transform.rect(view.rect);
-        self.editor
-            .configure_resolution(&mut view, transform.scale());
-        view.center = view.center.map(|x| x * transform.scale());
-        view.focal *= transform.scale();
-        if let Some(preview) = &mut view.material_preview {
-            preview.rect = transform.rect(preview.rect);
+        let mut views = self.editor.views(width, height);
+        for view in &mut views {
+            view.rect = transform.rect(view.rect);
+            self.editor.configure_resolution(view, transform.scale());
+            view.center = view.center.map(|x| x * transform.scale());
+            view.focal *= transform.scale();
+            if let Some(preview) = &mut view.material_preview {
+                preview.rect = transform.rect(preview.rect);
+            }
         }
         let mut timings = renderer::FRenderTimings::default();
         let result = self
             .scene
             .render_timed(
-                &view,
+                &views,
                 &self.editor.world,
                 (w, h),
                 ui,
@@ -245,7 +246,7 @@ impl EditorWindow {
         if options.diagnostic
             && (options.capture.is_some() || self.presented_frames.is_multiple_of(10))
         {
-            tracing::info!(frame=self.presented_frames,primary=?view.primary_extent(),slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,readback=options.capture.is_some(),"Frame timings");
+            tracing::info!(frame=self.presented_frames,primary=?views[0].primary_extent(),slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,readback=options.capture.is_some(),"Frame timings");
         }
         if let Some(path) = options.capture.take() {
             if (w, h) != (1920, 1080) || (!options.diagnostic && window.dpi() != 96) {
@@ -360,6 +361,7 @@ impl EditorWindow {
                         self.canvas.at(self.pointer) == Some(Action::Orbit)
                     };
                     if in_view {
+                        self.editor.focus_viewport(b, self.pointer);
                         window
                             .capture()
                             .map_err(|e| format!("Camera capture failed: {e}"))?;
@@ -382,6 +384,7 @@ impl EditorWindow {
                 self.pointer = Point { x, y };
                 self.editor.blur();
                 let b = self.canvas.draw.bounds;
+                self.editor.focus_viewport(b, self.pointer);
                 self.canvas =
                     self.editor
                         .paint_scaled(b.width(), b.height(), self.pointer, transform);
@@ -541,6 +544,7 @@ impl EditorWindow {
             }
             Event::Wheel(n) => {
                 let bounds = self.canvas.draw.bounds;
+                self.editor.focus_viewport(bounds, self.pointer);
                 let view = self.editor.view(bounds.width(), bounds.height());
                 if self
                     .editor

@@ -15,6 +15,36 @@ pub struct SSplitter {
     pub second: Rect,
 }
 
+pub struct SSplitter2x2 {
+    pub panes: [Rect; 4],
+    pub handles: [Rect; 2],
+}
+
+impl SSplitter2x2 {
+    /// Allocate two matching rows per column with a shared handle intersection.
+    pub fn arrange(area: Rect, ratio: [f32; 2]) -> Self {
+        let split = |axis, length, share: f32| {
+            SSplitter::arrange(
+                area,
+                axis,
+                (SSplitter::child_space(length) as f32 * share).round() as i32,
+                [20; 2],
+            )
+        };
+        let x = split(EOrientation::Horizontal, area.width(), ratio[0]);
+        let y = split(EOrientation::Vertical, area.height(), ratio[1]);
+        let panes = std::array::from_fn(|i| {
+            let col = if i < 2 { x.first } else { x.second };
+            let row = if i % 2 == 0 { y.first } else { y.second };
+            Rect::new(col.min.x, row.min.y, col.max.x, row.max.y)
+        });
+        Self {
+            panes,
+            handles: [x.handle, y.handle],
+        }
+    }
+}
+
 impl SSplitter {
     pub const HANDLE_SIZE: i32 = 5;
 

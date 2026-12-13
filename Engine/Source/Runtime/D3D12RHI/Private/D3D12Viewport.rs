@@ -13,6 +13,23 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         {
             return Err("Invalid native frame dimensions or inputs".into());
         }
+        for view in frame.additional_views {
+            let [l, t, r, b] = view.scissor;
+            if l < 0
+                || t < 0
+                || r <= l
+                || b <= t
+                || r > w as i32
+                || b > h as i32
+                || !view.scene_offset.is_multiple_of(16)
+                || view.scene_offset > frame.scene.len() - 80
+            {
+                return Err(format!(
+                    "Invalid secondary view {:?} at {}",
+                    view.scissor, view.scene_offset
+                ));
+            }
+        }
         if (w, h) != self.size {
             #[allow(unsafe_code)]
             // SAFETY: Previous frame submission is fenced and all references to its backbuffer have expired.
@@ -91,6 +108,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             frame.capture,
             frame.primary_view,
             frame.screen_probes,
+            frame.additional_views,
         )
         .map_err(|e| format!("Scene submission failed: {e}"))
     }
@@ -107,7 +125,7 @@ impl FD3D12DynamicRHI {
             return Err("Non-finite visibility value".into());
         }
         let geometry = render_core::vertex::FVertexFactory::fullscreen();
-        self.present(geometry.constants(), Some(value), capture, None, false)
+        self.present(geometry.constants(), Some(value), capture, None, false, &[])
             .map_err(|e| format!("Visibility clear failed: {e}"))
     }
 
@@ -119,6 +137,7 @@ impl FD3D12DynamicRHI {
         capture: bool,
         primary: Option<[u32; 6]>,
         screen_probes: bool,
+        additional_views: &[rhi::FRHIView],
     ) -> Result<Option<Vec<u8>>, String> {
         let (w, h) = self.size;
         let pipeline = if clear.is_some() {
@@ -289,6 +308,26 @@ impl FD3D12DynamicRHI {
             list.SetGraphicsRoot32BitConstants(2, 6, vertices.as_ptr().cast(), 0);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             list.DrawInstanced(3, 1, 0, 0);
+            if !additional_views.is_empty() {
+                let base = self.uploads[0]
+                    .as_ref()
+                    .ok_or("Missing scene upload for view family")?
+                    .device
+                    .GetGPUVirtualAddress();
+                dimensions.fill(0);
+                list.SetGraphicsRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+                for view in additional_views {
+                    let [left, top, right, bottom] = view.scissor;
+                    list.RSSetScissorRects(&[RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    }]);
+                    list.SetGraphicsRootShaderResourceView(0, base + view.scene_offset as u64);
+                    list.DrawInstanced(3, 1, 0, 0);
+                }
+            }
         }
         let mut state = D3D12_RESOURCE_STATE_RENDER_TARGET;
         if let Some(buffer) = &readback {

@@ -430,7 +430,16 @@ impl FAppStyle {
                 "Editor/Slate/Starship/Common/play.svg",
                 20,
             ),
-            ("Icons.Layout", "Slate/Starship/Common/Layout.svg", 16),
+            (
+                "EditorViewportToolBar.Maximize.Normal",
+                "Editor/Slate/Starship/EditorViewport/square.svg",
+                16,
+            ),
+            (
+                "EditorViewportToolBar.Maximize.Checked",
+                "Editor/Slate/Starship/EditorViewport/quad.svg",
+                16,
+            ),
             (
                 "EditorViewport.Maximize",
                 "Editor/Slate/Starship/EditorViewport/square.svg",

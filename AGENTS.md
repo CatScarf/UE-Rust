@@ -1,16 +1,16 @@
 # UE-Rust Engineering Guidelines
 
-This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 5.9 (latest preview baseline)**. All contributors and autonomous agents working in this repository must follow these rules without exception.
+This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `ue6-main` development branch)**. All contributors and autonomous agents working in this repository must follow these rules without exception.
 
 ## 1. Mission & Parity Requirements
 
-- **Reference Baseline**: Unreal Engine 5.9 latest preview (`5.9.0-preview-2` / `5.9` branch).
-- **1:1 Structure & Naming Parity**: Replicate the UE 5.9 directory hierarchy, module boundaries, and core conceptual naming 1:1.
+- **Reference Baseline**: Unreal Engine 6 latest development branch (`ue6-main`).
+- **1:1 Structure & Naming Parity**: Replicate the UE 6 directory hierarchy, module boundaries, and core conceptual naming 1:1.
   - Structural adjustments are allowed only when required to satisfy the Rust/module size limits in Section 4.
   - Any split or renamed path must remain unmistakably traceable to its original UE path and must be recorded in `docs/MAPPING.md`.
-- **Feature Parity**: Implement real, complete behavior matching UE 5.9 semantics rather than superficial approximations.
-- **Pixel-Aligned Editor UI**: Reimplement the editor UI using a pure Rust `SlateCore` / `Slate` architecture (layout, styling, docking, tabs, splitters, typography) and verify pixel alignment against UE 5.9 Editor reference screenshots at fixed `1920x1080` (`100%` DPI).
-- **Upstream Bug Deviations**: If an intentional behavioral difference is introduced because UE 5.9 itself contains a bug, document the upstream file path, line range, reproduction steps, and rationale in `docs/DEVIATIONS.md`.
+- **Feature Parity**: Implement real, complete behavior matching UE 6 semantics rather than superficial approximations.
+- **Pixel-Aligned Editor UI**: Reimplement the editor UI using a pure Rust `SlateCore` / `Slate` architecture (layout, styling, docking, tabs, splitters, typography), prioritizing getting a visually recognizable UE 6 Editor shell running quickly and iteratively refining toward pixel alignment against UE 6 Editor reference screenshots at fixed `1920x1080` (`100%` DPI).
+- **Upstream Bug Deviations**: If an intentional behavioral difference is introduced because UE 6 itself contains a bug, document the upstream file path, line range, reproduction steps, and rationale in `docs/DEVIATIONS.md`.
 - **Target Platform Priority**: Focus first on **Windows x64 (Editor + Runtime)** with modern GPU backends (DX12 / Vulkan via safe Rust wrappers). Keep cross-platform directory boundaries intact without spending effort on stubbing mobile or console backends prematurely.
 - **English Only**: `AGENTS.md`, `README.md`, all documentation under `docs/`, commit messages, and code comments must be written in English.
 

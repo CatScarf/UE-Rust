@@ -1,6 +1,6 @@
-# UE 5.9 to UE-Rust Structure Mapping
+# UE 6 to UE-Rust Structure Mapping
 
-This document tracks every structural split or path adaptation made to satisfy Rust crate/module/file size limits while preserving 1:1 traceability to Unreal Engine 5.9.
+This document tracks every structural split or path adaptation made to satisfy Rust crate/module/file size limits while preserving 1:1 traceability to Unreal Engine 6 (`ue6-main`).
 
 ## Rules
 
@@ -10,6 +10,6 @@ This document tracks every structural split or path adaptation made to satisfy R
 
 ## Mapping Table
 
-| UE 5.9 Path | UE-Rust Path | Reason | Notes |
+| UE 6 Path | UE-Rust Path | Reason | Notes |
 | --- | --- | --- | --- |
 | *(populated as modules are implemented)* | | | |

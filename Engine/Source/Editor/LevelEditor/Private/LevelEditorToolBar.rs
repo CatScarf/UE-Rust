@@ -488,7 +488,7 @@ impl SLevelEditor {
             false,
             false,
         );
-        bar.divider(false);
+        bar.raised_children_space(true);
         bar.button(Some(Icon::Magnet), "", Some(Action::Menu(21)), true, false);
         bar.button(
             Some(Icon::SnapSurface(widget.surface.rotate)),
@@ -527,13 +527,15 @@ impl SLevelEditor {
             );
         }
         bar.divider(false);
-        bar.button(
+        bar.styled_button(
+            slate::EToolBarBlock::Raised,
             Some(Icon::AlignGrid(camera.alignment.enabled)),
             "",
             Some(Action::Menu(13)),
             true,
             camera.alignment.enabled,
         );
+        bar.raised_children_space(false);
         bar.divider(true);
         bar.button(
             Some(match camera.projection {
@@ -569,6 +571,7 @@ impl SLevelEditor {
                     false,
                 );
             }
+            bar.raised_children_space(false);
         }
         bar.button(
             Some(Self::view_icon(camera)),

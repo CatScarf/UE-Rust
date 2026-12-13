@@ -25,6 +25,8 @@ pub enum EToolBarBlock {
     EndSettings,
     MaximizeRestore,
     Raised,
+    RaisedSpace,
+    TransformSpace,
     Warning,
     Wrap,
 }
@@ -80,6 +82,12 @@ impl FToolBarStyle {
         use EToolBarBlock as B;
         let zero = FMargin::default();
         match kind {
+            B::RaisedSpace | B::TransformSpace => (
+                zero,
+                zero,
+                if kind == B::TransformSpace { 20 } else { 16 },
+                0,
+            ),
             B::Wrap => (
                 FMargin::symmetric(8, 4),
                 FMargin {
@@ -210,7 +218,15 @@ impl<A: Copy> SMultiBoxWidget<A> {
         active: bool,
     ) {
         let (padding, margin, w, h) = self.style.metrics(kind, menu);
-        let mut width = if icon.is_some() { w } else { 0 };
+        let mut width = if icon.is_some()
+            || matches!(
+                kind,
+                EToolBarBlock::RaisedSpace | EToolBarBlock::TransformSpace
+            ) {
+            w
+        } else {
+            0
+        };
         let gap = if kind == EToolBarBlock::Mode { 6 } else { 4 };
         if !label.is_empty() {
             if icon.is_some() {
@@ -245,6 +261,16 @@ impl<A: Copy> SMultiBoxWidget<A> {
         });
     }
 
+    /// Reserve the parent style's trailing gap for a visible group of raised commands.
+    pub fn raised_children_space(&mut self, transform_tools: bool) {
+        let kind = if transform_tools {
+            EToolBarBlock::TransformSpace
+        } else {
+            EToolBarBlock::RaisedSpace
+        };
+        self.styled_button(kind, None, "", None, false, false);
+    }
+
     /// Insert a padded separator or a flexible spacer between groups.
     pub fn divider(&mut self, flexible: bool) {
         let mut slot = if flexible {
@@ -252,7 +278,9 @@ impl<A: Copy> SMultiBoxWidget<A> {
         } else {
             Slot::auto(self.style.separator, self.style.icon)
         };
-        slot.padding = self.style.separator_padding;
+        if !flexible {
+            slot.padding = self.style.separator_padding;
+        }
         self.blocks.push(Block {
             slot,
             kind: EToolBarBlock::Standard,
@@ -299,15 +327,32 @@ impl<A: Copy> SMultiBoxWidget<A> {
             {
                 total += size;
             } else {
-                let rank = block.action.map_or(0, &priority);
+                let rank = if matches!(
+                    block.kind,
+                    EToolBarBlock::RaisedSpace | EToolBarBlock::TransformSpace
+                ) {
+                    -100
+                } else {
+                    block.action.map_or(0, &priority)
+                };
                 candidates.push((std::cmp::Reverse(rank), index, size));
             }
         }
         candidates.sort_by_key(|item| item.0);
         let mut hidden = vec![false; count + 1];
-        for (_, index, size) in candidates {
-            total += size;
-            hidden[index] = total > width;
+        // Only hidden commands require a second pass with the wrap button reserved.
+        let wrap_width = self.blocks[count].slot.compute_desired_size().x;
+        for reserve in [false, true] {
+            let mut used = if reserve { total } else { total - wrap_width };
+            let mut needs_wrap = false;
+            for &(_, index, size) in &candidates {
+                used += size;
+                hidden[index] = used > width;
+                needs_wrap |= hidden[index] && self.blocks[index].action.is_some();
+            }
+            if !needs_wrap {
+                break;
+            }
         }
         let mut overflow = Vec::new();
         let mut index = 0;
@@ -352,8 +397,15 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 break;
             }
             if block.icon.is_none() && block.label.is_empty() {
-                if block.slot.stretch == 0 {
-                    ui.draw.fill(rect, Style::RECESSED);
+                if block.slot.stretch == 0 && block.kind == EToolBarBlock::Standard {
+                    ui.draw.fill(
+                        rect,
+                        if self.style.viewport {
+                            Style::HOVER
+                        } else {
+                            Style::RECESSED
+                        },
+                    );
                 }
                 continue;
             }
@@ -417,7 +469,8 @@ impl<A: Copy> SMultiBoxWidget<A> {
                     ui.draw
                         .rounded(FMargin::symmetric(1, 1).inset(background), Style::INPUT, 3);
                 } else {
-                    ui.draw.rounded(background, color, 4);
+                    ui.draw
+                        .rounded(background, color, if self.style.viewport { 5 } else { 4 });
                 }
             }
             let fg = if block.kind == B::Warning {

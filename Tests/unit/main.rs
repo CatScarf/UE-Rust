@@ -51,6 +51,22 @@ fn toolbar_geometry() {
     use slate::{EToolBarBlock as B, FToolBarStyle, Icon, SCanvas, SMultiBoxWidget};
     use slate_core::{FSlateLayoutTransform, Point, Rect};
     let mut bar = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
+    let mut viewport =
+        SMultiBoxWidget::new(FToolBarStyle::VIEWPORT, FSlateLayoutTransform::IDENTITY);
+    viewport.button(Some(Icon::Move), "", Some(1), false, false);
+    viewport.raised_children_space(true);
+    viewport.button(Some(Icon::Magnet), "", Some(2), true, false);
+    viewport.raised_children_space(false);
+    let commands = 8 + 24 + 46;
+    assert_eq!(viewport.compute_desired_size().x, commands + 20 + 16);
+    assert!(viewport.clip_horizontal(commands + 20, 3, |_| 0).is_empty());
+    assert_eq!(viewport.compute_desired_size().x, commands + 20);
+    assert!(viewport.clip_horizontal(commands, 3, |_| 0).is_empty());
+    assert_eq!(viewport.compute_desired_size().x, commands);
+    assert_eq!(
+        viewport.clip_horizontal(commands - 1, 3, |_| 0),
+        [(2, false)]
+    );
     let mut combos = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
     combos.button(Some(Icon::Blueprint), "", Some(1), true, false);
     assert_eq!(combos.compute_desired_size().x, 8 + 16 + 20 + 1 + 16 + 2);

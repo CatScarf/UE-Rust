@@ -468,6 +468,27 @@ fn check_viewport_layout(editor: &mut SLevelEditor) -> Result<(), String> {
             .iter()
             .all(|v| v.mode == ue_engine::EViewModeIndex::Unlit)
     );
+    editor.execute(Action::Preview);
+    assert!(editor.immersive());
+    let overlay = editor.views(1920, 1080);
+    assert_eq!(overlay.len(), 1);
+    assert_eq!(
+        overlay[0].rect,
+        Rect::new(0, slate::FToolBarStyle::VIEWPORT.row_height(), 1920, 1080)
+    );
+    assert_eq!(overlay[0].forward, views[0].forward);
+    let full = editor.paint(1920, 1080, b.min);
+    assert!(full.anchor(sizing).is_some() && full.anchor(toggle).is_some());
+    assert!(full.anchor(Action::Resize(3)).is_none());
+    editor.execute(toggle);
+    assert!(!editor.preview);
+    assert!(
+        editor
+            .views(1920, 1080)
+            .iter()
+            .map(|v| v.rect)
+            .eq(views.iter().map(|v| v.rect))
+    );
     let top = views[1].rect;
     assert!(top.max.x < views[0].rect.min.x && top.max.y < views[2].rect.min.y);
     assert_eq!(views[3].rect.min.x, views[0].rect.min.x);

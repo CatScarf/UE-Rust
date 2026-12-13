@@ -82,6 +82,10 @@ impl SLevelEditor {
         if self.project.is_none() {
             return;
         }
+        if self.preview {
+            self.preview = false;
+            return;
+        }
         self.panes.dirty = true;
         self.panes.split = !self.panes.split;
         if self.panes.split {
@@ -120,6 +124,9 @@ impl SLevelEditor {
 
     /// Keep active picking and drag math in the same coordinates as Slate.
     pub(super) fn active_pane(&self, width: i32, height: i32) -> (Rect, Rect) {
+        if self.immersive() {
+            return Geometry::viewport_rows(Rect::new(0, 0, width, height));
+        }
         self.pane_rect(&self.layout.geometry(width, height), self.panes.active)
     }
 
@@ -221,6 +228,18 @@ enum Gesture {
     Quad(usize, Point, [f32; 2]),
     Tab(Panel, Point),
     Divider(usize, i32, [Option<f32>; 3]),
+}
+
+impl Geometry {
+    /// Arrange a viewport toolbar and client in either a dock or an immersive overlay.
+    fn viewport_rows(main: Rect) -> (Rect, Rect) {
+        use slate_core::layout::{SVerticalBox, Slot};
+        let height = slate::FToolBarStyle::VIEWPORT
+            .row_height()
+            .min(main.height());
+        let rows = SVerticalBox::on_arrange_children(main, &[Slot::auto(0, height), Slot::fill(1)]);
+        (rows[0], rows[1])
+    }
 }
 
 pub(super) struct LevelLayout {
@@ -545,14 +564,7 @@ impl Geometry {
             }
         }
         if project {
-            use slate_core::layout::{SVerticalBox, Slot};
-            let height = slate::FToolBarStyle::VIEWPORT
-                .row_height()
-                .min(main.height());
-            let rows =
-                SVerticalBox::on_arrange_children(main, &[Slot::auto(0, height), Slot::fill(1)]);
-            g.viewport_tools = rows[0];
-            main = rows[1];
+            (g.viewport_tools, main) = Geometry::viewport_rows(main);
         } else {
             main.min.y = 100;
         }

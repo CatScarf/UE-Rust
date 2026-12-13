@@ -381,7 +381,7 @@ impl EditorWindow {
                 self.pointer = transform.local(Point { x, y });
                 if down && !self.captured {
                     let b = self.canvas.draw.bounds;
-                    let in_view = if self.editor.preview {
+                    let in_view = if self.editor.preview && !self.editor.immersive() {
                         b.contains(self.pointer)
                     } else {
                         self.canvas.at(self.pointer) == Some(Action::Orbit)
@@ -517,7 +517,7 @@ impl EditorWindow {
                 }
                 if let Some(p) = self.anchor.take()
                     && !self.dragging
-                    && !self.editor.preview
+                    && (!self.editor.preview || self.editor.immersive())
                 {
                     let b = self.canvas.draw.bounds;
                     let view = self.editor.view(b.width(), b.height());

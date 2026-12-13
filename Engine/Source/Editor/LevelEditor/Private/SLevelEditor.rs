@@ -1467,9 +1467,14 @@ impl SLevelEditor {
         self.camera.zoom = (self.camera.zoom * 1.12_f32.powf(steps)).clamp(0.25, 3.);
     }
 
+    /// Keep project viewports interactive while the surrounding docks are hidden.
+    pub fn immersive(&self) -> bool {
+        self.preview && self.project.is_some()
+    }
+
     /// Share the exact dock geometry with picking and the scene renderer.
     pub fn view(&self, width: i32, height: i32) -> ue_engine::FSceneView {
-        if self.preview {
+        if self.preview && !self.immersive() {
             let mut view = self.camera.view(Rect::new(0, 0, width, height), None);
             view.post_process = self.view_settings(&self.camera);
             return view;
@@ -1876,6 +1881,17 @@ impl SLevelEditor {
         let mut ui = Canvas::new(width, height, pointer);
         ui.transform = transform;
         ui.draw.fill(ui.draw.bounds, BACKGROUND);
+        if self.immersive() {
+            let (tools, scene) = self.active_pane(width, height);
+            self.camera
+                .paint(&mut ui, scene, &self.world, self.selected);
+            self.paint_sprites(&mut ui, scene, &self.camera);
+            ui.draw.set_clip(tools);
+            self.project_bar(&mut ui, tools, &self.camera);
+            ui.draw.set_clip(ui.draw.bounds);
+            self.paint_menus(&mut ui);
+            return ui;
+        }
         if self.preview {
             self.camera
                 .paint(&mut ui, Rect::new(0, 0, width, height), &self.world, None);
@@ -1984,13 +2000,18 @@ impl SLevelEditor {
             Action::Dismiss,
             Action::RecallOutliner,
         );
+        self.paint_menus(&mut ui);
+        ui
+    }
+
+    /// Place popup layers above either the normal or immersive active viewport.
+    fn paint_menus(&self, ui: &mut Canvas) {
         if let Some(n) = self.menu {
-            self.popup(&mut ui, n);
+            self.popup(ui, n);
             if let Some(child) = self.submenu {
-                self.paint_submenus(&mut ui, child);
+                self.paint_submenus(ui, child);
             }
         }
-        ui
     }
 }
 

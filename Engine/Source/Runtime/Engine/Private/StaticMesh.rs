@@ -44,21 +44,74 @@ impl Geometry {
 }
 
 pub struct FStaticMeshInstance {
-    pub uv0: Vec<[[f32; 2]; 3]>,
+    packed: std::sync::OnceLock<render_core::FShaderParameters>,
+    uv0: Vec<[[f32; 2]; 3]>,
     pub slots: Vec<String>,
     pub material: Option<String>,
     pub surface: Option<Result<FMaterialResource, String>>,
     pub package: String,
     pub center: [f32; 3],
     pub size: [f32; 3],
-    pub faces: Vec<Triangle>,
+    pub(crate) faces: Vec<Triangle>,
     local_normals: Vec<Triangle>,
-    pub normals: Vec<Triangle>,
+    normals: Vec<Triangle>,
     reference_pose: Option<(FTransform, Vec<Triangle>)>,
-    pub tree: geometry_core::TMeshAABBTree3,
+    pub(crate) tree: geometry_core::TMeshAABBTree3,
 }
 
 impl FStaticMeshInstance {
+    /// Expose the transformed triangles without permitting stale acceleration data.
+    pub fn faces(&self) -> &[Triangle] {
+        &self.faces
+    }
+
+    /// Read the world-space corner normals in source triangle order.
+    pub fn normals(&self) -> &[Triangle] {
+        &self.normals
+    }
+
+    /// Count the packed hierarchy and per-triangle rows without materializing an upload.
+    pub fn ray_tracing_layout(&self) -> (usize, usize) {
+        let stride = if self.uv0.is_empty() { 3 } else { 5 };
+        (
+            self.tree.nodes.len() * 2 + self.faces.len() * stride,
+            stride,
+        )
+    }
+
+    /// Keep packed node bounds, vertex normals and UVs until the next successful transform.
+    pub fn ray_tracing_geometry(&self) -> &render_core::FShaderParameters {
+        self.packed.get_or_init(|| {
+            let mut data = render_core::FShaderParameters::default();
+            let (_, stride) = self.ray_tracing_layout();
+            for node in &self.tree.nodes {
+                let pad: [f32; 3] = std::array::from_fn(|i| {
+                    0.001 + node.min[i].abs().max(node.max[i].abs()) * f32::EPSILON * 4.
+                });
+                data.push(
+                    std::array::from_fn(|i| node.min[i] - pad[i]),
+                    (node.skip * 2 + node.end * stride) as f32,
+                );
+                data.push(
+                    std::array::from_fn(|i| node.max[i] + pad[i]),
+                    node.count as f32,
+                );
+                for &face in &self.tree.triangles[node.end - node.count..node.end] {
+                    let [a, b, c] = self.faces[face];
+                    let [na, nb, nc] = self.normals.get(face).copied().unwrap_or_default();
+                    data.push_vertex(a, na);
+                    data.push_vertex(std::array::from_fn(|axis| b[axis] - a[axis]), nb);
+                    data.push_vertex(std::array::from_fn(|axis| c[axis] - a[axis]), nc);
+                    if let Some([p, q, r]) = self.uv0.get(face) {
+                        data.push([p[0], p[1], q[0]], q[1]);
+                        data.push([r[0], r[1], 0.], 0.);
+                    }
+                }
+            }
+            data
+        })
+    }
+
     /// Apply the inverse transpose to each vertex instance without welding hard edges.
     fn world_normals(source: &[Triangle], pose: FTransform) -> Vec<Triangle> {
         let inverse = pose
@@ -118,6 +171,7 @@ impl FStaticMeshInstance {
         }
         self.center = array::from_fn(|i| low[i] * 0.5 + high[i] * 0.5);
         self.size = array::from_fn(|i| high[i] - low[i]);
+        self.packed.take();
         self.tree = geometry_core::TMeshAABBTree3::build(&faces);
         self.faces = faces;
         self.normals = Self::world_normals(&self.local_normals, next);
@@ -167,6 +221,7 @@ impl FStaticMeshInstance {
             package,
             center,
             size,
+            packed: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             reference_pose: None,
@@ -217,6 +272,7 @@ impl FStaticMeshInstance {
             package,
             center,
             size,
+            packed: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             reference_pose: None,

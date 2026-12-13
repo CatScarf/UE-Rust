@@ -966,10 +966,21 @@ fn surface_drag(e: &mut SLevelEditor, dx: i32) -> Result<(), String> {
         .as_mut()
         .and_then(|s| s.components[0].as_mut())
         .ok_or("Missing floor")?;
-    let original = std::mem::replace(
-        &mut floor.faces,
-        vec![[[60., 160., 0.], [140., 160., 40.], [100., 240., 20.]]],
-    );
+    let ramp = ue_engine::mesh::FMeshDescription {
+        positions: vec![[60., 160., 0.], [140., 160., 40.], [100., 240., 20.]],
+        triangles: vec![[0, 1, 2]],
+        normals: Vec::new(),
+        uv0: Vec::new(),
+        materials: Vec::new(),
+    };
+    let pose = ue_core::transform::FTransform {
+        translation: [0.; 3],
+        rotation: ue_core::transform::FQuat::from_rotator([0.; 3]),
+        scale: [1.; 3],
+    };
+    let slope = ue_engine::mesh::FStaticMeshInstance::source("Ramp".into(), &ramp, pose)
+        .map_err(|e| format!("Build sloping surface: {e}"))?;
+    let original = std::mem::replace(floor, slope);
     for rotate in [true, false] {
         e.begin_axis();
         e.drag_screen(1920, 1080, -4 * dx, 0);
@@ -989,12 +1000,11 @@ fn surface_drag(e: &mut SLevelEditor, dx: i32) -> Result<(), String> {
         e.abort_tracking();
         e.execute(Action::RotateToNormal);
     }
-    e.world
+    *e.world
         .geometry
         .as_mut()
         .and_then(|s| s.components[0].as_mut())
-        .ok_or("Lost floor")?
-        .faces = original;
+        .ok_or("Lost floor")? = original;
     e.adjust_surface_offset(-5);
     e.execute(Action::SnapSurface);
     assert!(!e.world.modified);
@@ -1072,8 +1082,8 @@ fn group_drag(
     let faces = scene.components[0]
         .as_ref()
         .ok_or("Missing primary mesh")?
-        .faces
-        .clone();
+        .faces()
+        .to_vec();
     scene.components[1] = None;
     editor.begin_axis();
     editor.drag_axis(1920, 1080, 1, dx, 0);
@@ -1090,7 +1100,7 @@ fn group_drag(
         scene.components[0]
             .as_ref()
             .ok_or("Lost primary mesh")?
-            .faces,
+            .faces(),
         faces
     );
     scene.components.pop();

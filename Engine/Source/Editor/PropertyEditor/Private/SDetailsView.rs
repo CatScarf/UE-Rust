@@ -807,7 +807,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                 ui.draw.text(
                     x + 16,
                     y + 49,
-                    format!("{} triangles", mesh.faces.len()),
+                    format!("{} triangles", mesh.faces().len()),
                     14,
                     0x8ce0d5,
                 );

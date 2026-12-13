@@ -21,6 +21,7 @@ pub struct FRenderTimings {
 pub struct FSceneRenderer {
     pub backend: Box<dyn FDynamicRHI>,
     states: Vec<FSceneViewState>,
+    upload: FShaderParameters,
 }
 impl FSceneRenderer {
     /// Retain independent visibility history for each viewport in a family.
@@ -28,19 +29,21 @@ impl FSceneRenderer {
         Self {
             backend,
             states: Vec::new(),
+            upload: Default::default(),
         }
     }
 
     /// Pack camera vectors and visible primitives into the shader's row layout.
     fn parameters(
+        data: &mut FShaderParameters,
         state: &mut FSceneViewState,
         timings: &mut FRenderTimings,
         view: &FSceneView,
         world: &UWorld,
         size: (u32, u32),
-    ) -> Result<FShaderParameters, String> {
+    ) -> Result<(), String> {
         let width = size.0;
-        let mut data = FShaderParameters::default();
+        let start = data.bytes().len();
         data.push(
             view.origin,
             if view.parallel {
@@ -176,9 +179,9 @@ impl FSceneRenderer {
                     .find(|m| m.sky_terms != 0)
             })
             .map_or(3, |m| m.sky_terms);
-        let ambient = atmosphere.as_ref().map_or([0.; 3], |proxy| {
-            proxy.upload(&mut data, view.origin[2], terms)
-        });
+        let ambient = atmosphere
+            .as_ref()
+            .map_or([0.; 3], |proxy| proxy.upload(data, view.origin[2], terms));
         if let Some((layer, z)) = fog {
             data.push(
                 [
@@ -279,27 +282,16 @@ impl FSceneRenderer {
                 actor.size.map(|v| v * 0.5),
                 f32::from(actor.label.starts_with("Floor")),
             );
-            let (n, stride, nodes) = if let Some(scene) = &world.geometry {
+            let (rows, stride) = if let Some(scene) = &world.geometry {
                 let c = scene
                     .components
                     .get(i)
                     .and_then(Option::as_ref)
                     .ok_or_else(|| format!("Missing geometry for row {i}"))?;
-                if !c.normals.is_empty() && c.normals.len() != c.faces.len() {
-                    return Err(format!("Normal count mismatch on row {i}"));
-                }
-                if !c.uv0.is_empty() && c.uv0.len() != c.faces.len() {
-                    return Err(format!("UV count mismatch on row {i}"));
-                }
-                (
-                    c.faces.len(),
-                    if c.uv0.is_empty() { 3 } else { 5 },
-                    c.tree.nodes.len(),
-                )
+                c.ray_tracing_layout()
             } else {
-                (0, 3, 0)
+                (0, 3)
             };
-            let rows = n * stride + nodes * 2;
             if offset + rows > 16_777_216 {
                 return Err("Scene exceeds exact shader address range".into());
             }
@@ -330,7 +322,7 @@ impl FSceneRenderer {
             }
             offset += rows;
         }
-        bins.upload(&mut data);
+        bins.upload(data);
         for (start, program) in ordered {
             let count = program.instructions.len();
             if count > 64 || program.color >= count {
@@ -353,34 +345,15 @@ impl FSceneRenderer {
                 let component = scene.components[i]
                     .as_ref()
                     .ok_or("Missing mesh component")?;
-                let stride = if component.uv0.is_empty() { 3 } else { 5 };
-                for node in &component.tree.nodes {
-                    let pad: [f32; 3] = std::array::from_fn(|i| {
-                        0.001 + node.min[i].abs().max(node.max[i].abs()) * f32::EPSILON * 4.
-                    });
-                    data.push(
-                        std::array::from_fn(|i| node.min[i] - pad[i]),
-                        (node.skip * 2 + node.end * stride) as f32,
-                    );
-                    data.push(
-                        std::array::from_fn(|i| node.max[i] + pad[i]),
-                        node.count as f32,
-                    );
-                    for &face in &component.tree.triangles[node.end - node.count..node.end] {
-                        let [a, b, c] = component.faces[face];
-                        let [na, nb, nc] = component.normals.get(face).copied().unwrap_or_default();
-                        data.push_vertex(a, na);
-                        data.push_vertex(std::array::from_fn(|axis| b[axis] - a[axis]), nb);
-                        data.push_vertex(std::array::from_fn(|axis| c[axis] - a[axis]), nc);
-                        if let Some([p, q, r]) = component.uv0.get(face) {
-                            data.push([p[0], p[1], q[0]], q[1]);
-                            data.push([r[0], r[1], 0.], 0.);
-                        }
-                    }
-                }
+                data.append_rows(component.ray_tracing_geometry());
             }
         }
-        Ok(data)
+        if data.bytes().len() - start != offset * 16 {
+            return Err(format!(
+                "Packed scene size does not match {offset} shader rows"
+            ));
+        }
+        Ok(())
     }
 
     /// Bind the scene, UI layer and fullscreen vertex factory for presentation.
@@ -449,19 +422,28 @@ impl FSceneRenderer {
             timings.submission = submit.elapsed();
             return Ok(result);
         };
-        let mut params = Self::parameters(&mut self.states[0], timings, view, world, size)
-            .map_err(|e| format!("Scene upload preparation failed: {e}"))?;
+        self.upload.reset();
+        Self::parameters(
+            &mut self.upload,
+            &mut self.states[0],
+            timings,
+            view,
+            world,
+            size,
+        )
+        .map_err(|e| format!("Scene upload preparation failed: {e}"))?;
         let mut additional_views = Vec::with_capacity(others.len());
         for (other, state) in others.iter().zip(&mut self.states[1..]) {
             let r = other.rect;
-            let data = Self::parameters(state, timings, other, world, size)
+            let scene_offset = self.upload.bytes().len();
+            Self::parameters(&mut self.upload, state, timings, other, world, size)
                 .map_err(|e| format!("Prepare secondary scene at {r:?}: {e}"))?;
             additional_views.push(rhi::FRHIView {
                 scissor: [r.min.x, r.min.y, r.max.x, r.max.y],
-                scene_offset: params.append_view(data),
+                scene_offset,
             });
         }
-        let bytes = params.bytes();
+        let bytes = self.upload.bytes();
         timings.scene = begin.elapsed();
         timings.scene_bytes = bytes.len();
         let probes = view.post_process.lumen_gi

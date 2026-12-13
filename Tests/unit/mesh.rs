@@ -153,17 +153,25 @@ pub fn description() {
     else {
         panic!("Invalid normal transform")
     };
-    let n = instance.normals[0][0];
+    let n = instance.normals()[0][0];
     assert!((n[0] - 1. / 5_f32.sqrt()).abs() < 1e-6);
     assert_eq!(n[1], 2. * n[0]);
+    let packed = instance.ray_tracing_geometry().bytes().to_vec();
+    assert_eq!(packed.len(), instance.ray_tracing_layout().0 * 16);
+    assert!(std::ptr::eq(
+        instance.ray_tracing_geometry(),
+        instance.ray_tracing_geometry()
+    ));
     let reflected = FTransform {
         scale: [-1., 1., 1.],
         ..pose
     };
     assert!(instance.transform(pose, reflected).is_ok());
-    assert_eq!(instance.normals[0][1], [-1., 0., 0.]);
+    assert_ne!(instance.ray_tracing_geometry().bytes(), packed);
+    assert_eq!(instance.normals()[0][1], [-1., 0., 0.]);
     assert!(instance.transform(reflected, pose).is_ok());
-    assert_eq!(instance.normals[0][0], n);
+    assert_eq!(instance.normals()[0][0], n);
+    assert_eq!(instance.ray_tracing_geometry().bytes(), packed);
     let mut modern = data.clone();
     modern[..4].copy_from_slice(&4u32.to_le_bytes());
     key(&mut modern, "PolygonGroups");

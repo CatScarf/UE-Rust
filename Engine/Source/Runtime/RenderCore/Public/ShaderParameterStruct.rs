@@ -27,11 +27,14 @@ impl FShaderParameters {
         self.data.push(127);
     }
 
-    /// Append an independently indexed view and return its byte offset.
-    pub fn append_view(&mut self, other: Self) -> usize {
-        let offset = self.data.len();
+    /// Append previously packed shader rows without decoding their bit patterns.
+    pub fn append_rows(&mut self, other: &Self) {
         self.data.extend_from_slice(other.bytes());
-        offset
+    }
+
+    /// Rewind the upload after the previous submission releases the byte slice.
+    pub fn reset(&mut self) {
+        self.data.clear();
     }
 
     /// Expose the contiguous upload without transmuting Rust types.

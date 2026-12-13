@@ -920,6 +920,7 @@ dependencies = [
  "image-wrapper",
  "mesh-description",
  "render-assets",
+ "render-core",
  "texture-compressor",
  "ue-core",
 ]

@@ -438,6 +438,7 @@ impl EditorWindow {
                     action,
                     Some(
                         Action::Resize(_)
+                            | Action::ResizeColumn(_)
                             | Action::Tab(_)
                             | Action::Orbit
                             | Action::ScreenDrag
@@ -457,7 +458,7 @@ impl EditorWindow {
                     self.captured = true;
                 }
                 match action {
-                    Some(a @ (Action::Resize(_) | Action::Tab(_))) => {
+                    Some(a @ (Action::Resize(_) | Action::ResizeColumn(_) | Action::Tab(_))) => {
                         self.editor
                             .begin_dock(self.canvas.draw.bounds, self.pointer, a)
                     }

@@ -98,9 +98,20 @@ impl SSplitter {
 
     /// Divide a parent along its local axis, keeping both child extents non-negative.
     pub fn arrange(r: Rect, axis: EOrientation, preferred: i32, min: [i32; 2]) -> Self {
+        Self::arrange_with_handle(r, axis, preferred, min, Self::HANDLE_SIZE)
+    }
+
+    /// Use a style-specific physical handle independent of its hit target.
+    pub(super) fn arrange_with_handle(
+        r: Rect,
+        axis: EOrientation,
+        preferred: i32,
+        min: [i32; 2],
+        size: i32,
+    ) -> Self {
         let horizontal = axis == EOrientation::Horizontal;
         let length = if horizontal { r.width() } else { r.height() }.max(0);
-        let room = Self::child_space(length);
+        let room = (length - size).max(0);
         let cut = if room < min[0] + min[1] {
             room * min[0] / (min[0] + min[1]).max(1)
         } else {
@@ -111,12 +122,12 @@ impl SSplitter {
         let mut handle = r;
         if horizontal {
             first.max.x = r.min.x + cut;
-            second.min.x = (first.max.x + Self::HANDLE_SIZE).min(r.max.x);
+            second.min.x = (first.max.x + size).min(r.max.x);
             handle.min.x = first.max.x;
             handle.max.x = second.min.x;
         } else {
             first.max.y = r.min.y + cut;
-            second.min.y = (first.max.y + Self::HANDLE_SIZE).min(r.max.y);
+            second.min.y = (first.max.y + size).min(r.max.y);
             handle.min.y = first.max.y;
             handle.max.y = second.min.y;
         }

@@ -13,6 +13,17 @@ pub struct FOutlinerScroll {
     pub reveal: Option<usize>,
 }
 
+pub struct FOutlinerActions<A> {
+    pub search: A,
+    pub clear: A,
+    pub collapse: A,
+    pub filter: A,
+    pub label: A,
+    pub kind: A,
+    pub history: A,
+    pub resize: fn([i32; 2]) -> A,
+}
+
 pub struct SSceneOutliner<'a> {
     pub hierarchy: &'a FActorHierarchy,
     pub world: &'a ue_engine::UWorld,
@@ -21,6 +32,7 @@ pub struct SSceneOutliner<'a> {
     pub dirty_actors: &'a std::collections::BTreeMap<usize, usize>,
     pub scroll: FOutlinerScroll,
     pub search: &'a slate::SSearchBox,
+    pub label_share: f32,
     pub collapsed: bool,
     pub drawable_only: bool,
 }
@@ -117,12 +129,15 @@ impl SSceneOutliner<'_> {
             right: 8,
             bottom: 4,
         };
+        let mut columns = Slot::auto(0, 24);
+        // Reserve the filter bar's bottom margin even when it has no active chips.
+        columns.padding.top = 4;
         let bands = SVerticalBox::on_arrange_children(
             r,
             &[
                 Slot::auto(0, 24),
                 filters,
-                Slot::auto(0, 24),
+                columns,
                 Slot::auto(0, row_height),
                 Slot::fill(1),
                 Slot::auto(0, footer),
@@ -163,11 +178,10 @@ impl SSceneOutliner<'_> {
         r: Rect,
         [select, toggle]: [fn(usize) -> A; 2],
         scroll: A,
-        actions: [A; 7],
+        actions: FOutlinerActions<A>,
         branch: [fn(Item) -> A; 2],
     ) {
         let (x, right) = (r.min.x, r.max.x);
-        let column = (r.width() / 4).clamp(54, 125);
         let rows = self.rows();
         let compact = self.world.partition.is_some();
         let (bands, bar) = self.arrange(r, &rows, ui.transform);
@@ -188,19 +202,19 @@ impl SSceneOutliner<'_> {
         }
         let controls = SHorizontalBox::on_arrange_children(bands[1], &slots);
         let mid = bands[1].min.y + bands[1].height() / 2;
-        ui.button(controls[0], "", actions[3], self.drawable_only);
+        ui.button(controls[0], "", actions.filter, self.drawable_only);
         ui.icon(controls[0].min.x + 12, mid, slate::Icon::Filter, FG);
         ui.icon(controls[0].max.x - 7, mid, slate::Icon::SmallChevron, FG);
         if extra {
             ui.icon(controls[2].min.x + 12, mid, slate::Icon::NewFolder, MUTED);
             ui.icon(controls[3].min.x + 12, mid, slate::Icon::Settings, FG);
-            ui.hit(controls[3], actions[3]);
+            ui.hit(controls[3], actions.filter);
         }
         self.search.paint_filter(
             ui,
             controls[1],
             FText::localized("SSceneOutliner", "FilterSearch", "Search..."),
-            [actions[0], actions[1], actions[6]],
+            [actions.search, actions.clear, actions.history],
         );
         ui.draw
             .fill(Rect::new(x, header, right, start_y - row_height), HEADER);
@@ -219,7 +233,7 @@ impl SSceneOutliner<'_> {
             if cell.min.x > x {
                 ui.draw.fill(
                     Rect::new(cell.min.x, header, cell.min.x + 1, cell.max.y),
-                    0x181818,
+                    slate::RECESSED,
                 );
             }
         }
@@ -229,23 +243,30 @@ impl SSceneOutliner<'_> {
         } else {
             right
         };
+        let left = (x + pad).min(right);
+        let row = slate::SHeaderRow::arrange(
+            Rect::new(left, header, right, bands[2].max.y),
+            self.label_share,
+        );
+        let divider = row.columns.first.max.x;
+        let type_start = row.columns.second.min.x;
         for (key, action, title, edge, end) in [
             (
                 EOutlinerColumn::Label,
-                actions[4],
+                actions.label,
                 FText::localized(
                     "SceneOutlinerPublicTypes",
                     "ItemLabelColumnName",
                     "Item Label",
                 ),
-                x + pad,
-                right - column,
+                left,
+                divider,
             ),
             (
                 EOutlinerColumn::Type,
-                actions[5],
+                actions.kind,
                 FText::localized("SceneOutlinerPublicTypes", "TypeColumnName", "Type"),
-                right - column,
+                type_start,
                 right,
             ),
         ] {
@@ -274,13 +295,14 @@ impl SSceneOutliner<'_> {
                 );
             }
         }
-        for sx in [x + pad, right - column] {
-            ui.draw
-                .fill(Rect::new(sx, header + 2, sx + 1, header + 20), 0x414141);
-        }
+        ui.draw.fill(
+            Rect::new(left - 1, header, left, bands[2].max.y),
+            slate::RECESSED,
+        );
+        row.paint_handle(ui, actions.resize);
         let title = self.world.map_name.as_deref().unwrap_or("Untitled");
         let root = Rect::new(x + 27, start_y - row_height, right, start_y);
-        ui.hit(root, actions[2]);
+        ui.hit(root, actions.collapse);
         if root.contains(ui.pointer) {
             ui.draw.fill(root, 0x363636);
         }
@@ -296,14 +318,14 @@ impl SSceneOutliner<'_> {
             FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
         );
         ui.label(
-            Rect::new(x + pad + 44, root.min.y, right - column, start_y),
+            Rect::new(x + pad + 44, root.min.y, divider, start_y),
             &name,
             font,
             FG,
         );
         if extra {
             ui.label(
-                Rect::new(right - column + 8, root.min.y, right, start_y),
+                Rect::new(type_start + 8, root.min.y, right, start_y),
                 FText::localized("SceneOutlinerActorInfoColumn", "WorldTypeName", "World"),
                 font,
                 MUTED,
@@ -344,7 +366,7 @@ impl SSceneOutliner<'_> {
                 }
             }
             let indent = x + if compact { pad + 42 } else { 58 } + entry.depth.min(12) * 14;
-            let icon = indent.min(right - column - 22).max(x + 49);
+            let icon = indent.min(divider - 22).max(x + 49);
             let (label, kind, visibility) = match entry.item {
                 Item::Actor(i) => {
                     let actor = &self.world.actors[i];
@@ -408,13 +430,13 @@ impl SSceneOutliner<'_> {
                 ui.icon(icon - 16, mid, slate::Icon::TreeArrow(entry.open), FG);
             }
             ui.label(
-                Rect::new(icon + 12, top, right - column, bottom),
+                Rect::new(icon + 12, top, divider, bottom),
                 label,
                 font,
                 if selected { 0xffffff } else { FG },
             );
             ui.label(
-                Rect::new(right - column + 8, top, right, bottom),
+                Rect::new(type_start + 8, top, right, bottom),
                 kind,
                 font,
                 if selected { 0xffffff } else { MUTED },

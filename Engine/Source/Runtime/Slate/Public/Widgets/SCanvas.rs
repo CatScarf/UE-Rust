@@ -15,6 +15,8 @@ mod search;
 pub use search::SSearchBox;
 #[path = "../../Private/Widgets/Layout/SBorder.rs"]
 mod border;
+#[path = "../../Private/Widgets/Views/SHeaderRow.rs"]
+mod header;
 #[path = "../../Private/Framework/Docking/LayoutService.rs"]
 pub mod layout_service;
 #[path = "../../Private/Framework/Docking/TabManager.rs"]
@@ -26,6 +28,7 @@ mod sizing;
 #[path = "../../Private/Widgets/Layout/SSplitter.rs"]
 mod splitter;
 pub use border::SBorder;
+pub use header::SHeaderRow;
 pub use scroll_bar::SScrollBar;
 #[path = "../../Private/Widgets/Text/SlateTextBlockLayout.rs"]
 mod text_layout;

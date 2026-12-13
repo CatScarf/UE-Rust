@@ -1184,11 +1184,53 @@ fn sort_outliner() -> Result<(), String> {
         rows.sort();
         Ok(rows.into_iter().map(|(_, id)| id).collect())
     };
+    let label = Action::SortOutliner(EOutlinerColumn::Label);
+    let ty = Action::SortOutliner(EOutlinerColumn::Type);
+    let ui = canvas(&e);
+    let bounds = ui.draw.bounds;
+    let left = ui.anchor(label).ok_or("Missing label")?;
+    let right = ui.anchor(ty).ok_or("Missing type")?;
+    assert!((left.width() * 2 - right.width() * 5).abs() <= 4);
+    let start = Point {
+        x: right.min.x + 1,
+        y: right.min.y,
+    };
+    let grip = ui.at(start).ok_or("Missing column grip")?;
+    assert!(matches!(grip, Action::ResizeColumn(_)));
+    let moved = Point {
+        x: start.x - 30,
+        ..start
+    };
+    e.begin_dock(bounds, start, grip);
+    e.drag_dock(bounds, moved);
+    assert_eq!(
+        canvas(&e).anchor(ty).ok_or("Dragged type")?.width(),
+        right.width() + 30
+    );
+    e.cancel_dock();
+    assert_eq!(
+        canvas(&e).anchor(ty).ok_or("Cancelled type")?.width(),
+        right.width()
+    );
+    e.begin_dock(bounds, start, grip);
+    e.end_dock(
+        bounds,
+        Point {
+            x: bounds.max.x,
+            ..start
+        },
+    );
+    assert_eq!(canvas(&e).anchor(ty).ok_or("Clamped type")?.width(), 20);
     let click = |e: &mut SLevelEditor, column| -> Result<(), String> {
         let ui = canvas(e);
         let action = Action::SortOutliner(column);
         let header = ui.anchor(action).ok_or("Missing sortable column")?;
-        assert!(ui.at(header.min) == Some(action));
+        assert!(
+            ui.at(Point {
+                x: header.min.x + header.width() / 2,
+                y: header.min.y
+            }) == Some(action)
+        );
         e.execute(action);
         Ok(())
     };

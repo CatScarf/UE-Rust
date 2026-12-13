@@ -341,6 +341,7 @@ impl SLevelEditor {
 
 #[derive(Clone, Copy)]
 enum Gesture {
+    Column([i32; 2], i32, f32),
     PaneDivider(usize, Point, [f32; 3]),
     Tab(Panel, Point),
     Divider(usize, i32, [Option<f32>; 3]),
@@ -1191,6 +1192,7 @@ impl SLevelEditor {
                 self.layout.tabs.show(t, true);
                 Some(Gesture::Tab(t, p))
             }
+            Action::ResizeColumn(widths) => Some(Gesture::Column(widths, p.x, self.label_share)),
             Action::Resize(i @ 3..=5)
                 if self.panes.split && (i < 5 || self.panes.stacked_three()) =>
             {
@@ -1209,6 +1211,10 @@ impl SLevelEditor {
 
     /// Resize relative to the parent so maximizing the window preserves the split.
     pub fn drag_dock(&mut self, b: Rect, p: Point) {
+        if let Some(Gesture::Column(widths, start, initial)) = self.layout.gesture {
+            self.label_share = slate::SHeaderRow::resize(widths, p.x - start, initial);
+            return;
+        }
         if let Some(Gesture::PaneDivider(index, start, initial)) = self.layout.gesture {
             let r = self.layout.geometry(b.width(), b.height()).client();
             let secondary = self
@@ -1263,7 +1269,7 @@ impl SLevelEditor {
     pub fn end_dock(&mut self, b: Rect, p: Point) {
         if matches!(self.layout.gesture, Some(Gesture::PaneDivider(..))) {
             self.panes.dirty = true;
-        } else {
+        } else if !matches!(self.layout.gesture, Some(Gesture::Column(..))) {
             self.layout_dirty |= self.layout.gesture.is_some();
         }
         self.drag_dock(b, p);
@@ -1275,6 +1281,9 @@ impl SLevelEditor {
 
     /// Discard an unfinished tab drag or restore the original divider positions.
     pub fn cancel_dock(&mut self) {
+        if let Some(Gesture::Column(_, _, initial)) = self.layout.gesture {
+            self.label_share = initial;
+        }
         if let Some(Gesture::PaneDivider(_, _, ratio)) = self.layout.gesture {
             self.panes.ratio = ratio;
         }

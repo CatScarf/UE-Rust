@@ -63,6 +63,7 @@ pub enum Action {
     Tab(Panel),
     Close(Panel),
     Resize(usize),
+    ResizeColumn([i32; 2]),
     ResetLayout,
     Select(usize),
     Toggle(usize),
@@ -155,6 +156,7 @@ struct EditingSession {
 
 pub struct SLevelEditor {
     sprites: Vec<ue_engine::billboard::UBillboardComponent>,
+    label_share: f32,
     hierarchy: scene_outliner::FActorHierarchy,
     pub unit_stats: ue_engine::client::FStatUnitData,
     status_bar: status_bar::SStatusBar,
@@ -213,6 +215,7 @@ impl SLevelEditor {
     pub fn new(backend: String) -> Self {
         Self {
             sprites: Vec::new(),
+            label_share: 5.0 / 7.0,
             hierarchy: Default::default(),
             unit_stats: Default::default(),
             status_bar: Default::default(),
@@ -815,6 +818,7 @@ impl SLevelEditor {
     /// Share the same filtered order between selection, scrolling and paint.
     fn outliner(&self) -> scene_outliner::SSceneOutliner<'_> {
         scene_outliner::SSceneOutliner {
+            label_share: self.label_share,
             hierarchy: &self.hierarchy,
             world: &self.world,
             selected: self.selected,
@@ -1343,7 +1347,7 @@ impl SLevelEditor {
                     Default::default()
                 }
             }
-            Action::Resize(_) => {}
+            Action::Resize(_) | Action::ResizeColumn(_) => {}
             Action::Drawer => {
                 let active = (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content));
                 self.layout.tabs.show(Panel::Content, !active);
@@ -2122,15 +2126,16 @@ impl SLevelEditor {
                     r,
                     [Action::Select, Action::Toggle],
                     Action::ScrollBar(Panel::Outliner),
-                    [
-                        Action::OutlinerSearch,
-                        Action::ClearOutliner,
-                        Action::Collapse,
-                        Action::DrawableOnly,
-                        Action::SortOutliner(EOutlinerColumn::Label),
-                        Action::SortOutliner(EOutlinerColumn::Type),
-                        Action::OutlinerHistory,
-                    ],
+                    scene_outliner::FOutlinerActions {
+                        search: Action::OutlinerSearch,
+                        clear: Action::ClearOutliner,
+                        collapse: Action::Collapse,
+                        filter: Action::DrawableOnly,
+                        label: Action::SortOutliner(EOutlinerColumn::Label),
+                        kind: Action::SortOutliner(EOutlinerColumn::Type),
+                        history: Action::OutlinerHistory,
+                        resize: Action::ResizeColumn,
+                    },
                     [Action::Branch, Action::BranchVisibility],
                 ),
                 Some(Panel::Details) if self.texture.is_some() => {

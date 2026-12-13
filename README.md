@@ -36,7 +36,7 @@ cargo ubt launch editor
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 5.2% | Native `FCompositeFont` (`Roboto`+`DroidSansFallback`), `FAppStyle` Starship SVGs, `SBoxPanel`/`SOverlay`/`SBorder`/`SMultiBoxWidget`, `LayoutService` and monitor-DPI hit testing |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 5.6% | Native `FCompositeFont`, `FAppStyle` Starship SVGs, `SBoxPanel`/`SOverlay`/`SBorder`/`SSplitter`/`SMultiBoxWidget`, font-measured `SSearchBox` and `LayoutService` |
 | | `LevelEditor` + `UnrealEd` | 5.1% | `EditorViewport` flight/speed/bookmarks, `UnrealWidget` snapped transforms, `EditorTransaction` Undo/Redo, Starship toolbars/status bar, EV100 and selection silhouette |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 5.2% | Actor folders, subtree visibility, Details transform/locked-scale editing, scoped search and thumbnails |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.3%** | 135 engine source files / 21,620 lines across Rust and HLSL, with native Slate fonts/Starship SVGs/layouts and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.3%** | 135 engine source files / 22,185 lines across Rust and HLSL, with child-geometry Slate layout, native fonts/Starship SVGs and 55/55 TP_FirstPersonBP surfaces |

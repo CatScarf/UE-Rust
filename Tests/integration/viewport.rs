@@ -186,6 +186,18 @@ fn saved_pose() -> Result<(), String> {
     assert_eq!(view.forward, restored.forward);
     editor.execute(Action::ClearBookmark(7));
     assert!(editor.world.bookmarks[7].is_none());
+    editor.execute(Action::Undo);
+    assert_eq!(
+        editor.world.bookmarks[7].map(|b| b.location),
+        Some(view.origin)
+    );
+    editor.execute(Action::Undo);
+    assert!(editor.world.bookmarks[7].is_none());
+    assert!(!editor.world.modified);
+    editor.execute(Action::Redo);
+    assert!(editor.world.modified);
+    editor.execute(Action::Redo);
+    assert!(editor.world.bookmarks[7].is_none());
     let location = FPropertyTag {
         name: "Location".into(),
         types: vec!["StructProperty".into(), "Vector".into()],

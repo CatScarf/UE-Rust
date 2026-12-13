@@ -3,6 +3,8 @@ mod layout;
 pub use layout::Panel;
 #[path = "LevelEditorToolBar.rs"]
 mod toolbar;
+#[path = "../../UnrealEd/Private/EditorTransaction.rs"]
+mod transaction;
 #[path = "SLevelViewport.rs"]
 mod viewport;
 #[path = "../../UnrealEd/Private/UnrealWidget.rs"]
@@ -20,6 +22,8 @@ pub type Canvas = SCanvas<Action>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
+    Undo,
+    Redo,
     PlatformInfo,
     Shortcuts,
     SelectNone,
@@ -91,6 +95,7 @@ pub enum Action {
 }
 
 struct EditingSession {
+    transactions: transaction::UTransBuffer,
     world: UWorld,
     camera: Camera,
     selected: Option<usize>,
@@ -104,6 +109,7 @@ pub struct SLevelEditor {
     texture: Option<texture_editor::STextureEditorViewport>,
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
+    transactions: transaction::UTransBuffer,
     error: Option<String>,
     pub world: UWorld,
     pub selected: Option<usize>,
@@ -139,6 +145,7 @@ impl SLevelEditor {
             texture: None,
             material: None,
             session: None,
+            transactions: Default::default(),
             error: None,
             world: UWorld::basic(),
             selected: Some(1),
@@ -359,9 +366,11 @@ impl SLevelEditor {
         self.hierarchy = scene_outliner::FActorHierarchy::load(&world);
         self.collapsed = false;
         let old = std::mem::replace(&mut self.world, world);
+        let transactions = std::mem::take(&mut self.transactions);
         if self.session.is_none() {
             self.session = Some(EditingSession {
                 world: old,
+                transactions,
                 camera: std::mem::take(&mut self.camera),
                 selected: self.selected,
                 scroll: self.scroll,
@@ -406,6 +415,7 @@ impl SLevelEditor {
     fn restore(&mut self) {
         if let Some(state) = self.session.take() {
             self.world = state.world;
+            self.transactions = state.transactions;
             self.sprites.clear();
             self.hierarchy = scene_outliner::FActorHierarchy::load(&self.world);
             self.camera = state.camera;
@@ -559,6 +569,7 @@ impl SLevelEditor {
 
     /// Resolve commands against the current selection and scene.
     pub fn execute(&mut self, action: Action) {
+        self.end_axis();
         self.blur();
         let open = self.menu.take();
         self.error = None;
@@ -785,6 +796,14 @@ impl SLevelEditor {
                     self.layout.tabs.show(tab, open);
                 }
             }
+            Action::Undo | Action::Redo => {
+                if let Err(e) = self
+                    .transactions
+                    .apply(&mut self.world, action == Action::Redo)
+                {
+                    self.error = Some(format!("History failed: {e}"));
+                }
+            }
             Action::SetBookmark(index, bounds) => {
                 let view = self.view(bounds.width(), bounds.height());
                 if !view.parallel
@@ -800,18 +819,20 @@ impl SLevelEditor {
                         },
                         |p| p.cam_rotation,
                     );
-                    self.world.modified = true;
-                    *slot = Some(ue_engine::UBookMark {
-                        location: view.origin,
-                        rotation,
-                    });
+                    self.world.modified |= self.transactions.bookmark(
+                        index,
+                        slot,
+                        Some(ue_engine::UBookMark {
+                            location: view.origin,
+                            rotation,
+                        }),
+                    );
                     tracing::info!(index,location=?view.origin,"Set viewport bookmark");
                 }
             }
             Action::ClearBookmark(index) => {
                 if let Some(slot) = self.world.bookmarks.get_mut(index) {
-                    self.world.modified |= slot.is_some();
-                    *slot = None;
+                    self.world.modified |= self.transactions.bookmark(index, slot, None);
                 }
             }
             Action::JumpBookmark(index) => {
@@ -863,6 +884,7 @@ impl SLevelEditor {
             Action::New => {
                 self.restore();
                 self.world = UWorld::basic();
+                self.transactions = Default::default();
                 self.select_actor(Some(1));
                 self.camera = Camera::default();
                 self.scroll = 0;
@@ -1063,8 +1085,14 @@ impl SLevelEditor {
         }
     }
 
-    /// Start a fresh transform gesture at the current mesh pose.
+    /// Finalize the current transform as one undoable edit.
+    pub fn end_axis(&mut self) {
+        self.transactions.end(&mut self.world);
+    }
+
+    /// Reset snap accumulation after finalizing any previous gesture.
     pub fn begin_axis(&mut self) {
+        self.end_axis();
         self.camera.widget.begin();
     }
 
@@ -1121,6 +1149,7 @@ impl SLevelEditor {
             instance
                 .transform(old, next)
                 .map_err(|e| format!("Transform failed: {e}"))?;
+            self.transactions.track(i, old);
             partition.transforms[i] = next;
             self.world.actors[i].location = instance.center;
             self.world.actors[i].size = instance.size;

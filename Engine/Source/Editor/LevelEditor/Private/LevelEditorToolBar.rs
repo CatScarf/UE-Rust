@@ -641,6 +641,8 @@ impl SLevelEditor {
         let items: &[(&str, Action)] = match n {
             0 => &[("New Level", Action::New), ("Exit", Action::Exit)],
             1 if self.session.is_some() => &[
+                ("Undo    Ctrl+Z", Action::Undo),
+                ("Redo    Ctrl+Y", Action::Redo),
                 ("Frame Selected", Action::FrameSelection),
                 ("Return to Level", Action::ReturnToLevel),
             ],

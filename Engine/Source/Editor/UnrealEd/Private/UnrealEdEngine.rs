@@ -266,6 +266,7 @@ impl EditorWindow {
             self.end_navigation();
             self.captured = false;
             self.anchor = None;
+            self.editor.end_axis();
             self.axis = None;
             self.slider = None;
             self.dragging = false;
@@ -385,6 +386,7 @@ impl EditorWindow {
                     let view = self.editor.view(b.width(), b.height());
                     self.editor.select_actor(view.pick(&self.editor.world, p));
                 }
+                self.editor.end_axis();
                 self.axis = None;
                 self.slider = None;
                 self.dragging = false;
@@ -448,6 +450,15 @@ impl EditorWindow {
                 self.editor
                     .execute(Action::SetBookmark(key - 48, self.canvas.draw.bounds));
             }
+            Event::ControlKey(key @ (89 | 90))
+                if !self.captured && self.axis.is_none() && !self.editor.search_key(key) =>
+            {
+                self.editor.execute(if key == 90 {
+                    Action::Undo
+                } else {
+                    Action::Redo
+                });
+            }
             Event::ControlKey(_) => {}
             Event::ToggleDrawer => {
                 if !self.editor.preview {
@@ -496,6 +507,7 @@ impl EditorWindow {
                 self.editor.blur();
                 self.anchor = None;
                 self.dragging = false;
+                self.editor.end_axis();
                 self.axis = None;
                 self.slider = None;
             }

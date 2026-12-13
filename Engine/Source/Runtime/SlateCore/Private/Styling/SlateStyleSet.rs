@@ -31,7 +31,12 @@ impl FSlateVectorImageBrush {
     /// Decode an external vector or bitmap into premultiplied, tinted BGRA pixels.
     pub fn rasterize(self, width: u32, height: u32, tint: Color) -> Result<Vec<[u8; 4]>, String> {
         let root = std::env::var_os("UE_ENGINE_DIR").ok_or("No engine content root")?;
-        let path = Path::new(&root).join("Content").join(self.path);
+        let engine = Path::new(&root);
+        let path = if self.path.starts_with("Plugins/") {
+            engine.join(self.path)
+        } else {
+            engine.join("Content").join(self.path)
+        };
         let bytes = std::fs::read(&path).map_err(|e| format!("Load {}: {e}", path.display()))?;
         let mut canvas = tiny_skia::Pixmap::new(width, height).ok_or("Invalid brush size")?;
         if self.path.ends_with(".png") {

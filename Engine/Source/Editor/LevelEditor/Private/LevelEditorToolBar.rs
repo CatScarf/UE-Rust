@@ -1028,7 +1028,7 @@ impl SLevelEditor {
             ],
             message,
             summary,
-            self.project.as_ref().map(|_| self.world.modified),
+            self.project.as_ref().map(|_| self.unsaved_packages()),
         );
     }
 }

@@ -14,9 +14,15 @@ pub struct UTransBuffer {
     pub dirty_actors: std::collections::BTreeMap<usize, usize>,
     entries: Vec<FTransaction>,
     cursor: usize,
+    map_edits: usize,
 }
 
 impl UTransBuffer {
+    /// Count the level package once alongside each modified external actor.
+    pub fn unsaved_packages(&self) -> usize {
+        self.dirty_actors.len() + usize::from(self.map_edits > 0)
+    }
+
     /// Retrieve the gesture origin without copying mesh data.
     pub fn start_pose(&self, i: usize, current: FTransform) -> FTransform {
         self.pending.get(&i).copied().unwrap_or(current)
@@ -84,6 +90,7 @@ impl UTransBuffer {
         if slot.map(pose) == next.map(pose) {
             return false;
         }
+        self.map_edits += 1;
         self.record(FTransaction::Bookmark(index, std::mem::replace(slot, next)));
         true
     }
@@ -117,6 +124,10 @@ impl UTransBuffer {
                     Self::release(&mut self.dirty_actors, i);
                 }
             }
+        } else if redo {
+            self.map_edits += 1;
+        } else {
+            self.map_edits -= 1;
         }
         self.cursor = index + usize::from(redo);
         world.modified = self.cursor != 0;

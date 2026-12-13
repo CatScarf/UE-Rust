@@ -858,6 +858,15 @@ impl SLevelEditor {
             .map_err(|e| format!("Save snap preferences: {e}"))
     }
 
+    /// Include edits to the level that remains open behind an asset inspector.
+    pub fn unsaved_packages(&self) -> usize {
+        self.transactions.unsaved_packages()
+            + self
+                .session
+                .as_ref()
+                .map_or(0, |s| s.transactions.unsaved_packages())
+    }
+
     /// Merge the current scale lock into the latest per-project editor settings.
     fn save_scale_lock(&self) -> Result<(), String> {
         use ue_core::config::FConfigFile;

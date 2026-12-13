@@ -178,6 +178,41 @@ impl FAppStyle {
                 16,
             ),
             (
+                "Icons.Trace.StatusBar",
+                "Plugins/TraceUtilities/Content/Slate/Trace_20.svg",
+                16,
+            ),
+            (
+                "Icons.TraceSnapshot.StatusBar",
+                "Plugins/TraceUtilities/Content/Slate/TraceSnapshot_20.svg",
+                16,
+            ),
+            (
+                "ToggleTraceButton.RecordTraceCenter.StatusBar",
+                "Slate/Starship/Insights/TraceTools/RecordTraceCenter.svg",
+                16,
+            ),
+            (
+                "ToggleTraceButton.RecordTraceOutline.StatusBar",
+                "Slate/Starship/Insights/TraceTools/RecordTraceOutline.svg",
+                16,
+            ),
+            (
+                "Zen.Status.UnavailableBG",
+                "Editor/Slate/Starship/Zen/ZenStatusWithBadge_16.svg",
+                16,
+            ),
+            (
+                "Zen.Status.Unavailable",
+                "Editor/Slate/Starship/Zen/ZenStatusBadge.svg",
+                16,
+            ),
+            (
+                "SimpleComboButton.DownArrow",
+                "Slate/Starship/CoreWidgets/ComboBox/wide-chevron-down.svg",
+                16,
+            ),
+            (
                 "EditorDiagnostics.StatusBar.Icon",
                 "Editor/Slate/Starship/Common/Diagnostics_16.svg",
                 16,

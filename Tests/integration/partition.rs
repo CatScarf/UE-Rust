@@ -728,14 +728,18 @@ fn group_drag(
     editor.drag_axis(1920, 1080, 1, dx, 0);
     editor.end_axis();
     assert_eq!(positions(editor), [220., 300.]);
+    assert_eq!(editor.unsaved_packages(), 2);
     editor.execute(Action::Undo);
     assert_eq!(positions(editor), [200., 280.]);
+    assert_eq!(editor.unsaved_packages(), 0);
     editor.begin_axis();
     editor.drag_axis(1920, 1080, 1, -dx, 0);
     editor.abort_tracking();
     assert_eq!(positions(editor), [200., 280.]);
+    assert_eq!(editor.unsaved_packages(), 0);
     editor.execute(Action::Redo);
     assert_eq!(positions(editor), [220., 300.]);
+    assert_eq!(editor.unsaved_packages(), 2);
     editor.execute(Action::Undo);
     editor.execute(Action::Widget(level_editor::EWidgetMode::Scale));
     editor.begin_axis();
@@ -759,6 +763,7 @@ fn group_drag(
     editor.drag_axis(1920, 1080, 1, dx, 0);
     editor.end_axis();
     assert_eq!(positions(editor), [200., 280.]);
+    assert_eq!(editor.unsaved_packages(), 0);
     assert!(!editor.world.modified);
     let scene = editor
         .world

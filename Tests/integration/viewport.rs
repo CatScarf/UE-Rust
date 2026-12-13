@@ -173,6 +173,10 @@ fn saved_pose() -> Result<(), String> {
     assert_eq!(view.focal, view.rect.width() as f32 / 2.);
     let bounds = ue_core::FIntRect::new(0, 0, 1920, 1080);
     editor.execute(Action::SetBookmark(7, bounds));
+    editor.execute(Action::SetBookmark(8, bounds));
+    assert_eq!(editor.unsaved_packages(), 1);
+    editor.execute(Action::Undo);
+    assert_eq!(editor.unsaved_packages(), 1);
     let edge = view
         .project([110., 120., 30.])
         .ok_or("Expected camera edge")?;
@@ -194,7 +198,9 @@ fn saved_pose() -> Result<(), String> {
     editor.execute(Action::Undo);
     assert!(editor.world.bookmarks[7].is_none());
     assert!(!editor.world.modified);
+    assert_eq!(editor.unsaved_packages(), 0);
     editor.execute(Action::Redo);
+    assert_eq!(editor.unsaved_packages(), 1);
     assert!(editor.world.modified);
     editor.execute(Action::Redo);
     assert!(editor.world.bookmarks[7].is_none());

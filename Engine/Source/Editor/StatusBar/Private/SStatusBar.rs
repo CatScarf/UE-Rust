@@ -26,7 +26,7 @@ impl SStatusBar {
         actions: [A; 6],
         message: &str,
         summary: &str,
-        project: Option<bool>,
+        project: Option<usize>,
     ) {
         let (w, h) = (ui.draw.bounds.width(), ui.draw.bounds.height());
         let [drawer, toggle, focus, clear_input, clear_log, diagnose] = actions;
@@ -57,34 +57,33 @@ impl SStatusBar {
         );
         let output = FText::localized("StatusBar", "StatusBar_OutputLogButton", "Output Log");
         let cmd = FText::localized("SOutputLog", "ConsoleCommandExecutorDisplayName", "Cmd");
-        let modified = project == Some(true);
+        let count = project.unwrap_or_default();
+        let saved_text = if count == 0 {
+            FText::localized("UnsavedAssetsTracker", "All_Saved", "All Saved").to_owned()
+        } else {
+            FText::localized("UnsavedAssetsTracker", "Unsaved Assets", "{0} Unsaved")
+                .replace("{0}", &count.to_string())
+        };
         let info = [
             (
                 Icon::Diagnostics,
                 FText::localized("EditorPerformance", "Diagnostics", "Diagnostics"),
-                Some(diagnose),
+                false,
+                6,
             ),
             (
-                Icon::Terminal,
+                Icon::TraceStatus,
                 FText::localized("InsightsEditor", "Trace", "Trace"),
-                Some(toggle),
+                true,
+                3,
             ),
-            (Icon::Timer, "", None),
-            (Icon::Monitor, "", None),
             (
-                Icon::Server,
+                Icon::ZenBackground,
                 FText::localized("ZenStatusBar", "ZenStatusBarName", "Zen Server"),
-                None,
+                true,
+                3,
             ),
-            (
-                Icon::AssetStatus(modified),
-                if modified {
-                    "Unsaved"
-                } else {
-                    FText::localized("UnsavedAssetsTracker", "All_Saved", "All Saved")
-                },
-                None,
-            ),
+            (Icon::AssetStatus(count > 0), saved_text.as_str(), false, 5),
             (
                 Icon::Branch,
                 FText::localized(
@@ -92,9 +91,33 @@ impl SStatusBar {
                     "SourceControlStatus_Error_Off",
                     "Revision Control",
                 ),
-                None,
+                true,
+                6,
             ),
         ];
+        let blocks = info.map(|(icon, label, menu, gap)| {
+            let mut text = Slot::auto(measure(label), 16);
+            text.padding.left = gap;
+            if matches!(icon, Icon::ZenBackground) {
+                text.padding.right = 10;
+            }
+            let mut row = vec![Slot::auto(16, 16), text];
+            if menu {
+                row.push(Slot::auto(16, 16));
+            }
+            if matches!(icon, Icon::TraceStatus) {
+                let mut record = Slot::auto(16, 16);
+                record.padding.bottom = 3;
+                record.padding.left = 6;
+                let mut snapshot = record;
+                snapshot.padding.left = 4;
+                row.extend([record, snapshot]);
+            }
+            for slot in &mut row {
+                slot.vertical = slate_core::layout::Align::Center;
+            }
+            row
+        });
         let line = ui
             .transform
             .measure("M", FSlateFontInfo::LOG)
@@ -117,11 +140,11 @@ impl SStatusBar {
         ];
         let mut show = project.is_some() && message.is_empty();
         if show {
-            slots.extend(info.iter().map(|(icon, text, _)| {
-                slot(
-                    text,
-                    matches!(icon, Icon::Terminal | Icon::Server | Icon::Branch),
-                )
+            slots.extend(blocks.iter().map(|row| {
+                let content = SHorizontalBox::compute_desired_size(row);
+                let mut group = Slot::auto(content.x + 2 * (6 + 2), Self::HEIGHT);
+                group.padding = FMargin::symmetric(1, 0);
+                group
             }));
             if SHorizontalBox::compute_desired_size(&slots).x > bounds.width() {
                 slots.truncate(5);
@@ -170,39 +193,48 @@ impl SStatusBar {
             );
         }
         if show {
-            for ((icon, text, action), &r) in info.into_iter().zip(&cells[5..]) {
-                let menu = matches!(icon, Icon::Terminal | Icon::Server | Icon::Branch);
-                if let Some(action) = action {
-                    ui.tool(r, icon, text, action, false, menu);
+            for (((icon, text, menu, _), slots), &r) in
+                info.into_iter().zip(blocks).zip(&cells[5..])
+            {
+                let rects = SHorizontalBox::on_arrange_children(
+                    FMargin::symmetric(6 + 2, 0).inset(r),
+                    &slots,
+                );
+                let tint = if matches!(icon, Icon::TraceStatus) {
+                    MUTED
                 } else {
-                    let tint = if matches!(icon, Icon::AssetStatus(true)) {
-                        0xf1b752
-                    } else {
-                        FG
-                    };
-                    let center = r.min.y + r.height() / 2;
-                    ui.icon(
-                        if text.is_empty() {
-                            r.min.x + r.width() / 2
-                        } else {
-                            r.min.x + 14
-                        },
-                        center,
-                        icon,
-                        tint,
-                    );
-                    if menu {
-                        ui.icon(r.max.x - 10, center, Icon::Chevron, tint);
-                    }
-                    if !text.is_empty() {
-                        ui.label(
-                            Rect::new(r.min.x + 28, r.min.y, r.max.x, r.max.y),
-                            text,
-                            normal,
-                            tint,
-                        );
+                    FG
+                };
+                if matches!(icon, Icon::Diagnostics) {
+                    ui.hit(r, diagnose);
+                    if r.contains(ui.pointer) {
+                        ui.draw
+                            .rounded(r, slate_core::style::FStyleColors::HOVER, 4);
                     }
                 }
+                let mut image = |index: usize, brush, color| {
+                    let cell = rects[index];
+                    ui.icon(
+                        cell.min.x + cell.width() / 2,
+                        cell.min.y + cell.height() / 2,
+                        brush,
+                        color,
+                    );
+                };
+                image(0, icon, tint);
+                if menu {
+                    image(2, Icon::ComboArrow, tint);
+                }
+                match icon {
+                    Icon::TraceStatus => {
+                        image(3, Icon::TraceOutline, MUTED);
+                        image(3, Icon::TraceCenter, MUTED);
+                        image(4, Icon::TraceSnapshot, MUTED);
+                    }
+                    Icon::ZenBackground => image(0, Icon::ZenUnavailable, FG),
+                    _ => {}
+                }
+                ui.label(rects[1], text, normal, tint);
             }
         } else {
             if cells[4].width() > 12 {

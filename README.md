@@ -25,16 +25,16 @@ cargo ubt launch editor
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 3.5% | Native Win32 window, DPI handling, mouse capture, keyboard and UTF-16 character input |
 | | `InputCore` / `EnhancedInput` | 0.0% | Not started |
-| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 1.1% | DXGI flip chain, staged `D3D12Buffer` uploads, native PSOs, queues, fences, barriers and verified visibility clear readback |
+| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 1.3% | DXGI flip chain, compute/graphics PSOs, offscreen scene textures, staged `D3D12Buffer` uploads, queues, fences, barriers and verified visibility clear readback |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.8% | DXC virtual includes, external UE 6 ClearPS permutation and content-checked shader cache |
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 1.2% | Per-tile `RayTracingInstanceCulling`, bounded shadow candidates, material buffer view modes, lens shading, SkyLight SH diffuse and ACES film response |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 1.5% | D3D12 compute screen-percentage scaling (`LegacyScreenPercentageDriver`), per-tile culling, material buffer views, exposure-first ACES (`TonemapCommon.ush`) and sky visibility |
 | | Static/Skeletal Render Geometry & Textures | 0.4% | Native mesh positions, corner UVs, indexed material slots and Kraken RLE and Huffman decoding |
 | | Material Graph & Material Compilation | 0.4% | Native function calls, static branches, projected PNG samples, sky luminance and 55/55 map surfaces |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
-| | **Lumen** | 0.0% | Not started |
+| | **Lumen** | 1.5% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance filtering and sky visibility tracing; surface cache & hardware RT pending |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 6.8% | Native `FCompositeFont`, `FAppStyle` Starship SVGs, `SBoxPanel`/`SOverlay`/`SBorder`/`SSplitter`/`SScrollBar`/`SMultiBoxWidget` overflow menus/`SMenuEntryBlock`/`SMenuAnchor` and `LayoutService` |
 | | `LevelEditor` + `UnrealEd` | 6.8% | `EditorViewport` flight/FOV/bookmarks, `ShowFlags` & Game View, material buffer views, EV100 scrub, remote realtime override, snapping, Undo/Redo and native status bar |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.38%** | 146 engine source files / 25,942 lines across Rust and HLSL, with staged D3D12 buffers, per-tile culling, Starship Slate overflow UI and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.4%** | 150 engine source files / 27,115 lines across Rust and HLSL, with D3D12 compute Lumen screen-probe GI, screen percentage scaling, Starship Slate UI and 55/55 TP_FirstPersonBP surfaces |

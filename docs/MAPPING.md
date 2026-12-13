@@ -101,5 +101,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/D3D12RHI/Private/D3D12Buffer.cpp` | Matching Rust stem | FD3D12Buffer | Stages dynamic scene/upload shader buffers on D3D12 upload and default heaps. |
 | `Runtime/Renderer/Private/RayTracing/RayTracingInstanceCulling.cpp` | Matching Rust stem | Per-tile instance culling | Culls primary ray instances per screen tile and bounds directional shadow receivers. |
 | `Runtime/Engine/Public/ShowFlags.h` | `Runtime/Engine/Public/ShowFlags.rs` | FEngineShowFlags | Stores editor and Game View show flag sets swapped cleanly on toggle. |
+| `Runtime/Engine/Private/LegacyScreenPercentageDriver.cpp` | Matching Rust stem | FLegacyScreenPercentageDriver | Resolves viewport screen percentage scaling from DPI, pixel budgets and explicit overrides. |
+| `Shaders/Private/TonemapCommon.ush` | `Engine/Shaders/Private/TonemapCommon.ush` | Exposure-first ACES filmic helper | Applies scene exposure before ACES gamut expansion and blue correction. |
+| `Shaders/Private/Lumen/{LumenScreenProbeGather,LumenScreenProbeFiltering}.usf` | Matching shader stems under `Engine/Shaders/Private/Lumen/` | D3D12 compute screen-probe GI | Gathers diffuse light bounce from scene geometry, filters directional probe radiance and traces sky visibility. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

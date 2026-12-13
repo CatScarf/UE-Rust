@@ -338,6 +338,16 @@ fn properties(path: &Path) -> crate::Outcome<()> {
         for field in props {
             let mut data = ue_core::archive::FArchive::new(field.data);
             let value = match field.types[0].as_str() {
+                "FloatProperty" if field.data.len() == 4 => format!(
+                    "{}",
+                    f32::from_le_bytes(
+                        field
+                            .data
+                            .try_into()
+                            .map_err(|e| format!("Float bytes failed: {e}"))?
+                    )
+                ),
+                "BoolProperty" => format!("{}", field.flags & 16 != 0),
                 "ObjectProperty" if field.data.len() == 4 => {
                     let i = data
                         .i32("object reference")

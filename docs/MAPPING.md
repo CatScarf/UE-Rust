@@ -69,5 +69,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Editor/SceneOutliner/Private/ActorHierarchy.cpp` | Matching Rust stem | FActorHierarchy | Links folder and attachment rows to stable world indices. |
 | `Runtime/RenderAssets/Private/Texture2D.cpp` | Matching Rust stem | UTexture2D | Exposes verified PNG sources for editor sprites through the compressed image carrier. |
 | `Runtime/Engine/Private/Components/BillboardComponent.cpp` | Matching Rust stem | UBillboardComponent | Projects mounted actor sprites for SLevelViewport and rejects occluded pivots. |
+| Runtime/Core/Private/Math/Color.cpp | Same Rust stem | FLinearColor | Packed sRGB and Planckian temperature conversion. |
+| Runtime/Engine/Private/Components/DirectionalLightComponent.cpp | Same Rust stem | UDirectionalLightComponent | Partition light properties and linear irradiance. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

@@ -1,5 +1,6 @@
 mod collision;
 mod compression;
+mod light;
 mod localization;
 mod material;
 mod mesh;
@@ -233,6 +234,8 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Material overrides failed: {e}"))?;
     check("native material graph", material::graph)
         .map_err(|e| format!("Material graph failed: {e}"))?;
+    check("directional light", light::component)
+        .map_err(|e| format!("Light component failed: {e}"))?;
     check("material input", material::inputs).map_err(|e| format!("Material links failed: {e}"))?;
     check("mesh description", mesh::description).map_err(|e| format!("Mesh description: {e}"))?;
     check("template packs", collision::packs).map_err(|e| format!("Content roots: {e}"))?;

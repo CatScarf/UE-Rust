@@ -2,6 +2,8 @@
 pub mod actor_folder;
 #[path = "../../Private/Components/BillboardComponent.rs"]
 pub mod billboard;
+#[path = "../../Private/Components/DirectionalLightComponent.rs"]
+pub mod directional_light;
 #[path = "../../Private/Materials/MaterialExpressionIO.rs"]
 pub mod material_input;
 #[path = "StaticMesh.rs"]

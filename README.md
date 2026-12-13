@@ -29,7 +29,7 @@ cargo ubt launch editor
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.8% | DXC virtual includes, external UE 6 ClearPS permutation and content-checked shader cache |
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.6% | Stackless triangle traversal, perspective and parallel rays, GGX lighting and directional shadows |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 0.6% | Stackless triangle traversal, perspective and parallel rays, GGX lighting and map-driven directional shadows |
 | | Static/Skeletal Render Geometry & Textures | 0.4% | Native mesh positions, corner UVs, indexed material slots and Kraken RLE and Huffman decoding |
 | | Material Graph & Material Compilation | 0.2% | Direct input links, instance inheritance and linear color, metallic and roughness parameters |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.0% | Not started |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 110 engine source files / 15,644 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 112 engine source files / 15,984 lines across Rust and HLSL, with a standalone TP_FirstPersonBP scene viewer |

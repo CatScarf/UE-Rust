@@ -12,6 +12,7 @@ use ue_core::transform::FTransform;
 pub struct UWorldPartition {
     pub actors: Vec<FWorldPartitionActorDesc>,
     pub folders: BTreeMap<Guid, crate::actor_folder::UActorFolder>,
+    pub lights: Vec<crate::directional_light::UDirectionalLightComponent>,
     pub runtime_bounds: bool,
     pub transforms: Vec<FTransform>,
     pub source: Vec<usize>,
@@ -49,6 +50,25 @@ impl UWorldPartition {
         }
         result.transforms = Self::resolve(&result.actors)
             .map_err(|e| format!("Map {package} attachments failed: {e}"))?;
+        for (i, a) in result
+            .actors
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.class == "DirectionalLight")
+        {
+            let path = &assets[result.source[i]].path;
+            let bytes = std::fs::read(path)
+                .map_err(|e| format!("Light {} read failed: {e}", path.display()))?;
+            result.lights.push(
+                crate::directional_light::UDirectionalLightComponent::read(
+                    &bytes,
+                    a.guid,
+                    i,
+                    result.transforms[i].rotation,
+                )
+                .map_err(|e| format!("Light {} failed: {e}", a.label))?,
+            );
+        }
         Ok(result)
     }
 

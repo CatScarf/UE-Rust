@@ -27,7 +27,11 @@ impl FSceneRenderer {
         let visible = world.actors.iter().enumerate().filter(|(_, a)| a.visible);
         let count = visible.clone().count();
         let preview = view.material_preview;
-        let mut offset = 5 + count * 5 + usize::from(preview.is_some()) * 3;
+        let lights = world
+            .partition
+            .as_ref()
+            .map_or(&[][..], |p| p.lights.as_slice());
+        let mut offset = 6 + count * 5 + usize::from(preview.is_some()) * 3 + 2 * lights.len();
         data.push(
             [count as f32, f32::from(view.grid), width as f32],
             f32::from(world.geometry.is_some()) + 2. * f32::from(preview.is_some()),
@@ -44,6 +48,11 @@ impl FSceneRenderer {
             );
             data.push(p.inputs.base_color, p.inputs.roughness);
             data.push(p.light.map(|v| v * p.exposure), p.inputs.metallic);
+        }
+        data.push([lights.len() as f32, 0., 0.], 0.);
+        for light in lights {
+            data.push(light.direction, f32::from(light.cast_shadows));
+            data.push(light.irradiance(), 0.);
         }
         for (i, actor) in visible.clone() {
             data.push(actor.location, f32::from(view.selected == Some(i)));

@@ -255,6 +255,42 @@ impl SDetailsView<'_> {
             }
         }
         ui.draw.fill(Rect::new(x, y + 198, right, y + 224), HEADER);
+        if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
+            ui.draw
+                .text(x + 10, y + 216, "▾   Directional Light", 14, FG);
+            ui.draw.text(
+                x + 16,
+                y + 247,
+                format!("Intensity    {:.2} lux", light.intensity),
+                14,
+                FG,
+            );
+            ui.draw.text(
+                x + 16,
+                y + 273,
+                format!("Direction    {:.2?}", light.direction),
+                14,
+                FG,
+            );
+            ui.draw.text(
+                x + 16,
+                y + 299,
+                format!("Cast Shadows    {}", light.cast_shadows),
+                14,
+                FG,
+            );
+            ui.button(
+                Rect::new(x + 10, y + 306, x + 185, y + 332),
+                if light.visible {
+                    "☑   Visible"
+                } else {
+                    "☐   Visible"
+                },
+                toggle(index),
+                false,
+            );
+            return;
+        }
         let label = if let Some(s) = self.geometry {
             if s.mode == EMeshView::Source {
                 "Source"

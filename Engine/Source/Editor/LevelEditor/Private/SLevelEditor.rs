@@ -70,6 +70,10 @@ pub enum Action {
     ViewMode(ue_engine::EViewModeIndex),
     Widget(EWidgetMode),
     LocalAxes,
+    SnapSurface,
+    RotateToNormal,
+    SurfaceOffset,
+    ScreenDrag,
     Snap(usize),
     SnapSize(usize, usize),
     GameExposure,
@@ -1134,6 +1138,12 @@ impl SLevelEditor {
             }
             Action::Widget(mode) => self.camera.widget.mode = mode,
             Action::LocalAxes => self.camera.widget.local = !self.camera.widget.local,
+            Action::SnapSurface => self.camera.widget.surface.enabled ^= true,
+            Action::RotateToNormal => {
+                self.camera.widget.surface.rotate ^= true;
+                self.menu = open;
+            }
+            Action::SurfaceOffset | Action::ScreenDrag => self.menu = open,
             Action::Snap(i) => {
                 if let Some(flag) = self.camera.widget.snapping.get_mut(i) {
                     *flag = !*flag;
@@ -1384,6 +1394,43 @@ impl SLevelEditor {
     pub fn begin_axis(&mut self) {
         self.end_axis();
         self.camera.widget.begin();
+    }
+
+    /// Enable snapping as soon as its surface distance is adjusted.
+    pub fn adjust_surface_offset(&mut self, dx: i32) {
+        let surface = &mut self.camera.widget.surface;
+        surface.offset = (surface.offset + f64::from(dx)).clamp(0., 1000.);
+        surface.enabled = true;
+    }
+
+    /// Project each selected mesh from its pre-drag pose without hitting other dragged meshes.
+    pub fn drag_screen(&mut self, width: i32, height: i32, dx: i32, dy: i32) {
+        let (Some(i), Some(p)) = (self.selected, &self.world.partition) else {
+            return;
+        };
+        if self.camera.widget.mode != EWidgetMode::Translate || self.world.geometry.is_none() {
+            return;
+        }
+        let view = self.view(width, height);
+        let pivot = self.transactions.start_pose(i, p.transforms[i]).translation;
+        let delta = self.camera.widget.screen_delta(&view, pivot, dx, dy);
+        let surface = self.camera.widget.surface;
+        let mut poses = std::collections::BTreeMap::new();
+        for j in self.selection.earlier.iter().copied().chain([i]) {
+            let mut pose = self.transactions.start_pose(j, p.transforms[j]);
+            pose.translation = std::array::from_fn(|axis| pose.translation[axis] + delta[axis]);
+            if surface.enabled
+                && delta != [0.; 3]
+                && let Some(point) = view.project(pose.translation.map(|v| v as f32))
+                && let Some((hit, normal)) = view.placement_surface(&self.world, point)
+            {
+                surface.align(&mut pose, hit, normal);
+            }
+            poses.insert(j, pose);
+        }
+        if let Err(e) = self.transactions.transform(&mut self.world, poses) {
+            self.error = Some(format!("Screen translation failed: {e}"));
+        }
     }
 
     /// Apply a session transform to the displayed instance and its picking geometry.

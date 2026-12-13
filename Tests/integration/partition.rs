@@ -498,6 +498,74 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     Ok(())
 }
+/// Exclude the drag set from projection and preserve an absolute surface offset.
+fn surface_drag(e: &mut SLevelEditor, dx: i32) -> Result<(), String> {
+    e.select_actor(Some(0));
+    let view = e.view(1920, 1080);
+    let center = view
+        .project(e.world.pivot(0))
+        .ok_or("Missing projected pivot")?;
+    assert!(e.paint(1920, 1080, center).at(center) == Some(Action::ScreenDrag));
+    assert!(view.placement_surface(&e.world, center).is_none());
+    e.select_actor(Some(1));
+    let (_, normal) = e
+        .view(1920, 1080)
+        .placement_surface(&e.world, center)
+        .ok_or("Missing placement surface")?;
+    assert_eq!(normal, [0., 0., 1.]);
+    e.adjust_surface_offset(5);
+    e.begin_axis();
+    e.drag_screen(1920, 1080, -4 * dx, 0);
+    assert!((e.world.pivot(1)[2] - 25.).abs() < 0.01);
+    e.drag_screen(1920, 1080, dx / 2, 0);
+    assert!((e.world.pivot(1)[2] - 25.).abs() < 0.01);
+    e.abort_tracking();
+    assert_eq!(e.world.pivot(1), [100., 280., 0.]);
+    e.begin_axis();
+    e.drag_axis(1920, 1080, 1, -4 * dx, 0);
+    assert_eq!(e.world.pivot(1)[2], 0.);
+    e.abort_tracking();
+    let floor = e
+        .world
+        .geometry
+        .as_mut()
+        .and_then(|s| s.components[0].as_mut())
+        .ok_or("Missing floor")?;
+    let original = std::mem::replace(
+        &mut floor.faces,
+        vec![[[60., 160., 0.], [140., 160., 40.], [100., 240., 20.]]],
+    );
+    for rotate in [true, false] {
+        e.begin_axis();
+        e.drag_screen(1920, 1080, -4 * dx, 0);
+        let pose = e
+            .world
+            .partition
+            .as_ref()
+            .ok_or("Missing placed mesh")?
+            .transforms[1];
+        let up = pose.rotation.rotate([0., 0., 1.]);
+        if rotate {
+            assert!((up[0] + 1. / 5_f64.sqrt()).abs() < 1e-6);
+            assert!((up[2] - 2. / 5_f64.sqrt()).abs() < 1e-6);
+        } else {
+            assert_eq!(up, [0., 0., 1.]);
+        }
+        e.abort_tracking();
+        e.execute(Action::RotateToNormal);
+    }
+    e.world
+        .geometry
+        .as_mut()
+        .and_then(|s| s.components[0].as_mut())
+        .ok_or("Lost floor")?
+        .faces = original;
+    e.adjust_surface_offset(-5);
+    e.execute(Action::SnapSurface);
+    assert!(!e.world.modified);
+    Ok(())
+}
+
 /// Move two instances and verify rollback, replay and multi-object property controls.
 fn group_drag(
     editor: &mut SLevelEditor,
@@ -525,6 +593,7 @@ fn group_drag(
         .ok_or("Missing test geometry")?
         .components
         .push(mesh);
+    surface_drag(editor, dx).map_err(|e| format!("Snap to surface: {e}"))?;
     editor.select_actor(Some(1));
     editor.click_viewport(Some(0), true, false);
     let frame = editor.paint(1920, 1080, ue_core::FIntPoint { x: 0, y: 0 });

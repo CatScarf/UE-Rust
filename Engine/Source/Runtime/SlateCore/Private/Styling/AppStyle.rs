@@ -384,6 +384,16 @@ impl FAppStyle {
                 16,
             ),
             (
+                "ViewportToolbar.SurfaceSnap",
+                "Editor/Slate/Starship/Common/SurfaceSnap_16.svg",
+                16,
+            ),
+            (
+                "ViewportToolbar.SurfaceSnapRotateToNormal",
+                "Editor/Slate/Starship/Common/SurfaceSnapRotateToNormal_16.svg",
+                16,
+            ),
+            (
                 "ViewportToolbar.SnapLocation",
                 "Editor/Slate/Starship/Common/SnapLocation_16.svg",
                 16,

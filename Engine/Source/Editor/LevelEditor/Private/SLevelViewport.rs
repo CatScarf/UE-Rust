@@ -183,6 +183,33 @@ impl Camera {
                     );
                 }
             }
+            if self.widget.mode == super::EWidgetMode::Translate && world.geometry.is_some() {
+                let handle = Rect::new(p.x - 7, p.y - 7, p.x + 7, p.y + 7);
+                let thickness = if handle.contains(ui.pointer) { 5 } else { 3 };
+                for edge in [handle.min.y, handle.max.y] {
+                    ui.draw.fill(
+                        Rect::new(
+                            handle.min.x,
+                            edge - thickness / 2,
+                            handle.max.x,
+                            edge + (thickness + 1) / 2,
+                        ),
+                        0xe3e3e3,
+                    );
+                }
+                for edge in [handle.min.x, handle.max.x] {
+                    ui.draw.fill(
+                        Rect::new(
+                            edge - thickness / 2,
+                            handle.min.y,
+                            edge + (thickness + 1) / 2,
+                            handle.max.y,
+                        ),
+                        0xe3e3e3,
+                    );
+                }
+                ui.hit(handle, Action::ScreenDrag);
+            }
         }
         let (x, y) = (rect.min.x + 53, rect.max.y - 48);
         for (i, (name, color)) in [("X", 0xf34d46), ("Y", 0x8dd940), ("Z", 0x4095ff)]

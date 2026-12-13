@@ -17,6 +17,11 @@ pub struct UTransBuffer {
 }
 
 impl UTransBuffer {
+    /// Retrieve the gesture origin without copying mesh data.
+    pub fn start_pose(&self, i: usize, current: FTransform) -> FTransform {
+        self.pending.get(&i).copied().unwrap_or(current)
+    }
+
     /// Save the initial poses only after the entire sample succeeds.
     pub fn transform(&mut self, world: &mut UWorld, mut poses: Poses) -> Result<(), String> {
         Self::swap_poses(world, &mut poses).map_err(|e| format!("Transform selection: {e}"))?;

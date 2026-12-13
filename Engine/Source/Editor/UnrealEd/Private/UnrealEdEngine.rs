@@ -357,6 +357,8 @@ impl EditorWindow {
                         Action::Resize(_)
                             | Action::Tab(_)
                             | Action::Orbit
+                            | Action::ScreenDrag
+                            | Action::SurfaceOffset
                             | Action::Axis(_)
                             | Action::Scrub(..)
                             | Action::ScrollBar(_)
@@ -403,7 +405,12 @@ impl EditorWindow {
                         self.slider = Some(left);
                         self.editor.slide_speed(left, x);
                     }
-                    Some(axis @ (Action::Axis(_) | Action::Scrub(..))) => {
+                    Some(
+                        axis @ (Action::ScreenDrag
+                        | Action::SurfaceOffset
+                        | Action::Axis(_)
+                        | Action::Scrub(..)),
+                    ) => {
                         self.editor.begin_axis();
                         self.axis = Some(axis);
                     }
@@ -458,6 +465,11 @@ impl EditorWindow {
                     self.update_flight();
                     self.editor
                         .navigate(self.canvas.draw.bounds, dx, dy, mode == Navigation::Pan);
+                } else if self.axis == Some(Action::ScreenDrag) {
+                    let b = self.canvas.draw.bounds;
+                    self.editor.drag_screen(b.width(), b.height(), dx, dy);
+                } else if self.axis == Some(Action::SurfaceOffset) {
+                    self.editor.adjust_surface_offset(dx);
                 } else if let Some(Action::Scrub(field, axis)) = self.axis {
                     self.editor.scrub(field, axis, dx);
                 } else if let Some(Action::Axis(axis)) = self.axis {
@@ -551,6 +563,7 @@ impl EditorWindow {
                     _ => EWidgetMode::Scale,
                 }));
             }
+            Event::Key(90) if !self.captured => self.editor.execute(Action::SnapSurface),
             Event::Key(70) => self.editor.execute(Action::FrameSelection),
             Event::Key(46) => self.editor.execute(Action::Remove),
             Event::Key(122) => self.editor.execute(Action::Preview),

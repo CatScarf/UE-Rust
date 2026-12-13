@@ -201,6 +201,23 @@ impl FSceneView {
 
     /// Return the row and forward depth of the closest visible surface.
     pub fn trace(&self, world: &UWorld, point: FIntPoint) -> Option<(usize, f32)> {
+        let (origin, ray) = self.cursor_ray(point)?;
+        if world.geometry.is_some() {
+            return self
+                .mesh_hit(world, origin, ray, false)
+                .map(|(i, t, _)| (i, t));
+        }
+        world
+            .actors
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.visible)
+            .filter_map(|(i, a)| Self::distance(origin, a, ray).map(|t| (i, t)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Deproject the pixel center using the same depth convention as the viewport.
+    fn cursor_ray(&self, point: FIntPoint) -> Option<([f32; 3], [f32; 3])> {
         if !self.rect.contains(point) {
             return None;
         }
@@ -218,29 +235,62 @@ impl FSceneView {
                 std::array::from_fn(|i| self.forward[i] + offset(i)),
             )
         };
-        if let Some(scene) = &world.geometry {
-            return scene
-                .components
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| world.actors[*i].visible)
-                .filter_map(|(i, shape)| {
-                    shape
-                        .as_ref()?
-                        .faces
-                        .iter()
-                        .filter_map(|&f| Self::triangle(origin, ray, f))
-                        .min_by(f32::total_cmp)
-                        .map(|t| (i, t))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-        }
-        world
-            .actors
+
+        Some((origin, ray))
+    }
+
+    /// Return the nearest visible face, optionally ignoring the active drag set.
+    fn mesh_hit(
+        &self,
+        world: &UWorld,
+        origin: [f32; 3],
+        ray: [f32; 3],
+        ignore_selected: bool,
+    ) -> Option<(usize, f32, crate::mesh::Triangle)> {
+        let scene = world.geometry.as_ref()?;
+        scene
+            .components
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.visible)
-            .filter_map(|(i, a)| Self::distance(origin, a, ray).map(|t| (i, t)))
+            .filter(|(i, _)| world.actors[*i].visible && !(ignore_selected && self.is_selected(*i)))
+            .filter_map(|(i, shape)| {
+                shape
+                    .as_ref()?
+                    .faces
+                    .iter()
+                    .filter_map(|&face| Self::triangle(origin, ray, face).map(|t| (i, t, face)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            })
             .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Resolve a drag target and orient its geometric normal toward the cursor ray origin.
+    pub fn placement_surface(
+        &self,
+        world: &UWorld,
+        point: FIntPoint,
+    ) -> Option<([f64; 3], [f64; 3])> {
+        let (origin, ray) = self.cursor_ray(point)?;
+        let (_, depth, [a, b, c]) = self.mesh_hit(world, origin, ray, true)?;
+        let mut normal: [f64; 3] = std::array::from_fn(|i| {
+            let j = (i + 1) % 3;
+            let k = (i + 2) % 3;
+            f64::from(b[j] - a[j]) * f64::from(c[k] - a[k])
+                - f64::from(b[k] - a[k]) * f64::from(c[j] - a[j])
+        });
+        let length = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !length.is_finite() || length <= f64::EPSILON {
+            return None;
+        }
+        let dot = normal
+            .iter()
+            .zip(ray)
+            .map(|(v, d)| v * f64::from(d))
+            .sum::<f64>();
+        normal = normal.map(|v| if dot > 0. { -v / length } else { v / length });
+        Some((
+            std::array::from_fn(|i| f64::from(origin[i]) + f64::from(depth) * f64::from(ray[i])),
+            normal,
+        ))
     }
 }

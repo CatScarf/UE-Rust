@@ -358,7 +358,21 @@ impl SLevelEditor {
         );
         bar.divider(false);
         bar.button(Some(Icon::Magnet), "", Some(Action::Menu(17)), true, false);
-        bar.button(Some(Icon::Focus), "", Some(Action::Menu(8)), true, false);
+        bar.button(
+            Some(Icon::SnapSurface(widget.surface.rotate)),
+            "",
+            Some(Action::SnapSurface),
+            false,
+            widget.surface.enabled,
+        );
+        bar.styled_button(
+            slate::EToolBarBlock::Raised,
+            None,
+            &widget.surface.offset.to_string(),
+            Some(Action::Menu(20)),
+            true,
+            false,
+        );
         for (i, icon) in [Icon::SnapLocation, Icon::SnapRotation, Icon::SnapScale]
             .into_iter()
             .enumerate()
@@ -611,6 +625,54 @@ impl SLevelEditor {
         };
         let left = |width: i32| origin.min.x.min((ui.draw.bounds.width() - width).max(0));
         let top = origin.max.y;
+        if n == 20 {
+            let rotate = FText::localized(
+                "UICommands.EditorViewportCommands",
+                "RotateToSurfaceNormal",
+                "Rotate to Surface Normal",
+            );
+            let offset = FText::localized(
+                "UnrealEdViewportToolbar",
+                "SurfaceOffsetLabel",
+                "Surface Offset",
+            );
+            let size = |s: &str| {
+                ui.transform
+                    .measure(s, FSlateFontInfo::NORMAL)
+                    .unwrap_or((0, 16, 0))
+            };
+            let width = (size(rotate).0 + 32).max(size(offset).0 + 100 + 10);
+            let height = slate::FToolBarStyle::VIEWPORT.row_height();
+            let x = left(width);
+            let surface = self.camera.widget.surface;
+            ui.hit(ui.draw.bounds, Action::Dismiss);
+            ui.draw.rounded(
+                Rect::new(x, top, x + width, top + height * 2 + 8),
+                Style::DROPDOWN,
+                4,
+            );
+            let y = top + 4;
+            ui.button(
+                Rect::new(x + 4, y, x + width - 4, y + height),
+                rotate,
+                Action::RotateToNormal,
+                surface.rotate,
+            );
+            let y = y + height;
+            ui.label(
+                Rect::new(x + 4, y, x + width - 104, y + height),
+                offset,
+                FSlateFontInfo::NORMAL,
+                FG,
+            );
+            ui.button(
+                Rect::new(x + width - 104, y, x + width - 4, y + height),
+                &surface.offset.to_string(),
+                Action::SurfaceOffset,
+                false,
+            );
+            return;
+        }
         if (17..=19).contains(&n) {
             let axis = n - 17;
             let x = left(135);

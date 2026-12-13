@@ -564,6 +564,7 @@ impl EditorWindow {
                 }));
             }
             Event::Key(90) if !self.captured => self.editor.execute(Action::SnapSurface),
+            Event::Key(71) if !self.captured => self.editor.execute(Action::GameView),
             Event::Key(70) => self.editor.execute(Action::FrameSelection),
             Event::Key(46) => self.editor.execute(Action::Remove),
             Event::Key(122) => self.editor.execute(Action::Preview),

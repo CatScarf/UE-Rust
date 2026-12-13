@@ -756,6 +756,43 @@ impl SLevelEditor {
                 slate::EMenuPlacement::BelowAnchor
             },
         };
+        if n == 7 {
+            let mut entries: Vec<_> = ELevelViewportType::VIEWS
+                .into_iter()
+                .map(|view| SMenuEntryBlock {
+                    label: view.caption().to_owned(),
+                    command: Action::Projection(view),
+                    kind: Entry::RadioButton(view == self.camera.projection),
+                    submenu: None,
+                })
+                .collect();
+            entries.push(SMenuEntryBlock {
+                label: FText::localized(
+                    "LevelEditorViewportToolbar",
+                    "BookmarksSubMenu",
+                    "Bookmarks",
+                )
+                .to_owned(),
+                command: Action::Menu(16),
+                kind: Entry::Button,
+                submenu: None,
+            });
+            if self.camera.projection == ELevelViewportType::Perspective {
+                entries.push(SMenuEntryBlock {
+                    label: FText::localized(
+                        "UICommands.LevelViewportActions",
+                        "ToggleGameView",
+                        "Game View",
+                    )
+                    .to_owned(),
+                    command: Action::GameView,
+                    kind: Entry::ToggleButton(self.camera.game_view),
+                    submenu: None,
+                });
+            }
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            return;
+        }
         if n == 21 || n == 13 {
             self.snap_menu(ui, anchor, n);
             return;
@@ -889,7 +926,7 @@ impl SLevelEditor {
                 ("Keyboard Shortcuts", Action::Shortcuts),
                 ("Output Log", Action::OutputLog),
             ],
-            5 | 7 => &[],
+            5 => &[],
             10 => &[
                 ("Lit", Action::ViewMode(Mode::Lit)),
                 ("Unlit", Action::ViewMode(Mode::Unlit)),
@@ -913,13 +950,7 @@ impl SLevelEditor {
         };
         ui.hit(ui.draw.bounds, Action::Dismiss);
         let (start, count) = self.actor_menu(ui.draw.bounds.height());
-        let rows = if n == 7 {
-            ELevelViewportType::VIEWS.len() + 1
-        } else if n == 5 {
-            count.max(1)
-        } else {
-            items.len()
-        };
+        let rows = if n == 5 { count.max(1) } else { items.len() };
         ui.draw.rounded(
             Rect::new(x - 1, y - 1, x + 206, y + 9 + rows as i32 * 27),
             Style::INPUT,
@@ -982,23 +1013,13 @@ impl SLevelEditor {
                 Rect::new(x + 4, top, x + 201, top + 27),
                 label,
                 cmd,
-                cmd == Action::Projection(self.camera.projection)
-                    || cmd == Action::ViewMode(self.camera.mode)
+                cmd == Action::ViewMode(self.camera.mode)
                     || (cmd == Action::GameExposure && !self.camera.fixed_exposure)
                     || (cmd == Action::MeshEdges && self.camera.mesh_edges)
                     || (cmd == Action::Grid && self.camera.grid),
             );
         };
-        if n == 7 {
-            for (i, view) in ELevelViewportType::VIEWS.into_iter().enumerate() {
-                add(i, view.caption(), Action::Projection(view));
-            }
-            add(
-                ELevelViewportType::VIEWS.len(),
-                "Bookmarks",
-                Action::Menu(16),
-            );
-        } else if n == 5 {
+        if n == 5 {
             for (i, a) in self.world.actors.iter().skip(start).take(count).enumerate() {
                 add(i, &a.label, Action::Select(i + start));
             }

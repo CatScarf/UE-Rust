@@ -57,6 +57,9 @@ impl ELevelViewportType {
 }
 
 pub struct Camera {
+    pub game_view: bool,
+    pub last_grid: bool,
+    pub last_mesh_edges: bool,
     pub widget: super::widget::FWidget,
     pub controller: editor_viewport::FEditorCameraController,
     pub offset: [f32; 3],
@@ -94,6 +97,9 @@ impl Default for Camera {
             tilt: 0.44,
             zoom: 1.,
             grid: true,
+            game_view: false,
+            last_grid: false,
+            last_mesh_edges: false,
             alignment: Default::default(),
             mode: Default::default(),
             mesh_edges: false,
@@ -102,6 +108,18 @@ impl Default for Camera {
 }
 
 impl Camera {
+    /// Swap the two show flag sets without changing the camera or actor selection.
+    pub fn set_game_view(&mut self, enable: bool) {
+        if enable == self.game_view
+            || (enable && self.projection != ELevelViewportType::Perspective)
+        {
+            return;
+        }
+        std::mem::swap(&mut self.grid, &mut self.last_grid);
+        std::mem::swap(&mut self.mesh_edges, &mut self.last_mesh_edges);
+        self.game_view = enable;
+    }
+
     /// Build the current view and decoration flags.
     pub fn view(&self, rect: Rect, selected: Option<usize>) -> FSceneView {
         let mut view = FSceneView::orbit(rect, self.yaw, self.tilt, self.zoom);
@@ -125,7 +143,7 @@ impl Camera {
         view.grid_size = self.widget.increments[0];
         view.mode = self.mode;
         view.mesh_edges = self.mesh_edges;
-        view.selected = selected;
+        view.selected = selected.filter(|_| !self.game_view);
         view
     }
 
@@ -137,7 +155,7 @@ impl Camera {
         let view = self.view(rect, selected);
         if (world.partition.is_none()
             || world.geometry.is_some() && self.widget.mode != super::EWidgetMode::Select)
-            && let Some(index) = selected
+            && let Some(index) = view.selected
             && let Some(actor) = world.actors.get(index)
             && actor.visible
             && let Some(p) = view.project(world.pivot(index))
@@ -289,6 +307,9 @@ impl super::SLevelEditor {
 
     /// Paint distant sprites first so the closest actor owns overlapping hit regions.
     pub(super) fn paint_sprites(&self, ui: &mut Canvas, rect: Rect) {
+        if self.camera.game_view {
+            return;
+        }
         let view = self.camera.view(rect, self.selected);
         let mut visible: Vec<_> = self
             .sprites

@@ -72,6 +72,7 @@ pub enum Action {
     Drawer,
     ResetView,
     Grid,
+    GameView,
     ViewMode(ue_engine::EViewModeIndex),
     Widget(EWidgetMode),
     LocalAxes,
@@ -533,6 +534,9 @@ impl SLevelEditor {
         self.camera = Camera {
             projection,
             grid: self.camera.grid,
+            game_view: self.camera.game_view,
+            last_grid: self.camera.last_grid,
+            last_mesh_edges: self.camera.last_mesh_edges,
             alignment: self.camera.alignment,
             mode: self.camera.mode,
             speed: self.camera.speed,
@@ -945,7 +949,7 @@ impl SLevelEditor {
             }
             Action::Shortcuts => {
                 self.status_bar.log.open = true;
-                tracing::info!(target:"Help","F: frame selection    F11: viewport preview    Esc: close preview    Ctrl+Space: content drawer");
+                tracing::info!(target:"Help","F: frame selection    G: game view    F11: viewport preview    Esc: close preview    Ctrl+Space: content drawer");
                 tracing::info!(target:"Help","Drag: rotate view    Wheel: zoom    Enter: select search result    Up/Down: command history");
                 tracing::info!(target:"Help","Commands: camera align, viewmode lit, viewmode unlit, viewmode lightingonly, show grid, show meshedges, select none");
             }
@@ -1045,7 +1049,11 @@ impl SLevelEditor {
                     }
                 }
             }
+            Action::GameView => self.camera.set_game_view(!self.camera.game_view),
             Action::Projection(view) => {
+                if view != ELevelViewportType::Perspective {
+                    self.camera.set_game_view(false);
+                }
                 self.camera.projection = view;
                 self.reset_view();
             }
@@ -1398,9 +1406,11 @@ impl SLevelEditor {
         let mut scene = self
             .camera
             .view(self.layout.geometry(width, height).viewport, self.selected);
-        scene
-            .additional_selected
-            .extend(self.selection.earlier.iter().copied());
+        if !self.camera.game_view {
+            scene
+                .additional_selected
+                .extend(self.selection.earlier.iter().copied());
+        }
         scene.grid_interval = self.grids.interval();
         scene.grid_power_of_two = self.grids.power_of_two;
         scene.post_process = self.view_settings();

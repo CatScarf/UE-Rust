@@ -12,6 +12,20 @@ fn click(editor: &mut SLevelEditor, x: i32, y: i32) -> Result<(), String> {
     Ok(())
 }
 
+/// Click the arranged camera entry at its measured position.
+fn camera_entry(editor: &mut SLevelEditor, action: Action) -> Result<(), String> {
+    let row = editor
+        .paint(1920, 1080, Point { x: 0, y: 0 })
+        .anchor(action)
+        .ok_or("Missing camera command in hit grid")?;
+    click(
+        editor,
+        row.min.x + row.width() / 2,
+        row.min.y + row.height() / 2,
+    )
+    .map_err(|e| format!("Click camera entry: {e}"))
+}
+
 /// Exercise all seven view commands and the matching pixel and world coordinates.
 pub fn run() -> Result<(), String> {
     flight().map_err(|e| format!("Camera navigation failed: {e}"))?;
@@ -25,7 +39,8 @@ pub fn run() -> Result<(), String> {
         .enumerate()
     {
         click(&mut editor, 65, 122).map_err(|e| format!("Camera switcher: {e}"))?;
-        click(&mut editor, 65, 178 + 27 * row as i32).map_err(|e| format!("View {row}: {e}"))?;
+        camera_entry(&mut editor, Action::Projection(View::VIEWS[row + 1]))
+            .map_err(|e| format!("View {row}: {e}"))?;
         let view = editor.view(1920, 1080);
         assert!(view.parallel);
         assert_eq!(view.forward[axis], sign);
@@ -52,8 +67,41 @@ pub fn run() -> Result<(), String> {
         editor.zoom(1.);
         assert!(editor.view(1920, 1080).focal > moved.focal);
     }
+    editor.execute(Action::Projection(View::Perspective));
     editor.select_actor(Some(1));
+    editor.click_viewport(Some(0), true, false);
+    editor.execute(Action::GameView);
+    let game = editor.view(1920, 1080);
+    assert_eq!(game.selected, None);
+    assert!(game.additional_selected.is_empty());
+    assert!(
+        editor
+            .paint(1920, 1080, ue_core::FIntPoint { x: 0, y: 0 })
+            .anchor(Action::ScreenDrag)
+            .is_none()
+    );
+    editor.execute(Action::GameView);
+    let restored = editor.view(1920, 1080);
+    assert_eq!(restored.selected, Some(0));
+    assert_eq!(restored.additional_selected, [1].into());
+    editor.select_actor(Some(1));
+    editor.execute(Action::MeshEdges);
+    camera_entry(&mut editor, Action::Menu(7)).map_err(|e| format!("Open camera options: {e}"))?;
+    camera_entry(&mut editor, Action::GameView).map_err(|e| format!("Enable game view: {e}"))?;
+    let game = editor.view(1920, 1080);
+    assert!(!game.grid && !game.mesh_edges);
+    assert_eq!(game.selected, None);
+    editor.execute(Action::Grid);
+    editor.execute(Action::GameView);
+    let editing = editor.view(1920, 1080);
+    assert!(editing.grid && editing.mesh_edges);
+    assert_eq!(editing.selected, Some(1));
+    editor.execute(Action::GameView);
+    assert!(editor.view(1920, 1080).grid);
     editor.execute(Action::Projection(View::Top));
+    editor.execute(Action::GameView);
+    assert_eq!(editor.view(1920, 1080).selected, Some(1));
+    editor.execute(Action::MeshEdges);
     let top = editor.view(1920, 1080);
     editor.drag_axis(1920, 1080, 1, 40, 0);
     editor.drag_axis(1920, 1080, 0, 0, -24);
@@ -69,7 +117,8 @@ pub fn run() -> Result<(), String> {
         Some(view.center[0] as i32)
     );
     click(&mut editor, 65, 122).map_err(|e| format!("Open projection list: {e}"))?;
-    click(&mut editor, 65, 152).map_err(|e| format!("Perspective: {e}"))?;
+    camera_entry(&mut editor, Action::Projection(View::Perspective))
+        .map_err(|e| format!("Perspective: {e}"))?;
     assert!(!editor.view(1920, 1080).parallel);
     click(&mut editor, 180, 121).map_err(|e| format!("Shading menu: {e}"))?;
     click(&mut editor, 180, 233).map_err(|e| format!("Normal buffer: {e}"))?;

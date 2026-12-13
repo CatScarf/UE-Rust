@@ -2,6 +2,47 @@ use asset_registry::{FAssetData, FAssetDataTagMap, FAssetRegistry};
 use level_editor::{Action, SLevelEditor};
 use ue_engine::partition::{FWorldPartitionActorDesc, UWorldPartition};
 
+/// Verify positive-X orientation and perspective scaling against projected world coordinates.
+fn check_arrow(source: &ue_engine::FSceneView) -> Result<(), String> {
+    use ue_core::transform::{FQuat, FTransform};
+    let mut view = source.clone();
+    view.origin = [0.; 3];
+    view.forward = [1., 0., 0.];
+    view.right = [0., 1., 0.];
+    view.up = [0., 0., 1.];
+    view.focal = 500.;
+    view.rect = ue_core::FIntRect::new(0, 0, 1000, 600);
+    view.parallel = false;
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let mut arrow = ue_engine::arrow::UArrowComponent {
+        transform: FTransform {
+            translation: [200., 0., 0.],
+            rotation: FQuat([0., 0., q, q]),
+            scale: [1.; 3],
+        },
+        color: 0x96c8ff,
+        size: 1.,
+        length: 80.,
+    };
+    assert_eq!(arrow.view_scale(&view), 0.5);
+    let mut faces = Vec::new();
+    arrow.project(&view, |face| faces.push(face));
+    assert_eq!(faces.len(), 96);
+    let tip = view
+        .project([200., 40., 0.])
+        .ok_or("Missing projected arrow tip")?;
+    assert!(faces[64..].iter().all(|f| f[0] == tip));
+    arrow.transform.translation[0] = 800.;
+    assert_eq!(arrow.view_scale(&view), 1.);
+    arrow.transform.translation[0] = -200.;
+    faces.clear();
+    arrow.project(&view, |face| faces.push(face));
+    assert!(faces.is_empty());
+    view.parallel = true;
+    assert_eq!(arrow.view_scale(&view), 1.);
+    Ok(())
+}
+
 /// Encode fixture bytes independently from the engine decoder.
 fn encode(bytes: &[u8]) -> String {
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -394,6 +435,7 @@ pub fn run() -> Result<(), String> {
     );
     assert!(sprite.project(&probe, &editor.world).is_none());
     editor.execute(Action::Toggle(0));
+    check_arrow(&probe).map_err(|e| format!("Arrow projection: {e}"))?;
     let (_, rect) = sprite
         .project(&probe, &editor.world)
         .ok_or("Billboard not revealed after hiding occluder")?;

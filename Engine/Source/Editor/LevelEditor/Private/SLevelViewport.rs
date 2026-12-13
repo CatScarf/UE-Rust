@@ -400,6 +400,10 @@ impl super::SLevelEditor {
         let saved = ui.draw.clip;
         ui.draw.set_clip(rect);
         for (_, r, s) in visible {
+            if let Some(arrow) = ue_engine::arrow::UArrowComponent::for_actor(&self.world, s.owner)
+            {
+                arrow.project(&view, |points| ui.draw.triangle(points, arrow.color));
+            }
             ui.draw.image(r, s.sprite.clone());
             let mut area = r;
             area.clip(rect);

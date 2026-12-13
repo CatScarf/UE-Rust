@@ -1,6 +1,6 @@
 #include "RayTracingCommon.ush"
 #include "../PostProcessSelectionOutline.usf"
-float3 MaterialColor(uint base,float3 position,float3 normal);
+float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv);
 #include "../MaterialTemplate.ush"
 
 // Unpack a wrapped source pixel from the material texture rows.
@@ -48,7 +48,7 @@ float4 SampleSourceGrad(uint base,float2 uv,float2 dx,float2 dy)
 }
 
 // Propagate position derivatives through material arithmetic before sampling textures.
-float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy)
+float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords)
 {
     uint3 header=(uint3)Scene[base].xyz;
     float3x3 values[64];
@@ -61,6 +61,10 @@ float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float
         result[0]=code.yzw;
         if(op==1)result=float3x3(position,dx,dy);
         else if(op==2)result[0]=normal;
+        else if(op==12)
+        {
+            [unroll] for(uint d=0;d<3;d++)result[d]=float3(coords[d]*code.yz,0);
+        }
         else if(op>=3)
         {
             float3x3 a=values[args.x];
@@ -106,9 +110,9 @@ float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float
 }
 
 // Evaluate a point sample without a projected pixel footprint.
-float3 MaterialColor(uint base,float3 position,float3 normal)
+float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv)
 {
-    return MaterialColorGrad(base,position,normal,0,0);
+    return MaterialColorGrad(base,position,normal,0,0,float3x2(uv,0,0,0,0));
 }
 
 // Expand the bound vertex-factory constants into clip space.
@@ -291,10 +295,33 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         float2 scale=sampleSize*distanceScale/focal;
         float3 dx=Scene[1].xyz*scale.x;
         float3 dy=-Scene[2].xyz*scale.y;
-        float3 tangentRay=ray/min(dot(normal,ray),-1e-4);
-        dx-=tangentRay*dot(normal,dx);
-        dy-=tangentRay*dot(normal,dy);
-        surface.rgb=MaterialColorGrad(program,p,normal,dx,dy);
+        float3x2 coords=0;
+        coords[0]=uv;
+        float3 plane=normal;
+        float3 a=0,b=0,area=0;
+        if(mesh)
+        {
+            a=Scene[face+1].xyz;
+            b=Scene[face+2].xyz;
+            area=cross(a,b);
+            plane=normalize(area)*(dot(ray,area)>0 ? -1 : 1);
+        }
+        float3 tangentRay=ray/min(dot(plane,ray),-1e-4);
+        dx-=tangentRay*dot(plane,dx);
+        dy-=tangentRay*dot(plane,dy);
+        if(mesh && Scene[hit+2].z==5)
+        {
+            // The reciprocal edge basis maps a world-space displacement back to UV0.
+            float3 reciprocal=area/max(dot(area,area),1e-20);
+            float3 dualU=cross(b,reciprocal);
+            float3 dualV=cross(reciprocal,a);
+            float4 ab=Scene[face+3];
+            float2 du=ab.zw-ab.xy;
+            float2 dv=Scene[face+4].xy-ab.xy;
+            coords[1]=dot(dualU,dx)*du+dot(dualV,dx)*dv;
+            coords[2]=dot(dualU,dy)*du+dot(dualV,dy)*dv;
+        }
+        surface.rgb=MaterialColorGrad(program,p,normal,dx,dy,coords);
     }
     if(material) albedo=LinearToDisplay(surface.rgb);
     if(mode==12)

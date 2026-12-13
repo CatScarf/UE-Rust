@@ -172,6 +172,10 @@ pub fn graph() {
         "B",
         "ExpressionInput",
         "Input",
+        "UTiling",
+        "VTiling",
+        "CoordinateIndex",
+        "IntProperty",
     ];
     let empty = Table {
         count: 0,
@@ -388,6 +392,34 @@ pub fn graph() {
     );
     assert_eq!(program.color, 4);
     assert!(program.textures.is_empty());
+    package.imports[6].name = "MaterialExpressionTextureCoordinate".into();
+    let source = &mut package.exports[5];
+    source.offset = bytes.len() as u64;
+    bytes.push(0);
+    bytes.extend(tag(28, &[(16, 0)], &2f32.to_le_bytes()));
+    bytes.extend(tag(29, &[(16, 0)], &3f32.to_le_bytes()));
+    bytes.extend([0; 8]);
+    source.size = bytes.len() as u64 - source.offset;
+    source.script = 0..source.size;
+    let Ok(uv) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
+        panic!("Texture coordinate graph rejected");
+    };
+    assert_eq!(uv.instructions[0], [12., 2., 3., 0.]);
+    let source = &mut package.exports[5];
+    let end = bytes.len();
+    bytes.truncate(end - 8);
+    bytes.extend(tag(30, &[(31, 0)], &1i32.to_le_bytes()));
+    bytes.extend([0; 8]);
+    source.size = bytes.len() as u64 - source.offset;
+    source.script = 0..source.size;
+    assert!(
+        FMaterialCompiler::compile(&bytes, &package, &[], &deny_import)
+            .is_err_and(|e| e.contains("coordinate channel 1"))
+    );
+    bytes.truncate(end);
+    bytes[end - 8..].fill(0);
+    package.exports[5].size = end as u64 - package.exports[5].offset;
+    package.exports[5].script = 0..package.exports[5].size;
     bytes[output - 4] = 99;
     assert!(FMaterialCompiler::compile(&bytes, &package, &[], &deny_import).is_err());
     package.exports = instance_exports;

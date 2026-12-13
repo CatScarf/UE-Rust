@@ -411,6 +411,22 @@ impl<'a> FMaterialCompiler<'a> {
                 0,
                 [scalar("R", 0.).map_err(|e| format!("Constant failed: {e}"))?; 3],
             ),
+            "TextureCoordinate" => {
+                if let Some(channel) = tags.iter().find(|t| t.name == "CoordinateIndex") {
+                    let index = FArchive::new(channel.data)
+                        .i32("coordinate index")
+                        .map_err(|e| format!("Read texture coordinate channel: {e}"))?;
+                    if index != 0 {
+                        return Err(format!("Unsupported texture coordinate channel {index}"));
+                    }
+                }
+                if flag("UnMirrorU") || flag("UnMirrorV") {
+                    return Err("Mirrored texture coordinates require the tangent basis".into());
+                }
+                let u = scalar("UTiling", 1.).map_err(|e| format!("Read U tiling: {e}"))?;
+                let v = scalar("VTiling", 1.).map_err(|e| format!("Read V tiling: {e}"))?;
+                self.push(12, [u, v, 0.])
+            }
             "WorldPosition" => self.push(1, [0.; 3]),
             "VertexNormalWS" => self.push(2, [0.; 3]),
             "ComponentMask" => {
@@ -489,7 +505,25 @@ impl<'a> FMaterialCompiler<'a> {
             "TextureSample" if output <= 4 => {
                 let path = Self::import(p, &tags, "Texture")
                     .map_err(|e| format!("Sampler texture failed: {e}"))?;
-                let uv = input(self, "Coordinates").map_err(|e| format!("UV failed: {e}"))?;
+                let linked = tags
+                    .iter()
+                    .find(|t| t.name == "Coordinates")
+                    .map(|t| Pin::link(t.data))
+                    .transpose()
+                    .map_err(|e| format!("Decode texture UV: {e}"))?
+                    .filter(|p| p.expression != 0);
+                let uv = if let Some(link) = linked {
+                    self.emit(scope, link, depth)
+                        .map_err(|e| format!("Compile texture UV: {e}"))?
+                } else {
+                    if let Some(field) = tags.iter().find(|t| t.name == "ConstCoordinate")
+                        && field.data != [0]
+                    {
+                        return Err(format!("Unsupported default UV channel {:?}", field.data));
+                    }
+                    self.push(12, [1., 1., 0.])
+                        .map_err(|e| format!("Bind default mesh UV: {e}"))?
+                };
                 let offset = self
                     .texture(path)
                     .map_err(|e| format!("Texture sample failed: {e}"))?;

@@ -678,6 +678,53 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
             );
             triangle.normals = vec![[[0., -1., 0.], [0., -1., 0.], [0., -0.6, 0.8]]];
         }
+        triangle.uv0 = vec![[[0., 0.], [1., 0.], [0., 1.]]];
+        let component = mesh::FStaticMeshInstance::source("UV".into(), &triangle, transform)
+            .map_err(|e| format!("Create UV triangle: {e}"))?;
+        world
+            .geometry
+            .as_mut()
+            .ok_or("Missing UV scene")?
+            .components[0] = Some(component);
+        view.buffer = Channel::BaseColor;
+        view.preview_program = Some(std::sync::Arc::new(
+            ue_engine::material_compiler::FMaterialProgram {
+                instructions: vec![[12., 2., 0.5, 0.]],
+                color: 0,
+                ..Default::default()
+            },
+        ));
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Inspect UV interpolation: {e}"))?
+            .ok_or("Missing UV capture")?;
+        let pixel = &frame[center..center + 3];
+        assert!(
+            pixel
+                .iter()
+                .zip([0, 137, 188])
+                .all(|(&x, y)| x.abs_diff(y) <= 3),
+            "UV returned {pixel:?}"
+        );
+        let mut mip = ue_engine::material_compiler::FMaterialProgram::default();
+        let mut pixels = [[0, 0, 0, 255]; 4];
+        pixels[0][2] = 255;
+        let offset = mip
+            .append_texture(2, 2, &pixels, false)
+            .map_err(|e| format!("Encode UV mip fixture: {e}"))?;
+        mip.instructions = vec![[12., 4096., 4096., 0.], [11., 0., 0., offset as f32]];
+        mip.color = 1;
+        view.preview_program = Some(std::sync::Arc::new(mip));
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Inspect mesh UV gradients: {e}"))?
+            .ok_or("Missing UV mip capture")?;
+        assert!(
+            frame[center + 2].abs_diff(137) <= 2,
+            "UV mip returned {}",
+            frame[center + 2]
+        );
+        view.preview_program = None;
         world.geometry = None;
     }
     let mut light = ue_engine::directional_light::UDirectionalLightComponent::from_fields(

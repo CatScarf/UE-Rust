@@ -36,9 +36,9 @@ cargo ubt launch editor
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 6.1% | Native `FCompositeFont`, `FAppStyle` Starship SVGs, `SBoxPanel`/`SOverlay`/`SBorder`/`SSplitter`/`SScrollBar`/`SMultiBoxWidget`, `SlateTextBlockLayout`, `SSearchBox` and `LayoutService` |
-| | `LevelEditor` + `UnrealEd` | 5.5% | `EditorViewport` flight/speed/bookmarks, `UnrealWidget` atomic multi-actor snapped transforms, `EditorTransaction` Undo/Redo, Starship toolbars, EV100 and selection silhouette |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 6.4% | Actor folders, natural sorting, multi-selection sync, dirty edit badges, collapsible Details categories, mixed values, `SScrollBar` dragging and thumbnails |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 6.6% | Native `FCompositeFont`, `FAppStyle` Starship SVGs, `SBoxPanel`/`SOverlay`/`SBorder`/`SSplitter`/`SScrollBar`/`SMultiBoxWidget`/`SMenuEntryBlock`/`SMenuAnchor`, `SlateTextBlockLayout` and `LayoutService` |
+| | `LevelEditor` + `UnrealEd` | 6.0% | `EditorViewport` flight/bookmarks, `UnrealWidget` surface/grid snapping, `GridAlignmentSubsystem`, `LevelEditorViewportSettings`, `EditorTransaction` Undo/Redo and EV100 |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 6.7% | `ToolWidgets` `SFilterSearchBox` history, actor folders, natural sorting, multi-selection sync, dirty badges, collapsible Details categories and mixed values |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.35%** | 138 engine source files / 23,277 lines across Rust and HLSL, with native Slate fonts/Starship SVGs/layouts, multi-select editing and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.35%** | 143 engine source files / 24,506 lines across Rust and HLSL, with native Slate menus/fonts/SVGs, snapping subsystems and 55/55 TP_FirstPersonBP surfaces |

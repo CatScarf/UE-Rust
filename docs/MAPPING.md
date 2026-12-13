@@ -93,5 +93,10 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Core/Private/Misc/ComparisonUtility.cpp` | Matching Rust stem | ComparisonUtility | Natural numeric string sorting for Scene Outliner sibling ordering. |
 | `Runtime/Slate/Private/Widgets/Layout/SScrollBar.cpp` | Matching Rust stem | SScrollBar | Vertical scroll bar geometry, thumb sizing and captured pointer dragging. |
 | `Runtime/Slate/Private/Widgets/Text/SlateTextBlockLayout.cpp` | Matching Rust stem | FSlateTextBlockLayout | Font-measured text wrapping, ellipsis and asset path truncation. |
+| `Developer/ToolWidgets/Private/Filters/SFilterSearchBox.cpp` | Matching Rust stem under `Developer/ToolWidgets` | Dedicated ToolWidgets crate | Search filter history dropdown and enter-to-select-all matching actor routing. |
+| `Editor/UnrealEd/Classes/Settings/LevelEditorViewportSettings.h` | `Editor/UnrealEd/Classes/Settings/LevelEditorViewportSettings.rs` | ULevelEditorViewportSettings | Layered viewport snap grids and persisted per-family rotation/translation increments. |
+| `Editor/UnrealEd/Private/Subsystems/GridAlignmentSubsystem.cpp` | Matching Rust stem | UGridAlignmentSubsystem | Aligns viewport snap grids to picked actor transforms. |
+| `Runtime/Slate/Private/Framework/MultiBox/SMenuEntryBlock.cpp` | Matching Rust stem | SMenuEntryBlock | Measures and paints Slate menu entries and nested submenus. |
+| `Runtime/Slate/Private/Widgets/Input/SMenuAnchor.cpp` | Matching Rust stem | SMenuAnchor | Anchors popup and nested menus within the desktop work area. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

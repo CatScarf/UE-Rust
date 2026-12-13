@@ -25,6 +25,8 @@ impl FStyleColors {
     pub const WARNING: Color = 0xffb800;
     pub const FOREGROUND_INVERTED: Color = Self::INPUT;
     pub const PRIMARY: Color = 0x0070e0;
+    pub const SELECT: Color = Self::PRIMARY;
+    pub const SELECT_HOVER: Color = Self::PANEL;
     pub const PRIMARY_HOVER: Color = 0x0e86ff;
     pub const ACCENT_GREEN: Color = 0x8bc24a;
 }

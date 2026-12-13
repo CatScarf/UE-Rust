@@ -4,8 +4,8 @@ pub use tool_widgets::SFilterSearchBox;
 mod hierarchy;
 pub use hierarchy::{EOutlinerColumn, FActorHierarchy, Item, Row};
 use slate::{FG, HEADER, MUTED, PANEL, SCanvas};
-use slate_core::Rect;
 use slate_core::layout::{FMargin, SHorizontalBox, SVerticalBox, Slot};
+use slate_core::{Rect, style::FStyleColors as Style};
 
 #[derive(Clone, Copy, Default)]
 pub struct FOutlinerScroll {
@@ -102,6 +102,19 @@ impl SSceneOutliner<'_> {
                 ui.draw.clip,
                 slate_core::FSlateDrawElement::Brush(bounds, brush, FG),
             ));
+        }
+    }
+
+    /// Alternate by the tree index so partial scrolling preserves each row's brush.
+    fn row_color(index: usize, selected: bool, hovered: bool) -> slate_core::Color {
+        if selected {
+            Style::SELECT
+        } else if hovered {
+            Style::SELECT_HOVER
+        } else if index.is_multiple_of(2) {
+            Style::RECESSED
+        } else {
+            Style::BACKGROUND
         }
     }
 
@@ -256,6 +269,13 @@ impl SSceneOutliner<'_> {
         } else {
             right
         };
+        if bar.range > 0 {
+            ui.draw.fill(bar.track, Style::RECESSED);
+            ui.draw.fill(
+                Rect::new(right, header, right + 1, bands[2].max.y),
+                Style::RECESSED,
+            );
+        }
         let left = (x + pad).min(right);
         let row = slate::SHeaderRow::arrange(
             Rect::new(left, header, right, bands[2].max.y),
@@ -314,11 +334,10 @@ impl SSceneOutliner<'_> {
         );
         row.paint_handle(ui, actions.resize);
         let title = self.world.map_name.as_deref().unwrap_or("Untitled");
-        let root = Rect::new(x + 27, start_y - row_height, right, start_y);
+        let root = Rect::new(x, start_y - row_height, right, start_y);
         ui.hit(root, actions.collapse);
-        if root.contains(ui.pointer) {
-            ui.draw.fill(root, 0x363636);
-        }
+        ui.draw
+            .fill(root, Self::row_color(0, false, root.contains(ui.pointer)));
         ui.icon(
             x + pad + 15,
             start_y - row_height / 2,
@@ -360,10 +379,10 @@ impl SSceneOutliner<'_> {
             let bottom = top + row_height;
             let body = Rect::new(x, top, right, bottom);
             let selected = matches!(entry.item,Item::Actor(i) if self.is_selected(i));
-            if selected || body.contains(ui.pointer) {
-                ui.draw
-                    .fill(body, if selected { slate::ACCENT } else { 0x393939 });
-            }
+            ui.draw.fill(
+                body,
+                Self::row_color(start + row + 1, selected, body.contains(ui.pointer)),
+            );
             if extra && let Some(p) = &self.world.partition {
                 let badge = match entry.item {
                     Item::Actor(i) => p.source.get(i).map(|_| self.dirty_actors.contains_key(&i)),

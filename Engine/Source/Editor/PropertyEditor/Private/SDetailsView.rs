@@ -330,7 +330,7 @@ impl<A: Copy> SDetailsView<'_, A> {
         );
         let mut layout = self.sections(r.width());
         if layout.height() > r.height() {
-            layout = self.sections(r.width() - slate::SScrollBar::THICKNESS);
+            layout = self.sections(r.width() - slate::SScrollBar::SLOT_WIDTH);
         }
         let bar = slate::SScrollBar::vertical(
             view,

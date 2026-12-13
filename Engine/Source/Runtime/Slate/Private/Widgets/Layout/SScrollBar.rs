@@ -4,13 +4,16 @@ use slate_core::{Point, Rect, style::FStyleColors as Style};
 #[derive(Clone, Copy)]
 pub struct SScrollBar {
     pub track: Rect,
+    rail: Rect,
     pub thumb: Rect,
     pub offset: i32,
     pub range: i32,
 }
 
 impl SScrollBar {
-    pub const THICKNESS: i32 = 8;
+    const THICKNESS: i32 = 8;
+    const PADDING: i32 = 2;
+    pub const SLOT_WIDTH: i32 = Self::THICKNESS + 2 * Self::PADDING;
     pub const WHEEL_STEP: f32 = 32.0;
     const MIN_THUMB: i32 = 35;
 
@@ -20,19 +23,28 @@ impl SScrollBar {
         let range = (content - length).max(0);
         let offset = requested.clamp(0, range);
         let mut track = view;
-        track.min.x = (track.max.x - Self::THICKNESS).max(view.min.x);
-        let mut thumb = track;
+        track.min.x = (track.max.x - Self::SLOT_WIDTH).max(view.min.x);
+        let mut rail = track;
+        let dx = Self::PADDING.min(track.width() / 2);
+        let dy = Self::PADDING.min(length / 2);
+        rail.min.x += dx;
+        rail.max.x -= dx;
+        rail.min.y += dy;
+        rail.max.y -= dy;
+        let mut thumb = rail;
         if range > 0 {
-            let free = (length - Self::MIN_THUMB).max(0);
+            let free = (rail.height() - Self::MIN_THUMB).max(0);
             let project = |n: i32| {
                 ((i64::from(free) * i64::from(n) + i64::from(content / 2)) / i64::from(content))
                     as i32
             };
             thumb.min.y += project(offset);
-            thumb.max.y = track.min.y + length.min(Self::MIN_THUMB) + project(offset + length);
+            thumb.max.y =
+                rail.min.y + rail.height().min(Self::MIN_THUMB) + project(offset + length);
         }
         Self {
             track,
+            rail,
             thumb,
             offset,
             range,
@@ -50,11 +62,11 @@ impl SScrollBar {
 
     /// Invert thumb movement and clamp it to the scrollable content.
     pub fn drag(self, y: i32, grab: i32) -> i32 {
-        let travel = self.track.height() - self.thumb.height();
+        let travel = self.rail.height() - self.thumb.height();
         if travel <= 0 {
             return self.offset;
         }
-        let delta = (y - self.track.min.y - grab).clamp(0, travel);
+        let delta = (y - self.rail.min.y - grab).clamp(0, travel);
         ((i64::from(delta) * i64::from(self.range) + i64::from(travel / 2)) / i64::from(travel))
             as i32
     }

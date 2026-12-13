@@ -1175,7 +1175,7 @@ impl SLevelEditor {
         };
         if n == 31 {
             let ns = "SSceneOutliner";
-            let hierarchy = [
+            let mut hierarchy: Vec<_> = [
                 ("ExpandAll", "Expand All", true),
                 ("CollapseAll", "Collapse All", false),
             ]
@@ -1187,7 +1187,13 @@ impl SLevelEditor {
                 submenu: None,
             })
             .collect();
-            let filters = vec![SMenuEntryBlock {
+            hierarchy.push(SMenuEntryBlock {
+                label: FText::localized(ns, "ShowHeading", "Show").to_owned(),
+                kind: Entry::Heading,
+                command: Action::Dismiss,
+                submenu: None,
+            });
+            hierarchy.push(SMenuEntryBlock {
                 label: FText::localized(
                     "SceneOutliner_ActorBrowsingMode",
                     "ToggleShowOnlySelected",
@@ -1197,18 +1203,15 @@ impl SLevelEditor {
                 kind: Entry::ToggleButton(self.selected_only),
                 command: Action::SelectedOnly,
                 submenu: None,
-            }];
+            });
             SMenuEntryBlock::popup(
                 ui,
                 anchor,
                 Action::Dismiss,
-                &[
-                    (
-                        FText::localized(ns, "HierarchyHeading", "Hierarchy"),
-                        hierarchy,
-                    ),
-                    (FText::localized(ns, "ShowHeading", "Show"), filters),
-                ],
+                &[(
+                    FText::localized(ns, "HierarchyHeading", "Hierarchy"),
+                    hierarchy,
+                )],
             );
             return;
         }

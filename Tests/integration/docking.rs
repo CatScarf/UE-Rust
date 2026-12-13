@@ -123,6 +123,8 @@ fn scroll_tree() -> Result<(), String> {
         .anchor(Action::Select(0))
         .ok_or("Missing first row")?;
     assert_eq!(track.min.y + first.height(), first.min.y);
+    assert_eq!(track.width(), 12);
+    assert_eq!(first.max.x, track.min.x);
     let pointer = Point {
         x: first.min.x + 52,
         y: first.min.y + 1,

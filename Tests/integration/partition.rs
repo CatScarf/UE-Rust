@@ -1262,6 +1262,14 @@ fn sort_outliner() -> Result<(), String> {
         e.execute(settings);
         let menu = canvas(e);
         let entry = menu.anchor(action).ok_or("Missing Outliner option")?;
+        let collapse = menu
+            .anchor(Action::ExpandHierarchy(false))
+            .ok_or("Missing collapse command")?;
+        let selected = menu
+            .anchor(Action::SelectedOnly)
+            .ok_or("Missing selection filter")?;
+        assert_eq!(collapse.min.x, selected.min.x);
+        assert!(collapse.max.y < selected.min.y);
         assert!(menu.at(entry.min) == Some(action));
         e.execute(action);
         Ok(())

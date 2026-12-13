@@ -294,7 +294,9 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
                 ui.label(header, title, Self::HEADING, crate::MUTED);
             }
             for (cell, entry) in rows.zip(entries) {
+                let start = ui.hits.len();
                 entry.paint(ui, cell);
+                ui.menu_row(start, entry.submenu);
             }
         }
         ui.draw.set_clip(saved);

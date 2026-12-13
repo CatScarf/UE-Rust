@@ -20,6 +20,7 @@ pub use widget::EWidgetMode;
 
 use slate::{BACKGROUND, SCanvas};
 use slate_core::{Point, Rect};
+use std::time::{Duration, Instant};
 use ue_engine::{UWorld, mesh::EMeshView};
 use viewport::Camera;
 pub use viewport::ELevelViewportType;
@@ -189,6 +190,9 @@ pub struct SLevelEditor {
     menu: Option<usize>,
     menu_origin: Option<Rect>,
     submenu: Option<usize>,
+    menu_hover: Option<(Option<Action>, Action)>,
+    menu_opened: Vec<(usize, Instant)>,
+    menu_pending: Option<(Instant, Option<usize>)>,
     actor_menu_start: usize,
     pub preview: bool,
     scroll: scene_outliner::FOutlinerScroll,
@@ -250,6 +254,9 @@ impl SLevelEditor {
             menu: None,
             menu_origin: None,
             submenu: None,
+            menu_hover: None,
+            menu_opened: Vec::new(),
+            menu_pending: None,
             actor_menu_start: 0,
             preview: false,
             scroll: Default::default(),
@@ -1184,6 +1191,70 @@ impl SLevelEditor {
         self.menu_origin = origin;
     }
 
+    /// Retain the original summon time for each surviving ancestor.
+    fn summon(&mut self, target: Option<usize>, now: Instant) {
+        self.submenu = target;
+        self.menu_opened.retain(|&(id, _)| {
+            std::iter::successors(target, |&n| Self::menu_parent(n)).any(|n| id == n)
+        });
+        if let Some(id) = target
+            && !self.menu_opened.iter().any(|&(n, _)| n == id)
+        {
+            self.menu_opened.push((id, now));
+        }
+    }
+
+    /// Defer sibling changes while crossing an established submenu's approach path.
+    pub fn hover_menu(&mut self, ui: &Canvas, point: Point, dx: i32, now: Instant) {
+        const MIN_LIFETIME: Duration = Duration::from_millis(500);
+        const CLOBBER_TIME: Duration = Duration::from_millis(500);
+        let row = self.menu.and_then(|_| ui.menu_entry(point));
+        let key = row.map(|(owner, command, _)| (owner, command));
+        if key == self.menu_hover {
+            return;
+        }
+        self.menu_hover = key;
+        self.menu_pending = None;
+        let Some((owner, _, child)) = row else { return };
+        let id = |action| match action {
+            Action::SubMenu(n) => Some(n),
+            _ => None,
+        };
+        let parent = owner.and_then(id);
+        let requested = child.and_then(id);
+        let open = std::iter::successors(self.submenu, |&n| Self::menu_parent(n))
+            .find(|&n| Self::menu_parent(n) == parent);
+        if open == requested {
+            return;
+        }
+        let target = requested.or(parent);
+        if let Some(n) = open
+            && self
+                .menu_opened
+                .iter()
+                .any(|&(menu, start)| menu == n && now.duration_since(start) > MIN_LIFETIME)
+            && let Some(left) = ui.menu_left(Action::SubMenu(n))
+            && (point.x < left) == (dx >= 0)
+        {
+            self.menu_pending = Some((now + CLOBBER_TIME, target));
+        } else {
+            self.summon(target, now);
+        }
+    }
+
+    /// Apply a pending menu change during normal window repaint.
+    pub fn tick_menu(&mut self, now: Instant) -> bool {
+        let Some((deadline, target)) = self.menu_pending else {
+            return false;
+        };
+        if now < deadline {
+            return true;
+        }
+        self.menu_pending = None;
+        self.summon(target, now);
+        false
+    }
+
     /// Keep an edit transaction alive when clicking the same field again.
     pub fn editing(&self, action: Action) -> bool {
         match action {
@@ -1215,6 +1286,9 @@ impl SLevelEditor {
         self.end_axis();
         self.blur();
         self.actor_search.open = action == Action::OutlinerHistory && !self.actor_search.open;
+        self.menu_pending = None;
+        self.menu_hover = None;
+        self.menu_opened.clear();
         let open = self.menu.take();
         let child = self.submenu.take();
         let anchor = self.menu_origin.take();
@@ -1330,11 +1404,7 @@ impl SLevelEditor {
             Action::SubMenu(n) => {
                 self.menu = open;
                 self.menu_origin = anchor;
-                self.submenu = if child == Some(n) {
-                    Self::menu_parent(n)
-                } else {
-                    Some(n)
-                };
+                self.summon(Some(n), Instant::now());
             }
             Action::Menu(n) => {
                 self.menu = Some(n).filter(|v| Some(*v) != open);

@@ -1164,6 +1164,7 @@ impl SLevelEditor {
     /// Route drop-down choices through the same editor command handlers.
     pub(super) fn popup(&self, ui: &mut Canvas, n: usize) {
         let nested = self.menu != Some(n);
+        ui.begin_menu(nested.then_some(Action::SubMenu(n)));
         let anchor = if nested {
             ui.anchor(Action::SubMenu(n))
         } else {

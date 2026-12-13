@@ -26,8 +26,55 @@ fn camera_entry(editor: &mut SLevelEditor, action: Action) -> Result<(), String>
     .map_err(|e| format!("Click camera entry: {e}"))
 }
 
+/// Cross a sibling on the way to a submenu, then leave the pointer on that sibling.
+fn hover_sprites() -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let mut editor = SLevelEditor::new("Hover".into());
+    editor.execute(Action::Menu(8));
+    let origin = Point { x: 0, y: 0 };
+    let root = editor.paint(1920, 1080, origin);
+    let sprites = root
+        .anchor(Action::SubMenu(32))
+        .ok_or("Missing sprites row")?
+        .min;
+    let sibling = root
+        .anchor(Action::Vignette)
+        .ok_or("Missing vignette row")?
+        .min;
+    let start = Instant::now();
+    let time = |ms| start + Duration::from_millis(ms);
+    editor.hover_menu(&root, sprites, 0, start);
+    let open = editor.paint(1920, 1080, sprites);
+    let child = open
+        .anchor(Action::AllSprites(true))
+        .ok_or("Hover did not open sprites")?
+        .min;
+    editor.hover_menu(&open, sibling, 1, time(501));
+    assert!(editor.tick_menu(time(1000)));
+    editor.hover_menu(&open, child, 1, time(1000));
+    assert!(!editor.tick_menu(time(1001)));
+    assert!(
+        editor
+            .paint(1920, 1080, child)
+            .anchor(Action::AllSprites(true))
+            .is_some()
+    );
+    editor.hover_menu(&open, sibling, 0, time(1100));
+    editor.hover_menu(&open, sibling, -1, time(1400));
+    assert!(editor.tick_menu(time(1599)));
+    assert!(!editor.tick_menu(time(1600)));
+    assert!(
+        editor
+            .paint(1920, 1080, sibling)
+            .anchor(Action::AllSprites(true))
+            .is_none()
+    );
+    Ok(())
+}
+
 /// Exercise all seven view commands and the matching pixel and world coordinates.
 pub fn run() -> Result<(), String> {
+    hover_sprites().map_err(|e| format!("Hover sprites: {e}"))?;
     flight().map_err(|e| format!("Camera navigation failed: {e}"))?;
     saved_pose().map_err(|e| format!("Saved viewport failed: {e}"))?;
     for value in 0..=255u8 {

@@ -372,11 +372,12 @@ impl EditorWindow {
         match event {
             Event::Paint => {
                 let moving = self.update_flight();
+                let pending = self.editor.tick_menu(std::time::Instant::now());
                 let keep = self
                     .render(window, options)
                     .map_err(|e| format!("Viewport repaint failed: {e}"))?;
                 if keep
-                    && (moving || (self.editor.realtime() && window.focused()))
+                    && (moving || pending || (self.editor.realtime() && window.focused()))
                     && window
                         .size()
                         .map_err(|e| format!("Check viewport visibility: {e}"))?
@@ -632,6 +633,13 @@ impl EditorWindow {
                     if self.dragging {
                         self.editor.orbit(dx, dy);
                     }
+                } else {
+                    self.editor.hover_menu(
+                        &self.canvas,
+                        Point { x, y },
+                        dx,
+                        std::time::Instant::now(),
+                    );
                 }
                 self.pointer = Point { x, y };
             }

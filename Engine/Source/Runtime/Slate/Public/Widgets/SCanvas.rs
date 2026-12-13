@@ -76,7 +76,16 @@ struct FSpriteHitProxy {
     source: std::sync::Arc<slate_core::FObjectThumbnail>,
 }
 
+struct MenuRow<A> {
+    hits: std::ops::Range<usize>,
+    owner: Option<A>,
+    child: Option<A>,
+    panel_x: i32,
+}
+
 pub struct SCanvas<A> {
+    menu_owner: Option<A>,
+    menu_rows: Vec<MenuRow<A>>,
     pub draw: FSlateWindowElementList,
     pub pointer: Point,
     pub transform: slate_core::FSlateLayoutTransform,
@@ -93,6 +102,8 @@ impl<A: Copy> SCanvas<A> {
             pointer,
             transform: slate_core::FSlateLayoutTransform::IDENTITY,
             hits: Vec::new(),
+            menu_owner: None,
+            menu_rows: Vec::new(),
             sprites: Vec::new(),
             edit_runs: Vec::new(),
         }
@@ -147,6 +158,47 @@ impl<A: Copy> SCanvas<A> {
             .rev()
             .find(|(r, _)| r.contains(point))
             .map(|(r, _)| *r)
+    }
+
+    /// Associate subsequent menu entries with the command that opened their popup.
+    pub fn begin_menu(&mut self, owner: Option<A>) {
+        self.menu_owner = owner;
+    }
+
+    /// Keep split action and arrow hits in a single hover region.
+    fn menu_row(&mut self, start: usize, child: Option<A>) {
+        if start < self.hits.len() {
+            self.menu_rows.push(MenuRow {
+                hits: start..self.hits.len(),
+                owner: self.menu_owner,
+                child,
+                panel_x: self.draw.clip.min.x,
+            });
+        }
+    }
+
+    /// Resolve a row through the topmost hit so overlapping popups occlude their parents.
+    pub fn menu_entry(&self, point: Point) -> Option<(Option<A>, A, Option<A>)> {
+        let index = self
+            .hits
+            .iter()
+            .rposition(|(rect, _)| rect.contains(point))?;
+        let row = self
+            .menu_rows
+            .iter()
+            .find(|row| row.hits.contains(&index))?;
+        Some((row.owner, self.hits[row.hits.end - 1].1, row.child))
+    }
+
+    /// Locate a child popup after edge-aware placement.
+    pub fn menu_left(&self, owner: A) -> Option<i32>
+    where
+        A: PartialEq,
+    {
+        self.menu_rows
+            .iter()
+            .find(|row| row.owner == Some(owner))
+            .map(|row| row.panel_x)
     }
 
     /// Register the visible part of a widget.

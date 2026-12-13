@@ -52,6 +52,50 @@ impl SSplitter {
     pub fn child_space(length: i32) -> i32 {
         (length - Self::HANDLE_SIZE).max(0)
     }
+    /// Keep the adjacent divider fixed when dragging against a child's minimum size.
+    pub fn resize_three(length: i32, edges: [f32; 2], handle: usize, delta: i32) -> [f32; 2] {
+        let space = Self::child_space(Self::child_space(length));
+        if space == 0 || delta == 0 {
+            return edges;
+        }
+        let min = 20.min(space / 3);
+        let mut cuts = Self::cuts(space, edges);
+        if handle == 0 {
+            cuts[0] = cuts[0].saturating_add(delta).clamp(min, cuts[1] - min);
+        } else {
+            cuts[1] = cuts[1]
+                .saturating_add(delta)
+                .clamp(cuts[0] + min, space - min);
+        }
+        cuts.map(|x| x as f32 / space as f32)
+    }
+
+    /// Snap both cumulative boundaries once for layout and drag calculations.
+    fn cuts(space: i32, edges: [f32; 2]) -> [i32; 2] {
+        let min = 20.min(space / 3);
+        let first = ((edges[0] * space as f32).round() as i32).clamp(min, space - 2 * min);
+        let last = ((edges[1] * space as f32).round() as i32).clamp(first + min, space - min);
+        [first, last]
+    }
+
+    /// Resolve three fixed-position slots from their two cumulative boundaries.
+    pub fn arrange_three(
+        area: Rect,
+        axis: EOrientation,
+        edges: [f32; 2],
+    ) -> ([Rect; 3], [Rect; 2]) {
+        let length = if axis == EOrientation::Horizontal {
+            area.width()
+        } else {
+            area.height()
+        };
+        let space = Self::child_space(Self::child_space(length));
+        let [first, last] = Self::cuts(space, edges);
+        let a = Self::arrange(area, axis, first, [0, 0]);
+        let b = Self::arrange(a.second, axis, last - first, [0, 0]);
+        ([a.first, b.first, b.second], [a.handle, b.handle])
+    }
+
     /// Divide a parent along its local axis, keeping both child extents non-negative.
     pub fn arrange(r: Rect, axis: EOrientation, preferred: i32, min: [i32; 2]) -> Self {
         let horizontal = axis == EOrientation::Horizontal;

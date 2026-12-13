@@ -1214,7 +1214,13 @@ impl SLevelEditor {
                 ),
                 (
                     label("FourPaneConfigHeader", "Four Panes"),
-                    toolbar(&[(Config::FourPanes2x2, Icon::FourPanes2x2)]),
+                    toolbar(&[
+                        (Config::FourPanes2x2, Icon::FourPanes2x2),
+                        (Config::FourPanesLeft, Icon::FourPanesLeft),
+                        (Config::FourPanesRight, Icon::FourPanesRight),
+                        (Config::FourPanesTop, Icon::FourPanesTop),
+                        (Config::FourPanesBottom, Icon::FourPanesBottom),
+                    ]),
                 ),
             ];
             let mut entries = vec![

@@ -41,6 +41,26 @@ impl FAppStyle {
                 37,
             ),
             (
+                "LevelViewport.ViewportConfig_FourPanesLeft",
+                "Editor/Slate/Starship/ViewportLayout/Layouts4PanesLeft.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_FourPanesRight",
+                "Editor/Slate/Starship/ViewportLayout/Layouts4PanesRight.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_FourPanesTop",
+                "Editor/Slate/Starship/ViewportLayout/Layouts4PanesTop.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_FourPanesBottom",
+                "Editor/Slate/Starship/ViewportLayout/Layouts4PanesBottom.svg",
+                37,
+            ),
+            (
                 "LevelViewport.ViewportConfig_FourPanes2x2",
                 "Editor/Slate/Starship/ViewportLayout/Layouts4Panes.svg",
                 37,

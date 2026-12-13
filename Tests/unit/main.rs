@@ -109,6 +109,40 @@ fn toolbar_geometry() {
     assert_eq!(render(102).at(point(77)), None);
 }
 
+/// Check the fixed-position splitter when a neighboring child reaches minimum size.
+fn stacked_geometry() {
+    use slate::{EOrientation, SSplitter};
+    use slate_core::Rect;
+    let rect = Rect::new(10, 20, 320, 200);
+    let (cells, handles) = SSplitter::arrange_three(rect, EOrientation::Horizontal, [0.25, 0.75]);
+    assert_eq!(cells.map(|r| r.width()), [75, 150, 75]);
+    let (resized, after) = SSplitter::arrange_three(
+        rect,
+        EOrientation::Horizontal,
+        SSplitter::resize_three(rect.width(), [0.25, 0.75], 0, i32::MAX),
+    );
+    assert_eq!(resized[1].width(), 20);
+    assert_eq!(handles[1], after[1]);
+    let moved = SSplitter::resize_three(rect.width(), [0.25, 0.75], 1, i32::MIN);
+    let (cells, after) = SSplitter::arrange_three(rect, EOrientation::Horizontal, moved);
+    assert_eq!(cells[1].width(), 20);
+    assert_eq!(handles[0], after[0]);
+    for height in 0..75 {
+        let (cells, handles) = SSplitter::arrange_three(
+            Rect::new(0, 0, 100, height),
+            EOrientation::Vertical,
+            [0., 1.],
+        );
+        let mut y = 0;
+        for r in [cells[0], handles[0], cells[1], handles[1], cells[2]] {
+            assert_eq!(r.min.y, y);
+            assert!(r.height() >= 0);
+            y = r.max.y;
+        }
+        assert_eq!(y, height);
+    }
+}
+
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
     let parse = |args: &str| {
@@ -119,6 +153,7 @@ pub fn run() -> Result<(), String> {
                 .collect::<Vec<_>>(),
         )
     };
+    check("stacked splitter", stacked_geometry).map_err(|e| format!("Stacked splitter: {e}"))?;
     check("toolbar geometry", toolbar_geometry)
         .map_err(|e| format!("Toolbar layout failed: {e}"))?;
     check("natural comparison", || {

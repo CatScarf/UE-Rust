@@ -299,15 +299,19 @@ fn scale_preference() -> Result<(), String> {
                 assert_eq!(restored[1].rect, changed);
                 assert_eq!(restored[1].forward, [0., 0., 1.]);
             }
-            for (layout, horizontal, first) in [
-                (Layout::ThreePanesLeft, true, true),
-                (Layout::ThreePanesRight, true, false),
-                (Layout::ThreePanesTop, false, true),
-                (Layout::ThreePanesBottom, false, false),
+            for (layout, horizontal, first, count) in [
+                (Layout::ThreePanesLeft, true, true, 3),
+                (Layout::FourPanesLeft, true, true, 4),
+                (Layout::ThreePanesRight, true, false, 3),
+                (Layout::FourPanesRight, true, false, 4),
+                (Layout::ThreePanesTop, false, true, 3),
+                (Layout::FourPanesTop, false, true, 4),
+                (Layout::ThreePanesBottom, false, false, 3),
+                (Layout::FourPanesBottom, false, false, 4),
             ] {
                 editor.execute(Action::ViewportConfig(layout));
                 let views = editor.views(1280, 720);
-                assert_eq!(views.len(), 3);
+                assert_eq!(views.len(), count);
                 let [large, a, b] = [views[0].rect, views[1].rect, views[2].rect];
                 assert!(!views[0].parallel && views[1].parallel && views[2].parallel);
                 if horizontal {
@@ -317,8 +321,9 @@ fn scale_preference() -> Result<(), String> {
                     assert_eq!(large.min.y < a.min.y, first);
                     assert!(a.max.x < b.min.x && large.width() > a.width());
                 }
-                let frame = editor.paint(1280, 720, bounds.min);
-                for axis in 0..2 {
+                for axis in 0..count - 1 {
+                    let frame = editor.paint(1280, 720, bounds.min);
+                    let fixed = frame.anchor(Action::Resize(5));
                     let drag = Action::Resize(3 + axis);
                     let start = frame
                         .anchor(drag)
@@ -332,6 +337,10 @@ fn scale_preference() -> Result<(), String> {
                             y: start.y + 31,
                         },
                     );
+                    if count == 4 && axis == usize::from(horizontal) {
+                        let after = editor.paint(1280, 720, bounds.min);
+                        assert_eq!(fixed, after.anchor(Action::Resize(5)));
+                    }
                 }
                 let changed = editor.views(1280, 720);
                 assert_ne!(changed[1].rect, a);

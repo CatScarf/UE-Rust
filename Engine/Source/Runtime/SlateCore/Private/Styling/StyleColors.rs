@@ -7,6 +7,7 @@ impl FStyleColors {
     pub const PANEL: Color = 0x242424;
     pub const HEADER: Color = 0x2f2f2f;
     pub const RECESSED: Color = 0x1a1a1a;
+    pub const INPUT_OUTLINE: Color = 0x383838;
     pub const INPUT: Color = 0x0f0f0f;
     pub const DROPDOWN: Color = 0x383838;
     pub const OUTLINE: Color = 0x4c4c4c;

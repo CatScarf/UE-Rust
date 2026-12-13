@@ -234,7 +234,11 @@ impl FAppStyle {
                 "Slate/Starship/Common/lock-unlocked.svg",
                 16,
             ),
-            ("Icons.Save", "Slate/Starship/Common/save.svg", 16),
+            (
+                "Icons.Save",
+                "Editor/Slate/Starship/Common/SaveCurrent.svg",
+                16,
+            ),
             (
                 "Icons.BrowseContent",
                 "Editor/Slate/Starship/Common/BrowseContent.svg",
@@ -244,6 +248,11 @@ impl FAppStyle {
                 "LevelEditor.CreateBlankBlueprintClass",
                 "Editor/Slate/Starship/MainToolbar/blueprints.svg",
                 20,
+            ),
+            (
+                "MovieRenderPipeline.QuickRender.Icon.CurrentSequenceMode",
+                "Plugins/MovieScene/MovieRenderPipeline/Content/Icons/CurrentSequenceMode_16.svg",
+                16,
             ),
             (
                 "LevelEditor.OpenCinematic",

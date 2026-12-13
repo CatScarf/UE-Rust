@@ -21,6 +21,14 @@ fn toolbar_geometry() {
     use slate::{EToolBarBlock as B, FToolBarStyle, Icon, SCanvas, SMultiBoxWidget};
     use slate_core::{FSlateLayoutTransform, Point, Rect};
     let mut bar = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
+    let mut combos = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
+    combos.button(Some(Icon::Blueprint), "", Some(1), true, false);
+    assert_eq!(combos.compute_desired_size().x, 8 + 16 + 20 + 1 + 16 + 2);
+    combos.styled_button(B::Mode, Some(Icon::SelectMode), "", Some(2), true, false);
+    assert_eq!(
+        combos.compute_desired_size().x,
+        8 + 55 + 20 + 16 + 16 + 2 + 16 + 2
+    );
     bar.styled_button(B::Start, Some(Icon::Play), "", Some(1), false, false);
     bar.styled_button(B::Middle, Some(Icon::Stop), "", None, false, false);
     bar.styled_button(B::EndSettings, Some(Icon::More), "", Some(2), false, false);

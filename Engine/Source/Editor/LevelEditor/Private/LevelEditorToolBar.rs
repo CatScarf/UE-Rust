@@ -255,21 +255,15 @@ impl SLevelEditor {
             false,
         );
         bar.divider(false);
-        bar.button(
-            Some(Icon::PlaceActors),
-            "",
-            Some(Action::Menu(11)),
-            true,
-            false,
-        );
+        bar.button(Some(Icon::PlaceActors), "", None, true, false);
         bar.button(Some(Icon::Blueprint), "", None, true, false);
         bar.button(Some(Icon::Cinematic), "", None, true, false);
-        bar.button(Some(Icon::Panels), "", Some(Action::Menu(12)), true, false);
+        bar.button(Some(Icon::QuickRender), "", None, false, false);
         bar.styled_button(
             slate::EToolBarBlock::Settings,
             Some(Icon::More),
             "",
-            Some(Action::Menu(9)),
+            None,
             false,
             false,
         );

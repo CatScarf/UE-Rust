@@ -32,7 +32,7 @@ impl FToolBarStyle {
         background: FMargin::symmetric(4, 6),
         button: FMargin::symmetric(8, 4),
         slot: FMargin::symmetric(4, 0),
-        arrow: 11,
+        arrow: 16,
         separator: 2,
         separator_padding: FMargin::symmetric(4, -5),
         viewport: false,
@@ -48,6 +48,21 @@ impl FToolBarStyle {
         viewport: true,
     };
 
+    /// Account for the standard combo style and its slim toolbar override.
+    fn arrow_padding(self, kind: EToolBarBlock) -> FMargin {
+        if self.viewport {
+            FMargin::default()
+        } else if kind == EToolBarBlock::Mode {
+            FMargin::symmetric(2, 2)
+        } else {
+            FMargin {
+                left: 1,
+                right: 2,
+                ..FMargin::default()
+            }
+        }
+    }
+
     /// Reserve the natural row height before individual commands are populated.
     pub fn row_height(self) -> i32 {
         self.icon
@@ -62,7 +77,7 @@ impl FToolBarStyle {
         use EToolBarBlock as B;
         let zero = FMargin::default();
         match kind {
-            B::Mode => (self.button, FMargin::symmetric(10, 0), 16, 16),
+            B::Mode => (FMargin::symmetric(8, 1), FMargin::symmetric(10, 0), 16, 16),
             B::Start => (
                 FMargin {
                     right: 6,
@@ -184,7 +199,8 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 .map_or(0, |m| m.0);
         }
         if menu {
-            width += self.style.arrow;
+            let margin = self.style.arrow_padding(kind);
+            width += self.style.arrow + margin.left + margin.right;
         }
         let mut slot = Slot::auto(
             width + padding.left + padding.right,
@@ -273,8 +289,6 @@ impl<A: Copy> SMultiBoxWidget<A> {
             {
                 let color = if hovered {
                     Style::HOVER
-                } else if block.kind == B::Mode {
-                    Style::INPUT
                 } else {
                     Style::DROPDOWN
                 };
@@ -285,7 +299,21 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 if matches!(block.kind, B::Middle | B::EndSettings) {
                     background.min.x -= 4;
                 }
-                ui.draw.rounded(background, color, 4);
+                if block.kind == B::Mode {
+                    ui.draw.rounded(
+                        background,
+                        if hovered {
+                            Style::HOVER
+                        } else {
+                            Style::INPUT_OUTLINE
+                        },
+                        4,
+                    );
+                    ui.draw
+                        .rounded(FMargin::symmetric(1, 1).inset(background), Style::INPUT, 3);
+                } else {
+                    ui.draw.rounded(background, color, 4);
+                }
             }
             let fg = if block.action.is_none() {
                 MUTED
@@ -315,19 +343,20 @@ impl<A: Copy> SMultiBoxWidget<A> {
             }
             let mut end = rect.max.x;
             if block.menu {
-                end -= block.padding.right;
+                let pad = self.style.arrow_padding(block.kind);
+                end -= block.padding.right + pad.right;
                 let small = self.style.viewport;
                 ui.icon(
-                    end - if small { 3 } else { 6 },
+                    end - if small { 3 } else { self.style.arrow / 2 },
                     center,
                     if small {
                         Icon::SmallChevron
                     } else {
-                        Icon::Chevron
+                        Icon::ComboArrow
                     },
                     fg,
                 );
-                end -= self.style.arrow;
+                end -= self.style.arrow + pad.left;
             }
             if !block.label.is_empty() {
                 ui.label(

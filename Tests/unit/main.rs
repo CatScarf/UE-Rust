@@ -1,5 +1,6 @@
 mod collision;
 mod compression;
+mod culling;
 mod light;
 mod localization;
 mod material;
@@ -335,6 +336,7 @@ pub fn run() -> Result<(), String> {
     check("localization", localization::run).map_err(|e| format!("Localization failed: {e}"))?;
     check("editor bulk", compression::bulk).map_err(|e| format!("Editor bulk: {e}"))?;
     check("entropy", compression::entropy).map_err(|e| format!("Entropy: {e}"))?;
+    check("ray instance masks", culling::run).map_err(|e| format!("Instance culling: {e}"))?;
     check("mesh hierarchy", compression::hierarchy).map_err(|e| format!("Hierarchy: {e}"))?;
     check("compressed payload", mesh::compressed).map_err(|e| format!("Compressed buffer: {e}"))?;
     check("material parameters", material::parameters)

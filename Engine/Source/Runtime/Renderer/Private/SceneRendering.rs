@@ -1,3 +1,5 @@
+#[path = "RayTracing/RayTracingInstanceCulling.rs"]
+pub mod ray_tracing_instance_culling;
 #[path = "SkyAtmosphereRendering.rs"]
 mod sky_atmosphere;
 use render_core::{FShaderParameters, vertex::FVertexFactory};
@@ -20,8 +22,9 @@ impl FSceneRenderer {
     fn parameters(
         view: &FSceneView,
         world: &UWorld,
-        width: u32,
+        size: (u32, u32),
     ) -> Result<FShaderParameters, String> {
+        let width = size.0;
         let mut data = FShaderParameters::default();
         data.push(
             view.origin,
@@ -79,7 +82,15 @@ impl FSceneRenderer {
         ) * 9;
         let film = view.post_process.film_table();
         let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
+        let candidates: Vec<_> = visible.clone().map(|(_, actor)| actor).collect();
+        let bins = ray_tracing_instance_culling::FRayTracingInstanceCulling::build(
+            view,
+            size,
+            &candidates,
+            lights,
+        );
         let mut offset = film.len()
+            + bins.row_count()
             + usize::from(draw_grid) * 3
             + sh_rows
             + fog_rows
@@ -271,6 +282,7 @@ impl FSceneRenderer {
             }
             offset += rows;
         }
+        bins.upload(&mut data);
         for (start, program) in ordered {
             let count = program.instructions.len();
             if count > 64 || program.color >= count {
@@ -354,7 +366,7 @@ impl FSceneRenderer {
     ) -> Result<Option<Vec<u8>>, String> {
         let begin = std::time::Instant::now();
         let (width, height) = size;
-        let params = Self::parameters(view, world, width)
+        let params = Self::parameters(view, world, size)
             .map_err(|e| format!("Scene upload preparation failed: {e}"))?;
         let bytes = params.bytes();
         timings.scene = begin.elapsed();

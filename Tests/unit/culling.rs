@@ -1,0 +1,60 @@
+use renderer::ray_tracing_instance_culling::FRayTracingInstanceCulling;
+use ue_engine::{AActor, FSceneView, directional_light::UDirectionalLightComponent};
+
+/// Read packed mask words exactly as the ray shader addresses them.
+fn masks(view: &FSceneView, actors: &[&AActor], lights: &[UDirectionalLightComponent]) -> Vec<u32> {
+    let bins = FRayTracingInstanceCulling::build(view, (64, 32), actors, lights);
+    let mut data = render_core::FShaderParameters::default();
+    bins.upload(&mut data);
+    assert_eq!(bins.row_count() * 16, data.bytes().len());
+    data.bytes()[16..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| u32::from_le_bytes(*v))
+        .collect()
+}
+
+/// Cover disjoint tiles, a box crossing the eye, packed word boundaries and reverse shadows.
+pub fn run() {
+    let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 64, 32), 0., 0., 1.);
+    view.origin = [0.; 3];
+    view.center = [32., 16.];
+    view.focal = 32.;
+    let actor = |x, y| AActor {
+        label: String::new(),
+        location: [x, y, 0.],
+        size: [2.; 3],
+        visible: true,
+    };
+    let left = actor(-16., 32.);
+    let right = actor(16., 32.);
+    let crossing = actor(0., 0.);
+    let rear = actor(0., -10.);
+    let mut all = [&rear; 129];
+    all[0] = &left;
+    all[31] = &right;
+    all[32] = &crossing;
+    all[127] = &left;
+    all[128] = &right;
+    let bits = masks(&view, &all, &[]);
+    assert_eq!(
+        bits,
+        [1, 1, 0, 1 << 31, 0, 0, 0, 0, 1 << 31, 1, 0, 0, 1, 0, 0, 0]
+    );
+    let Ok(mut light) = UDirectionalLightComponent::from_fields(
+        &[],
+        0,
+        ue_core::transform::FQuat::from_rotator([0.; 3]),
+    ) else {
+        panic!("Default directional light failed")
+    };
+    light.direction = [1., 0., 0.];
+    light.cast_shadows = true;
+    let bits = masks(&view, &[&left, &right], &[light]);
+    assert_eq!(bits[8], 2);
+    assert_eq!(bits[12], 0);
+    view.parallel = true;
+    view.focal = 1.;
+    assert_eq!(masks(&view, &[&rear], &[]), [1, 0, 0, 0, 1, 0, 0, 0]);
+}

@@ -137,6 +137,21 @@ float3 HeightFog(float3 color,uint fog,float z,float depth)
     return lerp(color,scatter.rgb,opacity);
 }
 
+// Consume candidates in instance order, including the unbinned fallback.
+uint NextInstance(uint base, uint chunks, uint count, inout uint word, inout uint bits)
+{
+    if(chunks==0) return word++;
+    [loop] while(bits==0)
+    {
+        if(word>=chunks*4) return count;
+        bits=asuint(Scene[base+(word>>2)][word&3]);
+        word++;
+    }
+    uint index=(word-1)*32+firstbitlow(bits);
+    bits&=bits-1;
+    return index;
+}
+
 // Shade the closest hit and trace secondary directional shadow rays.
 float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
 {
@@ -175,8 +190,16 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
     uint face = 0;
     float3 faceNormal = 0;
     float2 uv = 0;
-    for(uint i=first; i<end; i+=5)
+    uint count=(uint)Scene[4].x;
+    uint4 bins=(uint4)Scene[end];
+    uint2 tile=(uint2)pixel/bins.w;
+    uint primary=end+1+(tile.y*bins.x+tile.x)*bins.z;
+    uint word=0,bits=0;
+    [loop] while(true)
     {
+        uint index=NextInstance(primary,bins.z,count,word,bits);
+        if(index>=count) break;
+        uint i=first+5*index;
         float3 candidate;
         float2 texcoord;
         uint primitive;
@@ -253,8 +276,15 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
             float3 inverse=(step(0.0,sun)*2-1)/max(abs(sun),1e-7);
             if(Scene[k].w>0)
             {
-                for(uint j=first;j<end;j+=5)
+                uint receiver=(hit-first)/5;
+                uint group=bins.y+((k-lights)/2)*count+receiver;
+                uint shadow=end+1+group*bins.z;
+                uint offsetWord=0,casters=0;
+                [loop] while(true)
                 {
+                    uint candidate=NextInstance(shadow,bins.z,count,offsetWord,casters);
+                    if(candidate>=count) break;
+                    uint j=first+5*candidate;
                     if(j==hit)continue;
                     if(Occluded(p+normal*0.025,sun,inverse,j))
                     {

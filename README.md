@@ -4,6 +4,14 @@ A Rust rewrite of **Unreal Engine 6 (latest `ue6-main` development branch)** tar
 
 For architecture rules, build/test/launch workflows, coding standards, and contribution guidelines, see [AGENTS.md](AGENTS.md). Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
 
+## Run
+
+Requires Windows x64 (D3D12), Rust, and the Windows SDK:
+
+```bash
+cargo ubt launch editor
+```
+
 | Category | Module | Progress | Summary |
 | --- | --- | :---: | --- |
 | Build & Project Infrastructure | `UnrealBuildTool` (`ubt`) | 5.4% | Timed Release verification, linker detection, editor and runtime launch, visual diff and inspection |

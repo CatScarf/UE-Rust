@@ -103,6 +103,71 @@ impl FConfigFile {
         Ok(())
     }
 
+    /// Replace one serialized array member or append a unique addition without rewriting siblings.
+    pub fn update_array_entry(
+        &mut self,
+        section: &str,
+        key: &str,
+        original: Option<&str>,
+        value: &str,
+    ) -> Result<(), String> {
+        if value.contains(['\r', '\n', '\0'])
+            || key.is_empty()
+            || key.contains(['=', '\r', '\n', '\0'])
+        {
+            return Err("Invalid array entry".into());
+        }
+        let mut offset = 0;
+        let mut active = false;
+        let mut insert = None;
+        let mut target = None;
+        for raw in self.text.split_inclusive('\n') {
+            let line = raw.trim_start_matches('\u{feff}').trim();
+            if let Some(name) = line.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                active = name == section;
+            } else if active
+                && let Some((field, old)) = line.split_once('=')
+                && field
+                    .trim_end()
+                    .trim_start_matches(['+', '.'])
+                    .eq_ignore_ascii_case(key)
+                && original == Some(old.trim())
+            {
+                let start = offset + raw.find('=').ok_or("Missing array delimiter")? + 1;
+                target = Some(start..offset + raw.trim_end_matches(['\r', '\n']).len());
+            }
+            offset += raw.len();
+            if active {
+                insert = Some(offset);
+            }
+        }
+        if let Some(range) = target {
+            self.text.replace_range(range, value);
+        } else if original.is_some() {
+            return Err(format!("Missing array member {section}.{key}"));
+        } else {
+            if section.trim().is_empty() || section.contains(['[', ']', '\r', '\n', '\0']) {
+                return Err("Invalid array section".into());
+            }
+            let eol = if self.text.contains('\n') && !self.text.contains("\r\n") {
+                "\n"
+            } else {
+                "\r\n"
+            };
+            let at = insert.unwrap_or(self.text.len());
+            let mut line = String::new();
+            if at > 0 && !self.text[..at].ends_with(['\n', '\u{feff}']) {
+                line.push_str(eol);
+            }
+            if insert.is_none() {
+                line.push_str(&format!("[{section}]{eol}"));
+            }
+            line.push_str(&format!("+{key}={value}{eol}"));
+            self.text.insert_str(at, &line);
+        }
+        Ok(())
+    }
+
     /// Publish a complete settings layer using a sibling file on the same volume.
     pub fn save_settings(&self, path: &Path) -> Result<(), String> {
         let dir = path.parent().ok_or("Missing settings directory")?;

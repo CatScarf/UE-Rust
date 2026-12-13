@@ -358,6 +358,7 @@ impl SLevelEditor {
         {
             return Err(format!("No external actor descriptors for {target}"));
         }
+        self.restore_panes(&layers);
         Ok(())
     }
 
@@ -1096,6 +1097,7 @@ impl SLevelEditor {
             Action::DisableRealtimeOverride => self.remote_realtime_override = false,
             Action::GameView => self.camera.set_game_view(!self.camera.game_view),
             Action::Projection(view) => {
+                self.panes.changed[self.panes.active] = true;
                 if view != ELevelViewportType::Perspective {
                     self.camera.set_game_view(false);
                 }

@@ -192,6 +192,68 @@ fn scale_preference() -> Result<(), String> {
                 fs::read_to_string(&saved).map_err(|e| format!("Check unsupported layout: {e}"))?;
             assert_eq!(after, unsupported);
         }
+        {
+            use level_editor::ELevelViewportType as View;
+            use slate_core::{Point, Rect};
+            let bounds = Rect::new(0, 0, 1280, 720);
+            let section = "/Script/UnrealEd.LevelEditorViewportSettings";
+            let mut config = FConfigFile::default();
+            for (index, kind) in [(3, "LVT_OrthoXY"), (0, "LVT_OrthoNegativeYZ")] {
+                let entry = format!(
+                    "(ConfigName=\"FourPanes2x2.Viewport 1.Viewport{index}\",ConfigSettings=(ViewportType={kind},FOVAngle=87.0))"
+                );
+                config
+                    .update_array_entry(section, "PerInstanceSettings", None, &entry)
+                    .map_err(|e| format!("Seed pane settings: {e}"))?;
+            }
+            config
+                .save_settings(&path)
+                .map_err(|e| format!("Seed editor settings: {e}"))?;
+            let reopen = || -> Result<SLevelEditor, String> {
+                let mut editor = SLevelEditor::new("Layout".into());
+                editor
+                    .open_project(&project, None)
+                    .map_err(|e| format!("Reopen viewport project: {e}"))?;
+                Ok(editor)
+            };
+            let mut editor = reopen().map_err(|e| format!("Initial layout: {e}"))?;
+            editor.execute(Action::ToggleMaximize);
+            let top = editor.views(1280, 720)[1].rect;
+            let pos = Point {
+                x: top.max.x + 1,
+                y: top.min.y,
+            };
+            editor.begin_dock(bounds, pos, Action::Resize(3));
+            editor.end_dock(
+                bounds,
+                Point {
+                    x: pos.x + 91,
+                    ..pos
+                },
+            );
+            let width = editor.views(1280, 720)[1].rect.width();
+            editor
+                .save_layout()
+                .map_err(|e| format!("Save split: {e}"))?;
+            let mut editor = reopen().map_err(|e| format!("Restore split: {e}"))?;
+            let views = editor.views(1280, 720);
+            assert_eq!(views.len(), 4);
+            assert!((views[1].rect.width() - width).abs() <= 1);
+            editor.focus_viewport(bounds, views[1].rect.min);
+            editor.execute(Action::Projection(View::Bottom));
+            editor.execute(Action::ToggleMaximize);
+            editor
+                .save_layout()
+                .map_err(|e| format!("Save maximized bottom: {e}"))?;
+            let restored = reopen().map_err(|e| format!("Restore maximized pane: {e}"))?;
+            assert_eq!(restored.views(1280, 720).len(), 1);
+            assert_eq!(restored.view(1280, 720).forward, [0., 0., 1.]);
+            let file = FConfigFile::read(&path).map_err(|e| format!("Check saved panes: {e}"))?;
+            let entries = file.repeated(section, "PerInstanceSettings");
+            assert_eq!(entries.len(), 2);
+            assert!(entries.iter().all(|s| s.contains("FOVAngle=87.0")));
+            assert!(entries[1].contains("ViewportType=LVT_OrthoNegativeYZ"));
+        }
         for expected in [false, true] {
             let mut editor = SLevelEditor::new("ScaleLock".into());
             editor

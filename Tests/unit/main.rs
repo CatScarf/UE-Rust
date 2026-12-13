@@ -270,6 +270,13 @@ pub fn run() -> Result<(), String> {
         assert_eq!(settings.get_bool("S","Lock"),Some(false));
         assert_eq!(Ok(settings), FConfigFile::parse(b"[S]\r\nLock=False\r\nNew=True\r\n[Other]\r\nEnabled=True\r\n"));
         let Ok(mut layer) = FConfigFile::parse(b"\xef\xbb\xbf[S]\n;Note\nK=Yes") else {panic!("Layer parse failed")};
+        let Ok(mut array)=FConfigFile::parse(b"[S]\nA=a\n; retained\nA=b\n[Other]\nA=b\n") else {panic!("Array parse failed")};
+        assert!(array.update_array_entry("S","A",Some("b"),"c").is_ok());
+        assert!(array.update_array_entry("S","A",Some("b"),"d").is_err());
+        assert!(array.update_array_entry("S","A",None,"bad\nentry").is_err());
+        assert!(array.update_array_entry("S","A",None,"d").is_ok());
+        assert_eq!(array.repeated("S","A"),["a","c","d"]);
+        assert_eq!(Ok(array),FConfigFile::parse(b"[S]\nA=a\n; retained\nA=c\n+A=d\n[Other]\nA=b\n"));
         assert_eq!(layer.get_bool("S","K"),Some(true));
         assert!(layer.set_bool("S","Flag",true).is_ok());
         assert!(layer.set_bool("S","Bad\nKey",true).is_err());

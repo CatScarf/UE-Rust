@@ -33,7 +33,11 @@ impl SDockTab for Panel {
 pub(super) struct FEditorViewportLayout2x2 {
     pub split: bool,
     pub cameras: [super::Camera; 4],
-    active: usize,
+    pub active: usize,
+    pub changed: [bool; 4],
+    instances: [Option<String>; 4],
+    supported: bool,
+    dirty: bool,
     ratio: [f32; 2],
 }
 
@@ -52,6 +56,10 @@ impl Default for FEditorViewportLayout2x2 {
                 }
             }),
             active: 2,
+            changed: [false; 4],
+            instances: Default::default(),
+            supported: true,
+            dirty: false,
             ratio: [0.5; 2],
         }
     }
@@ -74,6 +82,7 @@ impl SLevelEditor {
         if self.project.is_none() {
             return;
         }
+        self.panes.dirty = true;
         self.panes.split = !self.panes.split;
         if self.panes.split {
             for camera in &mut self.panes.cameras {
@@ -124,6 +133,13 @@ impl SLevelEditor {
         if let Some(i) = split.panes.iter().position(|r| r.contains(p))
             && i != self.panes.active
         {
+            self.activate_pane(i);
+        }
+    }
+
+    /// Swap the current camera with the selected pane's stored client.
+    fn activate_pane(&mut self, i: usize) {
+        if i != self.panes.active {
             let old = self.panes.active;
             self.panes.cameras[i].widget = self.camera.widget;
             std::mem::swap(&mut self.camera, &mut self.panes.cameras[old]);
@@ -222,6 +238,223 @@ pub(super) struct Geometry {
     pub viewport: Rect,
     pub wells: [Rect; 3],
     handles: [Option<SSplitter>; 3],
+}
+
+impl FEditorViewportLayout2x2 {
+    const SECTION: &'static str = "SlateAdditionalLayoutConfig";
+    const ROOT: &'static str = "FourPanes2x2.Viewport 1";
+    const SETTINGS: &'static str = "/Script/UnrealEd.LevelEditorViewportSettings";
+    const INSTANCES: &'static str = "PerInstanceSettings";
+
+    /// Map the Slate column order to the editor's configuration indices.
+    fn name(index: usize) -> String {
+        format!("{}.Viewport{}", Self::ROOT, [3, 0, 1, 2][index])
+    }
+
+    /// Match only a named viewport in the current level editor tab.
+    fn instance<'a>(entries: &[&'a str], name: &str) -> Option<&'a str> {
+        entries.iter().copied().find(|entry| {
+            entry
+                .trim_start_matches('(')
+                .split(',')
+                .next()
+                .and_then(|part| part.trim().strip_prefix("ConfigName="))
+                .is_some_and(|id| id.trim_matches('"') == name)
+        })
+    }
+
+    /// Read a projection from the native config struct.
+    fn projection(entry: &str) -> Option<super::ELevelViewportType> {
+        use super::ELevelViewportType as View;
+        let value = entry
+            .split_once("ViewportType=")?
+            .1
+            .split([',', ')'])
+            .next()?
+            .trim();
+        match value {
+            "LVT_OrthoXY" | "LVT_OrthoTop" | "0" => Some(View::Top),
+            "LVT_OrthoXZ" | "LVT_OrthoLeft" | "1" => Some(View::Left),
+            "LVT_OrthoYZ" | "LVT_OrthoBack" | "2" => Some(View::Back),
+            "LVT_Perspective" | "3" => Some(View::Perspective),
+            "LVT_OrthoNegativeXY" | "LVT_OrthoBottom" | "5" => Some(View::Bottom),
+            "LVT_OrthoNegativeXZ" | "LVT_OrthoRight" | "6" => Some(View::Right),
+            "LVT_OrthoNegativeYZ" | "LVT_OrthoFront" | "7" => Some(View::Front),
+            _ => None,
+        }
+    }
+
+    /// Merge a changed projection into an existing per-instance structure.
+    fn write_projection(
+        &self,
+        file: &mut FConfigFile,
+        index: usize,
+        projection: super::ELevelViewportType,
+    ) -> Result<(), String> {
+        use super::ELevelViewportType as View;
+        let value = match projection {
+            View::Top => "LVT_OrthoXY",
+            View::Bottom => "LVT_OrthoNegativeXY",
+            View::Front => "LVT_OrthoNegativeYZ",
+            View::Back => "LVT_OrthoYZ",
+            View::Left => "LVT_OrthoXZ",
+            View::Right => "LVT_OrthoNegativeXZ",
+            View::Perspective => "LVT_Perspective",
+        };
+        let name = Self::name(index);
+        let current = Self::instance(&file.repeated(Self::SETTINGS, Self::INSTANCES), &name)
+            .map(str::to_owned);
+        let source = current.as_ref().or(self.instances[index].as_ref());
+        let updated = if let Some(source) = source {
+            if let Some((prefix, tail)) = source.split_once("ViewportType=") {
+                let stop = tail
+                    .find([',', ')'])
+                    .ok_or_else(|| format!("Unterminated projection for {name}"))?;
+                format!("{prefix}ViewportType={value}{}", &tail[stop..])
+            } else {
+                let (prefix, fields) = source
+                    .split_once("ConfigSettings=(")
+                    .ok_or_else(|| format!("Invalid viewport settings for {name}"))?;
+                let separator = if fields.starts_with(')') { "" } else { "," };
+                format!("{prefix}ConfigSettings=(ViewportType={value}{separator}{fields}")
+            }
+        } else {
+            format!("(ConfigName=\"{name}\",ConfigSettings=(ViewportType={value}))")
+        };
+        file.update_array_entry(
+            Self::SETTINGS,
+            Self::INSTANCES,
+            current.as_deref(),
+            &updated,
+        )
+        .map_err(|e| format!("Update {name}: {e}"))
+    }
+}
+
+impl SLevelEditor {
+    /// Restore the native splitter, maximize target and per-pane projection settings.
+    pub(super) fn restore_panes(&mut self, layers: &[FConfigFile]) {
+        use FEditorViewportLayout2x2 as Layout;
+        let setting = |key: &str| {
+            layers
+                .iter()
+                .rev()
+                .find_map(|f| f.values(Layout::SECTION, key).last().copied())
+        };
+        if setting("Viewport 1.LayoutType").is_some_and(|s| s != "FourPanes2x2") {
+            self.panes.supported = false;
+            return;
+        }
+        let key = |suffix: &str| format!("{}.{suffix}", Layout::ROOT);
+        if let Some(vector) = setting(&key("Percentages0")) {
+            for (axis, prefix) in ["X=", "Y="].into_iter().enumerate() {
+                if let Some(n) = vector
+                    .split_whitespace()
+                    .find_map(|v| v.strip_prefix(prefix))
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|n| (0.0..=1.0).contains(n))
+                {
+                    self.panes.ratio[axis] = n;
+                }
+            }
+        }
+        let mut entries = Vec::new();
+        for file in layers {
+            file.apply_array(Layout::SETTINGS, Layout::INSTANCES, &mut entries);
+        }
+        for i in 0..4 {
+            let entry = Layout::instance(&entries, &Layout::name(i));
+            self.panes.instances[i] = entry.map(str::to_owned);
+            if let Some(projection) = entry.and_then(Layout::projection) {
+                let camera = if i == self.panes.active {
+                    &mut self.camera
+                } else {
+                    &mut self.panes.cameras[i]
+                };
+                camera.projection = projection;
+                if projection != super::ELevelViewportType::Perspective {
+                    camera.mode = ue_engine::EViewModeIndex::Unlit;
+                    camera.frame = self.world.frame(None);
+                    camera.pose = None;
+                } else {
+                    camera.mode = ue_engine::EViewModeIndex::Lit;
+                    camera.pose = self.world.editor_views.get(3).copied().flatten();
+                }
+            }
+        }
+        let maximized = layers
+            .iter()
+            .rev()
+            .find_map(|f| f.get_bool(Layout::SECTION, &key("bIsMaximized")))
+            .unwrap_or(true);
+        self.toggle_maximize();
+        if maximized {
+            if let Some(name) = setting(&key("MaximizedViewport"))
+                && let Some(i) = (0..4).find(|&i| Layout::name(i) == name)
+            {
+                self.activate_pane(i);
+            }
+            self.panes.split = false;
+        }
+        self.panes.dirty = false;
+    }
+
+    /// Merge completed pane changes into the latest per-project user settings.
+    fn save_panes(&mut self) -> Result<(), String> {
+        use FEditorViewportLayout2x2 as Layout;
+        let Some(path) = &self.settings else {
+            return Ok(());
+        };
+        if !self.panes.supported || (!self.panes.dirty && !self.panes.changed.contains(&true)) {
+            return Ok(());
+        }
+        let mut file = FConfigFile::optional(path)
+            .map_err(|e| format!("Read viewport layout: {e}"))?
+            .unwrap_or_default();
+        if self.panes.dirty {
+            file.set_string(Layout::SECTION, "Viewport 1.LayoutType", "FourPanes2x2")
+                .map_err(|e| format!("Set layout type: {e}"))?;
+            let mut set = |suffix: &str, value: &str| {
+                file.set_string(
+                    Layout::SECTION,
+                    &format!("{}.{suffix}", Layout::ROOT),
+                    value,
+                )
+                .map_err(|e| format!("Set viewport {suffix}: {e}"))
+            };
+            set(
+                "bIsMaximized",
+                if self.panes.split { "False" } else { "True" },
+            )
+            .map_err(|e| format!("Save maximize flag: {e}"))?;
+            let name = Layout::name(self.panes.active);
+            set(
+                "MaximizedViewport",
+                if self.panes.split { "None" } else { &name },
+            )
+            .map_err(|e| format!("Save maximize target: {e}"))?;
+            let [x, y] = self.panes.ratio;
+            for (i, [w, h]) in [[x, y], [x, 1. - y], [1. - x, y], [1. - x, 1. - y]]
+                .into_iter()
+                .enumerate()
+            {
+                set(&format!("Percentages{i}"), &format!("X={w:.3} Y={h:.3}"))
+                    .map_err(|e| format!("Save pane {i}: {e}"))?;
+            }
+        }
+        for (i, &changed) in self.panes.changed.iter().enumerate() {
+            if changed {
+                self.panes
+                    .write_projection(&mut file, i, self.pane_camera(i).projection)
+                    .map_err(|e| format!("Save projection {i}: {e}"))?;
+            }
+        }
+        file.save_settings(path)
+            .map_err(|e| format!("Write viewport layout: {e}"))?;
+        self.panes.dirty = false;
+        self.panes.changed = [false; 4];
+        Ok(())
+    }
 }
 
 impl Geometry {
@@ -563,6 +796,8 @@ impl SLevelEditor {
 
     /// Flush changed layout state only after a completed editor gesture.
     pub fn save_layout(&mut self) -> Result<(), String> {
+        self.save_panes()
+            .map_err(|e| format!("Save viewport panes: {e}"))?;
         if !self.layout_dirty {
             return Ok(());
         }
@@ -648,7 +883,11 @@ impl SLevelEditor {
 
     /// Commit an accepted drop using the same geometry as its preview.
     pub fn end_dock(&mut self, b: Rect, p: Point) {
-        self.layout_dirty |= self.layout.gesture.is_some();
+        if matches!(self.layout.gesture, Some(Gesture::Quad(..))) {
+            self.panes.dirty = true;
+        } else {
+            self.layout_dirty |= self.layout.gesture.is_some();
+        }
         self.drag_dock(b, p);
         if let Some((tabs, _)) = self.layout.candidate(b.width(), b.height(), p) {
             self.layout.tabs = tabs;

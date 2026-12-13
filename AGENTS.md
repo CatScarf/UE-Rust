@@ -2,8 +2,13 @@
 
 This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `ue6-main` development branch)**. All contributors and autonomous agents working in this repository must follow these rules without exception.
 
-## 1. Mission & Parity Requirements
+## 1. Mission, Autonomy & Parity Requirements
 
+- **Cold-Start Continuity**: On starting or resuming work, read `README.md`, `docs/PARITY.md`, `docs/MAPPING.md`, `docs/ROADMAP.md`, and `git log -n 10` first so every round builds cleanly on existing architecture and conventions.
+- **Speed-First Autonomous Execution**:
+  - Prioritize fast, tangible progress over over-engineering or exhaustive upfront verification; ship compilable, runnable vertical slices quickly and iteratively deepen functionality and visual fidelity.
+  - Operate continuously round after round without pausing to wait for external prompts. Immediately plan and start the next round after each verified commit and push.
+  - Treat any external messages as mid-run guidance or course corrections, never as stopping milestones; stop only on unrecoverable external credential or hardware failures.
 - **Reference Baseline**: Unreal Engine 6 latest development branch (`ue6-main`).
 - **1:1 Structure & Naming Parity**: Replicate the UE 6 directory hierarchy, module boundaries, and core conceptual naming 1:1.
   - Structural adjustments are allowed when required by Rust/Cargo module or compilation constraints, or when splitting a large UE module into sub-crates to maintain fast compile times.
@@ -36,7 +41,7 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 
 - **Rust Replacement**: Replace UE build and automation tools (UBT, UHT, UAT) with Rust under `Engine/Source/Programs/UnrealBuildTool` (Cargo package `ubt`, `.cargo/config.toml` alias `ubt = "run --package ubt --"`).
 - **Unified Entry Point**: All compilation, testing, acceptance verification, visual diff, and Editor/Runtime launch workflows must run through `cargo ubt` (`build`, `test`, `verify`, `launch`, `codegen`, `visual-diff`) rather than ad-hoc scripts or direct binary invocation.
-- **Foundation First**: Stand up a minimal working `ubt` crate early so every subsequent build, test, acceptance check, and launch runs through `cargo ubt`.
+- **Continuous Maintenance**: Keep `ubt` fast, minimal, and up to date as new engine crates, shaders, codegen steps, and visual tests are added.
 
 ## 4. Coding Standards
 
@@ -70,7 +75,6 @@ This repository hosts **UE-Rust**, a Rust rewrite of **Unreal Engine 6 (latest `
 - **Artifact Hygiene**: Never commit build outputs, caches, or temporary files (`target/`, `Binaries/`, `Intermediate/`, `Saved/`, `DerivedDataCache/`, logs, crash dumps, temporary archives, or scratch probes). Update `.gitignore` whenever new generated artifact patterns appear.
 - **Large Files**: Files exceeding 1 MB are allowed when legitimately required by the project (such as reference textures, fonts, or visual baselines), while keeping generated and temporary artifacts excluded.
 - **20-Minute Commit Cadence**:
-  - Commit and push verified incremental progress roughly every 20 minutes during active development.
-  - Initial reference-environment setup and initial toolchain/baseline compilation are excluded from this cadence.
+  - Naturally commit and push verified incremental progress roughly every 20 minutes of active work without running a self-timer or polling loop. Immediately begin the next development round after pushing.
   - **Quality Gate**: Never commit broken builds, formatting errors, Clippy warnings, or failing tests just to meet the 20-minute window. Break large tasks into small, compilable, test-passing increments.
-  - Update `docs/PARITY.md` (and `docs/MAPPING.md` / `docs/DEVIATIONS.md` when applicable) alongside relevant commits, and update the progress table in `README.md` whenever module progress changes.
+  - Update `docs/PARITY.md` (and `docs/MAPPING.md` / `docs/DEVIATIONS.md` when applicable) alongside relevant commits. Whenever module progress changes, update the English 4-column progress table in `README.md` while keeping `README.md` concise (intro, link to `AGENTS.md`, and that single table with repeating category names left blank after the first row of each group).

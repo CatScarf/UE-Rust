@@ -47,6 +47,7 @@ pub use actor::AActor;
 
 #[derive(Default)]
 pub struct UWorld {
+    pub modified: bool,
     pub actors: Vec<AActor>,
     serial: usize,
     pub partition: Option<partition::UWorldPartition>,
@@ -209,6 +210,17 @@ impl UWorld {
         {
             actor.visible = visible;
         }
+    }
+
+    /// Return the transform pivot independently of the mesh bounds center.
+    pub fn pivot(&self, index: usize) -> [f32; 3] {
+        self.partition
+            .as_ref()
+            .and_then(|p| p.transforms.get(index))
+            .map_or_else(
+                || self.actors[index].location,
+                |t| t.translation.map(|x| x as f32),
+            )
     }
 
     /// Test whether a row has geometry that can be displayed and picked.

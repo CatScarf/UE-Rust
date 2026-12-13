@@ -104,7 +104,7 @@ impl<T: SDockTab> SDockingTabStack<T> {
             let hover = rect.contains(ui.pointer);
             ui.draw.set_clip(r);
             ui.hit(rect, press(tab));
-            ui.draw.fill(
+            ui.draw.rounded(
                 rect,
                 if active {
                     PANEL
@@ -113,23 +113,30 @@ impl<T: SDockTab> SDockingTabStack<T> {
                 } else {
                     0x1c1c1c
                 },
+                4,
             );
-            if active {
+            if active && self.tabs.iter().filter(|(_, shown)| *shown).count() > 1 {
                 ui.draw.fill(Rect::new(x, y, rect.max.x, y + 2), ACCENT);
             }
             let (icon, title) = tab.label();
             let mut label = Rect::new(x, y, x + width - 25, y + 30);
             label.clip(r);
             ui.draw.set_clip(label);
+            let tint = if active { FG } else { MUTED };
+            match icon {
+                "☷" => {
+                    for i in 0..3 {
+                        ui.draw.fill(
+                            Rect::new(x + 7, y + 6 + i * 5, x + 19 - i * 2, y + 9 + i * 5),
+                            tint,
+                        );
+                    }
+                }
+                "☰" => ui.icon(x + 13, y + 13, crate::Icon::Pencil, tint),
+                _ => ui.draw.text(x + 9, y + 20, icon, 14, tint),
+            }
             ui.draw
-                .text(x + 9, y + 20, icon, 14, if active { FG } else { MUTED });
-            ui.draw.text(
-                x + 30,
-                y + 20,
-                title,
-                14,
-                if active { 0xeeeeee } else { FG },
-            );
+                .text(x + 30, y + 20, title, 14, if active { FG } else { MUTED });
             ui.draw.set_clip(r);
             if active || hover {
                 ui.button(

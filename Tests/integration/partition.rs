@@ -114,16 +114,24 @@ pub fn run() -> Result<(), String> {
     editor.execute(Action::Asset(0));
     assert_eq!(editor.world.actors.len(), 1);
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
-    let button = ue_core::FIntPoint { x: 225, y: 122 };
     for (x, action) in [
-        (258, Action::Collision),
-        (293, Action::SourceMesh),
-        (385, Action::Menu(11)),
+        (69, Action::Widget(level_editor::EWidgetMode::Select)),
+        (93, Action::Widget(level_editor::EWidgetMode::Translate)),
+        (117, Action::Widget(level_editor::EWidgetMode::Rotate)),
+        (141, Action::Widget(level_editor::EWidgetMode::Scale)),
+        (329, Action::Snap(0)),
+        (352, Action::Menu(17)),
+        (384, Action::Snap(1)),
     ] {
         let p = ue_core::FIntPoint { x, y: 122 };
-        assert!(editor.paint(1920, 1080, p).at(p) == Some(action));
+        assert!(
+            editor.paint(1920, 1080, p).at(p) == Some(action),
+            "Missing viewport action at {x}"
+        );
     }
-    assert!(editor.paint(1920, 1080, button).at(button) == Some(Action::SwitchBounds));
+    editor.execute(Action::Menu(11));
+    let p = ue_core::FIntPoint { x: 300, y: 139 };
+    assert!(editor.paint(1920, 1080, p).at(p) == Some(Action::SwitchBounds));
     editor.execute(Action::SwitchBounds);
     assert_eq!(editor.world.actors[0].location, [100., 200., 60.]);
     editor.execute(Action::SwitchBounds);
@@ -247,6 +255,21 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .project([100., 200., 10.])
         .ok_or("Parallel mesh center hidden")?;
     assert_eq!(top.pick(&editor.world, pixel), Some(0));
+    editor.execute(Action::Select(0));
+    let dx = (top.focal * 20.).round() as i32;
+    editor.begin_axis();
+    editor.drag_axis(1920, 1080, 1, dx, 0);
+    assert_eq!(editor.world.actors[0].location, [100., 220., 10.]);
+    assert!(editor.world.modified);
+    let moved = top.project([100., 220., 10.]).ok_or("Moved mesh hidden")?;
+    assert_eq!(top.pick(&editor.world, moved), Some(0));
+    editor.drag_axis(1920, 1080, 1, -dx, 0);
+    let size = editor.world.actors[0].size;
+    editor.execute(Action::Widget(level_editor::EWidgetMode::Scale));
+    editor.begin_axis();
+    editor.drag_axis(1920, 1080, 1, 25, 0);
+    assert!(editor.world.actors[0].size[1] > size[1]);
+    editor.drag_axis(1920, 1080, 1, -25, 0);
     editor.execute(Action::Collision);
     assert!(editor.world.geometry.is_none());
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
@@ -312,7 +335,7 @@ fn folders() -> Result<(), String> {
     let hit = |e: &SLevelEditor, x, row| {
         let p = Point {
             x: rect.min.x + x,
-            y: rect.min.y + 109 + 19 * row,
+            y: rect.min.y + 117 + 21 * row,
         };
         e.paint(1920, 1080, p).at(p)
     };

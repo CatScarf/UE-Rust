@@ -79,21 +79,29 @@ impl SSceneOutliner<'_> {
         let column = (r.width() / 4).clamp(54, 125);
         let rows = self.rows();
         let compact = self.world.partition.is_some();
-        let row_height = if compact { 19 } else { 23 };
-        let start_y = y + if compact { 100 } else { 110 };
-        let footer = if compact { 23 } else { 30 };
-        let header = if compact { y + 58 } else { y + 64 };
+        let row_height = if compact { 21 } else { 23 };
+        let start_y = y + if compact { 107 } else { 110 };
+        let footer = if compact { 28 } else { 30 };
+        let header = if compact { y + 62 } else { y + 64 };
         ui.draw.set_clip(r);
         ui.draw.fill(r, PANEL);
         ui.button(
             Rect::new(x + 5, y + 33, x + 42, y + 58),
-            "≡",
+            "",
             actions[3],
             self.drawable_only,
         );
+        ui.icon(x + 18, y + 42, slate::Icon::Filter, FG);
+        ui.draw.text(x + 29, y + 46, "⌄", 12, FG);
+        let extra = compact && r.width() > 210;
+        if extra {
+            ui.icon(right - 42, y + 42, slate::Icon::Folder, MUTED);
+            ui.icon(right - 15, y + 42, slate::Icon::Settings, FG);
+            ui.hit(Rect::new(right - 27, y + 28, right, y + 55), actions[3]);
+        }
         self.search.paint(
             ui,
-            Rect::new(x + 47, y + 33, right - 7, y + 58),
+            Rect::new(x + 48, y + 31, right - if extra { 61 } else { 7 }, y + 54),
             if r.width() < 320 {
                 FText::localized("SSceneOutliner", "FilterSearch", "Search...")
             } else {
@@ -104,9 +112,22 @@ impl SSceneOutliner<'_> {
         );
         ui.draw
             .fill(Rect::new(x, header, right, start_y - row_height), HEADER);
-        Self::eye(ui, x + 16, header + 11, true);
+        let pad = if extra { 71 } else { 32 };
+        Self::eye(ui, x + 13, header + 11, true);
+        if extra {
+            ui.draw.text(x + 28, header + 17, "✱", 13, FG);
+            ui.draw
+                .rounded(Rect::new(x + 55, header + 4, x + 61, header + 12), FG, 3);
+            ui.draw.line(x + 58, header + 12, x + 58, header + 18, FG);
+            for offset in [24, 47] {
+                ui.draw.fill(
+                    Rect::new(x + offset, header, x + offset + 1, header + 23),
+                    0x181818,
+                );
+            }
+        }
         ui.draw.text(
-            x + 42,
+            x + pad + 5,
             header + 16,
             FText::localized(
                 "SceneOutlinerPublicTypes",
@@ -123,7 +144,7 @@ impl SSceneOutliner<'_> {
             13,
             FG,
         );
-        for sx in [x + 32, right - column] {
+        for sx in [x + pad, right - column] {
             ui.draw
                 .fill(Rect::new(sx, header + 2, sx + 1, header + 20), 0x414141);
         }
@@ -134,10 +155,12 @@ impl SSceneOutliner<'_> {
         if root.contains(ui.pointer) {
             ui.draw.fill(root, 0x363636);
         }
-        ui.draw.text(x + 33, start_y - 5, marker, 13, FG);
-        ui.icon(x + 56, start_y - row_height / 2, slate::Icon::Map, 0xd49b40);
+        ui.draw.text(x + pad + 9, start_y - 5, marker, 13, FG);
+        ui.icon(x + pad + 31, start_y - row_height / 2, slate::Icon::Map, FG);
+        ui.draw
+            .set_clip(Rect::new(x, start_y - row_height, right - column, start_y));
         ui.draw.text(
-            x + 68,
+            x + pad + 44,
             start_y - 5,
             format!(
                 "{title} {}",
@@ -146,6 +169,16 @@ impl SSceneOutliner<'_> {
             13,
             FG,
         );
+        ui.draw.set_clip(r);
+        if extra {
+            ui.draw.text(
+                right - column + 8,
+                start_y - 5,
+                FText::localized("SceneOutlinerActorInfoColumn", "WorldTypeName", "World"),
+                13,
+                MUTED,
+            );
+        }
         let capacity = ((split - footer - start_y) / row_height).max(0) as usize;
         let start = self.scroll.min(rows.len().saturating_sub(capacity));
         let clip = Rect::new(x, start_y, right, split - footer);
@@ -165,7 +198,7 @@ impl SSceneOutliner<'_> {
                 ui.draw
                     .fill(body, if selected { slate::ACCENT } else { 0x393939 });
             }
-            let indent = x + if compact { 70 } else { 58 } + entry.depth.min(12) * 14;
+            let indent = x + if compact { pad + 42 } else { 58 } + entry.depth.min(12) * 14;
             let icon = indent.min(right - column - 22).max(x + 49);
             let (label, kind, visibility) = match entry.item {
                 Item::Actor(i) => {
@@ -211,12 +244,22 @@ impl SSceneOutliner<'_> {
                         .peek()
                         .is_some()
                         .then(|| (actors.any(|v| v), branch[1](entry.item)));
-                    (folder.label.as_str(), "", visible)
+                    (
+                        folder.label.as_str(),
+                        FText::localized(
+                            "SceneOutlinerActorInfoColumn",
+                            "FolderTypeName",
+                            "Folder",
+                        ),
+                        visible,
+                    )
                 }
             };
             if let Some((shown, action)) = visibility {
                 ui.hit(Rect::new(x, top, x + 32, bottom), action);
-                Self::eye(ui, x + 16, mid, shown);
+                if !compact || !shown || body.contains(ui.pointer) {
+                    Self::eye(ui, x + 13, mid, shown);
+                }
             }
             if entry.branch {
                 ui.hit(
@@ -263,6 +306,10 @@ impl SSceneOutliner<'_> {
                 )
                 .replace("{0}", &total.to_string())
                 .replace("{1}", "1")
+            } else if let Some(partition) = &self.world.partition {
+                FText::localized(ns, "ShowingAllLoadedActorsFmt", "{0} actors ({1} loaded)")
+                    .replace("{0}", &total.to_string())
+                    .replace("{1}", &partition.transforms.len().to_string())
             } else {
                 FText::localized(ns, "ShowingAllActorsFmt", "{0} actors")
                     .replace("{0}", &total.to_string())
@@ -276,6 +323,25 @@ impl SSceneOutliner<'_> {
                 .replace("{0}", &shown.to_string())
                 .replace("{1}", &total.to_string())
         };
+        if compact {
+            ui.draw
+                .fill(Rect::new(x, split - footer, right, split), HEADER);
+            if rows.len() > capacity && capacity > 0 {
+                let track = (split - footer - start_y).max(1);
+                let thumb = (track * capacity as i32 / rows.len() as i32)
+                    .max(5)
+                    .min(track);
+                let at = start_y + (track - thumb) * start as i32 / (rows.len() - capacity) as i32;
+                ui.draw.rounded(
+                    Rect::new(right - 10, at, right - 3, at + thumb),
+                    0x515151,
+                    4,
+                );
+            }
+            ui.draw.text(x + 14, split - 11, caption, 13, FG);
+            ui.draw.set_clip(ui.draw.bounds);
+            return;
+        }
         ui.draw.text(x + 10, split - 8, caption, 13, MUTED);
         ui.button(
             Rect::new(right - 62, split - footer, right - 33, split - 1),

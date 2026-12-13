@@ -213,9 +213,40 @@ impl FSlateRHIRenderer {
         }
     }
 
+    /// Composite opaque text edges in linear light with cached sRGB transfer tables.
+    fn text_channel(dst: u8, src: u8, alpha: u8) -> u8 {
+        static LINEAR: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+        static DISPLAY: std::sync::OnceLock<[u8; 4096]> = std::sync::OnceLock::new();
+        let linear = LINEAR.get_or_init(|| {
+            std::array::from_fn(|i| {
+                let c = i as f32 / 255.;
+                let v = if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                };
+                (v * 4095.).round() as u32
+            })
+        });
+        let display = DISPLAY.get_or_init(|| {
+            std::array::from_fn(|i| {
+                let c = i as f32 / 4095.;
+                let v = if c <= 0.0031308 {
+                    12.92 * c
+                } else {
+                    1.055 * c.powf(1. / 2.4) - 0.055
+                };
+                (v * 255.).round() as u8
+            })
+        });
+        let weight = u32::from(alpha);
+        display[((linear[dst as usize] * (255 - weight) + linear[src as usize] * weight + 127)
+            / 255) as usize]
+    }
+
     /// Blend coverage masks onto the current background at fractional advances.
     fn text(&mut self, p: Point, text: &str, size: u16, color: Color) -> Result<(), String> {
-        let mut x = p.x;
+        let mut x = p.x * 4;
         let rgb = color.to_le_bytes();
         for ch in text.chars() {
             let m = match self.glyphs.entry((ch, size)) {
@@ -224,7 +255,7 @@ impl FSlateRHIRenderer {
                 ),
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             };
-            let left = x + m.left;
+            let left = (x + 2).div_euclid(4) + m.left;
             let top = p.y - m.top;
             for (i, &alpha) in m.mask.iter().enumerate() {
                 if alpha == 0 {
@@ -241,13 +272,17 @@ impl FSlateRHIRenderer {
                 let a = u32::from(self.pixels[offset + 3]);
                 self.pixels[offset + 3] = (a + (255 - a) * u32::from(alpha) / 255) as u8;
                 for (dst, &src) in self.pixels[offset..offset + 3].iter_mut().zip(&rgb) {
-                    *dst = ((u32::from(*dst) * (255 - u32::from(alpha))
-                        + u32::from(src) * u32::from(alpha)
-                        + 127)
-                        / 255) as u8;
+                    *dst = if a == 255 {
+                        Self::text_channel(*dst, src, alpha)
+                    } else {
+                        ((u32::from(*dst) * (255 - u32::from(alpha))
+                            + u32::from(src) * u32::from(alpha)
+                            + 127)
+                            / 255) as u8
+                    };
                 }
             }
-            x += m.advance;
+            x += m.advance_quarters;
         }
         Ok(())
     }

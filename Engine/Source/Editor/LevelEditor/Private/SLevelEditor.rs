@@ -5,6 +5,9 @@ pub use layout::Panel;
 mod toolbar;
 #[path = "SLevelViewport.rs"]
 mod viewport;
+#[path = "../../UnrealEd/Private/UnrealWidget.rs"]
+mod widget;
+pub use widget::EWidgetMode;
 
 use slate::{BACKGROUND, SCanvas};
 use slate_core::{Point, Rect};
@@ -52,6 +55,10 @@ pub enum Action {
     ResetView,
     Grid,
     ViewMode(ue_engine::EViewModeIndex),
+    Widget(EWidgetMode),
+    LocalAxes,
+    Snap(usize),
+    SnapSize(usize, usize),
     GameExposure,
     SetBookmark(usize, Rect),
     JumpBookmark(usize),
@@ -418,6 +425,7 @@ impl SLevelEditor {
             grid: self.camera.grid,
             mode: self.camera.mode,
             speed: self.camera.speed,
+            widget: self.camera.widget,
             fixed_exposure: self.camera.fixed_exposure,
             ev100: self.camera.ev100,
             mesh_edges: self.camera.mesh_edges,
@@ -455,7 +463,7 @@ impl SLevelEditor {
             if let Some(row) = row
                 && !(self.scroll..self.scroll + 2).contains(&row)
             {
-                self.scroll = row.saturating_sub(1);
+                self.scroll = row;
             }
         }
     }
@@ -585,6 +593,12 @@ impl SLevelEditor {
                 self.status_bar.log.open = true;
                 let locale = slate_core::FTextLocalizationManager::current()
                     .map_or("en", |m| m.culture.name.as_str());
+                if let Some(scene) = &self.world.geometry {
+                    let components = scene.components.iter().flatten();
+                    let meshes = components.clone().count();
+                    let materials = components.filter(|m| m.resource().is_some()).count();
+                    tracing::info!(target:"Platform",meshes,materials,triangles=scene.triangles(),"Viewport geometry");
+                }
                 tracing::info!(target:"Platform",os=std::env::consts::OS,arch=std::env::consts::ARCH,rhi=%self.backend,locale,"Editor platform");
                 tracing::info!(target:"Platform",packages=self.assets().len(),map=?self.world.map_name,actors=self.world.actors.len(),"Project content");
             }
@@ -786,6 +800,7 @@ impl SLevelEditor {
                         },
                         |p| p.cam_rotation,
                     );
+                    self.world.modified = true;
                     *slot = Some(ue_engine::UBookMark {
                         location: view.origin,
                         rotation,
@@ -795,6 +810,7 @@ impl SLevelEditor {
             }
             Action::ClearBookmark(index) => {
                 if let Some(slot) = self.world.bookmarks.get_mut(index) {
+                    self.world.modified |= slot.is_some();
                     *slot = None;
                 }
             }
@@ -820,6 +836,19 @@ impl SLevelEditor {
             Action::SpeedStep(n) => {
                 self.flight_speed(f32::from(n));
                 self.menu = open;
+            }
+            Action::Widget(mode) => self.camera.widget.mode = mode,
+            Action::LocalAxes => self.camera.widget.local = !self.camera.widget.local,
+            Action::Snap(i) => {
+                if let Some(flag) = self.camera.widget.snapping.get_mut(i) {
+                    *flag = !*flag;
+                }
+            }
+            Action::SnapSize(i, n) => {
+                if let Some(value) = Self::SNAP_VALUES.get(i).and_then(|values| values.get(n)) {
+                    self.camera.widget.increments[i] = *value;
+                    self.camera.widget.snapping[i] = true;
+                }
             }
             Action::GameExposure => {
                 self.camera.fixed_exposure = !self.camera.fixed_exposure;
@@ -1008,6 +1037,9 @@ impl SLevelEditor {
     /// Convert screen-space movement to a constrained world-axis translation.
     pub fn drag_axis(&mut self, width: i32, height: i32, axis: usize, dx: i32, dy: i32) {
         if self.session.is_some() {
+            if let Err(e) = self.drag_partition(width, height, axis, dx, dy) {
+                self.error = Some(e);
+            }
             return;
         }
         let view = self.view(width, height);
@@ -1029,6 +1061,72 @@ impl SLevelEditor {
                 a.location[axis] += 10. * (dx as f32 * x + dy as f32 * y) / scale;
             }
         }
+    }
+
+    /// Start a fresh transform gesture at the current mesh pose.
+    pub fn begin_axis(&mut self) {
+        self.camera.widget.begin();
+    }
+
+    /// Apply a session transform to the displayed instance and its picking geometry.
+    fn drag_partition(
+        &mut self,
+        width: i32,
+        height: i32,
+        axis: usize,
+        dx: i32,
+        dy: i32,
+    ) -> Result<(), String> {
+        let Some(i) = self.selected else {
+            return Ok(());
+        };
+        if axis >= 3 || !self.world.has_bounds(i) {
+            return Ok(());
+        }
+        let view = self.view(width, height);
+        let pivot = self.world.pivot(i);
+        let Some(p) = view.project(pivot) else {
+            return Ok(());
+        };
+        let Some(partition) = self.world.partition.as_mut() else {
+            return Ok(());
+        };
+        let Some(instance) = self
+            .world
+            .geometry
+            .as_mut()
+            .and_then(|s| s.components.get_mut(i))
+            .and_then(Option::as_mut)
+        else {
+            return Ok(());
+        };
+        let old = partition.transforms[i];
+        let direction = self.camera.widget.axis(old, axis);
+        let Some(q) = view.project(std::array::from_fn(|j| pivot[j] + direction[j] * 100.)) else {
+            return Ok(());
+        };
+        let x = (q.x - p.x) as f32;
+        let y = (q.y - p.y) as f32;
+        let length = x.hypot(y);
+        if length < 1. {
+            return Ok(());
+        }
+        let pixels = (dx as f32 * x + dy as f32 * y) / length;
+        let mut next = old;
+        if self
+            .camera
+            .widget
+            .drag(&mut next, axis, pixels * 100. / length, pixels)
+        {
+            instance
+                .transform(old, next)
+                .map_err(|e| format!("Transform failed: {e}"))?;
+            partition.transforms[i] = next;
+            self.world.actors[i].location = instance.center;
+            self.world.actors[i].size = instance.size;
+            self.world.modified = true;
+        }
+        Ok(())
     }
 
     /// Arrange docks, viewport and overlays from the current physical size.

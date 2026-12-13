@@ -31,6 +31,17 @@ const MENUS: [(usize, &str, i32, &str, &str); 9] = [
 ];
 
 impl SLevelEditor {
+    /// Share caption spacing between localized labels and their popup anchors.
+    fn menu_left(index: usize) -> i32 {
+        if slate_core::FTextLocalizationManager::current()
+            .is_some_and(|m| m.culture.name.starts_with("zh"))
+        {
+            62 + 51 * index as i32 + if index > 7 { 5 } else { 0 }
+        } else {
+            MENUS[index].2
+        }
+    }
+
     /// Lay out the native caption controls and docked level tab.
     pub(super) fn toolbar(&self, ui: &mut Canvas, w: i32, right: i32) {
         ui.hit(Rect::new(0, 0, w, 55), Action::DragWindow);
@@ -38,14 +49,19 @@ impl SLevelEditor {
             .rounded(Rect::new(7, 7, 41, 41), Style::FOREGROUND, 17);
         ui.draw.rounded(Rect::new(9, 9, 39, 39), Style::INPUT, 15);
         ui.draw.text(17, 31, "R", 22, 0xf1f1f1);
-        for (i, &(id, source, x, ns, key)) in MENUS.iter().enumerate() {
+        for (i, &(id, source, _, ns, key)) in MENUS.iter().enumerate() {
             let label = FText::localized(ns, key, source);
-            let end = MENUS.get(i + 1).map_or(x + 54, |v| v.2);
+            let x = Self::menu_left(i);
+            let end = if i + 1 < MENUS.len() {
+                Self::menu_left(i + 1)
+            } else {
+                x + 54
+            };
             if end > w - 120 {
                 break;
             }
             ui.button(
-                Rect::new(x, 0, end, 25),
+                Rect::new(x, 2, end, 27),
                 label,
                 Action::Menu(id),
                 self.menu == Some(id),
@@ -81,7 +97,11 @@ impl SLevelEditor {
         };
         ui.draw
             .rounded(Rect::new(start, 28, start + 210, 63), PANEL, 5);
-        ui.icon(start + 16, 43, Icon::Map, 0xe7a453);
+        let peak = |x, y| slate_core::Point { x: start + x, y };
+        ui.draw
+            .triangle([peak(8, 50), peak(14, 37), peak(20, 50)], 0xe7a453);
+        ui.draw
+            .triangle([peak(15, 50), peak(20, 40), peak(24, 50)], 0xf39911);
         ui.draw.text(
             start + 33,
             49,
@@ -176,17 +196,19 @@ impl SLevelEditor {
                 menu,
             );
         };
-        command(ui, 10, 38, Icon::Back, "", Action::ReturnToLevel);
-        command(ui, 52, 38, Icon::Folder, "", Action::Drawer);
-        for x in [98, 242, 481] {
-            ui.draw.fill(Rect::new(x, 60, x + 2, 98), BACKGROUND);
+        ui.icon(29, 78, Icon::Save, 0x929292);
+        command(ui, 52, 40, Icon::Browse, "", Action::Drawer);
+        for x in [99, 241, 484] {
+            ui.draw.fill(Rect::new(x, 59, x + 2, 98), BACKGROUND);
         }
         ui.draw
-            .rounded(Rect::new(112, 64, 231, 93), Style::INPUT, 4);
+            .rounded(Rect::new(115, 64, 227, 93), Style::DROPDOWN, 4);
+        ui.draw
+            .rounded(Rect::new(116, 65, 226, 92), Style::INPUT, 4);
         command(
             ui,
-            112,
-            119,
+            116,
+            110,
             Icon::Arrow,
             FText::localized(
                 "UICommands.EditorViewportCommands",
@@ -195,24 +217,29 @@ impl SLevelEditor {
             ),
             Action::Menu(5),
         );
-        command(ui, 251, 46, Icon::Box, "", Action::Menu(11));
-        command(ui, 304, 43, Icon::Focus, "", Action::FrameSelection);
-        command(ui, 357, 43, Icon::Reset, "", Action::ResetView);
-        command(ui, 410, 54, Icon::Settings, "", Action::Menu(9));
+        command(ui, 257, 44, Icon::Box, "", Action::Menu(11));
+        ui.icon(277, 83, Icon::Add, Style::ACCENT_GREEN);
+        ui.icon(327, 78, Icon::Blueprint, 0x888888);
+        command(ui, 368, 44, Icon::Cinematic, "", Action::Menu(16));
+        command(ui, 421, 34, Icon::Panels, "", Action::Menu(12));
+        command(ui, 454, 22, Icon::More, "", Action::Menu(9));
         if w > 645 {
             ui.draw
-                .rounded(Rect::new(498, 64, 636, 93), Style::DROPDOWN, 5);
-            command(
-                ui,
-                500,
-                94,
-                Icon::Play,
-                FText::localized("UnrealEd", "Preview", "Preview"),
-                Action::Preview,
-            );
-            command(ui, 595, 39, Icon::Panels, "", Action::Sidebar);
+                .rounded(Rect::new(499, 64, 641, 93), Style::DROPDOWN, 5);
+            command(ui, 500, 32, Icon::Play, "", Action::Preview);
+            for (x, icon) in [(546, Icon::Pause), (573, Icon::Stop), (601, Icon::Eject)] {
+                ui.icon(x, 78, icon, 0x787878);
+            }
+            ui.draw.fill(Rect::new(617, 65, 619, 92), PANEL);
+            command(ui, 619, 21, Icon::More, "", Action::Menu(14));
         }
     }
+
+    pub(super) const SNAP_VALUES: [[f32; 6]; 3] = [
+        [1., 5., 10., 50., 100., 500.],
+        [5., 10., 15., 30., 45., 90.],
+        [0.03125, 0.0625, 0.125, 0.25, 0.5, 1.],
+    ];
 
     /// Reserve a separate toolbar above the scene so widgets never hide picked geometry.
     fn project_bar(&self, ui: &mut Canvas, right: i32) {
@@ -234,67 +261,80 @@ impl SLevelEditor {
                 menu,
             );
         };
-        tool(ui, 14, 42, Icon::Arrow, "", Action::Menu(5), false);
-        tool(ui, 60, 30, Icon::Focus, "", Action::FrameSelection, false);
-        tool(ui, 93, 30, Icon::Reset, "", Action::ResetView, false);
-        tool(ui, 126, 30, Icon::Grid, "", Action::Grid, self.camera.grid);
-        tool(
-            ui,
-            159,
-            30,
-            Icon::Box,
-            "",
-            Action::MeshEdges,
-            self.camera.mesh_edges,
-        );
-        if limit > 700
-            && let Some(partition) = &self.world.partition
+        use super::EWidgetMode as Mode;
+        let widget = &self.camera.widget;
+        tool(ui, 15, 38, Icon::Box, "", Action::Menu(5), false);
+        for (i, (icon, mode)) in [
+            (Icon::Arrow, Mode::Select),
+            (Icon::Move, Mode::Translate),
+            (Icon::Rotate, Mode::Rotate),
+            (Icon::Scale, Mode::Scale),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            let mode = self.world.geometry.as_ref().map(|s| s.mode);
-            ui.draw.fill(Rect::new(198, 108, 199, 134), Style::OUTLINE);
-            for (x, icon, cmd, active) in [
-                (210, Icon::Map, Action::SwitchBounds, mode.is_none()),
-                (
-                    244,
-                    Icon::Box,
-                    Action::Collision,
-                    mode == Some(EMeshView::Collision),
-                ),
-                (
-                    278,
-                    Icon::Grid,
-                    Action::SourceMesh,
-                    mode == Some(EMeshView::Source),
-                ),
-            ] {
-                tool(ui, x, 31, icon, "", cmd, active);
+            let x = 58 + i as i32 * 24;
+            let rect = Rect::new(x, 109, x + 23, 133);
+            ui.hit(rect, Action::Widget(mode));
+            if rect.contains(ui.pointer) {
+                ui.draw.rounded(rect, Style::HOVER, 4);
             }
-            if limit > 845 {
-                let label = match mode {
-                    None if partition.runtime_bounds => "Runtime Bounds",
-                    None => "Editor Bounds",
-                    Some(EMeshView::Source) => "Source Mesh",
-                    Some(EMeshView::Collision) => "Simple Collision",
-                };
-                tool(ui, 318, 148, Icon::Box, label, Action::Menu(11), false);
-            }
-        }
-        if limit >= 956 || (800..=845).contains(&limit) {
-            tool(
-                ui,
-                limit - 482,
-                93,
-                Icon::Camera,
-                &format!("{:.2}", self.camera_speed()),
-                Action::Menu(15),
-                false,
+            ui.icon(
+                x + 11,
+                121,
+                icon,
+                if widget.mode == mode { 0x00bcff } else { FG },
             );
         }
-        if limit >= 590 {
+        ui.draw.fill(Rect::new(157, 109, 158, 133), Style::OUTLINE);
+        tool(
+            ui,
+            161,
+            24,
+            Icon::World,
+            "",
+            Action::LocalAxes,
+            widget.local,
+        );
+        tool(ui, 184, 18, Icon::More, "", Action::Menu(11), false);
+        let left = limit - 426;
+        if left >= 570 {
+            tool(ui, 222, 38, Icon::Magnet, "", Action::Menu(17), false);
+            tool(ui, 264, 48, Icon::Focus, "", Action::Menu(8), false);
+            for (i, (x, width, icon)) in [
+                (317, 61, Icon::Grid),
+                (378, 64, Icon::Rotate),
+                (444, 73, Icon::Scale),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui.hit(Rect::new(x, 109, x + 25, 133), Action::Snap(i));
+                ui.icon(
+                    x + 12,
+                    121,
+                    icon,
+                    if widget.snapping[i] { 0x00bcff } else { FG },
+                );
+                let suffix = if i == 1 { "°" } else { "" };
+                ui.draw.text(
+                    x + 29,
+                    125,
+                    format!("{}{suffix}", widget.increments[i]),
+                    13,
+                    FG,
+                );
+                ui.hit(Rect::new(x + 25, 109, x + width, 133), Action::Menu(17 + i));
+                ui.draw.text(x + width - 11, 125, "⌄", 11, FG);
+            }
+            ui.draw.fill(Rect::new(519, 109, 520, 133), Style::OUTLINE);
+            tool(ui, 525, 39, Icon::Focus, "", Action::Menu(13), false);
+        }
+        if left >= 214 {
             tool(
                 ui,
-                limit - 385,
-                138,
+                left,
+                69,
                 Icon::Camera,
                 self.camera.projection.caption(),
                 Action::Menu(7),
@@ -302,15 +342,46 @@ impl SLevelEditor {
             );
             tool(
                 ui,
-                limit - 241,
-                137,
+                left + 74,
+                48,
+                Icon::Camera,
+                format!("{:.2}", self.camera_speed())
+                    .trim_end_matches('0')
+                    .trim_end_matches('.'),
+                Action::Menu(15),
+                false,
+            );
+            tool(
+                ui,
+                left + 126,
+                69,
                 Icon::Light,
                 self.camera.mode.caption(),
                 Action::Menu(10),
                 false,
             );
-            tool(ui, limit - 98, 48, Icon::Eye, "", Action::Menu(8), false);
-            tool(ui, limit - 44, 36, Icon::Expand, "", Action::Preview, false);
+            tool(ui, left + 202, 38, Icon::Eye, "", Action::Menu(8), false);
+            tool(ui, left + 247, 38, Icon::Timer, "", Action::Menu(12), false);
+            tool(
+                ui,
+                left + 291,
+                25,
+                Icon::Grid,
+                "",
+                Action::Grid,
+                self.camera.grid,
+            );
+            tool(
+                ui,
+                left + 323,
+                38,
+                Icon::Settings,
+                "",
+                Action::Menu(9),
+                false,
+            );
+            tool(ui, left + 368, 22, Icon::More, "", Action::Menu(11), false);
+            tool(ui, left + 391, 32, Icon::Panels, "", Action::Sidebar, false);
         }
     }
 
@@ -488,6 +559,23 @@ impl SLevelEditor {
             .layout
             .geometry(ui.draw.bounds.width(), ui.draw.bounds.height())
             .viewport;
+        if (17..=19).contains(&n) {
+            let axis = n - 17;
+            let x = [317, 378, 444][axis];
+            ui.hit(ui.draw.bounds, Action::Dismiss);
+            ui.draw
+                .rounded(Rect::new(x, 135, x + 135, 303), Style::DROPDOWN, 4);
+            for (i, v) in Self::SNAP_VALUES[axis].iter().enumerate() {
+                let y = 139 + i as i32 * 26;
+                ui.button(
+                    Rect::new(x + 4, y, x + 131, y + 26),
+                    &v.to_string(),
+                    Action::SnapSize(axis, i),
+                    *v == self.camera.widget.increments[axis],
+                );
+            }
+            return;
+        }
         if n == 16 {
             let x = if self.project.is_some() {
                 (viewport.max.x - 385).max(0)
@@ -529,15 +617,15 @@ impl SLevelEditor {
             return;
         }
         if n == 15 {
-            let left = viewport.max.x - if self.project.is_some() { 482 } else { 225 };
+            let left = viewport.max.x - if self.project.is_some() { 352 } else { 225 };
             self.speed_popup(ui, left.max(0), 136);
             return;
         }
         let (x, y) = match n {
             5 if self.session.is_some() => (112, 94),
             11 => (252, 94),
-            7 if self.project.is_some() => (viewport.max.x - 385, 134),
-            10 if self.project.is_some() => (viewport.max.x - 241, 134),
+            7 if self.project.is_some() => (viewport.max.x - 426, 134),
+            10 if self.project.is_some() => (viewport.max.x - 300, 134),
             8 if self.project.is_some() => ((viewport.max.x - 205).max(0), 134),
             9 if self.session.is_some() => (410, 94),
             6 => (8, 90),
@@ -545,8 +633,8 @@ impl SLevelEditor {
             8 => (287, 136),
             10 => (148, 136),
             9 => (ui.draw.bounds.max.x - 215, 90),
-            _ => match MENUS.iter().find(|v| v.0 == n) {
-                Some(v) => (v.2, 25),
+            _ => match MENUS.iter().position(|v| v.0 == n) {
+                Some(i) => (Self::menu_left(i), 25),
                 None => return,
             },
         };
@@ -574,6 +662,7 @@ impl SLevelEditor {
                 ("Add Platform", Action::Spawn(2)),
             ],
             11 => &[
+                ("Return to Level", Action::ReturnToLevel),
                 ("Switch Bounds", Action::SwitchBounds),
                 ("Simple Collision", Action::Collision),
                 ("Source Mesh", Action::SourceMesh),
@@ -714,42 +803,11 @@ impl SLevelEditor {
 
     /// Show the live selection and current viewport representation alongside the console.
     pub(super) fn status(&self, ui: &mut Canvas) {
-        let summary = if let Some(a) = self.asset.and_then(|i| self.assets().get(i)) {
-            a.name.clone()
-        } else if let Some(i) = self.selected {
-            format!(
-                "{}   |   {} actors",
-                self.world.actors[i].label,
-                self.world.actors.len()
-            )
-        } else {
-            format!("{}   |   {} actors", self.backend, self.world.actors.len())
-        };
-        let message = if let Some(error) = &self.error {
-            error.clone()
-        } else if let Some(scene) = &self.world.geometry {
-            let count = scene.components.iter().flatten().count();
-            let resolved = scene
-                .components
-                .iter()
-                .flatten()
-                .filter(|c| c.resource().is_some())
-                .count();
-            match scene.mode {
-                EMeshView::Collision => format!(
-                    "Collision    |    {count} meshes    |    {} triangles",
-                    scene.triangles()
-                ),
-                EMeshView::Source => format!(
-                    "Source    |    {count} meshes    |    {} triangles    |    {resolved} materials",
-                    scene.triangles()
-                ),
-            }
-        } else if self.session.is_some() {
-            "World Partition    |    Read-only bounds".into()
-        } else {
-            "Drag to orbit    |    Wheel to zoom    |    F to frame selection".into()
-        };
+        let summary = self
+            .selected
+            .and_then(|i| self.world.actors.get(i))
+            .map_or("", |a| a.label.as_str());
+        let message = self.error.as_deref().unwrap_or("");
         self.status_bar.paint(
             ui,
             [
@@ -758,9 +816,11 @@ impl SLevelEditor {
                 Action::Console,
                 Action::ClearCommand,
                 Action::ClearLog,
+                Action::PlatformInfo,
             ],
-            &message,
-            &summary,
+            message,
+            summary,
+            self.project.as_ref().map(|_| self.world.modified),
         );
     }
 }

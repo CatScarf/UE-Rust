@@ -194,14 +194,14 @@ impl SDetailsView<'_> {
             );
         } else {
             ui.draw.text(
-                x + ((r.width() - 195) / 2).max(8),
+                x + ((r.width() - 122) / 2).max(8),
                 y + 66,
                 FText::localized(
                     "SDetailsView",
                     "NoObjectsSelected",
                     "Select an object to view details.",
                 ),
-                13,
+                11,
                 MUTED,
             );
         }

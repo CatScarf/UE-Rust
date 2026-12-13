@@ -57,6 +57,7 @@ impl ELevelViewportType {
 }
 
 pub struct Camera {
+    pub widget: super::widget::FWidget,
     pub controller: editor_viewport::FEditorCameraController,
     pub offset: [f32; 3],
     pub speed: editor_viewport::FEditorViewportCameraSpeedSettings,
@@ -78,6 +79,7 @@ impl Default for Camera {
     /// Look down at the floor from a raised diagonal position.
     fn default() -> Self {
         Self {
+            widget: Default::default(),
             controller: Default::default(),
             offset: [0.; 3],
             speed: Default::default(),
@@ -129,23 +131,35 @@ impl Camera {
         ui.draw.viewport(rect);
         ui.hit(rect, Action::Orbit);
         let view = self.view(rect, selected);
-        if world.partition.is_none()
+        if (world.partition.is_none()
+            || world.geometry.is_some() && self.widget.mode != super::EWidgetMode::Select)
             && let Some(index) = selected
             && let Some(actor) = world.actors.get(index)
             && actor.visible
-            && let Some(p) = view.project(actor.location)
+            && let Some(p) = view.project(world.pivot(index))
             && rect.contains(p)
         {
             for (i, color) in [0xf14c41, 0x83ce40, 0x278ef1].into_iter().enumerate() {
-                let mut tip = actor.location;
+                let mut tip = world.pivot(index);
                 let distance = (0..3)
-                    .map(|j| (actor.location[j] - view.origin[j]) * view.forward[j])
+                    .map(|j| (tip[j] - view.origin[j]) * view.forward[j])
                     .sum::<f32>();
-                tip[i] += if view.parallel {
+                let length = if view.parallel {
                     80. / view.focal
                 } else {
                     distance * 0.095 / self.zoom
                 };
+                if let Some(t) = world
+                    .partition
+                    .as_ref()
+                    .and_then(|p| p.transforms.get(index))
+                {
+                    for (v, d) in tip.iter_mut().zip(self.widget.axis(*t, i)) {
+                        *v += d * length;
+                    }
+                } else {
+                    tip[i] += length;
+                }
                 if let Some(q) = view.project(tip)
                     && rect.contains(q)
                 {

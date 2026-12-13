@@ -359,7 +359,10 @@ impl EditorWindow {
                         self.slider = Some(left);
                         self.editor.slide_speed(left, x);
                     }
-                    Some(Action::Axis(axis)) => self.axis = Some(axis),
+                    Some(Action::Axis(axis)) => {
+                        self.editor.begin_axis();
+                        self.axis = Some(axis);
+                    }
                     Some(action) => self.editor.execute(action),
                     None => self.editor.execute(Action::Dismiss),
                 }
@@ -473,6 +476,17 @@ impl EditorWindow {
             }
             Event::Key(key @ 48..=57) if !self.captured => {
                 self.editor.execute(Action::JumpBookmark(key - 48))
+            }
+            Event::Key(key @ (81 | 87 | 69 | 82))
+                if self.editor.world.geometry.is_some() && !self.captured =>
+            {
+                use level_editor::EWidgetMode;
+                self.editor.execute(Action::Widget(match key {
+                    81 => EWidgetMode::Select,
+                    87 => EWidgetMode::Translate,
+                    69 => EWidgetMode::Rotate,
+                    _ => EWidgetMode::Scale,
+                }));
             }
             Event::Key(70) => self.editor.execute(Action::FrameSelection),
             Event::Key(46) => self.editor.execute(Action::Remove),

@@ -5,6 +5,7 @@ pub struct Glyph {
     pub left: i32,
     pub top: i32,
     pub advance: i32,
+    pub advance_quarters: i32,
     pub mask: Vec<u8>,
 }
 
@@ -44,22 +45,31 @@ fn outline(dc: HDC, ch: char) -> Result<Glyph, String> {
         }
     }
     let width = m.gmBlackBoxX as usize;
-    let mut mask = Vec::new();
+    let left = m.gmptGlyphOrigin.x.div_euclid(4);
+    let top = (-m.gmptGlyphOrigin.y).div_euclid(4);
+    let dx = m.gmptGlyphOrigin.x.rem_euclid(4) as usize;
+    let dy = (-m.gmptGlyphOrigin.y).rem_euclid(4) as usize;
+    let pitch = (width + dx).div_ceil(4);
+    let rows = (m.gmBlackBoxY as usize + dy).div_ceil(4);
+    let mut coverage = vec![0u16; pitch * rows];
     if width > 0 {
-        for row in bitmap.chunks_exact(width.next_multiple_of(4)) {
-            mask.extend(
-                row[..width]
-                    .iter()
-                    .map(|&v| (u16::from(v) * 255 / 64) as u8),
-            );
+        for (y, row) in bitmap.chunks_exact(width.next_multiple_of(4)).enumerate() {
+            let start = ((dy + y) / 4) * pitch;
+            for (x, &value) in row[..width].iter().enumerate() {
+                coverage[start + (dx + x) / 4] += u16::from(value);
+            }
         }
     }
     Ok(Glyph {
-        width,
-        left: m.gmptGlyphOrigin.x,
-        top: m.gmptGlyphOrigin.y,
-        advance: i32::from(m.gmCellIncX),
-        mask,
+        width: pitch,
+        left,
+        top: -top,
+        advance: (i32::from(m.gmCellIncX) + 2) / 4,
+        advance_quarters: i32::from(m.gmCellIncX),
+        mask: coverage
+            .into_iter()
+            .map(|v| ((u32::from(v) * 255 + 512) / 1024).min(255) as u8)
+            .collect(),
     })
 }
 
@@ -79,7 +89,8 @@ pub fn rasterize(ch: char, size: u16) -> Result<Glyph, String> {
     #[allow(unsafe_code)]
     // SAFETY: The temporary font is selected only into this private DC and restored before deletion.
     unsafe {
-        let font = CreateFontW(-i32::from(size), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, name);
+        let height = (i32::from(size) * 4).clamp(4, 4096);
+        let font = CreateFontW(-height, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, name);
         let result = if font.is_invalid() {
             Err(format!("Failed to create font for {ch}"))
         } else {

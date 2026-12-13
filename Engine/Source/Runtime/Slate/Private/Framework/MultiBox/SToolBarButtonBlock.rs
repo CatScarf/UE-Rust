@@ -3,6 +3,24 @@ use slate_core::{Color, Point, Rect, style::FStyleColors as Style};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Save,
+    Browse,
+    Blueprint,
+    Cinematic,
+    Pause,
+    Stop,
+    Eject,
+    More,
+    Rotate,
+    Scale,
+    World,
+    Magnet,
+    Filter,
+    Branch,
+    Monitor,
+    Server,
+    Timer,
+    Pencil,
     Camera,
     Light,
     Eye,
@@ -99,6 +117,122 @@ impl<A: Copy> SCanvas<A> {
             }
         };
         match icon {
+            Icon::Save => {
+                self.draw.fill(r(-8, -8, 6, 9), c);
+                self.draw.fill(r(6, -5, 9, 9), c);
+                self.draw.fill(r(-5, -8, 5, -1), Style::PANEL);
+                self.draw.fill(r(2, -7, 4, -2), c);
+                self.draw.fill(r(-5, 3, 6, 9), Style::PANEL);
+            }
+            Icon::Browse => {
+                self.icon(x - 2, y - 1, Icon::Folder, c);
+                self.draw.rounded(r(-1, -3, 10, 8), Style::PANEL, 6);
+                self.draw.rounded(r(0, -2, 9, 7), c, 5);
+                self.draw.rounded(r(1, -1, 8, 6), Style::PANEL, 4);
+                lines(self, &[(1, 6), (-3, 10), (-2, 10), (2, 6)]);
+            }
+            Icon::Blueprint | Icon::Branch => {
+                for (dx, dy) in [(-6, 0), (6, -5), (6, 5)] {
+                    self.draw.rounded(r(dx - 3, dy - 2, dx + 3, dy + 3), c, 1);
+                }
+                lines(self, &[(-5, 0), (0, 0), (0, -5), (6, -5)]);
+                lines(self, &[(0, 0), (0, 5), (6, 5)]);
+            }
+            Icon::Cinematic => {
+                self.draw.fill(r(-8, 0, 9, 8), c);
+                self.draw.fill(r(-6, 2, 7, 6), Style::PANEL);
+                for i in 0..5 {
+                    self.draw.fill(r(-9 + i * 4, -4 - i, -6 + i * 4, -1 - i), c);
+                }
+            }
+            Icon::Pause => {
+                self.draw.fill(r(-7, -8, -4, 8), c);
+                self.draw.triangle([p(-2, -8), p(7, 0), p(-2, 8)], c);
+            }
+            Icon::Stop => self.draw.fill(r(-7, -8, 7, 8), c),
+            Icon::Eject => {
+                self.draw.triangle([p(-6, -8), p(8, -2), p(-6, 5)], c);
+                self.draw.fill(r(-9, 6, 9, 9), c);
+            }
+            Icon::More => {
+                for j in [-5, 0, 5] {
+                    self.draw.rounded(r(-1, j - 1, 2, j + 2), c, 2);
+                }
+            }
+            Icon::Rotate => {
+                lines(
+                    self,
+                    &[
+                        (-3, -6),
+                        (-6, -3),
+                        (-6, 3),
+                        (-3, 6),
+                        (3, 6),
+                        (6, 3),
+                        (6, -3),
+                        (3, -6),
+                        (0, -6),
+                    ],
+                );
+                self.draw.triangle([p(-7, -7), p(-1, -7), p(-2, -2)], c);
+            }
+            Icon::Scale => {
+                self.draw.rounded(r(-6, -6, 7, 7), c, 2);
+                self.draw.fill(r(-5, -5, 6, 6), Style::PANEL);
+                self.draw.rounded(r(-8, 1, -1, 8), c, 1);
+            }
+            Icon::World => {
+                self.draw.rounded(r(-7, -7, 7, 7), c, 7);
+                self.draw.rounded(r(-6, -6, 6, 6), Style::PANEL, 6);
+                lines(self, &[(-7, 0), (7, 0)]);
+                for a in [-1, 1] {
+                    lines(self, &[(0, -7), (3 * a, -3), (3 * a, 3), (0, 7)]);
+                }
+            }
+            Icon::Magnet => {
+                for j in 0..3 {
+                    lines(
+                        self,
+                        &[
+                            (-7 + j, -1 - j),
+                            (-1 + j, 5 - j),
+                            (3, 5 - j),
+                            (6 - j, 2),
+                            (6 - j, -2),
+                            (1 - j, -7 + j),
+                        ],
+                    );
+                }
+            }
+            Icon::Filter => {
+                for i in 0..3 {
+                    self.draw
+                        .rounded(r(-7 + i * 2, -5 + i * 5, 7 - i * 2, -3 + i * 5), c, 1);
+                }
+            }
+            Icon::Monitor => {
+                self.draw.fill(r(-8, -6, 8, 7), c);
+                lines(self, &[(-8, 2), (-4, 2), (-2, -4), (0, 5), (2, 1), (7, 1)]);
+                self.draw.fill(r(-3, -1, 1, 2), Style::PANEL);
+            }
+            Icon::Server => {
+                for i in [-6, 1] {
+                    self.draw.rounded(r(-8, i, 8, i + 6), c, 1);
+                    self.draw.fill(r(-6, i + 2, -4, i + 4), Style::PANEL);
+                }
+            }
+            Icon::Timer => {
+                self.draw.rounded(r(-7, -6, 7, 8), c, 7);
+                self.draw.rounded(r(-6, -5, 6, 7), Style::PANEL, 6);
+                lines(self, &[(0, -3), (0, 1), (3, 3)]);
+                self.draw.fill(r(-3, -9, 3, -7), c);
+            }
+            Icon::Pencil => {
+                for j in 0..3 {
+                    lines(self, &[(-7, 5 + j), (5, -7 + j)]);
+                }
+                self.draw.fill(r(-3, 6, 8, 8), c);
+            }
             Icon::Play => self.draw.triangle([p(-5, -8), p(8, 0), p(-5, 8)], c),
             Icon::Camera => {
                 self.draw.rounded(r(-8, -5, 3, 6), c, 2);

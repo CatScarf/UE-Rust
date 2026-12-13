@@ -56,6 +56,37 @@ pub struct FStaticMeshInstance {
 }
 
 impl FStaticMeshInstance {
+    /// Refit world-space triangles and picking bounds after a viewport transform.
+    pub fn transform(&mut self, old: FTransform, next: FTransform) -> Result<(), String> {
+        if self.faces.is_empty() || old.scale.iter().any(|v| v.abs() < 1e-8) {
+            return Err("Non-invertible mesh transform".into());
+        }
+        let [x, y, z, w] = old.rotation.0;
+        let inverse = ue_core::transform::FQuat([-x, -y, -z, w]);
+        let mut faces = self.faces.clone();
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for point in faces.iter_mut().flatten() {
+            let local =
+                inverse.rotate(array::from_fn(|i| f64::from(point[i]) - old.translation[i]));
+            *point = next
+                .position(array::from_fn(|i| local[i] / old.scale[i]))
+                .map(|v| v as f32);
+            for i in 0..3 {
+                if !point[i].is_finite() {
+                    return Err(format!("Invalid vertex in {}", self.package));
+                }
+                low[i] = low[i].min(point[i]);
+                high[i] = high[i].max(point[i]);
+            }
+        }
+        self.center = array::from_fn(|i| low[i] * 0.5 + high[i] * 0.5);
+        self.size = array::from_fn(|i| high[i] - low[i]);
+        self.tree = geometry_core::TMeshAABBTree3::build(&faces);
+        self.faces = faces;
+        Ok(())
+    }
+
     /// Retrieve a resolved material without discarding the diagnostic on unsupported slots.
     pub fn resource(&self) -> Option<&FMaterialResource> {
         self.surface.as_ref()?.as_ref().ok()

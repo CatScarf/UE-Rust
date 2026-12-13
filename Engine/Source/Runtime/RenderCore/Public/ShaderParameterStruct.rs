@@ -17,6 +17,16 @@ impl FShaderParameters {
         }
     }
 
+    /// Store a signed FPackedNormal beside a position or triangle edge without a float conversion.
+    pub fn push_vertex(&mut self, xyz: [f32; 3], normal: [f32; 3]) {
+        for n in xyz {
+            self.data.extend_from_slice(&n.to_le_bytes());
+        }
+        let packed = normal.map(|v| (v.mul_add(127., 0.5).floor().clamp(-128., 127.) as i8) as u8);
+        self.data.extend_from_slice(&packed);
+        self.data.push(127);
+    }
+
     /// Append an independently indexed view and return its byte offset.
     pub fn append_view(&mut self, other: Self) -> usize {
         let offset = self.data.len();

@@ -61,6 +61,7 @@ impl<'a> Elements<'a> {
 pub struct FMeshDescription {
     pub positions: Vec<[f32; 3]>,
     pub triangles: Vec<[usize; 3]>,
+    pub normals: Vec<[[f32; 3]; 3]>,
     pub uv0: Vec<[[f32; 2]; 3]>,
     pub materials: Vec<String>,
 }
@@ -103,6 +104,7 @@ impl FMeshDescription {
         let vertex = instances
             .field("VertexIndex")
             .map_err(|e| format!("Vertex references failed: {e}"))?;
+        let normal = instances.attrs.get("Normal").filter(|a| a.first.is_some());
         let uv = instances
             .attrs
             .get("TextureCoordinate")
@@ -119,12 +121,14 @@ impl FMeshDescription {
             );
         }
         let mut triangles = Vec::new();
+        let mut normals = Vec::new();
         let mut uv0 = Vec::new();
         for i in 0..faces.count {
             let row = corners
                 .row::<12>(4, 3, i)
                 .map_err(|e| format!("Triangle {i} failed: {e}"))?;
             let mut indices = [0; 3];
+            let mut directions = [[0.; 3]; 3];
             let mut tex = [[0.; 2]; 3];
             for (j, word) in row.as_chunks::<4>().0.iter().enumerate() {
                 let index = u32::from_le_bytes(*word) as usize;
@@ -135,6 +139,11 @@ impl FMeshDescription {
                 if indices[j] >= positions.len() {
                     return Err(format!("Triangle {i} references a missing vertex"));
                 }
+                if let Some(channel) = normal {
+                    directions[j] = channel
+                        .vector::<3>(1, index)
+                        .map_err(|e| format!("Vertex instance normal {index}: {e}"))?;
+                }
                 if let Some(channel) = uv {
                     tex[j] = channel
                         .vector::<2>(2, index)
@@ -142,6 +151,9 @@ impl FMeshDescription {
                 }
             }
             triangles.push(indices);
+            if normal.is_some() {
+                normals.push(directions);
+            }
             if uv.is_some() {
                 uv0.push(tex);
             }
@@ -153,6 +165,7 @@ impl FMeshDescription {
         Ok(Self {
             positions,
             triangles,
+            normals,
             uv0,
             materials,
         })

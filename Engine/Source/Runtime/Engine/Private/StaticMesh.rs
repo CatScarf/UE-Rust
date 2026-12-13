@@ -52,11 +52,36 @@ pub struct FStaticMeshInstance {
     pub center: [f32; 3],
     pub size: [f32; 3],
     pub faces: Vec<Triangle>,
+    local_normals: Vec<Triangle>,
+    pub normals: Vec<Triangle>,
     reference_pose: Option<(FTransform, Vec<Triangle>)>,
     pub tree: geometry_core::TMeshAABBTree3,
 }
 
 impl FStaticMeshInstance {
+    /// Apply the inverse transpose to each vertex instance without welding hard edges.
+    fn world_normals(source: &[Triangle], pose: FTransform) -> Vec<Triangle> {
+        let inverse = pose
+            .scale
+            .map(|s| if s.abs() < 1e-8 { 0. } else { s.recip() });
+        source
+            .iter()
+            .map(|face| {
+                face.map(|normal| {
+                    let n = pose
+                        .rotation
+                        .rotate(array::from_fn(|i| f64::from(normal[i]) * inverse[i]));
+                    let length = n.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    if length > 1e-12 {
+                        n.map(|v| (v / length) as f32)
+                    } else {
+                        [0.; 3]
+                    }
+                })
+            })
+            .collect()
+    }
+
     /// Refit world-space triangles and picking bounds after a viewport transform.
     pub fn transform(&mut self, old: FTransform, next: FTransform) -> Result<(), String> {
         if self.faces.is_empty() || old.scale.iter().any(|v| v.abs() < 1e-8) {
@@ -95,6 +120,7 @@ impl FStaticMeshInstance {
         self.size = array::from_fn(|i| high[i] - low[i]);
         self.tree = geometry_core::TMeshAABBTree3::build(&faces);
         self.faces = faces;
+        self.normals = Self::world_normals(&self.local_normals, next);
         Ok(())
     }
 
@@ -106,6 +132,7 @@ impl FStaticMeshInstance {
     /// Transform source vertices while retaining UV seams at triangle corners.
     pub fn source(package: String, mesh: &FMeshDescription, t: FTransform) -> Result<Self, String> {
         if mesh.triangles.is_empty()
+            || (!mesh.normals.is_empty() && mesh.normals.len() != mesh.triangles.len())
             || (!mesh.uv0.is_empty() && mesh.uv0.len() != mesh.triangles.len())
         {
             return Err("Invalid source mesh channel counts".into());
@@ -145,6 +172,8 @@ impl FStaticMeshInstance {
             reference_pose: None,
             material: None,
             surface: None,
+            local_normals: mesh.normals.clone(),
+            normals: Self::world_normals(&mesh.normals, t),
             uv0: mesh.uv0.clone(),
             slots: mesh.materials.clone(),
         })
@@ -193,6 +222,8 @@ impl FStaticMeshInstance {
             reference_pose: None,
             material: None,
             surface: None,
+            local_normals: Vec::new(),
+            normals: Vec::new(),
             uv0: Vec::new(),
             slots: Vec::new(),
         }))

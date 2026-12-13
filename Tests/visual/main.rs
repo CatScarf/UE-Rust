@@ -613,6 +613,43 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
             "{channel:?} returned {actual:?}"
         );
     }
+    {
+        use ue_engine::mesh;
+        let mut triangle = mesh::FMeshDescription {
+            positions: vec![[-300., 0., -300.], [300., 0., -300.], [0., 0., 300.]],
+            triangles: vec![[0, 1, 2]],
+            normals: Vec::new(),
+            uv0: vec![],
+            materials: vec![],
+        };
+        let transform = ue_core::transform::FTransform {
+            translation: [0.; 3],
+            rotation: ue_core::transform::FQuat::from_rotator([0.; 3]),
+            scale: [1.; 3],
+        };
+        view.buffer = Channel::WorldNormal;
+        for expected in [[128_u8, 0, 128], [184, 13, 128]] {
+            let component =
+                mesh::FStaticMeshInstance::source("Normals".into(), &triangle, transform)
+                    .map_err(|e| format!("Create smooth triangle: {e}"))?;
+            world.geometry = Some(mesh::FStaticMeshScene {
+                mode: mesh::EMeshView::Source,
+                components: vec![Some(component)],
+                unresolved: vec![],
+            });
+            let frame = renderer
+                .render(&view, &world, (w, h), &slate, true)
+                .map_err(|e| format!("Inspect shading normal: {e}"))?
+                .ok_or("No normal buffer capture")?;
+            let rgb = &frame[center..center + 3];
+            assert!(
+                rgb.iter().zip(expected).all(|(&x, y)| x.abs_diff(y) <= 2),
+                "Normal {rgb:?}, expected {expected:?}"
+            );
+            triangle.normals = vec![[[0., -1., 0.], [0., -1., 0.], [0., -0.6, 0.8]]];
+        }
+        world.geometry = None;
+    }
     let mut light = ue_engine::directional_light::UDirectionalLightComponent::from_fields(
         &[],
         0,

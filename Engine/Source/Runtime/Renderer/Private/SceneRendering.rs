@@ -274,6 +274,9 @@ impl FSceneRenderer {
                     .get(i)
                     .and_then(Option::as_ref)
                     .ok_or_else(|| format!("Missing geometry for row {i}"))?;
+                if !c.normals.is_empty() && c.normals.len() != c.faces.len() {
+                    return Err(format!("Normal count mismatch on row {i}"));
+                }
                 if !c.uv0.is_empty() && c.uv0.len() != c.faces.len() {
                     return Err(format!("UV count mismatch on row {i}"));
                 }
@@ -354,9 +357,10 @@ impl FSceneRenderer {
                     );
                     for &face in &component.tree.triangles[node.end - node.count..node.end] {
                         let [a, b, c] = component.faces[face];
-                        data.push(a, 0.);
-                        data.push(std::array::from_fn(|axis| b[axis] - a[axis]), 0.);
-                        data.push(std::array::from_fn(|axis| c[axis] - a[axis]), 0.);
+                        let [na, nb, nc] = component.normals.get(face).copied().unwrap_or_default();
+                        data.push_vertex(a, na);
+                        data.push_vertex(std::array::from_fn(|axis| b[axis] - a[axis]), nb);
+                        data.push_vertex(std::array::from_fn(|axis| c[axis] - a[axis]), nc);
                         if let Some([p, q, r]) = component.uv0.get(face) {
                             data.push([p[0], p[1], q[0]], q[1]);
                             data.push([r[0], r[1], 0.], 0.);

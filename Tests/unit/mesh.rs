@@ -109,6 +109,7 @@ pub fn description() {
         1,
         &[0, 0, 0, 1f32.to_bits(), 0, 0, 0, 1f32.to_bits(), 0],
     );
+    let instance_start = data.len();
     channel(
         &mut data,
         "VertexInstances",
@@ -118,6 +119,14 @@ pub fn description() {
         1,
         &[1, 2, 0],
     );
+    let count_offset = instance_start + 4 + "VertexInstances".len() + 1 + 5 * 4;
+    data[count_offset] = 2;
+    key(&mut data, "Normal");
+    key_fields(&mut data, &[1, 1, 3, 1, 1, 12, 3]);
+    for f in [1_f32, 0., 0., 1., 1., 0., 0., 0., 1.] {
+        data.extend(f.to_le_bytes());
+    }
+    data.extend([0; 16]);
     channel(
         &mut data,
         "Triangles",
@@ -132,6 +141,29 @@ pub fn description() {
     };
     assert_eq!(mesh.triangles, [[2, 1, 0]]);
     assert_eq!(mesh.positions[2], [0., 1., 0.]);
+    assert_eq!(mesh.normals, [[[1., 1., 0.], [1., 0., 0.], [0., 0., 1.]]]);
+    use ue_core::transform::{FQuat, FTransform};
+    let pose = FTransform {
+        translation: [0.; 3],
+        rotation: FQuat::from_rotator([0.; 3]),
+        scale: [2., 1., 1.],
+    };
+    let Ok(mut instance) =
+        ue_engine::mesh::FStaticMeshInstance::source("Triangle".into(), &mesh, pose)
+    else {
+        panic!("Invalid normal transform")
+    };
+    let n = instance.normals[0][0];
+    assert!((n[0] - 1. / 5_f32.sqrt()).abs() < 1e-6);
+    assert_eq!(n[1], 2. * n[0]);
+    let reflected = FTransform {
+        scale: [-1., 1., 1.],
+        ..pose
+    };
+    assert!(instance.transform(pose, reflected).is_ok());
+    assert_eq!(instance.normals[0][1], [-1., 0., 0.]);
+    assert!(instance.transform(reflected, pose).is_ok());
+    assert_eq!(instance.normals[0][0], n);
     let mut modern = data.clone();
     modern[..4].copy_from_slice(&4u32.to_le_bytes());
     key(&mut modern, "PolygonGroups");

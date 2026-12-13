@@ -533,14 +533,23 @@ impl SLevelEditor {
             false,
         );
         bar.button(Some(Icon::Eye), "", Some(Action::Menu(8)), true, false);
-        bar.button(Some(Icon::Timer), "", Some(Action::Menu(12)), true, false);
         bar.button(
-            Some(Icon::Grid),
+            Some(Icon::Scalability),
             "",
-            Some(Action::Grid),
+            Some(Action::Menu(25)),
+            true,
             false,
-            self.camera.grid,
         );
+        if !self.camera.realtime && self.camera.projection == ELevelViewportType::Perspective {
+            bar.styled_button(
+                slate::EToolBarBlock::Warning,
+                Some(Icon::RealTimeReset),
+                "",
+                Some(Action::ToggleRealtime),
+                false,
+                false,
+            );
+        }
         bar.button(Some(Icon::Settings), "", Some(Action::Menu(9)), true, false);
         bar.styled_button(
             slate::EToolBarBlock::Settings,
@@ -881,6 +890,21 @@ impl SLevelEditor {
                 });
             }
             SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            return;
+        }
+        if n == 25 {
+            let label = FText::localized(
+                "UnrealEdViewportToolbar",
+                "ToggleRealtimeLabel",
+                "Realtime Viewport",
+            );
+            let entry = SMenuEntryBlock {
+                label: label.to_owned(),
+                command: Action::ToggleRealtime,
+                kind: Entry::ToggleButton(self.camera.realtime),
+                submenu: None,
+            };
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", vec![entry])]);
             return;
         }
         if n == 21 || n == 13 {

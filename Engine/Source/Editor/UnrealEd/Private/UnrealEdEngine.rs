@@ -94,6 +94,7 @@ struct EditorWindow {
     dragging: bool,
     captured: bool,
     scroll_grab: Option<(Panel, i32)>,
+    presented_frames: u64,
     slider: Option<i32>,
     axis: Option<Action>,
     anchor: Option<Point>,
@@ -181,6 +182,7 @@ impl EditorWindow {
             movement: None,
             captured: false,
             scroll_grab: None,
+            presented_frames: 0,
             slider: None,
             axis: None,
             anchor: None,
@@ -226,6 +228,7 @@ impl EditorWindow {
                 options.capture.is_some(),
             )
             .map_err(|e| format!("Render failed: {e}"))?;
+        self.presented_frames += 1;
         if let Some(path) = options.capture.take() {
             if (w, h) != (1920, 1080) || (!options.diagnostic && window.dpi() != 96) {
                 return Err(format!(
@@ -236,7 +239,14 @@ impl EditorWindow {
             self.renderer
                 .capture(&path, &result.ok_or("Missing readback")?)
                 .map_err(|e| format!("Capture failed: {e}"))?;
-            tracing::info!(?path, w, h, "Saved D3D12 backbuffer");
+            tracing::info!(
+                ?path,
+                w,
+                h,
+                frame = self.presented_frames,
+                realtime = self.editor.realtime(),
+                "Saved D3D12 backbuffer"
+            );
         }
         Ok(!options.exit_after_frame)
     }
@@ -303,10 +313,17 @@ impl EditorWindow {
                 let keep = self
                     .render(window, options)
                     .map_err(|e| format!("Viewport repaint failed: {e}"))?;
-                if moving && keep {
+                if keep
+                    && (moving || (self.editor.realtime() && window.focused()))
+                    && window
+                        .size()
+                        .map_err(|e| format!("Check viewport visibility: {e}"))?
+                        .0
+                        > 0
+                {
                     window
                         .invalidate()
-                        .map_err(|e| format!("Camera redraw failed: {e}"))?;
+                        .map_err(|e| format!("Viewport redraw failed: {e}"))?;
                 }
                 return Ok(keep);
             }
@@ -525,6 +542,9 @@ impl EditorWindow {
                 } else {
                     Action::Redo
                 });
+            }
+            Event::ControlKey(82) if !self.captured && !self.editor.search_key(82) => {
+                self.editor.execute(Action::ToggleRealtime)
             }
             Event::ControlKey(_) => {}
             Event::Key(_) | Event::ToggleDrawer if self.axis.is_some() => {}

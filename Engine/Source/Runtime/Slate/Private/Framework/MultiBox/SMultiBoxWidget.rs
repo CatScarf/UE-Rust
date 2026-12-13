@@ -24,6 +24,7 @@ pub enum EToolBarBlock {
     Settings,
     EndSettings,
     Raised,
+    Warning,
 }
 
 impl FToolBarStyle {
@@ -112,7 +113,7 @@ impl FToolBarStyle {
                 6,
                 self.icon,
             ),
-            B::Raised => (
+            B::Raised | B::Warning => (
                 self.button,
                 FMargin {
                     left: 2,
@@ -283,6 +284,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
             use EToolBarBlock as B;
             let grouped = matches!(block.kind, B::Start | B::Middle | B::EndSettings);
             if hovered
+                || block.kind == B::Warning
                 || grouped
                 || block.kind == B::Mode
                 || block.menu && self.style.viewport && block.kind != B::Raised
@@ -299,7 +301,19 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 if matches!(block.kind, B::Middle | B::EndSettings) {
                     background.min.x -= 4;
                 }
-                if block.kind == B::Mode {
+                if block.kind == B::Warning {
+                    let tint = if hovered {
+                        let mut c =
+                            ue_core::color::FLinearColor::from_bgra(Style::WARNING.to_le_bytes());
+                        for channel in &mut c.0[..3] {
+                            *channel *= 1.5;
+                        }
+                        u32::from_le_bytes(c.to_bgra())
+                    } else {
+                        Style::WARNING
+                    };
+                    ui.draw.rounded(background, tint, 5);
+                } else if block.kind == B::Mode {
                     ui.draw.rounded(
                         background,
                         if hovered {
@@ -315,7 +329,9 @@ impl<A: Copy> SMultiBoxWidget<A> {
                     ui.draw.rounded(background, color, 4);
                 }
             }
-            let fg = if block.action.is_none() {
+            let fg = if block.kind == B::Warning {
+                Style::FOREGROUND_INVERTED
+            } else if block.action.is_none() {
                 MUTED
             } else if hovered {
                 0xffffff

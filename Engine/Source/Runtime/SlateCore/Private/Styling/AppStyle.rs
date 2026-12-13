@@ -354,7 +354,16 @@ impl FAppStyle {
             ),
             ("Icons.Monitor", "Slate/Starship/Common/Monitor.svg", 16),
             ("Icons.Server", "Slate/Starship/Common/server.svg", 16),
-            ("Insights.Timer", "Slate/Starship/Insights/Timer.svg", 16),
+            (
+                "Icons.Scalability",
+                "Editor/Slate/Starship/Common/Scalability_16.svg",
+                20,
+            ),
+            (
+                "EditorViewport.RealTimeReset",
+                "Editor/Slate/Starship/Common/RealtimeReset_16.svg",
+                16,
+            ),
             ("Icons.Edit", "Slate/Starship/Common/edit.svg", 16),
             (
                 "EditorViewport.Perspective",

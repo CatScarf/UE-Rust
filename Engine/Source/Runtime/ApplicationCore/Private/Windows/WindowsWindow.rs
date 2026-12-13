@@ -178,6 +178,12 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 PostQuitMessage(0);
                 LRESULT(0)
             }
+            WM_SETFOCUS => {
+                if let Err(error) = (FWindowsWindow { handle: hwnd }).invalidate() {
+                    tracing::error!(%error,"Failed to restart focused viewport");
+                }
+                DefWindowProcW(hwnd, msg, w, l)
+            }
             WM_ERASEBKGND => LRESULT(1),
             _ => DefWindowProcW(hwnd, msg, w, l),
         }

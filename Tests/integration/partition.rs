@@ -193,6 +193,22 @@ pub fn run() -> Result<(), String> {
         previous = rect.max.x;
         assert!(canvas.at(rect.min) == Some(action));
     }
+    let warning = canvas
+        .anchor(Action::ToggleRealtime)
+        .ok_or("Missing realtime warning")?;
+    assert!(canvas.at(warning.min) == Some(Action::ToggleRealtime));
+    editor.execute(Action::ToggleRealtime);
+    editor.execute(Action::ResetView);
+    assert!(editor.realtime());
+    let running = editor.paint(1920, 1080, warning.min);
+    assert!(running.anchor(Action::ToggleRealtime).is_none());
+    editor.execute(Action::Menu(25));
+    let menu = editor.paint(1920, 1080, warning.min);
+    let toggle = menu
+        .anchor(Action::ToggleRealtime)
+        .ok_or("Missing realtime menu entry")?;
+    editor.execute(menu.at(toggle.min).ok_or("Realtime toggle not clickable")?);
+    assert!(!editor.realtime());
     let origin = canvas
         .anchor(Action::Menu(11))
         .ok_or("Missing geometry menu")?;

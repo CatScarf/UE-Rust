@@ -13,6 +13,8 @@ impl FStyleColors {
     pub const OUTLINE: Color = 0x4c4c4c;
     pub const HOVER: Color = 0x575757;
     pub const FOREGROUND: Color = 0xc0c0c0;
+    pub const WARNING: Color = 0xffb800;
+    pub const FOREGROUND_INVERTED: Color = Self::INPUT;
     pub const PRIMARY: Color = 0x0070e0;
     pub const PRIMARY_HOVER: Color = 0x0e86ff;
     pub const ACCENT_GREEN: Color = 0x8bc24a;

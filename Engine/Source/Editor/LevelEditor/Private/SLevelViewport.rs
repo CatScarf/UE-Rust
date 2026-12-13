@@ -58,6 +58,7 @@ impl ELevelViewportType {
 
 pub struct Camera {
     pub game_view: bool,
+    pub realtime: bool,
     pub last_grid: bool,
     pub last_mesh_edges: bool,
     pub widget: super::widget::FWidget,
@@ -100,6 +101,7 @@ impl Default for Camera {
             fov_angle: 90.,
             grid: true,
             game_view: false,
+            realtime: false,
             last_grid: false,
             last_mesh_edges: false,
             alignment: Default::default(),

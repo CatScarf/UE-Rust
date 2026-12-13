@@ -73,6 +73,7 @@ pub enum Action {
     ResetView,
     Grid,
     GameView,
+    ToggleRealtime,
     ViewMode(ue_engine::EViewModeIndex),
     Widget(EWidgetMode),
     LocalAxes,
@@ -538,6 +539,7 @@ impl SLevelEditor {
             projection,
             grid: self.camera.grid,
             game_view: self.camera.game_view,
+            realtime: self.camera.realtime,
             fov_angle: self.camera.fov_angle,
             last_grid: self.camera.last_grid,
             last_mesh_edges: self.camera.last_mesh_edges,
@@ -953,7 +955,7 @@ impl SLevelEditor {
             }
             Action::Shortcuts => {
                 self.status_bar.log.open = true;
-                tracing::info!(target:"Help","F: frame selection    G: game view    F11: viewport preview    Esc: close preview    Ctrl+Space: content drawer");
+                tracing::info!(target:"Help","F: frame selection    G: game view    Ctrl+R: realtime    F11: viewport preview    Esc: close preview    Ctrl+Space: content drawer");
                 tracing::info!(target:"Help","Drag: rotate view    Wheel: zoom    Enter: select search result    Up/Down: command history");
                 tracing::info!(target:"Help","Commands: camera align, viewmode lit, viewmode unlit, viewmode lightingonly, show grid, show meshedges, select none");
             }
@@ -1058,6 +1060,7 @@ impl SLevelEditor {
                     }
                 }
             }
+            Action::ToggleRealtime => self.camera.realtime ^= true,
             Action::GameView => self.camera.set_game_view(!self.camera.game_view),
             Action::Projection(view) => {
                 if view != ELevelViewportType::Perspective {
@@ -1490,6 +1493,11 @@ impl SLevelEditor {
     pub fn begin_axis(&mut self) {
         self.end_axis();
         self.camera.widget.begin();
+    }
+
+    /// Request another scene frame only while the viewport can present it.
+    pub fn realtime(&self) -> bool {
+        self.camera.realtime
     }
 
     /// Apply bounded spin-box motion to the horizontal perspective angle.

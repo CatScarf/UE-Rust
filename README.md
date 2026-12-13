@@ -30,14 +30,14 @@ cargo ubt launch editor
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 1.5% | D3D12 compute screen-percentage scaling (`LegacyScreenPercentageDriver`), per-tile culling, material buffer views, exposure-first ACES (`TonemapCommon.ush`) and sky visibility |
-| | Static/Skeletal Render Geometry & Textures | 0.6% | Native mesh positions, interpolated vertex normals, corner UVs, indexed material slots and Kraken RLE and Huffman decoding |
-| | Material Graph & Material Compilation | 0.4% | Native function calls, static branches, projected PNG samples, sky luminance and 55/55 map surfaces |
+| | Static/Skeletal Render Geometry & Textures | 0.9% | Native mesh positions, interpolated vertex normals, UV0 gradients, `TextureCompressor` linear mip chains, indexed material slots and Kraken RLE/Huffman decoding |
+| | Material Graph & Material Compilation | 0.6% | Native function calls, static branches, UV0 expressions, analytic mip-filtered PNG samples, sky luminance and 55/55 map surfaces |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
-| | **Lumen** | 1.5% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance filtering and sky visibility tracing; surface cache & hardware RT pending |
+| | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 7.0% | Native `FCompositeFont`, `FAppStyle` Starship SVGs, gradients, `SBoxPanel`/`SOverlay`/`SBorder`/`SSplitter`/`SScrollBar`/`SMultiBoxWidget` overflow menus/`SMenuEntryBlock`/`SMenuAnchor` and `LayoutService` |
-| | `LevelEditor` + `UnrealEd` | 7.4% | Resizable 4-pane D3D12 viewports, `MainFrame` `SHomeScreen`, `EditorViewport` flight/FOV/speed/bookmarks, `ShowFlags`, snapping, Undo/Redo and native status bar |
+| | `LevelEditor` + `UnrealEd` | 7.9% | 1/2/4-pane persistent D3D12 viewports, immersive/maximize modes, cached 3D repaint reuse, `MainFrame` `SHomeScreen`, `EditorViewport`, `ShowFlags`, snapping and Undo/Redo |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 6.7% | `ToolWidgets` `SFilterSearchBox` history, actor folders, natural sorting, multi-selection sync, dirty badges, collapsible Details categories and mixed values |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.42%** | 151 engine source files / 28,291 lines across Rust and HLSL, with 4-pane D3D12 viewports, smooth vertex normals, Lumen screen-probe GI, `MainFrame` Home tab and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.44%** | 152 engine source files / 29,035 lines across Rust and HLSL, with linear mip-filtered materials, Lumen diffuse/specular probes, 1/2/4-pane D3D12 viewports and 55/55 TP_FirstPersonBP surfaces |

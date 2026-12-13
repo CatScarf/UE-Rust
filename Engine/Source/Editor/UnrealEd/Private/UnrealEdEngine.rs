@@ -266,13 +266,21 @@ impl EditorWindow {
             self.end_navigation();
             self.captured = false;
             self.anchor = None;
-            self.editor.end_axis();
+            let cancel = self.axis.is_some() && matches!(event, Event::Key(27));
+            if cancel {
+                self.editor.abort_tracking();
+            } else {
+                self.editor.end_axis();
+            }
             self.axis = None;
             self.slider = None;
             self.dragging = false;
             window
                 .release_capture()
                 .map_err(|e| format!("Drag cancellation failed: {e}"))?;
+            if cancel {
+                return Ok(true);
+            }
         }
         let transform = FSlateLayoutTransform::new(window.dpi())
             .map_err(|e| format!("Input layout failed: {e}"))?;
@@ -463,6 +471,7 @@ impl EditorWindow {
                 });
             }
             Event::ControlKey(_) => {}
+            Event::Key(_) | Event::ToggleDrawer if self.axis.is_some() => {}
             Event::ToggleDrawer => {
                 if !self.editor.preview {
                     self.editor.execute(Action::Drawer);

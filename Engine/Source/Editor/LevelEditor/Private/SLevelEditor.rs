@@ -1089,6 +1089,14 @@ impl SLevelEditor {
         }
     }
 
+    /// Abort a viewport or Details drag before it enters the transaction buffer.
+    pub fn abort_tracking(&mut self) {
+        self.spin = None;
+        if let Err(e) = self.transactions.cancel(&mut self.world) {
+            self.error = Some(format!("Failed to revert drag: {e}"));
+        }
+    }
+
     /// Finalize the current transform as one undoable edit.
     pub fn end_axis(&mut self) {
         self.spin = None;

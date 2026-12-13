@@ -303,6 +303,15 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert_eq!(editor.world.actors[0].location, [100., 200., 10.]);
     assert_eq!(top.pick(&editor.world, pixel), Some(0));
     editor.begin_axis();
+    editor.scrub(2, 1, 50);
+    editor.abort_tracking();
+    assert!(!editor.world.modified);
+    editor.begin_axis();
+    editor.drag_axis(1920, 1080, 1, -dx, 0);
+    editor.abort_tracking();
+    assert_eq!(editor.world.actors[0].location, [100., 200., 10.]);
+    assert!(!editor.world.modified);
+    editor.begin_axis();
     editor.end_axis();
     editor.execute(Action::Redo);
     assert_eq!(editor.world.actors[0].location, [100., 220., 10.]);

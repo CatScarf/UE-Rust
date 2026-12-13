@@ -71,6 +71,25 @@ impl UTransBuffer {
         let Some(change) = self.entries.get_mut(index) else {
             return Ok(());
         };
+        Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
+        self.cursor = index + usize::from(redo);
+        world.modified = self.cursor != 0;
+        Ok(())
+    }
+
+    /// Restore an in-progress transform without truncating the redo branch.
+    pub fn cancel(&mut self, world: &mut UWorld) -> Result<(), String> {
+        if let Some((i, start)) = self.pending {
+            Self::exchange(world, &mut FTransaction::Transform(i, start))
+                .map_err(|e| format!("Cancel actor {i} drag: {e}"))?;
+            self.pending = None;
+            world.modified = self.cursor != 0;
+        }
+        Ok(())
+    }
+
+    /// Swap the saved state with its live counterpart, including derived bounds.
+    fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
         match change {
             FTransaction::Bookmark(i, saved) => {
                 let slot = world
@@ -116,8 +135,6 @@ impl UTransBuffer {
                 std::mem::swap(saved, pose);
             }
         }
-        self.cursor = index + usize::from(redo);
-        world.modified = self.cursor != 0;
         Ok(())
     }
 }

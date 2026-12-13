@@ -167,13 +167,14 @@ float3 HeightFog(float3 color,uint fog,float z,float depth)
 }
 
 // Consume candidates in instance order, including the unbinned fallback.
-uint NextInstance(uint base, uint chunks, uint count, inout uint word, inout uint bits)
+uint NextInstance(uint base, uint tileMask, uint chunks, uint count, inout uint word, inout uint bits)
 {
     if(chunks==0) return word++;
     [loop] while(bits==0)
     {
-        if(word>=chunks*4) return count;
+        if(word*32>=count) return count;
         bits=asuint(Scene[base+(word>>2)][word&3]);
+        if(tileMask!=0) bits&=asuint(Scene[tileMask+(word>>2)][word&3]);
         word++;
     }
     uint index=(word-1)*32+firstbitlow(bits);
@@ -228,7 +229,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     uint word=0,bits=0;
     [loop] while(true)
     {
-        uint index=NextInstance(primary,bins.z,count,word,bits);
+        uint index=NextInstance(primary,0,bins.z,count,word,bits);
         if(index>=count) break;
         uint i=first+5*index;
         float3 candidate;
@@ -362,10 +363,11 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
                 uint receiver=(hit-first)/5;
                 uint group=bins.y+((k-lights)/2)*count+receiver;
                 uint shadow=end+1+group*bins.z;
+                uint tileMask=primary+(bins.y+lightCount*count+((k-lights)/2)*bins.y)*bins.z;
                 uint offsetWord=0,casters=0;
                 [loop] while(true)
                 {
-                    uint candidate=NextInstance(shadow,bins.z,count,offsetWord,casters);
+                    uint candidate=NextInstance(shadow,tileMask,bins.z,count,offsetWord,casters);
                     if(candidate>=count) break;
                     uint j=first+5*candidate;
                     if(j==hit)continue;

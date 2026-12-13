@@ -24,10 +24,15 @@ impl FRayTracingInstanceCulling {
         let tiles = columns * rows;
         let chunks = actors.len().div_ceil(128);
         let count = tiles
-            .saturating_add(actors.len().saturating_mul(lights.len()))
+            .saturating_add((tiles + actors.len()).saturating_mul(lights.len()))
             .saturating_mul(chunks);
         // Use full traversal when the acceleration data would exceed the per-frame budget.
-        if count > 1 << 20 || actors.len().saturating_pow(2).saturating_mul(lights.len()) > 1 << 22
+        if count > 1 << 20
+            || tiles
+                .saturating_mul(actors.len())
+                .saturating_mul(lights.len())
+                > 1 << 22
+            || actors.len().saturating_pow(2).saturating_mul(lights.len()) > 1 << 22
         {
             return Self {
                 columns,
@@ -50,7 +55,20 @@ impl FRayTracingInstanceCulling {
                 }
             }
         }
+        if actors.is_empty() {
+            return bins;
+        }
         for (l, light) in lights.iter().enumerate().filter(|(_, l)| l.cast_shadows) {
+            let base = tiles + actors.len() * lights.len() + tiles * l;
+            for tile in 0..tiles {
+                let planes =
+                    Self::shadow_planes(view, tile % columns, tile / columns, light.direction);
+                for (j, caster) in actors.iter().enumerate() {
+                    if view.parallel || Self::inside(view, caster, &planes) {
+                        bins.insert(base + tile, j);
+                    }
+                }
+            }
             for (i, receiver) in actors.iter().enumerate() {
                 for (j, caster) in actors.iter().enumerate() {
                     if i != j && Self::overlap(receiver, caster, light.direction) {
@@ -60,6 +78,64 @@ impl FRayTracingInstanceCulling {
             }
         }
         bins
+    }
+
+    /// Project a vector onto a culling plane.
+    fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    /// Extend a perspective tile toward the sun using the silhouette edges of its cone.
+    fn shadow_planes(view: &FSceneView, x: usize, y: usize, sun: [f32; 3]) -> [[f32; 3]; 8] {
+        let corner = |u: usize, v: usize| {
+            let dx = (u * Self::TILE) as f32 - view.center[0];
+            let dy = view.center[1] - (v * Self::TILE) as f32;
+            std::array::from_fn(|i| {
+                view.forward[i] * view.focal + view.right[i] * dx + view.up[i] * dy
+            })
+        };
+        let rays = [
+            corner(x, y),
+            corner(x + 1, y),
+            corner(x + 1, y + 1),
+            corner(x, y + 1),
+        ];
+        let cross = |[a, b, c]: [f32; 3], [d, e, f]: [f32; 3]| {
+            [b * f - c * e, c * d - a * f, a * e - b * d]
+        };
+        let mut planes = [[0.; 3]; 8];
+        for i in 0..4 {
+            let current = rays[i];
+            let next = rays[(i + 1) % 4];
+            let prev = rays[(i + 3) % 4];
+            let side = cross(current, next);
+            let inward = if Self::dot(side, prev) < 0. {
+                side.map(|v| -v)
+            } else {
+                side
+            };
+            if Self::dot(inward, sun) >= 0. {
+                planes[i] = inward;
+            }
+            let edge = cross(current, sun);
+            let a = Self::dot(edge, prev);
+            let b = Self::dot(edge, next);
+            if a >= 0. && b >= 0. {
+                planes[i + 4] = edge;
+            } else if a <= 0. && b <= 0. {
+                planes[i + 4] = edge.map(|v| -v);
+            }
+        }
+        planes
+    }
+
+    /// Include grazing casters, the shadow bias and roundoff in the support radius.
+    fn inside(view: &FSceneView, actor: &AActor, planes: &[[f32; 3]]) -> bool {
+        let delta: [f32; 3] = std::array::from_fn(|i| actor.location[i] - view.origin[i]);
+        let half = std::array::from_fn(|i| actor.size[i] * 0.5 + 0.05 + delta[i].abs() * 1e-4);
+        planes
+            .iter()
+            .all(|&n| Self::dot(n, delta) >= -Self::dot(n.map(f32::abs), half))
     }
 
     /// Project all corners when the box lies in front of the eye.
@@ -111,11 +187,14 @@ impl FRayTracingInstanceCulling {
         let mut near = 0_f32;
         let mut far = f32::INFINITY;
         for (i, d) in dir.into_iter().enumerate() {
-            if d.abs() < 1e-6 {
-                continue;
-            }
             let center = caster.location[i] - receiver.location[i];
             let radius = (caster.size[i] + receiver.size[i]) * 0.5 + 0.05 + center.abs() * 1e-5;
+            if d == 0. {
+                if center.abs() > radius {
+                    return false;
+                }
+                continue;
+            }
             let a = (center - radius) / d;
             let b = (center + radius) / d;
             near = near.max(a.min(b));

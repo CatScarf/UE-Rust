@@ -660,6 +660,11 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         .ok_or("Missing Slate capture")?;
     assert_eq!(ui, slate);
     assert_eq!(timings.scene_bytes, 80);
+    let gpu = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("Missing Slate queue timings")?;
+    assert!(gpu.primary.is_zero() && gpu.gather.is_zero() && gpu.filter.is_zero());
     slate[center..center + 4].fill(0);
     let mut samples = Vec::new();
     for i in 0..4u8 {
@@ -702,6 +707,11 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         )
         .map_err(|e| format!("Draw view family: {e}"))?
         .ok_or("Missing view family readback")?;
+    let gpu = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("Missing view family timestamps")?;
+    assert!(!gpu.primary.is_zero() && !gpu.composite.is_zero());
     assert_eq!(family[left..left + 3], samples[1]);
     assert_eq!(family[left + 4..left + 8], slate[left + 4..left + 8]);
     assert_ne!(family[center..center + 3], samples[0]);

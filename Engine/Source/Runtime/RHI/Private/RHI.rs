@@ -17,7 +17,20 @@ pub struct FRHIFrame<'a> {
     pub capture: bool,
 }
 
+#[derive(Debug, Copy, Clone)]
+pub struct FGPUTimings {
+    pub upload: std::time::Duration,
+    pub gather: std::time::Duration,
+    pub filter: std::time::Duration,
+    pub primary: std::time::Duration,
+    pub composite: std::time::Duration,
+    pub readback: std::time::Duration,
+}
+
 pub trait FDynamicRHI {
+    /// Return queue timings only for the most recent captured frame.
+    fn gpu_timings(&self) -> Option<FGPUTimings>;
+
     /// Render the current scene and return a tightly packed BGRA capture on request.
     fn draw(&mut self, frame: FRHIFrame<'_>) -> Result<Option<Vec<u8>>, String>;
 }

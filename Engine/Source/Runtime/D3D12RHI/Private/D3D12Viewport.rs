@@ -1,6 +1,11 @@
 use super::*;
 
 impl FDynamicRHI for FD3D12DynamicRHI {
+    /// Expose completed GPU intervals independently of the host presentation duration.
+    fn gpu_timings(&self) -> Option<rhi::FGPUTimings> {
+        self.timings
+    }
+
     /// Draw the global scene pass into the actual DXGI backbuffer.
     fn draw(&mut self, frame: FRHIFrame<'_>) -> Result<Option<Vec<u8>>, String> {
         let (w, h) = (frame.width, frame.height);
@@ -162,6 +167,11 @@ impl FD3D12DynamicRHI {
         screen_probes: bool,
         additional_views: &[rhi::FRHIView],
     ) -> Result<Option<Vec<u8>>, String> {
+        self.timings = None;
+        let mut queries = capture
+            .then(|| query::FD3D12QueryHeap::new(self))
+            .transpose()
+            .map_err(|e| format!("Prepare frame profiling: {e}"))?;
         let (w, h) = self.size;
         let pipeline = if clear.is_some() {
             self.visibility_clear
@@ -202,6 +212,12 @@ impl FD3D12DynamicRHI {
             D3D12_RESOURCE_STATE_PRESENT,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
         );
+        let mut stamp = || {
+            if let Some(q) = &mut queries {
+                q.stamp(&list);
+            }
+        };
+        stamp();
         let (primary, reuse) = primary.unzip();
         let reuse = reuse.unwrap_or_default();
         if clear.is_none() {
@@ -212,6 +228,7 @@ impl FD3D12DynamicRHI {
                     .copy_to_device(&list);
             }
         }
+        stamp();
         let mut dimensions = [0u32; 8];
         dimensions[..6].copy_from_slice(&primary.unwrap_or_default());
         let mut source = 0;
@@ -263,6 +280,7 @@ impl FD3D12DynamicRHI {
                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                         );
+                        stamp();
                         list.SetPipelineState(&self.filter_pipeline);
                         for pass in 0..3 {
                             let read = &pair[pass % 2];
@@ -294,12 +312,14 @@ impl FD3D12DynamicRHI {
                         list.SetComputeRootShaderResourceView(6, pair[1].GetGPUVirtualAddress());
                         list.SetPipelineState(&self.primary_pipeline);
                     } else {
+                        stamp();
                         list.SetComputeRootShaderResourceView(
                             6,
                             scene.device.GetGPUVirtualAddress(),
                         );
                     }
                     list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+                    stamp();
                     list.SetComputeRootUnorderedAccessView(5, source);
                     list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
                     list.SetPipelineState(pipeline);
@@ -312,6 +332,11 @@ impl FD3D12DynamicRHI {
                 );
             }
         }
+        if primary.is_none() || reuse {
+            stamp();
+            stamp();
+        }
+        stamp();
         let values = [0, clear.unwrap_or_default().to_bits()];
         #[allow(unsafe_code)]
         // SAFETY: Both constant arrays are live and the scene PSO uses the two fenced device buffers.
@@ -370,6 +395,7 @@ impl FD3D12DynamicRHI {
                 }
             }
         }
+        stamp();
         let mut state = D3D12_RESOURCE_STATE_RENDER_TARGET;
         if let Some(buffer) = &readback {
             Self::transition(&list, &target, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -377,6 +403,10 @@ impl FD3D12DynamicRHI {
             Self::copy(&list, &target, buffer, self.size, pitch);
         }
         Self::transition(&list, &target, state, D3D12_RESOURCE_STATE_PRESENT);
+        stamp();
+        if let Some(q) = &queries {
+            q.resolve(&list);
+        }
         let commands: ID3D12CommandList = list
             .cast()
             .map_err(|e| format!("Command interface unavailable: {e}"))?;
@@ -391,6 +421,19 @@ impl FD3D12DynamicRHI {
         self.wait()
             .map_err(|e| format!("Frame synchronization failed: {e}"))?;
         drop(allocator);
+        if let Some(q) = &queries {
+            let mut times = q
+                .timings()
+                .map_err(|e| format!("Collect frame timings: {e}"))?;
+            if primary.is_none() || reuse {
+                times.primary = std::time::Duration::ZERO;
+            }
+            if primary.is_none() || reuse || !screen_probes {
+                times.gather = std::time::Duration::ZERO;
+                times.filter = std::time::Duration::ZERO;
+            }
+            self.timings = Some(times);
+        }
         presented
             .ok()
             .map_err(|e| format!("DXGI presentation failed: {e}"))?;

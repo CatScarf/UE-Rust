@@ -20,6 +20,8 @@ mod buffer;
 use buffer::FD3D12Buffer;
 #[path = "D3D12Commands.rs"]
 mod commands;
+#[path = "D3D12Query.rs"]
+mod query;
 #[path = "D3D12Viewport.rs"]
 mod viewport;
 
@@ -30,6 +32,7 @@ struct FPrimaryViewState {
 }
 
 pub struct FD3D12DynamicRHI {
+    timings: Option<rhi::FGPUTimings>,
     previous: Option<FPrimaryViewState>,
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
@@ -146,6 +149,7 @@ impl FD3D12DynamicRHI {
             filter_pipeline,
             probes: None,
             primary: None,
+            timings: None,
             previous: None,
             visibility_clear,
             size,

@@ -272,7 +272,7 @@ impl EditorWindow {
         if options.diagnostic
             && (options.capture.is_some() || self.presented_frames.is_multiple_of(10))
         {
-            tracing::info!(frame=self.presented_frames,primary=?views.first().map(|v|v.primary_extent()).unwrap_or_default(),slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,readback=options.capture.is_some(),"Frame timings");
+            tracing::info!(frame=self.presented_frames,primary=?views.first().map(|v|v.primary_extent()).unwrap_or_default(),slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,gpu=?self.scene.backend.gpu_timings(),readback=options.capture.is_some(),"Frame timings");
         }
         if let Some(path) = options.capture.take() {
             if (w, h) != (1920, 1080) || (!options.diagnostic && window.dpi() != 96) {

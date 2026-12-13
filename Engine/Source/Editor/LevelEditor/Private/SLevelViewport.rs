@@ -151,6 +151,86 @@ impl Camera {
         view
     }
 
+    /// Pack a linear axis tint for Slate's RGB display list.
+    fn tint(rgb: [f32; 3], strength: f32) -> u32 {
+        let [r, g, b] = rgb.map(|v| v * strength);
+        u32::from_le_bytes(ue_core::color::FLinearColor([r, g, b, 0.]).to_bgra())
+    }
+
+    /// Project the editor axis tripod into logical viewport coordinates.
+    fn draw_axes(ui: &mut Canvas, view: &FSceneView) {
+        let (x, y) = (view.rect.min.x + 45, view.rect.max.y - 45);
+        let axes = [
+            ("X", [0.594, 0.0197, 0.]),
+            ("Y", [0.1349, 0.3959, 0.]),
+            ("Z", [0.0251, 0.207, 0.85]),
+        ];
+        let font = slate_core::font::FSlateFontInfo::NORMAL_BOLD;
+        let (w, h, ascent) = ui.transform.measure("Z", font).unwrap_or((8, 16, 12));
+        for (i, (name, rgb)) in axes.into_iter().enumerate() {
+            let (u, v) = (view.right[i], -view.up[i]);
+            if view.parallel && u == 0. && v == 0. {
+                continue;
+            }
+            let (a, b) = ((25. * u) as i32, (25. * v) as i32);
+            let (dx, dy) = if a.abs() > b.abs() { (0, 1) } else { (1, 0) };
+            let shadow = Self::tint(rgb, 0.2);
+            let color = Self::tint(rgb, 1.);
+            ui.draw.line(x + dx, y + dy, x + a + dx, y + b + dy, shadow);
+            ui.draw.line(x, y, x + a, y + b, color);
+            for (offset, tint) in [(1, shadow), (0, color)] {
+                let pos = Point {
+                    x: x + (37. * u) as i32 - w / 2 + offset,
+                    y: y + (37. * v) as i32 - h / 2 + ascent + offset,
+                };
+                ui.draw.styled_text(pos, name, font, tint);
+            }
+        }
+        for (radius, value) in [(2, 0.05), (1, 0.2)] {
+            ui.draw.fill(
+                Rect::new(x - radius, y - radius, x + radius, y + radius),
+                Self::tint([value; 3], 1.),
+            );
+        }
+    }
+
+    /// Choose a power-of-ten world distance near a hundred logical pixels.
+    fn draw_scale_units(ui: &mut Canvas, view: &FSceneView) {
+        let exponent = (100. / view.focal).log10().round() as i32;
+        let span = 10_f32.powi(exponent);
+        let label = match exponent {
+            ..=1 => format!("{span}cm"),
+            2..=4 => format!("{}m", 10_i32.pow((exponent - 2) as u32)),
+            5..=7 => format!("{}km", 10_i32.pow((exponent - 5) as u32)),
+            _ => format!(
+                "{}e+{}km",
+                10_i32.pow(((exponent - 5) % 3) as u32),
+                (exponent - 5) / 3 * 3
+            ),
+        };
+        let (x, y) = (view.rect.min.x + 130, view.rect.max.y - 45);
+        let end = x + (span * view.focal) as i32;
+        let color = Self::tint([0.4; 3], 1.);
+        ui.draw.line(x, y, end, y, color);
+        for tick in [x, end] {
+            ui.draw.line(tick, y, tick, y - 3, color);
+        }
+        let font = slate_core::font::FSlateFontInfo::SMALL;
+        let (w, h, ascent) =
+            ui.transform
+                .measure(&label, font)
+                .unwrap_or((label.len() as i32 * 6, 12, 9));
+        ui.draw.styled_text(
+            Point {
+                x: end - w - 3,
+                y: y - h + ascent,
+            },
+            label,
+            font,
+            color,
+        );
+    }
+
     /// Reserve the GPU viewport and draw the transform handles in Slate.
     pub fn paint(&self, ui: &mut Canvas, rect: Rect, world: &UWorld, selected: Option<usize>) {
         ui.draw.set_clip(rect);
@@ -237,25 +317,11 @@ impl Camera {
                 ui.hit(handle, Action::ScreenDrag);
             }
         }
-        let (x, y) = (rect.min.x + 53, rect.max.y - 48);
-        for (i, (name, color)) in [("X", 0xf34d46), ("Y", 0x8dd940), ("Z", 0x4095ff)]
-            .into_iter()
-            .enumerate()
-        {
-            let (u, v) = (view.right[i], -view.up[i]);
-            if u.hypot(v) < 0.1 {
-                continue;
+        if !self.game_view {
+            Self::draw_axes(ui, &view);
+            if view.parallel {
+                Self::draw_scale_units(ui, &view);
             }
-            let (a, b) = (x + (u * 31.) as i32, y + (v * 31.) as i32);
-            ui.draw.line(x, y, a, b, color);
-            ui.draw.line(x + 1, y + 1, a + 1, b + 1, color);
-            ui.draw.text(
-                x + (u * 40.) as i32 - 4,
-                y + (v * 40.) as i32 + 4,
-                name,
-                13,
-                color,
-            );
         }
         ui.draw.set_clip(ui.draw.bounds);
     }

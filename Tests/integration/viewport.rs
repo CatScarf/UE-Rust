@@ -30,6 +30,13 @@ fn camera_entry(editor: &mut SLevelEditor, action: Action) -> Result<(), String>
 pub fn run() -> Result<(), String> {
     flight().map_err(|e| format!("Camera navigation failed: {e}"))?;
     saved_pose().map_err(|e| format!("Saved viewport failed: {e}"))?;
+    for value in 0..=255u8 {
+        let pixel = [value, 255 - value, value / 2, value];
+        assert_eq!(
+            ue_core::color::FLinearColor::from_bgra(pixel).to_bgra(),
+            pixel
+        );
+    }
     let mut editor = SLevelEditor::new("Headless".into());
     editor.execute(Action::Toggle(0));
     let location = [61., -79., 100.];
@@ -43,6 +50,10 @@ pub fn run() -> Result<(), String> {
             .map_err(|e| format!("View {row}: {e}"))?;
         let view = editor.view(1920, 1080);
         assert!(view.parallel);
+        let frame = editor.paint(1920, 1080, Point { x: 0, y: 0 });
+        let width = (100. / view.focal).log10().round();
+        let length = (view.focal * 10_f32.powf(width)) as i32;
+        assert!(frame.draw.elements.iter().any(|(_,e)|matches!(e,slate_core::FSlateDrawElement::Line(a,b,_) if a.x==view.rect.min.x+130 && b.x-a.x==length && a.y==b.y)));
         assert_eq!(view.forward[axis], sign);
         let at = view.project(location).ok_or("Center not projected")?;
         let mut behind = location;
@@ -90,11 +101,23 @@ pub fn run() -> Result<(), String> {
     camera_entry(&mut editor, Action::GameView).map_err(|e| format!("Enable game view: {e}"))?;
     let game = editor.view(1920, 1080);
     assert!(!game.grid && !game.mesh_edges);
+    let has_axes = |e: &SLevelEditor| {
+        e.paint(1920, 1080, Point { x: 0, y: 0 })
+            .draw
+            .elements
+            .iter()
+            .any(|(clip, item)| {
+                *clip == game.rect
+                    && matches!(item,slate_core::FSlateDrawElement::Font(_,s,_,_) if s=="X")
+            })
+    };
+    assert!(!has_axes(&editor));
     assert_eq!(game.selected, None);
     editor.execute(Action::Grid);
     editor.execute(Action::GameView);
     let editing = editor.view(1920, 1080);
     assert!(editing.grid && editing.mesh_edges);
+    assert!(has_axes(&editor));
     assert_eq!(editing.selected, Some(1));
     editor.execute(Action::GameView);
     assert!(editor.view(1920, 1080).grid);

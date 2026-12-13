@@ -2,6 +2,20 @@
 pub struct FLinearColor(pub [f32; 4]);
 
 impl FLinearColor {
+    /// Quantize linear light into sRGB bytes with a linear alpha channel.
+    pub fn to_bgra(self) -> [u8; 4] {
+        let [r, g, b, a] = self.0;
+        let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+        let [blue, green, red] = [b, g, r].map(|v| {
+            byte(if v <= 0.0031308 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1. / 2.4) - 0.055
+            })
+        });
+        [blue, green, red, byte(a)]
+    }
+
     /// Decode sRGB channels from a serialized little-endian FColor, preserving linear alpha.
     pub fn from_bgra([b, g, r, a]: [u8; 4]) -> Self {
         let [red, green, blue] = [r, g, b].map(|c| {

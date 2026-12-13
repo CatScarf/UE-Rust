@@ -1,5 +1,7 @@
 #[derive(Clone, Copy, Debug)]
 pub struct FPostProcessSettings {
+    pub expand_gamut: f32,
+    pub blue_correction: f32,
     pub vignette_intensity: f32,
     pub film_slope: f32,
     pub film_toe: f32,
@@ -13,6 +15,8 @@ impl Default for FPostProcessSettings {
     /// Initialize the film response and exposure compensation for a new view.
     fn default() -> Self {
         Self {
+            expand_gamut: 1.,
+            blue_correction: 0.6,
             vignette_intensity: 0.4,
             film_slope: 0.88,
             film_toe: 0.55,

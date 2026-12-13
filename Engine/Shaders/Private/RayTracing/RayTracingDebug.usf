@@ -91,31 +91,7 @@ float3 AtmosphereView(uint start,uint rows,float3 ray)
     return air*molecular+dust*aerosol+(mu>=sun.w ? disk.rgb : 0);
 }
 
-// Interpolate the scene response table in quarter-stop intervals.
-float FilmChannel(uint table,float value)
-{
-    float x=clamp(4*(log2(max(value,1e-8))+16),0,127);
-    uint a=min((uint)x,126);
-    uint b=a+1;
-    return lerp(Scene[table+(a>>2)][a&3],Scene[table+(b>>2)][b&3],x-a);
-}
-
-// Encode lit scene colors without changing inspection passes or Slate.
-float3 FilmDisplay(uint table,float3 color,float2 pixel)
-{
-    float3 lens=Scene[table+32].xyz;
-    float2 radial=(pixel-lens.xy)*lens.z;
-    float cosSquared=rcp(1.0+dot(radial,radial));
-    color*=cosSquared*cosSquared;
-    // Linear sRGB D65 to ACEScg D60 and back with chromatic adaptation.
-    const float3x3 working=float3x3(0.613098,0.339523,0.047379,0.070194,0.916354,0.013452,0.020616,0.109570,0.869814);
-    const float3x3 display=float3x3(1.705051,-0.621792,-0.083259,-0.130257,1.140805,-0.010548,-0.024003,-0.128969,1.152972);
-    const float3 luma=float3(0.272229,0.674082,0.053689);
-    float3 rgb=max(0,mul(working,color));
-    rgb=0.96*rgb+0.04*dot(rgb,luma);
-    float3 mapped=float3(FilmChannel(table,rgb.r),FilmChannel(table,rgb.g),FilmChannel(table,rgb.b));
-    return LinearToDisplay(mul(display,0.93*mapped+0.07*dot(mapped,luma)));
-}
+#include "../TonemapCommon.ush"
 
 // Evaluate the cosine-convolved real spherical harmonic polynomial.
 float3 SkyDiffuse(uint sh,float3 n)
@@ -176,7 +152,7 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
     uint fog=skyStart+skyRows;
     uint environmentRows=(uint)Scene[first].w;
     uint film=fog+environmentRows;
-    uint lights=film+33;
+    uint lights=film+34;
     bool hasFog=environmentRows%9!=0;
     bool hasSkyLight=environmentRows>=9;
     first=lights+2*lightCount;

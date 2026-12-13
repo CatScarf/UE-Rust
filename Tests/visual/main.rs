@@ -447,6 +447,43 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
             "{channel:?} returned {actual:?}"
         );
     }
+    let mut light = ue_engine::directional_light::UDirectionalLightComponent::from_fields(
+        &[],
+        0,
+        ue_core::transform::FQuat::from_rotator([0.; 3]),
+    )
+    .map_err(|e| format!("Create grading light: {e}"))?;
+    light.direction = [0., -1., 0.];
+    light.intensity = 4.;
+    light.cast_shadows = false;
+    world.partition = Some(Default::default());
+    world
+        .partition
+        .as_mut()
+        .ok_or("Missing lighting partition")?
+        .lights
+        .push(light);
+    view.mode = ue_engine::EViewModeIndex::Lit;
+    view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
+        base_color: [1., 0.55, 0.01],
+        roughness: 0.8,
+        metallic: 0.,
+    });
+    let mut colors = Vec::new();
+    for (bias, expand, blue) in [(0., 0., 0.), (0., 1., 0.), (0., 1., 0.6), (-3., 1., 0.6)] {
+        view.post_process.auto_exposure_bias = bias;
+        view.post_process.expand_gamut = expand;
+        view.post_process.blue_correction = blue;
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Resolve film grading: {e}"))?
+            .ok_or("No grading readback")?;
+        assert_eq!(frame[..4], slate[..4]);
+        colors.push(frame[center..center + 3].to_vec());
+    }
+    assert!(colors[1][0] < colors[0][0], "Gamut expansion: {colors:?}");
+    assert_ne!(colors[2], colors[1], "Blue correction: {colors:?}");
+    assert!(colors[3][1] < colors[2][1], "Exposure: {colors:?}");
     Ok(())
 }
 

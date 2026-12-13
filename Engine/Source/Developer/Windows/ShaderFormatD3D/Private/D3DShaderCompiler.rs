@@ -59,6 +59,8 @@ pub fn compile(root: &Path) -> Result<(), String> {
             .map_err(|e| format!("Material include failed: {e}"))?;
         let selection = resolve(root, "/Engine/Private/PostProcessSelectionOutline.usf")
             .map_err(|e| format!("Selection shader failed: {e}"))?;
+        let tonemap = resolve(root, "/Engine/Private/TonemapCommon.ush")
+            .map_err(|e| format!("Tone mapping include failed: {e}"))?;
         let brdf = resolve(root, "/Engine/Private/BRDF.ush")
             .map_err(|e| format!("BRDF include failed: {e}"))?;
         let output = shader.output(root);
@@ -75,7 +77,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         for arg in args {
             key.append(arg.as_bytes());
         }
-        for input in [&source, &common, &material, &brdf, &selection] {
+        for input in [&source, &common, &material, &brdf, &selection, &tonemap] {
             key.file(input)
                 .map_err(|e| format!("Failed to fingerprint {}: {e}", shader.entry))?;
         }

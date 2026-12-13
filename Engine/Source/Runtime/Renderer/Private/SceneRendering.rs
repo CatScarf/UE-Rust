@@ -80,7 +80,10 @@ impl FSceneRenderer {
                 .as_ref()
                 .is_some_and(|p| !p.sky_lights.is_empty()),
         ) * 9;
-        let film = view.post_process.film_table();
+        let mut response = view.post_process;
+        let exposure = response.auto_exposure_bias.exp2();
+        response.auto_exposure_bias = 0.;
+        let film = response.film_table();
         let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
         let candidates: Vec<_> = visible.clone().map(|(_, actor)| actor).collect();
         let bins = ray_tracing_instance_culling::FRayTracingInstanceCulling::build(
@@ -91,7 +94,7 @@ impl FSceneRenderer {
         );
         let mut offset = film.len()
             + bins.row_count()
-            + 1
+            + 2
             + usize::from(draw_grid) * 3
             + sh_rows
             + fog_rows
@@ -202,6 +205,14 @@ impl FSceneRenderer {
                 rect.min.x as f32 + half[0],
                 rect.min.y as f32 + half[1],
                 scale,
+            ],
+            0.,
+        );
+        data.push(
+            [
+                exposure,
+                response.expand_gamut.max(0.),
+                response.blue_correction.clamp(0., 1.),
             ],
             0.,
         );

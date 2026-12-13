@@ -256,6 +256,9 @@ impl EditorWindow {
                 preview.rect = transform.rect(preview.rect);
             }
         }
+        self.scene
+            .backend
+            .set_gpu_timing(self.editor.unit_stats.enabled);
         let mut timings = renderer::FRenderTimings::default();
         let result = self
             .scene
@@ -268,6 +271,12 @@ impl EditorWindow {
                 &mut timings,
             )
             .map_err(|e| format!("Render failed: {e}"))?;
+        if let Some(gpu) = self.scene.backend.gpu_timings() {
+            let render_time = gpu.upload + gpu.gather + gpu.filter + gpu.primary + gpu.composite;
+            self.editor
+                .unit_stats
+                .record(start.elapsed(), timings.scene, render_time);
+        }
         self.presented_frames += 1;
         if options.diagnostic
             && (options.capture.is_some() || self.presented_frames.is_multiple_of(10))

@@ -34,6 +34,7 @@ pub enum Action {
     OpenRecent(usize),
     Undo,
     Redo,
+    StatUnit,
     PlatformInfo,
     Shortcuts,
     SelectNone,
@@ -155,6 +156,7 @@ struct EditingSession {
 pub struct SLevelEditor {
     sprites: Vec<ue_engine::billboard::UBillboardComponent>,
     hierarchy: scene_outliner::FActorHierarchy,
+    pub unit_stats: ue_engine::client::FStatUnitData,
     status_bar: status_bar::SStatusBar,
     texture: Option<texture_editor::STextureEditorViewport>,
     material: Option<material_editor::FMaterialInstanceEditor>,
@@ -212,6 +214,7 @@ impl SLevelEditor {
         Self {
             sprites: Vec::new(),
             hierarchy: Default::default(),
+            unit_stats: Default::default(),
             status_bar: Default::default(),
             texture: None,
             material: None,
@@ -928,6 +931,7 @@ impl SLevelEditor {
             ("show meshedges", Action::MeshEdges),
             ("select none", Action::SelectNone),
             ("help", Action::Shortcuts),
+            ("stat unit", Action::StatUnit),
             ("stat platform", Action::PlatformInfo),
         ]
         .into_iter()
@@ -1118,6 +1122,7 @@ impl SLevelEditor {
                 }
                 self.status_bar.log.input.focused = true;
             }
+            Action::StatUnit => self.unit_stats.toggle(),
             Action::PlatformInfo => {
                 self.status_bar.log.open = true;
                 let locale = slate_core::FTextLocalizationManager::current()
@@ -2077,6 +2082,7 @@ impl SLevelEditor {
             self.camera
                 .paint(&mut ui, scene, &self.world, self.selected);
             self.paint_sprites(&mut ui, scene, &self.camera);
+            self.paint_unit_stats(&mut ui, scene);
             ui.draw.set_clip(tools);
             self.project_bar(&mut ui, tools, &self.camera);
             ui.draw.set_clip(ui.draw.bounds);
@@ -2086,6 +2092,7 @@ impl SLevelEditor {
         if self.preview {
             self.camera
                 .paint(&mut ui, Rect::new(0, 0, width, height), &self.world, None);
+            self.paint_unit_stats(&mut ui, Rect::new(0, 0, width, height));
             ui.draw.fill(Rect::new(12, 12, 172, 42), 0x242424);
             ui.button(
                 Rect::new(12, 12, 172, 42),
@@ -2201,6 +2208,43 @@ impl SLevelEditor {
         );
         self.paint_menus(&mut ui);
         ui
+    }
+
+    /// Draw the right-hand unit counters inside the active viewport's clip.
+    fn paint_unit_stats(&self, ui: &mut Canvas, scene: Rect) {
+        if !self.unit_stats.enabled {
+            return;
+        }
+        let previous = ui.draw.clip;
+        let mut clip = scene;
+        clip.clip(previous);
+        ui.draw.set_clip(clip);
+        let font = slate_core::font::FSlateFontInfo::NORMAL;
+        let x = scene.max.x - 110;
+        let mut top = scene.min.y + scene.height() / 5;
+        for (title, value, color) in self.unit_stats.rows() {
+            let title = format!("{title}:   ");
+            let (width, height, _) = ui.transform.measure(&title, font).unwrap_or_default();
+            let line = height * 11 / 10;
+            let mut cell = |left, text: &str, tint| {
+                ui.label(
+                    Rect::new(left + 1, top + 1, scene.max.x, top + line + 1),
+                    text,
+                    font,
+                    0,
+                );
+                ui.label(
+                    Rect::new(left, top, scene.max.x, top + line),
+                    text,
+                    font,
+                    tint,
+                );
+            };
+            cell(x - width, &title, 0xffffff);
+            cell(x, &format!("{value:.2} ms"), color);
+            top += line;
+        }
+        ui.draw.set_clip(previous);
     }
 
     /// Place popup layers above either the normal or immersive active viewport.

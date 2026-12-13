@@ -32,6 +32,8 @@ struct FPrimaryViewState {
 }
 
 pub struct FD3D12DynamicRHI {
+    profile_gpu: bool,
+    query_heap: Option<query::FD3D12QueryHeap>,
     timings: Option<rhi::FGPUTimings>,
     previous: Option<FPrimaryViewState>,
     device: ID3D12Device,
@@ -149,6 +151,8 @@ impl FD3D12DynamicRHI {
             filter_pipeline,
             probes: None,
             primary: None,
+            profile_gpu: false,
+            query_heap: None,
             timings: None,
             previous: None,
             visibility_clear,

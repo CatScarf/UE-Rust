@@ -1,6 +1,11 @@
 use super::*;
 
 impl FDynamicRHI for FD3D12DynamicRHI {
+    /// Request timestamp collection without allocating a backbuffer readback.
+    fn set_gpu_timing(&mut self, enabled: bool) {
+        self.profile_gpu = enabled;
+    }
+
     /// Expose completed GPU intervals independently of the host presentation duration.
     fn gpu_timings(&self) -> Option<rhi::FGPUTimings> {
         self.timings
@@ -168,10 +173,18 @@ impl FD3D12DynamicRHI {
         additional_views: &[rhi::FRHIView],
     ) -> Result<Option<Vec<u8>>, String> {
         self.timings = None;
-        let mut queries = capture
-            .then(|| query::FD3D12QueryHeap::new(self))
-            .transpose()
-            .map_err(|e| format!("Prepare frame profiling: {e}"))?;
+        let mut queries = if capture || self.profile_gpu {
+            Some(match self.query_heap.take() {
+                Some(mut heap) => {
+                    heap.reset();
+                    heap
+                }
+                None => query::FD3D12QueryHeap::new(self)
+                    .map_err(|e| format!("Prepare frame profiling: {e}"))?,
+            })
+        } else {
+            None
+        };
         let (w, h) = self.size;
         let pipeline = if clear.is_some() {
             self.visibility_clear
@@ -432,7 +445,11 @@ impl FD3D12DynamicRHI {
                 times.gather = std::time::Duration::ZERO;
                 times.filter = std::time::Duration::ZERO;
             }
+            if !capture {
+                times.readback = std::time::Duration::ZERO;
+            }
             self.timings = Some(times);
+            self.query_heap = queries;
         }
         presented
             .ok()

@@ -12,7 +12,7 @@ pub(super) struct FD3D12QueryHeap {
 }
 
 impl FD3D12QueryHeap {
-    /// Allocate a capture-only timestamp range on the viewport's direct queue.
+    /// Allocate a reusable timestamp range on the viewport's direct queue.
     pub(super) fn new(rhi: &FD3D12DynamicRHI) -> Result<Self, String> {
         let desc = D3D12_QUERY_HEAP_DESC {
             Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
@@ -42,6 +42,11 @@ impl FD3D12QueryHeap {
             frequency,
             used: 0,
         })
+    }
+
+    /// Rewind a range returned by a completed frame.
+    pub(super) fn reset(&mut self) {
+        self.used = 0;
     }
 
     /// End a timestamp query at the next pass boundary.

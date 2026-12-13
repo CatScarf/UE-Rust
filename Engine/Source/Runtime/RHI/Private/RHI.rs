@@ -28,7 +28,10 @@ pub struct FGPUTimings {
 }
 
 pub trait FDynamicRHI {
-    /// Return queue timings only for the most recent captured frame.
+    /// Enable timestamp queries on frames without a screenshot.
+    fn set_gpu_timing(&mut self, enabled: bool);
+
+    /// Return queue timings for the most recent profiled frame.
     fn gpu_timings(&self) -> Option<FGPUTimings>;
 
     /// Render the current scene and return a tightly packed BGRA capture on request.

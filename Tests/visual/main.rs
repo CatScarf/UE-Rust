@@ -665,6 +665,23 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         .gpu_timings()
         .ok_or("Missing Slate queue timings")?;
     assert!(gpu.primary.is_zero() && gpu.gather.is_zero() && gpu.filter.is_zero());
+    renderer.backend.set_gpu_timing(true);
+    assert!(
+        renderer
+            .render(&view, &world, (w, h), &slate, false)
+            .map_err(|e| format!("Profile without readback: {e}"))?
+            .is_none()
+    );
+    let stats = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("Missing live GPU timings")?;
+    assert!(stats.readback.is_zero() && !stats.composite.is_zero());
+    renderer.backend.set_gpu_timing(false);
+    renderer
+        .render(&view, &world, (w, h), &slate, false)
+        .map_err(|e| format!("Disable queue profiling: {e}"))?;
+    assert!(renderer.backend.gpu_timings().is_none());
     slate[center..center + 4].fill(0);
     let mut samples = Vec::new();
     for i in 0..4u8 {

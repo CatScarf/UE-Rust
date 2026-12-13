@@ -176,6 +176,30 @@ fn console() -> Result<(), String> {
         }
     }
     e.execute(Action::Console);
+    for c in "stat unit".chars() {
+        e.character(c);
+    }
+    assert!(e.search_key(13));
+    assert!(e.unit_stats.enabled);
+    let ms = std::time::Duration::from_millis;
+    e.unit_stats.record(ms(52), ms(1), ms(40));
+    e.unit_stats.record(ms(42), ms(1), ms(20));
+    {
+        let mut actual = e.unit_stats.rows();
+        for (title, expected, tint) in [
+            ("Frame", 51., 0xe96d63),
+            ("Draw", 1., 0x7fca9f),
+            ("GPU Time", 38., 0xf4ba70),
+        ] {
+            let (name, ms, color) = actual.next().ok_or("Missing unit counter")?;
+            assert_eq!((name, color), (title, tint));
+            assert!((ms - expected).abs() < 1e-9);
+        }
+        assert!(actual.next().is_none());
+    }
+    e.execute(Action::StatUnit);
+    assert!(e.unit_stats.rows().next().is_none());
+    e.execute(Action::Console);
     for c in "ViEwMo".chars() {
         e.character(c);
     }

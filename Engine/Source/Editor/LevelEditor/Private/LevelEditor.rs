@@ -287,6 +287,9 @@ impl SLevelEditor {
             if scene.width() > 0 && scene.height() > 0 {
                 camera.paint(ui, scene, &self.world, self.selected);
                 self.paint_sprites(ui, scene, camera);
+                if i == active {
+                    self.paint_unit_stats(ui, scene);
+                }
                 if i == active && tools.height() > 0 {
                     let mut indicator = scene;
                     indicator.max.y = indicator.min.y + 1;

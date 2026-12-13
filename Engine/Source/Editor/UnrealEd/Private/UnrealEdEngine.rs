@@ -78,13 +78,22 @@ impl Options {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Navigation {
+    Look,
+    Pan,
+}
+
 struct EditorWindow {
+    navigation: Option<Navigation>,
+    movement: Option<std::time::Instant>,
     renderer: FSlateRHIRenderer,
     editor: SLevelEditor,
     canvas: Canvas,
     pointer: Point,
     dragging: bool,
     captured: bool,
+    slider: Option<i32>,
     axis: Option<usize>,
     anchor: Option<Point>,
     scene: renderer::FSceneRenderer,
@@ -159,7 +168,10 @@ impl EditorWindow {
             canvas,
             pointer,
             dragging: false,
+            navigation: None,
+            movement: None,
             captured: false,
+            slider: None,
             axis: None,
             anchor: None,
             scene: renderer::FSceneRenderer {
@@ -217,6 +229,27 @@ impl EditorWindow {
         Ok(!options.exit_after_frame)
     }
 
+    /// Clear all flight state when the initiating button or mouse capture is released.
+    fn end_navigation(&mut self) {
+        self.navigation = None;
+        self.movement = None;
+        self.editor.stop_flight();
+    }
+
+    /// Advance keyboard movement using the elapsed time between input or paint events.
+    fn update_flight(&mut self) -> bool {
+        let Some(last) = self.movement else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        let moving = self.editor.fly(
+            self.canvas.draw.bounds,
+            now.duration_since(last).as_secs_f32(),
+        );
+        self.movement = moving.then_some(now);
+        moving
+    }
+
     /// Route editing gestures and caption controls through the Win32 event loop.
     fn event(
         &mut self,
@@ -225,12 +258,16 @@ impl EditorWindow {
         event: Event,
     ) -> Result<bool, String> {
         if self.captured
-            && (!window.has_capture() || matches!(event, Event::Blur | Event::Key(27 | 122)))
+            && (!window.has_capture()
+                || !window.focused()
+                || matches!(event, Event::Blur | Event::Key(27 | 122)))
         {
             self.editor.cancel_dock();
+            self.end_navigation();
             self.captured = false;
             self.anchor = None;
             self.axis = None;
+            self.slider = None;
             self.dragging = false;
             window
                 .release_capture()
@@ -239,7 +276,50 @@ impl EditorWindow {
         let transform = FSlateLayoutTransform::new(window.dpi())
             .map_err(|e| format!("Input layout failed: {e}"))?;
         match event {
-            Event::Paint => return self.render(window, options),
+            Event::Paint => {
+                let moving = self.update_flight();
+                let keep = self
+                    .render(window, options)
+                    .map_err(|e| format!("Viewport repaint failed: {e}"))?;
+                if moving && keep {
+                    window
+                        .invalidate()
+                        .map_err(|e| format!("Camera redraw failed: {e}"))?;
+                }
+                return Ok(keep);
+            }
+            Event::RightButton(down, x, y) | Event::MiddleButton(down, x, y) => {
+                let mode = if matches!(event, Event::RightButton(..)) {
+                    Navigation::Look
+                } else {
+                    Navigation::Pan
+                };
+                self.pointer = transform.local(Point { x, y });
+                if down && !self.captured {
+                    let b = self.canvas.draw.bounds;
+                    let in_view = if self.editor.preview {
+                        b.contains(self.pointer)
+                    } else {
+                        self.canvas.at(self.pointer) == Some(Action::Orbit)
+                    };
+                    if in_view {
+                        window
+                            .capture()
+                            .map_err(|e| format!("Camera capture failed: {e}"))?;
+                        self.editor.blur();
+                        self.navigation = Some(mode);
+                        self.captured = true;
+                    }
+                } else if !down && self.navigation == Some(mode) {
+                    self.update_flight();
+                    self.end_navigation();
+                    self.captured = false;
+                    window
+                        .release_capture()
+                        .map_err(|e| format!("Camera release failed: {e}"))?;
+                }
+            }
+            Event::Button(..) if self.navigation.is_some() => {}
             Event::Button(true, x, y) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
@@ -249,7 +329,13 @@ impl EditorWindow {
                 let action = self.canvas.at(self.pointer);
                 if matches!(
                     action,
-                    Some(Action::Resize(_) | Action::Tab(_) | Action::Orbit | Action::Axis(_))
+                    Some(
+                        Action::Resize(_)
+                            | Action::Tab(_)
+                            | Action::Orbit
+                            | Action::Axis(_)
+                            | Action::SpeedSlider(_)
+                    )
                 ) {
                     window
                         .capture()
@@ -268,6 +354,10 @@ impl EditorWindow {
                     Some(Action::Orbit) => {
                         self.anchor = Some(self.pointer);
                         self.dragging = false;
+                    }
+                    Some(Action::SpeedSlider(left)) => {
+                        self.slider = Some(left);
+                        self.editor.slide_speed(left, x);
                     }
                     Some(Action::Axis(axis)) => self.axis = Some(axis),
                     Some(action) => self.editor.execute(action),
@@ -293,6 +383,7 @@ impl EditorWindow {
                     self.editor.select_actor(view.pick(&self.editor.world, p));
                 }
                 self.axis = None;
+                self.slider = None;
                 self.dragging = false;
             }
             Event::Pointer(x, y) => {
@@ -303,7 +394,13 @@ impl EditorWindow {
                 }
                 let dx = x - self.pointer.x;
                 let dy = y - self.pointer.y;
-                if let Some(axis) = self.axis {
+                if let Some(left) = self.slider {
+                    self.editor.slide_speed(left, x);
+                } else if let Some(mode) = self.navigation {
+                    self.update_flight();
+                    self.editor
+                        .navigate(self.canvas.draw.bounds, dx, dy, mode == Navigation::Pan);
+                } else if let Some(axis) = self.axis {
                     let b = self.canvas.draw.bounds;
                     self.editor.drag_axis(b.width(), b.height(), axis, dx, dy);
                 } else if let Some(a) = self.anchor {
@@ -313,6 +410,9 @@ impl EditorWindow {
                     }
                 }
                 self.pointer = Point { x, y };
+            }
+            Event::Wheel(n) if self.navigation == Some(Navigation::Look) => {
+                self.editor.flight_speed(n)
             }
             Event::Wheel(n) => {
                 let bounds = self.canvas.draw.bounds;
@@ -341,12 +441,28 @@ impl EditorWindow {
                         .scroll_content(r, self.pointer, -n.signum() as i32);
                 }
             }
+            Event::ControlKey(key @ 48..=57) if !self.captured && !self.editor.search_key(key) => {
+                self.editor
+                    .execute(Action::SetBookmark(key - 48, self.canvas.draw.bounds));
+            }
+            Event::ControlKey(_) => {}
             Event::ToggleDrawer => {
                 if !self.editor.preview {
                     self.editor.execute(Action::Drawer);
                 }
             }
+            Event::Character(_) if self.navigation.is_some() => {}
             Event::Character(ch) => self.editor.character(ch),
+            Event::Key(key) | Event::KeyUp(key)
+                if self.navigation == Some(Navigation::Look)
+                    && matches!(key, 65 | 68 | 69 | 81 | 83 | 87) =>
+            {
+                self.update_flight();
+                if self.editor.flight_key(key, matches!(event, Event::Key(_))) {
+                    self.movement = Some(std::time::Instant::now());
+                }
+            }
+            Event::KeyUp(_) => {}
             Event::Key(key)
                 if !(key == 120 && options.on_f9.is_some()) && self.editor.search_key(key) => {}
             Event::Key(27) if self.editor.preview => self.editor.execute(Action::Preview),
@@ -354,6 +470,9 @@ impl EditorWindow {
             Event::Key(120) if options.on_f9.is_some() && options.capture.is_none() => {
                 options.capture = options.on_f9.take();
                 options.diagnostic = true;
+            }
+            Event::Key(key @ 48..=57) if !self.captured => {
+                self.editor.execute(Action::JumpBookmark(key - 48))
             }
             Event::Key(70) => self.editor.execute(Action::FrameSelection),
             Event::Key(46) => self.editor.execute(Action::Remove),
@@ -364,6 +483,7 @@ impl EditorWindow {
                 self.anchor = None;
                 self.dragging = false;
                 self.axis = None;
+                self.slider = None;
             }
         }
         Ok(true)

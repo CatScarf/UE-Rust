@@ -14,6 +14,7 @@ fn click(editor: &mut SLevelEditor, x: i32, y: i32) -> Result<(), String> {
 
 /// Exercise all seven view commands and the matching pixel and world coordinates.
 pub fn run() -> Result<(), String> {
+    flight().map_err(|e| format!("Camera navigation failed: {e}"))?;
     saved_pose().map_err(|e| format!("Saved viewport failed: {e}"))?;
     let mut editor = SLevelEditor::new("Headless".into());
     editor.execute(Action::Toggle(0));
@@ -86,6 +87,62 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// Exercise flight, camera-plane panning and cancellation without a real clock.
+fn flight() -> Result<(), String> {
+    let mut editor = SLevelEditor::new("Flight".into());
+    let bounds = ue_core::FIntRect::new(0, 0, 1920, 1080);
+    editor.flight_speed(1.);
+    assert!((editor.camera_speed() - 1.1).abs() < 0.0001);
+    editor.execute(Action::Menu(15));
+    let p = Point {
+        x: editor.view(1920, 1080).rect.max.x - 120,
+        y: 175,
+    };
+    let Some(Action::SpeedSlider(left)) = editor.paint(1920, 1080, p).at(p) else {
+        return Err("Missing speed slider".into());
+    };
+    editor.slide_speed(left, left - 10);
+    assert_eq!(editor.camera_speed(), 0.33);
+    editor.slide_speed(left, left + 200);
+    assert_eq!(editor.camera_speed(), 32.);
+    editor.execute(Action::SpeedReset);
+    assert_eq!(editor.camera_speed(), 1.);
+    editor.execute(Action::Dismiss);
+    let initial = editor.view(1920, 1080);
+    editor.navigate(bounds, 36, -16, false);
+    let turned = editor.view(1920, 1080);
+    assert_ne!(initial.forward, turned.forward);
+    for i in 0..3 {
+        assert!((initial.origin[i] - turned.origin[i]).abs() < 0.001);
+    }
+    let pose = ue_engine::FLevelViewportInfo {
+        cam_position: [0.; 3],
+        cam_rotation: [0.; 3],
+    };
+    editor.world.editor_views = vec![None, None, None, Some(pose)];
+    editor.execute(Action::ResetView);
+    assert!(editor.flight_key(87, true));
+    assert!(editor.flight_key(68, true));
+    assert!(editor.flight_key(69, true));
+    assert!(editor.fly(bounds, 0.01));
+    let moved = editor.view(1920, 1080);
+    for v in moved.origin {
+        assert!((v - 1.8).abs() < 0.0001);
+    }
+    assert!(editor.flight_key(87, false));
+    assert!(editor.fly(bounds, 0.01));
+    let coast = editor.view(1920, 1080);
+    assert!(coast.origin[0] < coast.origin[1]);
+    editor.stop_flight();
+    assert!(!editor.fly(bounds, 0.1));
+    editor.navigate(bounds, 20, 10, true);
+    let pan = editor.view(1920, 1080);
+    assert!(pan.origin[1] < coast.origin[1] && pan.origin[2] > coast.origin[2]);
+    editor.execute(Action::Projection(View::Top));
+    assert!(!editor.flight_key(87, true));
+    Ok(())
+}
+
 /// Check serialized camera components, handedness, field of view and movement after restore.
 fn saved_pose() -> Result<(), String> {
     use core_uobject::property::FPropertyTag;
@@ -114,6 +171,8 @@ fn saved_pose() -> Result<(), String> {
     assert_eq!(view.right, [0., 1., 0.]);
     assert_eq!(view.up, [0., 0., 1.]);
     assert_eq!(view.focal, view.rect.width() as f32 / 2.);
+    let bounds = ue_core::FIntRect::new(0, 0, 1920, 1080);
+    editor.execute(Action::SetBookmark(7, bounds));
     let edge = view
         .project([110., 120., 30.])
         .ok_or("Expected camera edge")?;
@@ -121,6 +180,34 @@ fn saved_pose() -> Result<(), String> {
     editor.orbit(360, 0);
     let rotated = editor.view(1920, 1080);
     assert!((rotated.forward[1] - 1.).abs() < 0.0001);
+    editor.execute(Action::JumpBookmark(7));
+    let restored = editor.view(1920, 1080);
+    assert_eq!(view.origin, restored.origin);
+    assert_eq!(view.forward, restored.forward);
+    editor.execute(Action::ClearBookmark(7));
+    assert!(editor.world.bookmarks[7].is_none());
+    let location = FPropertyTag {
+        name: "Location".into(),
+        types: vec!["StructProperty".into(), "Vector".into()],
+        flags: 0,
+        index: 0,
+        data: &data,
+    };
+    let mark = ue_engine::UBookMark::from_fields(&[location])
+        .map_err(|e| format!("Native bookmark failed: {e}"))?;
+    assert_eq!(mark.location, pose.cam_position);
+    let mut array = FPropertyTag {
+        name: "BookmarkArray".into(),
+        types: vec!["ArrayProperty".into(), "ObjectProperty".into()],
+        flags: 0,
+        index: 0,
+        data: &[2, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0],
+    };
+    let links = ue_engine::UBookMark::links(&array)
+        .map_err(|e| format!("Native bookmark slots failed: {e}"))?;
+    assert_eq!(&links[..3], &[0, 7, 0]);
+    array.data = &array.data[..8];
+    assert!(ue_engine::UBookMark::links(&array).is_err());
     editor.execute(Action::FrameSelection);
     assert_ne!(editor.view(1920, 1080).origin, pose.cam_position);
     Ok(())

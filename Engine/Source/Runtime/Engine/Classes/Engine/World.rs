@@ -2,6 +2,9 @@
 pub mod actor_folder;
 #[path = "../../Private/Components/BillboardComponent.rs"]
 pub mod billboard;
+#[path = "BookMark.rs"]
+mod bookmark;
+pub use bookmark::UBookMark;
 #[path = "../../Private/Components/DirectionalLightComponent.rs"]
 pub mod directional_light;
 #[path = "../../Private/Components/ExponentialHeightFogComponent.rs"]
@@ -50,6 +53,7 @@ pub struct UWorld {
     pub geometry: Option<mesh::FStaticMeshScene>,
     pub map_name: Option<String>,
     pub editor_views: Vec<Option<FLevelViewportInfo>>,
+    pub bookmarks: [Option<UBookMark>; UBookMark::MAPPED],
 }
 
 impl UWorld {
@@ -307,39 +311,45 @@ impl FLevelViewportInfo {
         Ok(Vec::new())
     }
 
+    /// Read one large-world vector or rotator, including omitted zero defaults.
+    pub(crate) fn vector(
+        fields: &[core_uobject::property::FPropertyTag<'_>],
+        key: &str,
+        kind: &str,
+    ) -> Result<[f32; 3], String> {
+        let Some(tag) = fields.iter().find(|t| t.name == key) else {
+            return Ok([0.; 3]);
+        };
+        if tag.types.first().map(String::as_str) != Some("StructProperty")
+            || tag.types.get(1).map(String::as_str) != Some(kind)
+            || tag.data.len() != 24
+        {
+            return Err(format!("Expected {kind} for {key}"));
+        }
+        let values = ue_core::archive::FArchive::new(tag.data)
+            .doubles::<3>()
+            .map_err(|e| format!("{key} components failed: {e}"))?
+            .map(|v| v as f32);
+        if !values.iter().all(|v| v.is_finite()) {
+            return Err(format!("Out of range {key}"));
+        }
+        Ok(values)
+    }
+
     /// Read large-world vectors and rotators in their serialized component order.
     pub fn from_fields(
         fields: &[core_uobject::property::FPropertyTag<'_>],
     ) -> Result<Option<Self>, String> {
-        let vector = |key: &str, kind: &str| -> Result<[f32; 3], String> {
-            let Some(tag) = fields.iter().find(|t| t.name == key) else {
-                return Ok([0.; 3]);
-            };
-            if tag.types.first().map(String::as_str) != Some("StructProperty")
-                || tag.types.get(1).map(String::as_str) != Some(kind)
-                || tag.data.len() != 24
-            {
-                return Err(format!("Expected {kind} for {key}"));
-            }
-            let values = ue_core::archive::FArchive::new(tag.data)
-                .doubles::<3>()
-                .map_err(|e| format!("{key} components failed: {e}"))?
-                .map(|v| v as f32);
-            if !values.iter().all(|v| v.is_finite()) {
-                return Err(format!("Out of range {key}"));
-            }
-            Ok(values)
-        };
         if !fields
             .iter()
             .any(|t| matches!(t.name.as_str(), "CamPosition" | "CamRotation"))
         {
             return Ok(None);
         }
-        let cam_position =
-            vector("CamPosition", "Vector").map_err(|e| format!("Camera position failed: {e}"))?;
-        let cam_rotation =
-            vector("CamRotation", "Rotator").map_err(|e| format!("Camera rotation failed: {e}"))?;
+        let cam_position = Self::vector(fields, "CamPosition", "Vector")
+            .map_err(|e| format!("Camera position failed: {e}"))?;
+        let cam_rotation = Self::vector(fields, "CamRotation", "Rotator")
+            .map_err(|e| format!("Camera rotation failed: {e}"))?;
         Ok(Some(Self {
             cam_position,
             cam_rotation,

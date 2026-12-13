@@ -7,9 +7,13 @@ pub enum Event {
     Paint,
     Pointer(i32, i32),
     Button(bool, i32, i32),
+    RightButton(bool, i32, i32),
+    MiddleButton(bool, i32, i32),
+    KeyUp(usize),
     Wheel(f32),
     Key(usize),
     Character(char),
+    ControlKey(usize),
     ToggleDrawer,
     Blur,
 }
@@ -66,6 +70,12 @@ impl FWindowsApplication {
                 WM_LBUTTONDOWN | WM_LBUTTONUP => {
                     Some(Event::Button(msg.message == WM_LBUTTONDOWN, x, y))
                 }
+                WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                    Some(Event::RightButton(msg.message == WM_RBUTTONDOWN, x, y))
+                }
+                WM_MBUTTONDOWN | WM_MBUTTONUP => {
+                    Some(Event::MiddleButton(msg.message == WM_MBUTTONDOWN, x, y))
+                }
                 WM_MOUSEWHEEL => Some(Event::Wheel((msg.wParam.0 >> 16) as i16 as f32 / 120.)),
                 WM_CHAR if msg.hwnd == self.window.handle() => {
                     let unit = msg.wParam.0 as u16;
@@ -91,7 +101,11 @@ impl FWindowsApplication {
                 WM_KEYDOWN if control && msg.wParam.0 == 32 && msg.lParam.0 & (1 << 30) == 0 => {
                     Some(Event::ToggleDrawer)
                 }
+                WM_KEYDOWN if control && msg.lParam.0 & (1 << 30) == 0 => {
+                    Some(Event::ControlKey(msg.wParam.0))
+                }
                 WM_KEYDOWN if msg.lParam.0 & (1 << 30) == 0 => Some(Event::Key(msg.wParam.0)),
+                WM_KEYUP => Some(Event::KeyUp(msg.wParam.0)),
                 WM_KILLFOCUS => {
                     control = false;
                     Some(Event::Blur)

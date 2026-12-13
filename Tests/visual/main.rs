@@ -1,3 +1,4 @@
+mod navigation;
 mod reference;
 use ubt::visual;
 
@@ -155,6 +156,7 @@ fn external_clear() -> Result<(), String> {
         .window
         .size()
         .map_err(|e| format!("Window dimensions failed: {e}"))?;
+    navigation::run(&app).map_err(|e| format!("Native navigation failed: {e}"))?;
     let mut device = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
         .map_err(|e| format!("Clear PSO failed: {e}"))?;
     for red in [37_u8, 193] {

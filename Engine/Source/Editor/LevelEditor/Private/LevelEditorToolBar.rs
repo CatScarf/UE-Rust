@@ -279,6 +279,17 @@ impl SLevelEditor {
                 tool(ui, 318, 148, Icon::Box, label, Action::Menu(11), false);
             }
         }
+        if limit >= 956 || (800..=845).contains(&limit) {
+            tool(
+                ui,
+                limit - 482,
+                93,
+                Icon::Camera,
+                &format!("{:.2}", self.camera_speed()),
+                Action::Menu(15),
+                false,
+            );
+        }
         if limit >= 590 {
             tool(
                 ui,
@@ -394,6 +405,17 @@ impl SLevelEditor {
                 );
             }
         }
+        if right >= 1270 || (self.world.partition.is_none() && right >= 610) {
+            tool(
+                ui,
+                right - 225,
+                94,
+                Icon::Camera,
+                &format!("{:.2}", self.camera_speed()),
+                Action::Menu(15),
+                self.menu == Some(15),
+            );
+        }
         if right >= 511 {
             tool(
                 ui,
@@ -408,12 +430,109 @@ impl SLevelEditor {
         }
     }
 
+    pub(super) const SPEED_TRACK: i32 = 180;
+
+    /// Draw camera speed controls using the same range as the wheel and flight controller.
+    fn speed_popup(&self, ui: &mut Canvas, x: i32, y: i32) {
+        ui.hit(ui.draw.bounds, Action::Dismiss);
+        ui.draw
+            .rounded(Rect::new(x, y, x + 208, y + 92), Style::DROPDOWN, 5);
+        ui.draw.text(
+            x + 12,
+            y + 21,
+            format!("Camera Speed   {:.3}", self.camera_speed()),
+            14,
+            FG,
+        );
+        let left = x + 14;
+        let thumb =
+            left + (self.camera.speed.relative_ui() * Self::SPEED_TRACK as f32).round() as i32;
+        ui.draw.fill(
+            Rect::new(left, y + 38, left + Self::SPEED_TRACK, y + 41),
+            Style::INPUT,
+        );
+        ui.draw
+            .fill(Rect::new(left, y + 38, thumb, y + 41), slate::ACCENT);
+        ui.draw.rounded(
+            Rect::new(thumb - 4, y + 31, thumb + 5, y + 48),
+            Style::FOREGROUND,
+            3,
+        );
+        ui.hit(
+            Rect::new(left - 5, y + 27, left + Self::SPEED_TRACK + 6, y + 53),
+            Action::SpeedSlider(left),
+        );
+        ui.button(
+            Rect::new(x + 8, y + 56, x + 47, y + 84),
+            "−",
+            Action::SpeedStep(-1),
+            false,
+        );
+        ui.button(
+            Rect::new(x + 51, y + 56, x + 157, y + 84),
+            "Reset",
+            Action::SpeedReset,
+            false,
+        );
+        ui.button(
+            Rect::new(x + 161, y + 56, x + 200, y + 84),
+            "+",
+            Action::SpeedStep(1),
+            false,
+        );
+    }
+
     /// Route drop-down choices through the same editor command handlers.
     pub(super) fn popup(&self, ui: &mut Canvas, n: usize) {
         let viewport = self
             .layout
             .geometry(ui.draw.bounds.width(), ui.draw.bounds.height())
             .viewport;
+        if n == 16 {
+            let x = if self.project.is_some() {
+                (viewport.max.x - 385).max(0)
+            } else {
+                14
+            };
+            let top = 136;
+            let bounds = ui.draw.bounds;
+            ui.hit(bounds, Action::Dismiss);
+            ui.draw
+                .rounded(Rect::new(x, top, x + 252, top + 282), Style::DROPDOWN, 5);
+            for (i, slot) in self.world.bookmarks.iter().enumerate() {
+                let y = top + 5 + i as i32 * 27;
+                if slot.is_some() {
+                    ui.button(
+                        Rect::new(x + 4, y, x + 116, y + 26),
+                        &format!("Bookmark {i}"),
+                        Action::JumpBookmark(i),
+                        false,
+                    );
+                    ui.button(
+                        Rect::new(x + 180, y, x + 247, y + 26),
+                        "Clear",
+                        Action::ClearBookmark(i),
+                        false,
+                    );
+                } else {
+                    ui.draw.text(x + 14, y + 18, format!("{i}    —"), 14, FG);
+                }
+                if self.camera.projection == ELevelViewportType::Perspective {
+                    ui.button(
+                        Rect::new(x + 118, y, x + 178, y + 26),
+                        "Set",
+                        Action::SetBookmark(i, bounds),
+                        false,
+                    );
+                }
+            }
+            return;
+        }
+        if n == 15 {
+            let left = viewport.max.x - if self.project.is_some() { 482 } else { 225 };
+            self.speed_popup(ui, left.max(0), 136);
+            return;
+        }
         let (x, y) = match n {
             5 if self.session.is_some() => (112, 94),
             11 => (252, 94),
@@ -498,7 +617,7 @@ impl SLevelEditor {
         ui.hit(ui.draw.bounds, Action::Dismiss);
         let (start, count) = self.actor_menu(ui.draw.bounds.height());
         let rows = if n == 7 {
-            ELevelViewportType::VIEWS.len()
+            ELevelViewportType::VIEWS.len() + 1
         } else if n == 5 {
             count.max(1)
         } else {
@@ -577,6 +696,11 @@ impl SLevelEditor {
             for (i, view) in ELevelViewportType::VIEWS.into_iter().enumerate() {
                 add(i, view.caption(), Action::Projection(view));
             }
+            add(
+                ELevelViewportType::VIEWS.len(),
+                "Bookmarks",
+                Action::Menu(16),
+            );
         } else if n == 5 {
             for (i, a) in self.world.actors.iter().skip(start).take(count).enumerate() {
                 add(i, &a.label, Action::Select(i + start));

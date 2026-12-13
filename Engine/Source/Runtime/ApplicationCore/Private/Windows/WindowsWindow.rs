@@ -117,6 +117,14 @@ impl FWindowsWindow {
         }
     }
 
+    /// Check keyboard ownership during captured pointer navigation.
+    pub fn focused(&self) -> bool {
+        #[allow(unsafe_code)]
+        // SAFETY: GetFocus reads the calling thread's focus handle without borrowing memory.
+        let focused = unsafe { KeyboardAndMouse::GetFocus() };
+        focused == self.handle
+    }
+
     /// Test capture ownership before delivering a drag or releasing it.
     pub fn has_capture(&self) -> bool {
         #[allow(unsafe_code)]

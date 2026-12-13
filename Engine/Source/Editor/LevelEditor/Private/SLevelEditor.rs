@@ -53,6 +53,12 @@ pub enum Action {
     Grid,
     ViewMode(ue_engine::EViewModeIndex),
     GameExposure,
+    SetBookmark(usize, Rect),
+    JumpBookmark(usize),
+    ClearBookmark(usize),
+    SpeedSlider(i32),
+    SpeedReset,
+    SpeedStep(i8),
     ExposureStep(i8),
     MeshEdges,
     Orbit,
@@ -333,6 +339,10 @@ impl SLevelEditor {
         if self.mounts.is_some() {
             let bytes = std::fs::read(&asset.path)
                 .map_err(|e| format!("Failed to read {}: {e}", asset.path.display()))?;
+            match ue_engine::UBookMark::read(&bytes) {
+                Ok(slots) => world.bookmarks = slots,
+                Err(e) => tracing::warn!(reason=%e,"Cannot load world bookmarks"),
+            }
             match ue_engine::FLevelViewportInfo::read(&bytes) {
                 Ok(views) => world.editor_views = views,
                 Err(e) => tracing::warn!(reason=%e,"Cannot load saved editor camera"),
@@ -407,6 +417,7 @@ impl SLevelEditor {
             projection,
             grid: self.camera.grid,
             mode: self.camera.mode,
+            speed: self.camera.speed,
             fixed_exposure: self.camera.fixed_exposure,
             ev100: self.camera.ev100,
             mesh_edges: self.camera.mesh_edges,
@@ -688,6 +699,8 @@ impl SLevelEditor {
                 if let Some(i) = row
                     && let Some(frame) = self.world.frame(Some(i))
                 {
+                    self.camera.offset = [0.; 3];
+                    self.camera.controller.reset();
                     self.camera.pan = [0.; 2];
                     self.camera.pose = None;
                     self.camera.frame = Some(frame);
@@ -758,9 +771,56 @@ impl SLevelEditor {
                     self.layout.tabs.show(tab, open);
                 }
             }
+            Action::SetBookmark(index, bounds) => {
+                let view = self.view(bounds.width(), bounds.height());
+                if !view.parallel
+                    && let Some(slot) = self.world.bookmarks.get_mut(index)
+                {
+                    let rotation = self.camera.pose.map_or_else(
+                        || {
+                            [
+                                view.forward[2].clamp(-1., 1.).asin().to_degrees(),
+                                view.forward[1].atan2(view.forward[0]).to_degrees(),
+                                0.,
+                            ]
+                        },
+                        |p| p.cam_rotation,
+                    );
+                    *slot = Some(ue_engine::UBookMark {
+                        location: view.origin,
+                        rotation,
+                    });
+                    tracing::info!(index,location=?view.origin,"Set viewport bookmark");
+                }
+            }
+            Action::ClearBookmark(index) => {
+                if let Some(slot) = self.world.bookmarks.get_mut(index) {
+                    *slot = None;
+                }
+            }
+            Action::JumpBookmark(index) => {
+                if let Some(Some(mark)) = self.world.bookmarks.get(index).copied() {
+                    self.camera.projection = ELevelViewportType::Perspective;
+                    self.reset_view();
+                    self.camera.pose = Some(ue_engine::FLevelViewportInfo {
+                        cam_position: mark.location,
+                        cam_rotation: mark.rotation,
+                    });
+                    tracing::info!(index,location=?mark.location,"Restored viewport bookmark");
+                }
+            }
             Action::ResetView => self.reset_view(),
             Action::Grid => self.camera.grid = !self.camera.grid,
             Action::ViewMode(mode) => self.camera.mode = mode,
+            Action::SpeedSlider(_) => self.menu = open,
+            Action::SpeedReset => {
+                self.camera.speed = Default::default();
+                self.menu = open;
+            }
+            Action::SpeedStep(n) => {
+                self.flight_speed(f32::from(n));
+                self.menu = open;
+            }
             Action::GameExposure => {
                 self.camera.fixed_exposure = !self.camera.fixed_exposure;
                 self.menu = open.filter(|&m| m == 10);
@@ -828,6 +888,88 @@ impl SLevelEditor {
         }
         self.camera.yaw += dx as f32 * 0.008;
         self.camera.tilt = (self.camera.tilt + dy as f32 * 0.005).clamp(0.08, 1.5);
+    }
+
+    /// Translate the current camera without changing the perspective pivot or FOV.
+    fn translate_camera(&mut self, delta: [f32; 3]) {
+        for (offset, d) in self.camera.offset.iter_mut().zip(delta) {
+            *offset += d;
+        }
+    }
+
+    /// Rotate around the eye or pan along the camera plane at the selected depth.
+    pub fn navigate(&mut self, bounds: Rect, dx: i32, dy: i32, pan: bool) {
+        let view = self.view(bounds.width(), bounds.height());
+        if view.parallel {
+            self.orbit(dx, dy);
+            return;
+        }
+        if pan {
+            let target = self
+                .selected
+                .and_then(|i| self.world.actors.get(i))
+                .map_or([0.; 3], |a| a.location);
+            let depth = (0..3)
+                .map(|i| (target[i] - view.origin[i]) * view.forward[i])
+                .sum::<f32>()
+                .abs()
+                .max(1.);
+            self.translate_camera(std::array::from_fn(|i| {
+                (view.up[i] * dy as f32 - view.right[i] * dx as f32) * depth / view.focal
+            }));
+        } else if self.camera.pose.is_some() {
+            self.orbit(dx, dy);
+        } else {
+            self.camera.yaw += dx as f32 * 0.25_f32.to_radians();
+            self.camera.tilt =
+                (self.camera.tilt + dy as f32 * 0.25_f32.to_radians()).clamp(-1.569, 1.569);
+            let after = self.view(bounds.width(), bounds.height());
+            self.translate_camera(std::array::from_fn(|i| view.origin[i] - after.origin[i]));
+        }
+    }
+
+    /// Apply held keyboard input only in a perspective viewport.
+    pub fn flight_key(&mut self, key: usize, down: bool) -> bool {
+        self.camera.projection == ELevelViewportType::Perspective
+            && self.camera.controller.key(key, down)
+    }
+
+    /// Integrate one viewport frame and report whether continued movement needs a redraw.
+    pub fn fly(&mut self, bounds: Rect, seconds: f32) -> bool {
+        if !self.camera.controller.active() {
+            return false;
+        }
+        let view = self.view(bounds.width(), bounds.height());
+        let delta = self.camera.controller.step(
+            view.forward,
+            view.right,
+            seconds,
+            self.camera.speed.current(),
+        );
+        self.translate_camera(delta);
+        self.camera.controller.active()
+    }
+
+    /// Adjust flight speed independently of lens zoom.
+    pub fn flight_speed(&mut self, steps: f32) {
+        self.camera.speed.scroll(steps);
+    }
+
+    /// Expose the current camera speed to viewport controls.
+    pub fn camera_speed(&self) -> f32 {
+        self.camera.speed.current()
+    }
+
+    /// Track a captured speed slider, including drags beyond either endpoint.
+    pub fn slide_speed(&mut self, left: i32, x: i32) {
+        self.camera
+            .speed
+            .set_relative_ui((x - left) as f32 / Self::SPEED_TRACK as f32);
+    }
+
+    /// Clear held keys and residual motion on drag cancellation.
+    pub fn stop_flight(&mut self) {
+        self.camera.controller.reset();
     }
 
     /// Apply a bounded wheel zoom.

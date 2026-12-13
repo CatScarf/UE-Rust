@@ -57,6 +57,9 @@ impl ELevelViewportType {
 }
 
 pub struct Camera {
+    pub controller: editor_viewport::FEditorCameraController,
+    pub offset: [f32; 3],
+    pub speed: editor_viewport::FEditorViewportCameraSpeedSettings,
     pub fixed_exposure: bool,
     pub ev100: f32,
     pub pose: Option<ue_engine::FLevelViewportInfo>,
@@ -75,6 +78,9 @@ impl Default for Camera {
     /// Look down at the floor from a raised diagonal position.
     fn default() -> Self {
         Self {
+            controller: Default::default(),
+            offset: [0.; 3],
+            speed: Default::default(),
             fixed_exposure: false,
             ev100: 0.,
             pose: None,
@@ -104,6 +110,11 @@ impl Camera {
             view.perspective(pose, self.zoom);
         } else if let Some((center, size)) = self.frame {
             view.frame(center, size);
+        }
+        if !view.parallel {
+            for (value, d) in view.origin.iter_mut().zip(self.offset) {
+                *value += d;
+            }
         }
         view.grid = self.grid;
         view.mode = self.mode;

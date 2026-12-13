@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+editor-viewport = { path = "../EditorViewport" }
 texture-editor = { path = "../TextureEditor" }
 status-bar = { path = "../StatusBar" }
 tracing = "0.1"

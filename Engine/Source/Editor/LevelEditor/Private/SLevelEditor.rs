@@ -1214,6 +1214,13 @@ impl SLevelEditor {
         }
     }
 
+    /// Cancel pointer-driven transitions without dismissing menus or keyboard focus.
+    pub fn leave_pointer(&mut self) {
+        self.tooltip = None;
+        self.menu_hover = None;
+        self.menu_pending = None;
+    }
+
     /// Defer sibling changes while crossing an established submenu's approach path.
     pub fn hover_menu(&mut self, ui: &Canvas, point: Point, dx: i32, now: Instant) {
         const MIN_LIFETIME: Duration = Duration::from_millis(500);

@@ -92,6 +92,10 @@ fn hover_sprites() -> Result<(), String> {
                 if rect.contains(point)
         )));
     }
+    editor.hover_menu(&open, sibling, 1, time(1050));
+    assert!(editor.tick_menu(time(1051)));
+    editor.leave_pointer();
+    assert!(!editor.tick_menu(time(1052)));
     editor.hover_menu(&open, sibling, 0, time(1100));
     editor.hover_menu(&open, sibling, -1, time(1400));
     assert!(editor.tick_menu(time(1599)));

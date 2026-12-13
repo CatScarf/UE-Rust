@@ -26,6 +26,7 @@ impl FModifierKeysState {
 pub enum Event {
     Paint,
     Pointer(i32, i32),
+    PointerLeave,
     Button(bool, i32, i32, FModifierKeysState),
     RightButton(bool, i32, i32),
     MiddleButton(bool, i32, i32),
@@ -62,12 +63,29 @@ impl FWindowsApplication {
         Ok(Self { window })
     }
 
+    /// Request a single notification when the pointer exits the client area.
+    fn track_leave(&self) -> Result<(), String> {
+        use windows::Win32::UI::Input::KeyboardAndMouse as mouse;
+        let mut tracking = mouse::TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<mouse::TRACKMOUSEEVENT>() as u32,
+            dwFlags: mouse::TME_LEAVE,
+            hwndTrack: self.window.handle(),
+            dwHoverTime: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The live window belongs to this thread and the initialized request spans the call.
+        unsafe { mouse::TrackMouseEvent(&mut tracking) }
+            .map_err(|e| format!("Register mouse leave for the application window: {e}"))
+    }
+
     /// Translate OS messages into editor input without storing Rust pointers in Win32.
     pub fn run(
         &self,
         mut handler: impl FnMut(Event) -> Result<bool, String>,
     ) -> Result<(), String> {
         let mut msg = MSG::default();
+        const WM_MOUSELEAVE: u32 = 0x02a3;
+        let mut tracking = false;
         let mut high = None;
         let mut control = false;
         let mut shift = false;
@@ -88,7 +106,18 @@ impl FWindowsApplication {
             let y = (msg.lParam.0 >> 16) as i16 as i32;
             let input = match msg.message {
                 WM_PAINT => Some(Event::Paint),
-                WM_MOUSEMOVE => Some(Event::Pointer(x, y)),
+                WM_MOUSEMOVE if msg.hwnd == self.window.handle() => {
+                    if !tracking && !self.window.has_capture() {
+                        self.track_leave()
+                            .map_err(|e| format!("Begin client pointer tracking: {e}"))?;
+                        tracking = true;
+                    }
+                    Some(Event::Pointer(x, y))
+                }
+                WM_MOUSELEAVE if msg.hwnd == self.window.handle() => {
+                    tracking = false;
+                    Some(Event::PointerLeave)
+                }
                 WM_LBUTTONDOWN | WM_LBUTTONUP => Some(Event::Button(
                     msg.message == WM_LBUTTONDOWN,
                     x,

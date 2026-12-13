@@ -609,6 +609,12 @@ impl EditorWindow {
                 self.text_grab = None;
                 self.dragging = false;
             }
+            Event::PointerLeave => {
+                self.editor.leave_pointer();
+                if !self.captured {
+                    self.pointer = Point { x: -1, y: -1 };
+                }
+            }
             Event::Pointer(x, y) => {
                 let Point { x, y } = transform.local(Point { x, y });
                 if let Some(action) = self.text_grab {

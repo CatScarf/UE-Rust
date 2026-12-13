@@ -46,6 +46,41 @@ impl FWidget {
         v.map(|x| x as f32)
     }
 
+    /// Apply the primary widget delta to another actor around the shared pivot.
+    pub fn follow_drag(
+        &self,
+        old: FTransform,
+        next: FTransform,
+        mut pose: FTransform,
+    ) -> FTransform {
+        let inverse = |q: FQuat| {
+            let [x, y, z, w] = q.0;
+            FQuat([-x, -y, -z, w])
+        };
+        let mut offset = std::array::from_fn(|i| pose.translation[i] - old.translation[i]);
+        match self.mode {
+            EWidgetMode::Rotate => {
+                let rotation = next.rotation.compose(inverse(old.rotation));
+                pose.rotation = rotation.compose(pose.rotation);
+                offset = rotation.rotate(offset);
+            }
+            EWidgetMode::Scale => {
+                let mut local = inverse(pose.rotation).rotate(offset);
+                for (i, value) in local.iter_mut().enumerate() {
+                    let initial = pose.scale[i];
+                    pose.scale[i] += next.scale[i] - old.scale[i];
+                    if initial != 0. {
+                        *value *= pose.scale[i] / initial;
+                    }
+                }
+                offset = pose.rotation.rotate(local);
+            }
+            EWidgetMode::Translate | EWidgetMode::Select => {}
+        }
+        pose.translation = std::array::from_fn(|i| next.translation[i] + offset[i]);
+        pose
+    }
+
     /// Accumulate fractional mouse motion and apply the resulting transform at the actor pivot.
     pub fn drag(&mut self, t: &mut FTransform, axis: usize, units: f32, pixels: f32) -> bool {
         if axis >= 3 || !units.is_finite() || !pixels.is_finite() {

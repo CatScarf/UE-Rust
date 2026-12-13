@@ -95,6 +95,7 @@ pub struct SDetailsView<'a, A> {
     pub geometry: Option<&'a ue_engine::mesh::FStaticMeshScene>,
     pub partition: Option<&'a ue_engine::partition::UWorldPartition>,
     pub asset: Option<&'a asset_registry::FAssetData>,
+    pub earlier: &'a [usize],
     pub actor: Option<(usize, &'a ue_engine::AActor)>,
 }
 impl<A: Copy> SDetailsView<'_, A> {
@@ -151,6 +152,9 @@ impl<A: Copy> SDetailsView<'_, A> {
                 "World Transform".into(),
                 2 + 3 * 25,
             );
+            if !self.earlier.is_empty() {
+                return layout;
+            }
             let label = if let Some(s) = self.geometry {
                 if s.mode == EMeshView::Source {
                     "Source"
@@ -515,8 +519,27 @@ impl<A: Copy> SDetailsView<'_, A> {
         let (x, y) = (r.min.x, r.min.y);
         let desc = &p.actors[index];
         let t = p.transforms[index];
-        ui.draw.text(x + 16, y + 58, &actor.label, 16, 0xe1e1e1);
-        ui.draw.text(x + 16, y + 80, &desc.class, 14, MUTED);
+        let title = if self.earlier.is_empty() {
+            actor.label.clone()
+        } else {
+            FText::localized(
+                "PropertyView",
+                "MultipleToLevelObjectsSelectedFmt",
+                "{0} selected",
+            )
+            .replace("{0}", &(1 + self.earlier.len()).to_string())
+        };
+        ui.draw.text(x + 16, y + 58, title, 16, 0xe1e1e1);
+        let class = if self
+            .earlier
+            .iter()
+            .all(|&i| p.actors[i].class == desc.class)
+        {
+            desc.class.as_str()
+        } else {
+            "Actor"
+        };
+        ui.draw.text(x + 16, y + 80, class, 14, MUTED);
         let transform = layout.body(Category::WorldTransform);
         let drawable = self.geometry.map_or_else(
             || actor.size.iter().all(|&v| v > 0.),
@@ -525,9 +548,19 @@ impl<A: Copy> SDetailsView<'_, A> {
         let (scrub, lock) = controls;
         let ns = "FComponentTransformDetails";
         let [pitch, yaw, roll] = t.rotation.rotator();
-        let editable = self.geometry.is_some() && drawable;
+        let editable = self.earlier.is_empty() && self.geometry.is_some() && drawable;
         let kind = layout.properties;
         let properties = kind.and_then(|k| layout.body(k));
+        let mut mixed = [[false; 3]; 3];
+        for &other in self.earlier {
+            let pose = p.transforms[other];
+            let [a, b, c] = pose.rotation.rotator();
+            for j in 0..3 {
+                mixed[0][j] |= pose.translation[j] != t.translation[j];
+                mixed[1][j] |= [c, a, b][j] != [roll, pitch, yaw][j];
+                mixed[2][j] |= pose.scale[j] != t.scale[j];
+            }
+        }
         let fields = [
             (
                 FText::localized(ns, "LocationLabel", "Location"),
@@ -603,8 +636,17 @@ impl<A: Copy> SDetailsView<'_, A> {
                     } else {
                         0
                     };
-                    ui.draw
-                        .text(left + 6, top + 16, format!("{val:.digits$}"), 12, FG);
+                    let value = if i < 3 && mixed[i][j] {
+                        let namespace = if i == 1 {
+                            "SRotatorInputBox"
+                        } else {
+                            "SVectorInputBox"
+                        };
+                        FText::localized(namespace, "MultipleValues", "Multiple Values").to_owned()
+                    } else {
+                        format!("{val:.digits$}")
+                    };
+                    ui.draw.text(left + 6, top + 16, value, 12, FG);
                     ui.draw.set_clip(previous);
                 }
             }

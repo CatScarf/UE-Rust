@@ -431,6 +431,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     editor.execute(Action::PreserveScaleRatio);
     assert_eq!(editor.world.actors[0].size, size);
     let dx = (top.focal * 20.).round() as i32;
+    group_drag(editor, &body, dx).map_err(|e| format!("Group drag: {e}"))?;
     editor.begin_axis();
     editor.drag_axis(1920, 1080, 1, dx / 2, 0);
     editor.drag_axis(1920, 1080, 1, dx - dx / 2, 0);
@@ -478,6 +479,100 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     Ok(())
 }
+/// Move two instances and verify rollback, replay and multi-object property controls.
+fn group_drag(
+    editor: &mut SLevelEditor,
+    body: &ue_engine::body::UBodySetup,
+    dx: i32,
+) -> Result<(), String> {
+    use ue_engine::mesh::FStaticMeshInstance;
+    let p = editor.world.partition.as_mut().ok_or("Missing test map")?;
+    let mut pose = p.transforms[0];
+    pose.translation[1] += 80.;
+    p.transforms.push(pose);
+    p.actors.push(
+        FWorldPartitionActorDesc::decode(&descriptor(2, 0), "Second")
+            .map_err(|e| format!("Decode second actor: {e}"))?,
+    );
+    let mut second = editor.world.actors[0].clone();
+    second.location[1] += 80.;
+    editor.world.actors.push(second);
+    let mesh = FStaticMeshInstance::build("/Game/Second".into(), body, pose)
+        .map_err(|e| format!("Build second mesh: {e}"))?;
+    editor
+        .world
+        .geometry
+        .as_mut()
+        .ok_or("Missing test geometry")?
+        .components
+        .push(mesh);
+    editor.select_actor(Some(1));
+    editor.click_viewport(Some(0), true, false);
+    let frame = editor.paint(1920, 1080, ue_core::FIntPoint { x: 0, y: 0 });
+    assert!(frame.anchor(Action::Scrub(0, 0)).is_none());
+    assert!(
+        frame
+            .anchor(Action::DetailCategory(level_editor::EDetailCategory::Mesh))
+            .is_none()
+    );
+    let positions = |e: &SLevelEditor| [0, 1].map(|i| e.world.actors[i].location[1]);
+    editor.begin_axis();
+    editor.drag_axis(1920, 1080, 1, dx, 0);
+    editor.end_axis();
+    assert_eq!(positions(editor), [220., 300.]);
+    editor.execute(Action::Undo);
+    assert_eq!(positions(editor), [200., 280.]);
+    editor.begin_axis();
+    editor.drag_axis(1920, 1080, 1, -dx, 0);
+    editor.abort_tracking();
+    assert_eq!(positions(editor), [200., 280.]);
+    editor.execute(Action::Redo);
+    assert_eq!(positions(editor), [220., 300.]);
+    editor.execute(Action::Undo);
+    editor.execute(Action::Widget(level_editor::EWidgetMode::Scale));
+    editor.begin_axis();
+    editor.drag_axis(1920, 1080, 1, 25, 0);
+    assert!(positions(editor)[1] > 280.);
+    editor.abort_tracking();
+    editor.execute(Action::Widget(level_editor::EWidgetMode::Rotate));
+    editor.begin_axis();
+    editor.drag_axis(1920, 1080, 0, 0, 90);
+    assert!(positions(editor)[1] < 210.);
+    editor.abort_tracking();
+    editor.execute(Action::Widget(level_editor::EWidgetMode::Translate));
+    let scene = editor.world.geometry.as_mut().ok_or("Lost geometry")?;
+    let faces = scene.components[0]
+        .as_ref()
+        .ok_or("Missing primary mesh")?
+        .faces
+        .clone();
+    scene.components[1] = None;
+    editor.begin_axis();
+    editor.drag_axis(1920, 1080, 1, dx, 0);
+    editor.end_axis();
+    assert_eq!(positions(editor), [200., 280.]);
+    assert!(!editor.world.modified);
+    let scene = editor
+        .world
+        .geometry
+        .as_mut()
+        .ok_or("Lost geometry after rollback")?;
+    assert_eq!(
+        scene.components[0]
+            .as_ref()
+            .ok_or("Lost primary mesh")?
+            .faces,
+        faces
+    );
+    scene.components.pop();
+    let p = editor.world.partition.as_mut().ok_or("Lost test map")?;
+    p.transforms.pop();
+    p.actors.pop();
+    editor.world.actors.pop();
+    editor.select_actor(Some(0));
+    Ok(())
+}
+
 /// Build a nested actor folder tag set with an independently configurable parent.
 fn folder(id: u32, parent: u32, expanded: bool) -> FAssetData {
     let mut a = asset(

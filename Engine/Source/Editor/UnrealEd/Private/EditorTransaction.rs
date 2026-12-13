@@ -1,39 +1,52 @@
 use ue_core::transform::FTransform;
 use ue_engine::{UBookMark, UWorld};
 
+type Poses = std::collections::BTreeMap<usize, FTransform>;
+
 enum FTransaction {
-    Transform(usize, FTransform),
+    Transform(Poses),
     Bookmark(usize, Option<UBookMark>),
 }
 
 #[derive(Default)]
 pub struct UTransBuffer {
-    pending: Option<(usize, FTransform)>,
+    pending: Poses,
     entries: Vec<FTransaction>,
     cursor: usize,
 }
 
 impl UTransBuffer {
-    /// Keep the original pose across all mouse samples in the same gesture.
-    pub fn track(&mut self, index: usize, pose: FTransform) {
-        self.pending.get_or_insert((index, pose));
+    /// Save the initial poses only after the entire sample succeeds.
+    pub fn transform(&mut self, world: &mut UWorld, mut poses: Poses) -> Result<(), String> {
+        Self::swap_poses(world, &mut poses).map_err(|e| format!("Transform selection: {e}"))?;
+        for (i, before) in poses {
+            self.pending.entry(i).or_insert(before);
+        }
+        world.modified = true;
+        Ok(())
     }
 
-    /// Commit a completed move without consuming redo history for a stationary drag.
+    /// Record one undo entry per gesture without consuming redo for stationary drags.
     pub fn end(&mut self, world: &mut UWorld) {
-        if let Some((index, before)) = self.pending.take() {
-            if let Some(after) = world
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut poses = std::mem::take(&mut self.pending);
+        poses.retain(|&i, before| {
+            world
                 .partition
                 .as_ref()
-                .and_then(|p| p.transforms.get(index))
-                && (before.rotation.0 != after.rotation.0
-                    || before.translation != after.translation
-                    || before.scale != after.scale)
-            {
-                self.record(FTransaction::Transform(index, before));
-            }
-            world.modified = self.cursor != 0;
+                .and_then(|p| p.transforms.get(i))
+                .is_some_and(|after| {
+                    before.rotation.0 != after.rotation.0
+                        || before.translation != after.translation
+                        || before.scale != after.scale
+                })
+        });
+        if !poses.is_empty() {
+            self.record(FTransaction::Transform(poses));
         }
+        world.modified = self.cursor != 0;
     }
 
     /// Save the previous slot only if the bookmark actually changes.
@@ -79,10 +92,9 @@ impl UTransBuffer {
 
     /// Restore an in-progress transform without truncating the redo branch.
     pub fn cancel(&mut self, world: &mut UWorld) -> Result<(), String> {
-        if let Some((i, start)) = self.pending {
-            Self::exchange(world, &mut FTransaction::Transform(i, start))
-                .map_err(|e| format!("Cancel actor {i} drag: {e}"))?;
-            self.pending = None;
+        if !self.pending.is_empty() {
+            Self::swap_poses(world, &mut self.pending).map_err(|e| format!("Cancel drag: {e}"))?;
+            self.pending.clear();
             world.modified = self.cursor != 0;
         }
         Ok(())
@@ -98,43 +110,71 @@ impl UTransBuffer {
                     .ok_or_else(|| format!("Missing bookmark {i}"))?;
                 std::mem::swap(saved, slot);
             }
-            FTransaction::Transform(i, saved) => {
-                let partition = world
-                    .partition
-                    .as_mut()
-                    .ok_or("No active map for transform")?;
-                let pose = partition
-                    .transforms
-                    .get_mut(*i)
-                    .ok_or_else(|| format!("Missing actor {i}"))?;
-                let actor = world
-                    .actors
-                    .get_mut(*i)
-                    .ok_or_else(|| format!("Missing actor bounds {i}"))?;
-                if let Some(scene) = &mut world.geometry {
-                    if let Some(instance) = scene.components.get_mut(*i).and_then(Option::as_mut) {
-                        instance
-                            .transform(*pose, *saved)
-                            .map_err(|e| format!("Restore actor {i}: {e}"))?;
-                        actor.location = instance.center;
-                        actor.size = instance.size;
-                    }
-                } else {
-                    let desc = &partition.actors[*i];
-                    let bounds = if partition.runtime_bounds {
-                        &desc.runtime
-                    } else {
-                        &desc.editor
-                    };
-                    let (center, size) = bounds
-                        .as_ref()
-                        .map_or((saved.translation, [0.; 3]), |b| b.world_box(*saved));
-                    actor.location = center.map(|x| x as f32);
-                    actor.size = size.map(|x| x as f32);
-                }
-                std::mem::swap(saved, pose);
+            FTransaction::Transform(poses) => {
+                Self::swap_poses(world, poses).map_err(|e| format!("Restore selection: {e}"))?
             }
         }
+        Ok(())
+    }
+
+    /// Reverse earlier swaps if a later instance rejects the requested pose.
+    fn swap_poses(world: &mut UWorld, poses: &mut Poses) -> Result<(), String> {
+        for (i, saved) in poses.iter_mut() {
+            if let Err(error) = Self::swap_actor(world, *i, saved) {
+                let failed = *i;
+                for (&j, previous) in poses.range_mut(..failed).rev() {
+                    Self::swap_actor(world, j, previous)
+                        .map_err(|e| format!("Actor {failed}: {error}, rollback {j}: {e}"))?;
+                }
+                return Err(format!("Actor {failed}: {error}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refresh derived bounds before exchanging one actor pose.
+    fn swap_actor(world: &mut UWorld, i: usize, saved: &mut FTransform) -> Result<(), String> {
+        if saved.scale.iter().any(|s| s.abs() < 1e-8) {
+            return Err(format!("Non-invertible scale on actor {i}"));
+        }
+
+        let partition = world
+            .partition
+            .as_mut()
+            .ok_or("No active map for transform")?;
+        let pose = partition
+            .transforms
+            .get_mut(i)
+            .ok_or_else(|| format!("Missing actor {i}"))?;
+        let actor = world
+            .actors
+            .get_mut(i)
+            .ok_or_else(|| format!("Missing actor bounds {i}"))?;
+        if let Some(scene) = &mut world.geometry {
+            let instance = scene
+                .components
+                .get_mut(i)
+                .and_then(Option::as_mut)
+                .ok_or_else(|| format!("Missing geometry {i}"))?;
+            instance
+                .transform(*pose, *saved)
+                .map_err(|e| format!("Restore actor {i}: {e}"))?;
+            actor.location = instance.center;
+            actor.size = instance.size;
+        } else {
+            let desc = &partition.actors[i];
+            let bounds = if partition.runtime_bounds {
+                &desc.runtime
+            } else {
+                &desc.editor
+            };
+            let (center, size) = bounds
+                .as_ref()
+                .map_or((saved.translation, [0.; 3]), |b| b.world_box(*saved));
+            actor.location = center.map(|x| x as f32);
+            actor.size = size.map(|x| x as f32);
+        }
+        std::mem::swap(saved, pose);
         Ok(())
     }
 }

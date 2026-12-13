@@ -534,6 +534,7 @@ impl SLevelEditor {
             geometry: self.world.geometry.as_ref(),
             partition: self.world.partition.as_ref(),
             asset: self.asset.and_then(|i| self.assets().get(i)),
+            earlier: &self.selection.earlier,
             actor: self.selected.map(|i| (i, &self.world.actors[i])),
         }
     }
@@ -1415,7 +1416,18 @@ impl SLevelEditor {
             .widget
             .drag(&mut next, axis, pixels * 100. / length, pixels)
         {
-            self.apply_pose(i, next)
+            let p = self
+                .world
+                .partition
+                .as_ref()
+                .ok_or("No active world partition")?;
+            let mut poses = std::collections::BTreeMap::from([(i, next)]);
+            for &j in &self.selection.earlier {
+                let pose = p.transforms[j];
+                poses.insert(j, self.camera.widget.follow_drag(old, next, pose));
+            }
+            self.transactions
+                .transform(&mut self.world, poses)
                 .map_err(|e| format!("Widget drag failed: {e}"))?;
         }
         Ok(())
@@ -1426,7 +1438,7 @@ impl SLevelEditor {
         let (Some(i), Some(p)) = (self.selected, &self.world.partition) else {
             return;
         };
-        if axis >= 3 || dx == 0 {
+        if !self.selection.earlier.is_empty() || axis >= 3 || dx == 0 {
             return;
         }
         let (start, distance) = self.spin.get_or_insert((p.transforms[i], 0.));
@@ -1455,31 +1467,12 @@ impl SLevelEditor {
         if delta == 0. {
             next = *start;
         }
-        if let Err(e) = self.apply_pose(i, next) {
+        if let Err(e) = self
+            .transactions
+            .transform(&mut self.world, [(i, next)].into())
+        {
             self.error = Some(format!("Details drag failed: {e}"));
         }
-    }
-
-    /// Keep the actor bounds, mesh vertices and transaction record in sync.
-    fn apply_pose(&mut self, i: usize, next: ue_core::transform::FTransform) -> Result<(), String> {
-        let partition = self.world.partition.as_mut().ok_or("Missing partition")?;
-        let instance = self
-            .world
-            .geometry
-            .as_mut()
-            .and_then(|s| s.components.get_mut(i))
-            .and_then(Option::as_mut)
-            .ok_or_else(|| format!("No editable geometry for actor {i}"))?;
-        let old = partition.transforms[i];
-        instance
-            .transform(old, next)
-            .map_err(|e| format!("Transform failed: {e}"))?;
-        self.transactions.track(i, old);
-        partition.transforms[i] = next;
-        self.world.actors[i].location = instance.center;
-        self.world.actors[i].size = instance.size;
-        self.world.modified = true;
-        Ok(())
     }
 
     /// Arrange docks, viewport and overlays from the current physical size.

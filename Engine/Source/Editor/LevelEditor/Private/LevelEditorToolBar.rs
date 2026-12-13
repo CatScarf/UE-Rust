@@ -1204,6 +1204,15 @@ impl SLevelEditor {
                     ]),
                 ),
                 (
+                    label("ThreePaneConfigHeader", "Three Panes"),
+                    toolbar(&[
+                        (Config::ThreePanesLeft, Icon::ThreePanesLeft),
+                        (Config::ThreePanesRight, Icon::ThreePanesRight),
+                        (Config::ThreePanesTop, Icon::ThreePanesTop),
+                        (Config::ThreePanesBottom, Icon::ThreePanesBottom),
+                    ]),
+                ),
+                (
                     label("FourPaneConfigHeader", "Four Panes"),
                     toolbar(&[(Config::FourPanes2x2, Icon::FourPanes2x2)]),
                 ),

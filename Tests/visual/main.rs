@@ -299,6 +299,54 @@ fn scale_preference() -> Result<(), String> {
                 assert_eq!(restored[1].rect, changed);
                 assert_eq!(restored[1].forward, [0., 0., 1.]);
             }
+            for (layout, horizontal, first) in [
+                (Layout::ThreePanesLeft, true, true),
+                (Layout::ThreePanesRight, true, false),
+                (Layout::ThreePanesTop, false, true),
+                (Layout::ThreePanesBottom, false, false),
+            ] {
+                editor.execute(Action::ViewportConfig(layout));
+                let views = editor.views(1280, 720);
+                assert_eq!(views.len(), 3);
+                let [large, a, b] = [views[0].rect, views[1].rect, views[2].rect];
+                assert!(!views[0].parallel && views[1].parallel && views[2].parallel);
+                if horizontal {
+                    assert_eq!(large.min.x < a.min.x, first);
+                    assert!(a.max.y < b.min.y && large.height() > a.height());
+                } else {
+                    assert_eq!(large.min.y < a.min.y, first);
+                    assert!(a.max.x < b.min.x && large.width() > a.width());
+                }
+                let frame = editor.paint(1280, 720, bounds.min);
+                for axis in 0..2 {
+                    let drag = Action::Resize(3 + axis);
+                    let start = frame
+                        .anchor(drag)
+                        .ok_or("Missing nested viewport divider")?
+                        .min;
+                    editor.begin_dock(bounds, start, drag);
+                    editor.end_dock(
+                        bounds,
+                        Point {
+                            x: start.x + 19,
+                            y: start.y + 31,
+                        },
+                    );
+                }
+                let changed = editor.views(1280, 720);
+                assert_ne!(changed[1].rect, a);
+                editor
+                    .save_layout()
+                    .map_err(|e| format!("Save {layout:?}: {e}"))?;
+                editor = reopen().map_err(|e| format!("Restore {layout:?}: {e}"))?;
+                assert!(
+                    editor
+                        .views(1280, 720)
+                        .iter()
+                        .map(|v| v.rect)
+                        .eq(changed.iter().map(|v| v.rect))
+                );
+            }
             editor.execute(Action::ViewportConfig(Layout::OnePane));
             editor
                 .save_layout()

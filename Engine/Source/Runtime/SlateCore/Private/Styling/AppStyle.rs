@@ -21,6 +21,26 @@ impl FAppStyle {
                 37,
             ),
             (
+                "LevelViewport.ViewportConfig_ThreePanesLeft",
+                "Editor/Slate/Starship/ViewportLayout/Layouts3PanesLeft.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_ThreePanesRight",
+                "Editor/Slate/Starship/ViewportLayout/Layouts3PanesRight.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_ThreePanesTop",
+                "Editor/Slate/Starship/ViewportLayout/Layouts3PanesTop.svg",
+                37,
+            ),
+            (
+                "LevelViewport.ViewportConfig_ThreePanesBottom",
+                "Editor/Slate/Starship/ViewportLayout/Layouts3PanesBottom.svg",
+                37,
+            ),
+            (
                 "LevelViewport.ViewportConfig_FourPanes2x2",
                 "Editor/Slate/Starship/ViewportLayout/Layouts4Panes.svg",
                 37,

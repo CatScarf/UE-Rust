@@ -35,6 +35,10 @@ pub enum EViewportConfig {
     OnePane,
     TwoPanesHoriz,
     TwoPanesVert,
+    ThreePanesLeft,
+    ThreePanesRight,
+    ThreePanesTop,
+    ThreePanesBottom,
     #[default]
     FourPanes2x2,
 }
@@ -45,6 +49,10 @@ impl EViewportConfig {
         match self {
             Self::OnePane => &[2],
             Self::TwoPanesHoriz | Self::TwoPanesVert => &[0, 2],
+            Self::ThreePanesLeft
+            | Self::ThreePanesRight
+            | Self::ThreePanesTop
+            | Self::ThreePanesBottom => &[0, 1, 2],
             Self::FourPanes2x2 => &[0, 1, 2, 3],
         }
     }
@@ -55,6 +63,10 @@ impl EViewportConfig {
             Self::OnePane => "OnePane",
             Self::TwoPanesHoriz => "TwoPanesHoriz",
             Self::TwoPanesVert => "TwoPanesVert",
+            Self::ThreePanesLeft => "ThreePanesLeft",
+            Self::ThreePanesRight => "ThreePanesRight",
+            Self::ThreePanesTop => "ThreePanesTop",
+            Self::ThreePanesBottom => "ThreePanesBottom",
             Self::FourPanes2x2 => "FourPanes2x2",
         }
     }
@@ -68,11 +80,26 @@ impl EViewportConfig {
         }
     }
 
+    /// Return the primary split axis and the side occupied by the perspective viewport.
+    fn three_panes(self) -> Option<(usize, bool)> {
+        match self {
+            Self::ThreePanesLeft => Some((0, true)),
+            Self::ThreePanesRight => Some((0, false)),
+            Self::ThreePanesTop => Some((1, true)),
+            Self::ThreePanesBottom => Some((1, false)),
+            _ => None,
+        }
+    }
+
     /// Address the per-instance configuration by its native viewport index.
     fn name(self, index: usize) -> String {
         let id = match self {
             Self::OnePane => 0,
             Self::TwoPanesHoriz | Self::TwoPanesVert => usize::from(index == 2),
+            Self::ThreePanesLeft
+            | Self::ThreePanesRight
+            | Self::ThreePanesTop
+            | Self::ThreePanesBottom => [1, 2, 0][index],
             Self::FourPanes2x2 => [3, 0, 1, 2][index],
         };
         format!("{}.Viewport 1.Viewport{id}", self.key())
@@ -341,23 +368,40 @@ impl FAssetEditorViewportLayout {
 
     /// Arrange the visible clients and expose handles by drag axis.
     fn arrange(&self, area: Rect) -> slate::SSplitter2x2 {
-        let Some(axis) = self.config.axis() else {
-            return slate::SSplitter2x2::arrange(area, self.ratio);
+        let divide = |r: Rect, axis: usize| {
+            let orientation = [EOrientation::Horizontal, EOrientation::Vertical][axis];
+            let span = SSplitter::child_space([r.width(), r.height()][axis]);
+            SSplitter::arrange(
+                r,
+                orientation,
+                (span as f32 * self.ratio[axis]).round() as i32,
+                [20; 2],
+            )
         };
-        let orientation = [EOrientation::Horizontal, EOrientation::Vertical][axis];
-        let span = SSplitter::child_space([area.width(), area.height()][axis]);
-        let split = SSplitter::arrange(
-            area,
-            orientation,
-            (span as f32 * self.ratio[axis]).round() as i32,
-            [20; 2],
-        );
         let mut handles = [Rect::default(); 2];
-        handles[axis] = split.handle;
-        slate::SSplitter2x2 {
-            panes: [split.first, Rect::default(), split.second, Rect::default()],
-            handles,
+        let mut panes = [Rect::default(); 4];
+        if let Some((axis, first)) = self.config.three_panes() {
+            let primary = divide(area, axis);
+            handles[axis] = primary.handle;
+            let (large, stack) = if first {
+                (primary.first, primary.second)
+            } else {
+                (primary.second, primary.first)
+            };
+            let secondary = divide(stack, 1 - axis);
+            handles[1 - axis] = secondary.handle;
+            panes[2] = large;
+            panes[0] = secondary.first;
+            panes[1] = secondary.second;
+        } else if let Some(axis) = self.config.axis() {
+            let split = divide(area, axis);
+            handles[axis] = split.handle;
+            panes[0] = split.first;
+            panes[2] = split.second;
+        } else {
+            return slate::SSplitter2x2::arrange(area, self.ratio);
         }
+        slate::SSplitter2x2 { panes, handles }
     }
 
     /// Match only a named viewport in the current level editor tab.
@@ -481,6 +525,10 @@ impl SLevelEditor {
             Some("OnePane") => Some(EViewportConfig::OnePane),
             Some("TwoPanesHoriz") => Some(EViewportConfig::TwoPanesHoriz),
             Some("TwoPanesVert") => Some(EViewportConfig::TwoPanesVert),
+            Some("ThreePanesLeft") => Some(EViewportConfig::ThreePanesLeft),
+            Some("ThreePanesRight") => Some(EViewportConfig::ThreePanesRight),
+            Some("ThreePanesTop") => Some(EViewportConfig::ThreePanesTop),
+            Some("ThreePanesBottom") => Some(EViewportConfig::ThreePanesBottom),
             Some("FourPanes2x2") | None => Some(EViewportConfig::FourPanes2x2),
             _ => None,
         });
@@ -490,13 +538,18 @@ impl SLevelEditor {
         };
         self.panes.config = config;
         let key = |suffix: &str| format!("{}.Viewport 1.{suffix}", config.key());
-        if let Some(axis) = config.axis() {
-            if let Some(share) = setting(&key("Percentage"))
+        let share = |suffix: &str| {
+            setting(&key(suffix))
                 .and_then(|v| v.parse::<f32>().ok())
-                .filter(|v| (0.0..=1.0).contains(v))
-            {
-                self.panes.ratio[axis] = share;
-            }
+                .filter(|n| (0.0..=1.0).contains(n))
+                .unwrap_or(0.5)
+        };
+        if let Some((axis, _)) = config.three_panes() {
+            self.panes.cameras[1].projection = super::ELevelViewportType::Left;
+            self.panes.ratio[axis] = share("Percentage0");
+            self.panes.ratio[1 - axis] = share("Percentage1");
+        } else if let Some(axis) = config.axis() {
+            self.panes.ratio[axis] = share("Percentage");
         } else if let Some(vector) = setting(&key("Percentages0")) {
             for (axis, prefix) in ["X=", "Y="].into_iter().enumerate() {
                 if let Some(n) = vector
@@ -594,6 +647,11 @@ impl SLevelEditor {
             if let Some(axis) = config.axis() {
                 set("Percentage", &format!("{:.6}", self.panes.ratio[axis]))
                     .map_err(|e| format!("Save split ratio: {e}"))?;
+            } else if let Some((axis, _)) = config.three_panes() {
+                for (key, i) in [("Percentage0", axis), ("Percentage1", 1 - axis)] {
+                    set(key, &format!("{:.6}", self.panes.ratio[i]))
+                        .map_err(|e| format!("Save {key}: {e}"))?;
+                }
             } else if config == EViewportConfig::FourPanes2x2 {
                 let [x, y] = self.panes.ratio;
                 for (i, [w, h]) in [[x, y], [x, 1. - y], [1. - x, y], [1. - x, 1. - y]]

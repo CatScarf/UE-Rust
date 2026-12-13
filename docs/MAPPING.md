@@ -110,5 +110,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Private/UnrealClient.cpp` | Matching Rust stem | Viewport stat counters | Displays live `stat unit` frame and GPU pass timings in active viewports. |
 | `Runtime/Renderer/Private/SceneViewState.cpp` | Matching Rust stem | FSceneViewState | Retains per-view instance masks, sky scattering and SkyLight SH caches across frames. |
 | `Runtime/Slate/Private/Widgets/Views/SHeaderRow.cpp` | Matching Rust stem | SHeaderRow | Arranges and resizes Scene Outliner fill columns through Slate header splitters. |
+| `Runtime/ApplicationCore/Private/Windows/WindowsPlatformApplicationMisc.cpp` | Matching Rust stem | FWindowsPlatformApplicationMisc | Connects Slate cut, copy and paste to the native Windows Unicode clipboard. |
+| `Runtime/Slate/Private/Widgets/Text/SlateEditableTextLayout.cpp` | Matching Rust stem | FSlateEditableTextLayout | DPI caret hit testing, drag/Shift selection, UTF-8 replacement and local text undo/redo. |
+| `Runtime/Slate/Private/Widgets/Views/STreeView.cpp` | Matching Rust stem | STreeView | Sticky Outliner ancestor stacking and alternating tree row rendering. |
+| `Runtime/SlateCore/Private/Widgets/SWindow.cpp` | Matching Rust stem | SWindow | Starship window border geometry and chrome framing. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

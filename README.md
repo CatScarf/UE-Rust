@@ -23,7 +23,7 @@ cargo ubt launch editor
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
-| Platform, Input & Windowing | `ApplicationCore` | 3.5% | Native Win32 window, DPI handling, mouse capture, keyboard and UTF-16 character input |
+| Platform, Input & Windowing | `ApplicationCore` | 4.2% | Native Win32 window, DPI handling, mouse capture, keyboard, UTF-16 input and Unicode clipboard (`WindowsPlatformApplicationMisc`) |
 | | `InputCore` / `EnhancedInput` | 0.0% | Not started |
 | RHI & Shader Foundation | `RHI` + `D3D12RHI` | 1.5% | DXGI flip chain, compute/graphics PSOs, offscreen scene textures, staged `D3D12Buffer` uploads, fenced `D3D12Query` GPU timestamps, queues, fences and barriers |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.8% | DXC virtual includes, external UE 6 ClearPS permutation and content-checked shader cache |
@@ -36,9 +36,9 @@ cargo ubt launch editor
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 7.3% | Native `FCompositeFont` SDR glyph blending, `FAppStyle` Starship SVGs, `SHeaderRow`, `SBoxPanel`/`SSplitter`/`SScrollBar`/`SMultiBoxWidget`/`SMenuAnchor` and `LayoutService` |
-| | `LevelEditor` + `UnrealEd` | 8.6% | Full 1/2/3/4-pane D3D12 viewports, `stat unit` HUD, console autocomplete, docking tab well, near-first BVH picking, `MainFrame`, `ShowFlags`, snapping and Undo/Redo |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 7.4% | Resizable `SHeaderRow` columns, `ToolWidgets` search history, Content Browser sync/path filter, fixed Details filter, actor folders, natural sorting, multi-select and dirty badges |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 7.9% | `FCompositeFont` SDR glyphs, `FAppStyle` SVGs, `SWindow`, `STreeView`, `SHeaderRow`, `SlateEditableTextLayout` (clipboard/local undo/selection), `SMultiBoxWidget` and `LayoutService` |
+| | `LevelEditor` + `UnrealEd` | 8.8% | Full 1/2/3/4-pane D3D12 viewports, independent Modes/Assets/Play toolbars, `stat unit` HUD, console autocomplete, `MainFrame`, `ShowFlags`, snapping and Undo/Redo |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 7.8% | `STreeView` ancestor stacking, Outliner view options & resizable `SHeaderRow` columns, `ToolWidgets` history, Content Browser sync/filter, fixed Details filter and multi-select |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.48%** | 156 engine source files / 30,774 lines across Rust and HLSL, with `SceneViewState` caching, live `stat unit` GPU profiling, Lumen probes, Starship Slate UI and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.50%** | 160 engine source files / 31,597 lines across Rust and HLSL, with full Slate text/clipboard/tree/window widgets, `SceneViewState`, Lumen probes and 55/55 TP_FirstPersonBP surfaces |

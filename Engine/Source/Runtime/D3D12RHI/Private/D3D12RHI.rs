@@ -15,6 +15,9 @@ use windows::{
     core::Interface,
 };
 
+#[path = "D3D12Buffer.rs"]
+mod buffer;
+use buffer::FD3D12Buffer;
 #[path = "D3D12Commands.rs"]
 mod commands;
 #[path = "D3D12Viewport.rs"]
@@ -31,7 +34,7 @@ pub struct FD3D12DynamicRHI {
     fence: ID3D12Fence,
     serial: u64,
     size: (u32, u32),
-    uploads: Option<(ID3D12Resource, ID3D12Resource, usize, usize)>,
+    uploads: [Option<FD3D12Buffer>; 2],
 }
 
 impl FD3D12DynamicRHI {
@@ -108,7 +111,7 @@ impl FD3D12DynamicRHI {
             visibility_clear,
             size,
             serial: 0,
-            uploads: None,
+            uploads: [None, None],
         })
     }
 
@@ -158,12 +161,13 @@ impl FD3D12DynamicRHI {
         result.map_err(|e| format!("Graphics pipeline creation failed: {e}"))
     }
 
-    /// Allocate an upload or readback buffer sized for its exact use.
-    fn buffer(&self, bytes: usize, readback: bool) -> Result<ID3D12Resource, String> {
-        let (kind, state) = if readback {
-            (D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST)
-        } else {
-            (D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ)
+    /// Allocate a buffer in the initial state appropriate to its heap.
+    fn buffer(&self, bytes: usize, kind: D3D12_HEAP_TYPE) -> Result<ID3D12Resource, String> {
+        let state = match kind {
+            D3D12_HEAP_TYPE_READBACK => D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_HEAP_TYPE_UPLOAD => D3D12_RESOURCE_STATE_GENERIC_READ,
+            D3D12_HEAP_TYPE_DEFAULT => D3D12_RESOURCE_STATE_COMMON,
+            _ => return Err(format!("Unsupported D3D12 heap type {kind:?}")),
         };
         let heap = D3D12_HEAP_PROPERTIES {
             Type: kind,

@@ -28,23 +28,10 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             .map_err(|e| format!("DXGI resize failed: {e}"))?;
             self.size = (w, h);
         }
-        if self
-            .uploads
-            .as_ref()
-            .is_none_or(|(_, _, a, b)| *a < frame.scene.len() || *b < frame.slate.len())
-        {
-            self.uploads = Some((
-                self.buffer(frame.scene.len(), false)
-                    .map_err(|e| format!("Scene buffer failed: {e}"))?,
-                self.buffer(frame.slate.len(), false)
-                    .map_err(|e| format!("Slate buffer failed: {e}"))?,
-                frame.scene.len(),
-                frame.slate.len(),
-            ));
-        }
-        let (scene, slate, _, _) = self.uploads.as_ref().ok_or("Missing upload buffers")?;
-        Self::upload(scene, frame.scene).map_err(|e| format!("Scene upload failed: {e}"))?;
-        Self::upload(slate, frame.slate).map_err(|e| format!("Slate upload failed: {e}"))?;
+        self.stage_buffer(0, frame.scene)
+            .map_err(|e| format!("Stage scene: {e}"))?;
+        self.stage_buffer(1, frame.slate)
+            .map_err(|e| format!("Stage Slate: {e}"))?;
         self.present(frame.vertices.constants(), None, frame.capture)
             .map_err(|e| format!("Scene submission failed: {e}"))
     }
@@ -83,7 +70,7 @@ impl FD3D12DynamicRHI {
         let pitch = (w * 4).next_multiple_of(256);
         let readback = if capture {
             Some(
-                self.buffer((pitch * h) as usize, true)
+                self.buffer((pitch * h) as usize, D3D12_HEAP_TYPE_READBACK)
                     .map_err(|e| format!("Readback allocation failed: {e}"))?,
             )
         } else {
@@ -112,9 +99,17 @@ impl FD3D12DynamicRHI {
             D3D12_RESOURCE_STATE_PRESENT,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
         );
+        if clear.is_none() {
+            for (i, buffer) in self.uploads.iter().enumerate() {
+                buffer
+                    .as_ref()
+                    .ok_or_else(|| format!("Missing shader buffer {i}"))?
+                    .copy_to_device(&list);
+            }
+        }
         let values = [0, clear.unwrap_or_default().to_bits()];
         #[allow(unsafe_code)]
-        // SAFETY: Both constant arrays are live and the scene PSO uses the two retained upload buffers.
+        // SAFETY: Both constant arrays are live and the scene PSO uses the two fenced device buffers.
         unsafe {
             let rtv = self.rtv.GetCPUDescriptorHandleForHeapStart();
             self.device.CreateRenderTargetView(&target, None, rtv);
@@ -132,12 +127,15 @@ impl FD3D12DynamicRHI {
             }]);
             list.SetGraphicsRootSignature(&self.root);
             if clear.is_none() {
-                let (scene, slate, _, _) = self
-                    .uploads
-                    .as_ref()
-                    .ok_or("Missing scene upload buffers")?;
-                list.SetGraphicsRootShaderResourceView(0, scene.GetGPUVirtualAddress());
-                list.SetGraphicsRootShaderResourceView(1, slate.GetGPUVirtualAddress());
+                for (i, buffer) in self.uploads.iter().enumerate() {
+                    let resource = buffer
+                        .as_ref()
+                        .ok_or_else(|| format!("Missing device buffer {i}"))?;
+                    list.SetGraphicsRootShaderResourceView(
+                        i as u32,
+                        resource.device.GetGPUVirtualAddress(),
+                    );
+                }
             }
             list.SetGraphicsRoot32BitConstants(3, 2, values.as_ptr().cast(), 0);
             list.SetGraphicsRoot32BitConstants(2, 6, vertices.as_ptr().cast(), 0);

@@ -929,6 +929,7 @@ dependencies = [
  "oodle-data-compression",
  "png 0.18.1",
  "render-core",
+ "renderer",
  "shader-compiler-common",
  "slate",
  "slate-core",

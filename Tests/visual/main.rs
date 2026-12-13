@@ -358,6 +358,43 @@ fn external_clear() -> Result<(), String> {
         }
         eprintln!("ClearPS verified {w}x{h} red={red}");
     }
+    staged_scene(device, w, h).map_err(|e| format!("Staged scene buffers: {e}"))
+}
+
+/// Exercise independent shader buffer updates through growth, reuse and shrinkage.
+fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(), String> {
+    let mut renderer = renderer::FSceneRenderer {
+        backend: Box::new(device),
+    };
+    let mut world = ue_engine::UWorld::basic();
+    world.actors.clear();
+    let mut view =
+        ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, w as i32, h as i32), 0., 0., 1.);
+    view.center = [w as f32 * 0.5, h as f32 * 0.5];
+    let mut slate = vec![255; (w * h * 4) as usize];
+    let center = ((h / 2 * w + w / 2) * 4) as usize;
+    slate[center..center + 4].fill(0);
+    let mut samples = Vec::new();
+    for i in 0..4u8 {
+        match i {
+            1 => {
+                world.spawn_box("Test", [0.; 3], [100.; 3]);
+            }
+            2 => world.actors[0].location[0] += 400.,
+            3 => world.actors.clear(),
+            _ => {}
+        }
+        slate[0] = i * 50;
+        let pixels = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Draw staged frame {i}: {e}"))?
+            .ok_or("No staged scene readback")?;
+        assert_eq!(pixels[0], slate[0]);
+        samples.push(pixels[center..center + 3].to_vec());
+    }
+    assert_ne!(samples[0], samples[1]);
+    assert_eq!(samples[0], samples[2]);
+    assert_eq!(samples[0], samples[3]);
     Ok(())
 }
 

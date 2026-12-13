@@ -256,10 +256,7 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
                 for(uint j=first;j<end;j+=5)
                 {
                     if(j==hit)continue;
-                    float3 n;
-                    float2 st;
-                    uint primitiveId;
-                    if(TraceInstance(p+normal*0.025,sun,inverse,j,1e9,n,st,primitiveId)>0)
+                    if(Occluded(p+normal*0.025,sun,inverse,j))
                     {
                         energy=0;
                         break;
@@ -278,10 +275,7 @@ float3 TraceSceneGeometry(float2 pixel, out uint selected, out float depth)
     for(uint j=first;j<end;j+=5)
     {
         if(j==hit)continue;
-        float3 shadowNormal;
-        float2 shadowUV;
-        uint shadowFace;
-        if(TraceInstance(p+normal*0.025,light,1.0/light,j,1e9,shadowNormal,shadowUV,shadowFace)>0)visibility=0;
+        if(visibility>0 && Occluded(p+normal*0.025,light,1.0/light,j))visibility=0;
         float3 separation = max(abs(p-Scene[j].xyz)-Scene[j+1].xyz,0.0);
         occlusion = min(occlusion,1.0-0.34*exp(-length(separation)*0.07));
     }
@@ -349,9 +343,15 @@ float4 MainPS(float4 pos : SV_Position) : SV_Target0
     uint packed = Slate.Load(address);
     float4 ui = float4((packed>>16)&255,(packed>>8)&255,packed&255,packed>>24)/255.0;
     if(ui.a>=1.0)return ui;
-    uint a, b, c, d;
-    float3 scene = (TraceScene(pos.xy+0.25,a)+TraceScene(pos.xy-0.25,b)
-        +TraceScene(pos.xy+float2(-0.25,0.25),c)+TraceScene(pos.xy+float2(0.25,-0.25),d))*0.25;
-    scene = SelectionOutline(scene, pos.xy, uint4(a,b,c,d));
+    uint4 coverage=0;
+    float3 radiance=0;
+    [loop] for(uint i=0;i<4;i++)
+    {
+        float2 shift=float2(i==0 || i==3 ? 0.25 : -0.25,(i&1)==0 ? 0.25 : -0.25);
+        uint selected;
+        radiance+=TraceScene(pos.xy+shift,selected);
+        coverage[i]=selected;
+    }
+    float3 scene=SelectionOutline(radiance*0.25,pos.xy,coverage);
     return float4(ui.rgb+scene*(1.0-ui.a),1);
 }

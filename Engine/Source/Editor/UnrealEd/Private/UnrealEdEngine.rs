@@ -202,6 +202,7 @@ impl EditorWindow {
         }
         let transform = FSlateLayoutTransform::new(window.dpi())
             .map_err(|e| format!("Frame layout failed: {e}"))?;
+        let start = std::time::Instant::now();
         let (width, height) = transform.extent(w, h);
         self.canvas = self
             .editor
@@ -211,6 +212,7 @@ impl EditorWindow {
             .renderer
             .draw(&draw)
             .map_err(|e| format!("Slate draw failed: {e}"))?;
+        let slate_time = start.elapsed();
         let mut view = self.editor.view(width, height);
         view.rect = transform.rect(view.rect);
         view.center = view.center.map(|x| x * transform.scale());
@@ -218,17 +220,24 @@ impl EditorWindow {
         if let Some(preview) = &mut view.material_preview {
             preview.rect = transform.rect(preview.rect);
         }
+        let mut timings = renderer::FRenderTimings::default();
         let result = self
             .scene
-            .render(
+            .render_timed(
                 &view,
                 &self.editor.world,
                 (w, h),
                 ui,
                 options.capture.is_some(),
+                &mut timings,
             )
             .map_err(|e| format!("Render failed: {e}"))?;
         self.presented_frames += 1;
+        if options.diagnostic
+            && (options.capture.is_some() || self.presented_frames.is_multiple_of(10))
+        {
+            tracing::info!(frame=self.presented_frames,slate=?slate_time,scene=?timings.scene,bytes=timings.scene_bytes,rhi=?timings.submission,readback=options.capture.is_some(),"Frame timings");
+        }
         if let Some(path) = options.capture.take() {
             if (w, h) != (1920, 1080) || (!options.diagnostic && window.dpi() != 96) {
                 return Err(format!(

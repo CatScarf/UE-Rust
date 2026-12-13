@@ -1,7 +1,7 @@
 use super::*;
 
 impl FD3D12DynamicRHI {
-    /// Transition the current backbuffer between render, copy and present states.
+    /// Transition the first subresource of a buffer or swap chain image.
     pub(super) fn transition(
         list: &ID3D12GraphicsCommandList,
         texture: &ID3D12Resource,

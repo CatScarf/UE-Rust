@@ -16,7 +16,7 @@ float HitBox(float3 origin, float3 invRay, uint id)
 }
 
 // Traverse a preorder tree with explicit subtree exits for missed or occluded nodes.
-float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float limit, out float3 normal, out float2 uv, out uint triangleStart)
+float TraceInstanceImpl(float3 origin, float3 ray, float3 invRay, uint id, float limit, bool anyHit, out float3 normal, out float2 uv, out uint triangleStart)
 {
     triangleStart = 0;
     normal = 0;
@@ -61,6 +61,7 @@ float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float lim
             float t = dot(e2,q)/det;
             if(t>0.001 && t<nearest)
             {
+                if(anyHit) return t;
                 nearest=t;
                 triangleStart=i;
                 if(range.z==5)
@@ -74,6 +75,21 @@ float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float lim
         node = stop;
     }
     return nearest<limit ? nearest : -1;
+}
+
+// Report the closest surface for material evaluation.
+float TraceInstance(float3 origin, float3 ray, float3 invRay, uint id, float limit, out float3 normal, out float2 uv, out uint triangleStart)
+{
+    return TraceInstanceImpl(origin,ray,invRay,id,limit,false,normal,uv,triangleStart);
+}
+
+// Terminate on the first opaque intersection without fetching surface attributes.
+bool Occluded(float3 origin, float3 ray, float3 invRay, uint id)
+{
+    float3 normal;
+    float2 uv;
+    uint face;
+    return TraceInstanceImpl(origin,ray,invRay,id,1e9,true,normal,uv,face)>0;
 }
 
 // Hash a sky lattice point.

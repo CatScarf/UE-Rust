@@ -10,10 +10,7 @@ bool CoversSelection(uint instance, float2 pixel)
     float3 eye = Scene[0].xyz + (parallel ? shift : 0);
     float3 direction = parallel ? Scene[3].xyz : normalize(Scene[3].xyz + shift);
     float3 reciprocal = (step(0, direction) * 2 - 1) / max(abs(direction), 1e-7);
-    float3 normal;
-    float2 uv;
-    uint face;
-    return TraceInstance(eye, direction, reciprocal, instance, 1e9, normal, uv, face) > 0;
+    return Occluded(eye,direction,reciprocal,instance);
 }
 
 // Blend a low-contrast pattern over hidden edges of the selected mesh.

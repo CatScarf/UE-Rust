@@ -5,6 +5,13 @@ use rhi::{FDynamicRHI, FRHIFrame};
 use sky_atmosphere::FSkyAtmosphereSceneProxy;
 use ue_engine::{FSceneView, UWorld};
 
+#[derive(Default)]
+pub struct FRenderTimings {
+    pub scene: std::time::Duration,
+    pub submission: std::time::Duration,
+    pub scene_bytes: usize,
+}
+
 pub struct FSceneRenderer {
     pub backend: Box<dyn FDynamicRHI>,
 }
@@ -324,18 +331,47 @@ impl FSceneRenderer {
         slate: &[u8],
         capture: bool,
     ) -> Result<Option<Vec<u8>>, String> {
+        self.render_timed(
+            view,
+            world,
+            size,
+            slate,
+            capture,
+            &mut FRenderTimings::default(),
+        )
+        .map_err(|e| format!("Present scene: {e}"))
+    }
+
+    /// Separate CPU parameter generation from the synchronous RHI submission and readback.
+    pub fn render_timed(
+        &mut self,
+        view: &FSceneView,
+        world: &UWorld,
+        size: (u32, u32),
+        slate: &[u8],
+        capture: bool,
+        timings: &mut FRenderTimings,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let begin = std::time::Instant::now();
         let (width, height) = size;
         let params = Self::parameters(view, world, width)
             .map_err(|e| format!("Scene upload preparation failed: {e}"))?;
-        self.backend
+        let bytes = params.bytes();
+        timings.scene = begin.elapsed();
+        timings.scene_bytes = bytes.len();
+        let submit = std::time::Instant::now();
+        let result = self
+            .backend
             .draw(FRHIFrame {
                 width,
                 height,
-                scene: params.bytes(),
+                scene: bytes,
                 slate,
                 vertices: FVertexFactory::fullscreen(),
                 capture,
             })
-            .map_err(|e| format!("Scene pass failed: {e}"))
+            .map_err(|e| format!("Scene pass failed: {e}"))?;
+        timings.submission = submit.elapsed();
+        Ok(result)
     }
 }

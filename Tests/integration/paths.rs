@@ -92,5 +92,28 @@ pub fn run() -> Result<(), String> {
     e.scroll_content(bounds, Point { x: 60, y: 960 }, 80);
     click(&mut e, 80, 1029).map_err(|e| format!("Last path: {e}"))?;
     assert_eq!(tiles(&e), [11]);
+    click(&mut e, 80, bounds.min.y + 80).map_err(|e| format!("Focus path filter: {e}"))?;
+    for ch in "WoOd trim".chars() {
+        e.character(ch);
+    }
+    assert_eq!(tiles(&e), [11]);
+    let filtered = e.paint(1920, 1080, bounds.min);
+    for row in 0..3 {
+        let p = Point {
+            x: 98,
+            y: bounds.min.y + 155 + row * 23,
+        };
+        assert!(matches!(filtered.at(p), Some(Action::Path(_))));
+    }
+    assert!(
+        filtered
+            .at(Point {
+                x: 98,
+                y: bounds.min.y + 224
+            })
+            .is_none()
+    );
+    assert!(e.search_key(27));
+    assert_eq!(tiles(&e), [11]);
     Ok(())
 }

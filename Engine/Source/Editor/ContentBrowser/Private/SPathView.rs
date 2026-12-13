@@ -4,6 +4,8 @@ use slate_core::{Point, Rect};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum PathAction {
+    Search,
+    ClearSearch,
     Visit(usize),
     Expand(usize),
     History(isize),
@@ -25,6 +27,9 @@ pub struct SPathView {
     history: FHistoryManager,
     first: usize,
     reveal: bool,
+    pub search: slate::SSearchBox,
+    matches: Option<Vec<bool>>,
+    folded: std::collections::BTreeSet<usize>,
 }
 
 impl SPathView {
@@ -85,6 +90,8 @@ impl SPathView {
                 .position(|f| f.prefix.strip_suffix('/') == Some(folder))
                 .ok_or_else(|| format!("No browser path for {package}"))?
         };
+        self.search.clear();
+        self.filter_updated();
         if !self.apply(PathAction::Visit(i)) {
             return Err(format!("Cannot reveal folder {folder}"));
         }
@@ -98,6 +105,55 @@ impl SPathView {
             .map_or("", |f| f.prefix.as_str())
     }
 
+    /// Keep asset and path filter text independent when changing the active folder.
+    pub fn asset_hint(&self) -> String {
+        let label = |key, source| slate_core::FText::localized("ContentBrowser", key, source);
+        match self.folders.get(self.history.current()) {
+            Some(folder) => format!(
+                "{} {}",
+                label("SearchBoxPartialHint", "Search"),
+                folder.name
+            ),
+            None => label("SearchBoxHint", "Search Assets").to_owned(),
+        }
+    }
+
+    /// Evaluate the virtual path and display name once per edit and reveal matching ancestors.
+    pub fn filter_updated(&mut self) {
+        self.folded.clear();
+        self.first = 0;
+        let query = self.search.text().to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        if terms.is_empty() {
+            self.matches = None;
+            self.reveal = true;
+            return;
+        }
+        self.reveal = false;
+        let mut visible = vec![false; self.folders.len()];
+        for (i, f) in self.folders.iter().enumerate().rev() {
+            if !visible[i] {
+                visible[i] = [&f.name, &f.prefix].iter().any(|value| {
+                    let lower = value.to_lowercase();
+                    terms.iter().all(|t| lower.contains(t))
+                });
+            }
+            if visible[i] {
+                visible[f.parent] = true;
+            }
+        }
+        self.matches = Some(visible);
+    }
+
+    /// Preserve the unfiltered tree's expansion state across searches.
+    fn expanded(&self, i: usize) -> bool {
+        if self.matches.is_some() {
+            !self.folded.contains(&i)
+        } else {
+            self.folders[i].expanded
+        }
+    }
+
     /// Skip the descendants of collapsed rows in depth-first order.
     fn rows(&self) -> Vec<usize> {
         let mut limit = usize::MAX;
@@ -106,10 +162,14 @@ impl SPathView {
             .enumerate()
             .skip(1)
             .filter_map(|(i, f)| {
-                if f.depth > limit {
+                if f.depth > limit || self.matches.as_ref().is_some_and(|m| !m[i]) {
                     return None;
                 }
-                limit = if f.expanded { usize::MAX } else { f.depth };
+                limit = if self.expanded(i) {
+                    usize::MAX
+                } else {
+                    f.depth
+                };
                 Some(i)
             })
             .collect()
@@ -129,6 +189,14 @@ impl SPathView {
     /// Update path history, reveal its ancestors and report a change of source.
     pub fn apply(&mut self, action: PathAction) -> bool {
         match action {
+            PathAction::Search | PathAction::ClearSearch => {
+                self.search.focused = true;
+                if action == PathAction::ClearSearch {
+                    self.search.clear();
+                    self.filter_updated();
+                }
+                return false;
+            }
             PathAction::Scroll(n, capacity) => {
                 let rows = self.rows();
                 let end = rows.len().saturating_sub(capacity);
@@ -140,7 +208,11 @@ impl SPathView {
                 return false;
             }
             PathAction::Expand(i) => {
-                if let Some(f) = self.folders.get_mut(i) {
+                if self.matches.is_some() {
+                    if !self.folded.remove(&i) {
+                        self.folded.insert(i);
+                    }
+                } else if let Some(f) = self.folders.get_mut(i) {
                     f.expanded = !f.expanded;
                 }
                 self.first = self.first.min(self.rows().len().saturating_sub(1));
@@ -244,7 +316,7 @@ impl SPathView {
                     command(PathAction::Expand(i)),
                 );
                 let p = |a, b| Point { x: x + a, y: y + b };
-                let tri = if f.expanded {
+                let tri = if self.expanded(i) {
                     [p(4, 9), p(12, 9), p(8, 14)]
                 } else {
                     [p(6, 7), p(6, 15), p(11, 11)]

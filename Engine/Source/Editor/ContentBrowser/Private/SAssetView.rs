@@ -10,6 +10,27 @@ pub struct FAssetView<'a> {
 }
 
 impl FAssetView<'_> {
+    /// Format the result count using the current selection within the filtered view.
+    pub fn count_text(&self) -> String {
+        let count = self.filtered.len();
+        let selected = self.selected.is_some_and(|i| self.filtered.contains(&i));
+        let (key, source) = match (count, selected) {
+            (1, true) => (
+                "AssetCountLabelSingularPlusSelection",
+                "1 item ({0} selected)",
+            ),
+            (1, false) => ("AssetCountLabelSingular", "1 item"),
+            (_, true) => (
+                "AssetCountLabelPluralPlusSelection",
+                "{0} items ({1} selected)",
+            ),
+            (_, false) => ("AssetCountLabelPlural", "{0} items"),
+        };
+        slate_core::FText::localized("ContentBrowser", key, source)
+            .replace("{0}", &count.to_string())
+            .replace("{1}", "1")
+    }
+
     /// Keep source registry indices stable while matching all whitespace-separated terms.
     pub fn filter(assets: &[asset_registry::FAssetData], query: &str, prefix: &str) -> Vec<usize> {
         let query = query.to_lowercase();

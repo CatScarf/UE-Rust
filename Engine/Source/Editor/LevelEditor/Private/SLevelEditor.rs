@@ -865,6 +865,10 @@ impl SLevelEditor {
         if self.status_bar.log.input.insert(ch) {
             return;
         }
+        if self.paths.search.insert(ch) {
+            self.paths.filter_updated();
+            return;
+        }
         if self.search.insert(ch) {
             self.refilter();
         }
@@ -895,6 +899,12 @@ impl SLevelEditor {
             }
             return true;
         }
+        if self.paths.search.focused {
+            if self.paths.search.key(key) {
+                self.paths.filter_updated();
+            }
+            return true;
+        }
         if !self.search.focused {
             return false;
         }
@@ -907,6 +917,7 @@ impl SLevelEditor {
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
         self.search.focused = false;
+        self.paths.search.focused = false;
         if self.actor_search.input.focused {
             self.actor_search.commit();
         }

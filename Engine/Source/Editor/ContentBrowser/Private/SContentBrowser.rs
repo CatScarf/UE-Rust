@@ -44,7 +44,8 @@ impl SContentBrowser {
             Rect::new(left + 10, y + 67, left + 216, r.max.y - 4),
             slate::RECESSED,
         );
-        ui.draw.text(left + 22, y + 89, "▾   Content", 14, FG);
+        ui.icon(left + 25, y + 84, slate::Icon::Folder, FG);
+        ui.draw.text(left + 43, y + 89, "Content", 14, FG);
         ui.draw
             .fill(Rect::new(left + 11, y + 98, left + 215, y + 121), ACCENT);
         ui.draw
@@ -159,7 +160,7 @@ impl SContentBrowser {
                 Rect::new(left + 10, y + 67, left + 216, r.max.y - 4),
                 slate::RECESSED,
             );
-            ui.draw.text(left + 22, y + 89, "▾   Content", 14, FG);
+
             let cols = ((end - left - 230) / 147).max(1) as usize;
             let rows = ((r.height() - 61) / 163).max(1) as usize;
             let count = Self::capacity(r);
@@ -203,20 +204,15 @@ impl SContentBrowser {
                     navigate,
                 );
                 if field - left >= 340 {
-                    ui.draw.text(
-                        field - 119,
-                        y + 52,
-                        format!("{} packages", view.filtered.len()),
-                        13,
-                        MUTED,
-                    );
+                    ui.draw
+                        .text(field - 119, y + 52, view.count_text(), 13, MUTED);
                 }
             }
             let box_left = if field > left + 110 { field } else { left + 12 };
             view.search.paint(
                 ui,
                 Rect::new(box_left, y + 34, end - 164, y + 60),
-                "Search Content",
+                &view.paths.asset_hint(),
                 search[0],
                 search[1],
             );
@@ -259,6 +255,13 @@ impl SContentBrowser {
             false,
         );
         ui.icon(left + 25, y + 109, slate::Icon::Box, FG);
+        view.paths.search.paint(
+            ui,
+            Rect::new(left + 12, y + 69, left + 214, y + 95),
+            slate_core::FText::localized("ContentBrowser", "SearchPathsHint", "Search Paths"),
+            navigate(PathAction::Search),
+            navigate(PathAction::ClearSearch),
+        );
         view.paths.paint(
             ui,
             Rect::new(left + 13, y + 145, left + 215, r.max.y - 4),

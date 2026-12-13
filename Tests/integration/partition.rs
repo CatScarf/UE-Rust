@@ -2,6 +2,39 @@ use asset_registry::{FAssetData, FAssetDataTagMap, FAssetRegistry};
 use level_editor::{Action, SLevelEditor};
 use ue_engine::partition::{FWorldPartitionActorDesc, UWorldPartition};
 
+/// Focus a non-rendering descriptor by editor bounds, then by its root transform.
+fn focus_descriptor() -> Result<(), String> {
+    let mut actor = FWorldPartitionActorDesc::decode(&descriptor(1, 0), "Marker")
+        .map_err(|e| format!("Decode focus descriptor: {e}"))?;
+    actor.class = "PlayerStart".into();
+    let transforms = UWorldPartition::resolve(std::slice::from_ref(&actor))
+        .map_err(|e| format!("Resolve focus transform: {e}"))?;
+    let mut world = ue_engine::UWorld::default();
+    world.partition = Some(UWorldPartition {
+        actors: vec![actor],
+        transforms,
+        ..Default::default()
+    });
+    world
+        .set_runtime_bounds(true)
+        .map_err(|e| format!("Set runtime bounds: {e}"))?;
+    world.actors[0].visible = false;
+    world.actors[0].size = [0.; 3];
+    assert!(world.frame(None).is_none());
+    assert_eq!(
+        world.frame(Some(0)),
+        Some(([100., 200., 40.], [100., 40., 80.]))
+    );
+    world
+        .partition
+        .as_mut()
+        .ok_or("Lost focus descriptor")?
+        .actors[0]
+        .editor = None;
+    assert_eq!(world.frame(Some(0)), Some(([100., 200., 0.], [0.; 3])));
+    Ok(())
+}
+
 /// Verify positive-X orientation and perspective scaling against projected world coordinates.
 fn check_arrow(source: &ue_engine::FSceneView) -> Result<(), String> {
     use ue_core::transform::{FQuat, FTransform};
@@ -176,6 +209,7 @@ pub fn run() -> Result<(), String> {
     grid_settings().map_err(|e| format!("Snap grids: {e}"))?;
     sort_outliner().map_err(|e| format!("Outliner ordering: {e}"))?;
     folders().map_err(|e| format!("Folder tree failed: {e}"))?;
+    focus_descriptor().map_err(|e| format!("Descriptor focus: {e}"))?;
     let read = |id, parent| FWorldPartitionActorDesc::decode(&descriptor(id, parent), "Box");
     let mut list = vec![read(2, 1).map_err(|e| format!("Child failed: {e}"))?];
     assert!(UWorldPartition::resolve(&list).is_err());

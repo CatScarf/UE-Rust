@@ -250,7 +250,34 @@ impl UWorld {
 
     /// Return a viewport center and extent for all visible geometry or one row.
     pub fn frame(&self, selection: Option<usize>) -> Option<([f32; 3], [f32; 3])> {
-        self.frame_actors((0..self.actors.len()).filter(|&i| selection.is_none_or(|s| s == i)))
+        match selection {
+            Some(row) => self.frame_actors([row]),
+            None => self.frame_actors((0..self.actors.len()).filter(|&i| self.actors[i].visible)),
+        }
+    }
+
+    /// Resolve editor bounds independently of mesh availability for explicitly selected actors.
+    fn focus_bounds(&self, row: usize) -> Option<([f32; 3], [f32; 3])> {
+        let actor = self.actors.get(row)?;
+        if actor.visible {
+            return Some((actor.location, actor.size));
+        }
+        let partition = self.partition.as_ref()?;
+        let descriptor = partition.actors.get(row)?;
+        let transform = *partition.transforms.get(row)?;
+        let (center, size) = descriptor
+            .editor
+            .as_ref()
+            .map_or((transform.translation, [0.; 3]), |bounds| {
+                bounds.world_box(transform)
+            });
+        let center = center.map(|value| value as f32);
+        let size = size.map(|value| value as f32);
+        center
+            .iter()
+            .chain(&size)
+            .all(|value| value.is_finite())
+            .then_some((center, size))
     }
 
     /// Accumulate selected world bounds without including intervening outliner rows.
@@ -261,15 +288,12 @@ impl UWorld {
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];
         for i in rows {
-            let Some(a) = self.actors.get(i) else {
+            let Some((location, size)) = self.focus_bounds(i) else {
                 continue;
             };
-            if !a.visible {
-                continue;
-            }
             for axis in 0..3 {
-                low[axis] = low[axis].min(a.location[axis] - a.size[axis] * 0.5);
-                high[axis] = high[axis].max(a.location[axis] + a.size[axis] * 0.5);
+                low[axis] = low[axis].min(location[axis] - size[axis] * 0.5);
+                high[axis] = high[axis].max(location[axis] + size[axis] * 0.5);
             }
         }
         if low[0] > high[0] {

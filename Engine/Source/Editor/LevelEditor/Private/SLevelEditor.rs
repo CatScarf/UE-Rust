@@ -650,6 +650,11 @@ impl SLevelEditor {
         transform: slate_core::FSlateLayoutTransform,
     ) -> property_editor::SDetailsView<'_, Action> {
         property_editor::SDetailsView {
+            name_area_padding: slate_core::layout::FMargin {
+                left: 10,
+                top: 4,
+                ..Default::default()
+            },
             transform,
             search: &self.detail_search,
             search_actions: [Action::DetailSearch, Action::ClearDetailSearch],

@@ -1,3 +1,5 @@
+#[path = "SDetailNameArea.rs"]
+mod name_area;
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::FText;
 use slate_core::Rect;
@@ -167,6 +169,7 @@ impl FDetailLayout {
 }
 
 pub struct SDetailsView<'a, A> {
+    pub name_area_padding: FMargin,
     pub transform: slate_core::FSlateLayoutTransform,
     pub offset: i32,
     pub scroll_action: A,
@@ -597,26 +600,8 @@ impl<A: Copy> SDetailsView<'_, A> {
                 );
             }
         } else {
-            let tip = FText::localized(
-                "SDetailsView",
-                "NoObjectsSelected",
-                "Select an object to view details.",
-            );
-            let (width, height, _) = ui
-                .transform
-                .measure(tip, FSlateFontInfo::HINT)
-                .unwrap_or_default();
-            let mut text = Slot::fill(1);
-            text.horizontal = Align::Center;
-            text.desired.x = width;
-            text.padding = FMargin {
-                left: 2,
-                top: 24,
-                right: 2,
-                bottom: 2,
-            };
-            let name_area = Rect::new(x, y + 25, right, y + 25 + height + 26);
-            ui.label(text.arrange(name_area), tip, FSlateFontInfo::HINT, MUTED);
+            let content = Rect::new(x, bar.track.min.y, right, r.max.y);
+            name_area::SDetailNameArea::selection_tip(ui, content, self.name_area_padding);
         }
         ui.draw.set_clip(saved);
         bar.paint(ui, self.scroll_action);

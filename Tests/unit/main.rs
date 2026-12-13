@@ -204,6 +204,12 @@ pub fn run() -> Result<(), String> {
         child.vertical = Align::Center;
         let slots = [child, Slot::fill(1), Slot::fill(2)];
         let bounds = Rect::new(0, 0, 125, 42);
+        let layers = [child, Slot::auto(40, 4)];
+        let overlay = slate_core::SOverlay::compute_desired_size(&layers);
+        assert_eq!((overlay.x, overlay.y), (40, 18));
+        let arranged = slate_core::SOverlay::on_arrange_children(bounds, layers);
+        assert_eq!(arranged[0], Rect::new(2, 13, 123, 29));
+        assert_eq!(arranged[1], bounds);
         let size = SHorizontalBox::compute_desired_size(&slots);
         assert_eq!((size.x, size.y), (24, 18));
         let rows = SHorizontalBox::on_arrange_children(bounds, &slots);

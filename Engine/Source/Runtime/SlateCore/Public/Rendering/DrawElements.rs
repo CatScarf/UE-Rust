@@ -8,6 +8,9 @@ pub mod app_style;
 pub mod font;
 #[path = "../../Private/Widgets/SBoxPanel.rs"]
 pub mod layout;
+#[path = "../../Private/Widgets/SOverlay.rs"]
+mod overlay;
+pub use overlay::SOverlay;
 #[path = "../../Private/Styling/StyleColors.rs"]
 pub mod style;
 #[path = "../../Private/Styling/SlateStyleSet.rs"]

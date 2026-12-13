@@ -12,18 +12,18 @@ pub enum Panel {
 
 impl SDockTab for Panel {
     /// Bind tab identifiers to their editor captions.
-    fn label(self) -> (&'static str, &'static str) {
+    fn label(self) -> (slate::Icon, &'static str) {
         match self {
             Self::Content => (
-                "▣",
+                slate::Icon::ContentBrowser,
                 FText::localized("ContentBrowser", "ContentBrowserTabName", "Content Browser"),
             ),
             Self::Outliner => (
-                "☷",
+                slate::Icon::Outliner,
                 FText::localized("LevelEditor", "SceneOutlinerTabTitle", "Outliner"),
             ),
             Self::Details => (
-                "☰",
+                slate::Icon::Details,
                 FText::localized("LevelEditor", "DetailsTabTitle", "Details"),
             ),
         }
@@ -123,7 +123,7 @@ impl Geometry {
                 }
                 if i == 2
                     && self.wells[1].height() == 0
-                    && p.y >= r.min.y + 30
+                    && p.y >= r.min.y + slate::SDockingTabStack::<Panel>::MINOR_HEIGHT
                     && p.y < r.min.y + 78
                 {
                     return Some(1);
@@ -173,7 +173,7 @@ impl LevelLayout {
         let i = g.target(p)?;
         let mut proposed = self.tabs.clone();
         let r = g.wells[i];
-        let index = if p.y < r.min.y + 30 {
+        let index = if p.y < r.min.y + slate::SDockingTabStack::<Panel>::MINOR_HEIGHT {
             self.tabs.stacks[i].insertion(r, p.x, tab)
         } else {
             usize::MAX
@@ -218,17 +218,24 @@ impl LevelLayout {
                     ui.draw.fill(edge, ACCENT);
                 }
             }
-            let x = (p.x + 12).min(b.max.x - 166);
-            let y = (p.y + 12).min(b.max.y - 34);
+            let width = slate::SDockingTabStack::<Panel>::MINOR_WIDTH;
+            let height = slate::SDockingTabStack::<Panel>::MINOR_HEIGHT;
+            let x = (p.x + 12).min(b.max.x - width);
+            let y = (p.y + 12).min(b.max.y - height);
             ui.draw.fill(
-                Rect::new(x, y, x + 161, y + 30),
+                Rect::new(x, y, x + width, y + height),
                 if candidate.is_some() {
                     ACCENT
                 } else {
                     0x414141
                 },
             );
-            ui.draw.text(x + 10, y + 20, tab.label().1, 14, 0xffffff);
+            ui.label(
+                Rect::new(x, y, x + width, y + height),
+                tab.label().1,
+                slate_core::font::FSlateFontInfo::NORMAL,
+                0xffffff,
+            );
         }
     }
 }

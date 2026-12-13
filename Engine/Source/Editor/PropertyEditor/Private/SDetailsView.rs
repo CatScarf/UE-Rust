@@ -1,6 +1,8 @@
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::FText;
 use slate_core::Rect;
+use slate_core::font::{FSlateFontInfo, FSlateFontRenderer};
+use slate_core::layout::{Align, FMargin, SHorizontalBox, Slot};
 use ue_engine::mesh::EMeshView;
 type TransformControls<A> = (fn(usize, usize) -> A, A);
 pub struct SDetailsView<'a> {
@@ -11,6 +13,54 @@ pub struct SDetailsView<'a> {
     pub actor: Option<(usize, &'a ue_engine::AActor)>,
 }
 impl SDetailsView<'_> {
+    /// Arrange the category expander and the small bold property caption.
+    fn category<A: Copy>(ui: &mut SCanvas<A>, r: Rect, title: &str) {
+        let mut arrow = Slot::auto(16, 16);
+        arrow.padding.left = 2;
+        arrow.vertical = Align::Center;
+        let mut text = Slot::fill(1);
+        text.padding.left = 4;
+        let cells = SHorizontalBox::on_arrange_children(r, &[arrow, text]);
+        ui.icon(
+            cells[0].min.x + 8,
+            cells[0].min.y + 8,
+            slate::Icon::TreeArrow(true),
+            FG,
+        );
+        ui.label(cells[1], title, FSlateFontInfo::SMALL_BOLD, FG);
+    }
+
+    /// Render visibility as a check box with a separate background and checked brush.
+    fn visibility<A: Copy>(ui: &mut SCanvas<A>, r: Rect, checked: bool, action: A) {
+        use slate_core::style::FStyleColors as Style;
+        ui.hit(r, action);
+        let mut box_slot = Slot::auto(18, 18);
+        box_slot.vertical = Align::Center;
+        box_slot.padding.right = 4;
+        let cells = SHorizontalBox::on_arrange_children(r, &[box_slot, Slot::fill(1)]);
+        let bounds = cells[0];
+        ui.draw.rounded(
+            bounds,
+            if r.contains(ui.pointer) {
+                Style::HOVER
+            } else {
+                Style::OUTLINE
+            },
+            3,
+        );
+        ui.draw
+            .rounded(FMargin::symmetric(1, 1).inset(bounds), Style::INPUT, 3);
+        if checked {
+            ui.icon(
+                bounds.min.x + 9,
+                bounds.min.y + 9,
+                slate::Icon::Check,
+                Style::PRIMARY,
+            );
+        }
+        ui.label(cells[1], "Visible", FSlateFontInfo::SMALL, FG);
+    }
+
     /// Expose each coordinate as a pair of incremental transform actions.
     pub fn paint<A: Copy>(
         &self,
@@ -27,7 +77,7 @@ impl SDetailsView<'_> {
         if let Some(asset) = self.asset {
             ui.draw.text(x + 16, y + 57, &asset.name, 16, 0xe1e1e1);
             ui.draw.fill(Rect::new(x, y + 72, right, y + 98), HEADER);
-            ui.draw.text(x + 10, y + 90, "▾   Package", 14, FG);
+            Self::category(ui, Rect::new(x, y + 72, right, y + 98), "Package");
             for (i, (key, value)) in [
                 ("Class", asset.class.clone()),
                 ("Names", asset.names.to_string()),
@@ -75,7 +125,7 @@ impl SDetailsView<'_> {
                     "editor"
                 };
                 ui.draw.fill(Rect::new(x, y + 313, right, y + 339), HEADER);
-                ui.draw.text(x + 10, y + 331, "▾   World Partition", 14, FG);
+                Self::category(ui, Rect::new(x, y + 313, right, y + 339), "World Partition");
                 ui.draw.text(
                     x + 16,
                     y + 363,
@@ -110,12 +160,10 @@ impl SDetailsView<'_> {
             {
                 let mut top = y + 300 + path.len().div_ceil(count) as i32 * 20;
                 ui.draw.fill(Rect::new(x, top, right, top + 26), HEADER);
-                ui.draw.text(
-                    x + 10,
-                    top + 18,
-                    format!("▾   Registry Tags   ({})", record.tags.len()),
-                    14,
-                    FG,
+                Self::category(
+                    ui,
+                    Rect::new(x, top, right, top + 26),
+                    &format!("Registry Tags   ({})", record.tags.len()),
                 );
                 top += 46;
                 for (key, value) in record
@@ -146,10 +194,10 @@ impl SDetailsView<'_> {
             );
             ui.draw
                 .fill(Rect::new(x + 8, y + 69, right - 8, y + 118), RECESSED);
-            ui.draw.text(x + 22, y + 89, "▾   Root", 14, FG);
+            Self::category(ui, Rect::new(x + 12, y + 71, right, y + 97), "Root");
             ui.draw.text(x + 53, y + 110, "Box", 14, FG);
             ui.draw.fill(Rect::new(x, y + 133, right, y + 159), HEADER);
-            ui.draw.text(x + 10, y + 151, "▾   Transform", 14, 0xdddddd);
+            Self::category(ui, Rect::new(x, y + 133, right, y + 159), "Transform");
             for (axis, color) in [0xea5159, 0x83c744, 0x318ee8].into_iter().enumerate() {
                 let top = y + 166 + axis as i32 * 33;
                 ui.draw.text(
@@ -184,29 +232,32 @@ impl SDetailsView<'_> {
                 );
             }
             ui.draw.fill(Rect::new(x, y + 278, right, y + 304), HEADER);
-            ui.draw.text(x + 10, y + 296, "▾   Rendering", 14, 0xdddddd);
-            ui.button(
+            Self::category(ui, Rect::new(x, y + 278, right, y + 304), "Rendering");
+            Self::visibility(
+                ui,
                 Rect::new(x + 10, y + 310, x + 160, y + 337),
-                if actor.visible {
-                    "☑   Visible"
-                } else {
-                    "☐   Visible"
-                },
+                actor.visible,
                 toggle(index),
-                false,
             );
         } else {
-            ui.draw.text(
-                x + ((r.width() - 122) / 2).max(8),
-                y + 66,
-                FText::localized(
-                    "SDetailsView",
-                    "NoObjectsSelected",
-                    "Select an object to view details.",
-                ),
-                11,
-                MUTED,
+            let tip = FText::localized(
+                "SDetailsView",
+                "NoObjectsSelected",
+                "Select an object to view details.",
             );
+            let (width, height, _) =
+                FSlateFontRenderer::measure(tip, FSlateFontInfo::HINT).unwrap_or_default();
+            let mut text = Slot::fill(1);
+            text.horizontal = Align::Center;
+            text.desired.x = width;
+            text.padding = FMargin {
+                left: 2,
+                top: 24,
+                right: 2,
+                bottom: 2,
+            };
+            let name_area = Rect::new(x, y + 25, right, y + 25 + height + 26);
+            ui.label(text.arrange(name_area), tip, FSlateFontInfo::HINT, MUTED);
         }
         ui.draw.set_clip(ui.draw.bounds);
     }
@@ -227,7 +278,7 @@ impl SDetailsView<'_> {
         ui.draw.text(x + 16, y + 58, &actor.label, 16, 0xe1e1e1);
         ui.draw.text(x + 16, y + 80, &desc.class, 14, MUTED);
         ui.draw.fill(Rect::new(x, y + 95, right, y + 121), HEADER);
-        ui.draw.text(x + 10, y + 113, "▾   World Transform", 14, FG);
+        Self::category(ui, Rect::new(x, y + 95, right, y + 121), "World Transform");
         let drawable = self.geometry.map_or_else(
             || actor.size.iter().all(|&v| v > 0.),
             |c| c.components[index].is_some(),
@@ -310,7 +361,7 @@ impl SDetailsView<'_> {
         }
         ui.draw.fill(Rect::new(x, y + 198, right, y + 224), HEADER);
         if let Some(light) = p.sky_lights.iter().find(|l| l.owner == index) {
-            ui.draw.text(x + 10, y + 216, "▾   Sky Light", 14, FG);
+            Self::category(ui, Rect::new(x, y + 198, right, y + 224), "Sky Light");
             ui.draw.text(
                 x + 16,
                 y + 247,
@@ -336,21 +387,20 @@ impl SDetailsView<'_> {
                 14,
                 FG,
             );
-            ui.button(
+            Self::visibility(
+                ui,
                 Rect::new(x + 10, y + 306, x + 185, y + 332),
-                if light.visible {
-                    "☑   Visible"
-                } else {
-                    "☐   Visible"
-                },
+                light.visible,
                 toggle(index),
-                false,
             );
             return;
         }
         if let Some(fog) = p.fogs.iter().find(|s| s.owner == index) {
-            ui.draw
-                .text(x + 10, y + 216, "▾   Exponential Height Fog", 14, FG);
+            Self::category(
+                ui,
+                Rect::new(x, y + 198, right, y + 224),
+                "Exponential Height Fog",
+            );
             ui.draw.text(
                 x + 16,
                 y + 247,
@@ -372,20 +422,16 @@ impl SDetailsView<'_> {
                 14,
                 FG,
             );
-            ui.button(
+            Self::visibility(
+                ui,
                 Rect::new(x + 10, y + 306, x + 185, y + 332),
-                if fog.visible {
-                    "☑   Visible"
-                } else {
-                    "☐   Visible"
-                },
+                fog.visible,
                 toggle(index),
-                false,
             );
             return;
         }
         if let Some(sky) = p.atmospheres.iter().find(|s| s.owner == index) {
-            ui.draw.text(x + 10, y + 216, "▾   Sky Atmosphere", 14, FG);
+            Self::category(ui, Rect::new(x, y + 198, right, y + 224), "Sky Atmosphere");
             ui.draw.text(
                 x + 16,
                 y + 247,
@@ -407,21 +453,20 @@ impl SDetailsView<'_> {
                 14,
                 FG,
             );
-            ui.button(
+            Self::visibility(
+                ui,
                 Rect::new(x + 10, y + 306, x + 185, y + 332),
-                if sky.visible {
-                    "☑   Visible"
-                } else {
-                    "☐   Visible"
-                },
+                sky.visible,
                 toggle(index),
-                false,
             );
             return;
         }
         if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
-            ui.draw
-                .text(x + 10, y + 216, "▾   Directional Light", 14, FG);
+            Self::category(
+                ui,
+                Rect::new(x, y + 198, right, y + 224),
+                "Directional Light",
+            );
             ui.draw.text(
                 x + 16,
                 y + 247,
@@ -443,15 +488,11 @@ impl SDetailsView<'_> {
                 14,
                 FG,
             );
-            ui.button(
+            Self::visibility(
+                ui,
                 Rect::new(x + 10, y + 306, x + 185, y + 332),
-                if light.visible {
-                    "☑   Visible"
-                } else {
-                    "☐   Visible"
-                },
+                light.visible,
                 toggle(index),
-                false,
             );
             return;
         }
@@ -466,26 +507,22 @@ impl SDetailsView<'_> {
         } else {
             "Editor"
         };
-        ui.draw.text(
-            x + 10,
-            y + 216,
-            format!("▾   {label} Bounds   (cm)"),
-            14,
-            FG,
+        Self::category(
+            ui,
+            Rect::new(x, y + 198, right, y + 224),
+            &format!("{label} Bounds   (cm)"),
         );
         if let Some(scene) = self.geometry {
             if let Some(mesh) = &scene.components[index] {
                 ui.draw.fill(Rect::new(x, y + 344, right, y + 370), HEADER);
-                ui.draw.text(
-                    x + 10,
-                    y + 362,
+                Self::category(
+                    ui,
+                    Rect::new(x, y + 344, right, y + 370),
                     if scene.mode == EMeshView::Source {
-                        "▾   Mesh Description"
+                        "Mesh Description"
                     } else {
-                        "▾   Simple Collision"
+                        "Simple Collision"
                     },
-                    14,
-                    FG,
                 );
                 ui.draw.text(x + 16, y + 395, &mesh.package, 14, FG);
                 ui.draw.text(
@@ -554,15 +591,11 @@ impl SDetailsView<'_> {
             }
         }
         if drawable {
-            ui.button(
+            Self::visibility(
+                ui,
                 Rect::new(x + 10, y + 306, x + 185, y + 332),
-                if actor.visible {
-                    "☑   Visible"
-                } else {
-                    "☐   Visible"
-                },
+                actor.visible,
                 toggle(index),
-                false,
             );
         } else {
             ui.draw

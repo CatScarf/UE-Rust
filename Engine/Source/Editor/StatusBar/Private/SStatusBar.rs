@@ -80,11 +80,19 @@ impl SStatusBar {
                 None,
             ),
         ];
+        let mut input = Slot::auto(0, 26);
+        input.padding = FMargin::symmetric(4, 3);
+        let command = slate::SBox {
+            child: input,
+            width_override: Some(300),
+            height_override: None,
+        };
+        let size = command.compute_desired_size();
         let mut slots = vec![
             slot(content),
             slot(output),
             slot(cmd),
-            Slot::auto(300, 32),
+            Slot::auto(size.x, size.y),
             Slot::fill(1),
         ];
         let mut show = project.is_some() && message.is_empty();
@@ -100,7 +108,7 @@ impl SStatusBar {
         }
         let overflow = SHorizontalBox::compute_desired_size(&slots).x - (w - 8);
         if overflow > 0 {
-            slots[3].desired.x = (300 - overflow).max(0);
+            slots[3].desired.x = (size.x - overflow).max(0);
         }
         let cells = SHorizontalBox::on_arrange_children(Rect::new(4, y, w - 4, h - 2), &slots);
         for &r in &cells {
@@ -119,7 +127,7 @@ impl SStatusBar {
         if cells[3].width() > 32 {
             self.log.input.paint(
                 ui,
-                FMargin::symmetric(4, 3).inset(cells[3]),
+                command.on_arrange_children(cells[3]),
                 FText::localized(
                     "SOutputLog",
                     "ConsoleCommandExecutorHintText",

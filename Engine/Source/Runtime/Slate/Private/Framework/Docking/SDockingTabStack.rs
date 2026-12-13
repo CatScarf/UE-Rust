@@ -3,7 +3,7 @@ use slate_core::Rect;
 
 pub trait SDockTab: Copy + Eq {
     /// Provide the icon and localized tab title.
-    fn label(self) -> (&'static str, &'static str);
+    fn label(self) -> (crate::Icon, &'static str);
 }
 
 #[derive(Clone)]
@@ -67,23 +67,49 @@ impl<T: SDockTab> SDockingTabStack<T> {
         self.active = Some(tab);
     }
 
-    /// Distribute available space across visible headers.
-    fn width(&self, r: Rect) -> i32 {
-        (r.width() / self.tabs.iter().filter(|(_, v)| *v).count().max(1) as i32).clamp(1, 164)
+    pub const MINOR_WIDTH: i32 = 160;
+    pub const MINOR_HEIGHT: i32 = 25;
+    const GAP: i32 = 2;
+
+    /// Share the minor tab well between visible siblings, including negative overlap.
+    fn headers(&self, r: Rect) -> Vec<(T, Rect)> {
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|(tab, v)| v.then_some(*tab))
+            .collect();
+        let count = tabs.len() as i32;
+        let available = (r.width() - Self::GAP * (count - 1).max(0))
+            .max(0)
+            .min(count * Self::MINOR_WIDTH);
+        let boundary = |i: i32| (i * available + count / 2) / count.max(1);
+        tabs.into_iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let i = index as i32;
+                let left = r.min.x + i * Self::GAP;
+                (
+                    tab,
+                    Rect::new(
+                        left + boundary(i),
+                        r.min.y,
+                        left + boundary(i + 1),
+                        r.max.y.min(r.min.y + Self::MINOR_HEIGHT),
+                    ),
+                )
+            })
+            .collect()
     }
 
-    /// Find the visible insertion point nearest the pointer.
+    /// Compare against the same tab centers used for painting and hit testing.
     pub fn insertion(&self, r: Rect, x: i32, dragged: T) -> usize {
-        let width = self.width(r);
-        self.tabs
+        self.headers(r)
             .iter()
-            .filter(|(_, v)| *v)
-            .enumerate()
-            .filter(|(i, (t, _))| *t != dragged && r.min.x + *i as i32 * width + width / 2 < x)
+            .filter(|(tab, rect)| *tab != dragged && rect.min.x + rect.width() / 2 < x)
             .count()
     }
 
-    /// Paint the strip above a dock body and route close icons separately.
+    /// Compose the foreground, title and close control inside a minor tab.
     pub fn paint<A: Copy>(
         &self,
         ui: &mut SCanvas<A>,
@@ -91,62 +117,77 @@ impl<T: SDockTab> SDockingTabStack<T> {
         press: fn(T) -> A,
         close: fn(T) -> A,
     ) {
+        use slate_core::layout::{Align, FMargin, SHorizontalBox, Slot};
         let saved = ui.draw.clip;
-        let y = r.min.y;
         ui.draw.set_clip(r);
-        ui.draw
-            .fill(Rect::new(r.min.x, y, r.max.x, y + 30), BACKGROUND);
-        let width = self.width(r);
-        let mut x = r.min.x;
-        for &(tab, _) in self.tabs.iter().filter(|(_, v)| *v) {
-            let rect = Rect::new(x, y, x + width - 1, y + 30);
+        let headers = self.headers(r);
+        ui.draw.fill(
+            Rect::new(r.min.x, r.min.y, r.max.x, r.min.y + Self::MINOR_HEIGHT),
+            BACKGROUND,
+        );
+        for &(tab, rect) in &headers {
             let active = self.active == Some(tab);
             let hover = rect.contains(ui.pointer);
-            ui.draw.set_clip(r);
             ui.hit(rect, press(tab));
-            ui.draw.rounded(
-                rect,
-                if active {
+            let mut content = Slot::fill(1);
+            content.padding = FMargin {
+                left: 4,
+                top: 3,
+                right: 10,
+                bottom: 4,
+            };
+            let border = crate::SBorder {
+                child: content,
+                color: if active {
                     PANEL
                 } else if hover {
                     HEADER
                 } else {
                     0x1c1c1c
                 },
-                4,
-            );
-            if active && self.tabs.iter().filter(|(_, shown)| *shown).count() > 1 {
-                ui.draw.fill(Rect::new(x, y, rect.max.x, y + 2), ACCENT);
+                radius: 4,
+                desired_size_scale: [1., 1.],
+            };
+            let mut accent = Slot::auto(0, 2);
+            accent.vertical = Align::Start;
+            let [base, line] =
+                slate_core::SOverlay::on_arrange_children(rect, [Slot::fill(1), accent]);
+            let inner = border.paint(ui, base);
+            if active && headers.len() > 1 {
+                ui.draw.fill(line, ACCENT);
             }
+            let mut image = Slot::auto(16, 16);
+            image.vertical = Align::Center;
+            let mut leading = image;
+            leading.padding.right = 5;
+            let mut text = Slot::fill(1);
+            text.padding = FMargin::symmetric(0, 1);
+            let cells = SHorizontalBox::on_arrange_children(inner, &[leading, text, image]);
             let (icon, title) = tab.label();
-            let mut label = Rect::new(x, y, x + width - 25, y + 30);
-            label.clip(r);
-            ui.draw.set_clip(label);
             let tint = if active { FG } else { MUTED };
-            match icon {
-                "☷" => {
-                    for i in 0..3 {
-                        ui.draw.fill(
-                            Rect::new(x + 7, y + 6 + i * 5, x + 19 - i * 2, y + 9 + i * 5),
-                            tint,
-                        );
-                    }
-                }
-                "☰" => ui.icon(x + 13, y + 13, crate::Icon::Pencil, tint),
-                _ => ui.draw.text(x + 9, y + 20, icon, 14, tint),
-            }
-            ui.draw
-                .text(x + 30, y + 20, title, 14, if active { FG } else { MUTED });
-            ui.draw.set_clip(r);
+            ui.draw.set_clip(rect);
+            ui.icon(cells[0].min.x + 8, cells[0].min.y + 8, icon, tint);
+            ui.label(
+                cells[1],
+                title,
+                slate_core::font::FSlateFontInfo::NORMAL,
+                tint,
+            );
             if active || hover {
-                ui.button(
-                    Rect::new(x + width - 26, y + 3, x + width - 2, y + 27),
-                    "×",
-                    close(tab),
-                    false,
+                let close_rect = cells[2];
+                ui.hit(close_rect, close(tab));
+                ui.icon(
+                    close_rect.min.x + 8,
+                    close_rect.min.y + 8,
+                    crate::Icon::TabClose,
+                    if close_rect.contains(ui.pointer) {
+                        0xffffff
+                    } else {
+                        FG
+                    },
                 );
             }
-            x += width;
+            ui.draw.set_clip(r);
         }
         ui.draw.set_clip(saved);
     }

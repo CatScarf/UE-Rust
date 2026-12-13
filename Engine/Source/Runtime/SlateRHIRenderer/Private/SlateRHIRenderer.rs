@@ -25,7 +25,7 @@ pub struct FSlateRHIRenderer {
     images: Vec<CachedImage>,
     stride: usize,
     clip: Rect,
-    glyphs: HashMap<(char, u16, bool), font::Glyph>,
+    glyphs: HashMap<(char, u16, font::Typeface), font::Glyph>,
 }
 
 impl FSlateRHIRenderer {
@@ -52,10 +52,10 @@ impl FSlateRHIRenderer {
                 Draw::Box(r, c) => self.fill(*r, *c | 0xff000000),
                 Draw::Line(a, b, c) => self.line(*a, *b, *c),
                 Draw::Font(p, s, info, c) => self
-                    .text(*p, s, info.pixels(), *c, info.bold)
+                    .text(*p, s, info.pixels(), *c, info.typeface)
                     .map_err(|e| format!("Failed to draw styled text {s}: {e}"))?,
                 Draw::Text(p, s, h, c) => self
-                    .text(*p, s, *h, *c, false)
+                    .text(*p, s, *h, *c, font::Typeface::Regular)
                     .map_err(|e| format!("Failed to draw {s}: {e}"))?,
                 Draw::Triangle(points, c) => self.triangle(*points, *c),
             }
@@ -309,18 +309,18 @@ impl FSlateRHIRenderer {
         text: &str,
         size: u16,
         color: Color,
-        bold: bool,
+        typeface: font::Typeface,
     ) -> Result<(), String> {
         let mut x = p.x * 4;
         let rgb = color.to_le_bytes();
         let fonts = font::FCompositeFont::initialize().map_err(|e| format!("Resolve run: {e}"))?;
         let mut prev = None;
         for ch in text.chars() {
-            x += font::FSlateFontRenderer::kerning(fonts, prev, ch, size, bold);
+            x += font::FSlateFontRenderer::kerning(fonts, prev, ch, size, typeface);
             prev = Some(ch);
-            let m = match self.glyphs.entry((ch, size, bold)) {
+            let m = match self.glyphs.entry((ch, size, typeface)) {
                 std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                    font::FSlateFontRenderer::rasterize(ch, size, bold)
+                    font::FSlateFontRenderer::rasterize(ch, size, typeface)
                         .map_err(|e| format!("Failed to cache {ch}: {e}"))?,
                 ),
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),

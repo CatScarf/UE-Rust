@@ -74,7 +74,19 @@ pub fn run() -> Result<(), String> {
     assert!(
         hit(&e, first).map_err(|e| format!("Reordered tab: {e}"))? == Action::Tab(Panel::Content)
     );
-    let close = hit(&e, Point { x: 1415, y: 496 }).map_err(|e| format!("Close control: {e}"))?;
+    let canvas = e.paint(CLIENT.width(), CLIENT.height(), first);
+    let control = canvas
+        .anchor(Action::Close(Panel::Content))
+        .ok_or("Missing close brush")?;
+    assert_eq!((control.width(), control.height()), (16, 16));
+    let close = hit(
+        &e,
+        Point {
+            x: control.min.x + 8,
+            y: control.min.y + 8,
+        },
+    )
+    .map_err(|e| format!("Close control: {e}"))?;
     assert!(close == Action::Close(Panel::Content));
     e.execute(close);
     assert_eq!(e.panel(1920, 1080, Panel::Details), Some(panel));

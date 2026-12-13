@@ -7,10 +7,16 @@ pub use multibox::{FToolBarStyle, SMultiBoxWidget};
 #[path = "../../Private/Widgets/Input/SSearchBox.rs"]
 mod search;
 pub use search::SSearchBox;
+#[path = "../../Private/Widgets/Layout/SBorder.rs"]
+mod border;
 #[path = "../../Private/Framework/Docking/TabManager.rs"]
 mod manager;
+#[path = "../../Private/Widgets/Layout/SBox.rs"]
+mod sizing;
 #[path = "../../Private/Widgets/Layout/SSplitter.rs"]
 mod splitter;
+pub use border::SBorder;
+pub use sizing::SBox;
 #[path = "../../Private/Framework/Docking/SDockingTabStack.rs"]
 mod stack;
 pub use manager::FTabManager;

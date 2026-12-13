@@ -1,9 +1,11 @@
+use super::Typeface;
 use fontdue::{Font, FontSettings};
 use std::{path::Path, sync::OnceLock};
 
 pub struct FCompositeFont {
     regular: Font,
     bold: Font,
+    italic: Font,
     fallback: Font,
 }
 
@@ -33,6 +35,7 @@ impl FCompositeFont {
                         "Roboto-Regular.ttf",
                         "Roboto-Bold.ttf",
                         "DroidSansFallback.ttf",
+                        "Roboto-Italic.ttf",
                     ],
                 )
             } else {
@@ -43,7 +46,10 @@ impl FCompositeFont {
                 } else {
                     "seguisym.ttf"
                 };
-                (dir, ["segoeui.ttf", "segoeuib.ttf", fallback])
+                (
+                    dir,
+                    ["segoeui.ttf", "segoeuib.ttf", fallback, "segoeuii.ttf"],
+                )
             };
         let read = |name: &str| {
             let path = dir.join(name);
@@ -55,13 +61,18 @@ impl FCompositeFont {
         Ok(Self {
             regular: read(files[0]).map_err(|e| format!("Regular face: {e}"))?,
             bold: read(files[1]).map_err(|e| format!("Bold face: {e}"))?,
+            italic: read(files[3]).map_err(|e| format!("Italic face: {e}"))?,
             fallback: read(files[2]).map_err(|e| format!("Fallback face: {e}"))?,
         })
     }
 
     /// Choose the requested typeface before falling back to the CJK character map.
-    pub fn face(&self, ch: char, bold: bool) -> &Font {
-        let primary = if bold { &self.bold } else { &self.regular };
+    pub fn face(&self, ch: char, style: Typeface) -> &Font {
+        let primary = match style {
+            Typeface::Regular => &self.regular,
+            Typeface::Bold => &self.bold,
+            Typeface::Italic => &self.italic,
+        };
         if primary.lookup_glyph_index(ch) != 0 {
             primary
         } else {

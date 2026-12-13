@@ -5,6 +5,26 @@ impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
             (
+                "CheckBox.Checked",
+                "Slate/Starship/CoreWidgets/CheckBox/check.svg",
+                16,
+            ),
+            (
+                "Docking.Tab.CloseButton",
+                "Slate/Starship/Common/close-small.svg",
+                16,
+            ),
+            (
+                "LevelEditor.Tabs.Outliner",
+                "Editor/Slate/Starship/Common/WorldOutliner.svg",
+                16,
+            ),
+            (
+                "LevelEditor.Tabs.Details",
+                "Editor/Slate/Starship/Common/Details.svg",
+                16,
+            ),
+            (
                 "TreeArrow_Collapsed",
                 "Slate/Starship/Common/caret-right.svg",
                 16,

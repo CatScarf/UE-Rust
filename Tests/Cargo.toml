@@ -24,6 +24,7 @@ asset-registry = { path = "../Engine/Source/Runtime/AssetRegistry" }
 core-uobject = { path = "../Engine/Source/Runtime/CoreUObject" }
 ue-projects = { path = "../Engine/Source/Runtime/Projects" }
 blake3 = { version = "1", features = ["pure"] }
+slate = { path = "../Engine/Source/Runtime/Slate" }
 slate-core = { path = "../Engine/Source/Runtime/SlateCore" }
 slate-rhi-renderer = { path = "../Engine/Source/Runtime/SlateRHIRenderer", optional = true }
 png = { version = "0.18", optional = true }

@@ -4,6 +4,17 @@ pub struct FAppStyle;
 impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
+            ("Log.TabIcon", "Slate/Starship/Common/OutputLog.svg", 16),
+            (
+                "Assets.AllSaved",
+                "Slate/Starship/Common/AllSavedAssets.svg",
+                16,
+            ),
+            (
+                "Assets.Unsaved",
+                "Slate/Starship/Common/UnsavedAssets.svg",
+                16,
+            ),
             (
                 "CheckBox.Checked",
                 "Slate/Starship/CoreWidgets/CheckBox/check.svg",
@@ -129,6 +140,46 @@ impl FAppStyle {
                 "Editor/Slate/Starship/Common/TransformScale_16.svg",
                 16,
             ),
+            (
+                "EditorViewport.RelativeCoordinateSystem_World",
+                "Editor/Slate/Starship/EditorViewport/globe.svg",
+                16,
+            ),
+            (
+                "EditorViewport.RelativeCoordinateSystem_Local",
+                "Editor/Slate/Starship/Common/transform-local.svg",
+                16,
+            ),
+            (
+                "EditorViewport.Top",
+                "Editor/Slate/Starship/Common/ViewTop.svg",
+                16,
+            ),
+            (
+                "EditorViewport.Bottom",
+                "Editor/Slate/Starship/Common/ViewBottom.svg",
+                16,
+            ),
+            (
+                "EditorViewport.Front",
+                "Editor/Slate/Starship/Common/ViewFront.svg",
+                16,
+            ),
+            (
+                "EditorViewport.Back",
+                "Editor/Slate/Starship/Common/ViewBack.svg",
+                16,
+            ),
+            (
+                "EditorViewport.Left",
+                "Editor/Slate/Starship/Common/ViewLeft.svg",
+                16,
+            ),
+            (
+                "EditorViewport.Right",
+                "Editor/Slate/Starship/Common/ViewRight.svg",
+                16,
+            ),
             ("Icons.World", "Editor/Slate/Starship/Common/World.svg", 20),
             (
                 "ViewportToolbar.Snap",
@@ -231,6 +282,31 @@ impl FAppStyle {
                 "ViewportToolbar.CameraSpeed",
                 "Editor/Slate/Starship/Common/CameraSpeed_16.svg",
                 16,
+            ),
+            (
+                "LevelEditor.OpenAddContent.Background",
+                "Editor/Slate/Starship/MainToolbar/PlaceActorsBase.svg",
+                20,
+            ),
+            (
+                "LevelEditor.OpenAddContent.Overlay",
+                "Editor/Slate/Starship/MainToolbar/ToolBadgePlus.svg",
+                20,
+            ),
+            (
+                "ClassIcon.CameraComponent",
+                "Editor/Slate/Starship/AssetIcons/CameraActor_16.svg",
+                16,
+            ),
+            (
+                "PlayWorld.SingleFrameAdvance.Small",
+                "Editor/Slate/Starship/MainToolbar/SingleFrameAdvance.svg",
+                20,
+            ),
+            (
+                "PlayWorld.PlaySimulate",
+                "Editor/Slate/Starship/MainToolbar/PlaySimulate_20.svg",
+                20,
             ),
             (
                 "LevelEditor.SelectMode",

@@ -16,6 +16,33 @@ fn check(name: &str, run: impl FnOnce()) -> Result<(), String> {
     test_mode::budget(name, elapsed, Duration::from_millis(10))
 }
 
+/// Keep the grouped command hit grid aligned with its measured brush bounds.
+fn toolbar_geometry() {
+    use slate::{EToolBarBlock as B, FToolBarStyle, Icon, SCanvas, SMultiBoxWidget};
+    use slate_core::{FSlateLayoutTransform, Point, Rect};
+    let mut bar = SMultiBoxWidget::new(FToolBarStyle::SLIM, FSlateLayoutTransform::IDENTITY);
+    bar.styled_button(B::Start, Some(Icon::Play), "", Some(1), false, false);
+    bar.styled_button(B::Middle, Some(Icon::Stop), "", None, false, false);
+    bar.styled_button(B::EndSettings, Some(Icon::More), "", Some(2), false, false);
+    let size = bar.compute_desired_size();
+    assert_eq!((size.x, size.y), (8 + 10 + 34 + 28 + 1 + 22 + 8, 40));
+    let point = |x| Point { x, y: size.y / 2 };
+    let render = |width| {
+        let mut ui = SCanvas::new(width, size.y, point(0));
+        bar.paint(&mut ui, Rect::new(0, 0, width, size.y));
+        ui
+    };
+    let full = render(size.x);
+    assert_eq!(full.at(point(13)), None);
+    assert_eq!(full.at(point(14)), Some(1));
+    assert_eq!(full.at(point(47)), Some(1));
+    assert_eq!(full.at(point(48)), None);
+    assert_eq!(full.at(point(76)), None);
+    assert_eq!(full.at(point(77)), Some(2));
+    assert_eq!(full.at(point(99)), None);
+    assert_eq!(render(102).at(point(77)), None);
+}
+
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
     let parse = |args: &str| {
@@ -26,6 +53,8 @@ pub fn run() -> Result<(), String> {
                 .collect::<Vec<_>>(),
         )
     };
+    check("toolbar geometry", toolbar_geometry)
+        .map_err(|e| format!("Toolbar layout failed: {e}"))?;
     check("game default map",||{
         let Ok(ini)=ue_core::config::FConfigFile::parse(b"[/Script/EngineSettings.GameMapsSettings]\nEditorStartupMap=/Game/Test\nGameDefaultMap=/Game/Play.Play\n")else{panic!("Invalid map configuration");};
         assert_eq!(ini.game_default_map(),Some("/Game/Play"));

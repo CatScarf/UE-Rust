@@ -7,9 +7,23 @@ use slate_core::{Rect, style::FStyleColors as Style};
 pub struct FToolBarStyle {
     pub icon: i32,
     pub background: FMargin,
-    pub button: FMargin,
-    pub arrow: i32,
-    pub separator: i32,
+    button: FMargin,
+    slot: FMargin,
+    arrow: i32,
+    separator: i32,
+    separator_padding: FMargin,
+    viewport: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum EToolBarBlock {
+    Standard,
+    Mode,
+    Start,
+    Middle,
+    Settings,
+    EndSettings,
+    Raised,
 }
 
 impl FToolBarStyle {
@@ -17,20 +31,92 @@ impl FToolBarStyle {
         icon: 20,
         background: FMargin::symmetric(4, 6),
         button: FMargin::symmetric(8, 4),
+        slot: FMargin::symmetric(4, 0),
         arrow: 11,
         separator: 2,
+        separator_padding: FMargin::symmetric(4, -5),
+        viewport: false,
     };
     pub const VIEWPORT: Self = Self {
         icon: 16,
         background: FMargin::symmetric(4, 4),
-        button: FMargin::symmetric(6, 4),
+        button: FMargin::symmetric(4, 4),
+        slot: FMargin::symmetric(0, 0),
         arrow: 10,
         separator: 1,
+        separator_padding: FMargin::symmetric(4, 0),
+        viewport: true,
     };
+
+    /// Resolve content insets, slot margins and icon extent before measuring children.
+    fn metrics(self, kind: EToolBarBlock, menu: bool) -> (FMargin, FMargin, i32, i32) {
+        use EToolBarBlock as B;
+        let zero = FMargin::default();
+        match kind {
+            B::Mode => (self.button, FMargin::symmetric(10, 0), 16, 16),
+            B::Start => (
+                FMargin {
+                    right: 6,
+                    ..FMargin::symmetric(8, 2)
+                },
+                FMargin { left: 10, ..zero },
+                self.icon,
+                self.icon,
+            ),
+            B::Middle => (
+                FMargin {
+                    right: 6,
+                    ..FMargin::symmetric(2, 2)
+                },
+                zero,
+                self.icon,
+                self.icon,
+            ),
+            B::EndSettings => (
+                FMargin::symmetric(8, 2),
+                FMargin {
+                    left: 1,
+                    right: 8,
+                    ..zero
+                },
+                6,
+                24,
+            ),
+            B::Settings => (
+                FMargin::symmetric(if self.viewport { 3 } else { 5 }, 4),
+                zero,
+                6,
+                self.icon,
+            ),
+            B::Raised => (
+                self.button,
+                FMargin {
+                    left: 2,
+                    right: 4,
+                    ..zero
+                },
+                self.icon,
+                self.icon,
+            ),
+            B::Standard if menu && self.viewport => (
+                FMargin::symmetric(6, 4),
+                FMargin::symmetric(4, 0),
+                self.icon,
+                self.icon,
+            ),
+            B::Standard if menu => (self.button, zero, self.icon, self.icon),
+            B::Standard => (self.button, self.slot, self.icon, self.icon),
+        }
+    }
 }
 
 struct Block<A> {
     slot: Slot,
+    kind: EToolBarBlock,
+    padding: FMargin,
+    icon_width: i32,
+    icon_height: i32,
+    gap: i32,
     icon: Option<Icon>,
     label: String,
     action: Option<A>,
@@ -54,7 +140,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
         }
     }
 
-    /// Measure a command from its icon, caption, menu indicator and content padding.
+    /// Append a command using the default toolbar button style.
     pub fn button(
         &mut self,
         icon: Option<Icon>,
@@ -63,11 +149,25 @@ impl<A: Copy> SMultiBoxWidget<A> {
         menu: bool,
         active: bool,
     ) {
-        let s = self.style;
-        let mut width = if icon.is_some() { s.icon } else { 0 };
+        self.styled_button(EToolBarBlock::Standard, icon, label, action, menu, active);
+    }
+
+    /// Measure a command using its style override and the actual font advance.
+    pub fn styled_button(
+        &mut self,
+        kind: EToolBarBlock,
+        icon: Option<Icon>,
+        label: &str,
+        action: Option<A>,
+        menu: bool,
+        active: bool,
+    ) {
+        let (padding, margin, w, h) = self.style.metrics(kind, menu);
+        let mut width = if icon.is_some() { w } else { 0 };
+        let gap = if kind == EToolBarBlock::Mode { 6 } else { 4 };
         if !label.is_empty() {
             if icon.is_some() {
-                width += 4;
+                width += gap;
             }
             width += self
                 .transform
@@ -75,19 +175,20 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 .map_or(0, |m| m.0);
         }
         if menu {
-            width += s.arrow;
+            width += self.style.arrow;
         }
-        let pad = if !menu && s.icon == 16 {
-            4
-        } else {
-            s.button.left
-        };
-        let mut slot = Slot::auto(width + 2 * pad, s.icon + s.button.top + s.button.bottom);
-        if s.icon == 20 && !menu {
-            slot.padding = FMargin::symmetric(4, 0);
-        }
+        let mut slot = Slot::auto(
+            width + padding.left + padding.right,
+            h + padding.top + padding.bottom,
+        );
+        slot.padding = margin;
         self.blocks.push(Block {
             slot,
+            kind,
+            padding,
+            icon_width: w,
+            icon_height: h,
+            gap,
             icon,
             label: label.into(),
             action,
@@ -103,9 +204,14 @@ impl<A: Copy> SMultiBoxWidget<A> {
         } else {
             Slot::auto(self.style.separator, self.style.icon)
         };
-        slot.padding = FMargin::symmetric(4, if self.style.icon == 20 { -5 } else { 0 });
+        slot.padding = self.style.separator_padding;
         self.blocks.push(Block {
             slot,
+            kind: EToolBarBlock::Standard,
+            padding: FMargin::default(),
+            icon_width: 0,
+            icon_height: 0,
+            gap: 0,
             icon: None,
             label: String::new(),
             action: None,
@@ -149,16 +255,28 @@ impl<A: Copy> SMultiBoxWidget<A> {
             if let Some(action) = block.action {
                 ui.hit(rect, action);
             }
-            if hovered || block.menu && self.style.icon == 16 {
-                ui.draw.rounded(
-                    rect,
-                    if hovered {
-                        Style::HOVER
-                    } else {
-                        Style::DROPDOWN
-                    },
-                    4,
-                );
+            use EToolBarBlock as B;
+            let grouped = matches!(block.kind, B::Start | B::Middle | B::EndSettings);
+            if hovered
+                || grouped
+                || block.kind == B::Mode
+                || block.menu && self.style.viewport && block.kind != B::Raised
+            {
+                let color = if hovered {
+                    Style::HOVER
+                } else if block.kind == B::Mode {
+                    Style::INPUT
+                } else {
+                    Style::DROPDOWN
+                };
+                let mut background = rect;
+                if matches!(block.kind, B::Start | B::Middle) {
+                    background.max.x += 4;
+                }
+                if matches!(block.kind, B::Middle | B::EndSettings) {
+                    background.min.x -= 4;
+                }
+                ui.draw.rounded(background, color, 4);
             }
             let fg = if block.action.is_none() {
                 MUTED
@@ -168,12 +286,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 FG
             };
             let center = rect.min.y + rect.height() / 2;
-            let mut x = rect.min.x
-                + if !block.menu && self.style.icon == 16 {
-                    4
-                } else {
-                    self.style.button.left
-                };
+            let mut x = rect.min.x + block.padding.left;
             if let Some(icon) = block.icon {
                 let tint = if block.active {
                     0x00bcff
@@ -183,18 +296,18 @@ impl<A: Copy> SMultiBoxWidget<A> {
                     fg
                 };
                 ui.brush(
-                    x + self.style.icon / 2,
+                    x + block.icon_width / 2,
                     center,
                     icon,
                     tint,
-                    Some(self.style.icon),
+                    Some(block.icon_height),
                 );
-                x += self.style.icon + 4;
+                x += block.icon_width + block.gap;
             }
             let mut end = rect.max.x;
             if block.menu {
-                end -= self.style.button.right;
-                let small = self.style.icon == 16;
+                end -= block.padding.right;
+                let small = self.style.viewport;
                 ui.icon(
                     end - if small { 3 } else { 6 },
                     center,

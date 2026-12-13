@@ -30,8 +30,13 @@ impl SStatusBar {
         use slate_core::layout::{FMargin, SHorizontalBox, Slot};
         let normal = FSlateFontInfo::NORMAL;
         let measure = |s: &str| ui.transform.measure(s, normal).map_or(0, |m| m.0);
-        let slot = |s: &str| {
-            let mut item = Slot::auto(16 + 12 + if s.is_empty() { 0 } else { 6 + measure(s) }, 32);
+        let slot = |s: &str, menu: bool| {
+            let mut item = Slot::auto(
+                16 + 2 * (6 + 2)
+                    + if menu { 16 } else { 0 }
+                    + if s.is_empty() { 0 } else { 6 + measure(s) },
+                32,
+            );
             item.padding = FMargin::symmetric(1, 0);
             item
         };
@@ -62,7 +67,7 @@ impl SStatusBar {
                 None,
             ),
             (
-                Icon::Save,
+                Icon::AssetStatus(modified),
                 if modified {
                     "Unsaved"
                 } else {
@@ -80,8 +85,13 @@ impl SStatusBar {
                 None,
             ),
         ];
-        let mut input = Slot::auto(0, 26);
-        input.padding = FMargin::symmetric(4, 3);
+        let line = ui
+            .transform
+            .measure("M", FSlateFontInfo::LOG)
+            .map_or(i32::from(FSlateFontInfo::LOG.pixels()), |m| m.1);
+        let mut input = Slot::auto(0, line + 3 + 4);
+        input.vertical = slate_core::layout::Align::Center;
+        input.padding = FMargin::symmetric(4, 0);
         let command = slate::SBox {
             child: input,
             width_override: Some(300),
@@ -89,15 +99,20 @@ impl SStatusBar {
         };
         let size = command.compute_desired_size();
         let mut slots = vec![
-            slot(content),
-            slot(output),
-            slot(cmd),
+            slot(content, false),
+            slot(output, false),
+            slot(cmd, true),
             Slot::auto(size.x, size.y),
             Slot::fill(1),
         ];
         let mut show = project.is_some() && message.is_empty();
         if show {
-            slots.extend(info.iter().map(|(_, text, _)| slot(text)));
+            slots.extend(info.iter().map(|(icon, text, _)| {
+                slot(
+                    text,
+                    matches!(icon, Icon::Terminal | Icon::Server | Icon::Branch),
+                )
+            }));
             if SHorizontalBox::compute_desired_size(&slots).x > w - 8 {
                 slots.truncate(5);
                 show = false;
@@ -122,10 +137,17 @@ impl SStatusBar {
             false,
             false,
         );
-        ui.tool(cells[1], Icon::Panels, output, toggle, self.log.open, false);
-        ui.tool(cells[2], Icon::Terminal, cmd, focus, false, false);
+        ui.tool(
+            cells[1],
+            Icon::OutputLog,
+            output,
+            toggle,
+            self.log.open,
+            false,
+        );
+        ui.tool(cells[2], Icon::Terminal, cmd, focus, false, true);
         if cells[3].width() > 32 {
-            self.log.input.paint(
+            self.log.input.paint_console(
                 ui,
                 command.on_arrange_children(cells[3]),
                 FText::localized(
@@ -139,15 +161,29 @@ impl SStatusBar {
         }
         if show {
             for ((icon, text, action), &r) in info.into_iter().zip(&cells[5..]) {
+                let menu = matches!(icon, Icon::Terminal | Icon::Server | Icon::Branch);
                 if let Some(action) = action {
-                    ui.tool(r, icon, text, action, false, false);
+                    ui.tool(r, icon, text, action, false, menu);
                 } else {
-                    let tint = if modified && matches!(icon, Icon::Save) {
+                    let tint = if matches!(icon, Icon::AssetStatus(true)) {
                         0xf1b752
                     } else {
                         FG
                     };
-                    ui.icon(r.min.x + 14, r.min.y + r.height() / 2, icon, tint);
+                    let center = r.min.y + r.height() / 2;
+                    ui.icon(
+                        if text.is_empty() {
+                            r.min.x + r.width() / 2
+                        } else {
+                            r.min.x + 14
+                        },
+                        center,
+                        icon,
+                        tint,
+                    );
+                    if menu {
+                        ui.icon(r.max.x - 10, center, Icon::Chevron, tint);
+                    }
                     if !text.is_empty() {
                         ui.label(
                             Rect::new(r.min.x + 28, r.min.y, r.max.x, r.max.y),

@@ -223,7 +223,8 @@ impl SLevelEditor {
         bar.button(Some(Icon::Save), "", None, false, false);
         bar.button(Some(Icon::Browse), "", Some(Action::Drawer), false, false);
         bar.divider(false);
-        bar.button(
+        bar.styled_button(
+            slate::EToolBarBlock::Mode,
             Some(Icon::SelectMode),
             FText::localized(
                 "UICommands.EditorViewportCommands",
@@ -235,7 +236,13 @@ impl SLevelEditor {
             false,
         );
         bar.divider(false);
-        bar.button(Some(Icon::Box), "", Some(Action::Menu(11)), true, false);
+        bar.button(
+            Some(Icon::PlaceActors),
+            "",
+            Some(Action::Menu(11)),
+            true,
+            false,
+        );
         bar.button(Some(Icon::Blueprint), "", None, true, false);
         bar.button(
             Some(Icon::Cinematic),
@@ -245,19 +252,41 @@ impl SLevelEditor {
             false,
         );
         bar.button(Some(Icon::Panels), "", Some(Action::Menu(12)), true, false);
-        bar.button(Some(Icon::More), "", Some(Action::Menu(9)), false, false);
+        bar.styled_button(
+            slate::EToolBarBlock::Settings,
+            Some(Icon::More),
+            "",
+            Some(Action::Menu(9)),
+            false,
+            false,
+        );
         bar.divider(false);
-        bar.button(
+        bar.styled_button(
+            slate::EToolBarBlock::Start,
             Some(Icon::Play),
             "",
             Some(Action::Preview),
             false,
             self.preview,
         );
-        for icon in [Icon::Pause, Icon::Stop, Icon::Eject] {
-            bar.button(Some(icon), "", None, false, false);
+        for icon in [Icon::SingleFrameAdvance, Icon::Stop, Icon::PlaySimulate] {
+            bar.styled_button(
+                slate::EToolBarBlock::Middle,
+                Some(icon),
+                "",
+                None,
+                false,
+                false,
+            );
         }
-        bar.button(Some(Icon::More), "", Some(Action::Menu(14)), false, false);
+        bar.styled_button(
+            slate::EToolBarBlock::EndSettings,
+            Some(Icon::More),
+            "",
+            Some(Action::Menu(14)),
+            false,
+            false,
+        );
         let size = bar.compute_desired_size();
         bar.paint(ui, Rect::new(3, 59, w - 3, 59 + size.y));
     }
@@ -273,7 +302,13 @@ impl SLevelEditor {
         use super::EWidgetMode as Mode;
         let widget = &self.camera.widget;
         let mut bar = slate::SMultiBoxWidget::new(slate::FToolBarStyle::VIEWPORT, ui.transform);
-        bar.button(Some(Icon::Box), "", Some(Action::Menu(5)), true, false);
+        bar.button(
+            Some(Icon::SelectMode),
+            "",
+            Some(Action::Menu(5)),
+            true,
+            false,
+        );
         for (icon, mode) in [
             (Icon::Arrow, Mode::Select),
             (Icon::Move, Mode::Translate),
@@ -290,13 +325,20 @@ impl SLevelEditor {
         }
         bar.divider(false);
         bar.button(
-            Some(Icon::World),
+            Some(Icon::CoordinateSystem(widget.local)),
             "",
             Some(Action::LocalAxes),
             false,
             widget.local,
         );
-        bar.button(Some(Icon::More), "", Some(Action::Menu(11)), false, false);
+        bar.styled_button(
+            slate::EToolBarBlock::Settings,
+            Some(Icon::More),
+            "",
+            Some(Action::Menu(11)),
+            false,
+            false,
+        );
         bar.divider(false);
         bar.button(Some(Icon::Magnet), "", Some(Action::Menu(17)), true, false);
         bar.button(Some(Icon::Focus), "", Some(Action::Menu(8)), true, false);
@@ -312,7 +354,8 @@ impl SLevelEditor {
                 widget.snapping[i],
             );
             let suffix = if i == 1 { "°" } else { "" };
-            bar.button(
+            bar.styled_button(
+                slate::EToolBarBlock::Raised,
                 None,
                 &format!("{}{suffix}", widget.increments[i]),
                 Some(Action::Menu(17 + i)),
@@ -324,7 +367,15 @@ impl SLevelEditor {
         bar.button(Some(Icon::Focus), "", Some(Action::Menu(13)), true, false);
         bar.divider(true);
         bar.button(
-            Some(Icon::Camera),
+            Some(match self.camera.projection {
+                ELevelViewportType::Perspective => Icon::ViewCamera,
+                ELevelViewportType::Top => Icon::ViewTop,
+                ELevelViewportType::Bottom => Icon::ViewBottom,
+                ELevelViewportType::Front => Icon::ViewFront,
+                ELevelViewportType::Back => Icon::ViewBack,
+                ELevelViewportType::Left => Icon::ViewLeft,
+                ELevelViewportType::Right => Icon::ViewRight,
+            }),
             self.camera.projection.caption(),
             Some(Action::Menu(7)),
             true,
@@ -355,7 +406,14 @@ impl SLevelEditor {
             self.camera.grid,
         );
         bar.button(Some(Icon::Settings), "", Some(Action::Menu(9)), true, false);
-        bar.button(Some(Icon::More), "", Some(Action::Menu(11)), false, false);
+        bar.styled_button(
+            slate::EToolBarBlock::Settings,
+            Some(Icon::More),
+            "",
+            Some(Action::Menu(11)),
+            false,
+            false,
+        );
         bar.button(Some(Icon::Panels), "", Some(Action::Sidebar), false, false);
         let size = bar.compute_desired_size();
         let rect = Rect::new(7, 105, right - 4, 105 + size.y);

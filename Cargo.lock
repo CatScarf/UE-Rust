@@ -919,6 +919,7 @@ dependencies = [
  "png 0.18.1",
  "render-core",
  "shader-compiler-common",
+ "slate",
  "slate-core",
  "slate-rhi-renderer",
  "ubt-modes",

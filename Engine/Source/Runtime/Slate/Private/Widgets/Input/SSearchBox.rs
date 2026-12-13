@@ -62,7 +62,7 @@ impl SSearchBox {
         self.value.len() != old
     }
 
-    /// Draw a clipped single-line field with a clear control and insertion indicator.
+    /// Draw a filter with its search glyph and clear action.
     pub fn paint<A: Copy>(
         &self,
         ui: &mut SCanvas<A>,
@@ -71,52 +71,113 @@ impl SSearchBox {
         focus: A,
         clear: A,
     ) {
+        self.paint_field(ui, r, placeholder, focus, clear, true);
+    }
+
+    /// Use the output log typeface and editable box padding for command input.
+    pub fn paint_console<A: Copy>(
+        &self,
+        ui: &mut SCanvas<A>,
+        r: Rect,
+        placeholder: &str,
+        focus: A,
+        clear: A,
+    ) {
+        self.paint_field(ui, r, placeholder, focus, clear, false);
+    }
+
+    /// Clip the text and insertion caret to the editable portion of the control.
+    fn paint_field<A: Copy>(
+        &self,
+        ui: &mut SCanvas<A>,
+        r: Rect,
+        placeholder: &str,
+        focus: A,
+        clear: A,
+        search: bool,
+    ) {
+        use slate_core::{font::FSlateFontInfo, layout::FMargin, style::FStyleColors};
         let saved = ui.draw.clip;
+        let mut visible = r;
+        visible.clip(saved);
+        if visible.width() <= 0 || visible.height() <= 0 {
+            return;
+        }
+        ui.draw.set_clip(visible);
         ui.hit(r, focus);
-        let (x, y) = (r.min.x, r.min.y);
-        ui.draw.rounded(
-            r,
-            if self.focused {
-                ACCENT
-            } else if r.contains(ui.pointer) {
-                MUTED
-            } else {
-                HEADER
-            },
-            5,
-        );
-        ui.draw.rounded(
-            Rect::new(x + 1, y + 1, r.max.x - 1, r.max.y - 1),
-            slate_core::style::FStyleColors::INPUT,
-            4,
-        );
-        ui.icon(x + 13, y + 12, crate::Icon::Search, MUTED);
-        let mut clip = Rect::new(x + 24, y + 1, r.max.x - 24, r.max.y - 1);
-        clip.clip(saved);
-        ui.draw.set_clip(clip);
-        if self.value.is_empty() && !self.focused {
-            ui.draw.text(x + 26, y + 17, placeholder, 13, MUTED);
+        let border = if self.focused {
+            ACCENT
+        } else if r.contains(ui.pointer) {
+            MUTED
         } else {
-            let mut display = self.value.clone();
-            if self.focused {
-                display.insert(self.cursor, '│');
-                let capacity = (clip.width() / 10).max(1) as usize;
-                let skip = self.value[..self.cursor]
-                    .chars()
-                    .count()
-                    .saturating_sub(capacity.saturating_sub(1));
-                display = display.chars().skip(skip).collect();
+            HEADER
+        };
+        ui.draw.rounded(r, border, 4);
+        ui.draw
+            .rounded(FMargin::symmetric(1, 1).inset(r), FStyleColors::INPUT, 3);
+        let mut text = FMargin {
+            left: 8,
+            top: 3,
+            right: 8,
+            bottom: 4,
+        }
+        .inset(r);
+        let font = if search {
+            ui.brush(
+                r.min.x + 4 + 7,
+                r.min.y + r.height() / 2,
+                crate::Icon::Search,
+                MUTED,
+                Some(14),
+            );
+            text.min.x += 4 + 14;
+            FSlateFontInfo::NORMAL
+        } else {
+            FSlateFontInfo::LOG
+        };
+        if !self.value.is_empty() && r.width() > 48 {
+            let clear_rect = Rect::new(r.max.x - 24, r.min.y + 1, r.max.x - 1, r.max.y - 1);
+            ui.button(clear_rect, "×", clear, false);
+            text.max.x = clear_rect.min.x;
+        }
+        if text.width() > 0 && text.height() > 0 {
+            let mut clip = text;
+            clip.clip(visible);
+            ui.draw.set_clip(clip);
+            if self.value.is_empty() && !self.focused {
+                ui.label(text, placeholder, font, FStyleColors::HOVER);
+            } else {
+                self.paint_run(ui, text, font);
             }
-            ui.draw.text(x + 26, y + 17, display, 14, FG);
         }
         ui.draw.set_clip(saved);
-        if !self.value.is_empty() {
-            ui.button(
-                Rect::new(r.max.x - 24, y + 1, r.max.x - 1, r.max.y - 1),
-                "×",
-                clear,
-                false,
-            );
+    }
+
+    /// Keep the caret in view using the measured prefix without modifying the text run.
+    fn paint_run<A: Copy>(
+        &self,
+        ui: &mut SCanvas<A>,
+        mut text: Rect,
+        font: slate_core::font::FSlateFontInfo,
+    ) {
+        let (advance, height, _) = ui
+            .transform
+            .measure(&self.value[..self.cursor], font)
+            .unwrap_or((0, text.height(), 0));
+        let width = ((height * 8 + 50) / 100).clamp(1, 2);
+        if self.focused {
+            text.min.x -= (advance + width - text.width()).max(0);
+        }
+        ui.label(
+            text,
+            &self.value,
+            font,
+            if self.focused { 0xffffff } else { FG },
+        );
+        if self.focused {
+            let x = text.min.x + advance;
+            let top = text.min.y + (text.height() - height) / 2;
+            ui.draw.fill(Rect::new(x, top, x + width, top + height), FG);
         }
     }
 }

@@ -7,6 +7,7 @@ pub enum Typeface {
     Regular,
     Bold,
     Italic,
+    Mono,
 }
 
 pub struct Glyph {
@@ -30,6 +31,11 @@ impl FSlateFontInfo {
         points: 10,
         dpi: 96,
         typeface: Typeface::Regular,
+    };
+    pub const LOG: Self = Self {
+        points: 9,
+        typeface: Typeface::Mono,
+        ..Self::NORMAL
     };
     pub const NORMAL_BOLD: Self = Self {
         typeface: Typeface::Bold,

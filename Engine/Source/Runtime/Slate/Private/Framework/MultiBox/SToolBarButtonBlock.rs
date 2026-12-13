@@ -14,6 +14,8 @@ pub enum Icon {
     Pinned,
     Modified,
     Diagnostics,
+    OutputLog,
+    AssetStatus(bool),
     ContentBrowser,
     Lock(bool),
     Chevron,
@@ -22,6 +24,17 @@ pub enum Icon {
     SnapRotation,
     SnapScale,
     CameraSpeed,
+    PlaceActors,
+    ViewCamera,
+    CoordinateSystem(bool),
+    ViewTop,
+    ViewBottom,
+    ViewFront,
+    ViewBack,
+    ViewLeft,
+    ViewRight,
+    SingleFrameAdvance,
+    PlaySimulate,
     SelectMode,
     Save,
     Browse,
@@ -132,6 +145,9 @@ impl<A: Copy> SCanvas<A> {
             Icon::Hidden => "Icons.Hidden",
             Icon::Pinned => "Icons.Pinned",
             Icon::Modified => "Icons.Modified",
+            Icon::OutputLog => "Log.TabIcon",
+            Icon::AssetStatus(true) => "Assets.Unsaved",
+            Icon::AssetStatus(false) => "Assets.AllSaved",
             Icon::Diagnostics => "EditorDiagnostics.StatusBar.Icon",
             Icon::ContentBrowser => "Icons.ContentBrowser",
             Icon::Lock(true) => "Icons.Lock",
@@ -182,16 +198,42 @@ impl<A: Copy> SCanvas<A> {
             Icon::SnapRotation => "ViewportToolbar.SnapRotation",
             Icon::SnapScale => "ViewportToolbar.SnapScale",
             Icon::CameraSpeed => "ViewportToolbar.CameraSpeed",
+            Icon::PlaceActors => "LevelEditor.OpenAddContent.Background",
+            Icon::ViewCamera => "ClassIcon.CameraComponent",
+            Icon::CoordinateSystem(false) => "EditorViewport.RelativeCoordinateSystem_World",
+            Icon::CoordinateSystem(true) => "EditorViewport.RelativeCoordinateSystem_Local",
+            Icon::ViewTop => "EditorViewport.Top",
+            Icon::ViewBottom => "EditorViewport.Bottom",
+            Icon::ViewFront => "EditorViewport.Front",
+            Icon::ViewBack => "EditorViewport.Back",
+            Icon::ViewLeft => "EditorViewport.Left",
+            Icon::ViewRight => "EditorViewport.Right",
+            Icon::SingleFrameAdvance => "PlayWorld.SingleFrameAdvance.Small",
+            Icon::PlaySimulate => "PlayWorld.PlaySimulate",
             Icon::SelectMode => "LevelEditor.SelectMode",
         };
         if let Some(brush) = slate_core::app_style::FAppStyle::brush(key) {
             let size = size.unwrap_or(brush.size);
-            let half = size / 2;
-            let bounds = Rect::new(x - half, y - half, x - half + size, y - half + size);
+            let width = if matches!(icon, Icon::More) { 6 } else { size };
+            let bounds = Rect::new(
+                x - width / 2,
+                y - size / 2,
+                x - width / 2 + width,
+                y - size / 2 + size,
+            );
             self.draw.elements.push((
                 self.draw.clip,
                 slate_core::FSlateDrawElement::Brush(bounds, brush, c),
             ));
+            if matches!(icon, Icon::PlaceActors)
+                && let Some(badge) =
+                    slate_core::app_style::FAppStyle::brush("LevelEditor.OpenAddContent.Overlay")
+            {
+                self.draw.elements.push((
+                    self.draw.clip,
+                    slate_core::FSlateDrawElement::Brush(bounds, badge, Style::ACCENT_GREEN),
+                ));
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ pub struct FCompositeFont {
     regular: Font,
     bold: Font,
     italic: Font,
+    mono: Font,
     fallback: Font,
 }
 
@@ -36,6 +37,7 @@ impl FCompositeFont {
                         "Roboto-Bold.ttf",
                         "DroidSansFallback.ttf",
                         "Roboto-Italic.ttf",
+                        "DroidSansMono.ttf",
                     ],
                 )
             } else {
@@ -48,7 +50,13 @@ impl FCompositeFont {
                 };
                 (
                     dir,
-                    ["segoeui.ttf", "segoeuib.ttf", fallback, "segoeuii.ttf"],
+                    [
+                        "segoeui.ttf",
+                        "segoeuib.ttf",
+                        fallback,
+                        "segoeuii.ttf",
+                        "consola.ttf",
+                    ],
                 )
             };
         let read = |name: &str| {
@@ -61,6 +69,7 @@ impl FCompositeFont {
         Ok(Self {
             regular: read(files[0]).map_err(|e| format!("Regular face: {e}"))?,
             bold: read(files[1]).map_err(|e| format!("Bold face: {e}"))?,
+            mono: read(files[4]).map_err(|e| format!("Monospace face: {e}"))?,
             italic: read(files[3]).map_err(|e| format!("Italic face: {e}"))?,
             fallback: read(files[2]).map_err(|e| format!("Fallback face: {e}"))?,
         })
@@ -71,6 +80,7 @@ impl FCompositeFont {
         let primary = match style {
             Typeface::Regular => &self.regular,
             Typeface::Bold => &self.bold,
+            Typeface::Mono => &self.mono,
             Typeface::Italic => &self.italic,
         };
         if primary.lookup_glyph_index(ch) != 0 {

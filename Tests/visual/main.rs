@@ -52,6 +52,9 @@ fn slate_resources() -> Result<(), String> {
     );
     let measure = |s| FSlateFontRenderer::measure(s, regular).map(|m| m.0);
     assert!(measure("WW") > measure("ii"));
+    let mono = |s| FSlateFontRenderer::measure(s, FSlateFontInfo::LOG).map(|m| m.0);
+    assert_eq!(mono("iiii"), mono("WWWW"));
+    check_console_caret();
     if std::env::var_os("UE_ENGINE_DIR").is_some_and(|v| !v.is_empty()) {
         use slate_core::app_style::FAppStyle;
         for &(key, _, size) in FAppStyle::STARSHIP.brushes {
@@ -64,6 +67,42 @@ fn slate_resources() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Check scrolling and caret placement without inserting synthetic glyphs into the command.
+fn check_console_caret() {
+    use slate_core::{FSlateDrawElement as Draw, Point, Rect};
+    let mut field = slate::SSearchBox::default();
+    field.focused = true;
+    let command = "stat 中文 WWiiii 123456789";
+    for ch in command.chars() {
+        assert!(field.insert(ch));
+    }
+    let draw = |field: &slate::SSearchBox| {
+        let mut ui = slate::SCanvas::new(96, 24, Point { x: 0, y: 0 });
+        field.paint_console(&mut ui, Rect::new(0, 0, 96, 24), "Command", 1, 2);
+        assert!(ui.draw.elements.iter().any(|(_,el)| matches!(el,Draw::Font(_,text,font,_) if text==command && font.typeface==slate_core::font::Typeface::Mono)));
+        assert!(
+            !ui.draw
+                .elements
+                .iter()
+                .any(|(_, el)| matches!(el, Draw::Brush(..)))
+        );
+        ui.draw
+            .elements
+            .into_iter()
+            .find_map(|(clip, el)| match el {
+                Draw::Box(caret, _) if caret.width() <= 2 => {
+                    Some((caret.min.x - clip.min.x, clip.max.x - caret.max.x))
+                }
+                _ => None,
+            })
+    };
+    assert!(matches!(draw(&field),Some((left,0)) if left>0));
+    field.key(36);
+    assert!(matches!(draw(&field),Some((0,right)) if right>0));
+    field.key(13);
+    assert!(draw(&field).is_none());
 }
 
 /// Reopen a project to exercise settings persistence outside the fast test suite.

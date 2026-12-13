@@ -3,7 +3,7 @@ mod tools;
 pub use tools::Icon;
 #[path = "../../Private/Framework/MultiBox/SMultiBoxWidget.rs"]
 mod multibox;
-pub use multibox::{FToolBarStyle, SMultiBoxWidget};
+pub use multibox::{EToolBarBlock, FToolBarStyle, SMultiBoxWidget};
 #[path = "../../Private/Widgets/Input/SSearchBox.rs"]
 mod search;
 pub use search::SSearchBox;

@@ -15,7 +15,7 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | `CoreUObject` | 1.0% | Package summary, `ObjectResource`, `PropertyTag`, and `SavePackage2` basics; full `UObject` graph & GC pending |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
-| Platform, Input & Windowing | `ApplicationCore` | 3.0% | Native Win32 window, DPI handling, message loop, and basic input operational |
+| Platform, Input & Windowing | `ApplicationCore` | 3.5% | Native Win32 window, DPI handling, mouse capture, keyboard and UTF-16 character input |
 | | `InputCore` / `EnhancedInput` | 0.0% | Not started |
 | RHI & Shader Foundation | `RHI` + `D3D12RHI` | 0.8% | Native DXGI flip chain, D3D12 queues, fences, barriers, and readback; Bindless/PSO/RTAS pending |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.5% | Windows SDK DXC compiling `.usf`/`.ush` shaders; full preprocessor/permutations/DDC pending |
@@ -28,9 +28,9 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 0.0% | Not started |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 2.0% | GDI glyph cache, canvas, buttons, tabs implemented; docking layout in active progress |
-| | `LevelEditor` + `UnrealEd` | 2.5% | Main shell, 3D viewport, orbit camera, picking, axis drag; full gizmos/Undo/PIE pending |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 3.0% | Native UE 6 project browsing (349 packages, embedded thumbnails), 63-actor outliner, transforms/bounds |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 2.5% | GDI glyph cache, canvas, buttons, tab stacks, splitters and a Unicode search box |
+| | `LevelEditor` + `UnrealEd` | 3.0% | 3D viewport, picking, axis drag, three resizable dock wells, tab grouping and layout reset |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 3.5% | Multi-row native thumbnail grid, name/path/class search, dockable Outliner and Details |
 | | Dedicated Asset Editors (Material / BP / Anim) | 0.0% | Not started |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.5% | Native World Partition actor descriptors, transforms, and bounds; component lifecycle & Tick pending |
 | | **Blueprint VM / Kismet** | 0.0% | Not started |
@@ -40,4 +40,4 @@ For architecture rules, build/test/launch workflows, coding standards, and contr
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.2%** | 63 engine files / 7,450 LOC; native Win32 + D3D12 + DXC + real UE 6 project inspection foundation live |
+| **Total** | **UE-Rust Overall** | **~0.2%** | 68 engine source files / 8,337 lines across Rust and HLSL, with live D3D12 project inspection and dockable panels |

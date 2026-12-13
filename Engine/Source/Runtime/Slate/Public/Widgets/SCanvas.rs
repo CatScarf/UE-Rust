@@ -1,3 +1,16 @@
+#[path = "../../Private/Widgets/Input/SSearchBox.rs"]
+mod search;
+pub use search::SSearchBox;
+#[path = "../../Private/Framework/Docking/TabManager.rs"]
+mod manager;
+#[path = "../../Private/Widgets/Layout/SSplitter.rs"]
+mod splitter;
+#[path = "../../Private/Framework/Docking/SDockingTabStack.rs"]
+mod stack;
+pub use manager::FTabManager;
+pub use splitter::{EOrientation, SSplitter};
+pub use stack::{SDockTab, SDockingTabStack};
+
 use slate_core::{Color, FSlateWindowElementList, Point, Rect};
 
 pub const PANEL: Color = 0x242424;
@@ -59,16 +72,5 @@ impl<A: Copy> SCanvas<A> {
             if hovered || selected { 0xffffff } else { FG },
         );
         self.draw.set_clip(clip);
-    }
-
-    /// Draw a dock title and its active tab.
-    pub fn tab(&mut self, rect: Rect, title: &str, icon: &str) {
-        self.draw.fill(rect, BACKGROUND);
-        let x = rect.min.x;
-        let y = rect.min.y;
-        self.draw
-            .fill(Rect::new(x, y + 2, x + 157, rect.max.y), PANEL);
-        self.draw.text(x + 10, y + 20, icon, 15, FG);
-        self.draw.text(x + 33, y + 20, title, 14, 0xe0e0e0);
     }
 }

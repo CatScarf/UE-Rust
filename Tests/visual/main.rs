@@ -12,6 +12,7 @@ fn main() -> Result<(), String> {
         visual::difference(&a, &b).map_err(|e| format!("Pixel comparison failed: {e}"))?;
     assert_eq!(count, 2);
     assert_eq!(b, diff);
+    docking().map_err(|e| format!("Docking regression: {e}"))?;
     thumbnail().map_err(|e| format!("Thumbnail regression: {e}"))
 }
 
@@ -51,5 +52,36 @@ fn thumbnail() -> Result<(), String> {
             &[0, 0, 0, 255, 0, 0, 255, 255, 128, 0, 0, 255, 0, 0, 0, 255]
         );
     }
+    Ok(())
+}
+
+/// Verify that drop previews and active headers follow the resulting dock geometry.
+fn docking() -> Result<(), String> {
+    use level_editor::{Action, Panel, SLevelEditor};
+    use slate_core::{Point, Rect};
+    let mut editor = SLevelEditor::new("Headless".into());
+    let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let b = Rect::new(0, 0, 1920, 1080);
+    let start = Point { x: 60, y: 794 };
+    let end = Point { x: 1700, y: 660 };
+    let accent = [0xe0, 0x70, 0x00, 0xff];
+    let offset = |x: usize, y: usize| 4 * (1920 * y + x);
+    editor.begin_dock(b, start, Action::Tab(Panel::Content));
+    let preview = editor.paint(b.width(), b.height(), end);
+    let frame = renderer
+        .draw(&preview.draw)
+        .map_err(|e| format!("Preview raster failed: {e}"))?;
+    let outline = offset(1465, 680);
+    assert_eq!(&frame[outline..outline + 4], &accent);
+    editor.end_dock(b, end);
+    let docked = editor.paint(b.width(), b.height(), end);
+    let frame = renderer
+        .draw(&docked.draw)
+        .map_err(|e| format!("Stack raster failed: {e}"))?;
+    assert_ne!(&frame[outline..outline + 4], &accent);
+    let tab = offset(1660, 481);
+    assert_eq!(&frame[tab..tab + 4], &accent);
+    let scene = offset(900, 900);
+    assert_eq!(frame[scene + 3], 0);
     Ok(())
 }

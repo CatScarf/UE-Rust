@@ -1,3 +1,4 @@
+mod docking;
 mod partition;
 use level_editor::{Action, SLevelEditor};
 use ue_core::FIntPoint;
@@ -49,6 +50,7 @@ fn main() -> Result<(), String> {
     assert!(editor.preview);
     let full = editor.paint(960, 600, point);
     assert!(full.at(FIntPoint { x: 25, y: 20 }) == Some(Action::Preview));
+    docking::run().map_err(|e| format!("Docking: {e}"))?;
     partition::run().map_err(|e| format!("Partition preview: {e}"))?;
     browser().map_err(|e| format!("Content Browser: {e}"))
 }
@@ -79,6 +81,24 @@ fn browser() -> Result<(), String> {
             .at(p)
             .ok_or_else(|| format!("No action at {x},{y}"))
     };
+    let search = hit(&editor, 1100, 825).map_err(|e| format!("Search field: {e}"))?;
+    assert!(search == Action::Search);
+    editor.execute(search);
+    for c in "world /GAME/map11🦀".chars() {
+        editor.character(c);
+    }
+    assert!(hit(&editor, 250, 900).is_err());
+    assert!(editor.search_key(8));
+    assert!(
+        hit(&editor, 250, 900).map_err(|e| format!("Filtered index: {e}"))? == Action::Asset(11)
+    );
+    assert!(editor.search_key(37));
+    assert!(editor.search_key(46));
+    assert!(hit(&editor, 250, 900).map_err(|e| format!("Delete key: {e}"))? == Action::Asset(2));
+    assert!(editor.search_key(27));
+    assert!(editor.search_key(27));
+    assert!(!editor.search_key(46));
+    assert!(hit(&editor, 250, 900).map_err(|e| format!("Reset filter: {e}"))? == Action::Asset(0));
     let next = hit(&editor, 1435, 825).map_err(|e| format!("Next page: {e}"))?;
     assert!(next == Action::Page(1));
     editor.execute(next);

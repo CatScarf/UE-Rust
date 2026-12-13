@@ -7,20 +7,30 @@ impl SContentBrowser {
     /// Show the built-in shape palette and instantiate assets on click.
     pub fn paint<A: Copy>(&self, ui: &mut SCanvas<A>, spawn: fn(usize) -> A, add: A) {
         let r = self.bounds;
+        let left = r.min.x - 5;
         let y = r.min.y;
         ui.draw.set_clip(r);
         ui.draw.fill(r, PANEL);
-        ui.tab(Rect::new(5, y, r.max.x, y + 30), "Content Browser", "▣");
-        ui.button(Rect::new(14, y + 35, 96, y + 60), "+   Add", add, false);
+
+        ui.button(
+            Rect::new(left + 14, y + 35, left + 96, y + 60),
+            "+   Add",
+            add,
+            false,
+        );
         ui.draw
-            .text(120, y + 53, "Content    /    Basic Shapes", 14, FG);
+            .text(left + 120, y + 53, "Content    /    Basic Shapes", 14, FG);
+        ui.draw.fill(
+            Rect::new(left + 10, y + 67, left + 216, r.max.y - 4),
+            RECESSED,
+        );
+        ui.draw.text(left + 22, y + 89, "▾   Content", 14, FG);
         ui.draw
-            .fill(Rect::new(10, y + 67, 216, r.max.y - 4), RECESSED);
-        ui.draw.text(22, y + 89, "▾   Content", 14, FG);
-        ui.draw.fill(Rect::new(11, y + 98, 215, y + 121), ACCENT);
-        ui.draw.text(43, y + 115, "Basic Shapes", 14, 0xffffff);
+            .fill(Rect::new(left + 11, y + 98, left + 215, y + 121), ACCENT);
+        ui.draw
+            .text(left + 43, y + 115, "Basic Shapes", 14, 0xffffff);
         for (i, name) in ["Cube", "Column", "Platform"].into_iter().enumerate() {
-            let x = 233 + i as i32 * 121;
+            let x = left + 233 + i as i32 * 121;
             let top = y + 68;
             let tile = Rect::new(x, top, x + 111, (top + 135).min(r.max.y - 2));
             ui.hit(tile, spawn(i));
@@ -47,7 +57,7 @@ impl SContentBrowser {
             ui.draw.text(x + 8, top + h + 20, name, 14, FG);
         }
         if r.height() > 230 {
-            ui.draw.text(235, r.max.y - 11, "3 items", 13, MUTED);
+            ui.draw.text(left + 235, r.max.y - 11, "3 items", 13, MUTED);
         }
         ui.draw.set_clip(ui.draw.bounds);
     }
@@ -74,11 +84,32 @@ impl SContentBrowser {
 }
 
 pub struct FAssetView<'a> {
+    pub filtered: &'a [usize],
+    pub search: &'a slate::SSearchBox,
     pub project: &'a str,
     pub assets: &'a [asset_registry::FAssetData],
     pub selected: Option<usize>,
     pub page: usize,
     pub shapes: bool,
+}
+
+impl FAssetView<'_> {
+    /// Keep source registry indices stable while matching all whitespace-separated terms.
+    pub fn filter(assets: &[asset_registry::FAssetData], query: &str) -> Vec<usize> {
+        let query = query.to_lowercase();
+        let terms = query.split_whitespace().collect::<Vec<_>>();
+        if terms.is_empty() {
+            return (0..assets.len()).collect();
+        }
+        assets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| {
+                let fields = format!("{} {} {}", a.name, a.package_name, a.class).to_lowercase();
+                terms.iter().all(|term| fields.contains(term)).then_some(i)
+            })
+            .collect()
+    }
 }
 
 impl SContentBrowser {
@@ -90,21 +121,27 @@ impl SContentBrowser {
         select: fn(usize) -> A,
         page: fn(usize) -> A,
         shapes: fn(bool) -> A,
+        search: [A; 2],
     ) {
         let r = self.bounds;
+        let left = r.min.x - 5;
         let (y, end) = (r.min.y, r.max.x);
         ui.draw.set_clip(r);
         if !view.shapes {
             ui.draw.fill(r, PANEL);
-            ui.tab(Rect::new(5, y, end, y + 30), "Content Browser", "▣");
-            ui.draw
-                .fill(Rect::new(10, y + 67, 216, r.max.y - 4), RECESSED);
-            ui.draw.text(22, y + 89, "▾   Content", 14, FG);
-            let count = ((end - 230) / 147).max(1) as usize;
-            let pages = view.assets.len().div_ceil(count).max(1);
+
+            ui.draw.fill(
+                Rect::new(left + 10, y + 67, left + 216, r.max.y - 4),
+                RECESSED,
+            );
+            ui.draw.text(left + 22, y + 89, "▾   Content", 14, FG);
+            let cols = ((end - left - 230) / 147).max(1) as usize;
+            let rows = ((r.height() - 61) / 163).max(1) as usize;
+            let count = cols * rows;
+            let pages = view.filtered.len().div_ceil(count).max(1);
             let index = view.page.min(pages - 1);
             let start = index * count;
-            let stop = (start + count).min(view.assets.len());
+            let stop = (start + count).min(view.filtered.len());
             if index > 0 {
                 ui.button(
                     Rect::new(end - 156, y + 34, end - 124, y + 60),
@@ -128,20 +165,37 @@ impl SContentBrowser {
                 14,
                 FG,
             );
-            ui.draw.text(
-                21,
-                y + 52,
-                format!(
-                    "{}    /    Content      •      {} packages",
-                    view.project,
-                    view.assets.len()
-                ),
-                14,
-                FG,
+            let field = (end - 510).max(left + 12);
+            if field > left + 110 {
+                ui.draw
+                    .set_clip(Rect::new(r.min.x, y + 30, field - 5, y + 64));
+                let caption = if field - left >= 340 {
+                    format!(
+                        "{}    /    Content      •      {} packages",
+                        view.project,
+                        view.filtered.len()
+                    )
+                } else {
+                    format!("{} packages", view.filtered.len())
+                };
+                ui.draw.text(left + 21, y + 52, caption, 14, FG);
+                ui.draw.set_clip(r);
+            }
+            let box_left = if field > left + 110 { field } else { left + 12 };
+            view.search.paint(
+                ui,
+                Rect::new(box_left, y + 34, end - 164, y + 60),
+                "Search Content",
+                search[0],
+                search[1],
             );
-            for i in start..stop {
-                let x = 232 + (i - start) as i32 * 147;
-                let tile = Rect::new(x, y + 68, x + 137, (y + 221).min(r.max.y - 3));
+            if view.filtered.is_empty() {
+                ui.draw.text(left + 234, y + 94, "No matches", 14, MUTED);
+            }
+            for (n, &i) in view.filtered[start..stop].iter().enumerate() {
+                let x = left + 232 + (n % cols) as i32 * 147;
+                let top = y + 68 + (n / cols) as i32 * 163;
+                let tile = Rect::new(x, top, x + 137, (top + 153).min(r.max.y - 3));
                 self.asset_tile(
                     ui,
                     tile,
@@ -150,22 +204,23 @@ impl SContentBrowser {
                     view.selected == Some(i),
                 );
             }
-            if r.height() > 248
+            if r.height() >= rows as i32 * 163 + 86
                 && let Some(a) = view.selected.and_then(|i| view.assets.get(i))
             {
-                ui.draw.text(234, r.max.y - 12, &a.package_name, 13, MUTED);
+                ui.draw
+                    .text(left + 234, r.max.y - 12, &a.package_name, 13, MUTED);
             }
         }
         if !view.shapes {
             ui.button(
-                Rect::new(11, y + 98, 215, y + 121),
+                Rect::new(left + 11, y + 98, left + 215, y + 121),
                 "     Basic Shapes",
                 shapes(true),
                 false,
             );
         }
         ui.button(
-            Rect::new(11, y + 122, 215, y + 145),
+            Rect::new(left + 11, y + 122, left + 215, y + 145),
             &format!("     {}", view.project),
             shapes(false),
             !view.shapes,
@@ -210,7 +265,7 @@ impl SContentBrowser {
         ui.draw
             .fill(Rect::new(x + 3, b - 47, x + 134, b - 44), color);
         if let Some(image) = &asset.thumbnail {
-            let h = (b - y - 50).min(131);
+            let h = (b - y - 50).clamp(1, 131);
             let scale = (131.0 / image.width as f32).min(h as f32 / image.height as f32);
             let w = (image.width as f32 * scale).round() as i32;
             let height = (image.height as f32 * scale).round() as i32;

@@ -19,8 +19,9 @@ impl SSceneOutliner<'_> {
         let y = r.min.y;
         let right = r.max.x;
         let split = r.max.y;
+        ui.draw.set_clip(r);
         ui.draw.fill(r, PANEL);
-        ui.tab(Rect::new(x, y, right, y + 29), "Outliner", "☷");
+
         ui.draw.fill(Rect::new(x, y + 36, right, y + 60), HEADER);
         ui.draw.text(x + 30, y + 53, "Item Label", 13, FG);
         ui.draw.text(right - 117, y + 53, "Type", 13, FG);
@@ -59,7 +60,7 @@ impl SSceneOutliner<'_> {
                 .map_or("Box", |p| p.actors[i].class.as_str());
             ui.draw.text(right - 117, top + 17, kind, 13, FG);
         }
-        ui.draw.set_clip(ui.draw.bounds);
+        ui.draw.set_clip(r);
         let count = self.world.actors.iter().filter(|a| a.visible).count();
         ui.draw.text(
             x + 10,
@@ -80,5 +81,6 @@ impl SSceneOutliner<'_> {
             scroll(1),
             false,
         );
+        ui.draw.set_clip(ui.draw.bounds);
     }
 }

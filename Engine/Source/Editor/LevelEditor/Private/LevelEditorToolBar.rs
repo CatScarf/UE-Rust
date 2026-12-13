@@ -1,4 +1,4 @@
-use super::{Action, Canvas, SLevelEditor};
+use super::{Action, Canvas, Panel, SLevelEditor};
 use slate::{ACCENT, FG, HEADER, MUTED, PANEL, RECESSED};
 use slate_core::Rect;
 
@@ -50,7 +50,9 @@ impl SLevelEditor {
         );
         ui.draw.fill(Rect::new(0, 56, w, 94), PANEL);
         self.tools(ui, w);
+        ui.draw.set_clip(Rect::new(5, 100, right - 4, 138));
         self.viewport_bar(ui, right);
+        ui.draw.set_clip(ui.draw.bounds);
     }
 
     /// Expose object creation, editing, and preview actions.
@@ -98,7 +100,7 @@ impl SLevelEditor {
     /// Draw floating controls over the live viewport.
     fn viewport_bar(&self, ui: &mut Canvas, right: i32) {
         if let Some(partition) = &self.world.partition {
-            let area = Rect::new(300, 108, 579, 135);
+            let area = Rect::new(300, 108, (right - 110).min(579), 135);
             let label = if partition.runtime_bounds {
                 "Runtime"
             } else {
@@ -111,7 +113,7 @@ impl SLevelEditor {
                 Action::SwitchBounds,
                 false,
             );
-            let toggle = Rect::new(585, 108, 735, 135);
+            let toggle = Rect::new(585, 108, (right - 110).min(735), 135);
             ui.draw.fill(toggle, 0x262b30);
             ui.button(
                 toggle,
@@ -119,7 +121,9 @@ impl SLevelEditor {
                 Action::Collision,
                 self.world.collision.is_some(),
             );
-            if let Some(scene) = &self.world.collision {
+            if let Some(scene) = &self.world.collision
+                && right >= 1040
+            {
                 ui.draw.fill(Rect::new(741, 108, 929, 135), 0x262b30);
                 ui.draw.text(
                     752,
@@ -176,8 +180,10 @@ impl SLevelEditor {
             4 if self.session.is_some() => &[("Return to Level", Action::ReturnToLevel)],
             1 => &[("Duplicate", Action::Duplicate), ("Delete", Action::Remove)],
             2 => &[
-                ("Content Drawer", Action::Drawer),
-                ("Outliner and Details", Action::Sidebar),
+                ("Content Browser", Action::Tab(Panel::Content)),
+                ("Outliner", Action::Tab(Panel::Outliner)),
+                ("Details", Action::Tab(Panel::Details)),
+                ("Reset Layout", Action::ResetLayout),
             ],
             3 | 7 => &[
                 ("Reset Camera", Action::ResetView),

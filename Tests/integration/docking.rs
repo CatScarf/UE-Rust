@@ -1,0 +1,98 @@
+use level_editor::{Action, Panel, SLevelEditor};
+use ue_core::{FIntPoint as Point, FIntRect as Rect};
+
+const CLIENT: Rect = Rect::new(0, 0, 1920, 1080);
+
+/// Resolve an action with the same hit grid used by the native window.
+fn hit(editor: &SLevelEditor, p: Point) -> Result<Action, String> {
+    editor
+        .paint(CLIENT.width(), CLIENT.height(), p)
+        .at(p)
+        .ok_or_else(|| format!("No widget at {p:?}"))
+}
+
+/// Exercise a physical down, move and release on a dock widget.
+fn drag(editor: &mut SLevelEditor, start: Point, end: Point) -> Result<(), String> {
+    let action = hit(editor, start).map_err(|e| format!("Drag start failed: {e}"))?;
+    assert!(matches!(action, Action::Resize(_) | Action::Tab(_)));
+    editor.begin_dock(CLIENT, start, action);
+    editor.drag_dock(CLIENT, end);
+    editor.end_dock(CLIENT, end);
+    Ok(())
+}
+
+/// Move a content tab between wells, switch siblings and verify picking after resize.
+pub fn run() -> Result<(), String> {
+    let mut e = SLevelEditor::new("Headless".into());
+    let initial = e.view(1920, 1080).rect;
+    assert_eq!(initial, Rect::new(5, 100, 1461, 776));
+    drag(&mut e, Point { x: 1463, y: 404 }, Point { x: 1263, y: 404 })
+        .map_err(|e| format!("Main split: {e}"))?;
+    assert_eq!(e.view(1920, 1080).rect.max.x, 1261);
+    let resized = e.view(1920, 1080);
+    let cube = resized
+        .project(e.world.actors[1].location)
+        .ok_or("Cube outside viewport")?;
+    assert_eq!(resized.pick(&e.world, cube), Some(1));
+    drag(&mut e, Point { x: 65, y: 795 }, Point { x: 1500, y: 609 })
+        .map_err(|e| format!("Content dock: {e}"))?;
+    let panel = e
+        .panel(1920, 1080, Panel::Content)
+        .ok_or("Missing docked Content Browser")?;
+    assert_eq!(panel.min, Point { x: 1265, y: 481 });
+    assert_eq!(e.view(1920, 1080).rect.max.y, 1046);
+    assert!(e.panel(1920, 1080, Panel::Details).is_none());
+    assert!(
+        hit(&e, Point { x: 1520, y: 600 }).map_err(|e| format!("Moved tile: {e}"))?
+            == Action::Spawn(0)
+    );
+    let first = Point { x: 1290, y: 496 };
+    let next = Point { x: 1490, y: 496 };
+    assert!(hit(&e, first).map_err(|e| format!("First tab: {e}"))? == Action::Tab(Panel::Details));
+    drag(&mut e, next, first).map_err(|e| format!("Reorder: {e}"))?;
+    assert!(
+        hit(&e, first).map_err(|e| format!("Reordered tab: {e}"))? == Action::Tab(Panel::Content)
+    );
+    let close = hit(&e, Point { x: 1415, y: 496 }).map_err(|e| format!("Close control: {e}"))?;
+    assert!(close == Action::Close(Panel::Content));
+    e.execute(close);
+    assert_eq!(e.panel(1920, 1080, Panel::Details), Some(panel));
+    e.execute(Action::Drawer);
+    assert_eq!(e.panel(1920, 1080, Panel::Content), Some(panel));
+    drag(&mut e, first, Point { x: 600, y: 1030 }).map_err(|e| format!("Return to bottom: {e}"))?;
+    assert_eq!(e.view(1920, 1080).rect, resized.rect);
+    e.execute(Action::ResetLayout);
+    assert_eq!(e.view(1920, 1080).rect, initial);
+    splitters(&mut e).map_err(|e| format!("Divider behavior: {e}"))
+}
+
+/// Verify minimum sizes, proportional sizing, Escape and invalid drops.
+fn splitters(e: &mut SLevelEditor) -> Result<(), String> {
+    let bottom = Point { x: 220, y: 778 };
+    let before = e.view(1920, 1080).rect;
+    let action = hit(e, bottom).map_err(|e| format!("Bottom handle: {e}"))?;
+    e.begin_dock(CLIENT, bottom, action);
+    e.drag_dock(CLIENT, Point { x: 220, y: -10 });
+    assert_eq!(e.view(1920, 1080).rect.height(), 160);
+    e.cancel_dock();
+    assert_eq!(e.view(1920, 1080).rect, before);
+    drag(e, Point { x: 1760, y: 479 }, Point { x: 1760, y: 574 })
+        .map_err(|e| format!("Inspector split: {e}"))?;
+    let panel = e
+        .panel(1920, 1080, Panel::Outliner)
+        .ok_or("Outliner hidden")?;
+    assert_eq!(panel.height(), 474);
+    assert_eq!(
+        e.panel(1920, 606, Panel::Outliner)
+            .ok_or("Missing resized Outliner")?
+            .height(),
+        237
+    );
+    drag(e, Point { x: 1495, y: 114 }, Point { x: 0, y: 0 })
+        .map_err(|e| format!("Invalid drop: {e}"))?;
+    assert_eq!(e.panel(1920, 1080, Panel::Outliner), Some(panel));
+    e.execute(Action::Preview);
+    assert!(e.panel(1920, 1080, Panel::Outliner).is_none());
+    assert_eq!(e.view(1920, 1080).rect, CLIENT);
+    Ok(())
+}

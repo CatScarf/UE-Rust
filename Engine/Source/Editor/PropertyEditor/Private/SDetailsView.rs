@@ -17,7 +17,7 @@ impl SDetailsView<'_> {
     ) {
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
         ui.draw.set_clip(r);
-        ui.tab(Rect::new(x, y, right, y + 30), "Details", "☰");
+
         if let Some(asset) = self.asset {
             ui.draw.text(x + 16, y + 57, &asset.name, 16, 0xe1e1e1);
             ui.draw.fill(Rect::new(x, y + 72, right, y + 98), HEADER);

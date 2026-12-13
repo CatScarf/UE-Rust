@@ -1,5 +1,5 @@
 use application_core::{Event, FWindowsApplication, FWindowsWindow};
-use level_editor::{Action, Canvas, SLevelEditor};
+use level_editor::{Action, Canvas, Panel, SLevelEditor};
 use slate_core::Point;
 use slate_rhi_renderer::FSlateRHIRenderer;
 use std::{env, path::PathBuf};
@@ -7,6 +7,7 @@ use std::{env, path::PathBuf};
 #[derive(Default)]
 struct Options {
     capture: Option<PathBuf>,
+    on_f9: Option<PathBuf>,
     project: Option<PathBuf>,
     map: Option<String>,
     actor: Option<String>,
@@ -34,6 +35,9 @@ impl Options {
                     options.project =
                         Some(PathBuf::from(args.next().ok_or("Missing project path")?))
                 }
+                "--dump-on-f9" if options.on_f9.is_none() => {
+                    options.on_f9 = Some(PathBuf::from(args.next().ok_or("Missing F9 PNG path")?))
+                }
                 "--capture" | "--dump-frame" => {
                     if options.capture.is_some() {
                         return Err("Multiple capture paths".into());
@@ -43,6 +47,17 @@ impl Options {
                 }
                 "--exit-after-frame" => options.exit_after_frame = true,
                 _ => return Err(format!("Unknown editor argument {arg}")),
+            }
+        }
+        if let Some(path) = &options.on_f9 {
+            if options.exit_after_frame || options.capture.as_ref() == Some(path) {
+                return Err("F9 needs a separate path and a live window".into());
+            }
+            if path
+                .try_exists()
+                .map_err(|e| format!("Failed to inspect F9 path: {e}"))?
+            {
+                return Err(format!("F9 capture exists: {}", path.display()));
             }
         }
         if options.map.is_some() && options.project.is_none() {
@@ -58,6 +73,7 @@ struct EditorWindow {
     canvas: Canvas,
     pointer: Point,
     dragging: bool,
+    captured: bool,
     axis: Option<usize>,
     anchor: Option<Point>,
     scene: renderer::FSceneRenderer,
@@ -104,6 +120,7 @@ impl EditorWindow {
             canvas,
             pointer,
             dragging: false,
+            captured: false,
             axis: None,
             anchor: None,
             scene: renderer::FSceneRenderer {
@@ -158,11 +175,40 @@ impl EditorWindow {
         options: &mut Options,
         event: Event,
     ) -> Result<bool, String> {
+        if self.captured
+            && (!window.has_capture() || matches!(event, Event::Blur | Event::Key(27 | 122)))
+        {
+            self.editor.cancel_dock();
+            self.captured = false;
+            self.anchor = None;
+            self.axis = None;
+            self.dragging = false;
+            window
+                .release_capture()
+                .map_err(|e| format!("Drag cancellation failed: {e}"))?;
+        }
         match event {
             Event::Paint => return self.render(window, options),
             Event::Button(true, x, y) => {
                 self.pointer = Point { x, y };
-                match self.canvas.at(self.pointer) {
+                self.editor.blur();
+                let b = self.canvas.draw.bounds;
+                self.canvas = self.editor.paint(b.width(), b.height(), self.pointer);
+                let action = self.canvas.at(self.pointer);
+                if matches!(
+                    action,
+                    Some(Action::Resize(_) | Action::Tab(_) | Action::Orbit | Action::Axis(_))
+                ) {
+                    window
+                        .capture()
+                        .map_err(|e| format!("Failed to begin drag: {e}"))?;
+                    self.captured = true;
+                }
+                match action {
+                    Some(a @ (Action::Resize(_) | Action::Tab(_))) => {
+                        self.editor
+                            .begin_dock(self.canvas.draw.bounds, self.pointer, a)
+                    }
                     Some(Action::Exit) => return Ok(false),
                     Some(Action::Maximize) => window.maximize(),
                     Some(Action::Minimize) => window.minimize(),
@@ -176,7 +222,15 @@ impl EditorWindow {
                     None => self.editor.execute(Action::Dismiss),
                 }
             }
-            Event::Button(false, _, _) => {
+            Event::Button(false, x, y) => {
+                self.pointer = Point { x, y };
+                if self.captured {
+                    self.editor.end_dock(self.canvas.draw.bounds, self.pointer);
+                    self.captured = false;
+                    window
+                        .release_capture()
+                        .map_err(|e| format!("Failed to end drag: {e}"))?;
+                }
                 if let Some(p) = self.anchor.take()
                     && !self.dragging
                     && !self.editor.preview
@@ -189,6 +243,10 @@ impl EditorWindow {
                 self.dragging = false;
             }
             Event::Pointer(x, y) => {
+                if self.captured {
+                    self.editor
+                        .drag_dock(self.canvas.draw.bounds, Point { x, y });
+                }
                 let dx = x - self.pointer.x;
                 let dy = y - self.pointer.y;
                 if let Some(axis) = self.axis {
@@ -207,21 +265,29 @@ impl EditorWindow {
                 let view = self.editor.view(bounds.width(), bounds.height());
                 if view.rect.contains(self.pointer) {
                     self.editor.zoom(n);
-                } else if self.pointer.x >= view.rect.max.x + 4
-                    && self.pointer.y >= 98
-                    && self.pointer.y < 98 + ((bounds.height() - 132) * 2 / 5).max(180)
+                } else if self
+                    .editor
+                    .panel(bounds.width(), bounds.height(), Panel::Outliner)
+                    .is_some_and(|r| r.contains(self.pointer))
                 {
                     self.editor
                         .execute(Action::OutlinerScroll((-n.signum() * 3.) as i32));
                 }
             }
+            Event::Character(ch) => self.editor.character(ch),
+            Event::Key(key) if self.editor.search_key(key) => {}
             Event::Key(27) if self.editor.preview => self.editor.execute(Action::Preview),
             Event::Key(27) => self.editor.execute(Action::Dismiss),
+            Event::Key(120) if options.on_f9.is_some() && options.capture.is_none() => {
+                options.capture = options.on_f9.take();
+                options.diagnostic = true;
+            }
             Event::Key(70) => self.editor.execute(Action::FrameSelection),
             Event::Key(46) => self.editor.execute(Action::Remove),
             Event::Key(122) => self.editor.execute(Action::Preview),
             Event::Key(_) => {}
             Event::Blur => {
+                self.editor.blur();
                 self.anchor = None;
                 self.dragging = false;
                 self.axis = None;

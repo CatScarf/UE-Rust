@@ -1,3 +1,6 @@
+#[path = "LevelEditor.rs"]
+mod layout;
+pub use layout::Panel;
 #[path = "LevelEditorToolBar.rs"]
 mod toolbar;
 #[path = "SLevelViewport.rs"]
@@ -12,6 +15,12 @@ pub type Canvas = SCanvas<Action>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
+    Search,
+    ClearSearch,
+    Tab(Panel),
+    Close(Panel),
+    Resize(usize),
+    ResetLayout,
     Select(usize),
     Toggle(usize),
     Spawn(usize),
@@ -56,8 +65,7 @@ pub struct SLevelEditor {
     pub world: UWorld,
     pub selected: Option<usize>,
     camera: Camera,
-    drawer: bool,
-    sidebar: bool,
+    layout: layout::LevelLayout,
     menu: Option<usize>,
     pub preview: bool,
     scroll: usize,
@@ -68,6 +76,8 @@ pub struct SLevelEditor {
     asset: Option<usize>,
     page: usize,
     shapes: bool,
+    filtered: Vec<usize>,
+    search: slate::SSearchBox,
 }
 
 impl SLevelEditor {
@@ -79,8 +89,7 @@ impl SLevelEditor {
             world: UWorld::basic(),
             selected: Some(1),
             camera: Camera::default(),
-            drawer: true,
-            sidebar: true,
+            layout: Default::default(),
             menu: None,
             preview: false,
             scroll: 0,
@@ -91,6 +100,8 @@ impl SLevelEditor {
             asset: None,
             page: 0,
             shapes: true,
+            filtered: Vec::new(),
+            search: Default::default(),
         }
     }
 
@@ -188,7 +199,8 @@ impl SLevelEditor {
         self.project = Some(name);
         self.mounts = None;
         self.registry = registry;
-        self.page = 0;
+        self.search = Default::default();
+        self.refilter();
         self.shapes = false;
         self.asset = self
             .registry
@@ -293,8 +305,38 @@ impl SLevelEditor {
         }
     }
 
+    /// Rebuild the result list only when the registry or query changes.
+    fn refilter(&mut self) {
+        self.page = 0;
+        self.filtered = content_browser::FAssetView::filter(self.assets(), self.search.text());
+    }
+
+    /// Send text input to the active browser field.
+    pub fn character(&mut self, ch: char) {
+        if self.search.insert(ch) {
+            self.refilter();
+        }
+    }
+
+    /// Consume editing keys before considering viewport shortcuts.
+    pub fn search_key(&mut self, key: usize) -> bool {
+        if !self.search.focused {
+            return false;
+        }
+        if self.search.key(key) {
+            self.refilter();
+        }
+        true
+    }
+
+    /// Release keyboard focus while preserving the current query.
+    pub fn blur(&mut self) {
+        self.search.focused = false;
+    }
+
     /// Resolve commands against the current selection and scene.
     pub fn execute(&mut self, action: Action) {
+        self.blur();
         let open = self.menu.take();
         self.error = None;
         if self.session.is_some()
@@ -313,6 +355,15 @@ impl SLevelEditor {
         }
         let row = self.selected;
         match action {
+            Action::Search | Action::ClearSearch => {
+                self.search.focused = !self.shapes
+                    && !self.preview
+                    && (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content));
+                if action == Action::ClearSearch {
+                    self.search.clear();
+                    self.refilter();
+                }
+            }
             Action::Menu(n) => self.menu = Some(n).filter(|v| Some(*v) != open),
             Action::Select(i) => self.select_actor(Some(i)),
             Action::Asset(i) => {
@@ -389,8 +440,21 @@ impl SLevelEditor {
                     self.scroll = self.scroll.min(self.world.actors.len().saturating_sub(1));
                 }
             }
-            Action::Drawer => self.drawer = !self.drawer,
-            Action::Sidebar => self.sidebar = !self.sidebar,
+            Action::Tab(tab) => self.layout.tabs.show(tab, true),
+            Action::Close(tab) => self.layout.tabs.show(tab, false),
+            Action::ResetLayout => self.layout = Default::default(),
+            Action::Resize(_) => {}
+            Action::Drawer => {
+                let active = (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content));
+                self.layout.tabs.show(Panel::Content, !active);
+            }
+            Action::Sidebar => {
+                let both = [Panel::Outliner, Panel::Details];
+                let open = !both.iter().all(|&t| self.layout.tabs.visible(t));
+                for tab in both {
+                    self.layout.tabs.show(tab, open);
+                }
+            }
             Action::ResetView => self.reset_view(),
             Action::Grid => self.camera.grid = !self.camera.grid,
             Action::Lighting => self.camera.lit = !self.camera.lit,
@@ -451,20 +515,8 @@ impl SLevelEditor {
         if self.preview {
             return self.camera.view(Rect::new(0, 0, width, height), None);
         }
-        let right = if self.sidebar {
-            width - (width / 4).clamp(330, 455)
-        } else {
-            width
-        };
-        let split = height
-            - 30
-            - if self.drawer {
-                (height / 4).clamp(150, 300)
-            } else {
-                0
-            };
         self.camera
-            .view(Rect::new(5, 100, right - 4, split - 4), self.selected)
+            .view(self.layout.geometry(width, height).viewport, self.selected)
     }
 
     /// Convert screen-space movement to a constrained world-axis translation.
@@ -504,59 +556,61 @@ impl SLevelEditor {
             );
             return ui;
         }
-        let rect = self.view(width, height).rect;
-        let right = rect.max.x + 4;
-        let split = rect.max.y + 4;
-        let bottom = height - 30;
+        let g = self.layout.geometry(width, height);
+        let rect = g.viewport;
         self.camera.paint(&mut ui, rect, &self.world, self.selected);
-        self.toolbar(&mut ui, width, right);
-        if self.sidebar {
-            let r = Rect::new(right, 98, width - 4, bottom - 4);
-            let split = r.min.y + (r.height() * 2 / 5).max(180);
-            scene_outliner::SSceneOutliner {
-                world: &self.world,
-                selected: self.selected,
-                scroll: self.scroll,
+        self.toolbar(&mut ui, width, rect.max.x + 4);
+        for (i, &r) in g.wells.iter().enumerate() {
+            match self.layout.tabs.active(i) {
+                Some(Panel::Outliner) => scene_outliner::SSceneOutliner {
+                    world: &self.world,
+                    selected: self.selected,
+                    scroll: self.scroll,
+                }
+                .paint(
+                    &mut ui,
+                    r,
+                    Action::Select,
+                    Action::Toggle,
+                    Action::OutlinerScroll,
+                ),
+                Some(Panel::Details) => property_editor::SDetailsView {
+                    collision: self.world.collision.as_ref(),
+                    partition: self.world.partition.as_ref(),
+                    asset: self.asset.and_then(|i| self.assets().get(i)),
+                    actor: self.selected.map(|i| (i, &self.world.actors[i])),
+                }
+                .paint(&mut ui, r, Action::Move, Action::Toggle),
+                Some(Panel::Content) => {
+                    let browser = content_browser::SContentBrowser { bounds: r };
+                    if self.shapes {
+                        browser.paint(&mut ui, Action::Spawn, Action::Menu(6));
+                    }
+                    if let Some(project) = &self.project {
+                        let data = content_browser::FAssetView {
+                            project,
+                            search: &self.search,
+                            filtered: &self.filtered,
+                            assets: self.assets(),
+                            selected: self.asset,
+                            page: self.page,
+                            shapes: self.shapes,
+                        };
+                        browser.project(
+                            &mut ui,
+                            data,
+                            Action::Asset,
+                            Action::Page,
+                            Action::Shapes,
+                            [Action::Search, Action::ClearSearch],
+                        );
+                    }
+                }
+                None => {}
             }
-            .paint(
-                &mut ui,
-                Rect::new(right, 98, width - 4, split),
-                Action::Select,
-                Action::Toggle,
-                Action::OutlinerScroll,
-            );
-            property_editor::SDetailsView {
-                collision: self.world.collision.as_ref(),
-                partition: self.world.partition.as_ref(),
-                asset: self.asset.and_then(|i| self.assets().get(i)),
-                actor: self.selected.map(|i| (i, &self.world.actors[i])),
-            }
-            .paint(
-                &mut ui,
-                Rect::new(right, split, width - 4, bottom - 4),
-                Action::Move,
-                Action::Toggle,
-            );
         }
-        if self.drawer {
-            let browser = content_browser::SContentBrowser {
-                bounds: Rect::new(5, split, right - 4, bottom - 4),
-            };
-            if self.shapes {
-                browser.paint(&mut ui, Action::Spawn, Action::Menu(6));
-            }
-            if let Some(project) = &self.project {
-                let data = content_browser::FAssetView {
-                    project,
-                    assets: self.assets(),
-                    selected: self.asset,
-                    page: self.page,
-                    shapes: self.shapes,
-                };
-                browser.project(&mut ui, data, Action::Asset, Action::Page, Action::Shapes);
-            }
-        }
-        self.status(&mut ui, width, bottom);
+        self.layout.paint(&mut ui, &g);
+        self.status(&mut ui, width, height - 30);
         if let Some(n) = self.menu {
             self.popup(&mut ui, n);
         }

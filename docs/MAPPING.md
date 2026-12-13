@@ -37,5 +37,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Editor/GameProjectGeneration/Private/TemplateProjectDefs.cpp` | Same path with `.rs` extension | Template content | Resolve shared packs from TemplateDefs.ini. |
 | `Runtime/Engine/Private/{StaticMesh,Components/StaticMeshComponent,PhysicsEngine/BodySetup}.cpp` | Matching Rust stems under Engine | Static mesh collision | Component imports and aggregate geometry from saved packages. |
 | `Runtime/Engine/Classes/PhysicsEngine/{BoxElem,ConvexElem}.h` | Matching Rust stems under PhysicsEngine | Collision elements | Oriented boxes and indexed hulls. |
+| `Runtime/Slate/Private/Framework/Docking/{TabManager,SDockingTabStack}.cpp` | Matching Rust stems in Framework/Docking | Docking state and tab strips | Stack membership, tab visibility, selection, insertion and header painting. |
+| `Runtime/Slate/Private/Widgets/{Layout/SSplitter,Input/SSearchBox}.cpp` | Matching Rust stems in Widgets | Reusable Slate controls | Split geometry, hit regions and Unicode search editing. |
+| `Editor/LevelEditor/Private/LevelEditor.cpp` | Same path with `.rs` extension | Level editor layout | Three panel wells, drop previews and resize gestures for SLevelEditor. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

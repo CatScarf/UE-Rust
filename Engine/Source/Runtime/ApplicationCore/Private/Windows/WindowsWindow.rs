@@ -1,3 +1,4 @@
+use windows::Win32::UI::Input::KeyboardAndMouse;
 use windows::{
     Win32::{
         Foundation::*,
@@ -99,6 +100,39 @@ impl FWindowsWindow {
     /// Minimize to the taskbar.
     pub fn minimize(&self) {
         self.show(SW_MINIMIZE);
+    }
+
+    /// Route mouse events outside the client area to the active drag.
+    pub fn capture(&self) -> Result<(), String> {
+        #[allow(unsafe_code)]
+        // SAFETY: The window is live on its owning message thread.
+        unsafe {
+            let _previous = KeyboardAndMouse::SetCapture(self.handle);
+        }
+        if self.has_capture() {
+            Ok(())
+        } else {
+            Err("Windows declined mouse capture".into())
+        }
+    }
+
+    /// Test capture ownership before delivering a drag or releasing it.
+    pub fn has_capture(&self) -> bool {
+        #[allow(unsafe_code)]
+        // SAFETY: GetCapture only reads the calling thread's capture handle.
+        let current = unsafe { KeyboardAndMouse::GetCapture() };
+        current == self.handle
+    }
+
+    /// Release the mouse without affecting a different foreground control.
+    pub fn release_capture(&self) -> Result<(), String> {
+        if !self.has_capture() {
+            return Ok(());
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: This thread owns the active capture and passes no pointers.
+        unsafe { KeyboardAndMouse::ReleaseCapture() }
+            .map_err(|e| format!("Failed to release pointer: {e}"))
     }
 
     /// Enter the system caption drag loop.

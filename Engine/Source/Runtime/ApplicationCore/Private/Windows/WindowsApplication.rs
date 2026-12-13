@@ -9,6 +9,7 @@ pub enum Event {
     Button(bool, i32, i32),
     Wheel(f32),
     Key(usize),
+    Character(char),
     Blur,
 }
 
@@ -36,6 +37,7 @@ impl FWindowsApplication {
         mut handler: impl FnMut(Event) -> Result<bool, String>,
     ) -> Result<(), String> {
         let mut msg = MSG::default();
+        let mut high = None;
         loop {
             #[allow(unsafe_code)]
             // SAFETY: MSG is writable for the duration of the blocking call.
@@ -58,6 +60,23 @@ impl FWindowsApplication {
                     Some(Event::Button(msg.message == WM_LBUTTONDOWN, x, y))
                 }
                 WM_MOUSEWHEEL => Some(Event::Wheel((msg.wParam.0 >> 16) as i16 as f32 / 120.)),
+                WM_CHAR if msg.hwnd == self.window.handle() => {
+                    let unit = msg.wParam.0 as u16;
+                    if (0xd800..=0xdbff).contains(&unit) {
+                        high = Some(unit);
+                        None
+                    } else {
+                        let scalar = match (high.take(), unit) {
+                            (Some(lead), 0xdc00..=0xdfff) => {
+                                0x10000 + ((lead as u32 - 0xd800) << 10) + (unit as u32 - 0xdc00)
+                            }
+                            _ => unit as u32,
+                        };
+                        char::from_u32(scalar)
+                            .filter(|ch| !ch.is_control())
+                            .map(Event::Character)
+                    }
+                }
                 WM_KEYDOWN if msg.lParam.0 & (1 << 30) == 0 => Some(Event::Key(msg.wParam.0)),
                 WM_KILLFOCUS => Some(Event::Blur),
                 _ => None,

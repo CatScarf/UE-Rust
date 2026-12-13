@@ -18,9 +18,7 @@ pub fn run(
         .map_err(|e| format!("Game shaders missing: {e}"))?;
     let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
         .map_err(|e| format!("D3D12 runtime initialization failed: {e}"))?;
-    let mut scene = renderer::FSceneRenderer {
-        backend: Box::new(backend),
-    };
+    let mut scene = renderer::FSceneRenderer::new(Box::new(backend));
     let mut slate = FSlateRHIRenderer::default();
     let (center, extent) = world.frame(None).ok_or("No visible actors")?;
     let (mut yaw, mut pitch, mut zoom) = (0.62_f32, 0.63_f32, 1_f32);

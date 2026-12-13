@@ -67,6 +67,47 @@ pub fn run() {
     let reversed = masks(&view, &[&left, &right], std::slice::from_ref(&light));
     assert_eq!(reversed[16], 1);
     assert_eq!(reversed[20], 3);
+    let mut cache = renderer::scene_view_state::FSceneViewState::default();
+    let mut check = |camera: &FSceneView,
+                     size,
+                     actors: &[&AActor],
+                     light: &UDirectionalLightComponent,
+                     expected| {
+        let lights = std::slice::from_ref(light);
+        let (cached, reused) = cache.culling(camera, size, actors, lights);
+        assert_eq!(reused, expected);
+        let fresh = FRayTracingInstanceCulling::build(camera, size, actors, lights);
+        let bytes = |bins: &FRayTracingInstanceCulling| {
+            let mut data = render_core::FShaderParameters::default();
+            bins.upload(&mut data);
+            data.bytes().to_vec()
+        };
+        assert_eq!(bytes(cached), bytes(&fresh));
+    };
+    let size = (64, 32);
+    check(&view, size, &casters, &light, false);
+    view.selected = Some(0);
+    check(&view, size, &casters, &light, true);
+    view.origin[0] += 0.5;
+    check(&view, size, &casters, &light, false);
+    view.right[0] = -view.right[0];
+    check(&view, size, &casters, &light, false);
+    light.direction = [1., 0., 0.];
+    check(&view, size, &casters, &light, false);
+    light.cast_shadows = false;
+    check(&view, size, &casters, &light, false);
+    check(
+        &view,
+        size,
+        &[&right, &offscreen, &separated],
+        &light,
+        false,
+    );
+    check(&view, size, &[&right], &light, false);
+    check(&view, (96, 32), &[&right], &light, false);
+    check(&view, (96, 32), &[&right], &light, true);
+    view.origin[0] = 0.;
+    view.right[0] = -view.right[0];
     view.parallel = true;
     view.focal = 1.;
     assert_eq!(masks(&view, &[&rear], &[]), [1, 0, 0, 0, 1, 0, 0, 0]);

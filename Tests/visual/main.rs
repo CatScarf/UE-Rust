@@ -636,9 +636,7 @@ fn external_clear() -> Result<(), String> {
 
 /// Exercise independent shader buffer updates through growth, reuse and shrinkage.
 fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(), String> {
-    let mut renderer = renderer::FSceneRenderer {
-        backend: Box::new(device),
-    };
+    let mut renderer = renderer::FSceneRenderer::new(Box::new(device));
     let mut world = ue_engine::UWorld::basic();
     world.actors.clear();
     let mut view =

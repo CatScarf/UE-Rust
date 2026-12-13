@@ -1,5 +1,8 @@
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
+#[path = "SceneViewState.rs"]
+pub mod scene_view_state;
+use scene_view_state::FSceneViewState;
 #[path = "SkyAtmosphereRendering.rs"]
 mod sky_atmosphere;
 use render_core::{FShaderParameters, vertex::FVertexFactory};
@@ -12,14 +15,26 @@ pub struct FRenderTimings {
     pub scene: std::time::Duration,
     pub submission: std::time::Duration,
     pub scene_bytes: usize,
+    pub reused_culling: usize,
 }
 
 pub struct FSceneRenderer {
     pub backend: Box<dyn FDynamicRHI>,
+    states: Vec<FSceneViewState>,
 }
 impl FSceneRenderer {
+    /// Retain independent visibility history for each viewport in a family.
+    pub fn new(backend: Box<dyn FDynamicRHI>) -> Self {
+        Self {
+            backend,
+            states: Vec::new(),
+        }
+    }
+
     /// Pack camera vectors and visible primitives into the shader's row layout.
     fn parameters(
+        state: &mut FSceneViewState,
+        timings: &mut FRenderTimings,
         view: &FSceneView,
         world: &UWorld,
         size: (u32, u32),
@@ -86,12 +101,8 @@ impl FSceneRenderer {
         let film = response.film_table();
         let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
         let candidates: Vec<_> = visible.clone().map(|(_, actor)| actor).collect();
-        let bins = ray_tracing_instance_culling::FRayTracingInstanceCulling::build(
-            view,
-            size,
-            &candidates,
-            lights,
-        );
+        let (bins, reused) = state.culling(view, size, &candidates, lights);
+        timings.reused_culling += usize::from(reused);
         let mut offset = film.len()
             + bins.row_count()
             + 2
@@ -404,6 +415,9 @@ impl FSceneRenderer {
     ) -> Result<Option<Vec<u8>>, String> {
         let begin = std::time::Instant::now();
         let (width, height) = size;
+        timings.reused_culling = 0;
+        self.states
+            .resize_with(views.len(), FSceneViewState::default);
         let Some((view, others)) = views.split_first() else {
             let (pixels, remainder) = slate.as_chunks::<4>();
             if !remainder.is_empty() || !pixels.iter().all(|p| p[3] == 255) {
@@ -435,12 +449,12 @@ impl FSceneRenderer {
             timings.submission = submit.elapsed();
             return Ok(result);
         };
-        let mut params = Self::parameters(view, world, size)
+        let mut params = Self::parameters(&mut self.states[0], timings, view, world, size)
             .map_err(|e| format!("Scene upload preparation failed: {e}"))?;
         let mut additional_views = Vec::with_capacity(others.len());
-        for other in others {
+        for (other, state) in others.iter().zip(&mut self.states[1..]) {
             let r = other.rect;
-            let data = Self::parameters(other, world, size)
+            let data = Self::parameters(state, timings, other, world, size)
                 .map_err(|e| format!("Prepare secondary scene at {r:?}: {e}"))?;
             additional_views.push(rhi::FRHIView {
                 scissor: [r.min.x, r.min.y, r.max.x, r.max.y],

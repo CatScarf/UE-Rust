@@ -98,5 +98,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Editor/UnrealEd/Private/Subsystems/GridAlignmentSubsystem.cpp` | Matching Rust stem | UGridAlignmentSubsystem | Aligns viewport snap grids to picked actor transforms. |
 | `Runtime/Slate/Private/Framework/MultiBox/SMenuEntryBlock.cpp` | Matching Rust stem | SMenuEntryBlock | Measures and paints Slate menu entries and nested submenus. |
 | `Runtime/Slate/Private/Widgets/Input/SMenuAnchor.cpp` | Matching Rust stem | SMenuAnchor | Anchors popup and nested menus within the desktop work area. |
+| `Runtime/D3D12RHI/Private/D3D12Buffer.cpp` | Matching Rust stem | FD3D12Buffer | Stages dynamic scene/upload shader buffers on D3D12 upload and default heaps. |
+| `Runtime/Renderer/Private/RayTracing/RayTracingInstanceCulling.cpp` | Matching Rust stem | Per-tile instance culling | Culls primary ray instances per screen tile and bounds directional shadow receivers. |
+| `Runtime/Engine/Public/ShowFlags.h` | `Runtime/Engine/Public/ShowFlags.rs` | FEngineShowFlags | Stores editor and Game View show flag sets swapped cleanly on toggle. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

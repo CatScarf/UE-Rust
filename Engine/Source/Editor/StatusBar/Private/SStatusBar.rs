@@ -1,5 +1,6 @@
 pub use output_log::{FOutputDevice, SOutputLog};
 use slate::{FG, Icon, MUTED, PANEL, SCanvas};
+use slate_core::FText;
 use slate_core::Rect;
 
 #[derive(Default)]
@@ -29,14 +30,26 @@ impl SStatusBar {
             ui.draw.fill(r, PANEL);
             ui.tool(r, icon, title, action, active, false);
         };
-        button(ui, 4, 130, Icon::Folder, "Content Drawer", drawer, false);
+        button(
+            ui,
+            4,
+            130,
+            Icon::Folder,
+            FText::localized(
+                "StatusBar",
+                "StatusBar_ContentBrowserButton",
+                "Content Drawer",
+            ),
+            drawer,
+            false,
+        );
         if w >= 248 {
             button(
                 ui,
                 132,
                 240,
                 Icon::Panels,
-                "Output Log",
+                FText::localized("StatusBar", "StatusBar_OutputLogButton", "Output Log"),
                 toggle,
                 self.log.open,
             );
@@ -47,7 +60,7 @@ impl SStatusBar {
             ui.tool(
                 Rect::new(244, y, 309, y + 32),
                 Icon::Terminal,
-                "Cmd",
+                FText::localized("SOutputLog", "ConsoleCommandExecutorDisplayName", "Cmd"),
                 focus,
                 false,
                 false,
@@ -55,7 +68,11 @@ impl SStatusBar {
             self.log.input.paint(
                 ui,
                 Rect::new(310, y + 3, end - 5, y + 29),
-                "Enter Console Command",
+                FText::localized(
+                    "SOutputLog",
+                    "ConsoleCommandExecutorHintText",
+                    "Enter Console Command",
+                ),
                 focus,
                 clear_input,
             );

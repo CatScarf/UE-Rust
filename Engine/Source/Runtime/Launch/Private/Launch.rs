@@ -107,6 +107,12 @@ fn main() -> Result<(), String> {
         .with_ansi(false)
         .try_init()
         .map_err(|e| format!("Runtime tracing failed: {e}"))?;
+    match slate_core::FTextLocalizationManager::initialize(false) {
+        Ok(manager) => {
+            tracing::info!(culture=%manager.culture.name,resources=manager.resources.len(),"Loaded localization")
+        }
+        Err(e) => tracing::warn!(reason=%e,"Using English UI fallback"),
+    }
     let options = Options::parse().map_err(|e| format!("Runtime arguments failed: {e}"))?;
     let world = match &options.project {
         Some(path) => load(path, options.map.as_deref())

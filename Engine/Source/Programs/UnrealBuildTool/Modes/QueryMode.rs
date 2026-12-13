@@ -5,6 +5,44 @@ use ue_projects::FProjectDescriptor;
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("locres"))
+        && (args.len() == 1 || args[1] == "--text")
+    {
+        let data = std::fs::read(path).map_err(|e| format!("Localization read failed: {e}"))?;
+        let resource = ue_core::internationalization::FTextLocalizationResource::read(&data)
+            .map_err(|e| format!("Localization parse failed: {e}"))?;
+        eprintln!(
+            "{} namespaces, {} entries",
+            resource.namespaces.len(),
+            resource.entries
+        );
+        if let Some(text) = args.get(2) {
+            let mut matches = Vec::new();
+            for (ns, keys) in &resource.namespaces {
+                for (key, entry) in keys {
+                    if text
+                        .split('|')
+                        .any(|value| value.eq_ignore_ascii_case(&entry.translation))
+                    {
+                        matches.push(format!(
+                            "{} | {ns} | {key} | {:08x}",
+                            entry.translation, entry.source_hash
+                        ));
+                    }
+                }
+            }
+            matches.sort();
+            for line in matches {
+                eprintln!("{line}");
+            }
+        }
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|s| s == "--text") {
+        return Err("Expected a .locres resource".into());
+    }
     if args.get(1).is_some_and(|s| s == "--payloads") {
         let bytes = std::fs::read(path).map_err(|e| format!("Package read failed: {e}"))?;
         let package = core_uobject::package::FPackage::read(&bytes)
@@ -228,6 +266,17 @@ fn world(path: &Path, name: &str) -> crate::Outcome<()> {
         eprintln!(
             "{} {} pivot={:.2?} bounds={bounds:.2?}",
             a.class, a.label, t.translation
+        );
+    }
+    for folder in world.folders.values() {
+        let members = world
+            .actors
+            .iter()
+            .filter(|a| a.folder == folder.guid)
+            .count();
+        eprintln!(
+            "Folder {}: {members} direct actors, expanded={}, deleted={}",
+            folder.label, folder.expanded, folder.deleted
         );
     }
     eprintln!("{} external actors in {name}", world.actors.len());

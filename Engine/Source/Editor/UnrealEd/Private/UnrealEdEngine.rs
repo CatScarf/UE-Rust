@@ -363,6 +363,12 @@ fn main() -> Result<(), String> {
         .with_ansi(false)
         .try_init()
         .map_err(|e| format!("Tracing initialization failed: {e}"))?;
+    match slate_core::FTextLocalizationManager::initialize(true) {
+        Ok(manager) => {
+            tracing::info!(culture=%manager.culture.name,resources=manager.resources.len(),"Loaded localization")
+        }
+        Err(e) => tracing::warn!(reason=%e,"Using English UI fallback"),
+    }
     let mut options = Options::parse().map_err(|e| format!("Editor options failed: {e}"))?;
     let app =
         FWindowsApplication::new().map_err(|e| format!("Win32 initialization failed: {e}"))?;

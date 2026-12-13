@@ -1,5 +1,6 @@
 use super::{Action, Canvas, SLevelEditor};
 use slate::{ACCENT, EOrientation, FTabManager, SDockTab, SSplitter};
+use slate_core::FText;
 use slate_core::{Point, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,9 +14,18 @@ impl SDockTab for Panel {
     /// Bind tab identifiers to their editor captions.
     fn label(self) -> (&'static str, &'static str) {
         match self {
-            Self::Content => ("▣", "Content Browser"),
-            Self::Outliner => ("☷", "Outliner"),
-            Self::Details => ("☰", "Details"),
+            Self::Content => (
+                "▣",
+                FText::localized("ContentBrowser", "ContentBrowserTabName", "Content Browser"),
+            ),
+            Self::Outliner => (
+                "☷",
+                FText::localized("LevelEditor", "SceneOutlinerTabTitle", "Outliner"),
+            ),
+            Self::Details => (
+                "☰",
+                FText::localized("LevelEditor", "DetailsTabTitle", "Details"),
+            ),
         }
     }
 }

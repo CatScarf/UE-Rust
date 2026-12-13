@@ -642,6 +642,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "oodle-data-compression",
+ "windows",
 ]
 
 [[package]]

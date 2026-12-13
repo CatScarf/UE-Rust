@@ -1,3 +1,4 @@
+pub use ue_core::internationalization::{FText, FTextLocalizationManager};
 #[path = "SlateLayoutTransform.rs"]
 mod transform;
 pub use transform::FSlateLayoutTransform;

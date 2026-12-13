@@ -17,6 +17,13 @@ pub type Canvas = SCanvas<Action>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
+    PlatformInfo,
+    Shortcuts,
+    SelectNone,
+    NextActor,
+    PreviousActor,
+    Branch(scene_outliner::Item),
+    BranchVisibility(scene_outliner::Item),
     OutputLog,
     Console,
     ClearCommand,
@@ -75,6 +82,8 @@ struct EditingSession {
 }
 
 pub struct SLevelEditor {
+    sprites: Vec<ue_engine::billboard::UBillboardComponent>,
+    hierarchy: scene_outliner::FActorHierarchy,
     status_bar: status_bar::SStatusBar,
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
@@ -106,6 +115,8 @@ impl SLevelEditor {
     /// Open a new editable scene with the content drawer visible.
     pub fn new(backend: String) -> Self {
         Self {
+            sprites: Vec::new(),
+            hierarchy: Default::default(),
             status_bar: Default::default(),
             material: None,
             session: None,
@@ -299,6 +310,9 @@ impl SLevelEditor {
                 Err(e) => tracing::warn!(reason=%e,"Cannot load saved editor camera"),
             }
         }
+        self.sprites = self.load_sprites(&world);
+        self.hierarchy = scene_outliner::FActorHierarchy::load(&world);
+        self.collapsed = false;
         let old = std::mem::replace(&mut self.world, world);
         if self.session.is_none() {
             self.session = Some(EditingSession {
@@ -346,6 +360,8 @@ impl SLevelEditor {
     fn restore(&mut self) {
         if let Some(state) = self.session.take() {
             self.world = state.world;
+            self.sprites.clear();
+            self.hierarchy = scene_outliner::FActorHierarchy::load(&self.world);
             self.camera = state.camera;
             self.selected = state.selected;
             self.scroll = state.scroll;
@@ -385,11 +401,17 @@ impl SLevelEditor {
         self.material = None;
         self.selected = actor.filter(|&i| i < self.world.actors.len());
         if let Some(i) = self.selected {
-            let row = self.outliner().rows().iter().position(|&id| id == i);
+            self.collapsed = false;
+            self.hierarchy.reveal(i);
+            let row = self
+                .outliner()
+                .rows()
+                .iter()
+                .position(|r| r.item == scene_outliner::Item::Actor(i));
             if let Some(row) = row
-                && !(self.scroll..self.scroll + 6).contains(&row)
+                && !(self.scroll..self.scroll + 2).contains(&row)
             {
-                self.scroll = row.saturating_sub(2);
+                self.scroll = row.saturating_sub(1);
             }
         }
     }
@@ -397,6 +419,7 @@ impl SLevelEditor {
     /// Share the same filtered order between selection, scrolling and paint.
     fn outliner(&self) -> scene_outliner::SSceneOutliner<'_> {
         scene_outliner::SSceneOutliner {
+            hierarchy: &self.hierarchy,
             world: &self.world,
             selected: self.selected,
             scroll: self.scroll,
@@ -457,7 +480,10 @@ impl SLevelEditor {
                 self.scroll = 0;
             }
             if key == 13
-                && let Some(&i) = self.outliner().rows().first()
+                && let Some(i) = self.outliner().rows().iter().find_map(|r| match r.item {
+                    scene_outliner::Item::Actor(i) => Some(i),
+                    _ => None,
+                })
             {
                 self.select_actor(Some(i));
             }
@@ -510,6 +536,49 @@ impl SLevelEditor {
                     self.status_bar.log.input.clear();
                 }
                 self.status_bar.log.input.focused = true;
+            }
+            Action::PlatformInfo => {
+                self.status_bar.log.open = true;
+                let locale = slate_core::FTextLocalizationManager::current()
+                    .map_or("en", |m| m.culture.name.as_str());
+                tracing::info!(target:"Platform",os=std::env::consts::OS,arch=std::env::consts::ARCH,rhi=%self.backend,locale,"Editor platform");
+                tracing::info!(target:"Platform",packages=self.assets().len(),map=?self.world.map_name,actors=self.world.actors.len(),"Project content");
+            }
+            Action::Shortcuts => {
+                self.status_bar.log.open = true;
+                tracing::info!(target:"Help","F: frame selection    F11: viewport preview    Esc: close preview    Ctrl+Space: content drawer");
+                tracing::info!(target:"Help","Drag: rotate view    Wheel: zoom    Enter: select search result    Up/Down: command history");
+                tracing::info!(target:"Help","Commands: camera align, viewmode lit, viewmode unlit, viewmode lightingonly, show grid, show meshedges, select none");
+            }
+            Action::SelectNone => self.select_actor(None),
+            Action::NextActor | Action::PreviousActor => {
+                let rows: Vec<_> = self
+                    .outliner()
+                    .rows()
+                    .iter()
+                    .filter_map(|r| match r.item {
+                        scene_outliner::Item::Actor(i) => Some(i),
+                        _ => None,
+                    })
+                    .collect();
+                if !rows.is_empty() {
+                    let current = rows.iter().position(|&i| Some(i) == self.selected);
+                    let next = if action == Action::NextActor {
+                        current.map_or(0, |i| (i + 1) % rows.len())
+                    } else {
+                        current.map_or(rows.len() - 1, |i| (i + rows.len() - 1) % rows.len())
+                    };
+                    self.select_actor(Some(rows[next]));
+                }
+            }
+            Action::Branch(item) => {
+                self.hierarchy.toggle(item);
+                self.scroll = self
+                    .scroll
+                    .min(self.outliner().rows().len().saturating_sub(1));
+            }
+            Action::BranchVisibility(item) => {
+                self.hierarchy.toggle_visibility(item, &mut self.world)
             }
             Action::Collapse => self.collapsed = !self.collapsed,
             Action::DrawableOnly => {
@@ -789,14 +858,14 @@ impl SLevelEditor {
         let g = self.layout.geometry(width, height);
         let rect = g.viewport;
         self.camera.paint(&mut ui, rect, &self.world, self.selected);
+        self.paint_sprites(&mut ui, rect);
         self.toolbar(&mut ui, width, rect.max.x + 4);
         for (i, &r) in g.wells.iter().enumerate() {
             match self.layout.tabs.active(i) {
                 Some(Panel::Outliner) => self.outliner().paint(
                     &mut ui,
                     r,
-                    Action::Select,
-                    Action::Toggle,
+                    [Action::Select, Action::Toggle],
                     Action::OutlinerScroll,
                     [
                         Action::OutlinerSearch,
@@ -804,6 +873,7 @@ impl SLevelEditor {
                         Action::Collapse,
                         Action::DrawableOnly,
                     ],
+                    [Action::Branch, Action::BranchVisibility],
                 ),
                 Some(Panel::Details) if self.material.is_some() => {
                     if let Some(editor) = &self.material {
@@ -912,11 +982,9 @@ impl SLevelEditor {
             ["viewmode", "lightingonly"] => Action::ViewMode(EViewModeIndex::LightingOnly),
             ["show", "grid"] => Action::Grid,
             ["show", "meshedges"] => Action::MeshEdges,
-            ["select", "none"] => {
-                self.select_actor(None);
-                tracing::info!(target:"Cmd","{command}");
-                return;
-            }
+            ["select", "none"] => Action::SelectNone,
+            ["help"] => Action::Shortcuts,
+            ["stat", "platform"] => Action::PlatformInfo,
             ["camera", "align"] if self.selected.is_some() => Action::FrameSelection,
             _ => {
                 self.status_bar.log.open = true;

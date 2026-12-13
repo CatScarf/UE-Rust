@@ -1,17 +1,33 @@
 use super::ELevelViewportType;
 use super::{Action, Canvas, Panel, SLevelEditor};
 use slate::{BACKGROUND, FG, Icon, PANEL, RECESSED};
+use slate_core::FText;
 use slate_core::Rect;
 use slate_core::style::FStyleColors as Style;
 use ue_engine::{EViewModeIndex as Mode, mesh::EMeshView};
 
-const MENUS: [(&str, i32); 6] = [
-    ("File", 48),
-    ("Edit", 97),
-    ("Window", 147),
-    ("Tools", 222),
-    ("Build", 281),
-    ("Select", 335),
+const MENUS: [(usize, &str, i32, &str, &str); 9] = [
+    (0, "File", 48, "MainMenu", "FileMenu"),
+    (1, "Edit", 97, "MainMenu", "EditMenu"),
+    (2, "Window", 147, "MainMenu", "WindowMenu"),
+    (3, "Tools", 222, "MainMenu", "ToolsMenu"),
+    (4, "Build", 281, "LevelEditorMenu", "BuildMenu"),
+    (
+        12,
+        "Platforms",
+        335,
+        "FTurnkeySupportModule",
+        "PlatformMenu",
+    ),
+    (5, "Select", 416, "LevelEditorMenu", "SelectMenu"),
+    (
+        13,
+        "Actor",
+        479,
+        "LevelViewportContextMenu",
+        "ActorContextMenuTitle",
+    ),
+    (14, "Help", 535, "MainMenu", "HelpMenu"),
 ];
 
 impl SLevelEditor {
@@ -22,13 +38,17 @@ impl SLevelEditor {
             .rounded(Rect::new(7, 7, 41, 41), Style::FOREGROUND, 17);
         ui.draw.rounded(Rect::new(9, 9, 39, 39), Style::INPUT, 15);
         ui.draw.text(17, 31, "R", 22, 0xf1f1f1);
-        for (i, (label, x)) in MENUS.iter().enumerate() {
-            let end = MENUS.get(i + 1).map_or(*x + 64, |(_, v)| *v);
+        for (i, &(id, source, x, ns, key)) in MENUS.iter().enumerate() {
+            let label = FText::localized(ns, key, source);
+            let end = MENUS.get(i + 1).map_or(x + 54, |v| v.2);
+            if end > w - 120 {
+                break;
+            }
             ui.button(
-                Rect::new(*x, 0, end, 25),
+                Rect::new(x, 0, end, 25),
                 label,
-                Action::Menu(i),
-                self.menu == Some(i),
+                Action::Menu(id),
+                self.menu == Some(id),
             );
         }
         let name = self.project.as_deref().unwrap_or("UE-Rust");
@@ -125,7 +145,7 @@ impl SLevelEditor {
             ui.tool(
                 preview,
                 Icon::Play,
-                "Preview",
+                FText::localized("UnrealEd", "Preview", "Preview"),
                 Action::Preview,
                 false,
                 false,
@@ -135,7 +155,7 @@ impl SLevelEditor {
             ui.tool(
                 Rect::new(w - 115, 61, w - 8, 89),
                 Icon::Settings,
-                "Settings",
+                FText::localized("LevelEditorToolBar", "QuickSettingsCombo", "Settings"),
                 Action::Menu(9),
                 self.menu == Some(9),
                 true,
@@ -163,7 +183,18 @@ impl SLevelEditor {
         }
         ui.draw
             .rounded(Rect::new(112, 64, 231, 93), Style::INPUT, 4);
-        command(ui, 112, 119, Icon::Arrow, "Selection", Action::Menu(5));
+        command(
+            ui,
+            112,
+            119,
+            Icon::Arrow,
+            FText::localized(
+                "UICommands.EditorViewportCommands",
+                "SelectMode",
+                "Select Mode",
+            ),
+            Action::Menu(5),
+        );
         command(ui, 251, 46, Icon::Box, "", Action::Menu(11));
         command(ui, 304, 43, Icon::Focus, "", Action::FrameSelection);
         command(ui, 357, 43, Icon::Reset, "", Action::ResetView);
@@ -171,7 +202,14 @@ impl SLevelEditor {
         if w > 645 {
             ui.draw
                 .rounded(Rect::new(498, 64, 636, 93), Style::DROPDOWN, 5);
-            command(ui, 500, 94, Icon::Play, "Preview", Action::Preview);
+            command(
+                ui,
+                500,
+                94,
+                Icon::Play,
+                FText::localized("UnrealEd", "Preview", "Preview"),
+                Action::Preview,
+            );
             command(ui, 595, 39, Icon::Panels, "", Action::Sidebar);
         }
     }
@@ -295,7 +333,7 @@ impl SLevelEditor {
             287,
             85,
             Icon::Eye,
-            "Show",
+            FText::localized("UnrealEdViewportToolbar", "ShowSubmenuLabel", "Show"),
             Action::Menu(8),
             self.menu == Some(8),
         );
@@ -388,8 +426,10 @@ impl SLevelEditor {
             8 => (287, 136),
             10 => (148, 136),
             9 => (ui.draw.bounds.max.x - 215, 90),
-            0..=5 => (MENUS[n].1, 25),
-            _ => return,
+            _ => match MENUS.iter().find(|v| v.0 == n) {
+                Some(v) => (v.2, 25),
+                None => return,
+            },
         };
         let items: &[(&str, Action)] = match n {
             0 => &[("New Level", Action::New), ("Exit", Action::Exit)],
@@ -418,6 +458,20 @@ impl SLevelEditor {
                 ("Switch Bounds", Action::SwitchBounds),
                 ("Simple Collision", Action::Collision),
                 ("Source Mesh", Action::SourceMesh),
+            ],
+            12 => &[
+                ("Platform Information", Action::PlatformInfo),
+                ("Output Log", Action::OutputLog),
+            ],
+            13 => &[
+                ("Previous Actor", Action::PreviousActor),
+                ("Next Actor", Action::NextActor),
+                ("Frame Selected", Action::FrameSelection),
+                ("Select None", Action::SelectNone),
+            ],
+            14 => &[
+                ("Keyboard Shortcuts", Action::Shortcuts),
+                ("Output Log", Action::OutputLog),
             ],
             5 | 7 => &[],
             10 => &[
@@ -459,6 +513,30 @@ impl SLevelEditor {
             5,
         );
         let mut add = |i: usize, label: &str, cmd| {
+            let label = match cmd {
+                Action::Tab(tab) => slate::SDockTab::label(tab).1,
+                Action::ViewMode(mode) => mode.caption(),
+                Action::New => FText::localized("NewLevelDialog", "WindowHeader", "New Level"),
+                Action::Exit => FText::localized("FMainFrameModule", "Exit", "Exit"),
+                Action::Duplicate => {
+                    FText::localized("UICommands.GenericCommands", "Duplicate", "Duplicate")
+                }
+                Action::Remove => {
+                    FText::localized("UICommands.GenericCommands", "Delete", "Delete")
+                }
+                Action::MeshEdges => {
+                    FText::localized("UnrealEdViewportToolbar", "ViewMenuMeshEdges", "Mesh edges")
+                }
+                Action::FrameSelection => FText::localized(
+                    "UICommands.EditorViewportCommands",
+                    "FocusViewportToSelection",
+                    "Frame Selected",
+                ),
+                Action::OutputLog => {
+                    FText::localized("StatusBar", "StatusBar_OutputLogButton", "Output Log")
+                }
+                _ => label,
+            };
             let top = y + 4 + i as i32 * 27;
             ui.button(
                 Rect::new(x + 4, top, x + 201, top + 27),

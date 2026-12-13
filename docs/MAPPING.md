@@ -64,5 +64,10 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/CoreUObject/Public/UObject/Class.h` | Matching Rust stem | UStruct, UClass and FProperty | Static type descriptors and checked field access. |
 | `Runtime/CoreUObject/Public/UObject/ObjectMacros.h` | `Runtime/CoreUObjectMacros/Private/ObjectMacros.rs` | Separate Cargo proc-macro crate | UClass and UStruct derives are compiled only for crates declaring reflected types. |
 | `Runtime/GeometryCore/Public/Spatial/MeshAABBTree3.h` | Matching Rust stem | TMeshAABBTree3 | Spatial median partitions with preorder exits for diagnostic rendering. |
+| `Runtime/Core/Private/Internationalization/{Internationalization,Culture,Text,TextLocalizationManager,TextLocalizationResource}.cpp` | Matching Rust stems | Core localization | System culture resolution, optimized native tables and source-checked FText lookup. |
+| `Runtime/Engine/Private/ActorFolder.cpp` | Matching Rust stem | UActorFolder | Reads scoped external folder records, parent IDs and expansion flags. |
+| `Editor/SceneOutliner/Private/ActorHierarchy.cpp` | Matching Rust stem | FActorHierarchy | Links folder and attachment rows to stable world indices. |
+| `Runtime/RenderAssets/Private/Texture2D.cpp` | Matching Rust stem | UTexture2D | Exposes verified PNG sources for editor sprites through the compressed image carrier. |
+| `Runtime/Engine/Private/Components/BillboardComponent.cpp` | Matching Rust stem | UBillboardComponent | Projects mounted actor sprites for SLevelViewport and rejects occluded pivots. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

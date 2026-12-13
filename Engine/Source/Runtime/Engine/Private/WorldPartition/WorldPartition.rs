@@ -11,6 +11,7 @@ use ue_core::transform::FTransform;
 #[derive(Default)]
 pub struct UWorldPartition {
     pub actors: Vec<FWorldPartitionActorDesc>,
+    pub folders: BTreeMap<Guid, crate::actor_folder::UActorFolder>,
     pub runtime_bounds: bool,
     pub transforms: Vec<FTransform>,
     pub source: Vec<usize>,
@@ -23,7 +24,12 @@ impl UWorldPartition {
             .strip_prefix("/Game/")
             .ok_or_else(|| format!("Invalid game map path {package}"))?;
         let prefix = format!("/Game/__ExternalActors__/{path}/");
-        let mut result = Self::default();
+        let folders = crate::actor_folder::UActorFolder::load(assets, path)
+            .map_err(|e| format!("Map {package} folders failed: {e}"))?;
+        let mut result = Self {
+            folders,
+            ..Self::default()
+        };
         for (i, a) in assets
             .iter()
             .enumerate()

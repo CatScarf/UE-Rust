@@ -1,7 +1,12 @@
+use slate_core::FText;
+#[path = "ActorHierarchy.rs"]
+mod hierarchy;
+pub use hierarchy::{FActorHierarchy, Item, Row};
 use slate::{FG, HEADER, MUTED, PANEL, SCanvas};
 use slate_core::{Point, Rect};
 
 pub struct SSceneOutliner<'a> {
+    pub hierarchy: &'a FActorHierarchy,
     pub world: &'a ue_engine::UWorld,
     pub selected: Option<usize>,
     pub scroll: usize,
@@ -19,25 +24,10 @@ impl SSceneOutliner<'_> {
             .map_or("Box", |p| p.actors[i].class.as_str())
     }
 
-    /// Retain world row indices while matching actor labels and classes.
-    pub fn rows(&self) -> Vec<usize> {
-        let query = self.search.text().to_lowercase();
-        let terms: Vec<_> = query.split_whitespace().collect();
-        self.world
-            .actors
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| {
-                if self.drawable_only && !self.world.has_bounds(i) {
-                    return None;
-                }
-                if terms.is_empty() {
-                    return Some(i);
-                }
-                let text = format!("{} {}", a.label, self.kind(i)).to_lowercase();
-                terms.iter().all(|s| text.contains(s)).then_some(i)
-            })
-            .collect()
+    /// Share the hierarchy and filters with keyboard navigation.
+    pub fn rows(&self) -> Vec<Row> {
+        self.hierarchy
+            .rows(self.world, self.search.text(), self.drawable_only)
     }
 
     /// Draw the visibility control using line segments and a central pupil.
@@ -80,14 +70,19 @@ impl SSceneOutliner<'_> {
         &self,
         ui: &mut SCanvas<A>,
         r: Rect,
-        select: fn(usize) -> A,
-        toggle: fn(usize) -> A,
+        [select, toggle]: [fn(usize) -> A; 2],
         scroll: fn(i32) -> A,
         actions: [A; 4],
+        branch: [fn(Item) -> A; 2],
     ) {
         let (x, y, right, split) = (r.min.x, r.min.y, r.max.x, r.max.y);
         let column = (r.width() / 4).clamp(54, 125);
         let rows = self.rows();
+        let compact = self.world.partition.is_some();
+        let row_height = if compact { 19 } else { 23 };
+        let start_y = y + if compact { 100 } else { 110 };
+        let footer = if compact { 23 } else { 30 };
+        let header = if compact { y + 58 } else { y + 64 };
         ui.draw.set_clip(r);
         ui.draw.fill(r, PANEL);
         ui.button(
@@ -100,94 +95,200 @@ impl SSceneOutliner<'_> {
             ui,
             Rect::new(x + 47, y + 33, right - 7, y + 58),
             if r.width() < 320 {
-                "Search..."
+                FText::localized("SSceneOutliner", "FilterSearch", "Search...")
             } else {
                 "Search Outliner"
             },
             actions[0],
             actions[1],
         );
-        ui.draw.fill(Rect::new(x, y + 64, right, y + 88), HEADER);
-        Self::eye(ui, x + 16, y + 76, true);
-        ui.draw.text(x + 42, y + 81, "Item Label", 13, FG);
-        ui.draw.text(right - column + 8, y + 81, "Type", 13, FG);
+        ui.draw
+            .fill(Rect::new(x, header, right, start_y - row_height), HEADER);
+        Self::eye(ui, x + 16, header + 11, true);
+        ui.draw.text(
+            x + 42,
+            header + 16,
+            FText::localized(
+                "SceneOutlinerPublicTypes",
+                "ItemLabelColumnName",
+                "Item Label",
+            ),
+            13,
+            FG,
+        );
+        ui.draw.text(
+            right - column + 8,
+            header + 16,
+            FText::localized("SceneOutlinerPublicTypes", "TypeColumnName", "Type"),
+            13,
+            FG,
+        );
         for sx in [x + 32, right - column] {
             ui.draw
-                .fill(Rect::new(sx, y + 66, sx + 1, y + 86), 0x414141);
+                .fill(Rect::new(sx, header + 2, sx + 1, header + 20), 0x414141);
         }
         let title = self.world.map_name.as_deref().unwrap_or("Untitled");
         let marker = if self.collapsed { "▸" } else { "▾" };
-        ui.button(
-            Rect::new(x + 27, y + 88, right, y + 110),
-            &format!("{marker}    {title} (Editor)"),
-            actions[2],
-            false,
+        let root = Rect::new(x + 27, start_y - row_height, right, start_y);
+        ui.hit(root, actions[2]);
+        if root.contains(ui.pointer) {
+            ui.draw.fill(root, 0x363636);
+        }
+        ui.draw.text(x + 33, start_y - 5, marker, 13, FG);
+        ui.icon(x + 56, start_y - row_height / 2, slate::Icon::Map, 0xd49b40);
+        ui.draw.text(
+            x + 68,
+            start_y - 5,
+            format!(
+                "{title} {}",
+                FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
+            ),
+            13,
+            FG,
         );
-        let capacity = ((r.height() - 140) / 23).max(0) as usize;
+        let capacity = ((split - footer - start_y) / row_height).max(0) as usize;
         let start = self.scroll.min(rows.len().saturating_sub(capacity));
-        ui.draw.set_clip(Rect::new(x, y + 110, right, split - 30));
-        for (row, &i) in rows
+        let clip = Rect::new(x, start_y, right, split - footer);
+        ui.draw.set_clip(clip);
+        for (row, entry) in rows
             .iter()
             .skip(start)
             .take(if self.collapsed { 0 } else { capacity })
             .enumerate()
         {
-            let a = &self.world.actors[i];
-            let top = y + 110 + row as i32 * 23;
-            let body = Rect::new(x, top, right, top + 23);
-            let selected = Some(i) == self.selected;
+            let top = start_y + row as i32 * row_height;
+            let mid = top + row_height / 2;
+            let bottom = top + row_height;
+            let body = Rect::new(x, top, right, bottom);
+            let selected = matches!(entry.item,Item::Actor(i) if Some(i)==self.selected);
             if selected || body.contains(ui.pointer) {
                 ui.draw
                     .fill(body, if selected { slate::ACCENT } else { 0x393939 });
             }
-            ui.hit(body, select(i));
-            if self.world.has_bounds(i) {
-                ui.hit(Rect::new(x, top, x + 32, top + 23), toggle(i));
-                Self::eye(ui, x + 16, top + 11, a.visible);
+            let indent = x + if compact { 70 } else { 58 } + entry.depth.min(12) * 14;
+            let icon = indent.min(right - column - 22).max(x + 49);
+            let (label, kind, visibility) = match entry.item {
+                Item::Actor(i) => {
+                    let actor = &self.world.actors[i];
+                    ui.hit(body, select(i));
+                    let kind = self.kind(i);
+                    if matches!(kind, "StaticMeshActor" | "Box") {
+                        Self::cube(ui, icon, mid);
+                    } else if kind.ends_with("Light") {
+                        ui.icon(icon, mid, slate::Icon::Light, 0xf3c655);
+                    } else {
+                        ui.draw.text(icon - 6, mid + 5, "◆", 12, 0x76a4cc);
+                    }
+                    (
+                        actor.label.as_str(),
+                        kind,
+                        self.world
+                            .has_bounds(i)
+                            .then_some((actor.visible, toggle(i))),
+                    )
+                }
+                Item::Folder(guid) => {
+                    let Some(folder) = self
+                        .world
+                        .partition
+                        .as_ref()
+                        .and_then(|p| p.folders.get(&guid))
+                    else {
+                        continue;
+                    };
+                    ui.hit(body, branch[0](entry.item));
+                    ui.icon(
+                        icon,
+                        mid,
+                        slate::Icon::Folder,
+                        if entry.open { 0xdca95a } else { 0xb98945 },
+                    );
+                    let mut actors = self
+                        .hierarchy
+                        .descendants(entry.item)
+                        .into_iter()
+                        .filter(|&i| self.world.has_bounds(i))
+                        .peekable();
+                    let visible = actors.peek().is_some().then(|| {
+                        (
+                            actors.any(|i| self.world.actors[i].visible),
+                            branch[1](entry.item),
+                        )
+                    });
+                    (folder.label.as_str(), "", visible)
+                }
+            };
+            if let Some((shown, action)) = visibility {
+                ui.hit(Rect::new(x, top, x + 32, bottom), action);
+                Self::eye(ui, x + 16, mid, shown);
             }
-            let kind = self.kind(i);
-            if matches!(kind, "StaticMeshActor" | "Box") {
-                Self::cube(ui, x + 58, top + 11);
-            } else {
-                ui.draw.text(x + 52, top + 16, "◆", 12, 0x76a4cc);
+            if entry.branch {
+                ui.hit(
+                    Rect::new(icon - 26, top, icon - 8, bottom),
+                    branch[0](entry.item),
+                );
+                ui.draw.text(
+                    icon - 22,
+                    mid + 5,
+                    if entry.open { "▾" } else { "▸" },
+                    13,
+                    FG,
+                );
             }
             ui.draw
-                .set_clip(Rect::new(x + 70, top, right - column, top + 23));
+                .set_clip(Rect::new(icon + 10, top, right - column, bottom));
             ui.draw.text(
-                x + 72,
-                top + 16,
-                &a.label,
-                14,
-                if selected { 0xffffff } else { FG },
-            );
-            ui.draw
-                .set_clip(Rect::new(right - column + 1, top, right, top + 23));
-            ui.draw.text(
-                right - column + 8,
-                top + 16,
-                kind,
+                icon + 12,
+                mid + 5,
+                label,
                 13,
                 if selected { 0xffffff } else { FG },
             );
-            ui.draw.set_clip(Rect::new(x, y + 110, right, split - 30));
+            ui.draw
+                .set_clip(Rect::new(right - column + 1, top, right, bottom));
+            ui.draw.text(
+                right - column + 8,
+                mid + 5,
+                kind,
+                13,
+                if selected { 0xffffff } else { MUTED },
+            );
+            ui.draw.set_clip(clip);
         }
         ui.draw.set_clip(r);
         let total = self.world.actors.len();
+        let ns = "SceneOutliner_ActorBrowsingMode";
         let caption = if self.search.text().is_empty() && !self.drawable_only {
-            let visible = self.world.actors.iter().filter(|a| a.visible).count();
-            format!("{total} actors ({visible} visible)")
+            if self.selected.is_some() {
+                FText::localized(
+                    ns,
+                    "ShowingAllActorsSelectedFmt",
+                    "{0} actors ({1} selected)",
+                )
+                .replace("{0}", &total.to_string())
+                .replace("{1}", "1")
+            } else {
+                FText::localized(ns, "ShowingAllActorsFmt", "{0} actors")
+                    .replace("{0}", &total.to_string())
+            }
         } else {
-            format!("Showing {} of {total} actors", rows.len())
+            let shown = rows
+                .iter()
+                .filter(|row| matches!(row.item, Item::Actor(_)))
+                .count();
+            FText::localized(ns, "ShowingOnlySomeActorsFmt", "Showing {0} of {1} actors")
+                .replace("{0}", &shown.to_string())
+                .replace("{1}", &total.to_string())
         };
-        ui.draw.text(x + 10, split - 11, caption, 13, MUTED);
+        ui.draw.text(x + 10, split - 8, caption, 13, MUTED);
         ui.button(
-            Rect::new(right - 67, split - 29, right - 35, split - 3),
+            Rect::new(right - 62, split - footer, right - 33, split - 1),
             "▲",
             scroll(-1),
             false,
         );
         ui.button(
-            Rect::new(right - 35, split - 29, right, split - 3),
+            Rect::new(right - 32, split - footer, right, split - 1),
             "▼",
             scroll(1),
             false,

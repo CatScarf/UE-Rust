@@ -185,6 +185,11 @@ impl FSceneView {
 
     /// Pick the closest visible actor through a physical pixel center.
     pub fn pick(&self, world: &UWorld, point: FIntPoint) -> Option<usize> {
+        self.trace(world, point).map(|(i, _)| i)
+    }
+
+    /// Return the row and forward depth of the closest visible surface.
+    pub fn trace(&self, world: &UWorld, point: FIntPoint) -> Option<(usize, f32)> {
         if !self.rect.contains(point) {
             return None;
         }
@@ -217,8 +222,7 @@ impl FSceneView {
                         .min_by(f32::total_cmp)
                         .map(|t| (i, t))
                 })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(i, _)| i);
+                .min_by(|a, b| a.1.total_cmp(&b.1));
         }
         world
             .actors
@@ -227,6 +231,5 @@ impl FSceneView {
             .filter(|(_, a)| a.visible)
             .filter_map(|(i, a)| Self::distance(origin, a, ray).map(|t| (i, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
     }
 }

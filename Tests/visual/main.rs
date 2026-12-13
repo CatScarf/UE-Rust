@@ -10,6 +10,7 @@ fn main() -> Result<(), String> {
     if render_core::global::FGlobalShader::external_root().is_some() {
         external_clear().map_err(|e| format!("Upstream visibility clear: {e}"))?;
     }
+    cjk().map_err(|e| format!("CJK glyphs failed: {e}"))?;
     dpi().map_err(|e| format!("DPI validation failed: {e}"))?;
     let a = vec![0; (visual::WIDTH * visual::HEIGHT * 3) as usize];
     let mut b = a.clone();
@@ -178,6 +179,30 @@ fn dpi() -> Result<(), String> {
                 &color,
                 "DPI {density} x={x}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// Check representative glyph coverage and advance widths on the native Chinese desktop.
+fn cjk() -> Result<(), String> {
+    let culture = ue_core::internationalization::FCulture::system()
+        .map_err(|e| format!("Visual locale query failed: {e}"))?;
+    if !culture.name.starts_with("zh") {
+        return Ok(());
+    }
+    for size in [13, 19, 24] {
+        let glyph = |ch| {
+            slate_core::font::rasterize(ch, size)
+                .map_err(|e| format!("Glyph {ch} at {size} failed: {e}"))
+        };
+        let first = glyph('\u{6587}').map_err(|e| format!("Initial ideograph failed: {e}"))?;
+        let second = glyph('\u{4ef6}').map_err(|e| format!("Second ideograph failed: {e}"))?;
+        assert_ne!(first.mask, second.mask);
+        for g in [first, second] {
+            assert!(g.mask.iter().any(|&v| v != 0));
+            assert!(g.advance >= i32::from(size) - 2 && g.advance <= i32::from(size) + 2);
+            assert!(g.top > 0 && g.top <= i32::from(size) + 1);
         }
     }
     Ok(())

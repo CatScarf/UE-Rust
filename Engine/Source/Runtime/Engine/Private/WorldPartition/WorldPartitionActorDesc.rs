@@ -64,6 +64,7 @@ pub struct FWorldPartitionActorDesc {
     pub runtime: Option<FWorldPartitionRelativeBounds>,
     pub editor: Option<FWorldPartitionRelativeBounds>,
     pub parent: Guid,
+    pub folder: Guid,
     pub absolute: [bool; 3],
 }
 
@@ -102,6 +103,7 @@ impl FWorldPartitionActorDesc {
             .unwrap_or_else(|| object.to_string());
         let (parent, absolute) = FActorDescArchive::parent(&mut ar, version)
             .map_err(|e| format!("Attachment failed: {e}"))?;
+        let folder = ar.guid().map_err(|e| format!("Actor folder failed: {e}"))?;
         Ok(Self {
             guid,
             class,
@@ -111,6 +113,7 @@ impl FWorldPartitionActorDesc {
             editor,
             parent,
             absolute,
+            folder,
         })
     }
 }

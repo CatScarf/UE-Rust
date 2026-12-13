@@ -8,6 +8,8 @@ pub mod compressed;
 pub mod config;
 #[path = "IntPoint.rs"]
 mod int_point;
+#[path = "../../Private/Internationalization/Internationalization.rs"]
+pub mod internationalization;
 #[path = "../../Private/Misc/Paths.rs"]
 pub mod paths;
 #[path = "../../Private/Misc/ObjectThumbnail.rs"]

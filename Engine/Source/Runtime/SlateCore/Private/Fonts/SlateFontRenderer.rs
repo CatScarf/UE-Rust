@@ -65,10 +65,10 @@ fn outline(dc: HDC, ch: char) -> Result<Glyph, String> {
 
 /// Rasterize one desktop glyph without retaining native handles between frames.
 pub fn rasterize(ch: char, size: u16) -> Result<Glyph, String> {
-    let name = if ch as u32 >= 0x2190 {
-        w!("Segoe UI Symbol")
-    } else {
-        w!("Segoe UI")
+    let name = match ch as u32 {
+        0x2e80..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef => w!("Microsoft YaHei UI"),
+        0x2190.. => w!("Segoe UI Symbol"),
+        _ => w!("Segoe UI"),
     };
     #[allow(unsafe_code)]
     // SAFETY: The memory DC is thread-local and each font name is static UTF-16.

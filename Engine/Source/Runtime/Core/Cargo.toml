@@ -16,5 +16,8 @@ doctest = false
 oodle-data-compression = { path = "../OodleDataCompression" }
 blake3 = { version = "1", features = ["pure"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Win32_Globalization"] }
+
 [lints]
 workspace = true

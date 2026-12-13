@@ -26,7 +26,7 @@ impl ELevelViewportType {
 
     /// Name the current camera in the viewport switcher.
     pub fn caption(self) -> &'static str {
-        match self {
+        let label = match self {
             Self::Perspective => "Perspective",
             Self::Top => "Top",
             Self::Bottom => "Bottom",
@@ -34,7 +34,8 @@ impl ELevelViewportType {
             Self::Right => "Right",
             Self::Front => "Front",
             Self::Back => "Back",
-        }
+        };
+        slate_core::FText::localized("UICommands.EditorViewportCommands", label, label)
     }
 
     /// Return screen right, screen up and view direction for an orthographic viewport.
@@ -175,5 +176,74 @@ impl Camera {
             );
         }
         ui.draw.set_clip(ui.draw.bounds);
+    }
+}
+
+impl super::SLevelEditor {
+    /// Load one verified external texture per sprite type and share it across the map.
+    pub(super) fn load_sprites(
+        &self,
+        world: &UWorld,
+    ) -> Vec<ue_engine::billboard::UBillboardComponent> {
+        use ue_engine::billboard::UBillboardComponent;
+        let mut result = Vec::new();
+        let (Some(partition), Some(mounts)) = (&world.partition, &self.mounts) else {
+            return result;
+        };
+        let mut cache = std::collections::BTreeMap::new();
+        for (owner, actor) in partition.actors.iter().enumerate() {
+            let Some((key, scale)) = UBillboardComponent::resource(&actor.class) else {
+                continue;
+            };
+            let sprite = cache.entry(key).or_insert_with(|| {
+                let load = || -> Result<_, String> {
+                    let path = mounts
+                        .resolve(key)
+                        .map_err(|e| format!("Sprite mount failed: {e}"))?
+                        .ok_or("No editor texture mount")?;
+                    let bytes = std::fs::read(&path)
+                        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+                    ue_engine::materials::texture::UTexture2D::source_png(&bytes)
+                        .map(std::sync::Arc::new)
+                        .map_err(|e| format!("Texture failed: {e}"))
+                };
+                match load() {
+                    Ok(image) => Some(image),
+                    Err(e) => {
+                        tracing::warn!(key,reason=%e,"Skipping unavailable editor sprite");
+                        None
+                    }
+                }
+            });
+            if let Some(sprite) = sprite {
+                result.push(UBillboardComponent {
+                    owner,
+                    sprite: sprite.clone(),
+                    scale,
+                });
+            }
+        }
+        tracing::info!(count = result.len(), "Loaded editor billboards");
+        result
+    }
+
+    /// Paint distant sprites first so the closest actor owns overlapping hit regions.
+    pub(super) fn paint_sprites(&self, ui: &mut Canvas, rect: Rect) {
+        let view = self.camera.view(rect, self.selected);
+        let mut visible: Vec<_> = self
+            .sprites
+            .iter()
+            .filter_map(|s| s.project(&view, &self.world).map(|(z, r)| (z, r, s)))
+            .collect();
+        visible.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let saved = ui.draw.clip;
+        ui.draw.set_clip(rect);
+        for (_, r, s) in visible {
+            ui.draw.image(r, s.sprite.clone());
+            let mut area = r;
+            area.clip(rect);
+            ui.hit(area, Action::Select(s.owner));
+        }
+        ui.draw.set_clip(saved);
     }
 }

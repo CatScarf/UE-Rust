@@ -1,3 +1,4 @@
+use slate_core::FText;
 use slate_core::Rect;
 use std::{collections::VecDeque, io, sync::mpsc};
 
@@ -143,10 +144,16 @@ impl SOutputLog {
         ui.draw.fill(r, slate::RECESSED);
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
         ui.draw.fill(Rect::new(x, y, right, y + 28), slate::PANEL);
-        ui.draw.text(x + 13, y + 19, "Output Log", 14, slate::FG);
+        ui.draw.text(
+            x + 13,
+            y + 19,
+            FText::localized("StatusBar", "StatusBar_OutputLogButton", "Output Log"),
+            14,
+            slate::FG,
+        );
         ui.button(
             Rect::new(right - 110, y, right - 35, y + 28),
-            "Clear",
+            FText::localized("OutputLog", "ClearLogLabel", "Clear Log"),
             clear,
             false,
         );

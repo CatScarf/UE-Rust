@@ -1,5 +1,7 @@
 #[path = "../../Public/Materials/MaterialParameters.rs"]
 mod parameters;
+#[path = "../Texture2D.rs"]
+pub mod texture;
 use core_uobject::{package::FPackage, property::FPropertyTag};
 pub use parameters::{FMaterialParameterInfo, FMaterialParameterValue};
 

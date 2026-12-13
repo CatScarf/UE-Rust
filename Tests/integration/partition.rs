@@ -30,6 +30,11 @@ fn string(bytes: &mut Vec<u8>, s: &str) {
 
 /// Construct a versioned actor record with a nonzero pivot offset and optional parent.
 fn descriptor(id: u32, parent: u32) -> String {
+    description(id, parent, 0)
+}
+
+/// Encode an actor with the persistent folder identifier after the transform flags.
+fn description(id: u32, parent: u32, folder: u32) -> String {
     let mut data = Vec::new();
     for value in [
         4u32, 0x697dd581, 0xe64f41ab, 0xaa4a51ec, 0xbeb7b628, 88, 0xd89b5e42, 0x24bd4d46,
@@ -56,6 +61,8 @@ fn descriptor(id: u32, parent: u32) -> String {
     string(&mut data, "None");
     data.extend(parent.to_le_bytes());
     data.extend([0; 12]);
+    data.extend(folder.to_le_bytes());
+    data.extend([0; 12]);
     encode(&data)
 }
 
@@ -76,6 +83,7 @@ fn asset(path: &str, class: &str) -> FAssetData {
 
 /// Check hierarchy composition, failed references and editor state restoration.
 pub fn run() -> Result<(), String> {
+    folders().map_err(|e| format!("Folder tree failed: {e}"))?;
     let read = |id, parent| FWorldPartitionActorDesc::decode(&descriptor(id, parent), "Box");
     let mut list = vec![read(2, 1).map_err(|e| format!("Child failed: {e}"))?];
     assert!(UWorldPartition::resolve(&list).is_err());
@@ -119,6 +127,37 @@ pub fn run() -> Result<(), String> {
     editor.execute(Action::SwitchBounds);
     assert_eq!(editor.world.actors[0].location, [100., 200., 60.]);
     editor.execute(Action::SwitchBounds);
+    let sprite = ue_engine::billboard::UBillboardComponent {
+        owner: 0,
+        scale: 0.5,
+        sprite: std::sync::Arc::new(ue_core::thumbnail::FObjectThumbnail {
+            width: 128,
+            height: 128,
+            jpeg: false,
+            compressed: Vec::new(),
+        }),
+    };
+    let mut probe = editor.view(1920, 1080);
+    probe.perspective(
+        ue_engine::FLevelViewportInfo {
+            cam_position: [-100., 200., 60.],
+            cam_rotation: [-0.3_f32.atan().to_degrees(), 0., 0.],
+        },
+        1.,
+    );
+    assert!(sprite.project(&probe, &editor.world).is_none());
+    editor.execute(Action::Toggle(0));
+    let (_, rect) = sprite
+        .project(&probe, &editor.world)
+        .ok_or("Billboard not revealed after hiding occluder")?;
+    assert!(
+        rect.contains(
+            probe
+                .project([100., 200., 0.])
+                .ok_or("Sprite pivot behind view")?
+        )
+    );
+    editor.execute(Action::Toggle(0));
     editor.execute(Action::Select(0));
     editor.execute(Action::FrameSelection);
     let view = editor.view(1920, 1080);
@@ -188,5 +227,91 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     editor.execute(Action::Collision);
     assert!(editor.world.geometry.is_none());
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
+    Ok(())
+}
+/// Build a nested actor folder tag set with an independently configurable parent.
+fn folder(id: u32, parent: u32, expanded: bool) -> FAssetData {
+    let mut a = asset(
+        &format!("/Game/__ExternalObjects__/Demo/Q/{id}"),
+        "ActorFolder",
+    );
+    a.records.push(FAssetDataTagMap {
+        object_path: format!("Folder{id}"),
+        class_path: "/Script/Engine.ActorFolder".into(),
+        tags: [
+            ("FolderGuid".into(), format!("{id:08X}{:024X}", 0)),
+            ("ParentFolderGuid".into(), format!("{parent:08X}{:024X}", 0)),
+            ("FolderLabel".into(), format!("Folder{id}")),
+            (
+                "FolderInitiallyExpanded".into(),
+                u8::from(expanded).to_string(),
+            ),
+            ("FolderIsDeleted".into(), "0".into()),
+        ]
+        .into(),
+    });
+    a
+}
+
+/// Exercise native folder metadata, collapsed branches, filtering and descendant visibility.
+fn folders() -> Result<(), String> {
+    use ue_core::FIntPoint as Point;
+    assert!(
+        UWorldPartition::load(&[folder(1, 2, true), folder(2, 1, false)], "/Game/Demo").is_err()
+    );
+    assert!(
+        UWorldPartition::load(&[folder(1, 0, true), folder(1, 0, false)], "/Game/Demo").is_err()
+    );
+    let mut a = asset("/Game/__ExternalActors__/Demo/A/One", "StaticMeshActor");
+    a.records.push(FAssetDataTagMap {
+        object_path: "/Game/Demo.Demo:PersistentLevel.TestCube".into(),
+        class_path: "/Script/Engine.StaticMeshActor".into(),
+        tags: [("ActorMetaData".into(), description(9, 0, 2))].into(),
+    });
+    let mut editor = SLevelEditor::new("Test".into());
+    editor.set_content(
+        "Demo".into(),
+        FAssetRegistry {
+            assets: vec![
+                asset("/Game/Demo", "World"),
+                a,
+                folder(2, 1, true),
+                folder(1, 0, false),
+            ],
+            errors: vec![],
+        },
+        None,
+    );
+    editor.execute(Action::Asset(0));
+    let rect = editor
+        .panel(1920, 1080, level_editor::Panel::Outliner)
+        .ok_or("Missing folder panel")?;
+    let hit = |e: &SLevelEditor, x, row| {
+        let p = Point {
+            x: rect.min.x + x,
+            y: rect.min.y + 109 + 19 * row,
+        };
+        e.paint(1920, 1080, p).at(p)
+    };
+    assert!(hit(&editor, 120, 2).is_none());
+    let open = hit(&editor, 120, 0).ok_or("Missing folder toggle")?;
+    assert!(matches!(open, Action::Branch(_)));
+    editor.execute(open);
+    assert!(hit(&editor, 120, 2) == Some(Action::Select(0)));
+    let visibility = hit(&editor, 16, 0).ok_or("Missing folder eye")?;
+    editor.execute(visibility);
+    assert!(!editor.world.actors[0].visible);
+    editor.execute(visibility);
+    assert!(editor.world.actors[0].visible);
+    editor.execute(open);
+    editor.execute(Action::OutlinerSearch);
+    for ch in "TestCube".chars() {
+        editor.character(ch);
+    }
+    assert!(hit(&editor, 120, 2) == Some(Action::Select(0)));
+    assert!(editor.search_key(13));
+    assert_eq!(editor.selected, Some(0));
+    editor.execute(Action::ClearOutliner);
+    assert!(hit(&editor, 120, 2) == Some(Action::Select(0)));
     Ok(())
 }

@@ -1,4 +1,5 @@
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
+use slate_core::FText;
 use slate_core::Rect;
 use ue_engine::mesh::EMeshView;
 pub struct SDetailsView<'a> {
@@ -195,7 +196,11 @@ impl SDetailsView<'_> {
             ui.draw.text(
                 x + ((r.width() - 195) / 2).max(8),
                 y + 66,
-                "Select an object to view details.",
+                FText::localized(
+                    "SDetailsView",
+                    "NoObjectsSelected",
+                    "Select an object to view details.",
+                ),
                 13,
                 MUTED,
             );

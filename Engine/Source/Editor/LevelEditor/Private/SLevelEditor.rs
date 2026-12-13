@@ -1001,6 +1001,35 @@ impl SLevelEditor {
         }
     }
 
+    /// Consume undo and redo in focused fields even when their history is empty.
+    pub fn restore_text(&mut self, redo: bool) -> bool {
+        if self.status_bar.log.input.focused {
+            if self.status_bar.log.input.restore_edit(redo) {
+                self.suggest_commands();
+            }
+        } else if self.actor_search.input.focused {
+            if self.actor_search.input.restore_edit(redo) {
+                self.scroll = Default::default();
+                self.collapsed = false;
+            }
+        } else if self.detail_search.focused {
+            if self.detail_search.restore_edit(redo) {
+                self.details_changed();
+            }
+        } else if self.paths.search.focused {
+            if self.paths.search.restore_edit(redo) {
+                self.paths.filter_updated();
+            }
+        } else if self.search.focused {
+            if self.search.restore_edit(redo) {
+                self.refilter();
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
         if self.status_bar.log.input.focused {
@@ -1050,14 +1079,14 @@ impl SLevelEditor {
 
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
-        self.search.focused = false;
-        self.paths.search.focused = false;
-        self.detail_search.focused = false;
+        self.search.commit();
+        self.paths.search.commit();
+        self.detail_search.commit();
         if self.actor_search.input.focused {
             self.actor_search.commit();
         }
-        self.actor_search.input.focused = false;
-        self.status_bar.log.input.focused = false;
+        self.actor_search.input.commit();
+        self.status_bar.log.input.commit();
         self.status_bar.log.dismiss();
     }
 
@@ -1111,6 +1140,18 @@ impl SLevelEditor {
     pub fn open_menu(&mut self, n: usize, origin: Option<Rect>) {
         self.execute(Action::Menu(n));
         self.menu_origin = origin;
+    }
+
+    /// Keep an edit transaction alive when clicking the same field again.
+    pub fn editing(&self, action: Action) -> bool {
+        match action {
+            Action::Console => self.status_bar.log.input.focused,
+            Action::Search => self.search.focused,
+            Action::Path(content_browser::PathAction::Search) => self.paths.search.focused,
+            Action::OutlinerSearch => self.actor_search.input.focused,
+            Action::DetailSearch => self.detail_search.focused,
+            _ => false,
+        }
     }
 
     /// Move the insertion point before focus changes invalidate the current text layout.

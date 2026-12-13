@@ -171,6 +171,36 @@ pub fn run() -> Result<(), String> {
         )
     };
     check("stacked splitter", stacked_geometry).map_err(|e| format!("Stacked splitter: {e}"))?;
+    check("local text history", || {
+        let mut input = slate::SSearchBox::default();
+        input.focused = true;
+        input.set_text("A文B");
+        input.key(37);
+        input.edit_key(37, true);
+        assert!(input.insert('字'));
+        assert!(input.restore_edit(false));
+        assert_eq!(input.text(), "A文B");
+        assert!(input.restore_edit(true));
+        assert_eq!(input.text(), "A字B");
+        assert!(input.restore_edit(false));
+        assert!(input.key(46));
+        assert_eq!(input.text(), "AB");
+        assert!(!input.restore_edit(true));
+        assert!(input.restore_edit(false));
+        input.commit();
+        input.focused = true;
+        assert!(!input.restore_edit(false));
+        input.clear();
+        for _ in 0..105 {
+            assert!(input.insert('界'));
+        }
+        for _ in 0..99 {
+            assert!(input.restore_edit(false));
+        }
+        assert!(!input.restore_edit(false));
+        assert_eq!(input.text(), "界".repeat(6));
+    })
+    .map_err(|e| format!("Local text history failed: {e}"))?;
     check("text selection", || {
         let mut field = slate::SSearchBox::default();
         field.focused = true;

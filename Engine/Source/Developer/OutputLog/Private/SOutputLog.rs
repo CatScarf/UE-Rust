@@ -85,10 +85,8 @@ impl SOutputLog {
             .saturating_add_signed(if older { -1 } else { 1 })
             .min(end);
         self.position = (index < end).then_some(index);
-        self.input.clear();
-        for c in self.history.get(index).unwrap_or(&self.draft).chars() {
-            self.input.insert(c);
-        }
+        self.input
+            .set_text(self.history.get(index).unwrap_or(&self.draft));
     }
 
     /// Rebuild completions on edits, prioritizing command prefixes over substring matches.
@@ -209,7 +207,7 @@ impl SOutputLog {
                 return Some(cmd);
             }
             27 => {
-                self.input.focused = false;
+                self.input.commit();
                 self.open = false;
                 self.position = None;
             }

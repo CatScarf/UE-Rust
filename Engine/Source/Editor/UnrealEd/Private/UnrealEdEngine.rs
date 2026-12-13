@@ -429,6 +429,16 @@ impl EditorWindow {
                     self.editor
                         .place_cursor(&self.canvas, action, x, modifiers.shift)
                 });
+                if let Some(action) = text
+                    && self.editor.editing(action)
+                {
+                    window
+                        .capture()
+                        .map_err(|e| format!("Capture text drag: {e}"))?;
+                    self.captured = true;
+                    self.text_grab = Some(action);
+                    return Ok(true);
+                }
                 let popup =
                     pressed.filter(|a| matches!(a, Action::CompleteCommand(_) | Action::Console));
                 self.editor.blur();
@@ -655,7 +665,9 @@ impl EditorWindow {
                     .execute(Action::SetBookmark(key - 48, self.canvas.draw.bounds));
             }
             Event::ControlKey(key @ (89 | 90))
-                if !self.captured && self.axis.is_none() && !self.editor.search_key(key) =>
+                if !self.captured
+                    && self.axis.is_none()
+                    && !self.editor.restore_text(key == 89) =>
             {
                 self.editor.execute(if key == 90 {
                     Action::Undo

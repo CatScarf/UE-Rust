@@ -126,7 +126,19 @@ fn check_field_drag() -> Result<(), String> {
     assert!(editor.place_cursor(&canvas, Action::Console, field.max.x, false));
     assert!(editor.place_cursor(&canvas, Action::Console, field.min.x - 100, true));
     editor.character('测');
+    assert!(editor.restore_text(false));
+    let original = editor.paint(1920, 1080, point);
+    assert!(
+        original
+            .draw
+            .elements
+            .iter()
+            .any(|(_, el)| matches!(el, Draw::Font(_, text, _, _) if text=="stat 中文"))
+    );
+    assert!(editor.restore_text(true));
     let after = editor.paint(1920, 1080, point);
+    editor.blur();
+    assert!(!editor.restore_text(false));
     assert!(
         after
             .draw

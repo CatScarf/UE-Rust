@@ -1,3 +1,5 @@
+#[path = "../Text/SlateEditableTextLayout.rs"]
+mod editable;
 use crate::{ACCENT, FG, HEADER, MUTED, SCanvas};
 use slate_core::Rect;
 
@@ -6,6 +8,7 @@ pub struct SSearchBox {
     value: String,
     cursor: usize,
     anchor: Option<usize>,
+    history: editable::FSlateEditableTextLayout,
     pub focused: bool,
 }
 
@@ -17,6 +20,7 @@ impl SSearchBox {
 
     /// Replace the full expression and position the cursor at the final UTF-8 boundary.
     pub fn set_text(&mut self, text: &str) {
+        self.history = Default::default();
         text.clone_into(&mut self.value);
         self.cursor = text.len();
         self.anchor = None;
@@ -24,6 +28,7 @@ impl SSearchBox {
 
     /// Clear the expression without changing keyboard focus.
     pub fn clear(&mut self) {
+        self.history = Default::default();
         self.value.clear();
         self.anchor = None;
         self.cursor = 0;
@@ -64,6 +69,21 @@ impl SSearchBox {
         }
     }
 
+    /// Release selection and local history when the current edit is committed.
+    pub fn commit(&mut self) {
+        self.history = Default::default();
+        self.focused = false;
+        self.anchor = None;
+    }
+
+    /// Restore a local edit without modifying the editor transaction stack.
+    pub fn restore_edit(&mut self, redo: bool) -> bool {
+        self.focused
+            && self
+                .history
+                .restore(redo, &mut self.value, &mut self.cursor, &mut self.anchor)
+    }
+
     /// Consume the selected bytes in either direction and leave the caret at their start.
     fn delete_selection(&mut self) -> bool {
         let Some(start) = self.anchor.take() else {
@@ -81,6 +101,7 @@ impl SSearchBox {
         if ch.is_control() || !self.focused {
             return false;
         }
+        self.history.push(&self.value, self.cursor, self.anchor);
         self.delete_selection();
         self.value.insert(self.cursor, ch);
         self.cursor += ch.len_utf8();
@@ -97,8 +118,18 @@ impl SSearchBox {
         if !self.focused {
             return false;
         }
-        if matches!(key, 8 | 46) && self.delete_selection() {
-            return true;
+        if matches!(key, 8 | 46) {
+            let selected = self.anchor.is_some_and(|i| i != self.cursor);
+            if !selected
+                && ((key == 8 && self.cursor == 0)
+                    || (key == 46 && self.cursor == self.value.len()))
+            {
+                return false;
+            }
+            self.history.push(&self.value, self.cursor, self.anchor);
+            if self.delete_selection() {
+                return true;
+            }
         }
         if matches!(key, 35..=37 | 39) {
             self.begin_move(extend);
@@ -124,7 +155,7 @@ impl SSearchBox {
             37 => self.cursor = left,
             39 => self.cursor = right,
             27 if !self.value.is_empty() => self.clear(),
-            13 | 27 => self.focused = false,
+            13 | 27 => self.commit(),
             _ => {}
         }
         self.value.len() != old

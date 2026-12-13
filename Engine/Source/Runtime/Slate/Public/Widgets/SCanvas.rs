@@ -3,6 +3,9 @@ mod tools;
 pub use tools::Icon;
 #[path = "../../Private/Widgets/Input/SMenuAnchor.rs"]
 mod menu_anchor;
+#[path = "../../Private/Widgets/SToolTip.rs"]
+mod tooltip;
+pub use tooltip::SToolTip;
 #[path = "../../Private/Framework/MultiBox/SMenuEntryBlock.rs"]
 mod menu_entry;
 pub use menu_anchor::{EMenuPlacement, SMenuAnchor};

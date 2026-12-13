@@ -42,7 +42,15 @@ impl FSlateRHIRenderer {
         for image in &mut self.images {
             image.visible = false;
         }
-        for (clip, element) in &list.elements {
+        let mut backdrop = Vec::new();
+        for (index, (clip, element)) in list.elements.iter().enumerate() {
+            if let Some((first, rect, _)) = list.overlay
+                && first == index
+            {
+                for row in self.overlay_rows(rect) {
+                    backdrop.extend_from_slice(&self.pixels[row]);
+                }
+            }
             self.clip = *clip;
             match element {
                 Draw::Image(r, source, channel) => self
@@ -68,8 +76,34 @@ impl FSlateRHIRenderer {
                 Draw::Triangle(points, c) => self.triangle(*points, *c),
             }
         }
+        if let Some((_, rect, opacity)) = list.overlay
+            && !backdrop.is_empty()
+        {
+            let alpha = u16::from(opacity);
+            let mut source = backdrop.into_iter();
+            for row in self.overlay_rows(rect) {
+                for (dst, base) in self.pixels[row].iter_mut().zip(&mut source) {
+                    *dst = ((u16::from(*dst) * alpha + u16::from(base) * (255 - alpha) + 127) / 255)
+                        as u8;
+                }
+            }
+        }
         self.images.retain(|image| image.visible);
         Ok(&self.pixels)
+    }
+
+    /// Limit transient window compositing to its visible premultiplied BGRA scanlines.
+    fn overlay_rows(&self, rect: Rect) -> impl Iterator<Item = std::ops::Range<usize>> + use<> {
+        let stride = self.stride;
+        let height = self.pixels.len().checked_div(stride).unwrap_or(0) as i32;
+        let mut area = rect;
+        area.clip(Rect::new(0, 0, (stride / 4) as i32, height));
+        (area.min.y..area.max.y)
+            .filter(move |_| area.width() > 0)
+            .map(move |y| {
+                let start = y as usize * stride + area.min.x as usize * 4;
+                start..start + area.width() as usize * 4
+            })
     }
 
     /// Sample along the full gradient axis even when a parent clips the visible region.

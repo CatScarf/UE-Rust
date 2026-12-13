@@ -13,6 +13,7 @@ fn main() -> Result<(), String> {
     }
     scale_preference().map_err(|e| format!("Project scale preference: {e}"))?;
     slate_resources().map_err(|e| format!("Slate resources: {e}"))?;
+    tooltip().map_err(|e| format!("Tooltip composition: {e}"))?;
     cjk().map_err(|e| format!("CJK glyphs failed: {e}"))?;
     dpi().map_err(|e| format!("DPI validation failed: {e}"))?;
     let a = vec![0; (visual::WIDTH * visual::HEIGHT * 3) as usize];
@@ -35,6 +36,43 @@ fn main() -> Result<(), String> {
     docking().map_err(|e| format!("Docking regression: {e}"))?;
     gradient().map_err(|e| format!("Gradient regression: {e}"))?;
     thumbnail().map_err(|e| format!("Thumbnail regression: {e}"))
+}
+
+/// Check delayed single-layer opacity, DPI placement and pointer transparency.
+fn tooltip() -> Result<(), String> {
+    use slate_core::{FSlateLayoutTransform, Point};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let time = |ms| start + Duration::from_millis(ms);
+    let mut tip = None;
+    let target = Some((1u8, "Camera\nSpeed"));
+    slate::SToolTip::update(&mut tip, target, start);
+    slate::SToolTip::update(&mut tip, target, time(100));
+    let active = tip.as_ref().ok_or("Tooltip did not start")?;
+    let mut ui = slate::SCanvas::new(200, 100, Point { x: 199, y: 99 });
+    ui.transform = FSlateLayoutTransform::new(144).map_err(|e| format!("Scale tooltip: {e}"))?;
+    ui.hit(ui.draw.bounds, 1);
+    ui.draw.fill(ui.draw.bounds, 0);
+    active.paint(&mut ui, time(150));
+    assert_eq!(ui.draw.elements.len(), 1);
+    active.paint(&mut ui, time(200));
+    let (_, area, alpha) = ui.draw.overlay.ok_or("Missing half-opacity tooltip")?;
+    assert_eq!(alpha, 128);
+    assert!(area.max.x <= 200 && area.max.y < 99);
+    assert_eq!(ui.at(area.min), Some(1));
+    assert!(active.animating(time(249)));
+    assert!(!active.animating(time(250)));
+    let draw = ui.transform.physical(&mut ui.draw, 300, 150);
+    let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let pixels = renderer
+        .draw(&draw)
+        .map_err(|e| format!("Draw tooltip: {e}"))?;
+    let rect = ui.transform.rect(area);
+    let offset = ((rect.min.y + 3) * 300 + rect.min.x + 3) as usize * 4;
+    assert_eq!(&pixels[offset..offset + 4], &[28, 28, 28, 255]);
+    slate::SToolTip::update(&mut tip, None, time(300));
+    assert!(tip.is_none());
+    Ok(())
 }
 
 /// Verify external faces and every registered Starship image at desktop scale.

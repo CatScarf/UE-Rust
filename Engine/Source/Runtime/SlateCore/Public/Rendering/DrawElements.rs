@@ -87,6 +87,7 @@ pub enum FSlateDrawElement {
 }
 
 pub struct FSlateWindowElementList {
+    pub overlay: Option<(usize, Rect, u8)>,
     pub elements: Vec<(Rect, FSlateDrawElement)>,
     pub bounds: Rect,
     pub clip: Rect,
@@ -117,6 +118,7 @@ impl FSlateWindowElementList {
     pub fn new(width: i32, height: i32) -> Self {
         let bounds = Rect::new(0, 0, width, height);
         Self {
+            overlay: None,
             elements: Vec::new(),
             bounds,
             clip: bounds,

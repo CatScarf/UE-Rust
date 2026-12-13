@@ -28,6 +28,35 @@ const MENUS: [(usize, &str, &str, &str); 9] = [
 ];
 
 impl SLevelEditor {
+    /// Resolve the viewport toolbar's tooltip through the loaded editor culture.
+    pub(super) fn viewport_tip(action: Action) -> Option<&'static str> {
+        let (key, source) = match action {
+            Action::Menu(7) => ("CameraSubmenuTooltip", "Camera options"),
+            Action::Menu(10) => (
+                "ViewModesSubmenuTooltip",
+                "View mode settings for the current viewport.",
+            ),
+            Action::Menu(8) => (
+                "ShowSubmenuTooltip",
+                "Show flags related to the current viewport",
+            ),
+            Action::Menu(25) => (
+                "PerformanceAndScalabilitySubmenuTooltip",
+                "Performance and scalability tools tied to this viewport.",
+            ),
+            Action::Menu(15) => (
+                "CameraSpeedSubMenu_ToolTip",
+                "Set the camera speed.\nShortcut: Hold either mouse button and use the scroll wheel.",
+            ),
+            Action::SpeedReset => (
+                "LowCameraSpeedWarningTooltip",
+                "Camera speed is extremely low. This might cause imperceptible camera movements.\nClick to reset camera speed to its default.",
+            ),
+            _ => return None,
+        };
+        Some(FText::localized("UnrealEdViewportToolbar", key, source))
+    }
+
     const MENU_PADDING: FMargin = FMargin::symmetric(12, 4);
     const APP_PADDING: FMargin = FMargin::symmetric(5, 5);
 

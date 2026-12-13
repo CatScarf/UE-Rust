@@ -247,6 +247,9 @@ impl EditorWindow {
         self.canvas = self
             .editor
             .paint_scaled(width, height, self.pointer, transform);
+        if let Some(tip) = &self.editor.tooltip {
+            tip.paint(&mut self.canvas, start);
+        }
         let draw = transform.physical(&mut self.canvas.draw, w, h);
         let ui = self
             .renderer
@@ -369,10 +372,27 @@ impl EditorWindow {
         }
         let transform = FSlateLayoutTransform::new(window.dpi())
             .map_err(|e| format!("Input layout failed: {e}"))?;
+        if matches!(
+            event,
+            Event::Blur
+                | Event::Button(..)
+                | Event::RightButton(..)
+                | Event::MiddleButton(..)
+                | Event::Wheel(_)
+                | Event::Key(27)
+        ) {
+            self.editor.tooltip = None;
+        }
         match event {
             Event::Paint => {
                 let moving = self.update_flight();
-                let pending = self.editor.tick_menu(std::time::Instant::now());
+                let now = std::time::Instant::now();
+                let pending = self.editor.tick_menu(now)
+                    || self
+                        .editor
+                        .tooltip
+                        .as_ref()
+                        .is_some_and(|tip| tip.animating(now));
                 let keep = self
                     .render(window, options)
                     .map_err(|e| format!("Viewport repaint failed: {e}"))?;

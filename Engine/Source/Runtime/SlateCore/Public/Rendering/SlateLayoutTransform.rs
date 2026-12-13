@@ -96,6 +96,11 @@ impl FSlateLayoutTransform {
     ) -> FSlateWindowElementList {
         let mut out = FSlateWindowElementList::new(w as i32, h as i32);
         std::mem::swap(&mut out.elements, &mut list.elements);
+        out.overlay = list.overlay.take().map(|(index, bounds, alpha)| {
+            let mut rect = self.rect(bounds);
+            rect.clip(out.bounds);
+            (index, rect, alpha)
+        });
         if self.dpi == 96 {
             return out;
         }

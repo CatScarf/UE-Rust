@@ -18,6 +18,7 @@ pub struct FOutlinerActions<A> {
     pub clear: A,
     pub collapse: A,
     pub filter: A,
+    pub settings: A,
     pub label: A,
     pub kind: A,
     pub history: A,
@@ -35,6 +36,7 @@ pub struct SSceneOutliner<'a> {
     pub label_share: f32,
     pub collapsed: bool,
     pub drawable_only: bool,
+    pub selected_only: bool,
 }
 
 impl SSceneOutliner<'_> {
@@ -48,8 +50,18 @@ impl SSceneOutliner<'_> {
 
     /// Share the hierarchy and filters with keyboard navigation.
     pub fn rows(&self) -> Vec<Row> {
-        self.hierarchy
-            .rows(self.world, self.search.text(), self.drawable_only)
+        let selected = |i| self.is_selected(i);
+        self.hierarchy.rows_for(
+            self.world,
+            self.search.text(),
+            self.drawable_only,
+            self.selected_only.then_some(&selected),
+        )
+    }
+
+    /// Include the active actor and earlier members of the same selection.
+    fn is_selected(&self, i: usize) -> bool {
+        self.selected == Some(i) || self.earlier.contains(&i)
     }
 
     /// Select matching actors without selecting their structural ancestors.
@@ -64,6 +76,7 @@ impl SSceneOutliner<'_> {
                 let actor = &self.world.actors[i];
                 let label = format!("{} {}", actor.label, self.kind(i)).to_lowercase();
                 (self.world.visibility(i) != Some(false)
+                    && (!self.selected_only || self.is_selected(i))
                     && (!self.drawable_only || self.world.has_bounds(i))
                     && query.split_whitespace().all(|term| label.contains(term)))
                 .then_some(i)
@@ -208,7 +221,7 @@ impl SSceneOutliner<'_> {
         if extra {
             ui.icon(controls[2].min.x + 12, mid, slate::Icon::NewFolder, MUTED);
             ui.icon(controls[3].min.x + 12, mid, slate::Icon::Settings, FG);
-            ui.hit(controls[3], actions.filter);
+            ui.hit(controls[3], actions.settings);
         }
         self.search.paint_filter(
             ui,
@@ -346,7 +359,7 @@ impl SSceneOutliner<'_> {
             let mid = top + row_height / 2;
             let bottom = top + row_height;
             let body = Rect::new(x, top, right, bottom);
-            let selected = matches!(entry.item,Item::Actor(i) if Some(i)==self.selected || self.earlier.contains(&i));
+            let selected = matches!(entry.item,Item::Actor(i) if self.is_selected(i));
             if selected || body.contains(ui.pointer) {
                 ui.draw
                     .fill(body, if selected { slate::ACCENT } else { 0x393939 });
@@ -445,7 +458,8 @@ impl SSceneOutliner<'_> {
         ui.draw.set_clip(r);
         let total = self.world.actors.len();
         let ns = "SceneOutliner_ActorBrowsingMode";
-        let caption = if self.search.text().is_empty() && !self.drawable_only {
+        let caption = if self.search.text().is_empty() && !self.drawable_only && !self.selected_only
+        {
             if self.selected.is_some() {
                 FText::localized(
                     ns,
@@ -465,7 +479,7 @@ impl SSceneOutliner<'_> {
         } else {
             let shown = rows
                 .iter()
-                .filter(|row| matches!(row.item, Item::Actor(_)))
+                .filter(|row| matches!(row.item, Item::Actor(i) if !self.selected_only || self.is_selected(i)))
                 .count();
             if self.selected.is_some() {
                 FText::localized(

@@ -1253,6 +1253,37 @@ fn sort_outliner() -> Result<(), String> {
         order(&e).map_err(|e| format!("Stable type sort: {e}"))?,
         [small, child, large]
     );
+    let option = |e: &mut SLevelEditor, action| -> Result<(), String> {
+        let settings = Action::Menu(31);
+        let button = canvas(e)
+            .anchor(settings)
+            .ok_or("Missing Outliner settings")?;
+        assert!(canvas(e).at(button.min) == Some(settings));
+        e.execute(settings);
+        let menu = canvas(e);
+        let entry = menu.anchor(action).ok_or("Missing Outliner option")?;
+        assert!(menu.at(entry.min) == Some(action));
+        e.execute(action);
+        Ok(())
+    };
+    option(&mut e, Action::ExpandHierarchy(false)).map_err(|e| format!("Collapse: {e}"))?;
+    assert!(canvas(&e).anchor(Action::Select(small)).is_none());
+    e.execute(Action::Collapse);
+    assert!(canvas(&e).anchor(Action::Select(small)).is_none());
+    option(&mut e, Action::ExpandHierarchy(true)).map_err(|e| format!("Expand: {e}"))?;
+    assert_eq!(
+        order(&e).map_err(|e| format!("Expanded: {e}"))?,
+        [small, child, large]
+    );
+    e.execute(Action::Select(child));
+    option(&mut e, Action::SelectedOnly).map_err(|e| format!("Only selected: {e}"))?;
+    let filtered = canvas(&e);
+    assert!(filtered.anchor(Action::Select(large)).is_none());
+    assert!(filtered.anchor(Action::Select(small)).is_some());
+    assert!(filtered.anchor(Action::Select(child)).is_some());
+    e.execute(Action::SelectNone);
+    assert!(canvas(&e).anchor(Action::Select(child)).is_none());
+    option(&mut e, Action::SelectedOnly).map_err(|e| format!("All actors: {e}"))?;
     let query = |editor: &mut SLevelEditor, s: &str| {
         editor.execute(Action::ClearOutliner);
         for ch in s.chars() {

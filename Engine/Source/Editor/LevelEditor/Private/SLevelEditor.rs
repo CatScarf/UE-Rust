@@ -60,6 +60,8 @@ pub enum Action {
     RecallOutliner(usize),
     Collapse,
     DrawableOnly,
+    SelectedOnly,
+    ExpandHierarchy(bool),
     Tab(Panel),
     Close(Panel),
     Resize(usize),
@@ -208,6 +210,7 @@ pub struct SLevelEditor {
     actor_search: scene_outliner::SFilterSearchBox,
     collapsed: bool,
     drawable_only: bool,
+    selected_only: bool,
 }
 
 impl SLevelEditor {
@@ -267,6 +270,7 @@ impl SLevelEditor {
             actor_search: Default::default(),
             collapsed: false,
             drawable_only: false,
+            selected_only: false,
         }
     }
 
@@ -828,6 +832,7 @@ impl SLevelEditor {
             search: &self.actor_search.input,
             collapsed: self.collapsed,
             drawable_only: self.drawable_only,
+            selected_only: self.selected_only,
         }
     }
 
@@ -1167,6 +1172,15 @@ impl SLevelEditor {
                 self.hierarchy.toggle_visibility(item, &mut self.world)
             }
             Action::Collapse => self.collapsed = !self.collapsed,
+            Action::ExpandHierarchy(expanded) => {
+                self.collapsed = !expanded;
+                self.hierarchy.set_expanded(expanded);
+                self.scroll = Default::default();
+            }
+            Action::SelectedOnly => {
+                self.selected_only = !self.selected_only;
+                self.scroll = Default::default();
+            }
             Action::DrawableOnly => {
                 self.drawable_only = !self.drawable_only;
                 self.scroll = Default::default();
@@ -2131,6 +2145,7 @@ impl SLevelEditor {
                         clear: Action::ClearOutliner,
                         collapse: Action::Collapse,
                         filter: Action::DrawableOnly,
+                        settings: Action::Menu(31),
                         label: Action::SortOutliner(EOutlinerColumn::Label),
                         kind: Action::SortOutliner(EOutlinerColumn::Type),
                         history: Action::OutlinerHistory,

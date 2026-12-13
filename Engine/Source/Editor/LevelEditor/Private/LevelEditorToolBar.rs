@@ -1173,6 +1173,45 @@ impl SLevelEditor {
                 slate::EMenuPlacement::BelowAnchor
             },
         };
+        if n == 31 {
+            let ns = "SSceneOutliner";
+            let hierarchy = [
+                ("ExpandAll", "Expand All", true),
+                ("CollapseAll", "Collapse All", false),
+            ]
+            .into_iter()
+            .map(|(key, label, expanded)| SMenuEntryBlock {
+                label: FText::localized(ns, key, label).to_owned(),
+                kind: Entry::Button,
+                command: Action::ExpandHierarchy(expanded),
+                submenu: None,
+            })
+            .collect();
+            let filters = vec![SMenuEntryBlock {
+                label: FText::localized(
+                    "SceneOutliner_ActorBrowsingMode",
+                    "ToggleShowOnlySelected",
+                    "Only Selected",
+                )
+                .to_owned(),
+                kind: Entry::ToggleButton(self.selected_only),
+                command: Action::SelectedOnly,
+                submenu: None,
+            }];
+            SMenuEntryBlock::popup(
+                ui,
+                anchor,
+                Action::Dismiss,
+                &[
+                    (
+                        FText::localized(ns, "HierarchyHeading", "Hierarchy"),
+                        hierarchy,
+                    ),
+                    (FText::localized(ns, "ShowHeading", "Show"), filters),
+                ],
+            );
+            return;
+        }
         if n == 30 {
             let entries = vec![SMenuEntryBlock {
                 label: FText::localized("DockTabStack", "CollapseTabWell", "Hide Tabs").to_owned(),

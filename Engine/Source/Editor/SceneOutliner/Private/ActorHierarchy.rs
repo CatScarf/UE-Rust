@@ -176,13 +176,30 @@ impl FActorHierarchy {
         }
     }
 
+    /// Apply expansion to every parent, including branches hidden under closed ancestors.
+    pub fn set_expanded(&mut self, expanded: bool) {
+        self.collapsed.clear();
+        if !expanded {
+            self.collapsed
+                .extend(self.children.keys().flatten().copied());
+        }
+    }
+
     /// Keep matching items and the ancestors needed to navigate to them.
-    fn filtered(&self, world: &UWorld, terms: &[&str], drawable: bool) -> BTreeSet<Item> {
+    fn filtered(
+        &self,
+        world: &UWorld,
+        terms: &[&str],
+        drawable: bool,
+        selected: Option<&dyn Fn(usize) -> bool>,
+    ) -> BTreeSet<Item> {
         let mut keep = BTreeSet::new();
         for &item in self.children.values().flatten() {
             let text = match item {
                 Item::Actor(i) => {
-                    if drawable && !world.has_bounds(i) {
+                    if (drawable && !world.has_bounds(i))
+                        || selected.is_some_and(|accept| !accept(i))
+                    {
                         continue;
                     }
                     if terms.is_empty() {
@@ -196,7 +213,7 @@ impl FActorHierarchy {
                     }
                 }
                 Item::Folder(guid) => {
-                    if drawable {
+                    if drawable || selected.is_some() {
                         continue;
                     }
                     let Some(partition) = &world.partition else {
@@ -221,6 +238,17 @@ impl FActorHierarchy {
 
     /// Flatten visible branches iteratively, retaining original world indices after sorting.
     pub fn rows(&self, world: &UWorld, query: &str, drawable: bool) -> Vec<Row> {
+        self.rows_for(world, query, drawable, None)
+    }
+
+    /// Intersect the active actor predicate with the text and geometry filters.
+    pub fn rows_for(
+        &self,
+        world: &UWorld,
+        query: &str,
+        drawable: bool,
+        selected: Option<&dyn Fn(usize) -> bool>,
+    ) -> Vec<Row> {
         let text = query.to_lowercase();
         let terms: Vec<_> = text.split_whitespace().collect();
         if world.partition.is_none() {
@@ -229,7 +257,9 @@ impl FActorHierarchy {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, actor)| {
-                    if drawable && !world.has_bounds(i) {
+                    if (drawable && !world.has_bounds(i))
+                        || selected.is_some_and(|accept| !accept(i))
+                    {
                         return None;
                     }
                     let label = format!("{} Box", actor.label).to_lowercase();
@@ -259,8 +289,8 @@ impl FActorHierarchy {
             }
             return rows;
         }
-        let filter =
-            (!terms.is_empty() || drawable).then(|| self.filtered(world, &terms, drawable));
+        let filter = (!terms.is_empty() || drawable || selected.is_some())
+            .then(|| self.filtered(world, &terms, drawable, selected));
         let allowed = |item: &Item| filter.as_ref().is_none_or(|set| set.contains(item));
         let mut rows = Vec::new();
         let mut stack: Vec<_> = self

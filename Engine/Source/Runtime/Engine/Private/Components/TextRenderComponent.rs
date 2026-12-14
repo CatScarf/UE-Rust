@@ -315,7 +315,24 @@ impl FTextProperties {
     }
 }
 
+pub(crate) struct FTextLayout {
+    pub properties: FTextProperties,
+    font: Arc<UFont>,
+    pub page: usize,
+}
+
+impl FTextLayout {
+    /// Reuse the originating font atlas and paragraph style when a component changes its text.
+    pub(crate) fn geometry(&self, text: &str) -> FMeshDescription {
+        self.properties
+            .layout(&self.font, text)
+            .remove(&self.page)
+            .unwrap_or_default()
+    }
+}
+
 pub(crate) struct FTextBatch {
+    pub layout: FTextLayout,
     pub mesh: FMeshDescription,
     pub path: String,
     pub resource: FMaterialResource,
@@ -331,7 +348,7 @@ struct FTextBinding {
 
 #[derive(Default)]
 pub(crate) struct FTextRenderSceneProxy {
-    fonts: BTreeMap<String, UFont>,
+    fonts: BTreeMap<String, Arc<UFont>>,
     graphs: BTreeMap<String, (Vec<u8>, FPackage)>,
     resources: BTreeMap<FTextBinding, FMaterialResource>,
 }
@@ -369,7 +386,7 @@ impl FTextRenderSceneProxy {
         if !self.fonts.contains_key(font_path) {
             let bytes = Self::load(font_path, resolve).map_err(|e| format!("Load font: {e}"))?;
             let font = UFont::read(&bytes).map_err(|e| format!("Font {font_path}: {e}"))?;
-            self.fonts.insert(font_path.to_owned(), font);
+            self.fonts.insert(font_path.to_owned(), Arc::new(font));
         }
         let font = self.fonts.get(font_path).ok_or("Missing cached font")?;
         if !self.graphs.contains_key(path) {
@@ -411,6 +428,11 @@ impl FTextRenderSceneProxy {
             };
             mesh.materials.push(path.into());
             batches.push(FTextBatch {
+                layout: FTextLayout {
+                    properties: properties.clone(),
+                    font: font.clone(),
+                    page,
+                },
                 mesh,
                 path: path.into(),
                 resource: resource.clone(),

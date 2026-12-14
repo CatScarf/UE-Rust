@@ -32,7 +32,7 @@ fn step(input: &mut UPlayerInput, level: &mut FLevelScriptRuntime<'_>) -> Result
 pub fn run(
     bindings: &FLevelScriptBindings,
     initial: &[ULocalLightComponent],
-    world: &UWorld,
+    world: &mut UWorld,
 ) -> Result<(), String> {
     let mut lights = initial.to_vec();
     let mut runtime = bindings
@@ -84,6 +84,22 @@ pub fn run(
         return Err(format!("Unexpected grab prompt {prompt}"));
     }
     let initial_value = slider_value(&runtime).map_err(|e| format!("Initial slider: {e}"))?;
+    runtime
+        .tick(0.016)
+        .map_err(|e| format!("Tick outside display: {e}"))?;
+    if runtime.material_parameters().contains_key(&197) {
+        return Err("Display active outside trigger".into());
+    }
+    let center = runtime
+        .triggers()
+        .iter()
+        .find(|shape| shape.component == 40)
+        .ok_or("Missing display capsule")?
+        .pose
+        .translation;
+    runtime
+        .update_overlaps(0, center, 40., 100.)
+        .map_err(|e| format!("Enter display: {e}"))?;
     input.input_wheel(1.);
     let calls = step(&mut input, &mut runtime).map_err(|e| format!("Scroll: {e}"))?;
     let wheel = slider_value(&runtime).map_err(|e| format!("Wheel slider: {e}"))?;
@@ -110,6 +126,94 @@ pub fn run(
             "Invalid drag {wheel} -> {dragged}, inactive callbacks {calls}"
         ));
     }
+    check_display(world, &mut runtime, initial, dragged)
+        .map_err(|e| format!("Slider output: {e}"))?;
     eprintln!("Welcome Timeline slider {initial_value} -> {wheel} -> {dragged}");
+    Ok(())
+}
+
+/// Check that the volume gates the actual dynamic material and its rendered number.
+fn check_display(
+    world: &mut UWorld,
+    runtime: &mut FLevelScriptRuntime<'_>,
+    initial: &[ULocalLightComponent],
+    dragged: f64,
+) -> Result<(), String> {
+    let slot = world
+        .partition
+        .as_ref()
+        .and_then(|p| p.persistent_level.as_ref())
+        .and_then(|level| level.actor_exports.iter().position(|&actor| actor == 31))
+        .ok_or("No display actor")?;
+    let before = super::timeline::mesh(world, slot).map_err(|e| format!("Display mesh: {e}"))?;
+    let original = before
+        .component_text("ValueText")
+        .ok_or("No ValueText label")?
+        .to_owned();
+    let count = before.faces().len();
+    let [min, max] = ["SliderMin", "Slider Max"].map(|name| runtime.actor_property(31, name));
+    let (Some(Value::Double(min)), Some(Value::Double(max))) = (min, max) else {
+        return Err(format!("Missing display range {min:?} {max:?}"));
+    };
+    let expected = min + (max - min) * dragged;
+    let Some(Value::Float(value)) = runtime
+        .material_parameters()
+        .get(&197)
+        .and_then(|m| m.get("Value"))
+    else {
+        return Err("Display did not set MID.Value".into());
+    };
+    if (*value as f64 - expected).abs() > 0.00001 {
+        return Err(format!("MID {value} expected {expected}"));
+    }
+    let updates = runtime
+        .publish(world)
+        .map_err(|e| format!("Publish display: {e}"))?;
+    let mesh = super::timeline::mesh(world, slot).map_err(|e| format!("Updated display: {e}"))?;
+    let label = mesh.component_text("ValueText").ok_or("No live text")?;
+    let shown = label
+        .parse::<f64>()
+        .map_err(|e| format!("Read {label}: {e}"))?;
+    if (shown - expected).abs() > 0.000001
+        || mesh.faces().len() + 2 * original.len() != count + 2 * label.len()
+        || updates.updated_sections == 0
+    {
+        return Err(format!(
+            "Display {label} vs {expected}, triangles {count} -> {}, {updates:?}",
+            mesh.faces().len()
+        ));
+    }
+    let revision = mesh.position_revision();
+    eprintln!("Welcome Timeline display {original} -> {label} MID {value} {updates:?}");
+    runtime
+        .clear_overlaps(0)
+        .map_err(|e| format!("Leave display: {e}"))?;
+    if runtime.actor_tick_enabled(31) != Some(false) {
+        return Err("Display still ticking after exit".into());
+    }
+    let repeat = runtime
+        .publish(world)
+        .map_err(|e| format!("Repeat frame: {e}"))?;
+    if repeat.updated_sections != 0
+        || super::timeline::mesh(world, slot)
+            .map_err(|e| format!("Idle label: {e}"))?
+            .position_revision()
+            != revision
+    {
+        return Err("Idle display rebuilt".into());
+    }
+    runtime
+        .reset_components(initial)
+        .map_err(|e| format!("End slider: {e}"))?;
+    runtime
+        .publish(world)
+        .map_err(|e| format!("Restore display: {e}"))?;
+    let restored =
+        super::timeline::mesh(world, slot).map_err(|e| format!("Restored label: {e}"))?;
+    if restored.component_text("ValueText") != Some(original.as_str())
+        || restored.faces().len() != count
+    {
+        return Err("Display did not restore".into());
+    }
     Ok(())
 }

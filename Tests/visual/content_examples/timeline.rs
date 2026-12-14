@@ -4,7 +4,7 @@ use ue_engine::{
 };
 
 /// Look up the render proxy using the persistent level actor slot.
-fn mesh(world: &UWorld, slot: usize) -> Result<&FStaticMeshInstance, String> {
+pub(super) fn mesh(world: &UWorld, slot: usize) -> Result<&FStaticMeshInstance, String> {
     world
         .geometry
         .as_ref()

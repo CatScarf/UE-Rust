@@ -18,6 +18,11 @@ mod overlaps;
 #[path = "Components/BoxComponent.rs"]
 mod trigger;
 pub use trigger::UBoxComponent;
+#[path = "Components/ShapeComponent.rs"]
+mod shape;
+pub use shape::FOverlapShape;
+#[path = "ActorTick.rs"]
+mod actor_tick;
 #[path = "Particles/ParticleSystemComponent.rs"]
 mod particles;
 #[path = "Components/SceneComponentScript.rs"]
@@ -30,7 +35,7 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
-    boxes: Vec<UBoxComponent>,
+    shapes: Vec<FOverlapShape>,
     templates: BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
     profiles: Option<crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FGeneratedClassData>>,
@@ -42,6 +47,7 @@ pub struct FLevelScriptBindings {
 
 #[derive(Clone)]
 struct FActorBinding {
+    tick: actor_tick::FActorTickFunction,
     input: actor_input::FActorInputBinding,
     scene: scene::FSceneComponentBindings,
     interfaces: Vec<String>,
@@ -58,7 +64,7 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
-    boxes: &'a [UBoxComponent],
+    shapes: &'a [FOverlapShape],
     touching: std::collections::BTreeSet<(i32, u64)>,
     ticks: Vec<i32>,
     input: actor_input::FActorInputStack,
@@ -126,7 +132,7 @@ impl FLevelScriptBindings {
             .iter()
             .filter_map(|e| match map.object(e.class) {
                 Ok("SphereComponent") => Some(Ok(e.outer)),
-                Ok("BoxComponent") => Some(
+                Ok("BoxComponent" | "CapsuleComponent") => Some(
                     FPropertyTag::read(bytes, &map, e)
                         .map(|tags| {
                             if tags.iter().any(|tag| {
@@ -214,6 +220,8 @@ impl FLevelScriptBindings {
                 .class(content, &map, class)
                 .map_err(|e| format!("Bind {}: {e}", actor.name))?;
             let mut instance = FActorBinding {
+                tick: actor_tick::FActorTickFunction::load(layers)
+                    .map_err(|e| format!("Bind actor {id} tick: {e}"))?,
                 input: actor_input::FActorInputBinding::load(layers)
                     .map_err(|e| format!("Actor input {id}: {e}"))?,
                 scene: scene::FSceneComponentBindings::gather(partition, slot)
@@ -230,6 +238,12 @@ impl FLevelScriptBindings {
             for field in FPropertyTag::read(bytes, &map, actor)
                 .map_err(|e| format!("Actor {} fields: {e}", actor.name))?
             {
+                if field.name == "PrimaryActorTick" {
+                    instance
+                        .tick
+                        .apply(&map, &field)
+                        .map_err(|e| format!("Actor {id} tick: {e}"))?;
+                }
                 if field.name == "Tags" && field.types.get(1).is_some_and(|s| s == "NameProperty") {
                     let mut ar = ue_core::archive::FArchive::new(field.data);
                     let count = ar
@@ -272,6 +286,8 @@ impl FLevelScriptBindings {
                         .map_err(|e| format!("Class of {}: {e}", item.name))?;
                     if owners.contains_key(&target) && kind.ends_with("_C") {
                         pending.push(target);
+                    } else if item.outer == id && kind == "TextRenderComponent" {
+                        instance.scene.bind_text(target, &item.name);
                     } else if item.outer == id && kind == "SphereComponent" {
                         let transform = *partition
                             .transforms
@@ -283,16 +299,18 @@ impl FLevelScriptBindings {
                         )
                         .map_err(|e| format!("Sphere {}: {e}", item.name))?;
                         linked.spheres.insert(target, sphere);
-                    } else if item.outer == id && kind == "BoxComponent" {
+                    } else if item.outer == id
+                        && matches!(kind, "BoxComponent" | "CapsuleComponent")
+                    {
                         let transform = *partition
                             .transforms
                             .get(slot)
                             .ok_or("Missing trigger transform")?;
                         let layers = linked.classes.get(&class).ok_or("Missing trigger class")?;
                         let shape =
-                            UBoxComponent::load(bytes, &map, layers, target, transform, &profiles)
-                                .map_err(|e| format!("Bind box {target}: {e}"))?;
-                        linked.boxes.push(shape);
+                            FOverlapShape::load(bytes, &map, layers, target, transform, &profiles)
+                                .map_err(|e| format!("Bind shape {target}: {e}"))?;
+                        linked.shapes.push(shape);
                     } else if item.outer == id && kind == "TimelineComponent" {
                         let tags = FPropertyTag::read(bytes, &map, item)
                             .map_err(|e| format!("Timeline {}: {e}", item.name))?;
@@ -533,7 +551,7 @@ impl FLevelScriptBindings {
             })
             .collect();
         Ok(FLevelScriptRuntime {
-            boxes: &self.boxes,
+            shapes: &self.shapes,
             touching: Default::default(),
             ticks,
             input: Default::default(),
@@ -613,6 +631,9 @@ impl FLevelScriptRuntime<'_> {
         self.particles.frame.clear();
         for i in 0..self.ticks.len() {
             let actor = self.ticks[i];
+            if !self.actors[&actor].data.tick.enabled {
+                continue;
+            }
             self.process_event(actor, "ReceiveTick", &[Value::Float(seconds)])
                 .map_err(|e| format!("Actor {actor} tick: {e}"))?;
         }
@@ -660,6 +681,7 @@ impl FLevelScriptRuntime<'_> {
         self.touching.clear();
         self.particles.frame.clear();
         for actor in self.actors.values_mut() {
+            actor.data.tick.reset();
             actor.data.scene.reset()
         }
         for overrides in self.parameters.values_mut() {
@@ -714,6 +736,11 @@ impl FLevelScriptRuntime<'_> {
         world.mesh_particles.clear();
         world.mesh_particles.extend_from_slice(self.fx.particles());
         Ok(updates)
+    }
+
+    /// Query the tick state after overlap delegates or other Blueprint calls.
+    pub fn actor_tick_enabled(&self, id: i32) -> Option<bool> {
+        self.actors.get(&id).map(|a| a.data.tick.enabled)
     }
 
     /// Inspect a live component through its owning map export.

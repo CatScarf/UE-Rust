@@ -76,6 +76,22 @@ impl FComponentMotion {
         }
         Ok(())
     }
+    /// Keep the reference pose in sync when text changes on an animated actor.
+    pub(super) fn replace_labels(
+        &mut self,
+        first: usize,
+        faces: &[Triangle],
+        normals: &[Triangle],
+        tangents: &[FTangentTriangle],
+    ) {
+        self.faces.truncate(first);
+        self.normals.truncate(first);
+        self.tangents.truncate(first);
+        self.faces.extend_from_slice(&faces[first..]);
+        self.normals.extend_from_slice(&normals[first..]);
+        self.tangents.extend_from_slice(&tangents[first..]);
+    }
+
     /// Compute world bounds across both animated and stationary components.
     fn bounds(&self) -> ([f32; 3], [f32; 3]) {
         let mut low = [f32::INFINITY; 3];

@@ -15,6 +15,8 @@ mod motion;
 mod scene_proxy;
 #[path = "StaticMeshRender.rs"]
 mod sections;
+#[path = "Components/TextRenderComponentMotion.rs"]
+mod text_motion;
 pub use material_instance::FMaterialUpdateContext;
 pub use sections::{FMaterialBinding, FStaticMeshBatch, FStaticMeshSection};
 use std::{array, collections::BTreeMap, fs, path::PathBuf};
@@ -203,6 +205,7 @@ pub struct FStaticMeshInstance {
     local_tangents: Vec<FTangentTriangle>,
     tangents: Vec<FTangentTriangle>,
     normals: Vec<Triangle>,
+    labels: Vec<text_motion::FTextSection>,
     motion: Option<Box<motion::FComponentMotion>>,
     reference_pose: Option<(FTransform, Vec<Triangle>)>,
     pub(crate) tree: geometry_core::TMeshAABBTree3,
@@ -360,7 +363,7 @@ impl FStaticMeshInstance {
 
     /// Isolate per-frame component motion from the resident level geometry.
     pub fn has_component_motion(&self) -> bool {
-        self.motion.is_some()
+        self.motion.is_some() || self.labels.iter().any(|label| label.changed())
     }
 
     /// Refit world-space triangles and picking bounds after a viewport transform.
@@ -484,6 +487,7 @@ impl FStaticMeshInstance {
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
+            labels: Vec::new(),
             motion: None,
             reference_pose: None,
             collision: None,
@@ -549,6 +553,7 @@ impl FStaticMeshInstance {
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
+            labels: Vec::new(),
             motion: None,
             reference_pose: None,
             collision: None,
@@ -697,6 +702,7 @@ impl FStaticMeshScene {
                 .and_then(|level| level.dynamic_materials.get(&i));
             let mut dynamic_slots = Vec::new();
             let mut text_materials = BTreeMap::new();
+            let mut text_sections = Vec::new();
             let (name, model, overrides) = if attached.is_some() || labels.is_some() {
                 let children = attached.into_iter().flatten();
                 let mut merged = instance_data::FActorMesh {
@@ -786,6 +792,7 @@ impl FStaticMeshScene {
                         Ok(batches) => {
                             for batch in batches {
                                 let index = merged.mesh.materials.len();
+                                let first = merged.mesh.triangles.len();
                                 let slot = FStaticMaterial {
                                     name: batch.path.clone(),
                                     imported_name: batch.path.clone(),
@@ -802,6 +809,12 @@ impl FStaticMeshScene {
                                     )
                                     .map_err(|e| format!("Text {}.{}: {e}", a.label, label.name))?;
                                 if merged.mesh.materials.len() > index {
+                                    text_sections.push(text_motion::FTextSection::new(
+                                        label,
+                                        index,
+                                        first,
+                                        batch.layout,
+                                    ));
                                     text_materials.insert(index, batch.resource);
                                 }
                             }
@@ -915,6 +928,7 @@ impl FStaticMeshScene {
             }
             .map_err(|e| format!("{} geometry failed: {e}", a.label))?;
             if let Some(instance) = &mut components[i] {
+                instance.labels = text_sections;
                 instance.root = root.map(|component| component.root);
             }
         }

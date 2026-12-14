@@ -6,6 +6,8 @@ use ue_core::transform::{FQuat, FTransform};
 #[derive(Clone)]
 pub(super) struct FSceneComponentBindings {
     pub slot: usize,
+    labels: BTreeMap<i32, String>,
+    text: BTreeMap<String, String>,
     parent: FTransform,
     initial: BTreeMap<i32, FTransform>,
     overrides: BTreeMap<i32, FTransform>,
@@ -37,10 +39,16 @@ impl FSceneComponentBindings {
         }
         Ok(Self {
             slot,
+            labels: Default::default(),
+            text: Default::default(),
             parent,
             initial,
             overrides: BTreeMap::new(),
         })
+    }
+    /// Preserve the map component identity independently from the Blueprint field name.
+    pub(super) fn bind_text(&mut self, id: i32, name: &str) {
+        self.labels.insert(id, name.into());
     }
     /// Read local transform fields used by Blueprint component contexts.
     pub(super) fn property(&self, id: i32, name: &str) -> Option<Value> {
@@ -67,16 +75,21 @@ impl FSceneComponentBindings {
     /// Return scripted transforms to the original component poses on EndPlay.
     pub(super) fn reset(&mut self) {
         self.overrides.clear();
+        self.text.clear();
     }
     /// Send one combined pose per actor to the renderer and physics scene.
     pub(super) fn publish(&self, scene: &mut crate::mesh::FStaticMeshScene) -> Result<(), String> {
-        if self.initial.is_empty() {
+        if self.initial.is_empty() && self.labels.is_empty() {
             return Ok(());
         }
         if let Some(mesh) = scene.components.get_mut(self.slot).and_then(Option::as_mut) {
+            if !self.labels.is_empty() {
+                mesh.update_text(self.parent, &self.text)
+                    .map_err(|e| format!("Actor {} labels: {e}", self.slot))?;
+            }
             mesh.update_components(self.parent, &self.overrides)
                 .map_err(|e| format!("Actor {} geometry: {e}", self.slot))?
-        } else if !self.overrides.is_empty() {
+        } else if !self.overrides.is_empty() || !self.text.is_empty() {
             return Err(format!("Missing actor mesh {}", self.slot));
         }
         Ok(())
@@ -88,6 +101,17 @@ impl FSceneComponentBindings {
         name: &str,
         args: &mut [Value],
     ) -> Option<Result<Value, String>> {
+        if let Some(label) = self.labels.get(&id) {
+            return Some(match (name, &*args) {
+                ("K2_SetText" | "SetText", [Value::String(value)]) => {
+                    if self.text.get(label) != Some(value) {
+                        self.text.insert(label.clone(), value.clone());
+                    }
+                    Ok(Value::Void)
+                }
+                _ => Err(format!("Unsupported text method {name} {args:?}")),
+            });
+        }
         let initial = *self.initial.get(&id)?;
         let pose = self.overrides.get(&id).copied().unwrap_or(initial);
         Some(self.call(id, pose, name, args))

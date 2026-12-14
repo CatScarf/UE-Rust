@@ -1,11 +1,11 @@
-use super::{FLevelScriptRuntime, UBoxComponent};
+use super::{FLevelScriptRuntime, FOverlapShape};
 use crate::pawn::controller::FHitResult;
 use core_uobject::frame::Value;
 
 impl FLevelScriptRuntime<'_> {
     /// Expose resolved trigger shapes for level queries.
-    pub fn triggers(&self) -> &[UBoxComponent] {
-        self.boxes
+    pub fn triggers(&self) -> &[FOverlapShape] {
+        self.shapes
     }
     /// Read the viewport mode requested by game scripts.
     pub fn view_mode(&self) -> Option<crate::EViewModeIndex> {
@@ -28,7 +28,7 @@ impl FLevelScriptRuntime<'_> {
             return Err(format!("Invalid pawn {pawn} capsule"));
         }
         let mut changes = Vec::new();
-        for (index, shape) in self.boxes.iter().enumerate() {
+        for (index, shape) in self.shapes.iter().enumerate() {
             let touching = shape.overlaps_capsule(center, radius, half_height);
             if self.touching.contains(&(shape.component, pawn)) != touching {
                 changes.push((index, touching))
@@ -43,8 +43,8 @@ impl FLevelScriptRuntime<'_> {
 
     /// Broadcast end notifications when a pawn is removed while touching one or more triggers.
     pub fn clear_overlaps(&mut self, pawn: u64) -> Result<(), String> {
-        for i in 0..self.boxes.len() {
-            if self.touching.contains(&(self.boxes[i].component, pawn)) {
+        for i in 0..self.shapes.len() {
+            if self.touching.contains(&(self.shapes[i].component, pawn)) {
                 self.notify(i, pawn, false)
                     .map_err(|e| format!("End pawn {pawn} overlap: {e}"))?
             }
@@ -54,7 +54,7 @@ impl FLevelScriptRuntime<'_> {
 
     /// Supply the reflected begin or end signature for an unswept contact.
     fn notify(&mut self, index: usize, pawn: u64, begin: bool) -> Result<(), String> {
-        let shape = self.boxes.get(index).ok_or("Missing trigger component")?;
+        let shape = self.shapes.get(index).ok_or("Missing trigger component")?;
         let key = (shape.component, pawn);
         let delegates = if begin {
             self.touching.insert(key);

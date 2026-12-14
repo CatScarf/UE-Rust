@@ -272,6 +272,36 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .map_err(|e| format!("Spawn emitter: {e}"));
         }
         match (name, args) {
+            ("SetActorTickEnabled", [Value::Bool(enabled)]) => {
+                self.actors
+                    .get_mut(&self.id)
+                    .ok_or("No tick owner")?
+                    .data
+                    .tick
+                    .enabled = *enabled;
+                Ok(Value::Void)
+            }
+            ("IsActorTickEnabled", []) => Ok(Value::Bool(
+                self.actors
+                    .get(&self.id)
+                    .ok_or("Missing tick owner")?
+                    .data
+                    .tick
+                    .enabled,
+            )),
+            ("Conv_DoubleToString", [Value::Double(number)]) => {
+                let mut text = format!("{:.6}", if *number == 0. { 0. } else { *number });
+                if text.contains('.') {
+                    while text.ends_with('0') {
+                        text.pop();
+                    }
+                    if text.ends_with('.') {
+                        text.push('0')
+                    }
+                }
+                Ok(Value::String(text))
+            }
+            ("Conv_StringToText", [Value::String(text)]) => Ok(Value::String(text.clone())),
             ("GetPlayerController", [_, Value::Int(index)]) => Ok(if *index == 0 {
                 Value::ExternalObject("PlayerController".into(), index.to_string())
             } else {

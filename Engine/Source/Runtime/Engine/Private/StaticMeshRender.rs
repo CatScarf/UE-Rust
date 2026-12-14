@@ -21,6 +21,13 @@ pub struct FStaticMeshSection {
 }
 
 impl FStaticMeshSection {
+    /// Replace the contiguous glyph range allocated for one atlas page.
+    pub(super) fn set_text_range(&mut self, range: std::ops::Range<usize>) {
+        self.triangles.clear();
+        self.triangles.extend(range);
+        self.invalidate();
+    }
+
     /// Expose source triangle identities without renumbering hit proxies or collision geometry.
     pub fn triangles(&self) -> &[usize] {
         &self.triangles

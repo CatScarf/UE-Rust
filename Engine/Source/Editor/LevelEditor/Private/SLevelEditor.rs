@@ -186,6 +186,7 @@ pub enum Action {
     FrameSelection,
     BrowseLevel,
     Asset(usize),
+    FolderTile(usize),
     Shapes(bool),
 }
 
@@ -213,7 +214,8 @@ struct FContentBrowserState {
     synced_asset: Option<usize>,
     shapes: bool,
     paths: content_browser::SPathView,
-    filtered: Vec<usize>,
+    folder: Option<usize>,
+    filtered: Vec<content_browser::FAssetViewItem>,
     search: slate::SSearchBox,
 }
 
@@ -1189,14 +1191,20 @@ impl SLevelEditor {
         }
     }
 
+    /// Route folder activation through the same history and scope as the source tree.
+    pub fn open_browser_folder(&mut self, index: usize) {
+        self.execute(Action::Path(content_browser::PathAction::Visit(index)));
+    }
+
     /// Rebuild the result list only when the registry or query changes.
     fn refilter(&mut self) {
         self.browser.synced_asset = None;
         self.browser.offset = 0;
+        self.browser.folder = None;
         self.browser.filtered = content_browser::FAssetView::filter(
             self.assets(),
             self.browser.search.text(),
-            self.browser.paths.prefix(),
+            &self.browser.paths,
         );
     }
 
@@ -2032,6 +2040,7 @@ impl SLevelEditor {
                 | Action::DrawerSurface
                 | Action::Search
                 | Action::ClearSearch
+                | Action::FolderTile(_)
                 | Action::Path(_)
                 | Action::ScrollBar(Panel::Content)
                 | Action::Shapes(_)
@@ -2194,7 +2203,12 @@ impl SLevelEditor {
                     self.error = Some(e);
                 }
             }
+            Action::FolderTile(i) => {
+                self.browser.synced_asset = None;
+                self.browser.folder = Some(i);
+            }
             Action::Asset(i) => {
+                self.browser.folder = None;
                 if self.browser.synced_asset.is_some() {
                     self.browser.synced_asset = Some(i);
                 }
@@ -3480,7 +3494,15 @@ impl SLevelEditor {
                 search: &state.search,
                 filtered: &state.filtered,
                 assets: self.assets(),
-                selected: state.synced_asset.or(self.asset),
+                selected: state
+                    .folder
+                    .map(content_browser::FAssetViewItem::Folder)
+                    .or_else(|| {
+                        state
+                            .synced_asset
+                            .or(self.asset)
+                            .map(content_browser::FAssetViewItem::Asset)
+                    }),
                 offset: state.offset,
                 synced: state.synced_asset,
                 shapes: state.shapes,
@@ -3490,6 +3512,7 @@ impl SLevelEditor {
                 data,
                 content_browser::BrowserCommands {
                     select: Action::Asset,
+                    folder: Action::FolderTile,
                     scroll: Action::ScrollBar(Panel::Content),
                     shapes: Action::Shapes,
                     search: [Action::Search, Action::ClearSearch],

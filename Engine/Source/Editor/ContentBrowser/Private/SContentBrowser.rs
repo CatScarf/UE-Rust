@@ -6,12 +6,13 @@ mod history;
 mod path;
 #[path = "AssetViewWidgets.rs"]
 mod widgets;
-pub use asset::{FAssetView, SAssetView};
+pub use asset::{FAssetView, FAssetViewItem, SAssetView};
 pub use path::{PathAction, SPathView};
 use slate::{ACCENT, FG, HEADER, MUTED, SCanvas};
 use slate_core::{Point, Rect};
 pub struct BrowserCommands<A> {
     pub select: fn(usize) -> A,
+    pub folder: fn(usize) -> A,
     pub scroll: A,
     pub shapes: fn(bool) -> A,
     pub search: [A; 2],
@@ -139,7 +140,7 @@ impl SContentBrowser {
     /// Reveal a synchronized item with the smallest movement that exposes its full row.
     pub fn scrollbar(
         &self,
-        filtered: &[usize],
+        filtered: &[FAssetViewItem],
         synced: Option<usize>,
         offset: i32,
     ) -> slate::SScrollBar {
@@ -148,7 +149,11 @@ impl SContentBrowser {
         let height = self.view.stride().1;
         let extent = (filtered.len().div_ceil(columns) as i32).saturating_mul(height);
         let requested = synced
-            .and_then(|id| filtered.iter().position(|&i| i == id))
+            .and_then(|id| {
+                filtered
+                    .iter()
+                    .position(|&i| i == FAssetViewItem::Asset(id))
+            })
             .map_or(offset, |index| {
                 let top = (index / columns) as i32 * height;
                 offset.clamp(top - (area.height() - height).max(0), top)
@@ -181,6 +186,7 @@ impl SContentBrowser {
     ) {
         let BrowserCommands {
             select,
+            folder,
             scroll,
             shapes,
             search,
@@ -229,7 +235,7 @@ impl SContentBrowser {
             if view.filtered.is_empty() {
                 ui.draw.text(left + 234, y + 69, "No matches", 14, MUTED);
             }
-            for (n, &i) in view.filtered[start.min(stop)..stop].iter().enumerate() {
+            for (n, &item) in view.filtered[start.min(stop)..stop].iter().enumerate() {
                 let x = left + 232 + (n % cols) as i32 * width;
                 let top = viewport.min.y - inset + (n / cols) as i32 * height;
                 let dimension = self.view.dimension();
@@ -239,13 +245,28 @@ impl SContentBrowser {
                     x + dimension,
                     top + dimension + self.view.label_height(),
                 );
-                widgets::SAssetTileItem {
-                    tile,
-                    view: self.view,
-                    asset: &view.assets[i],
-                    active: view.selected == Some(i),
+                let active = view.selected == Some(item);
+                match item {
+                    FAssetViewItem::Asset(i) => widgets::SAssetTileItem {
+                        tile,
+                        view: self.view,
+                        asset: &view.assets[i],
+                        active,
+                    }
+                    .paint(ui, select(i)),
+                    FAssetViewItem::Folder(i) => {
+                        if let Some((name, _)) = view.paths.destination(PathAction::Visit(i)) {
+                            widgets::SAssetTileItem::paint_folder(
+                                ui,
+                                tile,
+                                self.view,
+                                name,
+                                active,
+                                folder(i),
+                            );
+                        }
+                    }
                 }
-                .paint(ui, select(i));
             }
             ui.draw.set_clip(r);
             bar.paint(ui, scroll);

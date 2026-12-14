@@ -66,6 +66,24 @@ pub fn run() -> Result<(), String> {
         .ok_or("Missing browser content")?;
     let window = ue_core::FIntRect::new(0, 0, 1920, 1080);
     let pointer = Point { x: 400, y: 900 };
+    let root = e.paint(1920, 1080, pointer);
+    let folder = root
+        .anchor(Action::FolderTile(1))
+        .ok_or("Missing Art folder")?;
+    let over = Point {
+        x: folder.min.x + 8,
+        y: folder.min.y + 8,
+    };
+    let legend = e
+        .paint(1920, 1080, over)
+        .icon_tip()
+        .ok_or("Missing folder legend")?;
+    assert!(legend.owner == Some(Action::FolderTile(1)));
+    assert!(tiles(&e).is_empty());
+    e.execute(Action::Search);
+    for ch in "item".chars() {
+        e.character(ch);
+    }
     let before = e
         .paint(1920, 1080, pointer)
         .anchor(Action::Asset(0))
@@ -111,16 +129,20 @@ pub fn run() -> Result<(), String> {
     );
     e.scroll_content(content, pointer, 80);
     assert_eq!(tiles(&e).last(), Some(&11));
-    click(&mut e, 90, 936).map_err(|e| format!("Art folder: {e}"))?;
-    assert_eq!(tiles(&e), [1, 2, 3, 4]);
+    e.execute(Action::ClearSearch);
+    assert!(hit(&e, over.x, over.y) == Some(Action::FolderTile(1)));
+    e.execute(Action::FolderTile(1));
+    assert!(tiles(&e).is_empty());
+    e.open_browser_folder(1);
+    assert_eq!(tiles(&e), [1]);
     click(&mut e, 89, 982).map_err(|e| format!("Wood folder: {e}"))?;
-    assert_eq!(tiles(&e), [3, 4]);
+    assert_eq!(tiles(&e), [3]);
     click(&mut e, 25, 826).map_err(|e| format!("Back: {e}"))?;
-    assert_eq!(tiles(&e), [1, 2, 3, 4]);
+    assert_eq!(tiles(&e), [1]);
     click(&mut e, 56, 826).map_err(|e| format!("Forward: {e}"))?;
-    assert_eq!(tiles(&e), [3, 4]);
+    assert_eq!(tiles(&e), [3]);
     click(&mut e, 93, 826).map_err(|e| format!("Root breadcrumb: {e}"))?;
-    assert_eq!(tiles(&e), initial_tiles);
+    assert!(tiles(&e).is_empty());
     click(&mut e, 25, 826).map_err(|e| format!("Return to Wood: {e}"))?;
     click(&mut e, 92, 936).map_err(|e| format!("New branch: {e}"))?;
     assert!(hit(&e, 56, 826).is_none());

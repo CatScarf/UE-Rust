@@ -483,6 +483,9 @@ pub fn run() -> Result<(), String> {
     );
     editor.execute(Action::Spawn(1));
     let saved = editor.selected;
+    let contents = editor.paint(1920, 1080, Default::default());
+    assert!(contents.anchor(Action::FolderTile(1)).is_none());
+    assert!(contents.anchor(Action::Asset(0)).is_some());
     editor.execute(Action::Asset(0));
     assert_eq!(editor.world.actors.len(), 1);
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);

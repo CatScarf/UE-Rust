@@ -34,11 +34,20 @@ pub struct SPathView {
 }
 
 impl SPathView {
+    /// Keep implementation packages in the registry without exposing them as content items.
+    pub(super) fn visible_package(path: &str) -> bool {
+        !path.split('/').any(|part| {
+            part.eq_ignore_ascii_case("__ExternalActors__")
+                || part.eq_ignore_ascii_case("__ExternalObjects__")
+        })
+    }
+
     /// Index each package directory once and preserve segment boundaries in lookups.
     pub fn new(assets: &[asset_registry::FAssetData]) -> Self {
         let mut paths = std::collections::BTreeSet::new();
         for asset in assets {
-            if let Some((folder, _)) = asset.package_name.rsplit_once('/')
+            if Self::visible_package(&asset.package_name)
+                && let Some((folder, _)) = asset.package_name.rsplit_once('/')
                 && let Some(relative) = folder.strip_prefix("/Game/")
             {
                 let mut path = Vec::new();
@@ -97,6 +106,17 @@ impl SPathView {
             return Err(format!("Cannot reveal folder {folder}"));
         }
         Ok(())
+    }
+
+    /// Enumerate immediate children even when the corresponding tree branch is collapsed.
+    pub fn children(&self) -> impl Iterator<Item = usize> + '_ {
+        let parent = self.history.current();
+        self.folders
+            .iter()
+            .enumerate()
+            .skip(parent + 1)
+            .take_while(move |(_, f)| f.depth > self.folders[parent].depth)
+            .filter_map(move |(i, f)| (f.parent == parent).then_some(i))
     }
 
     /// Return the active recursive package filter.

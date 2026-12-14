@@ -35,6 +35,16 @@ impl FAppStyle {
                 "Slate/Starship/Common/folder-open.svg",
                 16,
             ),
+            (
+                "ContentBrowser.ListViewFolderIcon",
+                "Editor/Slate/Starship/ContentBrowser/folder.svg",
+                64,
+            ),
+            (
+                "ContentBrowser.FolderItem.DropShadow",
+                "Editor/Slate/Starship/ContentBrowser/folder-drop-shadow.png",
+                256,
+            ),
             ("Icons.Layout", "Slate/Starship/Common/Layout.svg", 16),
             (
                 "ErrorReporting.Box",

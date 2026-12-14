@@ -12,6 +12,80 @@ pub(super) struct SAssetTileItem<'a> {
 }
 
 impl SAssetTileItem<'_> {
+    /// Layer the mounted folder shadow and tinted vector art inside the tile's clipped hit target.
+    pub fn paint_folder<A: Copy>(
+        ui: &mut SCanvas<A>,
+        tile: Rect,
+        view: SAssetView,
+        name: &str,
+        active: bool,
+        action: A,
+    ) {
+        let saved = ui.draw.clip;
+        let mut clip = tile;
+        clip.clip(saved);
+        if clip.width() <= 0 || clip.height() <= 0 {
+            return;
+        }
+        ui.draw.set_clip(clip);
+        ui.hit(tile, action);
+        if active {
+            ui.draw.rounded(
+                tile,
+                if clip.contains(ui.pointer) {
+                    Style::PRIMARY_HOVER
+                } else {
+                    Style::PRIMARY
+                },
+                4,
+            );
+        }
+        let mut frame = tile;
+        frame.max.y = frame.min.y + view.dimension();
+        let mut visible = frame;
+        visible.clip(clip);
+        if visible.contains(ui.pointer) {
+            ui.draw.rounded(frame, Style::HOVER, 4);
+            ui.hover_icon(frame, slate::Icon::FolderTile, Style::ACCENT_FOLDER);
+        }
+        if let Some(shadow) = FAppStyle::brush("ContentBrowser.FolderItem.DropShadow") {
+            ui.draw.elements.push((
+                clip,
+                slate_core::FSlateDrawElement::Brush(frame, shadow, 0xffffff),
+            ));
+        }
+        if let Some(folder) = FAppStyle::brush("ContentBrowser.ListViewFolderIcon") {
+            let mut icon = frame;
+            icon.max.x -= 2;
+            icon.max.y -= 2;
+            ui.draw.elements.push((
+                clip,
+                slate_core::FSlateDrawElement::Brush(icon, folder, Style::ACCENT_FOLDER),
+            ));
+        }
+        if view.label_height() > 0 {
+            let font = FSlateFontInfo::NORMAL;
+            let lines = slate::FSlateTextBlockLayout::wrap(name, tile.width(), ui.transform, font);
+            let mut top = frame.max.y + 4;
+            for line in lines.into_iter().take(view.name_lines()) {
+                let (width, height, _) = ui.transform.measure(line, font).unwrap_or((
+                    tile.width(),
+                    font.pixels() as i32,
+                    0,
+                ));
+                let left = tile.min.x + (tile.width() - width).max(0) / 2;
+                ui.label(
+                    Rect::new(left, top, tile.max.x, top + height),
+                    line,
+                    font,
+                    slate::FG,
+                );
+                top += height;
+            }
+        }
+        ui.draw.set_clip(saved);
+    }
+
     /// Apply the color registered for each native asset definition.
     fn asset_color(&self) -> Option<slate_core::Color> {
         Some(match self.asset.class.as_str() {

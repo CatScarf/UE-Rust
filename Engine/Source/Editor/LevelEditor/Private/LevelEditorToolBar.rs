@@ -295,11 +295,13 @@ impl SLevelEditor {
                 "Choose a shape to place in the level.",
                 "",
             ),
-            Icon::History(_) | Icon::BrowserFolder(_) | Icon::TreeArrow(_)
-                if matches!(tip.owner, Some(Action::Path(_))) =>
+            Icon::History(_) | Icon::BrowserFolder(_) | Icon::TreeArrow(_) | Icon::FolderTile
+                if matches!(tip.owner, Some(Action::Path(_) | Action::FolderTile(_))) =>
             {
-                let Some(Action::Path(command)) = tip.owner else {
-                    return;
+                let command = match tip.owner {
+                    Some(Action::Path(command)) => command,
+                    Some(Action::FolderTile(i)) => content_browser::PathAction::Visit(i),
+                    _ => return,
                 };
                 let browser = if self.status_bar.content_open
                     && self

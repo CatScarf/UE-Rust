@@ -771,6 +771,9 @@ impl<'w> EditorWindow<'w> {
                         }
                         self.axis = Some(axis);
                     }
+                    Some(Action::FolderTile(i)) if matches!(event, Event::DoubleClick(..)) => {
+                        self.editor.open_browser_folder(i)
+                    }
                     Some(Action::Menu(n)) => self
                         .editor
                         .open_menu(n, self.canvas.anchor_at(self.pointer)),

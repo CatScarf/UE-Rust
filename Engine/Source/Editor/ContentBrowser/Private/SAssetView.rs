@@ -59,13 +59,19 @@ impl SAssetView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FAssetViewItem {
+    Folder(usize),
+    Asset(usize),
+}
+
 pub struct FAssetView<'a> {
     pub paths: &'a crate::SPathView,
-    pub filtered: &'a [usize],
+    pub filtered: &'a [FAssetViewItem],
     pub search: &'a slate::SSearchBox,
     pub project: &'a str,
     pub assets: &'a [asset_registry::FAssetData],
-    pub selected: Option<usize>,
+    pub selected: Option<FAssetViewItem>,
     pub offset: i32,
     pub synced: Option<usize>,
     pub shapes: bool,
@@ -93,26 +99,41 @@ impl FAssetView<'_> {
             .replace("{1}", "1")
     }
 
-    /// Keep source registry indices stable while matching all whitespace-separated terms.
-    pub fn filter(assets: &[asset_registry::FAssetData], query: &str, prefix: &str) -> Vec<usize> {
+    /// List immediate children during navigation and search recursively within the active source.
+    pub fn filter(
+        assets: &[asset_registry::FAssetData],
+        query: &str,
+        paths: &crate::SPathView,
+    ) -> Vec<FAssetViewItem> {
         let query = query.to_lowercase();
         let terms = query.split_whitespace().collect::<Vec<_>>();
-        if terms.is_empty() && prefix.is_empty() {
-            return (0..assets.len()).collect();
+        let mut items = Vec::new();
+        if terms.is_empty() {
+            items.extend(paths.children().map(FAssetViewItem::Folder));
         }
-        assets
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| {
-                if !a.package_name.starts_with(prefix) {
-                    return None;
+        let prefix = match paths.prefix() {
+            "" => "/Game/",
+            other => other,
+        };
+        for (i, a) in assets.iter().enumerate() {
+            let Some(relative) = a.package_name.strip_prefix(prefix) else {
+                continue;
+            };
+            if !crate::SPathView::visible_package(relative) {
+                continue;
+            }
+            if terms.is_empty() {
+                if relative.contains('/') {
+                    continue;
                 }
-                if terms.is_empty() {
-                    return Some(i);
-                }
+            } else {
                 let fields = format!("{} {} {}", a.name, a.package_name, a.class).to_lowercase();
-                terms.iter().all(|term| fields.contains(term)).then_some(i)
-            })
-            .collect()
+                if !terms.iter().all(|term| fields.contains(term)) {
+                    continue;
+                }
+            }
+            items.push(FAssetViewItem::Asset(i));
+        }
+        items
     }
 }

@@ -3,6 +3,7 @@ mod movement;
 mod persona;
 mod rig_vm;
 mod skinning;
+mod third_person;
 mod wireframe;
 use renderer::{FRenderTimings, FSceneRenderer};
 use std::{path::PathBuf, time::Duration};

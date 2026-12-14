@@ -70,13 +70,21 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
         if i == 40 {
             player.keyboard(87, true)
         }
-        let mut pose = player
+        if player.spring_arm().is_none() && i < 30 {
+            player.mouse(0, -16)
+        }
+        let pose = player
             .tick_delta(&world, 1. / 60.)
             .map_err(|e| format!("Tick pawn {i}: {e}"))?;
         if !matches!(i, 35 | 74 | 90) {
             continue;
         }
-        pose.cam_rotation[0] = -70.;
+        if player.spring_arm().is_none() && pose.cam_rotation[0].to_radians().sin() >= 0. {
+            return Err(format!(
+                "Mouse look failed to lower camera: {:?}",
+                pose.cam_rotation
+            ));
+        }
         let mut view = FSceneView::orbit(list.bounds, 0., 0., 1.);
         view.grid = false;
         view.perspective(pose, player.camera_zoom());
@@ -84,7 +92,7 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
         let mesh = player
             .draw_character(&world, &view)
             .map_err(|e| format!("Deform pawn: {e}"))?
-            .ok_or("Owner mesh outside downward view")?;
+            .ok_or("Owner mesh outside player view")?;
         let geometry = (mesh.vertices.len(), mesh.indices.len() / 3);
         let mut expanded = view.clone();
         expanded.focal *= 0.125;

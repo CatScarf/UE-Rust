@@ -8,6 +8,7 @@ use ue_core::{
     transform::{FQuat, FTransform},
 };
 
+#[derive(Clone)]
 pub struct UCameraComponent {
     socket: Option<String>,
     relative: FTransform,
@@ -26,7 +27,7 @@ fn local(id: i32) -> Result<usize, String> {
 }
 
 /// Read a finite camera lens or scale property.
-fn scalar(field: &FPropertyTag<'_>) -> Result<f32, String> {
+pub(crate) fn scalar(field: &FPropertyTag<'_>) -> Result<f32, String> {
     let value = f32::from_le_bytes(
         field
             .data
@@ -161,15 +162,34 @@ impl UCameraComponent {
                 .ok_or_else(|| format!("Missing camera attachment {bone} on {}", mesh.mesh.name))?,
             None => mesh.component_to_world(),
         };
+        Ok(self.attached_view(anchor, control))
+    }
+
+    /// Evaluate the camera relative to the spring endpoint after collision and lag.
+    pub(crate) fn socket_view(
+        &self,
+        endpoint: FTransform,
+        control: [f64; 3],
+    ) -> Result<FLevelViewportInfo, String> {
+        if let Some(socket) = &self.socket
+            && socket != "SpringEndpoint"
+        {
+            return Err(format!("Unknown spring socket {socket}"));
+        }
+        Ok(self.attached_view(endpoint, control))
+    }
+
+    /// Compose inherited camera location and optional pawn control rotation.
+    fn attached_view(&self, anchor: FTransform, control: [f64; 3]) -> FLevelViewportInfo {
         let world = anchor.child(self.relative, [false; 3]);
         let rotation = if self.use_pawn_control_rotation {
             control
         } else {
             world.rotation.rotator()
         };
-        Ok(FLevelViewportInfo {
+        FLevelViewportInfo {
             cam_position: world.translation.map(|x| x as f32),
             cam_rotation: rotation.map(|x| x as f32),
-        })
+        }
     }
 }

@@ -57,6 +57,8 @@ pub fn load_world(
         .partition
         .as_ref()
         .ok_or("Missing runtime partition")?;
+    let mounts = ue_core::paths::FContentMounts::read(&dir.join("Content"))
+        .map_err(|e| format!("Runtime mounts: {e}"))?;
     let scene = mesh::FStaticMeshScene::load(
         mesh::EMeshView::Source,
         partition,
@@ -68,7 +70,8 @@ pub fn load_world(
             if let Some(a) = registry.assets.iter().find(|a| a.package_name == key) {
                 return Ok(Some(a.path.clone()));
             }
-            ue_core::paths::FPaths::engine_asset(&dir.join("Content"), key)
+            mounts
+                .resolve(key)
                 .map_err(|e| format!("Runtime mount failed: {e}"))
         },
     )

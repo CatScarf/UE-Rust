@@ -7,9 +7,12 @@ use enhanced_input::{
     UEnhancedPlayerInput,
 };
 use std::path::Path;
+use ue_core::transform::{FQuat, FTransform};
+use ue_engine::player_camera_manager::APlayerCameraManager;
 use ue_engine::skeletal_mesh_component::{
     FCharacterAnimation, FCharacterMeshAssets, FCharacterMeshDefaults,
 };
+use ue_engine::spring_arm_component::USpringArmComponent;
 use ue_engine::{
     FLevelViewportInfo, UWorld, character::ACharacter,
     character_movement::UCharacterMovementComponent, game_mode_base::AGameModeBase,
@@ -26,6 +29,8 @@ pub struct FPlayerAssets {
     controllers: Vec<core_uobject::frame::FGeneratedClassData>,
     content: std::path::PathBuf,
     near_clip: f32,
+    spring_arm: Option<USpringArmComponent>,
+    camera_manager: APlayerCameraManager,
     movement: UCharacterMovementComponent,
     rotation: [f64; 3],
     defaults: ACharacter,
@@ -44,6 +49,8 @@ pub struct FLocalPlayer<'a> {
     proxy: Option<renderer::FSkeletalMeshSceneProxy>,
     content: &'a Path,
     near_clip: f32,
+    spring_arm: Option<USpringArmComponent>,
+    camera_manager: APlayerCameraManager,
     last: Option<std::time::Instant>,
 }
 
@@ -119,6 +126,8 @@ impl FPlayerAssets {
             .hierarchy(content)
             .map_err(|e| format!("Controller classes: {e}"))?;
 
+        let camera_manager = APlayerCameraManager::from_controller(content, &controllers)
+            .map_err(|e| format!("Player camera: {e}"))?;
         let layers = game
             .default_pawn_class
             .hierarchy(content)
@@ -126,6 +135,7 @@ impl FPlayerAssets {
         let mut movement = UCharacterMovementComponent::default();
         let mut defaults = ACharacter::default();
         let mut meshes = FCharacterMeshDefaults::default();
+        let mut spring_arm = None;
         let mut classes = Vec::new();
         for core_uobject::frame::FGeneratedClassData {
             bytes,
@@ -134,6 +144,11 @@ impl FPlayerAssets {
             ..
         } in layers
         {
+            if let Some(arm) = USpringArmComponent::from_character(&bytes, &package, owner)
+                .map_err(|e| format!("Camera components: {e}"))?
+            {
+                spring_arm = Some(arm)
+            }
             meshes
                 .apply(&bytes, &package, owner)
                 .map_err(|e| format!("Mesh class {owner}: {e}"))?;
@@ -170,6 +185,8 @@ impl FPlayerAssets {
             controllers,
             content: content.to_owned(),
             near_clip: 10.,
+            spring_arm,
+            camera_manager,
             movement,
             rotation,
             defaults,
@@ -206,6 +223,8 @@ impl FPlayerAssets {
             proxy: None,
             content: &self.content,
             near_clip: self.near_clip,
+            spring_arm: self.spring_arm.clone(),
+            camera_manager: self.camera_manager,
             animation,
             components,
             callbacks: 0,
@@ -220,11 +239,26 @@ impl FPlayerAssets {
 }
 
 impl FLocalPlayer<'_> {
+    /// Return the view limits of the possessed controller.
+    pub fn camera_manager(&self) -> &APlayerCameraManager {
+        &self.camera_manager
+    }
+
+    /// Expose the active third-person camera for viewport tracking and scene diagnostics.
+    pub fn spring_arm(&self) -> Option<&USpringArmComponent> {
+        self.spring_arm.as_ref()
+    }
+
     /// Apply the possessed camera's horizontal field of view to the final physical viewport.
     pub fn camera_zoom(&self) -> f32 {
-        self.animation
+        self.spring_arm
             .as_ref()
-            .and_then(|a| a.components().find_map(|m| m.camera()))
+            .map(|arm| &arm.camera)
+            .or_else(|| {
+                self.animation
+                    .as_ref()
+                    .and_then(|a| a.components().find_map(|m| m.camera()))
+            })
             .map_or(1., |c| (c.field_of_view.to_radians() * 0.5).tan().recip())
     }
 
@@ -356,7 +390,8 @@ impl FLocalPlayer<'_> {
         {
             self.input.rebuild_control_mappings(mappings);
         }
-        let (s, c) = self.rotation[1].to_radians().sin_cos();
+        self.character.pawn.control_rotation = self.rotation;
+        let (s, c) = self.character.yaw.to_radians().sin_cos();
         self.character.pawn.forward = [c, s, 0.];
         self.character.pawn.right = [-s, c, 0.];
         let mut resumed = 0;
@@ -379,8 +414,10 @@ impl FLocalPlayer<'_> {
                 })
                 .map_err(|e| format!("Player tick: {e}"))?;
         let delta = std::mem::take(&mut self.character.pawn.rotation_input);
-        self.rotation[0] = (self.rotation[0] + f64::from(delta[0])).clamp(-89.9, 89.9);
-        self.rotation[1] = (self.rotation[1] + f64::from(delta[1])).rem_euclid(360.);
+        self.rotation = self
+            .camera_manager
+            .process_view_rotation(self.rotation, delta);
+        self.character.pawn.control_rotation = self.rotation;
         if self.character.use_controller_rotation_yaw {
             self.character.yaw = self.rotation[1]
         }
@@ -394,6 +431,16 @@ impl FLocalPlayer<'_> {
                     dt,
                 )
                 .map_err(|e| format!("Animate possessed character: {e}"))?;
+        }
+        if let Some(arm) = &mut self.spring_arm {
+            let pawn = FTransform {
+                rotation: FQuat::from_rotator([0., self.character.yaw, 0.]),
+                translation: self.movement.position,
+                scale: [1.; 3],
+            };
+            return arm
+                .view(world, pawn, self.rotation, dt)
+                .map_err(|e| format!("Follow camera: {e}"));
         }
         if let Some(animation) = &self.animation {
             for mesh in animation.components() {

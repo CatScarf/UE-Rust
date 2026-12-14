@@ -28,6 +28,8 @@ mod kismet_array;
 mod kismet_math;
 #[path = "../../Private/LatentActionManager.rs"]
 pub mod latent;
+#[path = "../../Private/PlayerCameraManager.rs"]
+pub mod player_camera_manager;
 #[path = "../../Private/Animation/ReferenceSkeleton.rs"]
 pub mod reference_skeleton;
 #[path = "../../Private/Slate/SceneViewport.rs"]
@@ -42,6 +44,8 @@ pub mod skeletal_mesh_model;
 pub mod skeleton;
 #[path = "../../Private/SkinnedMeshCPUSkinning.rs"]
 pub mod skinned_mesh_cpu_skinning;
+#[path = "../../Private/GameFramework/SpringArmComponent.rs"]
+pub mod spring_arm_component;
 pub use scene_viewport::{FCameraInput, FSceneViewport};
 #[path = "../../Private/LegacyScreenPercentageDriver.rs"]
 pub mod screen_percentage;

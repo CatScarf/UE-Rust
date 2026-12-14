@@ -160,18 +160,10 @@ impl UEnhancedInputLocalPlayerSubsystem<'_> {
         let mut context = UInputMappingContext::default();
         let mut consumed = std::collections::BTreeSet::new();
         for (path, _) in &self.contexts {
-            let relative = path
-                .strip_prefix("/Game/")
-                .ok_or_else(|| format!("Unsupported context mount {path}"))?;
-            if relative.is_empty()
-                || relative.starts_with('/')
-                || relative.contains(['.', '\\', ':'])
-            {
-                return Err(format!("Invalid context {path}"));
-            }
-            let loaded =
-                UInputMappingContext::load(&content.join(relative).with_extension("uasset"))
-                    .map_err(|e| format!("Load {path}: {e}"))?;
+            let file = ue_core::paths::FPaths::game_asset(content, path)
+                .map_err(|e| format!("Context package: {e}"))?;
+            let loaded = UInputMappingContext::load_mounted(content, &file)
+                .map_err(|e| format!("Load {path}: {e}"))?;
             let mut remap = Vec::new();
             for action in loaded.actions {
                 let index = if let Some(i) = context

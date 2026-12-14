@@ -3,7 +3,7 @@ use crate::{
     modifiers::{UInputModifier, variant},
 };
 use core_uobject::{package::FPackage, property::FPropertyTag};
-use std::path::{Component, Path};
+use std::path::Path;
 use ue_core::archive::FArchive;
 
 #[derive(Debug)]
@@ -56,18 +56,9 @@ fn properties<'a>(
 impl UInputAction {
     /// Resolve an imported action relative to the project's content mount.
     fn load(content: &Path, path: &str, asset: &str) -> Result<Self, String> {
-        let relative = path
-            .strip_prefix("/Game/")
-            .ok_or_else(|| format!("Unknown input mount {path}"))?;
-        if relative.contains(['\\', ':', '.'])
-            || !Path::new(relative)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)))
-        {
-            return Err(format!("Invalid input package {path}"));
-        }
-        let bytes = std::fs::read(content.join(relative).with_extension("uasset"))
-            .map_err(|e| format!("Read {path}: {e}"))?;
+        let file = ue_core::paths::FPaths::game_asset(content, path)
+            .map_err(|e| format!("Action package: {e}"))?;
+        let bytes = std::fs::read(&file).map_err(|e| format!("Read {}: {e}", file.display()))?;
         let package = FPackage::read(&bytes).map_err(|e| format!("Action tables {path}: {e}"))?;
         let tags = properties(&bytes, &package, "InputAction", asset)
             .map_err(|e| format!("Action {path}: {e}"))?;
@@ -127,6 +118,11 @@ impl UInputMappingContext {
                     .is_some_and(|f| f.eq_ignore_ascii_case("Content"))
             })
             .ok_or_else(|| format!("No Content mount for {}", path.display()))?;
+        Self::load_mounted(content, path).map_err(|e| format!("Context {}: {e}", path.display()))
+    }
+
+    /// Keep the project root when a context is stored in a shared template pack.
+    pub(crate) fn load_mounted(content: &Path, path: &Path) -> Result<Self, String> {
         let asset = path
             .file_stem()
             .and_then(|s| s.to_str())

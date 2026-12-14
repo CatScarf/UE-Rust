@@ -7,6 +7,7 @@ pub struct APawn {
     pub control_input_vector: [f64; 3],
     pub last_control_input_vector: [f64; 3],
     pub rotation_input: [f32; 3],
+    pub control_rotation: [f64; 3],
     pub ignore_move_input: bool,
     pub ignore_look_input: bool,
     pub local_player: bool,
@@ -21,6 +22,7 @@ impl Default for APawn {
             control_input_vector: [0.; 3],
             last_control_input_vector: [0.; 3],
             rotation_input: [0.; 3],
+            control_rotation: [0.; 3],
             ignore_move_input: false,
             ignore_look_input: false,
             local_player: false,
@@ -62,6 +64,7 @@ impl ScriptObject for APawn {
             return Ok(value);
         }
         match (name, &*args) {
+            ("GetControlRotation", []) => Ok(Value::Rotator(self.control_rotation)),
             ("GetActorForwardVector", []) => Ok(Value::Vector(self.forward)),
             ("GetActorRightVector", []) => Ok(Value::Vector(self.right)),
             ("AddMovementInput", [Value::Vector(dir), Value::Float(scale), Value::Bool(force)]) => {

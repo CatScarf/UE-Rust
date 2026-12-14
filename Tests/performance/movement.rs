@@ -11,6 +11,10 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let mut player = assets
         .bind()
         .map_err(|e| format!("Bind benchmark player: {e}"))?;
+    if project.file_stem().is_some_and(|s| s == "TP_ThirdPersonBP") {
+        return crate::third_person::run(world, &mut player)
+            .map_err(|e| format!("Third person: {e}"));
+    }
     let mut elapsed = std::time::Duration::ZERO;
     let mut landings = 0;
     let mut callbacks = 0;
@@ -22,6 +26,14 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let mut previous = None;
     let mut changed = false;
     let template = project.file_stem().is_some_and(|s| s == "TP_FirstPersonBP");
+    if template {
+        let manager = player.camera_manager();
+        let up = manager.process_view_rotation([0.; 3], [85., 0., 0.]);
+        let down = manager.process_view_rotation([0.; 3], [-85., 0., 0.]);
+        if up[0] != 80. || down[0] != 290. {
+            return Err(format!("Unresolved camera manager limits {up:?}/{down:?}"));
+        }
+    }
     for i in 0..240 {
         match i {
             60 => {

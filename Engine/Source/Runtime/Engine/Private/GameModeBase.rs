@@ -1,5 +1,5 @@
 use core_uobject::{package::FPackage, property::FPropertyTag};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use ue_core::config::FConfigFile;
 
 #[derive(Debug, Clone)]
@@ -26,19 +26,8 @@ impl FGameClass {
 
     /// Translate game class packages without allowing paths outside the mounted content.
     pub fn file(&self, content: &Path) -> Result<PathBuf, String> {
-        let relative = self
-            .package
-            .strip_prefix("/Game/")
-            .ok_or_else(|| format!("Unsupported game class mount {}", self.package))?;
-        if relative.is_empty()
-            || relative.contains(['.', '\\', ':'])
-            || !Path::new(relative)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)))
-        {
-            return Err(format!("Invalid game package {}", self.package));
-        }
-        Ok(content.join(relative).with_extension("uasset"))
+        ue_core::paths::FPaths::game_asset(content, &self.package)
+            .map_err(|e| format!("Class {}: {e}", self.name))
     }
 
     /// Open a generated class with its owning package and script storage.

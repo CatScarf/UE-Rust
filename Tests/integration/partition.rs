@@ -1299,6 +1299,29 @@ fn group_drag(
         .ok_or("Missing test geometry")?
         .components
         .push(mesh);
+    editor.select_actor(Some(1));
+    editor.execute(Action::LockDetails);
+    editor.select_actor(Some(0));
+    let original = editor.world.actors[0].label.clone();
+    assert!(editor.search_key(113));
+    assert!(editor.editing(Action::OutlinerName));
+    assert!(!editor.editing(Action::ActorName));
+    let tree = editor.paint(1920, 1080, ue_core::FIntPoint { x: 0, y: 0 });
+    let bounds = tree
+        .anchor(Action::OutlinerName)
+        .ok_or("Missing inline outliner editor")?;
+    assert!(tree.at(bounds.min) == Some(Action::OutlinerName));
+    editor.character('x');
+    assert!(editor.search_key(27));
+    assert_eq!(editor.world.actors[0].label, original);
+    assert!(editor.search_key(113));
+    editor.character('雪');
+    assert!(editor.search_key(13));
+    assert_eq!(editor.world.actors[0].label, "雪");
+    assert_eq!(editor.world.actors[1].label, original);
+    editor.execute(Action::Undo);
+    assert_eq!(editor.world.actors[0].label, original);
+    editor.execute(Action::LockDetails);
     grid_alignment(editor).map_err(|e| format!("Grid alignment: {e}"))?;
     surface_drag(editor, dx).map_err(|e| format!("Snap to surface: {e}"))?;
     editor.select_actor(Some(1));
@@ -1314,6 +1337,7 @@ fn group_drag(
     let name = frame
         .anchor(Action::ActorName)
         .ok_or("No actor label field")?;
+    assert!(!editor.search_key(113));
     let original = [0, 1].map(|i| editor.world.actors[i].label.clone());
     for invalid in ["  ", " nOnE ", &"😀".repeat(512)] {
         assert!(ue_engine::actor_editor_utils::validate_actor_label(invalid).is_err());

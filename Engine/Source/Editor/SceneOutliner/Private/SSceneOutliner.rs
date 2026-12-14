@@ -13,7 +13,8 @@ pub struct FOutlinerScroll {
     pub reveal: Option<usize>,
 }
 
-pub struct FOutlinerActions<A> {
+pub struct FOutlinerActions<'a, A> {
+    pub rename: Option<(usize, &'a slate::SInlineEditableTextBlock, A)>,
     pub search: A,
     pub clear: A,
     pub collapse: A,
@@ -212,7 +213,7 @@ impl SSceneOutliner<'_> {
         r: Rect,
         [select, toggle]: [fn(usize) -> A; 2],
         scroll: A,
-        actions: FOutlinerActions<A>,
+        actions: FOutlinerActions<'_, A>,
         branch: [fn(Item) -> A; 2],
     ) {
         let (x, right) = (r.min.x, r.max.x);
@@ -504,12 +505,14 @@ impl SSceneOutliner<'_> {
                 );
                 ui.icon(icon - 16, mid, slate::Icon::TreeArrow(entry.open), FG);
             }
-            ui.label(
-                Rect::new(icon + 12, top, divider, bottom),
-                label,
-                font,
-                if selected { 0xffffff } else { FG },
-            );
+            let bounds = Rect::new(icon + 12, top, divider, bottom);
+            if let Some((i, edit, action)) = actions.rename
+                && entry.item == Item::Actor(i)
+            {
+                edit.paint(ui, bounds, label, font, action);
+            } else {
+                ui.label(bounds, label, font, if selected { 0xffffff } else { FG });
+            }
             ui.label(
                 Rect::new(type_start + 8, top, right, bottom),
                 kind,

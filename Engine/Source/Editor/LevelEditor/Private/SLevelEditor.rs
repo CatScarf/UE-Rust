@@ -56,6 +56,7 @@ pub enum Action {
     DetailSearch,
     LockDetails,
     ActorName,
+    OutlinerName,
     EditNumber(usize, usize),
     ClearDetailSearch,
     OutlinerSearch,
@@ -178,6 +179,7 @@ pub struct SLevelEditor {
     locked_details: Vec<usize>,
     name_edit: slate::SInlineEditableTextBlock,
     rename_targets: Vec<usize>,
+    rename_row: Option<usize>,
     detail_expansion: property_editor::FDetailExpansion,
     preserve_scale_ratio: bool,
     pub numeric: slate::SSpinBox,
@@ -252,6 +254,7 @@ impl SLevelEditor {
             locked_details: Vec::new(),
             name_edit: Default::default(),
             rename_targets: Vec::new(),
+            rename_row: None,
             detail_expansion: Default::default(),
             preserve_scale_ratio: false,
             transactions: Default::default(),
@@ -684,12 +687,38 @@ impl SLevelEditor {
         self.name_edit.enter(if same { label } else { "" });
     }
 
+    /// Route the level rename command to the single selected actor in the visible tree.
+    fn rename_outliner_actor(&mut self) -> bool {
+        let Some(index) = self.selected else {
+            return false;
+        };
+        if self.preview
+            || self.world.partition.is_none()
+            || self.world.geometry.is_none()
+            || !self.selection.earlier.is_empty()
+            || !(0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Outliner))
+        {
+            return false;
+        }
+        self.hierarchy.reveal(index);
+        if !self.visible_actors().contains(&index) {
+            return false;
+        }
+        self.collapsed = false;
+        self.scroll.reveal = Some(index);
+        self.rename_targets = vec![index];
+        self.rename_row = Some(index);
+        self.name_edit.enter(&self.world.actors[index].label);
+        true
+    }
+
     /// Commit one label transaction and re-sort siblings without changing viewport selection.
     fn finish_rename(&mut self, commit: bool) {
         if !self.name_edit.input.focused {
             return;
         }
         self.name_edit.input.commit();
+        let row = self.rename_row.take();
         let targets = std::mem::take(&mut self.rename_targets);
         let value = self.name_edit.input.text().trim();
         if !commit || value.is_empty() {
@@ -699,6 +728,9 @@ impl SLevelEditor {
             self.error = Some(format!("Rename actors: {e}"));
         } else {
             self.hierarchy.sort_children(&self.world);
+            if row.is_some() {
+                self.scroll.reveal = row;
+            }
         }
     }
 
@@ -728,7 +760,10 @@ impl SLevelEditor {
                 .numeric_target
                 .as_ref()
                 .map(|(_, field, axis)| (*field, *axis, &self.numeric)),
-            name_edit: (&self.name_edit, Action::ActorName),
+            name_edit: (
+                self.rename_row.is_none().then_some(&self.name_edit),
+                Action::ActorName,
+            ),
             lock: (Action::LockDetails, !self.locked_details.is_empty()),
             name_area_padding: slate_core::layout::FMargin {
                 left: 10,
@@ -1259,7 +1294,7 @@ impl SLevelEditor {
             return true;
         }
         if !self.search.focused {
-            return false;
+            return key == 113 && self.rename_outliner_actor();
         }
         if self.search.key(key) {
             self.refilter();
@@ -1453,7 +1488,8 @@ impl SLevelEditor {
                 .numeric_target
                 .as_ref()
                 .is_some_and(|(_, field, axis)| (f, a) == (*field, *axis)),
-            Action::ActorName => self.name_edit.input.focused,
+            Action::ActorName => self.rename_row.is_none() && self.name_edit.input.focused,
+            Action::OutlinerName => self.rename_row.is_some() && self.name_edit.input.focused,
             Action::DetailSearch => self.detail_search.focused,
             _ => false,
         }
@@ -1466,7 +1502,9 @@ impl SLevelEditor {
             return self.name_edit.input.focused;
         }
         let field = match action {
-            Action::ActorName if self.name_edit.input.focused => &mut self.name_edit.input,
+            Action::ActorName | Action::OutlinerName if self.editing(action) => {
+                &mut self.name_edit.input
+            }
             Action::Console => &mut self.status_bar.log.input,
             Action::Search => &mut self.search,
             Action::Path(content_browser::PathAction::Search) => &mut self.paths.search,
@@ -1865,6 +1903,7 @@ impl SLevelEditor {
             }
             Action::ScrollBar(_) => {}
             Action::ActorName => self.name_edit.selected = true,
+            Action::OutlinerName => {}
             Action::LockDetails => self.toggle_details_lock(),
             Action::EditNumber(f, a) => self.edit_number(f, a),
             Action::DetailSearch | Action::ClearDetailSearch => {
@@ -2752,6 +2791,9 @@ impl SLevelEditor {
                     [Action::Select, Action::Toggle],
                     Action::ScrollBar(Panel::Outliner),
                     scene_outliner::FOutlinerActions {
+                        rename: self
+                            .rename_row
+                            .map(|i| (i, &self.name_edit, Action::OutlinerName)),
                         search: Action::OutlinerSearch,
                         clear: Action::ClearOutliner,
                         collapse: Action::Collapse,

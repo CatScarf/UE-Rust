@@ -29,7 +29,7 @@ impl SDetailNameArea {
         area: Rect,
         kind: &str,
         title: &str,
-        (edit, rename): (&slate::SInlineEditableTextBlock, A),
+        (edit, rename): (Option<&slate::SInlineEditableTextBlock>, A),
         (action, locked): (A, bool),
     ) {
         let image = Self::lock_content();
@@ -58,7 +58,8 @@ impl SDetailNameArea {
             points: 11,
             ..FSlateFontInfo::NORMAL
         };
-        edit.paint(ui, cells[1], title, font, rename);
+        edit.unwrap_or(&Default::default())
+            .paint(ui, cells[1], title, font, rename);
         let mut hit = cells[2];
         hit.clip(area);
         if hit.width() < size.x || hit.height() < size.y {

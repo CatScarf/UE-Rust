@@ -176,7 +176,7 @@ impl FDetailLayout {
 pub struct SDetailsView<'a, A> {
     pub numeric: Option<(usize, usize, &'a slate::SSpinBox)>,
     pub name_area_padding: FMargin,
-    pub name_edit: (&'a slate::SInlineEditableTextBlock, A),
+    pub name_edit: (Option<&'a slate::SInlineEditableTextBlock>, A),
     pub lock: (A, bool),
     pub transform: slate_core::FSlateLayoutTransform,
     pub offset: i32,

@@ -511,31 +511,41 @@ impl FBasePass {
         Ok(pipeline)
     }
 
-    /// Validate complete triangle coverage and resolve only the material resources in use.
+    /// Validate disjoint resident ranges and complete transient coverage and resolve only the material resources in use.
     fn prepare_sections(
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         pass: &FRHIBasePass,
     ) -> Result<Vec<FSection>, String> {
         let mut sections = Vec::with_capacity(pass.sections.len());
+        let mut sparse = matches!(pass.channel, EGBufferChannel::Deferred);
         let mut cursor = 0;
         let mut expected_indices = pass.geometry.indices.len();
         for (index, section) in pass.sections.iter().enumerate() {
             if let Some(extra) = &pass.dynamic_geometry
                 && index == extra.first_section
             {
-                if cursor as usize != expected_indices {
-                    return Err(format!("Static section range ends at {cursor}"));
-                }
+                sparse = false;
                 cursor = 0;
                 expected_indices = extra.geometry.indices.len();
             }
-            if section.first != cursor || section.count == 0 || !section.count.is_multiple_of(3) {
+            if section.first < cursor
+                || (!sparse && section.first != cursor)
+                || !section.first.is_multiple_of(3)
+                || section.count == 0
+                || !section.count.is_multiple_of(3)
+            {
                 return Err(format!("Invalid section at vertex {cursor}"));
             }
-            cursor = cursor
+            cursor = section
+                .first
                 .checked_add(section.count)
                 .ok_or("GBuffer section range overflow")?;
+            if cursor as usize > expected_indices {
+                return Err(format!(
+                    "Indexed section {index} ends at {cursor} of {expected_indices}"
+                ));
+            }
             let mut start = section.first;
             for span in &section.spans {
                 if span.is_empty()
@@ -627,7 +637,7 @@ impl FBasePass {
                 textures,
             });
         }
-        if cursor as usize != expected_indices {
+        if !sparse && cursor as usize != expected_indices {
             return Err(format!("GBuffer range ends at {cursor}"));
         }
         Ok(sections)
@@ -691,6 +701,7 @@ impl FBasePass {
                 if cursor == view.boundary()
                     || !complete
                     || !next.opaque
+                    || next.first != section.first + count
                     || !next.complete()
                     || section
                         .pipeline

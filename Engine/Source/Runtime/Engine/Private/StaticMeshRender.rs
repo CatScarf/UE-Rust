@@ -59,12 +59,36 @@ pub struct FStaticMeshBatch<'a> {
 }
 
 impl<'a> FStaticMeshBatch<'a> {
+    /// Separate changing labels from stationary surfaces sharing an actor.
+    pub fn is_transient(self) -> bool {
+        if self.mesh.motion.is_some() {
+            return true;
+        }
+        if self.mesh.is_displaced() || self.section.is_none() {
+            return self.mesh.has_component_motion();
+        }
+        self.mesh.labels.iter().any(|label| {
+            label.changed() && self.section.is_some_and(|s| s.polygon_group == label.group)
+        })
+    }
+
+    /// A component animation can return to the original resident data without re-uploading it.
+    pub fn resident_revision(self) -> u64 {
+        self.mesh.resident_revision
+    }
+
     /// Select the bound section material or the shared single-surface fast path.
     pub fn resource(self) -> Option<&'a FMaterialResource> {
         match self.section {
             Some(section) => section.surface.as_ref()?.as_ref().ok(),
             None => self.mesh.resource(),
         }
+    }
+
+    /// Keep empty atlas pages addressable even when no triangles are currently visible.
+    pub fn is_empty(self) -> bool {
+        self.section
+            .map_or_else(|| self.mesh.faces.is_empty(), |s| s.triangles.is_empty())
     }
 
     /// Visit only the source indices assigned to this batch in the original corner order.
@@ -151,6 +175,9 @@ impl FStaticMeshInstance {
                 return Err(format!("Triangle {i} has unknown group {group}"));
             }
             by_group.entry(group).or_default().push(i);
+        }
+        for page in &self.labels {
+            by_group.entry(page.group).or_default();
         }
         for (polygon_group, triangles) in by_group {
             let name = self.slots.get(polygon_group).map_or("", String::as_str);

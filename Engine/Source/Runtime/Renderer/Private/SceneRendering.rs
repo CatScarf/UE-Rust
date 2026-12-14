@@ -91,6 +91,7 @@ impl FSceneRenderer {
             .iter()
             .flatten()
             .flat_map(|c| c.batches(false))
+            .filter(|b| !b.is_empty())
             .filter_map(|c| c.resource()?.program.as_deref())
         {
             let shader = ue_engine::material_compiler::FMaterialShader::translate(p)
@@ -247,6 +248,15 @@ impl FSceneRenderer {
         let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
         let mut adjusted = Vec::new();
         for &(_, actor, batch) in &draws {
+            if batch.is_some_and(|b| b.is_empty()) {
+                adjusted.push(Some(ue_engine::AActor {
+                    location: actor.location,
+                    size: [0.; 3],
+                    label: String::new(),
+                    visible: false,
+                }));
+                continue;
+            }
             let bound = batch
                 .and_then(|batch| batch.bounds())
                 .map(|(location, size)| ue_engine::AActor {
@@ -591,7 +601,9 @@ impl FSceneRenderer {
         pool.upload(layout)
             .map_err(|e| format!("View textures: {e}"))?;
         for (_, _, batch) in draws {
-            if let Some(section) = batch {
+            if let Some(section) = batch
+                && !section.is_empty()
+            {
                 layout
                     .geometry(section.geometry())
                     .map_err(|e| format!("Draw geometry: {e}"))?;
@@ -619,7 +631,7 @@ impl FSceneRenderer {
             };
             world.actors.get(i).is_some_and(|a| a.visible)
                 && !view.hidden(world, i)
-                && mesh.batches(false).any(|batch| {
+                && mesh.batches(false).filter(|b| !b.is_empty()).any(|batch| {
                     let Some(program) = batch.resource().and_then(|r| r.program.as_ref()) else {
                         return false;
                     };

@@ -738,6 +738,24 @@ impl FLevelScriptRuntime<'_> {
         Ok(updates)
     }
 
+    /// Update a placed text component by its actor and map export.
+    pub fn set_component_text(
+        &mut self,
+        actor: i32,
+        component: i32,
+        value: &str,
+    ) -> Result<(), String> {
+        let owner = self
+            .actors
+            .get_mut(&actor)
+            .ok_or_else(|| format!("No text owner {actor}"))?;
+        owner
+            .data
+            .scene
+            .set_text(component, value)
+            .map_err(|e| format!("Set text on actor {actor}: {e}"))
+    }
+
     /// Query the tick state after overlap delegates or other Blueprint calls.
     pub fn actor_tick_enabled(&self, id: i32) -> Option<bool> {
         self.actors.get(&id).map(|a| a.data.tick.enabled)

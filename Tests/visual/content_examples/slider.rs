@@ -1,3 +1,5 @@
+#[path = "display.rs"]
+mod display;
 use core_uobject::frame::Value;
 use ue_engine::{
     UWorld,
@@ -33,6 +35,8 @@ pub fn run(
     bindings: &FLevelScriptBindings,
     initial: &[ULocalLightComponent],
     world: &mut UWorld,
+    renderer: &mut renderer::FSceneRenderer,
+    settings: ue_engine::FPostProcessSettings,
 ) -> Result<(), String> {
     let mut lights = initial.to_vec();
     let mut runtime = bindings
@@ -126,7 +130,7 @@ pub fn run(
             "Invalid drag {wheel} -> {dragged}, inactive callbacks {calls}"
         ));
     }
-    check_display(world, &mut runtime, initial, dragged)
+    check_display(world, &mut runtime, initial, dragged, renderer, settings)
         .map_err(|e| format!("Slider output: {e}"))?;
     eprintln!("Welcome Timeline slider {initial_value} -> {wheel} -> {dragged}");
     Ok(())
@@ -138,6 +142,8 @@ fn check_display(
     runtime: &mut FLevelScriptRuntime<'_>,
     initial: &[ULocalLightComponent],
     dragged: f64,
+    renderer: &mut renderer::FSceneRenderer,
+    settings: ue_engine::FPostProcessSettings,
 ) -> Result<(), String> {
     let slot = world
         .partition
@@ -151,6 +157,11 @@ fn check_display(
         .ok_or("No ValueText label")?
         .to_owned();
     let count = before.faces().len();
+    let mut probe = display::FDisplayProbe::new(before, renderer, settings)
+        .map_err(|e| format!("Display camera: {e}"))?;
+    let start = probe
+        .draw(world, "original", false)
+        .map_err(|e| format!("Initial GPU frame: {e}"))?;
     let [min, max] = ["SliderMin", "Slider Max"].map(|name| runtime.actor_property(31, name));
     let (Some(Value::Double(min)), Some(Value::Double(max))) = (min, max) else {
         return Err(format!("Missing display range {min:?} {max:?}"));
@@ -184,6 +195,11 @@ fn check_display(
         ));
     }
     let revision = mesh.position_revision();
+    let changed = probe
+        .draw(world, "dragged", true)
+        .map_err(|e| format!("Updated GPU frame: {e}"))?;
+    display::FDisplayProbe::difference(&start, &changed)
+        .map_err(|e| format!("No numeric change: {e}"))?;
     eprintln!("Welcome Timeline display {original} -> {label} MID {value} {updates:?}");
     runtime
         .clear_overlaps(0)
@@ -203,6 +219,24 @@ fn check_display(
         return Err("Idle display rebuilt".into());
     }
     runtime
+        .set_component_text(31, 319, "")
+        .map_err(|e| format!("Clear label: {e}"))?;
+    runtime
+        .publish(world)
+        .map_err(|e| format!("Publish blank label: {e}"))?;
+    if super::timeline::mesh(world, slot)
+        .map_err(|e| format!("Blank label: {e}"))?
+        .text_bounds("ValueText")
+        .is_some()
+    {
+        return Err("Hidden glyphs retained".into());
+    }
+    let blank = probe
+        .draw(world, "empty", true)
+        .map_err(|e| format!("Empty GPU frame: {e}"))?;
+    display::FDisplayProbe::difference(&changed, &blank)
+        .map_err(|e| format!("Stale glyph coverage: {e}"))?;
+    runtime
         .reset_components(initial)
         .map_err(|e| format!("End slider: {e}"))?;
     runtime
@@ -215,5 +249,10 @@ fn check_display(
     {
         return Err("Display did not restore".into());
     }
+    let last = probe
+        .draw(world, "restored", true)
+        .map_err(|e| format!("Restored GPU frame: {e}"))?;
+    display::FDisplayProbe::difference(&blank, &last)
+        .map_err(|e| format!("Missing restored glyphs: {e}"))?;
     Ok(())
 }

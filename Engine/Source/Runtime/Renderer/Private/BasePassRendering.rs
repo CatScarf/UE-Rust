@@ -15,6 +15,7 @@ struct FDrawKey {
     mesh: u64,
     revision: u64,
     primitive: u32,
+    inputs: [u32; 6],
     tangent: bool,
     uv: bool,
     triangles: usize,
@@ -28,6 +29,33 @@ pub(super) struct FDeferredStream {
 }
 
 impl FDeferredStream {
+    /// Look up an ordered subset when primitives migrate from the resident buffer to transient draws.
+    fn retained_draws(&self, keys: &[FDrawKey], indices: &mut Vec<usize>) -> bool {
+        if keys.len() == self.keys.len() {
+            return keys == self.keys;
+        }
+        if keys.len() > self.keys.len() || keys.is_empty() {
+            return false;
+        }
+        let mut cursor = 0;
+        indices.reserve(keys.len());
+        for key in keys {
+            while self
+                .keys
+                .get(cursor)
+                .is_some_and(|old| old.primitive < key.primitive)
+            {
+                cursor += 1
+            }
+            if self.keys.get(cursor) != Some(key) {
+                return false;
+            }
+            indices.push(cursor);
+            cursor += 1;
+        }
+        true
+    }
+
     /// Preserve vertex data across camera movement while rebasing its original translated origin.
     fn rebase(&self, view: &FSceneView, matrix: &mut [[f32; 4]; 4]) {
         let [a, b, c, d] = *matrix;
@@ -267,6 +295,9 @@ pub(super) fn opaque(
             }
         }
         for (ordinal, batch) in batches.by_ref().enumerate() {
+            if batch.is_empty() {
+                continue;
+            }
             let mut material = if let Some(inputs) = view.surface_override {
                 FMeshMaterialShader::uniform(inputs)
             } else {
@@ -322,14 +353,23 @@ pub(super) fn opaque(
                 .as_ref()
                 .is_some_and(|code| code.tangent_space);
             let primitive = first + ordinal as u32 + 1;
-            if deferred && shape.has_component_motion() {
+            if deferred && batch.is_transient() {
                 moving.push((i, batch, primitive, material, tangent_space, visible));
                 continue;
             }
             if deferred {
                 keys.push(FDrawKey {
                     mesh: shape.render_id(),
-                    revision: shape.position_revision(),
+                    revision: batch.resident_revision(),
+                    inputs: [
+                        material.inputs.base_color[0],
+                        material.inputs.base_color[1],
+                        material.inputs.base_color[2],
+                        material.inputs.metallic,
+                        material.inputs.specular,
+                        material.inputs.roughness,
+                    ]
+                    .map(f32::to_bits),
                     primitive,
                     tangent: tangent_space,
                     uv: material.uses_uv(),
@@ -341,8 +381,12 @@ pub(super) fn opaque(
     }
     let static_count = draws.len();
     draws.append(&mut moving);
+    let mut retained = Vec::new();
     let cached = if deferred {
-        processor.deferred_stream.take().filter(|s| s.keys == keys)
+        processor
+            .deferred_stream
+            .take()
+            .filter(|s| s.retained_draws(&keys, &mut retained))
     } else {
         None
     };
@@ -358,6 +402,9 @@ pub(super) fn opaque(
     } else {
         rhi::FRHIShadowAtlas::default()
     };
+    if cached.is_some() && !retained.is_empty() {
+        shadows.animated = true;
+    }
     let volumes = shadow_setup::volumes(
         view,
         &shadows,
@@ -423,7 +470,7 @@ pub(super) fn opaque(
             }
         }
         if !dynamic && let Some(stream) = &cached {
-            let command = &stream.ranges[index];
+            let command = &stream.ranges[retained.get(index).copied().unwrap_or(index)];
             let (first, count) = command.range();
             if count != 0 {
                 if translucent_distance.is_some() {

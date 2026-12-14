@@ -50,6 +50,18 @@ impl FSceneComponentBindings {
     pub(super) fn bind_text(&mut self, id: i32, name: &str) {
         self.labels.insert(id, name.into());
     }
+    /// Share the text setter between script calls and native gameplay code.
+    pub(super) fn set_text(&mut self, id: i32, value: &str) -> Result<(), String> {
+        let label = self
+            .labels
+            .get(&id)
+            .ok_or_else(|| format!("Missing text component {id}"))?;
+        if self.text.get(label).map(String::as_str) != Some(value) {
+            self.text.insert(label.clone(), value.to_owned());
+        }
+        Ok(())
+    }
+
     /// Read local transform fields used by Blueprint component contexts.
     pub(super) fn property(&self, id: i32, name: &str) -> Option<Value> {
         let pose = self.overrides.get(&id).or_else(|| self.initial.get(&id))?;
@@ -101,14 +113,12 @@ impl FSceneComponentBindings {
         name: &str,
         args: &mut [Value],
     ) -> Option<Result<Value, String>> {
-        if let Some(label) = self.labels.get(&id) {
+        if self.labels.contains_key(&id) {
             return Some(match (name, &*args) {
-                ("K2_SetText" | "SetText", [Value::String(value)]) => {
-                    if self.text.get(label) != Some(value) {
-                        self.text.insert(label.clone(), value.clone());
-                    }
-                    Ok(Value::Void)
-                }
+                ("K2_SetText" | "SetText", [Value::String(value)]) => self
+                    .set_text(id, value)
+                    .map(|()| Value::Void)
+                    .map_err(|e| format!("Set component text: {e}")),
                 _ => Err(format!("Unsupported text method {name} {args:?}")),
             });
         }

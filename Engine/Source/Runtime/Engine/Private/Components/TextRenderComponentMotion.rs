@@ -6,7 +6,7 @@ use ue_core::transform::FTransform;
 pub(super) struct FTextSection {
     name: String,
     relative: FTransform,
-    group: usize,
+    pub(super) group: usize,
     first: usize,
     layout: FTextLayout,
     live: Option<String>,
@@ -60,6 +60,33 @@ impl FStaticMeshInstance {
             .iter()
             .find(|label| label.name == name)
             .map(FTextSection::current)
+    }
+
+    /// Return world-space bounds for an individual text component across all font pages.
+    pub fn text_bounds(&self, name: &str) -> Option<([f32; 3], [f32; 3])> {
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for label in self.labels.iter().filter(|p| p.name == name) {
+            let section = self
+                .sections
+                .iter()
+                .find(|s| s.polygon_group == label.group)?;
+            for &index in section.triangles() {
+                for point in self.render_faces()[index] {
+                    for axis in 0..3 {
+                        low[axis] = low[axis].min(point[axis]);
+                        high[axis] = high[axis].max(point[axis]);
+                    }
+                }
+            }
+        }
+        if low[0] > high[0] {
+            return None;
+        }
+        Some((
+            std::array::from_fn(|i| (low[i] + high[i]) * 0.5),
+            std::array::from_fn(|i| high[i] - low[i]),
+        ))
     }
 
     /// Replace the label suffix while keeping static triangle numbers and collision ranges intact.
@@ -167,6 +194,11 @@ impl FStaticMeshInstance {
             None,
         )
         .map_err(|e| format!("Text displacement: {e}"))?;
+        if self.displaced.is_some() {
+            for section in &mut self.sections {
+                section.invalidate()
+            }
+        }
         self.position_revision = self.position_revision.wrapping_add(1);
         Ok(())
     }

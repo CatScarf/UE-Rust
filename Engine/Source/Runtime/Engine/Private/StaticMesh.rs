@@ -184,6 +184,7 @@ impl FPositionVertexBuffer {
 pub struct FStaticMeshInstance {
     displaced: Option<scene_proxy::FDisplacedMesh>,
     render_id: u64,
+    resident_revision: u64,
     position_revision: u64,
     positions: std::sync::OnceLock<Result<FPositionVertexBuffer, String>>,
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
@@ -426,6 +427,7 @@ impl FStaticMeshInstance {
         }
         self.positions.take();
         self.position_revision = self.position_revision.wrapping_add(1);
+        self.resident_revision = self.position_revision;
         self.tree = geometry_core::TMeshAABBTree3::build(&faces);
         self.faces = faces;
         self.normals = normals;
@@ -440,10 +442,23 @@ impl FStaticMeshInstance {
 
     /// Transform source vertices while retaining UV seams at triangle corners.
     pub fn source(package: String, mesh: &FMeshDescription, t: FTransform) -> Result<Self, String> {
-        if mesh.triangles.is_empty()
+        Self::from_source(package, mesh, t, Vec::new())
+            .map_err(|e| format!("Build source geometry: {e}"))
+    }
+
+    /// Retain empty font pages as valid groups without inventing degenerate geometry.
+    fn from_source(
+        package: String,
+        mesh: &FMeshDescription,
+        t: FTransform,
+        labels: Vec<text_motion::FTextSection>,
+    ) -> Result<Self, String> {
+        if (mesh.triangles.is_empty() && labels.is_empty())
             || (!mesh.polygon_groups.is_empty()
                 && mesh.polygon_groups.len() != mesh.triangles.len())
-            || (mesh.materials.len() > 1 && mesh.polygon_groups.is_empty())
+            || (mesh.materials.len() > 1
+                && mesh.polygon_groups.is_empty()
+                && !mesh.triangles.is_empty())
             || (!mesh.normals.is_empty() && mesh.normals.len() != mesh.triangles.len())
             || (!mesh.tangents.is_empty() && mesh.tangents.len() != mesh.triangles.len())
             || (!mesh.uv0.is_empty() && mesh.uv0.len() != mesh.triangles.len())
@@ -474,6 +489,10 @@ impl FStaticMeshInstance {
             }
             faces.push(tri);
         }
+        if faces.is_empty() {
+            low = t.translation.map(|v| v as f32);
+            high = low;
+        }
         let center = array::from_fn(|i| low[i] * 0.5 + high[i] * 0.5);
         let size = array::from_fn(|i| high[i] - low[i]);
         Ok(Self {
@@ -483,11 +502,12 @@ impl FStaticMeshInstance {
             packed: Default::default(),
             displaced: None,
             render_id: Self::allocate_render_id(),
+            resident_revision: 0,
             position_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
-            labels: Vec::new(),
+            labels,
             motion: None,
             reference_pose: None,
             collision: None,
@@ -549,6 +569,7 @@ impl FStaticMeshInstance {
             packed: Default::default(),
             displaced: None,
             render_id: Self::allocate_render_id(),
+            resident_revision: 0,
             position_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
@@ -821,7 +842,7 @@ impl FStaticMeshScene {
                         }
                     }
                 }
-                if merged.mesh.triangles.is_empty() {
+                if merged.mesh.triangles.is_empty() && text_sections.is_empty() {
                     continue;
                 }
                 dynamic_slots = merged.dynamic_slots;
@@ -868,8 +889,9 @@ impl FStaticMeshScene {
             components[i] = match model {
                 Geometry::Collision(body) => FStaticMeshInstance::build(name, body, *transform),
                 Geometry::Source(mesh, slots, _) => {
-                    let mut instance = FStaticMeshInstance::source(name, mesh, *transform)
-                        .map_err(|e| format!("Source transform failed: {e}"))?;
+                    let mut instance =
+                        FStaticMeshInstance::from_source(name, mesh, *transform, text_sections)
+                            .map_err(|e| format!("Source transform failed: {e}"))?;
                     instance
                         .bind_instance_sections(
                             slots,
@@ -928,7 +950,6 @@ impl FStaticMeshScene {
             }
             .map_err(|e| format!("{} geometry failed: {e}", a.label))?;
             if let Some(instance) = &mut components[i] {
-                instance.labels = text_sections;
                 instance.root = root.map(|component| component.root);
             }
         }

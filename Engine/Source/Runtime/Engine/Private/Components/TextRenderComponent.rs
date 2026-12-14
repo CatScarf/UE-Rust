@@ -372,7 +372,7 @@ impl FTextRenderSceneProxy {
         resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Vec<FTextBatch>, String> {
         let text = properties.text.as_deref().unwrap_or("Text");
-        if text.is_empty() || properties.visible == Some(false) {
+        if properties.visible == Some(false) {
             return Ok(Vec::new());
         }
         let font_path = properties
@@ -396,7 +396,9 @@ impl FTextRenderSceneProxy {
         }
         let (bytes, package) = self.graphs.get(path).ok_or("Missing text graph")?;
         let mut batches = Vec::new();
-        for (page, mut mesh) in properties.layout(font, text) {
+        let mut pages = properties.layout(font, text);
+        for page in 0..font.pages.len() {
+            let mut mesh = pages.remove(&page).unwrap_or_default();
             let color = properties.color.unwrap_or([255; 4]);
             let key = FTextBinding {
                 font: font_path.to_owned(),

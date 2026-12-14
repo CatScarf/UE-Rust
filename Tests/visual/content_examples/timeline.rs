@@ -37,7 +37,8 @@ pub fn run(
         .map_err(|e| format!("Read animated map: {e}"))?;
     let bindings = FLevelScriptBindings::for_interaction(content, &bytes, partition)
         .map_err(|e| format!("Bind animation actors: {e}"))?;
-    super::slider::run(&bindings, &initial, world).map_err(|e| format!("Slider test: {e}"))?;
+    super::slider::run(&bindings, &initial, world, renderer, settings)
+        .map_err(|e| format!("Slider test: {e}"))?;
     super::pressure::run(&bindings, &initial).map_err(|e| format!("Pressure test: {e}"))?;
     let mut runtime = bindings
         .instantiate(&mut lights)

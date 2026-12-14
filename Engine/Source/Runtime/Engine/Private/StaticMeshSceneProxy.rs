@@ -137,6 +137,7 @@ impl FStaticMeshInstance {
         self.positions.take();
         self.packed.take();
         self.position_revision = self.position_revision.wrapping_add(1);
+        self.resident_revision = self.position_revision;
         for section in &mut self.sections {
             section.invalidate();
         }

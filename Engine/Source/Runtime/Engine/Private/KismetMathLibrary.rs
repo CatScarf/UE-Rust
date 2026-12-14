@@ -1,8 +1,263 @@
 use core_uobject::frame::Value;
+use ue_core::transform::{FQuat, FTransform};
 
 pub(crate) struct UKismetMathLibrary;
 
 impl UKismetMathLibrary {
+    /// Describe writable vector arguments for both native and input-adapted calls.
+    pub(crate) fn references(name: &str) -> &'static [usize] {
+        match name {
+            "Vector_Normalize" | "Vector_Set" | "Vector_Assign" => &[0],
+            _ => crate::kismet_array::UKismetArrayLibrary::references(name),
+        }
+    }
+
+    /// Expose the output pins shared by all Blueprint receivers.
+    pub(crate) const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
+        ("BreakVector2D", &[1, 2]),
+        ("BreakVector", &[1, 2, 3]),
+        ("BreakRotator", &[1, 2, 3]),
+        ("BreakTransform", &[1, 2, 3]),
+        ("Array_Get", &[2]),
+    ];
+
+    /// Handle arithmetic, split pins and spatial helpers before object-specific functions.
+    pub(crate) fn invoke(name: &str, args: &mut [Value]) -> Option<Value> {
+        if let Some(value) = Self::integer(name, args) {
+            return Some(value);
+        }
+        match (name, &mut *args) {
+            ("BreakVector", [Value::Vector(v), x, y, z]) => {
+                *x = Value::Double(v[0]);
+                *y = Value::Double(v[1]);
+                *z = Value::Double(v[2]);
+            }
+            ("BreakVector2D", [Value::Vector2(v), x, y]) => {
+                *x = Value::Double(v[0]);
+                *y = Value::Double(v[1]);
+            }
+            ("BreakRotator", [Value::Rotator(v), roll, pitch, yaw]) => {
+                *roll = Value::Float(v[2] as f32);
+                *pitch = Value::Float(v[0] as f32);
+                *yaw = Value::Float(v[1] as f32);
+            }
+            ("BreakTransform", [Value::Transform(t), p, r, s]) => {
+                *p = Value::Vector(t.translation);
+                *r = Value::Rotator(t.rotation.rotator());
+                *s = Value::Vector(t.scale);
+            }
+            ("Vector_Assign", [Value::Vector(v), Value::Vector(source)]) => *v = *source,
+            (
+                "Vector_Set",
+                [
+                    Value::Vector(v),
+                    Value::Double(x),
+                    Value::Double(y),
+                    Value::Double(z),
+                ],
+            ) => *v = [*x, *y, *z],
+            ("Vector_Normalize", [Value::Vector(v), Value::Float(tolerance)]) => {
+                let squared = Self::length_squared(*v);
+                if squared > f64::from(*tolerance) {
+                    let factor = squared.sqrt().recip();
+                    *v = v.map(|n| n * factor);
+                }
+            }
+            _ => return Self::spatial(name, args).or_else(|| Self::vector(name, args)),
+        }
+        Some(Value::Void)
+    }
+
+    /// Evaluate large-world rotations and transformations with the native axis conventions.
+    fn spatial(name: &str, args: &[Value]) -> Option<Value> {
+        use Value::{Float, Rotator, Transform, Vector};
+        Some(match (name, args) {
+            ("MakeRotator", [Float(roll), Float(pitch), Float(yaw)]) => {
+                Rotator([*pitch, *yaw, *roll].map(f64::from))
+            }
+            ("Conv_VectorToRotator", [Vector([x, y, z])]) => Rotator([
+                z.atan2(x.hypot(*y)).to_degrees(),
+                y.atan2(*x).to_degrees(),
+                0.,
+            ]),
+            ("Conv_RotatorToVector" | "GetForwardVector", [Rotator(r)]) => {
+                Vector(FQuat::from_rotator(*r).rotate([1., 0., 0.]))
+            }
+            ("GetRightVector", [Rotator(r)]) => {
+                Vector(FQuat::from_rotator(*r).rotate([0., 1., 0.]))
+            }
+            ("GetUpVector", [Rotator(r)]) => Vector(FQuat::from_rotator(*r).rotate([0., 0., 1.])),
+            ("GreaterGreater_VectorRotator", [Vector(v), Rotator(r)]) => {
+                Vector(FQuat::from_rotator(*r).rotate(*v))
+            }
+            ("LessLess_VectorRotator", [Vector(v), Rotator(r)]) => {
+                Vector(FQuat::from_rotator(*r).inverse().rotate(*v))
+            }
+            ("MakeTransform", [Vector(p), Rotator(r), Vector(s)]) => {
+                Transform(Box::new(FTransform {
+                    rotation: FQuat::from_rotator(*r),
+                    translation: *p,
+                    scale: *s,
+                }))
+            }
+            ("Conv_VectorToTransform", [Vector(p)]) => Transform(Box::new(FTransform {
+                translation: *p,
+                ..FTransform::identity()
+            })),
+            ("Conv_RotatorToTransform", [Rotator(r)]) => Transform(Box::new(FTransform {
+                rotation: FQuat::from_rotator(*r),
+                ..FTransform::identity()
+            })),
+            ("TransformLocation", [Transform(t), Vector(p)]) => Vector(t.position(*p)),
+            ("TransformDirection", [Transform(t), Vector(p)]) => Vector(t.rotation.rotate(*p)),
+            ("InverseTransformLocation", [Transform(t), Vector(p)]) => {
+                Vector(t.inverse_position(*p))
+            }
+            ("InverseTransformDirection", [Transform(t), Vector(p)]) => {
+                Vector(t.rotation.inverse().rotate(*p))
+            }
+            ("InvertTransform", [Transform(t)]) => Transform(Box::new(t.inverse())),
+            ("ComposeTransforms", [Transform(a), Transform(b)]) => {
+                Transform(Box::new(b.child(**a, [false; 3])))
+            }
+            ("MakeRelativeTransform", [Transform(a), Transform(b)]) => {
+                Transform(Box::new(a.relative_to(**b)))
+            }
+            _ => return None,
+        })
+    }
+
+    /// Compute the squared magnitude without a square root.
+    fn length_squared(v: [f64; 3]) -> f64 {
+        v.iter().map(|n| n * n).sum()
+    }
+
+    /// Normalize above the squared tolerance while preserving zero directions.
+    fn normal(v: [f64; 3], tolerance: f64) -> [f64; 3] {
+        let squared = Self::length_squared(v);
+        if squared == 1. {
+            v
+        } else if squared < tolerance || squared == 0. {
+            [0.; 3]
+        } else {
+            let scale = squared.sqrt().recip();
+            v.map(|n| n * scale)
+        }
+    }
+
+    /// Evaluate vector constructors, length, comparison and direction nodes.
+    fn vector(name: &str, args: &[Value]) -> Option<Value> {
+        use Value::{Bool, Double, Float, Vector, Vector2};
+        Some(match (name, args) {
+            ("MakeVector", [Double(x), Double(y), Double(z)]) => Vector([*x, *y, *z]),
+            ("MakeVector2D", [Double(x), Double(y)]) => Vector2([*x, *y]),
+            ("Conv_VectorToVector2D", [Vector([x, y, _])]) => Vector2([*x, *y]),
+            ("Conv_Vector2DToVector", [Vector2([x, y]), Double(z)]) => Vector([*x, *y, *z]),
+            ("Conv_DoubleToVector", [Double(x)]) => Vector([*x; 3]),
+            ("Conv_IntToVector", [Value::Int(x)]) => Vector([f64::from(*x); 3]),
+            ("Vector_Zero", []) => Vector([0.; 3]),
+            ("Vector_One", []) => Vector([1.; 3]),
+            ("Vector_Forward", []) => Vector([1., 0., 0.]),
+            ("Vector_Backward", []) => Vector([-1., 0., 0.]),
+            ("Vector_Up", []) => Vector([0., 0., 1.]),
+            ("Vector_Down", []) => Vector([0., 0., -1.]),
+            ("Vector_Left", []) => Vector([0., -1., 0.]),
+            ("Vector_Right", []) => Vector([0., 1., 0.]),
+            ("Vector_IsZero", [Vector(a)]) => Bool(*a == [0.; 3]),
+            ("Vector_IsNAN", [Vector(a)]) => Bool(a.iter().any(|v| !v.is_finite())),
+            ("Vector_IsNearlyZero", [Vector(a), Float(t)]) => {
+                Bool(a.iter().all(|n| n.abs() <= f64::from(*t)))
+            }
+            ("Vector_IsUnit", [Vector(a), Float(t)]) => {
+                Bool((Self::length_squared(*a) - 1.).abs() < f64::from(*t))
+            }
+            ("Normal", [Vector(a), Float(t)]) => Vector(Self::normal(*a, f64::from(*t))),
+            ("Vector_Normal2D", [Vector([x, y, _]), Float(t)]) => {
+                Vector(Self::normal([*x, *y, 0.], f64::from(*t)))
+            }
+            ("VSize" | "VSizeSquared" | "VSizeXY" | "VSizeXYSquared", [Vector(a)]) => {
+                let mut v = *a;
+                if name.contains("XY") {
+                    v[2] = 0.
+                }
+                let n = Self::length_squared(v);
+                Double(if name.ends_with("Squared") {
+                    n
+                } else {
+                    n.sqrt()
+                })
+            }
+            ("Dot_VectorVector", [Vector(a), Vector(b)]) => {
+                Double(a.iter().zip(b).map(|(x, y)| x * y).sum())
+            }
+            ("Cross_VectorVector", [Vector(a), Vector(b)]) => Vector(std::array::from_fn(|i| {
+                let j = (i + 1) % 3;
+                let k = (i + 2) % 3;
+                a[j] * b[k] - a[k] * b[j]
+            })),
+            (
+                "EqualExactly_VectorVector" | "NotEqualExactly_VectorVector",
+                [Vector(a), Vector(b)],
+            ) => Bool((a == b) ^ name.starts_with("Not")),
+            (
+                "EqualEqual_VectorVector" | "NotEqual_VectorVector",
+                [Vector(a), Vector(b), Float(t)],
+            ) => {
+                let equal = a.iter().zip(b).all(|(x, y)| (x - y).abs() <= f64::from(*t));
+                Bool(equal ^ name.starts_with("Not"))
+            }
+            (
+                "Vector_Distance"
+                | "Vector_DistanceSquared"
+                | "Vector_Distance2D"
+                | "Vector_Distance2DSquared",
+                [Vector(a), Vector(b)],
+            ) => {
+                let mut d = std::array::from_fn(|i| a[i] - b[i]);
+                if name.contains("2D") {
+                    d[2] = 0.
+                }
+                let n = Self::length_squared(d);
+                Double(if name.ends_with("Squared") {
+                    n
+                } else {
+                    n.sqrt()
+                })
+            }
+            ("GetDirectionUnitVector", [Vector(a), Vector(b)]) => {
+                Vector(Self::normal(std::array::from_fn(|i| b[i] - a[i]), 1.0e-8))
+            }
+            (_, [Vector(a), rhs]) => Self::arithmetic(name, *a, rhs)?,
+            _ => return None,
+        })
+    }
+
+    /// Apply the vector overload selected by the compiler and reject mismatched pins.
+    fn arithmetic(name: &str, a: [f64; 3], rhs: &Value) -> Option<Value> {
+        let (operation, suffix) = name.split_once("_Vector")?;
+        let b = match (suffix, rhs) {
+            ("Int", Value::Int(i)) => [f64::from(*i as f32); 3],
+            ("Float", Value::Double(d)) => [*d; 3],
+            ("Vector", Value::Vector(v)) => *v,
+            _ => return None,
+        };
+        let result = match operation {
+            "Add" => std::array::from_fn(|i| a[i] + b[i]),
+            "Subtract" => std::array::from_fn(|i| a[i] - b[i]),
+            "Multiply" => std::array::from_fn(|i| a[i] * b[i]),
+            "Divide" if b.contains(&0.) => {
+                tracing::warn!(
+                    operation = name,
+                    "Zero divisor in Blueprint vector division"
+                );
+                [0.; 3]
+            }
+            "Divide" => std::array::from_fn(|i| a[i] / b[i]),
+            _ => return None,
+        };
+        Some(Value::Vector(result))
+    }
+
     /// Evaluate integer loop control and arithmetic with fixed-width VM values.
     pub(crate) fn integer(name: &str, args: &[Value]) -> Option<Value> {
         use Value::{Bool, Int};

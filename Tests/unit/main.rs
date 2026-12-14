@@ -7,6 +7,7 @@ mod enhanced_input;
 mod latent;
 mod light;
 mod script_array;
+mod script_math;
 
 /// Cover native resolution budgets, aspect ratios and layered user preferences.
 fn screen_percentage() -> Result<(), String> {
@@ -232,6 +233,7 @@ fn stacked_geometry() {
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
+    script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
     latent::run().map_err(|e| format!("Latent actions: {e}"))?;
     enhanced_input::run().map_err(|e| format!("Enhanced input: {e}"))?;
     let parse = |args: &str| {

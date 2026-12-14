@@ -163,8 +163,7 @@ impl ACharacter {
 }
 
 impl ScriptObject for ACharacter {
-    const OUTPUTS: &'static [(&'static str, &'static [usize])] =
-        &[("BreakVector2D", &[1, 2]), ("Array_Get", &[2])];
+    const OUTPUTS: &'static [(&'static str, &'static [usize])] = APawn::OUTPUTS;
 
     /// Inherit mutable arguments from pawn library bindings.
     fn reference_slots(&self, name: &str) -> &'static [usize] {
@@ -191,11 +190,7 @@ impl ScriptObject for ACharacter {
                 self.stop_jumping();
                 Ok(Value::Void)
             }
-            ("BreakVector2D", [Value::Vector2(v), x, y]) => {
-                *x = Value::Double(v[0]);
-                *y = Value::Double(v[1]);
-                Ok(Value::Void)
-            }
+
             _ => self
                 .pawn
                 .invoke(name, args)

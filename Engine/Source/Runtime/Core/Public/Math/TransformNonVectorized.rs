@@ -3,7 +3,7 @@ use std::array;
 
 pub type FVector = [f64; 3];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FQuat(pub [f64; 4]);
 
 impl FQuat {
@@ -43,6 +43,40 @@ impl FQuat {
         ]
     }
 
+    /// Recover a unit rotation from the three transformed coordinate axes.
+    fn from_axes(axes: [FVector; 3]) -> Self {
+        let trace = axes[0][0] + axes[1][1] + axes[2][2];
+        let mut q = [0.; 4];
+        if trace > 0. {
+            q[3] = 0.5 * (1. + trace).sqrt();
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                let k = (i + 2) % 3;
+                q[i] = (axes[j][k] - axes[k][j]) / (4. * q[3]);
+            }
+        } else {
+            let mut i = usize::from(axes[1][1] > axes[0][0]);
+            if axes[2][2] > axes[i][i] {
+                i = 2
+            }
+            let j = (i + 1) % 3;
+            let k = (i + 2) % 3;
+            q[i] = 0.5 * (1. + axes[i][i] - axes[j][j] - axes[k][k]).sqrt();
+            let factor = 0.25 / q[i];
+            q[j] = (axes[i][j] + axes[j][i]) * factor;
+            q[k] = (axes[i][k] + axes[k][i]) * factor;
+            q[3] = (axes[j][k] - axes[k][j]) * factor;
+        }
+        let norm = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+        Self(q.map(|x| x / norm))
+    }
+
+    /// Reverse a unit quaternion by conjugating its vector part.
+    pub fn inverse(self) -> Self {
+        let [x, y, z, w] = self.0;
+        Self([-x, -y, -z, w])
+    }
+
     /// Rotate a point by the vector and scalar parts of a unit quaternion.
     pub fn rotate(self, v: FVector) -> FVector {
         let [x, y, z, w] = self.0;
@@ -72,7 +106,7 @@ impl FQuat {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FTransform {
     pub rotation: FQuat,
     pub translation: FVector,
@@ -101,6 +135,90 @@ impl FTransform {
         array::from_fn(|i| self.translation[i] + r[i])
     }
 
+    /// Construct the neutral transform used by reflected struct defaults.
+    pub fn identity() -> Self {
+        Self {
+            translation: [0.; 3],
+            rotation: FQuat([0., 0., 0., 1.]),
+            scale: [1.; 3],
+        }
+    }
+
+    /// Invert each scale channel while suppressing nearly singular axes.
+    pub fn safe_scale_reciprocal(self) -> FVector {
+        self.scale
+            .map(|v| if v.abs() <= 1.0e-8 { 0. } else { v.recip() })
+    }
+
+    /// Undo translation and rotation before reversing nonuniform scale.
+    pub fn inverse_position(self, point: FVector) -> FVector {
+        let local = self
+            .rotation
+            .inverse()
+            .rotate(array::from_fn(|i| point[i] - self.translation[i]));
+        let reciprocal = self.safe_scale_reciprocal();
+        array::from_fn(|i| local[i] * reciprocal[i])
+    }
+
+    /// Build the inverse in rotation, translation and scale representation.
+    pub fn inverse(self) -> Self {
+        let rotation = self.rotation.inverse();
+        let scale = self.safe_scale_reciprocal();
+        let translation = rotation.rotate(array::from_fn(|i| -self.translation[i] * scale[i]));
+        Self {
+            rotation,
+            translation,
+            scale,
+        }
+    }
+
+    /// Transform a direction including scale but excluding translation.
+    fn scaled_direction(self, v: FVector) -> FVector {
+        self.rotation
+            .rotate(array::from_fn(|i| v[i] * self.scale[i]))
+    }
+
+    /// Extract the rotational part of a reflected affine product with prescribed scale signs.
+    fn reflected_rotation(self, scale: FVector, apply: impl Fn(FVector) -> FVector) -> FQuat {
+        let mut axes = [[0.; 3]; 3];
+        for (i, axis) in axes.iter_mut().enumerate() {
+            let mut basis = [0.; 3];
+            basis[i] = self.scale[i];
+            let v = apply(self.rotation.rotate(basis));
+            let squared = v.iter().map(|x| x * x).sum::<f64>();
+            if squared <= 1.0e-8 {
+                return FQuat([0., 0., 0., 1.]);
+            }
+            let factor = scale[i].signum() / squared.sqrt();
+            *axis = v.map(|x| x * factor);
+        }
+        FQuat::from_axes(axes)
+    }
+
+    /// Detect reflections requiring the matrix path.
+    fn reflected(self, other: Self) -> bool {
+        self.scale.iter().chain(&other.scale).any(|x| *x < 0.)
+    }
+
+    /// Express world channels in the local space of a parent transform.
+    pub fn relative_to(self, parent: Self) -> Self {
+        let reciprocal = parent.safe_scale_reciprocal();
+        let scale = array::from_fn(|i| self.scale[i] * reciprocal[i]);
+        let rotation = if self.reflected(parent) {
+            self.reflected_rotation(scale, |v| {
+                let unrotated = parent.rotation.inverse().rotate(v);
+                array::from_fn(|i| unrotated[i] * reciprocal[i])
+            })
+        } else {
+            parent.rotation.inverse().compose(self.rotation)
+        };
+        Self {
+            translation: parent.inverse_position(self.translation),
+            rotation,
+            scale,
+        }
+    }
+
     /// Compose relative channels while retaining any absolute component channels.
     pub fn child(self, local: Self, absolute: [bool; 3]) -> Self {
         Self {
@@ -111,6 +229,9 @@ impl FTransform {
             },
             rotation: if absolute[1] {
                 local.rotation
+            } else if self.reflected(local) {
+                let scale = array::from_fn(|i| self.scale[i] * local.scale[i]);
+                local.reflected_rotation(scale, |v| self.scaled_direction(v))
             } else {
                 self.rotation.compose(local.rotation)
             },

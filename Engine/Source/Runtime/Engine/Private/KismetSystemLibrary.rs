@@ -11,12 +11,23 @@ impl<T: ScriptObject> ScriptObject for UKismetSystemLibrary<'_, T> {
 
     /// Retain dynamic output metadata from the original receiver.
     fn output_slots(&self, name: &str) -> &'static [usize] {
-        self.object.output_slots(name)
+        let pins = self.object.output_slots(name);
+        if !pins.is_empty() {
+            return pins;
+        }
+        crate::kismet_math::UKismetMathLibrary::OUTPUTS
+            .iter()
+            .find_map(|(method, slots)| (*method == name).then_some(*slots))
+            .unwrap_or_default()
     }
 
     /// Preserve references passed through the system library.
     fn reference_slots(&self, name: &str) -> &'static [usize] {
-        self.object.reference_slots(name)
+        let pins = self.object.reference_slots(name);
+        if !pins.is_empty() {
+            return pins;
+        }
+        crate::kismet_math::UKismetMathLibrary::references(name)
     }
 
     /// Resolve fields in the calling Blueprint.
@@ -45,6 +56,13 @@ impl<T: ScriptObject> ScriptObject for UKismetSystemLibrary<'_, T> {
 
     /// Bind the native delay nodes to this object's simulation clock.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
+        if let Some(value) = crate::kismet_math::UKismetMathLibrary::invoke(name, args) {
+            return Ok(value);
+        }
+        if name.starts_with("Array_") {
+            return crate::kismet_array::UKismetArrayLibrary::invoke(name, args)
+                .map_err(|e| format!("Script array {name}: {e}"));
+        }
         let (delay, callback) = match (name, &*args) {
             ("Delay" | "RetriggerableDelay", [Value::SelfObject, Value::Float(duration), info]) => {
                 (FDelayAction::Seconds(*duration), info)

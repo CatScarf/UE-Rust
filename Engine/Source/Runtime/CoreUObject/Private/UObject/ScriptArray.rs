@@ -30,6 +30,12 @@ impl Value {
             Self::Bool(_) => Self::Bool(false),
             Self::Name(_) => Self::Name("None".into()),
             Self::String(_) => Self::String(String::new()),
+            Self::Rotator(_) => Self::Rotator([0.; 3]),
+            Self::Vector3f(_) => Self::Vector3f([0.; 3]),
+            Self::Quat(_) => Self::Quat(ue_core::transform::FQuat([0., 0., 0., 1.])),
+            Self::Transform(_) => {
+                Self::Transform(Box::new(ue_core::transform::FTransform::identity()))
+            }
             Self::Vector(_) => Self::Vector([0.; 3]),
             Self::Vector2(_) => Self::Vector2([0.; 2]),
             Self::SelfObject | Self::Object(_) | Self::ExternalObject(..) | Self::Subsystem(_) => {
@@ -222,6 +228,7 @@ impl FScriptArray {
 pub(super) struct Address {
     pub name: String,
     pub index: Option<usize>,
+    fields: Vec<String>,
 }
 
 impl FFrame<'_> {
@@ -231,6 +238,16 @@ impl FFrame<'_> {
         e: &FExpression<'_>,
         object: &mut impl ScriptObject,
     ) -> Result<Address, String> {
+        if let (0x42, [Operand::Property(p), Operand::Expr(parent)]) =
+            (e.token, e.operands.as_slice())
+        {
+            let mut addr = self
+                .address(parent, object)
+                .map_err(|e| format!("Member destination: {e}"))?;
+            addr.fields
+                .push(p.path.first().ok_or("Missing member path")?.clone());
+            return Ok(addr);
+        }
         let (base, index) = match (e.token, e.operands.as_slice()) {
             (0x6b, [Operand::Expr(base), Operand::Expr(sub)]) => {
                 let index = self
@@ -246,6 +263,7 @@ impl FFrame<'_> {
         Ok(Address {
             name: p.path.first().ok_or("Missing destination name")?.clone(),
             index,
+            fields: Vec::new(),
         })
     }
 
@@ -270,21 +288,47 @@ impl FFrame<'_> {
             .locals
             .get(&addr.name)
             .ok_or_else(|| format!("Uninitialized {}", addr.name))?;
-        let Some(index) = addr.index else {
-            return Ok(value.clone());
+        let item = if let Some(index) = addr.index {
+            let Value::Array(array) = value else {
+                return Err(format!("{} is not an array", addr.name));
+            };
+            array
+                .values()
+                .get(index)
+                .ok_or_else(|| format!("Invalid index {index} in {}", addr.name))?
+        } else {
+            value
         };
-        let Value::Array(array) = value else {
-            return Err(format!("{} is not an array", addr.name));
-        };
-        array
-            .values()
-            .get(index)
-            .cloned()
-            .ok_or_else(|| format!("Invalid index {index} in {}", addr.name))
+        let mut output = item.clone();
+        for field in &addr.fields {
+            output = output
+                .member(field)
+                .map_err(|e| format!("Read {}.{field}: {e}", addr.name))?;
+        }
+        Ok(output)
     }
 
     /// Commit through a local pin or a by-reference array element.
     pub(super) fn store_at(&mut self, addr: Address, value: Value) -> Result<(), String> {
+        if !addr.fields.is_empty() {
+            let current = self
+                .locals
+                .get_mut(&addr.name)
+                .ok_or_else(|| format!("Unknown {}", addr.name))?;
+            let target = if let Some(i) = addr.index {
+                let Value::Array(a) = current else {
+                    return Err(format!("Expected array {}", addr.name));
+                };
+                Arc::make_mut(&mut a.items)
+                    .get_mut(i)
+                    .ok_or_else(|| format!("Missing {}[{i}]", addr.name))?
+            } else {
+                current
+            };
+            return target
+                .write_member(&addr.fields, value)
+                .map_err(|e| format!("Store {} member: {e}", addr.name));
+        }
         if let Some(index) = addr.index {
             let Some(Value::Array(a)) = self.locals.get_mut(&addr.name) else {
                 return Err(format!("Expected array {}", addr.name));
@@ -335,7 +379,7 @@ impl FFrame<'_> {
         let addr = self
             .address(dest, object)
             .map_err(|e| format!("Set array: {e}"))?;
-        if addr.index.is_some() {
+        if addr.index.is_some() || !addr.fields.is_empty() {
             return Err("Nested array destination".into());
         }
         let name = addr.name;

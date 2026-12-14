@@ -5,6 +5,9 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+#[path = "PropertyStruct.rs"]
+mod property_struct;
+
 #[path = "ScriptArray.rs"]
 mod arrays;
 pub use arrays::FScriptArray;
@@ -29,6 +32,10 @@ pub enum Value {
     Double(f64),
     Bool(bool),
     Vector([f64; 3]),
+    Vector3f([f32; 3]),
+    Rotator([f64; 3]),
+    Quat(ue_core::transform::FQuat),
+    Transform(Box<ue_core::transform::FTransform>),
     Vector2([f64; 2]),
     InputAction([f64; 3]),
     String(String),
@@ -125,7 +132,14 @@ impl<'p> FFrame<'p> {
                         | ("StrProperty", Value::String(_))
                         | (
                             "StructProperty",
-                            Value::Vector(_) | Value::Vector2(_) | Value::InputAction(_)
+                            Value::Vector(_)
+                                | Value::Vector2(_)
+                                | Value::InputAction(_)
+                                | Value::Vector3f(_)
+                                | Value::Rotator(_)
+                                | Value::Quat(_)
+                                | Value::Transform(_)
+                                | Value::Struct(..)
                         )
                 ) {
                     return Err(format!("Parameter {} expects {}", p.name, p.kind));
@@ -352,6 +366,15 @@ impl<'p> FFrame<'p> {
                     String::from_utf16(&units).map_err(|e| format!("Wide constant: {e}"))?,
                 ))
             }
+            (0x22 | 0x23 | 0x2b | 0x41, [Bytes(bytes)]) => Value::spatial_literal(e.token, bytes)
+                .map_err(|err| format!("Math literal at {}: {err}", e.offset)),
+            (0x42, [Property(p), Expr(base)]) => {
+                let field = p.path.first().ok_or("Missing member name")?;
+                self.eval(base, object)
+                    .map_err(|e| format!("Container for {field}: {e}"))?
+                    .member(field)
+                    .map_err(|e| format!("Member {field}: {e}"))
+            }
             (0x21, [Operand::Name(name)]) => Ok(Value::Name(name.clone())),
             (0x2f, [Operand::Object(index), Bytes(_), values @ ..]) => {
                 let kind = self
@@ -368,7 +391,7 @@ impl<'p> FFrame<'p> {
                             .map_err(|e| format!("Struct {kind}: {e}"))?,
                     );
                 }
-                Ok(Value::Struct(kind.to_owned(), fields))
+                Ok(Value::struct_value(kind, fields))
             }
             (0x51, [Expr(value)]) => self
                 .eval(value, object)

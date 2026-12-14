@@ -47,7 +47,7 @@ pub fn run(
             "Persona {name}: {bone} / {pose} paint={:?}",
             start.elapsed()
         );
-        if name.starts_with("SKM_") && editor.wireframe_supported {
+        if editor.wireframe_supported {
             let request = editor
                 .mesh_preview(&ui)
                 .map_err(|e| format!("Stage {name}: {e}"))?
@@ -110,6 +110,10 @@ pub fn run(
         editor
             .activate(index)
             .map_err(|e| format!("Open animation {asset}: {e}"))?;
+        if editor.wireframe_supported {
+            playback(editor, (width, height), renderer, slate)
+                .map_err(|e| format!("Animated preview {asset}: {e}"))?;
+        }
         editor.execute(Action::Persona(Op::Select(1)));
         let start = std::time::Instant::now();
         let first = editor
@@ -151,5 +155,123 @@ pub fn run(
             .selection();
         eprintln!("Sequence {asset} end={frame} frame={average:?}");
     }
+    Ok(())
+}
+
+/// Compare rendered animation frames and verify that topology survives playback and seeking.
+fn playback(
+    editor: &mut SLevelEditor,
+    (width, height): (i32, i32),
+    renderer: &mut renderer::FSceneRenderer,
+    slate: &mut slate_rhi_renderer::FSlateRHIRenderer,
+) -> Result<(), String> {
+    use std::sync::Arc;
+    let mut first = None;
+    let mut topology = None;
+    let now = std::time::Instant::now();
+    let mut elapsed = std::time::Duration::ZERO;
+    for percent in [0, 50, 0] {
+        let canvas = editor.paint(width, height, slate_core::Point { x: 0, y: 0 });
+        let track = canvas
+            .anchor(Action::Persona(Op::Timeline))
+            .ok_or("Missing scrub region")?;
+        let point = slate_core::Point {
+            x: if percent == 0 {
+                track.min.x - 1
+            } else {
+                track.min.x + track.width() / 2
+            },
+            y: track.min.y,
+        };
+        editor.drag_persona(&canvas, Op::Timeline, track.min, point);
+        editor
+            .tick_animation(now, true)
+            .map_err(|e| format!("Seek {percent}: {e}"))?;
+        let ui = editor.paint(width, height, slate_core::Point { x: 0, y: 0 });
+        let start = std::time::Instant::now();
+        let request = editor
+            .mesh_preview(&ui)
+            .map_err(|e| format!("Sample mesh: {e}"))?
+            .ok_or("No animation mesh")?;
+        if let Some(indices) = &topology {
+            if !Arc::ptr_eq(indices, &request.indices) {
+                return Err("Topology changed during playback".into());
+            }
+        } else {
+            topology = Some(request.indices.clone())
+        }
+        let stable = editor
+            .mesh_preview(&ui)
+            .map_err(|e| format!("Repaint pose: {e}"))?
+            .ok_or("No retained pose")?;
+        let view = canvas
+            .anchor(Action::Persona(Op::Surface))
+            .ok_or("No orbit target")?;
+        let center = slate_core::Point {
+            x: view.min.x + view.width() / 2,
+            y: view.min.y + view.height() / 2,
+        };
+        if !editor.wheel_persona(&canvas, center, 1.) || !editor.wheel_persona(&canvas, center, -1.)
+        {
+            return Err("Viewport wheel not handled".into());
+        }
+        if !Arc::ptr_eq(&stable.vertices, &request.vertices) {
+            return Err("Stationary pose regenerated".into());
+        }
+        let [x, y, u, v] = request.rect;
+        slate
+            .stage_mesh(&ui.draw, renderer.backend.as_mut(), Some(request))
+            .map_err(|e| format!("Stage animation: {e}"))?;
+        elapsed += start.elapsed();
+        let data = slate
+            .draw_window(ui.draw)
+            .map_err(|e| format!("Animation background: {e}"))?;
+        let views = editor.views(width, height);
+        let pixels = renderer
+            .render_timed(
+                &views,
+                &editor.world,
+                (width as u32, height as u32),
+                data,
+                true,
+                &mut renderer::FRenderTimings::default(),
+            )
+            .map_err(|e| format!("Animation pass: {e}"))?
+            .ok_or("Missing animation output")?;
+        let mut image = Vec::new();
+        for row in y..v {
+            for column in x..u {
+                let i = ((row * width + column) * 4) as usize;
+                if pixels[i..i + 3] != data[i..i + 3] {
+                    image.push((i, pixels[i], pixels[i + 1], pixels[i + 2]))
+                }
+            }
+        }
+        if image.is_empty() {
+            let mut bounds = [[f32::MAX, f32::MIN]; 3];
+            for vertex in stable.vertices.iter() {
+                for (axis, bound) in bounds.iter_mut().enumerate() {
+                    let coord = stable.transform[3][axis]
+                        + (0..3)
+                            .map(|i| vertex.position[i] * stable.transform[i][axis])
+                            .sum::<f32>();
+                    bound[0] = bound[0].min(coord);
+                    bound[1] = bound[1].max(coord);
+                }
+            }
+            return Err(format!(
+                "Empty animation frame at {percent}%, clip bounds {bounds:?}, rect {:?}",
+                stable.rect
+            ));
+        }
+        if let Some(reference) = &first {
+            if (image == *reference) != (percent == 0) {
+                return Err(format!("Unexpected rendered pose at {percent}%"));
+            }
+        } else {
+            first = Some(image)
+        }
+    }
+    eprintln!("Persona animated pose and upload {:?}", elapsed / 3);
     Ok(())
 }

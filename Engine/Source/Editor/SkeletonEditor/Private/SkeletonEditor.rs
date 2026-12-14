@@ -22,6 +22,7 @@ pub enum EPersonaAction {
     Pose(i32),
     Play,
     Scrub(u8),
+    Timeline,
     Surface,
     ToggleMesh,
     Orbit(i32, i32),
@@ -53,6 +54,16 @@ struct FSequencePreview {
     playing: bool,
     last: Option<std::time::Instant>,
     dirty: bool,
+}
+
+impl FSequencePreview {
+    /// Pause at a source frame and schedule evaluation only when the sample changes.
+    fn seek(&mut self, frame: f64) {
+        self.playing = false;
+        self.last = None;
+        self.dirty |= self.frame != frame;
+        self.frame = frame;
+    }
 }
 
 pub struct FSkeletonEditor {
@@ -114,6 +125,68 @@ impl FSkeletonEditor {
         decode(&bytes, &pkg).map_err(|e| format!("Decode {}: {e}", path.display()))
     }
 
+    /// Resolve a preview through project mounts and verify both the top-level object and skeleton.
+    fn linked_surface(
+        reference: &core_uobject::package::FSoftObjectPath,
+        skeleton: &USkeleton,
+        package: &str,
+        resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<surface::FSkeletalMeshPreview, String> {
+        if !reference.sub_path.is_empty() {
+            return Err(format!(
+                "Mesh subobject {} is unsupported",
+                reference.sub_path
+            ));
+        }
+        let path = resolve(&reference.package_name)
+            .map_err(|e| format!("Preview mount: {e}"))?
+            .ok_or_else(|| format!("Missing mesh package {}", reference.package_name))?;
+        let model = Self::read(
+            &path,
+            ue_engine::skeletal_mesh_model::FSkeletalMeshModel::read,
+        )
+        .map_err(|e| format!("Preview LOD: {e}"))?;
+        if !model.mesh.name.eq_ignore_ascii_case(&reference.asset_name) {
+            return Err(format!(
+                "Expected mesh {}, found {}",
+                reference.asset_name, model.mesh.name
+            ));
+        }
+        if !model
+            .mesh
+            .skeleton
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(package))
+        {
+            return Err(format!("{} does not reference {package}", model.mesh.name));
+        }
+        surface::FSkeletalMeshPreview::linked(model, skeleton)
+            .map_err(|e| format!("Link {}: {e}", reference.asset_name))
+    }
+
+    /// Prefer the animation override and retain the bone viewport if the assigned mesh cannot load.
+    fn preview_surface(
+        asset: &USkeleton,
+        package: &str,
+        override_mesh: Option<&core_uobject::package::FSoftObjectPath>,
+        resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Option<surface::FSkeletalMeshPreview> {
+        for reference in override_mesh.into_iter().chain(
+            asset
+                .preview_mesh
+                .as_ref()
+                .filter(|v| Some(*v) != override_mesh),
+        ) {
+            match Self::linked_surface(reference, asset, package, resolve) {
+                Ok(mesh) => return Some(mesh),
+                Err(error) => {
+                    tracing::warn!(mesh=%reference.asset_name,reason=%error,"Unable to attach preview mesh")
+                }
+            }
+        }
+        None
+    }
+
     /// Build a hierarchy and cache reference and retarget poses from the active project mounts.
     pub fn open(
         path: &Path,
@@ -131,6 +204,12 @@ impl FSkeletonEditor {
                     .ok_or_else(|| format!("Missing {}", data.skeleton))?;
                 let asset = Self::read(&target, USkeleton::read)
                     .map_err(|e| format!("Preview skeleton: {e}"))?;
+                surface = Self::preview_surface(
+                    &asset,
+                    &data.skeleton,
+                    data.preview_mesh.as_ref(),
+                    &resolve,
+                );
                 let name = data.name.clone();
                 let skeleton = asset.reference_skeleton;
                 let mut instance = data
@@ -138,7 +217,7 @@ impl FSkeletonEditor {
                     .map_err(|e| format!("Bind {name}: {e}"))?;
                 let mut pose = FCSPose::new(&skeleton);
                 instance
-                    .evaluate(0., &mut pose)
+                    .evaluate_pose(0., &mut pose, true)
                     .map_err(|e| format!("First frame of {name}: {e}"))?;
                 let preview =
                     FPreviewPose::capture(format!("0 / {}", instance.sequence.last_frame), &pose);
@@ -152,8 +231,13 @@ impl FSkeletonEditor {
                 (name, skeleton, vec![preview])
             }
             "Skeleton" => {
-                let asset = Self::read(path, USkeleton::read)
-                    .map_err(|e| format!("Skeleton preview: {e}"))?;
+                let (asset, package) = Self::read(path, |bytes, pkg| {
+                    USkeleton::read(bytes, pkg)
+                        .map(|a| (a, pkg.summary.name.clone()))
+                        .map_err(|e| format!("Skeleton data: {e}"))
+                })
+                .map_err(|e| format!("Skeleton preview: {e}"))?;
+                surface = Self::preview_surface(&asset, &package, None, &resolve);
                 let poses = Self::poses(&asset.reference_skeleton, Some(&asset), false)
                     .map_err(|e| format!("Skeleton poses: {e}"))?;
                 (asset.name, asset.reference_skeleton, poses)
@@ -267,6 +351,18 @@ impl FSkeletonEditor {
         .map_err(|e| format!("{} surface: {e}", self.name))
     }
 
+    /// Pause and seek from the full Slate track, retaining fractional frames during a drag.
+    pub fn scrub_track(&mut self, track: Rect, x: i32) {
+        let Some(sequence) = &mut self.sequence else {
+            return;
+        };
+        let width = (track.width() - 1).max(1);
+        let position = x.saturating_sub(track.min.x).clamp(0, width);
+        sequence.seek(
+            f64::from(position) / f64::from(width) * sequence.instance.sequence.last_frame as f64,
+        );
+    }
+
     /// Apply tree, preview and space changes without reloading the package.
     pub fn execute(&mut self, action: EPersonaAction) {
         match action {
@@ -275,7 +371,7 @@ impl FSkeletonEditor {
                     mesh.enabled = !mesh.enabled
                 }
             }
-            EPersonaAction::Surface => {}
+            EPersonaAction::Surface | EPersonaAction::Timeline => {}
             EPersonaAction::Select(i) => {
                 if i < self.skeleton.bones().len() {
                     self.selected = i;
@@ -291,21 +387,17 @@ impl FSkeletonEditor {
             }
             EPersonaAction::Scrub(percent) => {
                 if let Some(s) = &mut self.sequence {
-                    s.frame = (f64::from(percent.min(100)) * s.instance.sequence.last_frame as f64
-                        / 100.)
-                        .round();
-                    s.playing = false;
-                    s.last = None;
-                    s.dirty = true;
+                    s.seek(
+                        (f64::from(percent.min(100)) * s.instance.sequence.last_frame as f64
+                            / 100.)
+                            .round(),
+                    );
                 }
             }
             EPersonaAction::Pose(n) => {
                 if let Some(s) = &mut self.sequence {
                     let count = (s.instance.sequence.last_frame + 1) as f64;
-                    s.frame = (s.frame.round() + f64::from(n)).rem_euclid(count);
-                    s.playing = false;
-                    s.last = None;
-                    s.dirty = true;
+                    s.seek((s.frame.round() + f64::from(n)).rem_euclid(count));
                     return;
                 }
                 self.pose =
@@ -346,12 +438,15 @@ impl FSkeletonEditor {
                 &mut preview.component,
                 |pose| {
                     s.instance
-                        .evaluate(s.frame, pose)
+                        .evaluate_pose(s.frame, pose, true)
                         .map_err(|e| format!("Sample frame {}: {e}", s.frame))
                 },
             )
             .map_err(|e| format!("Preview {}: {e}", self.name))?;
             preview.name = format!("{:.1} / {}", s.frame, s.instance.sequence.last_frame);
+            if let Some(mesh) = &mut self.mesh {
+                mesh.invalidate()
+            }
             s.dirty = false;
         }
         Ok(active)
@@ -490,13 +585,8 @@ impl FSkeletonEditor {
                 Rect::new(track.min.x, track.min.y, end, track.max.y),
                 slate::ACCENT,
             );
-            if label.contains(ui.pointer) && label.width() > 0 {
-                let percent =
-                    100 * (ui.pointer.x - label.min.x) / label.width().saturating_sub(1).max(1);
-                ui.hit(
-                    label,
-                    action(EPersonaAction::Scrub(percent.clamp(0, 100) as u8)),
-                );
+            if label.width() > 0 {
+                ui.hit(label, action(EPersonaAction::Timeline));
             }
         }
         ui.label(label, &pose.name, Font::NORMAL, slate::FG);

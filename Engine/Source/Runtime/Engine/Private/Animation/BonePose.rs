@@ -58,7 +58,17 @@ impl FSkeletonToMeshLinkup {
         source: &FCSPose<'_>,
         destination: &mut FCSPose<'_>,
     ) -> Result<(), String> {
-        if source.component.len() != self.skeleton_to_mesh.len()
+        self.transfer_components(source.component(), destination)
+            .map_err(|e| format!("Transfer skeleton pose: {e}"))
+    }
+
+    /// Apply cached component transforms directly to a reduced mesh hierarchy.
+    pub fn transfer_components(
+        &self,
+        source: &[FTransform],
+        destination: &mut FCSPose<'_>,
+    ) -> Result<(), String> {
+        if source.len() != self.skeleton_to_mesh.len()
             || destination.component.len() != self.mesh_to_skeleton.len()
         {
             return Err("Pose and linkup bone counts differ".into());
@@ -67,7 +77,7 @@ impl FSkeletonToMeshLinkup {
         for i in 0..raw {
             let parent = destination.reference.bones()[i].parent_index;
             if let Some(slot) = self.mesh_to_skeleton[i] {
-                let absolute = source.component[slot];
+                let absolute = source[slot];
                 destination.local[i] =
                     parent.map_or(absolute, |p| absolute.relative_to(destination.component[p]));
                 destination.component[i] = absolute;
@@ -174,8 +184,52 @@ impl<'a> FCSPose<'a> {
         }
     }
 
+    /// Interpolate one pair of local keys along the shortest quaternion arc.
+    pub(crate) fn interpolate(
+        x: FTransform,
+        y: FTransform,
+        alpha: f64,
+    ) -> Result<FTransform, String> {
+        let mut out = FTransform::identity();
+        let dot = x
+            .rotation
+            .0
+            .iter()
+            .zip(y.rotation.0)
+            .map(|(a, b)| a * b)
+            .sum::<f64>();
+        let weight = if dot < 0. { -alpha } else { alpha };
+        let mut q: [f64; 4] =
+            std::array::from_fn(|i| x.rotation.0[i] * (1. - alpha) + y.rotation.0[i] * weight);
+        let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !norm.is_finite() || norm <= f64::EPSILON {
+            return Err("Invalid pose rotation".into());
+        }
+        for n in &mut q {
+            *n /= norm
+        }
+        out.rotation.0 = q;
+        out.translation = std::array::from_fn(|i| {
+            x.translation[i] + alpha * (y.translation[i] - x.translation[i])
+        });
+        out.scale = std::array::from_fn(|i| x.scale[i] + alpha * (y.scale[i] - x.scale[i]));
+        Ok(out)
+    }
+
     /// Blend local poses with shortest-arc quaternion interpolation and normalized output.
     pub fn blend(&mut self, a: &[FTransform], b: &[FTransform], alpha: f64) -> Result<(), String> {
+        self.blend_with_root(a, b, alpha, None)
+            .map_err(|e| format!("Pose blend: {e}"))
+    }
+
+    /// Replace the motion root before accumulating descendants and virtual bones.
+    pub(crate) fn blend_with_root(
+        &mut self,
+        a: &[FTransform],
+        b: &[FTransform],
+        alpha: f64,
+        root: Option<FTransform>,
+    ) -> Result<(), String> {
         let size = self.reference.raw_count();
         if a.len() < size || b.len() < size || !alpha.is_finite() {
             return Err(format!(
@@ -186,28 +240,13 @@ impl<'a> FCSPose<'a> {
         }
         let alpha = alpha.clamp(0., 1.);
         for ((out, x), y) in self.local_mut().iter_mut().zip(a).zip(b) {
-            let dot = x
-                .rotation
-                .0
-                .iter()
-                .zip(y.rotation.0)
-                .map(|(a, b)| a * b)
-                .sum::<f64>();
-            let weight = if dot < 0. { -alpha } else { alpha };
-            let mut q: [f64; 4] =
-                std::array::from_fn(|i| x.rotation.0[i] * (1. - alpha) + y.rotation.0[i] * weight);
-            let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if !norm.is_finite() || norm <= f64::EPSILON {
-                return Err("Invalid pose rotation".into());
-            }
-            for n in &mut q {
-                *n /= norm
-            }
-            out.rotation.0 = q;
-            out.translation = std::array::from_fn(|i| {
-                x.translation[i] + alpha * (y.translation[i] - x.translation[i])
-            });
-            out.scale = std::array::from_fn(|i| x.scale[i] + alpha * (y.scale[i] - x.scale[i]));
+            *out = Self::interpolate(*x, *y, alpha).map_err(|e| format!("Blend bone: {e}"))?;
+        }
+        if let Some(transform) = root {
+            *self
+                .local_mut()
+                .first_mut()
+                .ok_or("Root lock requires a skeleton")? = transform;
         }
         self.update_component_space();
         Ok(())

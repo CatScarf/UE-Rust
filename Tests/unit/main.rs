@@ -842,6 +842,7 @@ fn registry() {
         header: data.len(),
         thumbnails: 0,
         asset_registry: 4,
+        soft_object_paths: empty,
         names: empty,
         imports: empty,
         exports: empty,

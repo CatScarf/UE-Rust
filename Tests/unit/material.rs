@@ -250,6 +250,7 @@ pub fn graph() {
             header: 0,
             thumbnails: 0,
             asset_registry: 0,
+            soft_object_paths: empty,
             names: empty,
             imports: empty,
             exports: empty,

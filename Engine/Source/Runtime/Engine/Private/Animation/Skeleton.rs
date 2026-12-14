@@ -10,6 +10,7 @@ pub struct FReferencePose {
 }
 
 pub struct USkeleton {
+    pub preview_mesh: Option<core_uobject::package::FSoftObjectPath>,
     pub name: String,
     pub reference_skeleton: FReferenceSkeleton,
     pub virtual_bones: Vec<FVirtualBone>,
@@ -74,6 +75,24 @@ impl<'a> FSkinnedAssetArchive<'a> {
 }
 
 impl USkeleton {
+    /// Decode the optional mesh assigned by Persona on an animation or its skeleton.
+    pub(crate) fn preview_mesh(
+        bytes: &[u8],
+        pkg: &FPackage,
+        tags: &[FPropertyTag<'_>],
+    ) -> Result<Option<core_uobject::package::FSoftObjectPath>, String> {
+        let Some(tag) = tags.iter().find(|f| f.name == "PreviewSkeletalMesh") else {
+            return Ok(None);
+        };
+        let index = i32::from_le_bytes(
+            tag.data
+                .try_into()
+                .map_err(|e| format!("Preview mesh index: {e}"))?,
+        );
+        pkg.soft_object_path(bytes, index)
+            .map_err(|e| format!("PreviewSkeletalMesh: {e}"))
+    }
+
     /// Load reference bones, virtual constraints and named retarget poses from an editor package.
     pub fn read(bytes: &[u8], pkg: &FPackage) -> Result<Self, String> {
         let FSkinnedAssetArchive {
@@ -127,6 +146,8 @@ impl USkeleton {
         }
         let guid = data.guid().map_err(|e| format!("Skeleton GUID: {e}"))?;
         Ok(Self {
+            preview_mesh: Self::preview_mesh(bytes, pkg, &properties)
+                .map_err(|e| format!("Skeleton {name}: {e}"))?,
             name,
             reference_skeleton,
             virtual_bones,

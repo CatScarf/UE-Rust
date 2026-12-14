@@ -4,6 +4,7 @@ mod browser;
 mod layout;
 pub use content_browser::{AssetSort, BrowserAction, BrowserMenu, PathAction};
 pub use layout::{EViewportConfig, Panel};
+pub use skeleton_editor::EPersonaAction;
 #[path = "SActorDetails.rs"]
 mod actor_details;
 pub use property_editor::{EDetailAction, EDetailCategory, EDetailMenu, EPropertySection};
@@ -631,6 +632,49 @@ impl SLevelEditor {
             self.selected = None;
             self.selection = Default::default();
         }
+    }
+
+    /// Drive Persona from a captured Slate pointer, including motion beyond the widget edges.
+    pub fn drag_persona(
+        &mut self,
+        canvas: &Canvas,
+        action: EPersonaAction,
+        from: Point,
+        to: Point,
+    ) {
+        let Some(editor) = &mut self.skeleton else {
+            return;
+        };
+        let Some(rect) = canvas.anchor(Action::Persona(action)) else {
+            return;
+        };
+        match action {
+            EPersonaAction::Timeline => editor.scrub_track(rect, to.x),
+            EPersonaAction::Surface => {
+                editor.execute(EPersonaAction::Orbit(to.x - from.x, from.y - to.y))
+            }
+            _ => {}
+        }
+    }
+
+    /// Handle wheel gestures before the Details panel attempts to scroll the bone hierarchy.
+    pub fn wheel_persona(&mut self, canvas: &Canvas, point: Point, delta: f32) -> bool {
+        let Some(editor) = &mut self.skeleton else {
+            return false;
+        };
+        let Some(Action::Persona(action)) = canvas.at(point) else {
+            return false;
+        };
+        if delta == 0. {
+            return false;
+        }
+        let steps = delta.signum() as i32;
+        match action {
+            EPersonaAction::Surface => editor.execute(EPersonaAction::Zoom(steps)),
+            EPersonaAction::Timeline => editor.execute(EPersonaAction::Pose(steps)),
+            _ => return false,
+        }
+        true
     }
 
     /// Update the active sequence without scheduling work for static asset previews.

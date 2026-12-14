@@ -6,7 +6,60 @@ use ue_core::{archive::FArchive, transform::FTransform};
 mod model;
 pub use model::FBoneAnimationTrack;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ERootMotionRootLock {
+    #[default]
+    RefPose,
+    AnimFirstFrame,
+    Zero,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FRootMotionSettings {
+    pub enabled: bool,
+    pub force_lock: bool,
+    pub normalized_scale: bool,
+    pub root_lock: ERootMotionRootLock,
+}
+
+impl FRootMotionSettings {
+    /// Read the serialized root motion switches independently of the active preview mode.
+    fn read(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
+        let flag = |key: &str| -> Result<bool, String> {
+            let Some(field) = fields.iter().find(|t| t.name == key) else {
+                return Ok(false);
+            };
+            if !field.types.first().is_some_and(|ty| ty == "BoolProperty") {
+                return Err(format!("Invalid {key} type"));
+            }
+            Ok(field.flags & 0x10 != 0)
+        };
+        let mut root_lock = ERootMotionRootLock::RefPose;
+        if let Some(field) = fields.iter().find(|f| f.name == "RootMotionRootLock") {
+            let key = package
+                .names
+                .resolve(&mut FArchive::new(field.data))
+                .map_err(|e| format!("Root lock enum: {e}"))?;
+            root_lock = match key.rsplit("::").next() {
+                Some("RefPose") => ERootMotionRootLock::RefPose,
+                Some("AnimFirstFrame") => ERootMotionRootLock::AnimFirstFrame,
+                Some("Zero") => ERootMotionRootLock::Zero,
+                _ => return Err(format!("Unknown root lock {key}")),
+            };
+        }
+        Ok(Self {
+            enabled: flag("bEnableRootMotion").map_err(|e| format!("Root motion switch: {e}"))?,
+            force_lock: flag("bForceRootLock").map_err(|e| format!("Force lock switch: {e}"))?,
+            normalized_scale: flag("bUseNormalizedRootMotionScale")
+                .map_err(|e| format!("Root scale switch: {e}"))?,
+            root_lock,
+        })
+    }
+}
+
 pub struct UAnimSequence {
+    pub root_motion: FRootMotionSettings,
+    pub preview_mesh: Option<core_uobject::package::FSoftObjectPath>,
     pub name: String,
     pub skeleton: String,
     pub tracks: Vec<FBoneAnimationTrack>,
@@ -202,6 +255,10 @@ impl UAnimSequence {
         };
         Ok(Self {
             name: asset.name.clone(),
+            root_motion: FRootMotionSettings::read(package, &fields)
+                .map_err(|e| format!("Root motion: {e}"))?,
+            preview_mesh: crate::skeleton::USkeleton::preview_mesh(bytes, package, &fields)
+                .map_err(|e| format!("Animation preview reference: {e}"))?,
             skeleton,
             tracks,
             rate,
@@ -226,7 +283,18 @@ impl UAnimSequence {
             slots.push(index);
         }
         let bind = reference.ref_bone_pose()[..reference.raw_count()].to_vec();
+        let reference_root = *bind.first().ok_or("Missing reference root")?;
+        let root_track = slots.iter().position(|&i| i == 0);
+        let first_root = if let Some(i) = root_track {
+            self.tracks[i]
+                .sample(0., reference_root)
+                .map_err(|e| format!("Root at start: {e}"))?
+        } else {
+            reference_root
+        };
         Ok(FAnimSequenceInstance {
+            root_track,
+            first_root,
             sequence: self,
             slots,
             from: bind.clone(),
@@ -238,6 +306,8 @@ impl UAnimSequence {
 }
 
 pub struct FAnimSequenceInstance {
+    root_track: Option<usize>,
+    first_root: FTransform,
     pub sequence: UAnimSequence,
     slots: Vec<usize>,
     bind: Vec<FTransform>,
@@ -247,6 +317,54 @@ pub struct FAnimSequenceInstance {
 }
 
 impl FAnimSequenceInstance {
+    /// Sample the authored root before pose locking, in source frame units.
+    pub fn root_track_transform(&self, frame: f64) -> Result<FTransform, String> {
+        if !frame.is_finite() {
+            return Err("Nonfinite root motion sample".into());
+        }
+        let Some(i) = self.root_track else {
+            return Ok(self.bind[0]);
+        };
+        let frame = frame.clamp(0., self.sequence.last_frame as f64);
+        let a = frame.floor();
+        let b = (a + 1.).min(self.sequence.last_frame as f64);
+        let track = &self.sequence.tracks[i];
+        let first = track
+            .sample(a, self.bind[0])
+            .map_err(|e| format!("Root key {a}: {e}"))?;
+        if a == b || frame == a {
+            return Ok(first);
+        }
+        let second = track
+            .sample(b, self.bind[0])
+            .map_err(|e| format!("Root key {b}: {e}"))?;
+        let alpha = if self.sequence.step {
+            frame.fract().round()
+        } else {
+            frame.fract()
+        };
+        FCSPose::interpolate(first, second, alpha).map_err(|e| format!("Root blend: {e}"))
+    }
+
+    /// Extract one continuous motion interval in the source root's coordinate system.
+    pub fn extract_root_motion_from_range(
+        &self,
+        start: f64,
+        end: f64,
+    ) -> Result<FTransform, String> {
+        let mut from = self
+            .root_track_transform(start)
+            .map_err(|e| format!("Root range start: {e}"))?;
+        let mut to = self
+            .root_track_transform(end)
+            .map_err(|e| format!("Root range end: {e}"))?;
+        if self.sequence.root_motion.normalized_scale {
+            from.scale = [1.; 3];
+            to.scale = [1.; 3];
+        }
+        Ok(to.relative_to(from))
+    }
+
     /// Evaluate one integer sample into reusable local track storage.
     fn keys(
         sequence: &UAnimSequence,
@@ -265,6 +383,17 @@ impl FAnimSequenceInstance {
 
     /// Cache neighboring keys and blend rotations in quaternion space at fractional times.
     pub fn evaluate(&mut self, frame: f64, pose: &mut FCSPose<'_>) -> Result<(), String> {
+        self.evaluate_pose(frame, pose, false)
+            .map_err(|e| format!("Sample animation: {e}"))
+    }
+
+    /// Sample the pose with the sequence's root lock policy after optional motion extraction.
+    pub fn evaluate_pose(
+        &mut self,
+        frame: f64,
+        pose: &mut FCSPose<'_>,
+        extract: bool,
+    ) -> Result<(), String> {
         if !frame.is_finite() {
             return Err("Invalid animation time".into());
         }
@@ -288,7 +417,17 @@ impl FAnimSequenceInstance {
         } else {
             frame.fract()
         };
-        pose.blend(&self.from, &self.to, alpha)
+        let settings = self.sequence.root_motion;
+        let lock = if settings.force_lock || (extract && settings.enabled) {
+            Some(match settings.root_lock {
+                ERootMotionRootLock::RefPose => self.bind[0],
+                ERootMotionRootLock::Zero => FTransform::identity(),
+                ERootMotionRootLock::AnimFirstFrame => self.first_root,
+            })
+        } else {
+            None
+        };
+        pose.blend_with_root(&self.from, &self.to, alpha, lock)
             .map_err(|e| format!("Animation pose: {e}"))
     }
 }

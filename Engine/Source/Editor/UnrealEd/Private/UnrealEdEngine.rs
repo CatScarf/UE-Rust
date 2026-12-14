@@ -4,7 +4,7 @@ mod drag_tool;
 mod play_level;
 use application_core::{Event, FWindowsApplication, FWindowsWindow};
 use drag_tool::FDragToolActorFrustumSelect;
-use level_editor::{Action, Canvas, Panel, SLevelEditor};
+use level_editor::{Action, Canvas, EPersonaAction, Panel, SLevelEditor};
 use slate_core::{FSlateLayoutTransform, Point};
 use slate_rhi_renderer::FSlateRHIRenderer;
 use std::{env, path::PathBuf};
@@ -736,6 +736,9 @@ impl<'w> EditorWindow<'w> {
                                 | Action::Scrub(..)
                                 | Action::Log(level_editor::ELogAction::Track(_))
                                 | Action::ScrollBar(_)
+                                | Action::Persona(
+                                    EPersonaAction::Surface | EPersonaAction::Timeline
+                                )
                                 | Action::SpeedSlider
                         )
                     )
@@ -816,6 +819,13 @@ impl<'w> EditorWindow<'w> {
                             self.editor
                                 .begin_panel_scroll(&self.canvas, panel, self.pointer);
                     }
+                    Some(Action::Persona(
+                        op @ (EPersonaAction::Surface | EPersonaAction::Timeline),
+                    )) => {
+                        self.axis = Some(Action::Persona(op));
+                        self.editor
+                            .drag_persona(&self.canvas, op, self.pointer, self.pointer);
+                    }
                     Some(Action::SpeedSlider) => {
                         self.slider = self
                             .canvas
@@ -859,10 +869,21 @@ impl<'w> EditorWindow<'w> {
             }
             Event::Button(false, x, y, modifiers) => {
                 let previous_x = self.pointer.x;
+                let previous_y = self.pointer.y;
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
                 if self.captured {
-                    if let Some(action) = self.text_grab {
+                    if let Some(Action::Persona(op)) = self.axis {
+                        self.editor.drag_persona(
+                            &self.canvas,
+                            op,
+                            Point {
+                                x: previous_x,
+                                y: previous_y,
+                            },
+                            self.pointer,
+                        );
+                    } else if let Some(action) = self.text_grab {
                         if x != previous_x {
                             self.editor.place_cursor(&self.canvas, action, x, true);
                         }
@@ -951,6 +972,9 @@ impl<'w> EditorWindow<'w> {
                     self.editor.drag_panel_scroll(&self.canvas, y, grab);
                 } else if let Some(width) = self.slider {
                     self.editor.slide_speed(width, dx);
+                } else if let Some(Action::Persona(op)) = self.axis {
+                    self.editor
+                        .drag_persona(&self.canvas, op, self.pointer, Point { x, y });
                 } else if self.axis == Some(Action::ScreenDrag) {
                     let b = self.canvas.draw.bounds;
                     self.editor.drag_screen(b.width(), b.height(), dx, dy);
@@ -1039,7 +1063,9 @@ impl<'w> EditorWindow<'w> {
                 {
                     return Ok(true);
                 }
-                if self.editor.scroll_panel(&self.canvas, self.pointer, n) {
+                if self.editor.wheel_persona(&self.canvas, self.pointer, n)
+                    || self.editor.scroll_panel(&self.canvas, self.pointer, n)
+                {
                     return Ok(true);
                 }
                 self.editor.focus_viewport(bounds, self.pointer);

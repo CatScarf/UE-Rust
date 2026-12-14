@@ -112,6 +112,42 @@ impl FSimpleElementBuffers {
 impl FSimpleElementBuffers {
     const STRIDE: u32 = 48;
 
+    /// Pack positions, UVs, display colors and hit proxies into the SimpleElement layout.
+    fn encode(points: &[rhi::FSimpleElementVertex], vertices: &mut Vec<u8>) {
+        vertices.clear();
+        vertices.reserve(points.len() * Self::STRIDE as usize);
+        for v in points {
+            for f in v
+                .position
+                .into_iter()
+                .chain([1., 0., 0., 0., 0.])
+                .chain(v.uv)
+            {
+                vertices.extend_from_slice(&f.to_le_bytes());
+            }
+            vertices.extend_from_slice(&v.color);
+            vertices.extend_from_slice(&v.id);
+        }
+    }
+
+    /// Rewrite a retired upload stream without replacing the index buffer or its view.
+    pub(super) fn update_vertices(
+        &mut self,
+        points: &[rhi::FSimpleElementVertex],
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        if points.len() != (self.vertex_size / Self::STRIDE) as usize {
+            return Err("Vertex stream size changed".into());
+        }
+        Self::encode(points, scratch);
+        FD3D12DynamicRHI::upload(
+            &self.vertices,
+            scratch,
+            std::slice::from_ref(&(0..scratch.len())),
+        )
+        .map_err(|e| format!("Update vertex data: {e}"))
+    }
+
     /// Serialize a tightly packed simple element vertex stream and 32-bit triangle indices.
     pub(super) fn new(
         rhi: &FD3D12DynamicRHI,
@@ -133,19 +169,8 @@ impl FSimpleElementBuffers {
         let vertex_size =
             size(points.len(), Self::STRIDE).map_err(|e| format!("Vertex count: {e}"))?;
         let index_size = size(triangles.len(), 4).map_err(|e| format!("Index count: {e}"))?;
-        let mut vertices = Vec::with_capacity(vertex_size as usize);
-        for v in points {
-            for f in v
-                .position
-                .into_iter()
-                .chain([1., 0., 0., 0., 0.])
-                .chain(v.uv)
-            {
-                vertices.extend_from_slice(&f.to_le_bytes());
-            }
-            vertices.extend_from_slice(&v.color);
-            vertices.extend_from_slice(&v.id);
-        }
+        let mut vertices = Vec::new();
+        Self::encode(points, &mut vertices);
         let mut indices = Vec::with_capacity(index_size as usize);
         for i in triangles {
             indices.extend_from_slice(&i.to_le_bytes())

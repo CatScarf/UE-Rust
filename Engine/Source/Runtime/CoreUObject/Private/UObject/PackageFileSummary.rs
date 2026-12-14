@@ -42,6 +42,7 @@ pub struct FPackageFileSummary {
     pub thumbnails: usize,
     pub asset_registry: usize,
     pub names: Table,
+    pub soft_object_paths: Table,
     pub imports: Table,
     pub exports: Table,
 }
@@ -156,10 +157,15 @@ impl FPackageFileSummary {
             .map_err(|e| format!("Package flags failed: {e}"))? as u32;
         let names = Table::read(&mut ar, "names", header, 8)
             .map_err(|e| format!("Name map failed: {e}"))?;
-        if ue5 >= 1008 {
-            ar.take(8)
-                .map_err(|e| format!("Soft-object table failed: {e}"))?;
-        }
+        let soft_object_paths = if ue5 >= 1008 {
+            Table::read(&mut ar, "soft object paths", header, 20)
+                .map_err(|e| format!("Soft-object table failed: {e}"))?
+        } else {
+            Table {
+                count: 0,
+                offset: 0,
+            }
+        };
         if flags & 0x80000000 == 0 {
             ar.string()
                 .map_err(|e| format!("Localization ID failed: {e}"))?;
@@ -196,6 +202,7 @@ impl FPackageFileSummary {
             header,
             thumbnails,
             asset_registry,
+            soft_object_paths,
             names,
             imports,
             exports,
@@ -211,7 +218,72 @@ pub struct FPackage {
     pub exports: Vec<FObjectExport>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct FSoftObjectPath {
+    pub package_name: String,
+    pub asset_name: String,
+    pub sub_path: String,
+}
+
 impl FPackage {
+    /// Resolve an indexed editor reference without loading the referenced package.
+    pub fn soft_object_path(
+        &self,
+        bytes: &[u8],
+        index: i32,
+    ) -> Result<Option<FSoftObjectPath>, String> {
+        if index == -1 {
+            return Ok(None);
+        }
+        let slot = usize::try_from(index).map_err(|e| format!("Soft reference {index}: {e}"))?;
+        let table = self.summary.soft_object_paths;
+        if slot >= table.count {
+            return Err(format!(
+                "Soft reference {slot} exceeds {} entries",
+                table.count
+            ));
+        }
+        let limit = [
+            self.summary.imports.offset,
+            self.summary.exports.offset,
+            self.summary.names.offset,
+            self.summary.header,
+        ]
+        .into_iter()
+        .filter(|&o| o > table.offset)
+        .min()
+        .ok_or("Invalid soft path table boundary")?;
+        let mut ar = FArchive::new(
+            bytes
+                .get(table.offset..limit)
+                .ok_or("Truncated soft path table")?,
+        );
+        for row in 0..=slot {
+            let package_name = self
+                .names
+                .resolve(&mut ar)
+                .map_err(|e| format!("Soft path {row} package: {e}"))?;
+            let asset_name = self
+                .names
+                .resolve(&mut ar)
+                .map_err(|e| format!("Soft path {row} asset: {e}"))?;
+            let sub_path = ar
+                .string()
+                .map_err(|e| format!("Soft path {row} subobject: {e}"))?;
+            if row == slot {
+                if package_name == "None" && asset_name == "None" && sub_path.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some(FSoftObjectPath {
+                    package_name,
+                    asset_name,
+                    sub_path,
+                }));
+            }
+        }
+        Err(format!("Unresolved soft reference {slot}"))
+    }
+
     /// Resolve the name and resource tables without loading native objects.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let summary = FPackageFileSummary::read(bytes)

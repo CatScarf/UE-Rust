@@ -42,6 +42,7 @@ pub(super) struct FMeshPreview {
     depth: Option<FPreviewDepth>,
     mesh: Option<FSimpleElementBuffers>,
     frame: Option<FRHIMeshPreview>,
+    scratch: Vec<u8>,
 }
 
 impl FMeshPreview {
@@ -70,6 +71,7 @@ impl FMeshPreview {
             depth: None,
             mesh: None,
             frame: None,
+            scratch: Vec::new(),
         })
     }
 
@@ -103,10 +105,15 @@ impl FMeshPreview {
                     .map_err(|e| format!("Mesh preview source: {e}"))?,
             );
         }
-        if self.frame.as_ref().is_none_or(|old| {
-            !Arc::ptr_eq(&old.vertices, &frame.vertices)
-                || !Arc::ptr_eq(&old.indices, &frame.indices)
-        }) {
+        if let (Some(old), Some(mesh)) = (&self.frame, &mut self.mesh)
+            && Arc::ptr_eq(&old.indices, &frame.indices)
+            && old.vertices.len() == frame.vertices.len()
+        {
+            if !Arc::ptr_eq(&old.vertices, &frame.vertices) {
+                mesh.update_vertices(&frame.vertices, &mut self.scratch)
+                    .map_err(|e| format!("Stream animated mesh: {e}"))?;
+            }
+        } else {
             self.mesh = Some(
                 FSimpleElementBuffers::new(rhi, &frame.vertices, &frame.indices)
                     .map_err(|e| format!("Upload posed mesh: {e}"))?,

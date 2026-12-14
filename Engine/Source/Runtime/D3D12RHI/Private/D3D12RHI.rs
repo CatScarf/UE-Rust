@@ -21,6 +21,8 @@ pub use adapter::FD3D12AdapterDesc;
 #[path = "D3D12Buffer.rs"]
 mod buffer;
 use buffer::FD3D12Buffer;
+#[path = "D3D12BasePass.rs"]
+mod base_pass;
 #[path = "D3D12Commands.rs"]
 mod commands;
 #[path = "D3D12HitProxy.rs"]
@@ -29,6 +31,10 @@ mod hit_proxy;
 mod preview;
 #[path = "D3D12Query.rs"]
 mod query;
+#[path = "D3D12RenderTarget.rs"]
+mod render_target;
+#[path = "D3D12Resolve.rs"]
+mod resolve;
 #[path = "D3D12SimpleElements.rs"]
 mod simple;
 #[path = "D3D12Texture.rs"]
@@ -69,6 +75,7 @@ pub struct FD3D12DynamicRHI {
     primary: Option<(ID3D12Resource, usize)>,
     preview: Option<preview::FTexturePreview>,
     wireframe: Option<wireframe::FWireframePass>,
+    base_pass: Option<base_pass::FBasePass>,
     hit_proxy: Option<hit_proxy::FHitProxyPipeline>,
     texture_copy: Option<texture_copy::FTextureCopy>,
     structured_clear: Option<uav::FStructuredClear>,
@@ -163,6 +170,13 @@ impl FD3D12DynamicRHI {
             make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
         let primary_pipeline =
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
+        let base_pass = shaders
+            .color_mask
+            .as_deref()
+            .zip(shaders.hit_proxy.as_ref())
+            .map(|(pixel, stages)| base_pass::FBasePass::new(&device, &stages[0], pixel))
+            .transpose()
+            .map_err(|e| format!("GBuffer PSOs: {e}"))?;
         let wireframe = shaders
             .color_mask
             .as_deref()
@@ -221,6 +235,7 @@ impl FD3D12DynamicRHI {
             previous: None,
             preview,
             wireframe,
+            base_pass,
             hit_proxy,
             texture_copy,
             structured_clear,

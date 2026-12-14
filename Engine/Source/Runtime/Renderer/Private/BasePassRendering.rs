@@ -102,3 +102,112 @@ pub(super) fn wireframes(
     }
     Ok(result)
 }
+
+/// Resolve geometric normals for static meshes without imported corner normal attributes.
+fn geometric_normal([a, b, c]: ue_engine::mesh::Triangle) -> Option<[f32; 3]> {
+    let ab: [f32; 3] = std::array::from_fn(|i| b[i] - a[i]);
+    let ac: [f32; 3] = std::array::from_fn(|i| c[i] - a[i]);
+    let cross: [f32; 3] = std::array::from_fn(|i| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        ab[j] * ac[k] - ab[k] * ac[j]
+    });
+    let length = cross.iter().map(|n| n * n).sum::<f32>().sqrt();
+    (length > 1e-12 && length.is_finite()).then(|| cross.map(|v| v / length))
+}
+
+/// Require an opaque, fully resolved uniform material for every visible primitive.
+pub(super) fn opaque(
+    view: &FSceneView,
+    world: &UWorld,
+) -> Result<Option<rhi::FRHIBasePass>, String> {
+    use rhi::EGBufferChannel as Channel;
+    use ue_engine::ESceneTextureId as Source;
+    let r = view.rect;
+    if view.mode != EViewModeIndex::VisualizeBuffer
+        || view.parallel
+        || view.mesh_edges
+        || view.material_preview.is_some()
+        || view.preview_program.is_some()
+        || view.selected.is_some()
+        || !view.additional_selected.is_empty()
+        || r.width() <= 0
+        || r.height() <= 0
+        || r.min.x < 0
+        || r.min.y < 0
+    {
+        return Ok(None);
+    }
+    let Some(scene) = &world.geometry else {
+        return Ok(None);
+    };
+    let channel = match view.buffer {
+        Source::BaseColor => Channel::BaseColor,
+        Source::WorldNormal => Channel::WorldNormal,
+        Source::Metallic => Channel::Metallic,
+        Source::Specular => Channel::Specular,
+        Source::Roughness => Channel::Roughness,
+    };
+    let mut vertices = Vec::new();
+    for (i, actor) in world.actors.iter().enumerate() {
+        if !actor.visible || view.hidden(world, i) {
+            continue;
+        }
+        let Some(Some(shape)) = scene.components.get(i) else {
+            return Ok(None);
+        };
+        let inputs = if let Some(inputs) = view.surface_override {
+            inputs
+        } else {
+            let Some(resource) = shape.resource() else {
+                return Ok(None);
+            };
+            if resource.program.is_some() {
+                return Ok(None);
+            }
+            resource.inputs
+        };
+        let properties = [
+            inputs.metallic,
+            inputs.specular,
+            inputs.roughness,
+            1. / 255.,
+        ];
+        vertices
+            .try_reserve(shape.faces().len() * 3)
+            .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
+        for (triangle, &face) in shape.faces().iter().enumerate() {
+            let Some(flat) = geometric_normal(face) else {
+                continue;
+            };
+            let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
+            let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
+            // Varying normals need the material shader's per-pixel normalization after interpolation.
+            if normals[0] != normals[1] || normals[1] != normals[2] {
+                return Ok(None);
+            }
+            for (position, normal) in face.into_iter().zip(normals) {
+                vertices.push(rhi::FGBufferVertex {
+                    position: std::array::from_fn(|axis| position[axis] - view.origin[axis]),
+                    normal,
+                    properties,
+                    base_color: inputs.base_color,
+                });
+            }
+        }
+    }
+    if vertices.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(rhi::FRHIBasePass {
+        rect: [
+            r.min.x as u32,
+            r.min.y as u32,
+            r.width() as u32,
+            r.height() as u32,
+        ],
+        transform: FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]),
+        vertices,
+        channel,
+    }))
+}

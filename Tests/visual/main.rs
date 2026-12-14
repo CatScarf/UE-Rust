@@ -1,3 +1,4 @@
+mod gbuffer;
 mod hit_proxy;
 mod navigation;
 mod reference;
@@ -1176,6 +1177,7 @@ fn compare_grid(
     view.center = [32., 32.];
     view.focal = 768.;
     view.grid = false;
+    gbuffer::run(&mut renderer, &view).map_err(|e| format!("Hardware GBuffer: {e}"))?;
     wireframe::run(&mut renderer, &view, &world).map_err(|e| format!("Hardware wireframe: {e}"))?;
     hit_proxy::run(&mut renderer, &view, &world).map_err(|e| format!("GPU selection: {e}"))?;
 

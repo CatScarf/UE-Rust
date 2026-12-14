@@ -98,7 +98,7 @@ impl FTexturePreview {
     }
 
     /// Build a unit screen quad once per device, independent of preview size.
-    fn geometry(rhi: &FD3D12DynamicRHI) -> Result<FSimpleElementBuffers, String> {
+    pub(super) fn geometry(rhi: &FD3D12DynamicRHI) -> Result<FSimpleElementBuffers, String> {
         let vertices =
             [[0., 0.], [1., 0.], [0., 1.], [1., 1.]].map(|[u, v]| rhi::FSimpleElementVertex {
                 color: [255; 4],

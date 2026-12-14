@@ -7,7 +7,7 @@ pub(super) struct FHitProxyPipeline {
     white: Option<FD3D12Texture>,
 }
 
-struct FSelectionTargets {
+pub(super) struct FSelectionTargets {
     color: ID3D12Resource,
     _depth: ID3D12Resource,
     rtv: ID3D12DescriptorHeap,
@@ -104,7 +104,10 @@ impl FHitProxyPipeline {
 
 impl FSelectionTargets {
     /// Create a matching single-sample D32 surface for the selection rectangle.
-    fn depth(device: &ID3D12Device, [width, height]: [u32; 2]) -> Result<ID3D12Resource, String> {
+    pub(super) fn depth(
+        device: &ID3D12Device,
+        [width, height]: [u32; 2],
+    ) -> Result<ID3D12Resource, String> {
         let props = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,
             CreationNodeMask: 1,

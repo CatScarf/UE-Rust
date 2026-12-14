@@ -16,6 +16,7 @@ use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 
 #[derive(Default)]
 pub struct FRenderTimings {
+    pub gbuffer_triangles: usize,
     pub scene: std::time::Duration,
     pub submission: std::time::Duration,
     pub scene_bytes: usize,
@@ -71,7 +72,7 @@ impl FSceneRenderer {
         material: Option<&FMaterialShader>,
         state: &mut FSceneViewState,
         timings: &mut FRenderTimings,
-        view: &FSceneView,
+        (view, opaque): (&FSceneView, bool),
         world: &UWorld,
         size: (u32, u32),
     ) -> Result<(), String> {
@@ -89,7 +90,8 @@ impl FSceneRenderer {
         data.push(view.up, view.center[1]);
         data.push(view.forward, view.mode as i32 as f32);
         let visible = world.actors.iter().enumerate().filter(|(i, a)| {
-            view.mode != ue_engine::EViewModeIndex::BrushWireframe
+            !opaque
+                && view.mode != ue_engine::EViewModeIndex::BrushWireframe
                 && a.visible
                 && !view.hidden(world, *i)
         });
@@ -448,6 +450,7 @@ impl FSceneRenderer {
     ) -> Result<Option<Vec<u8>>, String> {
         let begin = std::time::Instant::now();
         let (width, height) = size;
+        timings.gbuffer_triangles = 0;
         timings.reused_culling = 0;
         timings.rejected_tiles = 0;
         self.states
@@ -475,6 +478,7 @@ impl FSceneRenderer {
                     primary_view: None,
                     additional_views: &[],
                     wireframes: &[],
+                    base_pass: None,
                     scene: header.bytes(),
                     slate,
                     vertices: FVertexFactory::fullscreen(),
@@ -484,13 +488,20 @@ impl FSceneRenderer {
             timings.submission = submit.elapsed();
             return Ok(result);
         };
+        let base_pass = if self.backend.supports_base_pass() {
+            base_pass::opaque(view, world)
+                .map_err(|e| format!("Collect GBuffer primitives: {e}"))?
+        } else {
+            None
+        };
+        timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| p.vertices.len() / 3);
         self.upload.reset();
         Self::parameters(
             &mut self.upload,
             self.material.as_ref(),
             &mut self.states[0],
             timings,
-            view,
+            (view, base_pass.is_some()),
             world,
             size,
         )
@@ -504,7 +515,7 @@ impl FSceneRenderer {
                 self.material.as_ref(),
                 state,
                 timings,
-                other,
+                (other, false),
                 world,
                 size,
             )
@@ -555,6 +566,7 @@ impl FSceneRenderer {
                 },
                 additional_views: &additional_views,
                 wireframes: &wireframes,
+                base_pass: base_pass.as_ref(),
                 scene: bytes,
                 slate,
                 vertices: FVertexFactory::fullscreen(),

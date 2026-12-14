@@ -1,0 +1,247 @@
+use super::*;
+
+pub(super) struct FSceneTextures {
+    pub color: resolve::FPackedSceneColor,
+    images: [ID3D12Resource; 4],
+    _depth: ID3D12Resource,
+    rtv: ID3D12DescriptorHeap,
+    dsv: ID3D12DescriptorHeap,
+    srv: ID3D12DescriptorHeap,
+    rtv_stride: usize,
+    srv_stride: u64,
+}
+
+impl FSceneTextures {
+    pub(super) const FORMATS: [DXGI_FORMAT; 4] = [
+        DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+    ];
+
+    /// Allow display-encoded targets to be sampled without applying a second gamma conversion.
+    fn image(
+        device: &ID3D12Device,
+        [width, height]: [u32; 2],
+        format: DXGI_FORMAT,
+    ) -> Result<ID3D12Resource, String> {
+        let storage = if format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB {
+            DXGI_FORMAT_R8G8B8A8_TYPELESS
+        } else {
+            format
+        };
+        let props = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: width.into(),
+            Height: height,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: storage,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let mut image = None;
+        #[allow(unsafe_code)]
+        // SAFETY: The caller has checked the dimensions and owns the output resource.
+        unsafe {
+            device.CreateCommittedResource(
+                &props,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                None,
+                &mut image,
+            )
+        }
+        .map_err(|e| format!("Create GBuffer target {format:?}: {e}"))?;
+        image.ok_or_else(|| "Missing GBuffer target".into())
+    }
+
+    /// Allocate the legacy GBuffer A/B/C targets, a scalar display conversion and shared depth.
+    pub(super) fn new(rhi: &FD3D12DynamicRHI, size: [u32; 2]) -> Result<Self, String> {
+        let device = &rhi.device;
+        let color = resolve::FPackedSceneColor::new(rhi, size)
+            .map_err(|e| format!("GBuffer scene color: {e}"))?;
+        let depth = hit_proxy::FSelectionTargets::depth(device, size)
+            .map_err(|e| format!("GBuffer depth: {e}"))?;
+        let heap = |kind, count, flags| -> Result<ID3D12DescriptorHeap, String> {
+            let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: count,
+                Flags: flags,
+                NodeMask: 0,
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: Counts match the view arrays and only the SRV table is shader-visible.
+            unsafe { device.CreateDescriptorHeap(&desc) }
+                .map_err(|e| format!("Create GBuffer heap: {e}"))
+        };
+        let rtv = heap(
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            4,
+            D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+        )
+        .map_err(|e| format!("GBuffer RTV: {e}"))?;
+        let dsv = heap(
+            D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+            1,
+            D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+        )
+        .map_err(|e| format!("GBuffer DSV: {e}"))?;
+        let srv = heap(
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            4,
+            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+        )
+        .map_err(|e| format!("GBuffer SRV: {e}"))?;
+        let [a, b, c, display] = Self::FORMATS.map(|format| Self::image(device, size, format));
+        let images = [
+            a.map_err(|e| format!("GBuffer A: {e}"))?,
+            b.map_err(|e| format!("GBuffer B: {e}"))?,
+            c.map_err(|e| format!("GBuffer C: {e}"))?,
+            display.map_err(|e| format!("Display conversion: {e}"))?,
+        ];
+        #[allow(unsafe_code)]
+        // SAFETY: All resources and their typed descriptor slots belong to this device.
+        let (rtv_stride, srv_stride) = unsafe {
+            device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
+            (
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize,
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                    as u64,
+            )
+        };
+        let result = Self {
+            color,
+            images,
+            _depth: depth,
+            rtv,
+            dsv,
+            srv,
+            rtv_stride,
+            srv_stride,
+        };
+        result.init_views(device);
+        Ok(result)
+    }
+
+    /// Use linear shader views for packed normal, material and display-encoded samples.
+    fn init_views(&self, device: &ID3D12Device) {
+        for (index, resource) in self.images.iter().enumerate() {
+            let format = Self::FORMATS[index];
+            let rtv = D3D12_RENDER_TARGET_VIEW_DESC {
+                Format: format,
+                ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D12_RENDER_TARGET_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_RTV::default(),
+                },
+            };
+            let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                Format: if format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB {
+                    DXGI_FORMAT_R8G8B8A8_UNORM
+                } else {
+                    format
+                },
+                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_SRV {
+                        MipLevels: 1,
+                        ..Default::default()
+                    },
+                },
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: Each descriptor lies in the matching four-slot heap with a compatible format.
+            unsafe {
+                let mut handle = self.srv.GetCPUDescriptorHandleForHeapStart();
+                handle.ptr += index * self.srv_stride as usize;
+                device.CreateShaderResourceView(resource, Some(&srv), handle);
+                device.CreateRenderTargetView(resource, Some(&rtv), self.target(index));
+            }
+        }
+    }
+
+    /// Offset by the device's actual RTV descriptor size.
+    fn target(&self, index: usize) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        #[allow(unsafe_code)]
+        // SAFETY: All private callers use an attachment index below four.
+        let mut handle = unsafe { self.rtv.GetCPUDescriptorHandleForHeapStart() };
+        handle.ptr += index * self.rtv_stride;
+        handle
+    }
+
+    /// Use reversed-Z for the normal pass and retain its depth for the property passes.
+    pub(super) fn bind(&self, list: &ID3D12GraphicsCommandList, index: usize) {
+        let rtv = self.target(index);
+        let [w, h] = self.color.sizes;
+        #[allow(unsafe_code)]
+        // SAFETY: Matched extents and sample counts are guaranteed at allocation.
+        unsafe {
+            let dsv = self.dsv.GetCPUDescriptorHandleForHeapStart();
+            if index == 0 {
+                list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0., 0, &[]);
+            }
+            list.OMSetRenderTargets(
+                1,
+                Some(&rtv),
+                false,
+                if index < 3 { Some(&dsv) } else { None },
+            );
+            list.ClearRenderTargetView(rtv, &[0.; 4], None);
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                Width: w as f32,
+                Height: h as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]);
+            list.RSSetScissorRects(&[RECT {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            }]);
+        }
+    }
+
+    /// Sample one completed attachment and restore it for the next geometry pass.
+    pub(super) fn sample(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        index: usize,
+        quad: &simple::FSimpleElementBuffers,
+    ) {
+        let image = &self.images[index];
+        FD3D12DynamicRHI::transition(
+            list,
+            image,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The selected SRV is in the bound heap and remains immutable through submission.
+        unsafe {
+            let mut handle = self.srv.GetGPUDescriptorHandleForHeapStart();
+            handle.ptr += self.srv_stride * index as u64;
+            list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
+            list.SetGraphicsRootDescriptorTable(1, handle);
+        }
+        quad.draw(list);
+        FD3D12DynamicRHI::transition(
+            list,
+            image,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+    }
+}

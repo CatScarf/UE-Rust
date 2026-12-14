@@ -60,6 +60,31 @@ pub struct FRHIWireframe {
     pub indices: Vec<u32>,
 }
 
+/// Default-layout opaque material interpolants before render-target conversion.
+#[derive(Clone, Copy, PartialEq)]
+pub struct FGBufferVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub properties: [f32; 4],
+    pub base_color: [f32; 3],
+}
+
+#[derive(Clone, Copy)]
+pub enum EGBufferChannel {
+    WorldNormal,
+    Metallic,
+    Specular,
+    Roughness,
+    BaseColor,
+}
+
+pub struct FRHIBasePass {
+    pub rect: [u32; 4],
+    pub transform: [[f32; 4]; 4],
+    pub vertices: Vec<FGBufferVertex>,
+    pub channel: EGBufferChannel,
+}
+
 pub struct FRHIView {
     pub scissor: [i32; 4],
     pub scene_offset: usize,
@@ -72,6 +97,7 @@ pub struct FRHIFrame<'a> {
     pub primary_view: Option<[u32; 6]>,
     pub additional_views: &'a [FRHIView],
     pub wireframes: &'a [FRHIWireframe],
+    pub base_pass: Option<&'a FRHIBasePass>,
     pub scene: &'a [u8],
     pub slate: &'a [u8],
     pub vertices: FVertexFactory,
@@ -100,6 +126,9 @@ pub struct FRHITexturePreview {
 }
 
 pub trait FDynamicRHI {
+    /// Check native GBuffer support before choosing the scene rendering path.
+    fn supports_base_pass(&self) -> bool;
+
     /// Check whether the device can composite native simple element channel masks.
     fn supports_texture_preview(&self) -> bool;
 

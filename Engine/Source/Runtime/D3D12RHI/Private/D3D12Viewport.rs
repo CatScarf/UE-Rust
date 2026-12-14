@@ -1,6 +1,11 @@
 use super::*;
 
 impl FDynamicRHI for FD3D12DynamicRHI {
+    /// Report native depth-tested GBuffer rendering support.
+    fn supports_base_pass(&self) -> bool {
+        self.base_pass.is_some()
+    }
+
     /// Report the mounted channel mask permutation.
     fn supports_texture_preview(&self) -> bool {
         self.preview.is_some()
@@ -84,6 +89,13 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .resize(&self.device, (w, h))
                 .map_err(|e| format!("Resize viewport: {e}"))?;
             self.size = (w, h);
+        }
+        if let Some(mut pass) = self.base_pass.take() {
+            let result = pass.prepare(self, frame.base_pass);
+            self.base_pass = Some(pass);
+            result.map_err(|e| format!("Prepare native GBuffer: {e}"))?;
+        } else if frame.base_pass.is_some() {
+            return Err("GBuffer requires native engine shaders".into());
         }
         if let Some(mut pass) = self.wireframe.take() {
             let result = pass.prepare(self, frame.wireframes);
@@ -380,7 +392,19 @@ impl FD3D12DynamicRHI {
             stamp();
         }
         let wireframe = self.wireframe.as_ref().filter(|_| clear.is_none());
-        let rasterized = wireframe.is_some_and(wireframe::FWireframePass::active);
+        let base_pass = self
+            .base_pass
+            .as_ref()
+            .filter(|p| clear.is_none() && p.active());
+        let rasterized =
+            base_pass.is_some() || wireframe.is_some_and(wireframe::FWireframePass::active);
+        if let Some(pass) = base_pass {
+            let (rect, address) = pass
+                .record(&list)
+                .map_err(|e| format!("Record GBuffer: {e}"))?;
+            dimensions[..6].copy_from_slice(&rect);
+            source = address;
+        }
         if let Some(pass) = wireframe {
             pass.record(&list);
             if let Some((rect, address)) = pass.resolve(0) {

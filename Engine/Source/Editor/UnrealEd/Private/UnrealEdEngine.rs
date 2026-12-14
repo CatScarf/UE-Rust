@@ -1,3 +1,5 @@
+#[path = "PlayLevel.rs"]
+mod play_level;
 use application_core::{Event, FWindowsApplication, FWindowsWindow};
 use level_editor::{Action, Canvas, Panel, SLevelEditor};
 use slate_core::{FSlateLayoutTransform, Point};
@@ -15,6 +17,7 @@ struct Options {
     asset: Option<String>,
     exit_after_frame: bool,
     diagnostic: bool,
+    play_in_editor: bool,
     mode: Option<EMeshView>,
 }
 
@@ -26,6 +29,7 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--play-in-editor" => options.play_in_editor = true,
                 "--collision" if options.mode.is_none() => {
                     options.mode = Some(EMeshView::Collision)
                 }
@@ -889,7 +893,8 @@ impl EditorWindow {
             }
             Event::Key(46) => self.editor.execute(Action::Remove),
             Event::Key(122) => self.editor.execute(Action::Preview),
-            Event::Key(_) => {}
+            Event::AltKey(80) if !self.captured => self.editor.execute(Action::PlayInViewport),
+            Event::AltKey(_) | Event::Key(_) => {}
             Event::Blur => {
                 self.editor.blur();
                 self.anchor = None;
@@ -932,13 +937,43 @@ fn main() -> Result<(), String> {
         FWindowsApplication::new().map_err(|e| format!("Win32 initialization failed: {e}"))?;
     let mut editor = EditorWindow::open(&app.window, &options)
         .map_err(|e| format!("Editor startup failed: {e}"))?;
-    app.run(|event| {
+    use level_editor::EPlaySessionState;
+    let drain = |editor: &mut EditorWindow| {
         for line in records.try_iter() {
             editor.editor.append_log(&line);
         }
-        editor.event(&app.window, &mut options, event)
-    })
-    .map_err(|e| format!("Editor stopped: {e}"))?;
+    };
+    if options.play_in_editor {
+        editor.editor.execute(Action::PlayInViewport);
+        if editor.editor.play_state != EPlaySessionState::Requested {
+            return Err("Expected an open project viewport".into());
+        }
+    }
+    loop {
+        if editor.editor.play_state != EPlaySessionState::Requested {
+            app.run(|event| {
+                drain(&mut editor);
+                let keep = editor
+                    .event(&app.window, &mut options, event)
+                    .map_err(|e| format!("Editor event: {e}"))?;
+                Ok(keep && editor.editor.play_state != EPlaySessionState::Requested)
+            })
+            .map_err(|e| format!("Editor stopped: {e}"))?;
+        }
+        if editor.editor.play_state != EPlaySessionState::Requested {
+            break;
+        }
+        match editor.play_level(&app, &mut options, drain) {
+            Ok(false) => break,
+            Ok(true) => {}
+            Err(e) if options.play_in_editor => return Err(format!("Start PIE: {e}")),
+            Err(e) => tracing::error!(reason=%e,"Play session ended"),
+        }
+        editor.editor.execute(Action::StopPlaySession);
+        app.window
+            .invalidate()
+            .map_err(|e| format!("Restore editor viewport: {e}"))?;
+    }
     editor
         .editor
         .save_layout()

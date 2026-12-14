@@ -6,6 +6,7 @@ version = 4
 name = "UnrealEditor"
 version = "0.1.0"
 dependencies = [
+ "UnrealGame",
  "application-core",
  "d3d12-rhi",
  "level-editor",

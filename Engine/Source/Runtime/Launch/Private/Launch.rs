@@ -1,13 +1,12 @@
 #[path = "LaunchLoop.rs"]
 mod launch_loop;
-#[path = "LaunchPlayer.rs"]
-mod player;
 use std::{
     env,
     path::{Path, PathBuf},
 };
 use ue_core::config::FConfigFile;
 use ue_engine::{UWorld, mesh};
+use ue_launch as player;
 
 #[derive(Default)]
 struct Options {

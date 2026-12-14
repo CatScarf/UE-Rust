@@ -30,6 +30,15 @@ pub struct FLocalPlayer<'a> {
 }
 
 impl FPlayerAssets {
+    /// Resolve the same configured game classes for a play session in a loaded editor map.
+    pub fn from_project(project: &Path, world: &UWorld) -> Result<Self, String> {
+        let root = project.parent().ok_or("Missing project directory")?;
+        let content = root.join("Content");
+        let config = ue_core::config::FConfigFile::read(&root.join("Config/DefaultEngine.ini"))
+            .map_err(|e| format!("Game configuration: {e}"))?;
+        let game = AGameModeBase::load(&content, &config).map_err(|e| format!("Game mode: {e}"))?;
+        Self::load(&content, &game, world).map_err(|e| format!("Player startup: {e}"))
+    }
     /// Load the selected Blueprint classes and choose an available world partition player start.
     pub fn load(content: &Path, game: &AGameModeBase, world: &UWorld) -> Result<Self, String> {
         let partition = world.partition.as_ref().ok_or("Missing player partition")?;
@@ -142,6 +151,12 @@ impl FLocalPlayer<'_> {
             .last
             .replace(now)
             .map_or(0., |last| now.duration_since(last).as_secs_f64());
+        self.tick_delta(world, dt)
+            .map_err(|e| format!("Local player frame: {e}"))
+    }
+
+    /// Run one game frame using the supplied simulation time.
+    pub fn tick_delta(&mut self, world: &UWorld, dt: f64) -> Result<FLevelViewportInfo, String> {
         let (s, c) = self.rotation[1].to_radians().sin_cos();
         self.character.pawn.forward = [c, s, 0.];
         self.character.pawn.right = [-s, c, 0.];

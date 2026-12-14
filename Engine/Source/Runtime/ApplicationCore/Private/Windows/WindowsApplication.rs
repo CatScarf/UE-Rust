@@ -36,6 +36,7 @@ pub enum Event {
     Key(usize),
     Character(char),
     ControlKey(usize),
+    AltKey(usize),
     ShiftNavigation(usize),
     ToggleDrawer,
     Blur,
@@ -160,6 +161,9 @@ impl FWindowsApplication {
                             .filter(|ch| !ch.is_control())
                             .map(Event::Character)
                     }
+                }
+                WM_SYSKEYDOWN if msg.lParam.0 & (1 << 29) != 0 && msg.lParam.0 & (1 << 30) == 0 => {
+                    Some(Event::AltKey(msg.wParam.0))
                 }
                 WM_KEYDOWN | WM_KEYUP if msg.wParam.0 == 0x10 => {
                     shift = msg.message == WM_KEYDOWN;

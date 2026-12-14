@@ -213,6 +213,17 @@ impl SLevelEditor {
 
     /// Divide each pane into a toolbar and an independently clipped scene.
     fn pane_rect(&self, g: &Geometry, index: usize) -> (Rect, Rect) {
+        if self.play_state.active() && index == self.panes.active {
+            let area = if self.panes.split {
+                self.panes.arrange(g.client()).panes[index]
+            } else {
+                g.client()
+            };
+            return (
+                Rect::new(area.min.x, area.min.y, area.max.x, area.min.y),
+                area,
+            );
+        }
         if !self.panes.split {
             return (g.viewport_tools, g.viewport);
         }
@@ -285,7 +296,12 @@ impl SLevelEditor {
             let (tools, scene) = self.pane_rect(g, i);
             let camera = self.pane_camera(i);
             if scene.width() > 0 && scene.height() > 0 {
-                camera.paint(ui, scene, self, self.selected);
+                if i == active && self.play_state.active() {
+                    ui.draw.set_clip(scene);
+                    ui.draw.viewport(scene);
+                } else {
+                    camera.paint(ui, scene, self, self.selected);
+                }
                 if i == active {
                     self.paint_unit_stats(ui, scene);
                 }

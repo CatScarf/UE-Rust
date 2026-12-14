@@ -29,6 +29,23 @@ pub use viewport::ELevelViewportType;
 pub use status_bar::FOutputDevice;
 pub type Canvas = SCanvas<Action>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EPlaySessionState {
+    #[default]
+    Idle,
+    Requested,
+    Playing,
+    Paused,
+    Step,
+}
+
+impl EPlaySessionState {
+    /// Report whether the game client owns the active viewport.
+    pub fn active(self) -> bool {
+        matches!(self, Self::Playing | Self::Paused | Self::Step)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     HomeTab,
@@ -140,6 +157,11 @@ pub enum Action {
     ToggleMaximize,
     New,
     Preview,
+    PlayInViewport,
+    PausePlaySession,
+    ResumePlaySession,
+    StopPlaySession,
+    SingleFrameAdvance,
     Maximize,
     Minimize,
     DragWindow,
@@ -215,6 +237,9 @@ pub struct SLevelEditor {
     menu_pending: Option<(Instant, Option<usize>)>,
     actor_menu_start: usize,
     pub preview: bool,
+    pub play_state: EPlaySessionState,
+    pub play_camera: Option<ue_engine::FLevelViewportInfo>,
+    pub project_file: Option<std::path::PathBuf>,
     scroll: scene_outliner::FOutlinerScroll,
     pub backend: String,
     pub home: main_frame::SHomeScreen,
@@ -289,6 +314,9 @@ impl SLevelEditor {
             menu_pending: None,
             actor_menu_start: 0,
             preview: false,
+            play_state: Default::default(),
+            play_camera: None,
+            project_file: None,
             scroll: Default::default(),
             backend,
             home: Default::default(),
@@ -414,6 +442,7 @@ impl SLevelEditor {
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
         self.home.load(path, &layers);
+        self.project_file = Some(path.to_owned());
         self.settings = Some(settings);
         self.grids = grids;
         self.grids.apply(&mut self.camera.widget);
@@ -471,6 +500,7 @@ impl SLevelEditor {
         });
         self.locked_details.clear();
         self.project = Some(name);
+        self.project_file = None;
         self.layout.use_project_frame();
         self.mounts = None;
         self.default_surface = None;
@@ -2125,6 +2155,35 @@ impl SLevelEditor {
             }
             Action::Dismiss => self.camera.alignment.picking = false,
             Action::Preview => self.preview = !self.preview,
+            Action::PlayInViewport => {
+                if self.play_state == EPlaySessionState::Idle
+                    && self.project_file.is_some()
+                    && self.layout.viewport_open
+                    && !self.home.active
+                    && !self.preview
+                {
+                    self.play_state = EPlaySessionState::Requested;
+                }
+            }
+            Action::PausePlaySession => {
+                if self.play_state == EPlaySessionState::Playing {
+                    self.play_state = EPlaySessionState::Paused
+                }
+            }
+            Action::ResumePlaySession => {
+                if self.play_state == EPlaySessionState::Paused {
+                    self.play_state = EPlaySessionState::Playing
+                }
+            }
+            Action::SingleFrameAdvance => {
+                if self.play_state == EPlaySessionState::Paused {
+                    self.play_state = EPlaySessionState::Step
+                }
+            }
+            Action::StopPlaySession => {
+                self.play_state = EPlaySessionState::Idle;
+                self.play_camera = None;
+            }
             Action::Axis(_)
             | Action::Scrub(..)
             | Action::Orbit
@@ -2413,6 +2472,14 @@ impl SLevelEditor {
 
     /// Share the exact dock geometry with picking and the scene renderer.
     pub fn view(&self, width: i32, height: i32) -> ue_engine::FSceneView {
+        if let Some(pose) = self.play_camera {
+            let mut view =
+                ue_engine::FSceneView::orbit(self.active_pane(width, height).1, 0., 0., 1.);
+            view.perspective(pose, 1.);
+            view.grid = false;
+            view.post_process = self.post_process;
+            return view;
+        }
         if self.preview && !self.immersive() {
             let mut view = self.camera.view(Rect::new(0, 0, width, height), None);
             view.post_process = self.view_settings(&self.camera);

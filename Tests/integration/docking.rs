@@ -21,11 +21,37 @@ fn drag(editor: &mut SLevelEditor, start: Point, end: Point) -> Result<(), Strin
     Ok(())
 }
 
+/// Verify play view isolation and the pause, step, resume and stop commands.
+fn play_session() {
+    use level_editor::EPlaySessionState as State;
+    let mut editor = SLevelEditor::new("Headless".into());
+    let old = editor.view(1280, 720);
+    let pose = ue_engine::FLevelViewportInfo {
+        cam_position: [3., 4., 5.],
+        cam_rotation: [0., 90., 0.],
+    };
+    editor.play_state = State::Playing;
+    editor.play_camera = Some(pose);
+    let game = editor.view(1280, 720);
+    assert_eq!(game.origin, pose.cam_position);
+    assert!(!game.grid && game.selected.is_none());
+    editor.execute(Action::PausePlaySession);
+    assert_eq!(editor.play_state, State::Paused);
+    editor.execute(Action::SingleFrameAdvance);
+    assert_eq!(editor.play_state, State::Step);
+    editor.play_state = State::Paused;
+    editor.execute(Action::ResumePlaySession);
+    assert_eq!(editor.play_state, State::Playing);
+    editor.execute(Action::StopPlaySession);
+    assert_eq!(editor.view(1280, 720).origin, old.origin);
+}
+
 /// Move a content tab between wells, switch siblings and verify picking after resize.
 pub fn run() -> Result<(), String> {
     search_history().map_err(|e| format!("Filter history: {e}"))?;
     popup_fit();
     multiple_selection();
+    play_session();
     scroll_tree().map_err(|e| format!("Outliner scroll failed: {e}"))?;
     let mut e = SLevelEditor::new("Headless".into());
     let outliner = Panel::Outliner;

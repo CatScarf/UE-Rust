@@ -324,18 +324,41 @@ impl SLevelEditor {
         play.divider(false);
         play.styled_button(
             slate::EToolBarBlock::Start,
-            Some(Icon::Play),
+            Some(if self.play_state == super::EPlaySessionState::Playing {
+                Icon::Pause
+            } else {
+                Icon::Play
+            }),
             "",
-            Some(Action::Preview),
+            Some(match self.play_state {
+                super::EPlaySessionState::Playing => Action::PausePlaySession,
+                super::EPlaySessionState::Paused | super::EPlaySessionState::Step => {
+                    Action::ResumePlaySession
+                }
+                super::EPlaySessionState::Idle | super::EPlaySessionState::Requested => {
+                    Action::PlayInViewport
+                }
+            }),
             false,
-            self.preview,
+            false,
         );
-        for icon in [Icon::SingleFrameAdvance, Icon::Stop, Icon::PlaySimulate] {
+        for (icon, action) in [
+            (
+                Icon::SingleFrameAdvance,
+                (self.play_state == super::EPlaySessionState::Paused)
+                    .then_some(Action::SingleFrameAdvance),
+            ),
+            (
+                Icon::Stop,
+                self.play_state.active().then_some(Action::StopPlaySession),
+            ),
+            (Icon::PlaySimulate, None),
+        ] {
             play.styled_button(
                 slate::EToolBarBlock::Middle,
                 Some(icon),
                 "",
-                None,
+                action,
                 false,
                 false,
             );

@@ -373,7 +373,8 @@ impl ULevel {
                 }
             }
             "DirectionalLightComponent" => world.lights.push(
-                crate::directional_light::UDirectionalLightComponent::from_fields(
+                crate::directional_light::UDirectionalLightComponent::from_package(
+                    package,
                     fields,
                     i,
                     world.transforms[i].rotation,

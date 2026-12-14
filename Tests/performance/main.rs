@@ -225,6 +225,16 @@ fn main() -> Result<(), String> {
             "Stationary view repeated probe tracing: {idle_gpu:?}"
         ));
     }
+    if receivers != 0
+        && reused == 0
+        && project
+            .as_ref()
+            .is_some_and(|path| path.file_stem().is_some_and(|stem| stem == "TP_TopDownBP"))
+    {
+        return Err(format!(
+            "No retained probes across {history_frames} moving frames"
+        ));
+    }
     probe_samples.sort_unstable();
     eprintln!(
         "Probe median={:?} history_frames={history_frames}/{} reused={reused}/{receivers} adaptive={adaptive}",

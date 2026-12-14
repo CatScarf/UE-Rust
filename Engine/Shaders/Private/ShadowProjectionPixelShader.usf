@@ -1,0 +1,63 @@
+static const uint CascadeRows=7;
+
+// Evaluate receiver-plane PCF at the independently stabilized orthographic shadow tile.
+float SampleShadowCascade(uint address,float3 position,float3 normal)
+{
+    float4 right=Scene[address];
+    float4 up=Scene[address+1];
+    float4 forward=Scene[address+2];
+    float4 allocation=Scene[address+3];
+    float4 controls=Scene[address+4];
+    float3 localPosition=position-Scene[address+6].xyz;
+    float2 ndc=float2(dot(localPosition,right.xyz),-dot(localPosition,up.xyz))*right.w;
+    float z=0.5-dot(localPosition,forward.xyz)*up.w;
+    if(any(abs(ndc)>1)||z<=0||z>1)return 1;
+    float size=forward.w;
+    float2 pixel=(ndc*0.5+0.5)*size;
+    int2 center=int2(floor(pixel));
+    float facing=dot(normal,forward.xyz);
+    float invCosine=rcp(max(1e-5,abs(facing)));
+    float slope=sqrt(saturate(1-facing*facing))*invCosine;
+    float bias=controls.x*(1+min(1.0,controls.y*slope));
+    float2 planar=float2(dot(normal,right.xyz),-dot(normal,up.xyz));
+    float2 derivative=planar*(2*up.w*sign(facing)*invCosine/(size*right.w));
+    float visible=0;
+    float weight=0;
+    [unroll] for(int y=-1;y<=1;y++)
+    {
+        [unroll] for(int x=-1;x<=1;x++)
+        {
+            int2 tilePixel=center+int2(x,y);
+            if(any(tilePixel<0)||any(tilePixel>=(int)size))continue;
+            float2 delta=tilePixel+0.5-pixel;
+            float2 tent=max(0,1.5-abs(delta));
+            float w=tent.x*tent.y;
+            float depth=LocalShadowDepth.Load(int3(int2(allocation.xy)+tilePixel,0));
+            float receiver=z+dot(delta,derivative)+bias;
+            visible+=w*(depth<=receiver?1:0);
+            weight+=w;
+        }
+    }
+    float coverage=weight>0?visible/weight:1;
+    return lerp(1,saturate((coverage-0.5)*controls.z+0.5),controls.w);
+}
+
+// Choose the first covering split, blending adjacent maps only inside their overlap.
+float DirectionalShadowVisibility(uint start,float3 position,float3 normal)
+{
+    float viewZ=dot(position-Scene[0].xyz,Scene[3].xyz);
+    uint count=(uint)Scene[start+3].w;
+    [loop] for(uint level=0;level<count;level++)
+    {
+        uint address=start+level*CascadeRows;
+        float2 fade=Scene[address+5].xy;
+        if(viewZ>fade.y)continue;
+        float visibility=SampleShadowCascade(address,position,normal);
+        if(viewZ<=fade.x)return visibility;
+        float alpha=saturate((viewZ-fade.x)/max(1e-5,fade.y-fade.x));
+        float next=1;
+        if(level+1<count)next=SampleShadowCascade(address+CascadeRows,position,normal);
+        return lerp(visibility,next,alpha);
+    }
+    return 1;
+}

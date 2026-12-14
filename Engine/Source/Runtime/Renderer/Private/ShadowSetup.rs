@@ -2,6 +2,9 @@ use super::{FConvexVolume, mesh_draw_commands::FMeshDrawCommand};
 use crate::light_rendering::FLocalLightSceneProxy;
 use rhi::{FRHIProjectedShadow, FRHIShadowAtlas, FRHIShadowDraw};
 
+#[path = "ShadowSetup/DirectionalLight.rs"]
+mod directional;
+
 const NEAR: f32 = 0.1;
 const MAX_EXTENT: u32 = 4096;
 const MIN_RESOLUTION: u32 = 32;
@@ -72,11 +75,16 @@ impl FShadowLayout {
 
 /// Allocate one perspective view per spot and six for each omnidirectional light.
 pub(super) fn setup(
+    world: &ue_engine::UWorld,
+    view: &ue_engine::FSceneView,
+    near_clip: f32,
     lights: &[FLocalLightSceneProxy],
     origin: Vector,
 ) -> Result<FRHIShadowAtlas, String> {
     let mut atlas = FRHIShadowAtlas::default();
     let mut layout = FShadowLayout::default();
+    let cascades = directional::allocate(&mut layout, world, view, origin, near_clip)
+        .map_err(|e| format!("Directional shadow allocation: {e}"))?;
     for (index, light) in lights.iter().enumerate() {
         if !light.shadows
             || !light.inv_radius.is_finite()
@@ -117,6 +125,7 @@ pub(super) fn setup(
                 return Err(format!("Non-finite shadow matrix {index} face {face}"));
             }
             atlas.projections.push(FRHIProjectedShadow {
+                cascade: None,
                 light: index,
                 origin: light.position,
                 axes,
@@ -128,12 +137,14 @@ pub(super) fn setup(
             });
         }
     }
+    atlas.projections.extend(cascades);
     atlas.extent = [layout.width, layout.height];
     Ok(atlas)
 }
 
 /// Extract independent caster volumes instead of using the camera's visibility results.
 pub(super) fn volumes(
+    view: &ue_engine::FSceneView,
     atlas: &FRHIShadowAtlas,
     origin: Vector,
     lights: &[FLocalLightSceneProxy],
@@ -142,6 +153,11 @@ pub(super) fn volumes(
         .projections
         .iter()
         .map(|face| {
+            if let Some(split) = &face.cascade {
+                let mut volume = FConvexVolume::orthographic(face.transform, origin);
+                volume.restrict_casters(view, split, face.axes[2]);
+                return volume;
+            }
             FConvexVolume::light_projection(
                 face.transform,
                 origin,

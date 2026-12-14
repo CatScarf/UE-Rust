@@ -142,8 +142,22 @@ pub struct FRHIShadowDraw {
     pub spans: Vec<std::ops::Range<u32>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIShadowCascade {
+    pub split_near: f32,
+    pub split_far: f32,
+    pub fade_start: f32,
+    pub depth_span: f32,
+    pub count: u32,
+    pub bias: f32,
+    pub slope: f32,
+    pub sharpen: f32,
+    pub amount: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FRHIProjectedShadow {
+    pub cascade: Option<FRHIShadowCascade>,
     pub light: usize,
     pub origin: [f32; 3],
     pub axes: [[f32; 3]; 3],

@@ -781,6 +781,20 @@ impl FBasePass {
         camera[4..7].copy_from_slice(&forward);
         camera[7] = primary[7];
         let scale = 2. / (size * face.scale);
+        if let Some(cascade) = face.cascade {
+            for i in 0..3 {
+                let dx = right[i] * scale;
+                let dy = -up[i] * scale;
+                camera[8 + i] = dx;
+                camera[12 + i] = dy;
+                camera[16 + i] = -forward[i] * cascade.depth_span;
+                camera[20 + i] = forward[i] * cascade.depth_span * 0.5
+                    - (x + size * 0.5) * dx
+                    - (y + size * 0.5) * dy;
+            }
+            camera[23] = 1.;
+            return camera;
+        }
         for i in 0..3 {
             let dx = right[i] * scale;
             let dy = -up[i] * scale;

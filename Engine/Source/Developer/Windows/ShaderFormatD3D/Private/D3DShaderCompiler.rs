@@ -226,6 +226,8 @@ fn compile_stage(
         .map_err(|e| format!("Resolve reflection shader: {e}"))?;
     let hzb =
         resolve(root, "/Engine/Private/HZB.usf").map_err(|e| format!("Hierarchy include: {e}"))?;
+    let cascades = resolve(root, "/Engine/Private/ShadowProjectionPixelShader.usf")
+        .map_err(|e| format!("Cascade projection include: {e}"))?;
     let shadow_projection = resolve(root, "/Engine/Private/ShadowProjectionCommon.ush")
         .map_err(|e| format!("Shadow projection include: {e}"))?;
     let placement = resolve(root, "/Engine/Private/Lumen/LumenScreenProbePlacement.ush")
@@ -282,6 +284,7 @@ fn compile_stage(
         &temporal,
         &placement,
         &shadow_projection,
+        &cascades,
         &lighting,
     ] {
         key.file(input)

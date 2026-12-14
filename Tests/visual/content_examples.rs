@@ -512,6 +512,10 @@ fn report_probes(name: &str, gpu: &rhi::FGPUTimings) -> Result<(), String> {
         gpu.oldest_probe,
         gpu.gather
     );
+    eprintln!(
+        "Map shadows {name} faces={} cached={} depth={:?}",
+        gpu.shadow_faces, gpu.cached_shadow_faces, gpu.shadow_depth
+    );
     if gpu.oldest_probe > 3
         || gpu.adaptive_probes > gpu.visible_probes
         || gpu.reused_probes > gpu.visible_probes
@@ -567,6 +571,9 @@ fn render(
             && gpu.reflections.is_zero()
         {
             return Err(format!("Welcome {yaw} omitted enabled reflection pass"));
+        }
+        if stats.shadow_faces < 4 || gpu.shadow_faces != stats.shadow_faces {
+            return Err(format!("Missing Welcome cascades at {yaw}: {gpu:?}"));
         }
         report_probes("Welcome", &gpu).map_err(|e| format!("Welcome yaw {yaw}: {e}"))?;
         if (yaw == 0.) != (gpu.geometry_upload_bytes != 0) {

@@ -98,7 +98,11 @@ float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,ui
         uint slot=(k-lights)/2;
         uint shadow=end+1+(bins.y+slot*count+s.primitive)*bins.z;
         uint tileMask=primary+(bins.y+directional*count+slot*bins.y)*bins.z;
-        if(k>=localStart && Scene[k+3].w>1)
+        if(k<localStart && Scene[k].w>1)
+        {
+            incident.energy*=DirectionalShadowVisibility((uint)Scene[k].w,s.position,s.normal);
+        }
+        else if(k>=localStart && Scene[k+3].w>1)
         {
             incident.energy*=ProjectedShadowVisibility(k,s.position,s.normal);
         }

@@ -338,14 +338,18 @@ pub(super) fn opaque(
     };
     let mut shadows = if deferred {
         shadow_setup::setup(
+            world,
+            view,
+            transform[3][2],
             lights,
             cached.as_ref().map_or(view.origin, |stream| stream.origin),
         )
-        .map_err(|e| format!("Local shadow projections: {e}"))?
+        .map_err(|e| format!("Shadow projections: {e}"))?
     } else {
         rhi::FRHIShadowAtlas::default()
     };
     let volumes = shadow_setup::volumes(
+        view,
         &shadows,
         cached.as_ref().map_or(view.origin, |stream| stream.origin),
         lights,

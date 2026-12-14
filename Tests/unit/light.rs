@@ -101,6 +101,12 @@ pub fn component() {
         field("CastShadows", "BoolProperty", &[]),
         field("Intensity", "FloatProperty", &[0, 0, 192, 64]),
         field("IndirectLightingIntensity", "FloatProperty", &[0, 0, 0, 63]),
+        field("DynamicShadowCascades", "IntProperty", &[3, 0, 0, 0]),
+        field(
+            "CascadeDistributionExponent",
+            "FloatProperty",
+            &[0, 0, 0, 64],
+        ),
     ];
     let Ok(mut sun) = UDirectionalLightComponent::from_fields(&fields, 1, rotation) else {
         panic!("Valid light rejected");
@@ -109,6 +115,8 @@ pub fn component() {
     assert!(sun.atmosphere_sun_light);
     assert_eq!(sun.atmosphere_sun_light_index, 0);
     assert_eq!(sun.source_angle, 0.5357);
+    assert_eq!(sun.dynamic_shadow_cascades, 3);
+    assert_eq!(sun.cascade_distribution_exponent, 2.);
     let sky_fields = [
         field("bVisible", "BoolProperty", &[]),
         field("RayleighScatteringScale", "FloatProperty", &[0, 0, 0, 63]),

@@ -260,7 +260,14 @@ impl FSceneRenderer {
             .zip(&adjusted)
             .map(|(&(_, actor, _), bound)| bound.as_ref().unwrap_or(actor))
             .collect();
-        let (bins, reused) = state.culling.update(view, size, &candidates, lights);
+        let projected = lights.iter().enumerate().all(|(index, light)| {
+            !light.cast_shadows
+                || shadows
+                    .iter()
+                    .any(|face| face.cascade.is_some() && face.light == index)
+        });
+        let shadow_lights = if projected { &[][..] } else { lights };
+        let (bins, reused) = state.culling.update(view, size, &candidates, shadow_lights);
         timings.reused_culling += usize::from(reused);
         timings.rejected_tiles += bins.rejected_tiles;
         timings.local_lights += local.len();
@@ -281,7 +288,10 @@ impl FSceneRenderer {
         let local_mask_base = if light_masks.is_empty() { 0 } else { offset };
         offset += light_masks.row_count();
         let shadow_base = offset;
-        offset += 5 * shadows.len();
+        let local_count = shadows.partition_point(|face| face.cascade.is_none());
+        let (local_faces, cascades) = shadows.split_at(local_count);
+        let cascade_base = shadow_base + 5 * local_count;
+        offset = cascade_base + 7 * cascades.len();
         data.push(
             [
                 count as f32,
@@ -409,8 +419,24 @@ impl FSceneRenderer {
             local.len() as f32,
         );
         let lights_begin = data.bytes().len();
-        for light in lights {
-            data.push(light.direction, f32::from(light.cast_shadows));
+        let mut directional = cascades.iter().enumerate().peekable();
+        for (index, light) in lights.iter().enumerate() {
+            let address = directional
+                .peek()
+                .filter(|(_, face)| face.light == index)
+                .map_or(
+                    f32::from(
+                        light.cast_shadows
+                            && light.shadow_amount > 0.
+                            && light.dynamic_shadow_cascades > 0,
+                    ),
+                    |(slot, _)| (cascade_base + 7 * slot) as f32,
+                );
+            data.push(light.direction, address);
+            while directional
+                .next_if(|(_, face)| face.light == index)
+                .is_some()
+            {}
             let mut energy = light.irradiance();
             if let Some(proxy) = &atmosphere
                 && std::ptr::eq(proxy.sun, light)
@@ -421,7 +447,10 @@ impl FSceneRenderer {
             }
             data.push(energy, light.indirect_lighting_intensity.max(0.));
         }
-        let mut faces = shadows.iter().enumerate().peekable();
+        if directional.next().is_some() {
+            return Err("Unbound directional cascade".into());
+        }
+        let mut faces = local_faces.iter().enumerate().peekable();
         for (index, light) in local.iter().enumerate() {
             let address = faces
                 .peek()
@@ -498,7 +527,7 @@ impl FSceneRenderer {
         bins.upload(data);
         light_masks.upload(data);
         let projection_begin = data.bytes().len();
-        for shadow in shadows {
+        for shadow in local_faces {
             let [x, y, resolution] = shadow.rect;
             data.push(shadow.axes[0], shadow.scale);
             data.push(shadow.axes[1], shadow.near);
@@ -508,6 +537,30 @@ impl FSceneRenderer {
             data.push([bias, slope, sharpen], fade);
         }
         state.probes.append(&data.bytes()[projection_begin..]);
+        for face in cascades {
+            let split = face.cascade.ok_or("Missing cascade split")?;
+            let [x, y, size] = face.rect;
+            data.push(face.axes[0], face.scale);
+            data.push(face.axes[1], split.depth_span.recip());
+            data.push(face.axes[2], size as f32);
+            data.push([x as f32, y as f32, split.split_near], split.count as f32);
+            data.push([split.bias, split.slope, split.sharpen], split.amount);
+            data.push([split.fade_start, split.split_far, 0.], 0.);
+            // The depth span varies with camera position. Compare the unprojected bias instead.
+            let light = &lights[face.light];
+            for value in [
+                light.shadow_bias,
+                light.shadow_slope_bias,
+                light.shadow_cascade_bias_distribution,
+                light.shadow_sharpen,
+                light.shadow_amount,
+                split.fade_start,
+                split.split_far,
+            ] {
+                state.probes.append(&value.to_ne_bytes());
+            }
+            data.push(face.origin, 0.);
+        }
         let code_begin = data.bytes().len();
         for (start, program) in ordered {
             let count = program.instructions.len();

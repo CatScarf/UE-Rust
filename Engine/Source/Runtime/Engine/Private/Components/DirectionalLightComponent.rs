@@ -17,6 +17,18 @@ pub struct UDirectionalLightComponent {
     pub atmosphere_sun_light: bool,
     pub atmosphere_sun_light_index: i32,
     pub source_angle: f32,
+    pub movable: bool,
+    pub dynamic_shadow_distance_movable_light: f32,
+    pub dynamic_shadow_distance_stationary_light: f32,
+    pub dynamic_shadow_cascades: u32,
+    pub cascade_distribution_exponent: f32,
+    pub cascade_transition_fraction: f32,
+    pub shadow_distance_fadeout_fraction: f32,
+    pub shadow_cascade_bias_distribution: f32,
+    pub shadow_bias: f32,
+    pub shadow_slope_bias: f32,
+    pub shadow_sharpen: f32,
+    pub shadow_amount: f32,
 }
 
 impl UDirectionalLightComponent {
@@ -27,15 +39,37 @@ impl UDirectionalLightComponent {
         owner: usize,
         rotation: FQuat,
     ) -> Result<Self, String> {
-        let fields = crate::AActor::root_fields(
+        let package = core_uobject::package::FPackage::read(bytes)
+            .map_err(|e| format!("Directional light package: {e}"))?;
+        let fields = crate::AActor::root_fields_in(
+            &package,
             bytes,
             guid,
             "DirectionalLight",
             "DirectionalLightComponent",
         )
         .map_err(|e| format!("Light root failed: {e}"))?;
-        Self::from_fields(&fields, owner, rotation)
+        Self::from_package(&package, &fields, owner, rotation)
             .map_err(|e| format!("Invalid directional light: {e}"))
+    }
+
+    /// Resolve the mobility enum against the package owning this component.
+    pub(crate) fn from_package(
+        package: &core_uobject::package::FPackage,
+        fields: &[FPropertyTag<'_>],
+        owner: usize,
+        rotation: FQuat,
+    ) -> Result<Self, String> {
+        let mut light = Self::from_fields(fields, owner, rotation)
+            .map_err(|e| format!("Directional light fields: {e}"))?;
+        if let Some(field) = fields.iter().find(|tag| tag.name == "Mobility") {
+            let name = package
+                .names
+                .resolve(&mut ue_core::archive::FArchive::new(field.data))
+                .map_err(|e| format!("Directional mobility: {e}"))?;
+            light.movable = name.rsplit("::").next() == Some("Movable");
+        }
+        Ok(light)
     }
 
     /// Combine inherited light defaults with serialized component overrides and world rotation.
@@ -58,6 +92,18 @@ impl UDirectionalLightComponent {
             atmosphere_sun_light: true,
             atmosphere_sun_light_index: 0,
             source_angle: 0.5357,
+            movable: false,
+            dynamic_shadow_distance_movable_light: 40000.,
+            dynamic_shadow_distance_stationary_light: 0.,
+            dynamic_shadow_cascades: 4,
+            cascade_distribution_exponent: 3.,
+            cascade_transition_fraction: 0.1,
+            shadow_distance_fadeout_fraction: 0.1,
+            shadow_cascade_bias_distribution: 1.,
+            shadow_bias: 0.5,
+            shadow_slope_bias: 0.5,
+            shadow_sharpen: 0.,
+            shadow_amount: 1.,
         };
         for field in fields {
             let name = field.name.as_str();
@@ -85,6 +131,32 @@ impl UDirectionalLightComponent {
                     } else {
                         light.temperature = value;
                     }
+                }
+                "DynamicShadowCascades" => {
+                    if kind != Some("IntProperty") {
+                        return Err(format!("Expected integer {name}"));
+                    }
+                    let value = i32::from_le_bytes(
+                        field
+                            .data
+                            .try_into()
+                            .map_err(|e| format!("Cascade count: {e}"))?,
+                    );
+                    light.dynamic_shadow_cascades = value.max(0) as u32;
+                }
+                "DynamicShadowDistanceMovableLight"
+                | "DynamicShadowDistanceStationaryLight"
+                | "CascadeDistributionExponent"
+                | "CascadeTransitionFraction"
+                | "ShadowDistanceFadeoutFraction"
+                | "ShadowCascadeBiasDistribution"
+                | "ShadowBias"
+                | "ShadowSlopeBias"
+                | "ShadowSharpen"
+                | "ShadowAmount" => {
+                    light
+                        .set_shadow_property(field)
+                        .map_err(|e| format!("Directional shadow {name}: {e}"))?;
                 }
                 "LightColor" => {
                     if kind != Some("StructProperty")
@@ -133,6 +205,44 @@ impl UDirectionalLightComponent {
             }
         }
         Ok(light)
+    }
+
+    /// Normalize serialized shadow controls to the component's supported ranges.
+    fn set_shadow_property(&mut self, field: &FPropertyTag<'_>) -> Result<(), String> {
+        if field.types.first().map(String::as_str) != Some("FloatProperty") {
+            return Err("Expected shadow scalar".into());
+        }
+        let v = f32::from_le_bytes(
+            field
+                .data
+                .try_into()
+                .map_err(|e| format!("Shadow scalar: {e}"))?,
+        );
+        if !v.is_finite() {
+            return Err("Non-finite shadow setting".into());
+        }
+        match field.name.as_str() {
+            "DynamicShadowDistanceMovableLight" => {
+                self.dynamic_shadow_distance_movable_light = v.max(0.)
+            }
+            "DynamicShadowDistanceStationaryLight" => {
+                self.dynamic_shadow_distance_stationary_light = v.max(0.)
+            }
+            "CascadeDistributionExponent" => self.cascade_distribution_exponent = v.clamp(0.1, 10.),
+            "CascadeTransitionFraction" => self.cascade_transition_fraction = v.clamp(0.0001, 0.3),
+            "ShadowDistanceFadeoutFraction" => {
+                self.shadow_distance_fadeout_fraction = v.clamp(0., 1.)
+            }
+            "ShadowCascadeBiasDistribution" => {
+                self.shadow_cascade_bias_distribution = v.clamp(0., 1.)
+            }
+            "ShadowBias" => self.shadow_bias = v.max(0.),
+            "ShadowSlopeBias" => self.shadow_slope_bias = v.max(0.),
+            "ShadowSharpen" => self.shadow_sharpen = v.clamp(0., 1.),
+            "ShadowAmount" => self.shadow_amount = v.clamp(0., 1.),
+            key => return Err(format!("Unknown shadow setting {key}")),
+        }
+        Ok(())
     }
 
     /// Convert the direct illuminance to linear RGB for the renderer.

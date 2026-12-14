@@ -1,5 +1,7 @@
 #[path = "material_coverage.rs"]
 mod coverage;
+#[path = "directional_shadows.rs"]
+mod directional_shadows;
 #[path = "view_family.rs"]
 mod family;
 #[path = "local_lights.rs"]
@@ -122,6 +124,7 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
     lumen_reflections::run(renderer, camera).map_err(|e| format!("Screen reflections: {e}"))?;
     selection(renderer, camera).map_err(|e| format!("Deferred outline: {e}"))?;
     local_lights::run(renderer, camera).map_err(|e| format!("Local lights: {e}"))?;
+    directional_shadows::run(renderer, camera).map_err(|e| format!("Directional shadows: {e}"))?;
     coverage::run(renderer, camera).map_err(|e| format!("Material coverage: {e}"))?;
     static_mesh::run(renderer, camera).map_err(|e| format!("Static mesh sections: {e}"))?;
     material_shader::run(renderer, camera).map_err(|e| format!("Generated materials: {e}"))?;

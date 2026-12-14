@@ -255,5 +255,64 @@ fn local_shadows(
             stats.shadow_triangles, gpu.shadow_depth
         );
     }
+    cascade_cache(renderer, size, &mut world, &mut view, slate)
+        .map_err(|e| format!("Cascade cache: {e}"))
+}
+
+/// Check that a sub-texel camera pan reuses static cascades while a sun rotation redraws them.
+fn cascade_cache(
+    renderer: &mut FSceneRenderer,
+    size: (u32, u32),
+    world: &mut UWorld,
+    view: &mut FSceneView,
+    slate: &[u8],
+) -> Result<(), String> {
+    let partition = world
+        .partition
+        .as_mut()
+        .ok_or("Missing sunlight partition")?;
+    let mut light = ue_engine::directional_light::UDirectionalLightComponent::from_fields(
+        &[],
+        0,
+        ue_core::transform::FQuat::from_rotator([0.; 3]),
+    )
+    .map_err(|e| format!("Create grid sun: {e}"))?;
+    light.movable = true;
+    light.direction = [0., -1., 0.];
+    light.dynamic_shadow_distance_movable_light = 1000.;
+    light.cascade_distribution_exponent = 1.;
+    partition.lights.push(light);
+    for (frame, expected) in [0, 11, 7].into_iter().enumerate() {
+        view.origin = [frame as f32 * 0.001, -128., 0.];
+        if frame == 2 {
+            let scene = world.partition.as_mut().ok_or("Lost sun partition")?;
+            scene.lights[0].direction = [0.6, -0.8, 0.];
+        }
+        let mut stats = FRenderTimings::default();
+        renderer
+            .render_timed(
+                std::slice::from_ref(view),
+                world,
+                size,
+                slate,
+                false,
+                &mut stats,
+            )
+            .map_err(|e| format!("Cascade profile frame {frame}: {e}"))?;
+        let gpu = renderer.backend.gpu_timings().ok_or("No cascade timing")?;
+        eprintln!(
+            "Cascade residency frame={frame} shadow_faces={} cached={} depth={:?} casters={}",
+            gpu.shadow_faces, gpu.cached_shadow_faces, gpu.shadow_depth, stats.shadow_triangles
+        );
+        if gpu.shadow_faces != 11
+            || gpu.cached_shadow_faces != expected
+            || gpu.geometry_upload_bytes != 0
+            || gpu.shadow_depth.is_zero() != (expected == 11)
+        {
+            return Err(format!(
+                "Unexpected shadow cache after pan or rotation: {gpu:?}"
+            ));
+        }
+    }
     Ok(())
 }

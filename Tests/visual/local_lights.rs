@@ -193,7 +193,7 @@ fn spot_shadows(
 }
 
 /// Bind a native masked material to the off-camera shadow caster.
-fn set_mask(world: &mut UWorld, alpha: u8) -> Result<(), String> {
+pub(super) fn set_mask(world: &mut UWorld, alpha: u8) -> Result<(), String> {
     use ue_engine::material_compiler::{EBlendMode, FMaterialProgram};
     let material = world
         .geometry
@@ -217,7 +217,7 @@ fn set_mask(world: &mut UWorld, alpha: u8) -> Result<(), String> {
 }
 
 /// Place the second triangle along a diagonal light ray outside the primary ray.
-fn move_caster(world: &mut UWorld, distance: f64) -> Result<(), String> {
+pub(super) fn move_caster(world: &mut UWorld, distance: f64) -> Result<(), String> {
     let caster = world
         .geometry
         .as_mut()

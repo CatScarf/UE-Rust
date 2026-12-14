@@ -4,6 +4,52 @@ use render_core::vertex::FVertexFactory;
 mod resources;
 pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
 
+/// Screen selection geometry in camera-relative coordinates.
+pub struct FRHIHitProxyPass<'a> {
+    pub extent: [u32; 2],
+    pub transform: [[f32; 4]; 4],
+    pub vertices: &'a [FHitProxyVertex],
+    pub indices: &'a [u32],
+}
+
+#[derive(Clone, Copy)]
+pub struct FHitProxyVertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+    pub id: [u8; 4],
+}
+
+impl FRHIHitProxyPass<'_> {
+    /// Reject malformed index buffers and non-finite clip transforms before recording.
+    pub fn validate(&self) -> Result<(), String> {
+        FRHITextureDesc {
+            extent: self.extent,
+            num_mips: 1,
+        }
+        .validate()
+        .map_err(|e| format!("Hit target: {e}"))?;
+        if self.vertices.is_empty()
+            || self.indices.is_empty()
+            || !self.indices.len().is_multiple_of(3)
+            || self
+                .indices
+                .iter()
+                .any(|&i| i as usize >= self.vertices.len())
+        {
+            return Err("Invalid hit proxy triangle list".into());
+        }
+        if self.transform.as_flattened().iter().any(|v| !v.is_finite())
+            || self
+                .vertices
+                .iter()
+                .any(|v| v.position.iter().chain(&v.uv).any(|x| !x.is_finite()))
+        {
+            return Err("Non-finite hit proxy geometry".into());
+        }
+        Ok(())
+    }
+}
+
 pub struct FRHIView {
     pub scissor: [i32; 4],
     pub scene_offset: usize,
@@ -34,6 +80,12 @@ pub struct FGPUTimings {
 }
 
 pub trait FDynamicRHI {
+    /// Rasterize editor identifiers when the mounted engine shaders are available.
+    fn hit_proxies(&mut self, pass: &FRHIHitProxyPass<'_>) -> Result<Option<Vec<u8>>, String>;
+
+    /// Report hardware picking availability before assembling a scene batch.
+    fn supports_hit_proxies(&self) -> bool;
+
     /// Enable timestamp queries on frames without a screenshot.
     fn set_gpu_timing(&mut self, enabled: bool);
 

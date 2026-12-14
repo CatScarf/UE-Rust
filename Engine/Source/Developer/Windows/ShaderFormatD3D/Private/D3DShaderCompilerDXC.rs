@@ -242,7 +242,45 @@ pub(super) fn compile(
         "-DSM6_PROFILE=1",
     ];
     args.extend_from_slice(shader.defines);
+    let mut linked = Vec::new();
     let input = match shader.profile {
+        "vs_6_0" if shader.source == FGlobalShader::simple_element_vertex().source => {
+            args.push("-DVERTEXSHADER=1");
+            shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
+                .map_err(|e| format!("Prepare simple element vertex shader: {e}"))?
+        }
+        "ps_6_0" if shader.source == FGlobalShader::simple_element_hit_proxy().source => {
+            args.push("-DPIXELSHADER=1");
+            let read = |name: &str| -> Result<Vec<u8>, String> {
+                let path = source_file(&mount, name).map_err(|e| format!("Resolve {name}: {e}"))?;
+                fs::read(path).map_err(|e| format!("Read {name}: {e}"))
+            };
+            let common = read("/Engine/Private/Common.ush")
+                .map_err(|e| format!("Sampling definitions: {e}"))?;
+            let define = std::str::from_utf8(&common)
+                .map_err(|e| format!("Decode shader definitions: {e}"))?
+                .lines()
+                .map(str::trim)
+                .find(|line| {
+                    line.split_whitespace()
+                        .eq(["#define", "TS_FN(Name)", "Name"])
+                })
+                .ok_or("Missing default texture helper naming macro")?;
+            linked.extend_from_slice(define.as_bytes());
+            linked.push(b'\n');
+            let sampling = read("/Engine/Private/TextureSampleFunctions.ush")
+                .map_err(|e| format!("Sampling functions: {e}"))?;
+            linked.extend_from_slice(
+                shader_compiler_common::minifier::texture_sample_2d(&sampling)
+                    .map_err(|e| format!("Resolve sampling dependency: {e}"))?,
+            );
+            linked.push(b'\n');
+            linked.extend_from_slice(
+                shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
+                    .map_err(|e| format!("Prepare hit proxy shader: {e}"))?,
+            );
+            linked.as_slice()
+        }
         "vs_6_0" => {
             args.push("-DVERTEXSHADER=1");
             shader_compiler_common::minifier::standalone_entry(&source, shader.entry)

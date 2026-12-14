@@ -1,6 +1,9 @@
+#[path = "DragTool_FrustumSelect.rs"]
+mod drag_tool;
 #[path = "PlayLevel.rs"]
 mod play_level;
 use application_core::{Event, FWindowsApplication, FWindowsWindow};
+use drag_tool::FDragToolActorFrustumSelect;
 use level_editor::{Action, Canvas, Panel, SLevelEditor};
 use slate_core::{FSlateLayoutTransform, Point};
 use slate_rhi_renderer::FSlateRHIRenderer;
@@ -110,6 +113,7 @@ struct EditorWindow<'w> {
     slider: Option<i32>,
     axis: Option<Action>,
     anchor: Option<Point>,
+    frustum: Option<FDragToolActorFrustumSelect>,
     scene: renderer::FSceneRenderer,
 }
 
@@ -296,6 +300,7 @@ impl<'w> EditorWindow<'w> {
             slider: None,
             axis: None,
             anchor: None,
+            frustum: None,
             scene: renderer::FSceneRenderer::new(Box::new(backend)).with_material(material),
         })
     }
@@ -331,6 +336,11 @@ impl<'w> EditorWindow<'w> {
                 .paint_sprite_legend(&mut self.canvas, point, |rect, source| {
                     self.renderer.sprite_hit(rect, source, point)
                 });
+        }
+        if self.dragging
+            && let Some(tool) = &self.frustum
+        {
+            tool.paint(&mut self.canvas, self.pointer);
         }
         let transform = self.canvas.transform;
         let draw = transform.physical(&mut self.canvas.draw, w, h);
@@ -508,8 +518,10 @@ impl<'w> EditorWindow<'w> {
                 .map_err(|e| format!("Cancel drag: {e}"))?;
             self.captured = false;
             self.anchor = None;
-            let cancel = self.axis.is_some() && matches!(event, Event::Key(27));
-            if cancel {
+            let cancel =
+                (self.axis.is_some() || self.frustum.is_some()) && matches!(event, Event::Key(27));
+            self.frustum = None;
+            if cancel && self.axis.is_some() {
                 self.editor.abort_tracking();
             } else {
                 self.editor.end_axis();
@@ -762,6 +774,17 @@ impl<'w> EditorWindow<'w> {
                     }
                     Some(Action::DragWindow) => window.drag(),
                     Some(Action::Orbit) => {
+                        self.frustum = if modifiers.control
+                            && modifiers.alt
+                            && self.scene.backend.supports_hit_proxies()
+                            && !self.editor.preview
+                        {
+                            let b = self.canvas.draw.bounds;
+                            let view = self.editor.view(b.width(), b.height());
+                            FDragToolActorFrustumSelect::begin(&view, self.pointer, modifiers.shift)
+                        } else {
+                            None
+                        };
                         self.anchor = Some(self.pointer);
                         self.dragging = false;
                     }
@@ -833,6 +856,22 @@ impl<'w> EditorWindow<'w> {
                     window
                         .release_capture()
                         .map_err(|e| format!("Failed to end drag: {e}"))?;
+                }
+                if self.frustum.is_some()
+                    && let Some(a) = self.anchor
+                {
+                    self.dragging |= a.x.abs_diff(x) + a.y.abs_diff(y) > 3;
+                }
+                if let Some(tool) = self.frustum.take()
+                    && self.dragging
+                {
+                    let b = self.canvas.draw.bounds;
+                    let view = self.editor.view(b.width(), b.height());
+                    if let Err(error) =
+                        tool.finish(&mut self.scene, &mut self.editor, &view, self.pointer)
+                    {
+                        tracing::error!(%error,"Viewport selection failed");
+                    }
                 }
                 if let Some(p) = self.anchor.take()
                     && !self.dragging
@@ -915,7 +954,7 @@ impl<'w> EditorWindow<'w> {
                     self.editor.drag_axis(b.width(), b.height(), axis, dx, dy);
                 } else if let Some(a) = self.anchor {
                     self.dragging |= (x - a.x).abs() + (y - a.y).abs() > 3;
-                    if self.dragging {
+                    if self.dragging && self.frustum.is_none() {
                         let bounds = self.canvas.draw.bounds;
                         let view = self.editor.view(bounds.width(), bounds.height());
                         self.editor.orbit(&view, dx, dy);
@@ -955,6 +994,7 @@ impl<'w> EditorWindow<'w> {
             Event::Key(key) if self.editor.home.active && key != 120 => self.editor.home.key(key),
             Event::ControlKey(key)
                 if self.editor.home.active && !matches!(key, 65 | 67 | 86 | 88 | 89 | 90) => {}
+            Event::Wheel(..) if self.frustum.is_some() => {}
             Event::Wheel(n, x, y, _) if self.anchor.is_some() => {
                 let cursor = transform.local(Point { x, y });
                 let bounds = self.canvas.draw.bounds;
@@ -1143,6 +1183,7 @@ impl<'w> EditorWindow<'w> {
                 self.editor.dismiss_drawers();
                 self.editor.blur();
                 self.anchor = None;
+                self.frustum = None;
                 self.dragging = false;
                 self.editor.end_axis();
                 if let Some(Action::Scrub(field, axis)) = self.axis

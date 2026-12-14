@@ -83,6 +83,37 @@ impl FGlobalShader {
         }
     }
 
+    /// Compile the non-stereo vertex factory used by editor simple elements.
+    pub fn simple_element_vertex() -> Self {
+        Self {
+            source: "/Engine/Private/SimpleElementVertexShader.usf",
+            defines: &[
+                "-DENABLE_LWC=0",
+                "-DINSTANCED_STEREO=0",
+                "-DMOBILE_MULTI_VIEW=0",
+                "-Zpr",
+            ],
+            entry: "Main",
+            profile: "vs_6_0",
+        }
+    }
+
+    /// Resolve texture coverage and the interpolated hit proxy identifier.
+    pub fn simple_element_hit_proxy() -> Self {
+        Self {
+            source: "/Engine/Private/SimpleElementHitProxyPixelShader.usf",
+            defines: &[
+                "-DFEATURE_LEVEL=6",
+                "-DFEATURE_LEVEL_SM4=4",
+                "-DTS_VECTOR4=float4",
+                "-DTS_TEXTURE2D=Texture2D",
+                "-DUSE_FORCE_TEXTURE_MIP=0",
+            ],
+            entry: "Main",
+            profile: "ps_6_0",
+        }
+    }
+
     /// Copy bounded two-dimensional regions between typed SRV and UAV textures.
     pub fn copy_texture_2d() -> Self {
         Self {

@@ -1,3 +1,4 @@
+mod hit_proxy;
 mod navigation;
 mod reference;
 mod texture;
@@ -1166,6 +1167,7 @@ fn compare_grid(
     view.center = [32., 32.];
     view.focal = 768.;
     view.grid = false;
+    hit_proxy::run(&mut renderer, &view, &world).map_err(|e| format!("GPU selection: {e}"))?;
 
     view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
     let mut slate = vec![255; (w * h * 4) as usize];

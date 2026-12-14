@@ -80,6 +80,20 @@ fn home_screen() -> Result<(), String> {
 
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
+    let mut selection = SLevelEditor::new("Headless".into());
+    selection.world = ue_engine::UWorld::default();
+    for (i, name) in ["First", "Second", "Third"].into_iter().enumerate() {
+        selection
+            .world
+            .spawn_box(name, [i as f32 * 20., 0., 0.], [10.; 3]);
+    }
+    selection.select_frustum(&[0, 1], false);
+    selection.select_frustum(&[1, 2], true);
+    let picked = selection.view(1920, 1080);
+    assert_eq!(picked.selected, Some(2));
+    assert!(picked.is_selected(0) && picked.is_selected(1));
+    selection.select_frustum(&[], false);
+    assert!(!selection.view(1920, 1080).is_selected(0) && selection.selected.is_none());
     home_screen().map_err(|e| format!("Home navigation: {e}"))?;
     output_log().map_err(|e| format!("Output log drawer: {e}"))?;
     console().map_err(|e| format!("Status bar console failed: {e}"))?;

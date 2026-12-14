@@ -1,3 +1,5 @@
+#[path = "HitProxyRendering.rs"]
+mod hit_proxy_rendering;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
 #[path = "SceneViewState.rs"]

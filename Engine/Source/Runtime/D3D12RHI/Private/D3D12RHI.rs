@@ -23,6 +23,8 @@ mod buffer;
 use buffer::FD3D12Buffer;
 #[path = "D3D12Commands.rs"]
 mod commands;
+#[path = "D3D12HitProxy.rs"]
+mod hit_proxy;
 #[path = "D3D12Query.rs"]
 mod query;
 #[path = "D3D12Texture.rs"]
@@ -59,6 +61,7 @@ pub struct FD3D12DynamicRHI {
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 2], usize)>,
     primary: Option<(ID3D12Resource, usize)>,
+    hit_proxy: Option<hit_proxy::FHitProxyPipeline>,
     texture_copy: Option<texture_copy::FTextureCopy>,
     structured_clear: Option<uav::FStructuredClear>,
     visibility_clear: Option<ID3D12PipelineState>,
@@ -152,6 +155,12 @@ impl FD3D12DynamicRHI {
             make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
         let primary_pipeline =
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
+        let hit_proxy = shaders
+            .hit_proxy
+            .as_ref()
+            .map(|code| hit_proxy::FHitProxyPipeline::new(&device, code))
+            .transpose()
+            .map_err(|e| format!("Hit proxy PSO: {e}"))?;
         let texture_copy = shaders
             .copy_texture_2d
             .as_deref()
@@ -188,6 +197,7 @@ impl FD3D12DynamicRHI {
             query_heap: None,
             timings: None,
             previous: None,
+            hit_proxy,
             texture_copy,
             structured_clear,
             visibility_clear,
@@ -203,6 +213,18 @@ impl FD3D12DynamicRHI {
         root: &ID3D12RootSignature,
         vertex: &[u8],
         pixel: &[u8],
+    ) -> Result<ID3D12PipelineState, String> {
+        Self::graphics_pipeline(device, root, vertex, pixel, |_| {})
+            .map_err(|e| format!("Fullscreen graphics pipeline: {e}"))
+    }
+
+    /// Apply pass-specific input, rasterizer and depth settings to a triangle pipeline.
+    fn graphics_pipeline(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        vertex: &[u8],
+        pixel: &[u8],
+        configure: impl FnOnce(&mut D3D12_GRAPHICS_PIPELINE_STATE_DESC),
     ) -> Result<ID3D12PipelineState, String> {
         let bytecode = |data: &[u8]| D3D12_SHADER_BYTECODE {
             pShaderBytecode: data.as_ptr().cast(),
@@ -236,6 +258,7 @@ impl FD3D12DynamicRHI {
             RenderTargetWriteMask: 15,
             ..Default::default()
         };
+        configure(&mut desc);
         #[allow(unsafe_code)]
         // SAFETY: Both bytecode slices and the cloned root remain alive until synchronous PSO creation returns.
         let result = unsafe { device.CreateGraphicsPipelineState(&desc) };

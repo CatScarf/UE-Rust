@@ -59,6 +59,49 @@ fn tokens(source: &str) -> Result<Vec<Range<usize>>, String> {
     Ok(out)
 }
 
+/// Select one macro-named sampling overload, retaining its native conditional body.
+pub fn texture_sample_2d(bytes: &[u8]) -> Result<&[u8], String> {
+    let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode texture helpers: {e}"))?;
+    let spans = tokens(source).map_err(|e| format!("Tokenize sample overloads: {e}"))?;
+    let words: Vec<_> = spans.iter().map(|s| &source[s.clone()]).collect();
+    let signature = [
+        "TS_VECTOR4",
+        "TS_FN",
+        "(",
+        "Texture2DSample",
+        ")",
+        "(",
+        "TS_TEXTURE2D",
+        "Tex",
+        ",",
+        "SamplerState",
+        "Sampler",
+        ",",
+        "float2",
+        "UV",
+        ")",
+        "{",
+    ];
+    let index = words
+        .windows(signature.len())
+        .position(|s| s == signature)
+        .ok_or("Missing float2 Texture2DSample overload")?;
+    let mut depth = 1;
+    for i in index + signature.len()..words.len() {
+        match words[i] {
+            "{" => depth += 1,
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(&bytes[spans[index].start..spans[i].end]);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err("Unterminated Texture2DSample overload".into())
+}
+
 /// Drop only the known unused include preamble of a self-contained permutation.
 pub fn standalone_body<'a>(bytes: &'a [u8], headers: &[&str]) -> Result<&'a [u8], String> {
     let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode shader preamble: {e}"))?;

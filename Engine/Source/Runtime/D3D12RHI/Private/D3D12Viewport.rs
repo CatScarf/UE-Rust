@@ -1,6 +1,23 @@
 use super::*;
 
 impl FDynamicRHI for FD3D12DynamicRHI {
+    /// Check the optional editor shader pair before collecting visible geometry.
+    fn supports_hit_proxies(&self) -> bool {
+        self.hit_proxy.is_some()
+    }
+
+    /// Draw visible identifiers into a private depth-tested selection buffer.
+    fn hit_proxies(&mut self, pass: &rhi::FRHIHitProxyPass<'_>) -> Result<Option<Vec<u8>>, String> {
+        let Some(mut pipeline) = self.hit_proxy.take() else {
+            return Ok(None);
+        };
+        let output = pipeline.draw(self, pass);
+        self.hit_proxy = Some(pipeline);
+        output
+            .map(Some)
+            .map_err(|e| format!("Draw hit proxies: {e}"))
+    }
+
     /// Request timestamp collection without allocating a backbuffer readback.
     fn set_gpu_timing(&mut self, enabled: bool) {
         self.profile_gpu = enabled;
@@ -448,20 +465,43 @@ impl FD3D12DynamicRHI {
         let Some(buffer) = readback else {
             return Ok(None);
         };
-        let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
+        Self::read_bgra(&buffer, [w, h], pitch)
+            .map(Some)
+            .map_err(|e| format!("Read frame pixels: {e}"))
+    }
+}
+
+impl FD3D12DynamicRHI {
+    /// Copy only initialized texel bytes from a completed presentation or selection readback.
+    pub(super) fn read_bgra(
+        buffer: &ID3D12Resource,
+        [w, h]: [u32; 2],
+        pitch: u32,
+    ) -> Result<Vec<u8>, String> {
+        let row = w as usize * 4;
+        let mut pixels = vec![0; row * h as usize];
         let mut ptr = std::ptr::null_mut();
         #[allow(unsafe_code)]
-        // SAFETY: The fence completed, mapped length equals the allocation, and all rows are copied before unmapping.
+        // SAFETY: Validate the footprint before mapping and skip the uninitialized padding after each row.
         unsafe {
+            if row == 0
+                || row > pitch as usize
+                || buffer.GetDesc().Width < u64::from(pitch) * u64::from(h)
+            {
+                return Err("Color readback exceeds the available footprint".into());
+            }
             buffer
                 .Map(0, None, Some(&mut ptr))
                 .map_err(|e| format!("Readback mapping failed: {e}"))?;
-            let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), (pitch * h) as usize);
-            for row in bytes.chunks_exact(pitch as usize) {
-                pixels.extend_from_slice(&row[..w as usize * 4]);
+            for (y, dst) in pixels.chunks_exact_mut(row).enumerate() {
+                std::ptr::copy_nonoverlapping(
+                    ptr.cast::<u8>().add(y * pitch as usize),
+                    dst.as_mut_ptr(),
+                    row,
+                );
             }
             buffer.Unmap(0, Some(&D3D12_RANGE::default()));
         }
-        Ok(Some(pixels))
+        Ok(pixels)
     }
 }

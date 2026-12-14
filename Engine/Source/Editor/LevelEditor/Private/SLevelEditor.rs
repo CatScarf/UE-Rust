@@ -1195,6 +1195,28 @@ impl SLevelEditor {
         };
     }
 
+    /// Apply a visible frustum selection once so the Outliner and Details share the active actor.
+    pub fn select_frustum(&mut self, hits: &[usize], append: bool) {
+        let mut order = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        if append {
+            order.extend(self.selection.earlier.iter().copied().chain(self.selected));
+            seen.extend(order.iter().copied());
+        }
+        for &i in hits {
+            if i < self.world.actors.len() && seen.insert(i) {
+                order.push(i)
+            }
+        }
+        if append
+            && order.len() == self.selection.earlier.len() + usize::from(self.selected.is_some())
+        {
+            return;
+        }
+        self.select_actor(order.pop());
+        self.selection.earlier = order;
+    }
+
     /// Toggle actors with Control and append new hits with Shift.
     pub fn click_viewport(&mut self, hit: Option<usize>, control: bool, shift: bool) {
         if self.camera.alignment.pick(&self.world, hit) {

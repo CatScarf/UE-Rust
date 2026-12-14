@@ -12,6 +12,7 @@ use windows::Win32::UI::{HiDpi, WindowsAndMessaging::*};
 pub struct FModifierKeysState {
     pub shift: bool,
     pub control: bool,
+    pub alt: bool,
 }
 
 impl FModifierKeysState {
@@ -22,6 +23,7 @@ impl FModifierKeysState {
         Self {
             shift: flags & MK_SHIFT != 0,
             control: flags & MK_CONTROL != 0,
+            alt: false,
         }
     }
 }
@@ -201,6 +203,10 @@ impl FWindowsApplication {
             };
             let shift = modifiers & 3 != 0;
             let control = modifiers & 12 != 0;
+            let mouse_keys = FModifierKeysState {
+                alt: modifiers & 48 != 0,
+                ..FModifierKeysState::from_mouse_flags(msg.wParam.0)
+            };
             let input = match msg.message {
                 WM_PAINT => Some(Event::Paint),
                 WM_MOUSEMOVE if msg.hwnd == self.window.handle() => {
@@ -215,16 +221,12 @@ impl FWindowsApplication {
                     tracking = false;
                     Some(Event::PointerLeave)
                 }
-                WM_LBUTTONDBLCLK => Some(Event::DoubleClick(
-                    x,
-                    y,
-                    FModifierKeysState::from_mouse_flags(msg.wParam.0),
-                )),
+                WM_LBUTTONDBLCLK => Some(Event::DoubleClick(x, y, mouse_keys)),
                 WM_LBUTTONDOWN | WM_LBUTTONUP => Some(Event::Button(
                     msg.message == WM_LBUTTONDOWN,
                     x,
                     y,
-                    FModifierKeysState::from_mouse_flags(msg.wParam.0),
+                    mouse_keys,
                 )),
                 WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
                     Some(Event::RightButton(msg.message != WM_RBUTTONUP, x, y))
@@ -238,12 +240,7 @@ impl FWindowsApplication {
                         .window
                         .screen_to_client(x, y)
                         .map_err(|e| format!("Resolve wheel position: {e}"))?;
-                    (delta != 0).then_some(Event::Wheel(
-                        f32::from(delta) / 120.,
-                        x,
-                        y,
-                        FModifierKeysState::from_mouse_flags(msg.wParam.0),
-                    ))
+                    (delta != 0).then_some(Event::Wheel(f32::from(delta) / 120., x, y, mouse_keys))
                 }
                 WM_CHAR if msg.hwnd == self.window.handle() => {
                     let unit = msg.wParam.0 as u16;

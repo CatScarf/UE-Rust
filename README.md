@@ -46,7 +46,7 @@ cargo ubt launch editor
 | | **Verse** | 0.0% | Not started |
 | | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 4.0% | Live PIE (`PlayLevel`: Play/Pause/Step/Stop, `F8`, `Alt+S`, `Shift+F1`), bone-attached `CameraComponent`, animated `SkeletalMeshComponent` first-person rendering, `AWorldSettings` and Chaos movement |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 0.9% | `Experimental/Chaos` crate (`GJK` capsule sweep, `TriangleMeshImplicitObject` BVH queries), `BodySetup`, `BoxElem` and `ConvexElem`; rigid-body dynamics pending |
-| | Animation / `SkeletalMesh` / `ControlRig` | 8.5% | Possessed `SkeletalMeshComponent` + `AnimNode_CopyPoseFromMesh` + `SkeletalMeshRendering` live in PIE/runtime, `AnimInstance`/`ExposedValueHandler` state machines, `BlendSpace`/`AimOffset` & `AnimSync`; ControlRig pending |
+| | Animation / `SkeletalMesh` / `ControlRig` | 9.8% | `Plugins/Runtime/RigVM` (bytecode, branches, dispatch), `Plugins/Animation/ControlRig` (`AnimNode_ControlRig`, foot traces) & `Plugins/Experimental/FullBodyIK/PBIK` live on possessed character poses, plus `AnimInstance`/`ExposedValueHandler` state machines, `BlendSpace`/`AimOffset` & `AnimSync` |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~1.70%** | 289 engine source files / 69,190 lines across Rust and HLSL, with resident D3D12 textured & frustum-culled first-person skinned meshes, inherited material expressions, Blueprint-driven `AnimInstance`, hardware GBuffer BasePass, Chaos and 6/6 Starship sub-panels |
+| **Total** | **UE-Rust Overall** | **~1.76%** | 305 engine source files / 71,537 lines across Rust and HLSL, with native `RigVM`/`ControlRig`/`PBIK` foot IK, textured & frustum-culled first-person skinned meshes, Blueprint-driven `AnimInstance`, hardware GBuffer BasePass, Chaos and 6/6 Starship sub-panels |

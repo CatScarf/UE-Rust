@@ -30,7 +30,7 @@ cargo ubt launch editor
 | | `RenderCore` | 0.8% | Permutation-keyed global shader map (`FGlobalShader`), external ClearPS/UAV clears, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 3.0% | Hardware D3D12 `BasePassRendering` opaque GBuffer + reversed depth, indexed wireframe, depth-tested `HitProxyRendering` & frustum marquee select, conservative tile culling, `SceneViewState`, self-shadows and ACES |
-| | Static/Skeletal Render Geometry & Textures | 0.9% | Native mesh positions, interpolated vertex normals, UV0 gradients, `TextureCompressor` linear mip chains, indexed material slots and Kraken RLE/Huffman decoding |
+| | Static/Skeletal Render Geometry & Textures | 1.6% | Native StaticMesh & `SkeletalMeshLODModel` decoding, `SkinnedMeshCPUSkinning`, vertex normals, UV0 gradients, `TextureCompressor` mip chains and Kraken RLE/Huffman decoding |
 | | Material Graph & Material Compilation | 2.0% | Compiles native UE 6 BaseColor/Specular/Roughness/Metallic/Normal/PixelDepth/OneMinus graphs into cached DXC permutations with legacy identity & default resolution |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
@@ -39,14 +39,14 @@ cargo ubt launch editor
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 12.1% | `SlateRHIResourceManager` GPU texture previews, `SMenuBuilder` searchable menus, dockable `SOutputLogView`, resizable `SWidgetDrawer`, `SNumericEntryBox`, `SlateCachedElementData`, `FCompositeFont` and `FAppStyle` SVGs |
 | | `LevelEditor` + `UnrealEd` | 11.9% | Full `SHomeScreen` sidebar/project creation/startup prefs, searchable `LevelEditorMenu`, `SActorDetails`, Play In Editor (`PlayLevel`), `EditorActorFolders`, 1/2/3/4-pane viewports and Undo/Redo |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 13.8% | `SDetailsViewBase` section pills/transform channels/reset arrows & `SPropertyEditorAsset` thumbnails, full Content Drawer source groups/toolbar/import, dockable Output Log and Outliner folders |
-| | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.5% | D3D12 GPU-composited `STextureEditorViewport` channel preview (`D3D12TexturePreview`), compact material previews and per-pixel sphere shading |
+| | Dedicated Asset Editors (Material / Texture / BP / Anim) | 1.6% | `Persona` & `SkeletonEditor` (`SSkeletonTree`, `AnimationEditorViewportClient`, live FK `AnimSequence` playback), D3D12 `STextureEditorViewport` and material previews |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.2% | Native World Partition actors, `PostProcessVolume` per-camera blending, `DirectionalLight`, `PointLight`/`SpotLight`, `SkyAtmosphere`, `ExponentialHeightFog` and `SkyLight` |
 | | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
 | | **Blueprint VM / Kismet** | 4.2% | Executes UE 6 Kismet bytecode (`ScriptCore`/`ScriptArray`/`PropertyStruct`), `KismetArrayLibrary`, `KismetMathLibrary`, `KismetSystemLibrary`, `LatentActionManager` tick delays, spatial pins & inherited event graphs |
 | | **Verse** | 0.0% | Not started |
 | | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 3.3% | Live PIE (`PlayLevel`: Play/Pause/Step/Stop, `F8`, `Alt+S`, `Shift+F1`), shared raw-mouse `FSceneViewport`, `AWorldSettings` map mode/gravity, `ACharacter` step-up/held-jump/crouch & Chaos movement |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 0.9% | `Experimental/Chaos` crate (`GJK` capsule sweep, `TriangleMeshImplicitObject` BVH queries), `BodySetup`, `BoxElem` and `ConvexElem`; rigid-body dynamics pending |
-| | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
+| | Animation / `SkeletalMesh` / `ControlRig` | 2.8% | `SkeletalMesh`/`SkeletalMeshLODModel` decoding, `ReferenceSkeleton` bind poses, `AnimSequence`/`AnimDataModel`/`BonePose`, `MovieScene` float channels and `SkinnedMeshCPUSkinning`; ControlRig pending |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~1.28%** | 249 engine source files / 58,118 lines across Rust and HLSL, with Blueprint VM arrays/structs/latents/Kismet math, hardware D3D12 GBuffer BasePass + reversed depth, all 6/6 Starship sub-panels and Chaos PIE/runtime |
+| **Total** | **UE-Rust Overall** | **~1.40%** | 262 engine source files / 61,064 lines across Rust and HLSL, with `SkeletalMesh`/`AnimSequence`/`MovieScene` skinning & `Persona`/`SkeletonEditor`, hardware D3D12 GBuffer BasePass, Blueprint VM, Chaos PIE/runtime and 6/6 Starship sub-panels |

@@ -6,6 +6,9 @@ use ue_core::archive::FArchive;
 
 #[path = "../Private/Materials/MaterialExpressionParticleColor.rs"]
 mod particle;
+#[path = "../Private/Materials/HLSLMaterialTranslator.rs"]
+mod translator;
+pub use translator::FHLSLMaterialTranslator;
 #[path = "../Private/Materials/MaterialExpressions.rs"]
 mod spatial;
 pub use particle::FParticleSpriteMaterial;

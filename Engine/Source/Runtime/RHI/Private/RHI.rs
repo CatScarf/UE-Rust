@@ -105,13 +105,21 @@ pub struct FRHIGBufferTexture {
     pub components: [ERHITextureComponent; 4],
 }
 
+pub struct FRHIMaterialShader {
+    pub code: Vec<u8>,
+    pub resources: Vec<std::sync::Arc<FRHIGBufferTexture>>,
+}
+
 pub struct FRHIGBufferSection {
+    pub pixel_shader: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub first: u32,
     pub count: u32,
     pub textures: [Option<std::sync::Arc<FRHIGBufferTexture>>; 2],
 }
 
 pub struct FRHIBasePass {
+    pub origin: [f32; 3],
+    pub forward: [f32; 3],
     pub sections: Vec<FRHIGBufferSection>,
     pub rect: [u32; 4],
     pub transform: [[f32; 4]; 4],

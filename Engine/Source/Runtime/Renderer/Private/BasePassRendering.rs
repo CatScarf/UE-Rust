@@ -237,6 +237,7 @@ pub(super) fn opaque(
                     count: u32::try_from(vertices.len() - start)
                         .map_err(|e| format!("Primitive {i} size: {e}"))?,
                     textures: material.textures,
+                    pixel_shader: material.pixel_shader,
                 });
             }
         }
@@ -245,6 +246,8 @@ pub(super) fn opaque(
         return Ok(None);
     }
     Ok(Some(rhi::FRHIBasePass {
+        origin: view.origin,
+        forward: view.forward,
         sections,
         rect: [
             r.min.x as u32,

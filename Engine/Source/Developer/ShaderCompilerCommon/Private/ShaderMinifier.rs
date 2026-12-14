@@ -196,8 +196,48 @@ impl<'a> FShaderDefinitions<'a> {
         Ok(())
     }
 
+    /// Link a named structure while preserving its native conditional fields.
+    pub fn structure(&self, name: &str) -> Result<&'a [u8], String> {
+        let start = self
+            .words
+            .windows(3)
+            .position(|w| w == ["struct", name, "{"])
+            .ok_or_else(|| format!("Missing structure {name}"))?;
+        let mut depth = 1;
+        for i in start + 3..self.words.len() {
+            match self.words[i] {
+                "{" => depth += 1,
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 && self.words.get(i + 1) == Some(&";") {
+                        return Ok(&self.bytes[self.spans[start].start..self.spans[i + 1].end]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err(format!("Unterminated structure {name}"))
+    }
+
     /// Find a unique function body after filtering overloads by the requested parameter types.
     fn definition(&self, entry: &str, parameters: Option<&[&str]>) -> Result<&'a [u8], String> {
+        self.extract(entry, parameters, false)
+            .map_err(|e| format!("Standalone {entry}: {e}"))
+    }
+
+    /// Preserve conditional bodies for a subsequent full DXC preprocessing pass.
+    pub fn conditional(&self, entry: &str, parameters: &[&str]) -> Result<&'a [u8], String> {
+        self.extract(entry, Some(parameters), true)
+            .map_err(|e| format!("Conditional {entry}: {e}"))
+    }
+
+    /// Select a single overload with a balanced body and optional nested directives.
+    fn extract(
+        &self,
+        entry: &str,
+        parameters: Option<&[&str]>,
+        conditional: bool,
+    ) -> Result<&'a [u8], String> {
         let Self {
             bytes,
             spans,
@@ -229,7 +269,9 @@ impl<'a> FShaderDefinitions<'a> {
             let mut depth = 0usize;
             for (j, word) in words.iter().enumerate().skip(i + 3) {
                 match *word {
-                    "#" => return Err(format!("Directive in {entry} requires full preprocessing")),
+                    "#" if !conditional => {
+                        return Err(format!("Directive in {entry} requires full preprocessing"));
+                    }
                     ";" if depth == 0 => break,
                     "{" => depth += 1,
                     "}" => {

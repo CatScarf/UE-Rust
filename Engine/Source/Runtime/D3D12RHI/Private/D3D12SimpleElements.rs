@@ -25,9 +25,20 @@ impl FSimpleElementBuffers {
         pixel_constants: bool,
         wrap: bool,
     ) -> Result<ID3D12RootSignature, String> {
+        Self::texture_signature(device, pixel_constants, wrap, 1)
+            .map_err(|e| format!("Sampled signature: {e}"))
+    }
+
+    /// Bind the complete contiguous SRV range declared by a material permutation.
+    pub(super) fn texture_signature(
+        device: &ID3D12Device,
+        pixel_constants: bool,
+        wrap: bool,
+        count: u32,
+    ) -> Result<ID3D12RootSignature, String> {
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-            NumDescriptors: 1,
+            NumDescriptors: count,
             ..Default::default()
         };
         let params = [

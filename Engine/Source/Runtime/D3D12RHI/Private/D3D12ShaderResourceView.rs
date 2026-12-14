@@ -4,7 +4,8 @@ use std::sync::{Arc, Weak};
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 
 pub(super) struct FD3D12ShaderResourceView {
-    _texture: FD3D12Texture,
+    texture: FD3D12Texture,
+    desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
     pub heap: ID3D12DescriptorHeap,
 }
 
@@ -67,7 +68,8 @@ impl FD3D12ShaderResourceView {
             heap
         };
         Ok(Self {
-            _texture: texture,
+            texture,
+            desc,
             heap,
         })
     }
@@ -88,6 +90,61 @@ impl FMaterialViews {
     pub fn trim(&mut self) {
         self.entries
             .retain(|_, entry| entry.owner.strong_count() > 0)
+    }
+
+    /// Build a shader-visible table without copying descriptors out of a GPU-visible heap.
+    pub fn table(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        bindings: &[Arc<FRHIGBufferTexture>],
+    ) -> Result<Option<ID3D12DescriptorHeap>, String> {
+        if bindings.is_empty() {
+            return Ok(None);
+        }
+        if let [only] = bindings {
+            return self
+                .resolve(rhi, only)
+                .map(|srv| Some(srv.heap.clone()))
+                .map_err(|e| format!("Material texture: {e}"));
+        }
+        let count =
+            u32::try_from(bindings.len()).map_err(|e| format!("Material binding count: {e}"))?;
+        let ty = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: ty,
+            NumDescriptors: count,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            NodeMask: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The heap and its CPU start handle remain live through all descriptor writes.
+        let (heap, start, stride) = unsafe {
+            let heap: ID3D12DescriptorHeap = rhi
+                .device
+                .CreateDescriptorHeap(&desc)
+                .map_err(|e| format!("Allocate {count} material descriptors: {e}"))?;
+            let start = heap.GetCPUDescriptorHandleForHeapStart();
+            (
+                heap,
+                start.ptr,
+                rhi.device.GetDescriptorHandleIncrementSize(ty) as usize,
+            )
+        };
+        for (i, source) in bindings.iter().enumerate() {
+            let srv = self
+                .resolve(rhi, source)
+                .map_err(|e| format!("Material texture {i}: {e}"))?;
+            let handle = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: start + i * stride,
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: Each slot lies inside the new heap and uses the cached resource's original SRV format.
+            unsafe {
+                rhi.device
+                    .CreateShaderResourceView(&srv.texture.resource, Some(&srv.desc), handle)
+            }
+        }
+        Ok(Some(heap))
     }
 
     /// Preserve a resident texture across camera changes and all sections sharing a binding.

@@ -121,6 +121,7 @@ impl Value {
 
 #[derive(Clone)]
 pub(super) struct FMeshMaterialShader {
+    pub pixel_shader: Option<Arc<rhi::FRHIMaterialShader>>,
     pub inputs: FMaterialInputs,
     pub textures: [Option<Arc<FRHIGBufferTexture>>; 2],
     coordinates: [Option<Coordinates>; 2],
@@ -132,6 +133,7 @@ impl FMeshMaterialShader {
         Self {
             inputs,
             textures: [None, None],
+            pixel_shader: None,
             coordinates: [None, None],
         }
     }
@@ -204,9 +206,63 @@ impl FMeshMaterialShader {
         ))
     }
 
+    /// Translate non-affine base colors into a mounted pixel-shader permutation.
+    #[cfg(windows)]
+    fn translated(program: &FMaterialProgram) -> Result<Option<Self>, String> {
+        use ue_engine::material_compiler::FHLSLMaterialTranslator;
+        if render_core::global::FGlobalShader::external_root().is_none() {
+            return Ok(None);
+        }
+        let Some(graph) = FHLSLMaterialTranslator::base_color(program)
+            .map_err(|e| format!("Translate color graph: {e}"))?
+        else {
+            return Ok(None);
+        };
+        let mut shader = Self::uniform(FMaterialInputs {
+            base_color: [1.; 3],
+            metallic: program.metallic,
+            specular: program.specular,
+            roughness: program.roughness,
+        });
+        if graph.uses_uv {
+            shader.coordinates[1] = Some(Coordinates {
+                scale: [1.; 2],
+                offset: [0.; 2],
+            })
+        }
+        let mut resources = Vec::with_capacity(graph.textures.len());
+        for texture in graph.textures {
+            let image = program
+                .texture_resource(texture)
+                .map_err(|e| format!("Material input {texture}: {e}"))?;
+            resources.push(Arc::new(FRHIGBufferTexture {
+                image: rhi::FRHIMeshTexture {
+                    extent: image.extent,
+                    levels: image.mips,
+                },
+                srgb: image.srgb,
+                components: [
+                    Component::Red,
+                    Component::Green,
+                    Component::Blue,
+                    Component::Alpha,
+                ],
+            }));
+        }
+        let code = shader_format_d3d::base_color_shader(&graph.expressions, resources.len())
+            .map_err(|e| format!("Compile raster material: {e}"))?;
+        shader.pixel_shader = Some(Arc::new(rhi::FRHIMaterialShader { code, resources }));
+        Ok(Some(shader))
+    }
+
     /// Extract each resident mip chain once and retain the native linear or sRGB interpretation.
     fn build(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
         let Some((inputs, bindings)) = Self::lower(program, attachment) else {
+            #[cfg(windows)]
+            if attachment == 2 {
+                return Self::translated(program)
+                    .map_err(|e| format!("Base color permutation: {e}"));
+            }
             return Ok(None);
         };
         let mut shader = Self::uniform(inputs);

@@ -16,5 +16,8 @@ rhi = { path = "../RHI" }
 render-core = { path = "../RenderCore" }
 ue-engine = { path = "../Engine" }
 
+[target.'cfg(windows)'.dependencies]
+shader-format-d3d = { path = "../../Developer/Windows/ShaderFormatD3D" }
+
 [lints]
 workspace = true

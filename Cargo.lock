@@ -652,6 +652,7 @@ version = "0.1.0"
 dependencies = [
  "render-core",
  "rhi",
+ "shader-format-d3d",
  "ue-engine",
 ]
 

@@ -1,5 +1,8 @@
+#[path = "MaterialShader.rs"]
+mod material;
 #[path = "D3DShaderCompilerDXC.rs"]
 mod native;
+pub use material::base_color_shader;
 use render_core::global::FGlobalShader;
 use shader_compiler_common::{FShaderCompilerInput, resolve};
 use std::{

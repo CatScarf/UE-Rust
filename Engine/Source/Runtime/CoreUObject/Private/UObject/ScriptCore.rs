@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 
 #[path = "ScriptClass.rs"]
 mod linked;
-pub use linked::{FPersistentUberGraphFrame, FScriptClass};
+pub use linked::{FGeneratedClassData, FPersistentUberGraphFrame, FScriptClass};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Void,
     Object(i32),
+    ExternalObject(String, String),
     SelfObject,
     Subsystem(i32),
     Struct(String, Vec<Value>),
@@ -94,7 +95,10 @@ impl<'p> FFrame<'p> {
                         | ("FloatProperty", Value::Float(_))
                         | ("DoubleProperty", Value::Double(_))
                         | ("BoolProperty", Value::Bool(_))
-                        | ("ObjectProperty", Value::Object(_) | Value::SelfObject)
+                        | (
+                            "ObjectProperty",
+                            Value::Object(_) | Value::ExternalObject(..) | Value::SelfObject
+                        )
                         | ("StrProperty", Value::String(_))
                         | (
                             "StructProperty",
@@ -358,7 +362,7 @@ impl<'p> FFrame<'p> {
                     .map_err(|e| format!("Cast source: {e}"))?;
                 match (*kind, v) {
                     (1, Value::Object(i)) => Ok(Value::Bool(i != 0)),
-                    (1, Value::SelfObject) => Ok(Value::Bool(true)),
+                    (1, Value::SelfObject | Value::ExternalObject(..)) => Ok(Value::Bool(true)),
                     (3, Value::Double(n)) => Ok(Value::Float(n as f32)),
                     (4, Value::Float(n)) => Ok(Value::Double(n.into())),
                     (k, v) => Err(format!("Unsupported cast {k} from {v:?}")),

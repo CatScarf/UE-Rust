@@ -107,6 +107,26 @@ impl FGameClass {
         Ok(())
     }
 
+    /// Retain the parent-first class chain for script frames and inherited components.
+    pub fn hierarchy(
+        &self,
+        content: &Path,
+    ) -> Result<Vec<core_uobject::frame::FGeneratedClassData>, String> {
+        let mut layers = Vec::new();
+        self.visit_defaults(content, |class, bytes, package, owner| {
+            layers.push(core_uobject::frame::FGeneratedClassData {
+                bytes,
+                package,
+                owner,
+                package_name: class.package.clone(),
+            });
+            Ok(false)
+        })
+        .map_err(|e| format!("Load hierarchy for {}: {e}", self.name))?;
+        layers.reverse();
+        Ok(layers)
+    }
+
     /// Locate a generated class by its fully resolved top-level object name.
     pub fn index(&self, package: &FPackage) -> Result<i32, String> {
         for (i, e) in package.exports.iter().enumerate() {

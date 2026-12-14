@@ -2,6 +2,64 @@ use super::{FFrame, ScriptObject, Value};
 use crate::{UFunction, package::FPackage, script::FScript};
 use std::collections::BTreeMap;
 
+pub struct FGeneratedClassData {
+    pub package_name: String,
+    pub bytes: Vec<u8>,
+    pub package: FPackage,
+    pub owner: i32,
+}
+
+impl FGeneratedClassData {
+    /// Locate the most-derived implementation in a parent-first generated class hierarchy.
+    pub fn event_owner<'a>(layers: &'a [Self], name: &str) -> Result<&'a Self, String> {
+        for layer in layers.iter().rev() {
+            for export in &layer.package.exports {
+                if export.outer == layer.owner
+                    && export.name.eq_ignore_ascii_case(name)
+                    && layer
+                        .package
+                        .object(export.class)
+                        .map_err(|e| format!("Event class {name}: {e}"))?
+                        == "Function"
+                {
+                    return Ok(layer);
+                }
+            }
+        }
+        Err(format!("No generated implementation of {name}"))
+    }
+
+    /// Preserve the originating package of inherited object properties across script frames.
+    pub fn defaults_for(&self, target: &FPackage) -> Result<BTreeMap<String, Value>, String> {
+        let mut values = self
+            .package
+            .class_defaults(&self.bytes, self.owner)
+            .map_err(|e| format!("Class {} defaults: {e}", self.owner))?;
+        if !std::ptr::eq(&self.package, target) {
+            for value in values.values_mut() {
+                if let Value::Object(id) = *value
+                    && id != 0
+                {
+                    let name = self
+                        .package
+                        .object(id)
+                        .map_err(|e| format!("Inherited object {id}: {e}"))?;
+                    let package = if id < 0 {
+                        self.package
+                            .imported_package(id)
+                            .map_err(|e| format!("Inherited import {id}: {e}"))?
+                            .ok_or("Missing inherited import")?
+                    } else {
+                        self.package_name.as_str()
+                    };
+                    *value = Value::ExternalObject(package.to_owned(), name.to_owned());
+                }
+            }
+        }
+        Ok(values)
+    }
+}
+
 pub struct FScriptClass<'a> {
     package: &'a FPackage,
     functions: BTreeMap<i32, (UFunction<'a>, FScript<'a>)>,

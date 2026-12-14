@@ -9,11 +9,37 @@ pub struct UEnhancedInputLocalPlayerSubsystem<'a> {
     package: &'a FPackage,
     properties: BTreeMap<String, Value>,
     pending: BTreeMap<i32, (String, i32)>,
-    contexts: Vec<(i32, i32)>,
+    contexts: Vec<(String, i32)>,
     local: bool,
 }
 
 impl UEnhancedInputLocalPlayerSubsystem<'_> {
+    /// Resolve BeginPlay in the class chain while retaining all child property overrides.
+    pub fn startup_hierarchy(
+        content: &Path,
+        layers: &[core_uobject::frame::FGeneratedClassData],
+    ) -> Result<UInputMappingContext, String> {
+        let source =
+            core_uobject::frame::FGeneratedClassData::event_owner(layers, "ReceiveBeginPlay")
+                .map_err(|e| format!("Controller event: {e}"))?;
+        let mut properties = BTreeMap::new();
+        for layer in layers {
+            properties.extend(
+                layer
+                    .defaults_for(&source.package)
+                    .map_err(|e| format!("Controller defaults in {}: {e}", layer.package_name))?,
+            );
+        }
+        Self::begin_play(
+            content,
+            &source.bytes,
+            &source.package,
+            source.owner,
+            properties,
+        )
+        .map_err(|e| format!("Inherited controller startup: {e}"))
+    }
+
     /// Execute the local controller's startup graph and resume its next-frame latent actions.
     pub fn startup(
         content: &Path,
@@ -21,11 +47,23 @@ impl UEnhancedInputLocalPlayerSubsystem<'_> {
         package: &FPackage,
         owner: i32,
     ) -> Result<UInputMappingContext, String> {
-        let class = FScriptClass::load(package, bytes, owner)
-            .map_err(|e| format!("Controller linkage: {e}"))?;
         let properties = package
             .class_defaults(bytes, owner)
             .map_err(|e| format!("Controller defaults: {e}"))?;
+        Self::begin_play(content, bytes, package, owner, properties)
+            .map_err(|e| format!("Controller startup: {e}"))
+    }
+
+    /// Run the selected event and resume latent input mapping setup in its original package.
+    fn begin_play(
+        content: &Path,
+        bytes: &[u8],
+        package: &FPackage,
+        owner: i32,
+        properties: BTreeMap<String, Value>,
+    ) -> Result<UInputMappingContext, String> {
+        let class = FScriptClass::load(package, bytes, owner)
+            .map_err(|e| format!("Controller linkage: {e}"))?;
         let mut controller = UEnhancedInputLocalPlayerSubsystem {
             package,
             properties,
@@ -56,12 +94,7 @@ impl UEnhancedInputLocalPlayerSubsystem<'_> {
             .sort_by_key(|(_, priority)| std::cmp::Reverse(*priority));
         let mut context = UInputMappingContext::default();
         let mut consumed = std::collections::BTreeSet::new();
-        for &(id, _) in &self.contexts {
-            let path = self
-                .package
-                .imported_package(id)
-                .map_err(|e| format!("Context import {id}: {e}"))?
-                .ok_or("Null input context")?;
+        for (path, _) in &self.contexts {
             let relative = path
                 .strip_prefix("/Game/")
                 .ok_or_else(|| format!("Unsupported context mount {path}"))?;
@@ -128,16 +161,20 @@ impl ScriptObject for UEnhancedInputLocalPlayerSubsystem<'_> {
             (
                 Value::Subsystem(_),
                 "AddMappingContext",
-                [
-                    Value::Object(id),
-                    Value::Int(priority),
-                    Value::Struct(kind, _),
-                ],
+                [context, Value::Int(priority), Value::Struct(kind, _)],
             ) if kind == "ModifyContextOptions" => {
-                if *id != 0 {
-                    self.contexts.retain(|(index, _)| index != id);
-                    self.contexts.push((*id, *priority));
-                }
+                let path = match context {
+                    Value::Object(0) => return Ok(Value::Void),
+                    Value::Object(id) => self
+                        .package
+                        .imported_package(*id)
+                        .map_err(|e| format!("Context import {id}: {e}"))?
+                        .ok_or("Null input context")?,
+                    Value::ExternalObject(path, _) => path.as_str(),
+                    _ => return Err(format!("Invalid mapping context {context:?}")),
+                };
+                self.contexts.retain(|(p, _)| !p.eq_ignore_ascii_case(path));
+                self.contexts.push((path.to_owned(), *priority));
                 Ok(Value::Void)
             }
             (Value::SelfObject, _, _) => self

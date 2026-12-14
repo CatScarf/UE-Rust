@@ -268,13 +268,13 @@ fn input(path: &Path, sequence: &[String], mode: &str) -> crate::Outcome<()> {
             .file(&content)
             .map_err(|e| format!("Pawn path: {e}"))?;
         if mode == "--play-input" {
-            let (bytes, package, owner) = game
+            let layers = game
                 .player_controller_class
-                .load(&content)
+                .hierarchy(&content)
                 .map_err(|e| format!("Project controller: {e}"))?;
             startup = Some(
-                enhanced_input::UEnhancedInputLocalPlayerSubsystem::startup(
-                    &content, &bytes, &package, owner,
+                enhanced_input::UEnhancedInputLocalPlayerSubsystem::startup_hierarchy(
+                    &content, &layers,
                 )
                 .map_err(|e| format!("Controller startup: {e}"))?,
             );

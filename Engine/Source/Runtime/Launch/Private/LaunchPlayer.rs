@@ -89,24 +89,26 @@ impl FPlayerAssets {
                 .ok_or("Missing PlayerStart transform")?;
             (pose.translation, pose.rotation.rotator())
         };
-        let (controller, table, index) = game
+        let controllers = game
             .player_controller_class
-            .load(content)
-            .map_err(|e| format!("Controller: {e}"))?;
-        let context =
-            UEnhancedInputLocalPlayerSubsystem::startup(content, &controller, &table, index)
-                .map_err(|e| format!("BeginPlay: {e}"))?;
-        let mut layers = Vec::new();
-        game.default_pawn_class
-            .visit_defaults(content, |_, bytes, package, owner| {
-                layers.push((bytes, package, owner));
-                Ok(false)
-            })
-            .map_err(|e| format!("Pawn inheritance: {e}"))?;
+            .hierarchy(content)
+            .map_err(|e| format!("Controller classes: {e}"))?;
+        let context = UEnhancedInputLocalPlayerSubsystem::startup_hierarchy(content, &controllers)
+            .map_err(|e| format!("Controller BeginPlay: {e}"))?;
+        let layers = game
+            .default_pawn_class
+            .hierarchy(content)
+            .map_err(|e| format!("Pawn classes: {e}"))?;
         let mut movement = UCharacterMovementComponent::default();
         let mut defaults = ACharacter::default();
         let mut classes = Vec::new();
-        for (bytes, package, owner) in layers.into_iter().rev() {
+        for core_uobject::frame::FGeneratedClassData {
+            bytes,
+            package,
+            owner,
+            ..
+        } in layers
+        {
             movement = movement
                 .apply_defaults(&bytes, &package, owner)
                 .map_err(|e| format!("Movement class {owner}: {e}"))?;

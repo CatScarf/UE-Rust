@@ -42,5 +42,57 @@ pub fn run(editor: &mut SLevelEditor, width: i32, height: i32) -> Result<(), Str
             start.elapsed()
         );
     }
+    for asset in [
+        "MM_Pistol_Jump_Start",
+        "MM_Pistol_Jump_Fall_Loop",
+        "MF_Pistol_Idle_ADS",
+    ] {
+        let Some(index) = editor.assets().iter().position(|a| a.name == asset) else {
+            continue;
+        };
+        editor
+            .activate(index)
+            .map_err(|e| format!("Open animation {asset}: {e}"))?;
+        editor.execute(Action::Persona(Op::Select(1)));
+        let start = std::time::Instant::now();
+        let first = editor
+            .skeleton_editor()
+            .ok_or("Missing initial pose")?
+            .selection()
+            .2;
+        editor.execute(Action::Persona(Op::Play));
+        let mut changed = false;
+        for i in 0..60 {
+            let now = start + std::time::Duration::from_secs_f64(f64::from(i) / 60.);
+            if !editor
+                .tick_animation(now, true)
+                .map_err(|e| format!("Play {asset}: {e}"))?
+            {
+                return Err(format!("{asset} stopped at {i}"));
+            }
+            changed |= first
+                != editor
+                    .skeleton_editor()
+                    .ok_or("Missing animated pose")?
+                    .selection()
+                    .2;
+        }
+        if !changed {
+            return Err(format!("Static pelvis in {asset}"));
+        }
+        let average = start.elapsed() / 60;
+        editor.execute(Action::Persona(Op::Scrub(100)));
+        if editor
+            .tick_animation(start, true)
+            .map_err(|e| format!("Seek {asset}: {e}"))?
+        {
+            return Err("Scrub did not pause".into());
+        }
+        let (_, frame, _) = editor
+            .skeleton_editor()
+            .ok_or("Missing end pose")?
+            .selection();
+        eprintln!("Sequence {asset} end={frame} frame={average:?}");
+    }
     Ok(())
 }

@@ -5,6 +5,7 @@ members = [
     "Engine/Source/Programs/UnrealBuildTool/Modes",
     "Tests",
     "Engine/Source/Runtime/Core",
+    "Engine/Source/Runtime/MovieScene",
     "Engine/Source/Runtime/Launch",
     "Engine/Source/Runtime/OodleDataCompression",
     "Engine/Source/Runtime/ApplicationCore",

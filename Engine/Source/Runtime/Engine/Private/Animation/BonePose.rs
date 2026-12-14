@@ -102,6 +102,27 @@ impl<'a> FCSPose<'a> {
         pose
     }
 
+    /// Evaluate directly into an existing pose pair and return the storage even on failure.
+    pub fn evaluate_into(
+        reference: &'a FReferenceSkeleton,
+        local: &mut Vec<FTransform>,
+        component: &mut Vec<FTransform>,
+        sample: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if local.len() != reference.bones().len() || component.len() != local.len() {
+            return Err("Pose storage does not match skeleton".into());
+        }
+        let mut pose = Self {
+            reference,
+            local: std::mem::take(local),
+            component: std::mem::take(component),
+        };
+        let result = sample(&mut pose);
+        *local = pose.local;
+        *component = pose.component;
+        result.map_err(|e| format!("Evaluate pose storage: {e}"))
+    }
+
     /// Expose authored local transforms for animation track sampling.
     pub fn local_mut(&mut self) -> &mut [FTransform] {
         &mut self.local[..self.reference.raw_count()]

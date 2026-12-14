@@ -573,7 +573,12 @@ impl<'w> EditorWindow<'w> {
             Event::Paint => {
                 let moving = self.update_flight();
                 let now = std::time::Instant::now();
-                let pending = self.editor.tick_menu(now) | self.editor.tick_drawer(now);
+                let pending = self.editor.tick_menu(now)
+                    | self.editor.tick_drawer(now)
+                    | self
+                        .editor
+                        .tick_animation(now, window.focused())
+                        .map_err(|e| format!("Advance preview: {e}"))?;
                 let keep = self
                     .render(window, options)
                     .map_err(|e| format!("Viewport repaint failed: {e}"))?;

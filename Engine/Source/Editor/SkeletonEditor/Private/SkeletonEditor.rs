@@ -18,6 +18,8 @@ pub enum EPersonaAction {
     Select(usize),
     Branch(usize),
     Pose(i32),
+    Play,
+    Scrub(u8),
     Orbit(i32, i32),
     Zoom(i32),
     Reset,
@@ -41,7 +43,16 @@ impl FPreviewPose {
     }
 }
 
+struct FSequencePreview {
+    instance: ue_engine::anim_sequence::FAnimSequenceInstance,
+    frame: f64,
+    playing: bool,
+    last: Option<std::time::Instant>,
+    dirty: bool,
+}
+
 pub struct FSkeletonEditor {
+    sequence: Option<FSequencePreview>,
     name: String,
     skeleton: FReferenceSkeleton,
     viewport: FAnimationViewportClient,
@@ -104,7 +115,36 @@ impl FSkeletonEditor {
         class: &str,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
+        let mut sequence = None;
         let (name, skeleton, poses) = match class {
+            "AnimSequence" => {
+                let data = Self::read(path, ue_engine::anim_sequence::UAnimSequence::read)
+                    .map_err(|e| format!("Animation source: {e}"))?;
+                let target = resolve(&data.skeleton)
+                    .map_err(|e| format!("Animation skeleton mount: {e}"))?
+                    .ok_or_else(|| format!("Missing {}", data.skeleton))?;
+                let asset = Self::read(&target, USkeleton::read)
+                    .map_err(|e| format!("Preview skeleton: {e}"))?;
+                let name = data.name.clone();
+                let skeleton = asset.reference_skeleton;
+                let mut instance = data
+                    .bind(&skeleton)
+                    .map_err(|e| format!("Bind {name}: {e}"))?;
+                let mut pose = FCSPose::new(&skeleton);
+                instance
+                    .evaluate(0., &mut pose)
+                    .map_err(|e| format!("First frame of {name}: {e}"))?;
+                let preview =
+                    FPreviewPose::capture(format!("0 / {}", instance.sequence.last_frame), &pose);
+                sequence = Some(FSequencePreview {
+                    instance,
+                    frame: 0.,
+                    playing: false,
+                    last: None,
+                    dirty: false,
+                });
+                (name, skeleton, vec![preview])
+            }
             "Skeleton" => {
                 let asset = Self::read(path, USkeleton::read)
                     .map_err(|e| format!("Skeleton preview: {e}"))?;
@@ -146,6 +186,7 @@ impl FSkeletonEditor {
             tree,
             viewport: Default::default(),
             pose: 0,
+            sequence,
             selected: 0,
             component_space: false,
         })
@@ -198,7 +239,31 @@ impl FSkeletonEditor {
                 }
             }
             EPersonaAction::Branch(i) => self.tree.toggle(i),
+            EPersonaAction::Play => {
+                if let Some(s) = &mut self.sequence {
+                    s.playing = !s.playing;
+                    s.last = None
+                }
+            }
+            EPersonaAction::Scrub(percent) => {
+                if let Some(s) = &mut self.sequence {
+                    s.frame = (f64::from(percent.min(100)) * s.instance.sequence.last_frame as f64
+                        / 100.)
+                        .round();
+                    s.playing = false;
+                    s.last = None;
+                    s.dirty = true;
+                }
+            }
             EPersonaAction::Pose(n) => {
+                if let Some(s) = &mut self.sequence {
+                    let count = (s.instance.sequence.last_frame + 1) as f64;
+                    s.frame = (s.frame.round() + f64::from(n)).rem_euclid(count);
+                    s.playing = false;
+                    s.last = None;
+                    s.dirty = true;
+                    return;
+                }
                 self.pose =
                     (self.pose as i64 + i64::from(n)).rem_euclid(self.poses.len() as i64) as usize
             }
@@ -207,6 +272,45 @@ impl FSkeletonEditor {
             EPersonaAction::Reset => self.viewport = Default::default(),
             EPersonaAction::Space => self.component_space = !self.component_space,
         }
+    }
+
+    /// Advance the preview clock only while its editor has focus.
+    pub fn tick(&mut self, now: std::time::Instant, focused: bool) -> Result<bool, String> {
+        let Some(s) = &mut self.sequence else {
+            return Ok(false);
+        };
+        let active = s.playing && focused;
+        if active {
+            if let Some(previous) = s.last.replace(now) {
+                let delta = now.saturating_duration_since(previous).as_secs_f64();
+                let rate = s.instance.sequence.rate;
+                let end = s.instance.sequence.last_frame as f64;
+                if delta > 0. && end > 0. {
+                    s.frame =
+                        (s.frame + delta * f64::from(rate[0]) / f64::from(rate[1])).rem_euclid(end);
+                    s.dirty = true;
+                }
+            }
+        } else {
+            s.last = None
+        }
+        if s.dirty {
+            let preview = &mut self.poses[0];
+            FCSPose::evaluate_into(
+                &self.skeleton,
+                &mut preview.local,
+                &mut preview.component,
+                |pose| {
+                    s.instance
+                        .evaluate(s.frame, pose)
+                        .map_err(|e| format!("Sample frame {}: {e}", s.frame))
+                },
+            )
+            .map_err(|e| format!("Preview {}: {e}", self.name))?;
+            preview.name = format!("{:.1} / {}", s.frame, s.instance.sequence.last_frame);
+            s.dirty = false;
+        }
+        Ok(active)
     }
 
     /// Relinquish selection tracking when the hierarchy is scrolled manually.
@@ -296,7 +400,7 @@ impl FSkeletonEditor {
         );
         let row = layout.pose;
         let mut label = row;
-        if self.poses.len() > 1 {
+        if self.poses.len() > 1 || self.sequence.is_some() {
             let width = row.height().min(row.width() / 3);
             label.min.x += width;
             label.max.x -= width;
@@ -312,6 +416,37 @@ impl FSkeletonEditor {
                 action(EPersonaAction::Pose(1)),
                 false,
             );
+        }
+        if let Some(s) = &self.sequence {
+            let play = Rect::new(
+                label.min.x,
+                label.min.y,
+                (label.min.x + row.height()).min(label.max.x),
+                label.max.y,
+            );
+            ui.button(
+                play,
+                if s.playing { "Ⅱ" } else { "▶" },
+                action(EPersonaAction::Play),
+                s.playing,
+            );
+            label.min.x = play.max.x;
+            let track = Rect::new(label.min.x, label.max.y - 4, label.max.x, label.max.y);
+            let fraction = s.frame / (s.instance.sequence.last_frame.max(1) as f64);
+            let end = track.min.x + (fraction * f64::from(track.width())).round() as i32;
+            ui.draw.fill(track, slate::RECESSED);
+            ui.draw.fill(
+                Rect::new(track.min.x, track.min.y, end, track.max.y),
+                slate::ACCENT,
+            );
+            if label.contains(ui.pointer) && label.width() > 0 {
+                let percent =
+                    100 * (ui.pointer.x - label.min.x) / label.width().saturating_sub(1).max(1);
+                ui.hit(
+                    label,
+                    action(EPersonaAction::Scrub(percent.clamp(0, 100) as u8)),
+                );
+            }
         }
         ui.label(label, &pose.name, Font::NORMAL, slate::FG);
         let bar = self.scrollbar(r, offset);

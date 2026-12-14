@@ -1,5 +1,7 @@
 #[path = "../../Private/ActorFolder.rs"]
 pub mod actor_folder;
+#[path = "../../Private/Animation/AnimSequence.rs"]
+pub mod anim_sequence;
 #[path = "../../Private/Components/ArrowComponent.rs"]
 pub mod arrow;
 #[path = "../../Private/Components/BillboardComponent.rs"]

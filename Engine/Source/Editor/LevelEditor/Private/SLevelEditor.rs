@@ -633,6 +633,16 @@ impl SLevelEditor {
         }
     }
 
+    /// Update the active sequence without scheduling work for static asset previews.
+    pub fn tick_animation(&mut self, now: Instant, focused: bool) -> Result<bool, String> {
+        let Some(editor) = &mut self.skeleton else {
+            return Ok(false);
+        };
+        editor
+            .tick(now, focused)
+            .map_err(|e| format!("Animation playback: {e}"))
+    }
+
     /// Access the active bone hierarchy for editor command routing and automation.
     pub fn skeleton_editor(&self) -> Option<&skeleton_editor::FSkeletonEditor> {
         self.skeleton.as_ref()
@@ -645,7 +655,10 @@ impl SLevelEditor {
             .assets()
             .get(index)
             .ok_or_else(|| format!("Unknown package index {index}"))?;
-        let skeleton = if matches!(asset.class.as_str(), "Skeleton" | "SkeletalMesh") {
+        let skeleton = if matches!(
+            asset.class.as_str(),
+            "Skeleton" | "SkeletalMesh" | "AnimSequence"
+        ) {
             Some(
                 skeleton_editor::FSkeletonEditor::open(&asset.path, &asset.class, |package| {
                     let Some(mounts) = &self.mounts else {

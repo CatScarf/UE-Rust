@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+movie-scene = { path = "../MovieScene" }
 application-core = { path = "../ApplicationCore" }
 tracing = "0.1"
 chaos = { path = "../Experimental/Chaos" }

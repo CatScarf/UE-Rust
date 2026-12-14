@@ -432,6 +432,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "movie-scene"
+version = "0.1.0"
+dependencies = [
+ "ue-core",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -981,6 +988,7 @@ dependencies = [
  "geometry-core",
  "image-wrapper",
  "mesh-description",
+ "movie-scene",
  "render-assets",
  "render-core",
  "texture-compressor",
@@ -1012,6 +1020,7 @@ dependencies = [
  "input-core",
  "level-editor",
  "material-editor",
+ "movie-scene",
  "oodle-data-compression",
  "png 0.18.1",
  "render-core",

@@ -33,6 +33,7 @@ use ue_engine::{UWorld, mesh::EMeshView};
 use viewport::Camera;
 pub use viewport::ELevelViewportType;
 
+pub use main_frame::{EHomeAction, EHomeSection, SHomeScreen};
 pub use status_bar::{ELogAction, ELogMenu, ELogStyle, FOutputDevice};
 pub type Canvas = SCanvas<Action>;
 
@@ -56,6 +57,7 @@ impl EPlaySessionState {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     HomeTab,
+    Home(EHomeAction),
     LevelTab,
     OpenRecent(usize),
     Undo,
@@ -1532,6 +1534,12 @@ impl SLevelEditor {
 
     /// Send text input to the focused field.
     pub fn character(&mut self, ch: char) {
+        if self.home.active && self.menu.is_none() {
+            if !self.home.name.insert(ch) {
+                self.home.path.insert(ch);
+            }
+            return;
+        }
         if self.searchable_menu() && !ch.is_control() {
             self.menu_search.focused = true;
             if self.menu_search.insert(ch) {
@@ -1577,6 +1585,8 @@ impl SLevelEditor {
     pub fn select_text(&mut self, key: usize) {
         let fields = [
             &mut self.menu_search,
+            &mut self.home.name,
+            &mut self.home.path,
             &mut self.name_edit.input,
             &mut self.numeric.input,
             &mut self.status_bar.log.input,
@@ -1637,7 +1647,11 @@ impl SLevelEditor {
 
     /// Rebuild the matching field's results after a local edit.
     fn edit_text(&mut self, edit: impl FnOnce(&mut slate::SSearchBox) -> bool) -> bool {
-        if self.menu_search.focused && self.searchable_menu() {
+        if self.home.name.focused {
+            edit(&mut self.home.name);
+        } else if self.home.path.focused {
+            edit(&mut self.home.path);
+        } else if self.menu_search.focused && self.searchable_menu() {
             if edit(&mut self.menu_search) {
                 self.menu_query_changed();
             }
@@ -1812,6 +1826,8 @@ impl SLevelEditor {
 
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
+        self.home.path.commit();
+        self.home.name.commit();
         self.menu_search.commit();
         self.browser.config.input.commit();
         self.name_edit.selected = false;
@@ -2104,6 +2120,8 @@ impl SLevelEditor {
     /// Keep an edit transaction alive when clicking the same field again.
     pub fn editing(&self, action: Action) -> bool {
         match action {
+            Action::Home(EHomeAction::Name) => self.home.name.focused,
+            Action::Home(EHomeAction::Path) => self.home.path.focused,
             Action::MenuSearch => self.menu_search.focused,
             Action::Log(ELogAction::Search) => self.status_bar.log.search.focused,
             Action::LogConsole | Action::Console => self.status_bar.log.input.focused,
@@ -2132,6 +2150,8 @@ impl SLevelEditor {
             Action::ActorName | Action::OutlinerName if self.editing(action) => {
                 &mut self.name_edit.input
             }
+            Action::Home(EHomeAction::Name) => &mut self.home.name,
+            Action::Home(EHomeAction::Path) => &mut self.home.path,
             Action::MenuSearch => &mut self.menu_search,
             Action::Log(ELogAction::Search) => &mut self.status_bar.log.search,
             Action::LogConsole | Action::Console => &mut self.status_bar.log.input,
@@ -2683,11 +2703,18 @@ impl SLevelEditor {
                     tracing::info!(index,location=?mark.location,"Restored viewport bookmark");
                 }
             }
-            Action::HomeTab => {
-                self.home.active = self.project.is_some();
+            Action::HomeTab if self.project.is_some() => {
+                self.home.active = true;
                 self.home.error = None;
             }
-            Action::LevelTab | Action::OpenRecent(0) => self.home.active = false,
+            Action::HomeTab => {}
+            Action::Home(cmd) => {
+                if let Err(e) = self.home.execute(cmd) {
+                    self.home.error = Some(e);
+                }
+            }
+            Action::LevelTab => self.home.active = false,
+            Action::OpenRecent(0) if self.project.is_some() => self.home.active = false,
             Action::OpenRecent(index) => {
                 self.home.request = self.home.project(index).map(std::path::Path::to_owned);
             }
@@ -3299,6 +3326,7 @@ impl SLevelEditor {
                 })?;
             }
         }
+        settings.push(SHomeScreen::settings_path());
         for path in defaults.into_iter().chain(settings) {
             if let Some(file) = ue_core::config::FConfigFile::optional(&path)
                 .map_err(|e| format!("Read performance settings {}: {e}", path.display()))?
@@ -3306,9 +3334,7 @@ impl SLevelEditor {
                 layers.push(file);
             }
         }
-        if let Some(path) = project {
-            self.home.load(path, &layers);
-        }
+        self.home.load_history(project, &layers);
         for user in [false, true] {
             resolution
                 .apply_settings(&layers, user)
@@ -3819,7 +3845,13 @@ impl SLevelEditor {
             self.toolbar(&mut ui, &g);
             let mut body = ui.draw.bounds;
             body.min.y = g.major.max.y;
-            self.home.paint(&mut ui, body, Action::OpenRecent);
+            self.home
+                .paint(&mut ui, body, Action::OpenRecent, Action::Home);
+            if self.menu.is_none()
+                && let Some(tip) = ui.icon_tip()
+            {
+                ui.paint_icon_caption(tip);
+            }
             if let Some(n) = self.menu {
                 self.popup(&mut ui, n);
             }

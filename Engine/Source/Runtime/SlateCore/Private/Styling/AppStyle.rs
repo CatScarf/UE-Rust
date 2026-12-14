@@ -810,6 +810,56 @@ impl FAppStyle {
             ),
             ("Icons.Settings", "Slate/Starship/Common/settings.svg", 16),
             (
+                "HomeScreen.News",
+                "Editor/Slate/Starship/HomeScreen/News.svg",
+                20,
+            ),
+            (
+                "HomeScreen.Rocket",
+                "Editor/Slate/Starship/HomeScreen/Rocket.svg",
+                20,
+            ),
+            (
+                "HomeScreen.Archive",
+                "Editor/Slate/Starship/HomeScreen/Archive.svg",
+                20,
+            ),
+            (
+                "HomeScreen.Forum",
+                "Editor/Slate/Starship/HomeScreen/Forum.svg",
+                20,
+            ),
+            (
+                "HomeScreen.Documentation",
+                "Editor/Slate/Starship/HomeScreen/Documentation.svg",
+                20,
+            ),
+            (
+                "HomeScreen.Tutorial",
+                "Editor/Slate/Starship/HomeScreen/Tutorial.svg",
+                20,
+            ),
+            (
+                "HomeScreen.Roadmap",
+                "Editor/Slate/Starship/HomeScreen/Roadmap.svg",
+                20,
+            ),
+            (
+                "HomeScreen.ReleaseNotes",
+                "Editor/Slate/Starship/HomeScreen/ReleaseNotes.svg",
+                20,
+            ),
+            (
+                "HomeScreen.PlusCircle",
+                "Editor/Slate/Starship/HomeScreen/PlusCircleEmpty.svg",
+                16,
+            ),
+            (
+                "HomeScreen.FolderOpen",
+                "Editor/Slate/Starship/HomeScreen/FolderOpen.svg",
+                16,
+            ),
+            (
                 "HomeScreen.Home",
                 "Editor/Slate/Starship/HomeScreen/Home.svg",
                 20,

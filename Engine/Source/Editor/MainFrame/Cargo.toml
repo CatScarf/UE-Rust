@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+game-project-generation = { path = "../GameProjectGeneration" }
 slate = { path = "../../Runtime/Slate" }
 slate-core = { path = "../../Runtime/SlateCore" }
 ue-core = { path = "../../Runtime/Core" }

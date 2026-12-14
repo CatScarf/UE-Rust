@@ -185,7 +185,27 @@ impl<'w> EditorWindow<'w> {
                 .ok_or_else(|| format!("Unknown actor {label}"))?;
             editor.select_actor(Some(i));
         }
+        if let Some(path) = options.project.as_deref()
+            && options.capture.is_none()
+            && options.on_f9.is_none()
+            && !options.exit_after_frame
+        {
+            editor
+                .home
+                .remember(path)
+                .map_err(|e| format!("Update startup project: {e}"))?;
+        }
         Ok(editor)
+    }
+
+    /// Consume project requests identically for pointer and keyboard activation.
+    fn switch_requested_project(&mut self, window: &FWindowsWindow) {
+        if let Some(path) = self.editor.home.request.take()
+            && let Err(e) = self.switch_project(window, path)
+        {
+            tracing::warn!(reason=%e,"Project switch failed");
+            self.editor.home.error = Some(e);
+        }
     }
 
     /// Retain the current editor until the replacement project is ready.
@@ -792,12 +812,7 @@ impl<'w> EditorWindow<'w> {
                         .open_menu(n, self.canvas.anchor_at(self.pointer)),
                     Some(action) => {
                         self.editor.execute(action);
-                        if let Some(path) = self.editor.home.request.take()
-                            && let Err(e) = self.switch_project(window, path)
-                        {
-                            tracing::warn!(reason=%e,"Project switch failed");
-                            self.editor.home.error = Some(e);
-                        }
+                        self.switch_requested_project(window);
                     }
                     None => self.editor.execute(Action::Dismiss),
                 }
@@ -915,10 +930,31 @@ impl<'w> EditorWindow<'w> {
                 }
                 self.pointer = Point { x, y };
             }
-            Event::Wheel(n, ..) if self.editor.home.active => self.editor.home.scroll(n),
-            Event::Key(27) if self.editor.home.active => self.editor.execute(Action::LevelTab),
-            Event::Key(key) if self.editor.home.active && key != 120 => {}
-            Event::ControlKey(_) | Event::Character(_) if self.editor.home.active => {}
+            Event::Wheel(n, x, y, _) if self.editor.home.active => {
+                let p = transform.local(Point { x, y });
+                let sidebar = self
+                    .canvas
+                    .anchor(Action::Home(level_editor::EHomeAction::Startup))
+                    .is_some_and(|slot| p.x < slot.max.x);
+                self.editor.home.scroll(n, sidebar);
+            }
+            Event::Key(key)
+                if self.editor.home.active
+                    && key != 120
+                    && self.editor.menu_key(&self.canvas, key) => {}
+            Event::Key(27) if self.editor.home.active => {
+                if !self.editor.home.escape() {
+                    self.editor.execute(Action::LevelTab);
+                }
+            }
+            Event::Key(13) if self.editor.home.active => {
+                self.editor
+                    .execute(Action::Home(level_editor::EHomeAction::Accept));
+                self.switch_requested_project(window);
+            }
+            Event::Key(key) if self.editor.home.active && key != 120 => self.editor.home.key(key),
+            Event::ControlKey(key)
+                if self.editor.home.active && !matches!(key, 65 | 67 | 86 | 88 | 89 | 90) => {}
             Event::Wheel(n, x, y, _) if self.anchor.is_some() => {
                 let cursor = transform.local(Point { x, y });
                 let bounds = self.canvas.draw.bounds;
@@ -982,7 +1018,8 @@ impl<'w> EditorWindow<'w> {
             Event::ControlKey(key @ (89 | 90))
                 if !self.captured
                     && self.axis.is_none()
-                    && !self.editor.restore_text(key == 89) =>
+                    && !self.editor.restore_text(key == 89)
+                    && !self.editor.home.active =>
             {
                 self.editor.execute(if key == 90 {
                     Action::Undo
@@ -1044,12 +1081,7 @@ impl<'w> EditorWindow<'w> {
                 if self.editor.exit_requested {
                     return Ok(false);
                 }
-                if let Some(path) = self.editor.home.request.take()
-                    && let Err(e) = self.switch_project(window, path)
-                {
-                    tracing::warn!(reason=%e,"Project switch failed");
-                    self.editor.home.error = Some(e);
-                }
+                self.switch_requested_project(window);
             }
             Event::Key(key)
                 if !(key == 120 && options.on_f9.is_some()) && self.editor.search_key(key) => {}
@@ -1152,10 +1184,27 @@ fn main() -> Result<(), String> {
         Err(e) => tracing::warn!(reason=%e,"Using English UI fallback"),
     }
     let mut options = Options::parse().map_err(|e| format!("Editor options failed: {e}"))?;
+    let mut start_home = false;
+    if options.project.is_none()
+        && options.capture.is_none()
+        && options.on_f9.is_none()
+        && !options.exit_after_frame
+        && !options.play_in_editor
+    {
+        (start_home, options.project) = level_editor::SHomeScreen::startup()
+            .map_err(|e| format!("Read startup project: {e}"))?;
+    }
     let app =
         FWindowsApplication::new().map_err(|e| format!("Win32 initialization failed: {e}"))?;
     let mut editor = EditorWindow::open(&app.window, &options)
         .map_err(|e| format!("Editor startup failed: {e}"))?;
+    if start_home {
+        editor
+            .editor
+            .execute(Action::Home(level_editor::EHomeAction::Navigate(
+                level_editor::EHomeSection::Home,
+            )));
+    }
     use level_editor::EPlaySessionState;
     let drain = |editor: &mut EditorWindow| {
         for line in records.try_iter() {

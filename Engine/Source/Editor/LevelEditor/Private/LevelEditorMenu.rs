@@ -221,14 +221,18 @@ impl SLevelEditor {
             frame("NewProject", "New Project..."),
             "MainFrame.NewProject",
             "",
-            None,
+            Some(Action::Home(main_frame::EHomeAction::Navigate(
+                main_frame::EHomeSection::New,
+            ))),
         );
         button(
             menu,
             frame("OpenProject", "Open Project..."),
             "MainFrame.OpenProject",
             "",
-            self.project.is_some().then_some(Action::HomeTab),
+            Some(Action::Home(main_frame::EHomeAction::Navigate(
+                main_frame::EHomeSection::Projects,
+            ))),
         );
         button(
             menu,

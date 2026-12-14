@@ -47,8 +47,40 @@ fn output_log() -> Result<(), String> {
     Ok(())
 }
 
+/// Exercise startup choice placement and project form input without touching disk.
+fn home_screen() -> Result<(), String> {
+    use level_editor::{EHomeAction as Cmd, EHomeSection as Page};
+    let mut e = SLevelEditor::new("Headless".into());
+    e.execute(Action::Home(Cmd::Navigate(Page::Home)));
+    let frame = e.paint(1920, 1080, FIntPoint::default());
+    let selector = frame
+        .anchor(Action::Home(Cmd::Startup))
+        .ok_or("Missing startup selector")?;
+    e.execute(frame.at(selector.min).ok_or("Startup selector hit")?);
+    let popup = e.paint(1920, 1080, selector.min);
+    for choice in [true, false] {
+        let item = popup
+            .anchor(Action::Home(Cmd::ChooseStartup(choice)))
+            .ok_or("Missing startup choice")?;
+        assert!(item.max.y <= selector.min.y);
+    }
+    assert!(e.home.escape());
+    let create = frame
+        .anchor(Action::Home(Cmd::Navigate(Page::New)))
+        .ok_or("Missing new project")?;
+    e.execute(frame.at(create.min).ok_or("New project hit")?);
+    for ch in "Sample".chars() {
+        e.character(ch);
+    }
+    assert_eq!(e.home.name.text(), "Sample");
+    assert!(e.home.escape());
+    assert_eq!(e.home.page, Page::Home);
+    Ok(())
+}
+
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
+    home_screen().map_err(|e| format!("Home navigation: {e}"))?;
     output_log().map_err(|e| format!("Output log drawer: {e}"))?;
     console().map_err(|e| format!("Status bar console failed: {e}"))?;
     reflection().map_err(|e| format!("Reflection failed: {e}"))?;

@@ -38,5 +38,6 @@ impl FStyleColors {
     pub const SELECT: Color = Self::PRIMARY;
     pub const SELECT_HOVER: Color = Self::PANEL;
     pub const PRIMARY_HOVER: Color = 0x0e86ff;
+    pub const ACCENT_BLUE: Color = 0x26bbff;
     pub const ACCENT_GREEN: Color = 0x8bc24a;
 }

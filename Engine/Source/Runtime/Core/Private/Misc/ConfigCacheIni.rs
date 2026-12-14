@@ -103,6 +103,36 @@ impl FConfigFile {
         Ok(())
     }
 
+    /// Move an existing additive value to the end of its section without duplicating it.
+    pub fn promote_array_entry(
+        &mut self,
+        section: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let mut active = false;
+        let mut offset = 0;
+        let mut previous = None;
+        for raw in self.text.split_inclusive('\n') {
+            let line = raw.trim_start_matches('\u{feff}').trim();
+            if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                active = name.eq_ignore_ascii_case(section);
+            } else if active
+                && let Some((field, entry)) = line.strip_prefix('+').and_then(|s| s.split_once('='))
+                && field.trim().eq_ignore_ascii_case(key)
+                && entry.trim() == value
+            {
+                previous = Some(offset..offset + raw.len());
+            }
+            offset += raw.len();
+        }
+        if let Some(range) = previous {
+            self.text.replace_range(range, "");
+        }
+        self.update_array_entry(section, key, None, value)
+            .map_err(|e| format!("Promote {section}.{key}: {e}"))
+    }
+
     /// Replace one serialized array member or append a unique addition without rewriting siblings.
     pub fn update_array_entry(
         &mut self,

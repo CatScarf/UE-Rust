@@ -1,3 +1,6 @@
+#[path = "GameProjectUtils.rs"]
+mod project;
+pub use project::GameProjectUtils;
 use std::path::{Path, PathBuf};
 use ue_core::config::FConfigFile;
 

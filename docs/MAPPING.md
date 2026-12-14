@@ -163,5 +163,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Editor/PropertyEditor/Private/SDetailsViewBase.cpp` | Matching Rust stem | SDetailsViewBase | Manages Details section filter pills, transform channel dropdowns, reset-to-default arrows and property scrolling. |
 | `Developer/OutputLog/Private/{OutputLogStyle,SOutputLogView}.cpp` | Matching Rust stems under `Developer/OutputLog` | OutputLogStyle and SOutputLogView | Renders dockable/drawer Output Log with searchable filtered scrollback, category filters and command history. |
 | `Runtime/Slate/Private/Framework/MultiBox/SMenuBuilder.cpp` | Matching Rust stem | SMenuBuilder | Builds searchable Starship dropdown menus with section headers, radio/check glyphs, submenu arrows and right-aligned shortcuts. |
+| `Editor/MainFrame/Private/HomeScreen/{HomeScreenSettings,HomeScreenWeb}.cpp` | Matching Rust stems | HomeScreenSettings and HomeScreenWeb | Persists Home Screen startup behavior and renders sidebar navigation, project creation and resource links. |
+| `Editor/GameProjectGeneration/Private/GameProjectUtils.cpp` | Matching Rust stem | GameProjectUtils | Generates new `.uproject` directories from templates directly from the Home Screen UI. |
+| `Runtime/RHI/Private/RHIResources.cpp` | Matching Rust stem | RHIResources | Defines RHI texture mip-chain descriptors and subresource transfer regions. |
+| `Runtime/D3D12RHI/Private/{D3D12TextureCopy,D3D12TextureTransfer}.cpp` | Matching Rust stems | D3D12TextureCopy and D3D12TextureTransfer | Uploads material Texture2D mip chains to default heaps and copies texture regions via mounted UE 6 `CopyTextureCS`. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

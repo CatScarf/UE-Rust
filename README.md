@@ -25,7 +25,7 @@ cargo ubt launch editor
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 5.2% | Borderless resizable Win32 window, `WindowsMessageInputDevice` raw mouse packets (`WM_INPUT`), DPI, double-click, capture, UTF-16 input and Unicode clipboard |
 | | `InputCore` / `EnhancedInput` | 4.2% | `Runtime/InputCore` (`WindowsPlatformInput`, side-specific modifiers/wheel) + `Plugins/EnhancedInput` (cross-package contexts, triggers, modifiers, subsystems & Blueprint dispatch) |
-| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 2.1% | High-performance `D3D12Adapter`, `D3D12Texture`, `D3D12UAV` compute clear dispatch, dirty-page `D3D12Buffer` uploads (~2us), `D3D12Query` timestamps and DXGI flip chain |
+| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 2.6% | `RHIResources`, `D3D12Adapter`, `D3D12Texture` mip chains, `D3D12TextureCopy`/`Transfer` via mounted `CopyTextureCS`, `D3D12UAV` clears, dirty-page `D3D12Buffer` (~2us) & `D3D12Query` timestamps |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.9% | In-memory DXC includes & `ShaderMinifier` compiling mounted UE 6 BRDF, Gamma, wide resolve VS, ClearPS & UAV clears, plus material-graph permutations & BLAKE3 cache |
 | | `RenderCore` | 0.8% | Permutation-keyed global shader map (`FGlobalShader`), external ClearPS/UAV clears, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
@@ -37,7 +37,7 @@ cargo ubt launch editor
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 11.8% | Shared `SMenuBuilder` searchable menus, dockable `SOutputLogView` (`OutputLogStyle`), resizable `SWidgetDrawer`, Starship `SNumericEntryBox`, `SlateCachedElementData`, `FCompositeFont` and `FAppStyle` SVGs |
-| | `LevelEditor` + `UnrealEd` | 11.4% | Searchable `LevelEditorMenu` (File & View Mode menus), `SActorDetails` component tree, Play In Editor (`PlayLevel`: Play/Pause/Step/Stop, `F8`, `Alt+S`), transactional `EditorActorFolders`, 1/2/3/4-pane viewports and Undo/Redo |
+| | `LevelEditor` + `UnrealEd` | 11.9% | Full `SHomeScreen` sidebar/project creation/startup prefs, searchable `LevelEditorMenu`, `SActorDetails`, Play In Editor (`PlayLevel`), `EditorActorFolders`, 1/2/3/4-pane viewports and Undo/Redo |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 13.8% | `SDetailsViewBase` section pills/transform channels/reset arrows & `SPropertyEditorAsset` thumbnails, full Content Drawer source groups/toolbar/import, dockable Output Log and Outliner folders |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.2% | Native World Partition actors, `PostProcessVolume` per-camera blending, `DirectionalLight`, `PointLight`/`SpotLight`, `SkyAtmosphere`, `ExponentialHeightFog` and `SkyLight` |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~1.08%** | 225 engine source files / 51,850 lines across Rust and HLSL, with 1:1 Starship Content Drawer, Details, Output Log & searchable File/View Mode menus, UE 6 DefaultLit/BRDF/Gamma DXC, Blueprint VM, `InputCore`/`EnhancedInput` and Chaos PIE/runtime |
+| **Total** | **UE-Rust Overall** | **~1.12%** | 231 engine source files / 53,565 lines across Rust and HLSL, with all 6/6 Starship sub-panels 1:1 aligned, D3D12 Texture2D mip chains + `CopyTextureCS`, UE 6 DefaultLit/BRDF/Gamma DXC, Blueprint VM and Chaos PIE/runtime |

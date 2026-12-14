@@ -16,11 +16,11 @@ type Face = [[f32; 3]; 3];
 
 impl Node {
     /// Clip a forward ray against padded slabs, including parallel rays on a boundary.
-    fn entry(&self, origin: [f32; 3], ray: [f32; 3], pad: f32) -> Option<f32> {
+    fn entry(&self, origin: [f32; 3], ray: [f32; 3], pad: [f32; 3]) -> Option<f32> {
         let (mut near, mut far) = (0_f32, f32::INFINITY);
         for axis in 0..3 {
-            let lo = self.min[axis] - origin[axis] - pad;
-            let hi = self.max[axis] - origin[axis] + pad;
+            let lo = self.min[axis] - origin[axis] - pad[axis];
+            let hi = self.max[axis] - origin[axis] + pad[axis];
             if ray[axis] == 0. {
                 if lo > 0. || hi < 0. {
                     return None;
@@ -39,6 +39,36 @@ impl Node {
 }
 
 impl TMeshAABBTree3 {
+    /// Sweep an axis-aligned query box through the stackless hierarchy.
+    pub fn sweep(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        extent: [f32; 3],
+        mut limit: f32,
+        mut visit: impl FnMut(usize) -> f32,
+    ) {
+        let mut index = 0;
+        while let Some(node) = self.nodes.get(index) {
+            let pad = std::array::from_fn(|i| {
+                extent[i]
+                    + 16.
+                        * f32::EPSILON
+                        * (origin[i].abs() + node.min[i].abs().max(node.max[i].abs()))
+            });
+            if node.entry(origin, direction, pad).is_none_or(|t| t > limit) {
+                index = node.skip;
+                continue;
+            }
+            if node.count != 0 {
+                for &id in &self.triangles[node.end - node.count..node.end] {
+                    limit = limit.min(visit(id));
+                }
+            }
+            index += 1;
+        }
+    }
+
     /// Visit the closer child first and keep source order for coincident surface hits.
     pub fn find_nearest_hit_triangle(
         &self,
@@ -51,7 +81,12 @@ impl TMeshAABBTree3 {
         let magnitude = |v: [f32; 3]| v.into_iter().map(f32::abs).fold(0., f32::max);
         let pad =
             16. * f32::EPSILON * (magnitude(origin) + magnitude(root.min).max(magnitude(root.max)));
-        let entry = |id: usize| self.nodes.get(id)?.entry(origin, ray, pad).map(|t| (id, t));
+        let entry = |id: usize| {
+            self.nodes
+                .get(id)?
+                .entry(origin, ray, [pad; 3])
+                .map(|t| (id, t))
+        };
         // Median splits bound the number of deferred siblings by the index bit width.
         let mut stack = [(0, 0.); usize::BITS as usize];
         stack[0] = entry(0)?;

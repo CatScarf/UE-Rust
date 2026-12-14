@@ -134,6 +134,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chaos"
+version = "0.1.0"
+dependencies = [
+ "geometry-core",
+]
+
+[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -930,6 +937,7 @@ name = "ue-engine"
 version = "0.1.0"
 dependencies = [
  "asset-registry",
+ "chaos",
  "core-uobject",
  "core-uobject-macros",
  "geometry-core",
@@ -955,6 +963,7 @@ dependencies = [
  "application-core",
  "asset-registry",
  "blake3",
+ "chaos",
  "core-uobject",
  "d3d12-rhi",
  "enhanced-input",

@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+chaos = { path = "../Experimental/Chaos" }
 render-core = { path = "../RenderCore" }
 texture-compressor = { path = "../../Developer/TextureCompressor" }
 image-wrapper = { path = "../ImageWrapper" }

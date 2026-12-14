@@ -1,3 +1,4 @@
+mod chaos_sweep;
 mod collision;
 mod compact_binary;
 mod compression;
@@ -228,6 +229,7 @@ fn stacked_geometry() {
 
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
+    chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
     enhanced_input::run().map_err(|e| format!("Enhanced input: {e}"))?;
     let parse = |args: &str| {
         Mode::parse(

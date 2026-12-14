@@ -1,4 +1,4 @@
-use crate::{FSceneView, UWorld, character::ACharacter};
+use crate::{UWorld, character::ACharacter};
 use core_uobject::{package::FPackage, property::FPropertyTag};
 
 #[derive(Debug)]
@@ -172,72 +172,63 @@ impl UCharacterMovementComponent {
         }
     }
 
-    /// Query the closest scene triangle along a movement or ground probe.
-    fn trace(
-        world: &UWorld,
-        origin: [f64; 3],
-        ray: [f32; 3],
-        limit: f64,
-    ) -> Option<(f64, [f64; 3])> {
+    /// Query the earliest blocking capsule contact across loaded static mesh components.
+    fn sweep(&self, world: &UWorld, dir: [f64; 3], mut length: f64) -> Option<chaos::FHit> {
         let geometry = world.geometry.as_ref()?;
-        let origin = origin.map(|v| v as f32);
-        let mut best = limit as f32;
-        let mut hit = None;
+        let capsule = chaos::FCapsule {
+            radius: self.radius,
+            half_height: self.half_height,
+        };
+        let mut nearest = None;
         for (actor, shape) in world.actors.iter().zip(&geometry.components) {
             let Some(shape) = shape else { continue };
             if !actor.visible {
                 continue;
             }
-            if let Some((id, distance)) =
-                shape
-                    .tree
-                    .find_nearest_hit_triangle(origin, ray, best, |id| {
-                        FSceneView::triangle(origin, ray, *shape.faces.get(id)?)
-                    })
-            {
-                let [a, b, c] = shape.faces[id];
-                let n: [f64; 3] = std::array::from_fn(|i| {
-                    let j = (i + 1) % 3;
-                    let k = (i + 2) % 3;
-                    f64::from((b[j] - a[j]) * (c[k] - a[k]) - (b[k] - a[k]) * (c[j] - a[j]))
-                });
-                let length = n[0].hypot(n[1]).hypot(n[2]);
-                if length > 0. {
-                    best = distance;
-                    hit = Some((f64::from(distance), n.map(|x| x / length)));
-                }
+            let mesh = chaos::FTriangleMeshImplicitObject {
+                tree: &shape.tree,
+                faces: &shape.faces,
+            };
+            if let Some(hit) = mesh.sweep_geom(capsule, self.position, dir, length) {
+                length = hit.distance;
+                nearest = Some(hit);
             }
         }
-        hit
+        nearest
     }
 
-    /// Limit planar travel at the cylinder center and both capsule end centers.
+    /// Project residual movement onto the surface and sweep again to stop at corners.
     fn move_along_floor(&mut self, world: &UWorld, dt: f64) {
-        let speed = self.velocity[0].hypot(self.velocity[1]);
-        if speed == 0. {
-            return;
-        }
-        let direction = [self.velocity[0] / speed, self.velocity[1] / speed, 0.];
-        let extent = self.half_height - self.radius;
-        let mut travel = speed * dt;
-        for height in [-extent, 0., extent] {
-            let mut origin = self.position;
-            origin[2] += height;
-            if let Some((distance, normal)) = Self::trace(
-                world,
-                origin,
-                direction.map(|x| x as f32),
-                travel + self.radius,
-            ) && normal[2].abs() < self.walkable_floor_z
-            {
-                travel = travel.min((distance - self.radius).max(0.));
+        let mut delta = [self.velocity[0] * dt, self.velocity[1] * dt, 0.];
+        for _ in 0..3 {
+            let length = delta[0].hypot(delta[1]).hypot(delta[2]);
+            if length < 1e-6 {
+                break;
             }
-        }
-        for (p, v) in self.position[..2].iter_mut().zip(direction) {
-            *p += v * travel;
-        }
-        if travel == 0. {
-            self.velocity[..2].fill(0.)
+            let dir = delta.map(|v| v / length);
+            let hit = self.sweep(world, dir, length);
+            let travel = hit.map_or(length, |h| h.distance);
+            for (p, v) in self.position.iter_mut().zip(dir) {
+                *p += v * travel
+            }
+            let Some(hit) = hit else { break };
+            let [x, y, z] = hit.normal;
+            let remainder = length - travel;
+            delta = dir.map(|v| v * remainder);
+            if z >= self.walkable_floor_z {
+                delta[2] = -(delta[0] * x + delta[1] * y) / z;
+            } else {
+                let lateral = x * x + y * y;
+                if lateral < 1e-10 {
+                    break;
+                }
+                let into = (delta[0] * x + delta[1] * y) / lateral;
+                delta[0] -= into * x;
+                delta[1] -= into * y;
+                let speed = (self.velocity[0] * x + self.velocity[1] * y) / lateral;
+                self.velocity[0] -= speed * x;
+                self.velocity[1] -= speed * y;
+            }
         }
     }
 
@@ -247,29 +238,32 @@ impl UCharacterMovementComponent {
         let next = (vz + self.gravity_z * self.gravity_scale * dt).max(-self.terminal_velocity);
         let delta = (vz + next) * 0.5 * dt;
         if delta > 0. {
-            if let Some((distance, _)) =
-                Self::trace(world, self.position, [0., 0., 1.], self.half_height + delta)
-            {
-                self.position[2] += (distance - self.half_height).max(0.);
+            if let Some(hit) = self.sweep(world, [0., 0., 1.], delta) {
+                self.position[2] += hit.distance;
                 self.velocity[2] = 0.;
                 return;
             }
-        } else if let Some((distance, n)) = Self::trace(
-            world,
-            self.position,
-            [0., 0., -1.],
-            self.half_height + 2.4 - delta,
-        ) && n[2].abs() >= self.walkable_floor_z
-        {
-            let gap = distance - self.half_height;
-            if !(1.9..=2.4).contains(&gap) {
-                self.position[2] += (1.9 + 2.4) * 0.5 - gap
+        } else if let Some(hit) = self.sweep(world, [0., 0., -1.], 2.4 - delta) {
+            if hit.normal[2] >= self.walkable_floor_z {
+                let gap = hit.distance;
+                if !(1.9..=2.4).contains(&gap) {
+                    self.position[2] += (1.9 + 2.4) * 0.5 - gap
+                }
+                self.velocity[2] = 0.;
+                character.falling = false;
+                character.was_jumping = false;
+                character.jump_current_count = 0;
+                return;
             }
-            self.velocity[2] = 0.;
-            character.falling = false;
-            character.was_jumping = false;
-            character.jump_current_count = 0;
-            return;
+            if hit.distance <= -delta {
+                self.position[2] -= hit.distance;
+                for (v, n) in self.velocity.iter_mut().zip(hit.normal) {
+                    *v -= next * hit.normal[2] * n
+                }
+                self.velocity[2] += next - vz;
+                character.falling = true;
+                return;
+            }
         }
         self.position[2] += delta;
         self.velocity[2] = next;

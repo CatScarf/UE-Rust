@@ -1,3 +1,4 @@
+mod movement;
 use renderer::{FRenderTimings, FSceneRenderer};
 use std::{path::PathBuf, time::Duration};
 
@@ -68,6 +69,9 @@ fn main() -> Result<(), String> {
     let mut slate = slate_rhi_renderer::FSlateRHIRenderer::default();
     let mut shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Load shader map: {e}"))?;
+    if let Some(path) = &project {
+        movement::run(&editor.world, path).map_err(|e| format!("Movement benchmark: {e}"))?;
+    }
     let material = FSceneRenderer::primary_material(&editor.world)
         .map_err(|e| format!("Select scene shader: {e}"))?
         .map(|(shader, _)| shader);

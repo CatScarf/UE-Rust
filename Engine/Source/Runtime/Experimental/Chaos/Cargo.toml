@@ -1,0 +1,18 @@
+[package]
+name = "chaos"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/Chaos/TriangleMeshImplicitObject.rs"
+test = false
+doctest = false
+
+[dependencies]
+geometry-core = { path = "../../GeometryCore" }
+
+[lints]
+workspace = true

@@ -155,5 +155,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Public/Widgets/Input/SNumericEntryBox.h` | Matching Rust stem | SNumericEntryBox | Renders Starship colored-axis numeric entry fields with integrated `SSpinBox` editing in Details panels. |
 | `Developer/ToolWidgets/Private/SWidgetDrawer.cpp` | Matching Rust stem under `Developer/ToolWidgets` | SWidgetDrawer | Hosts resizable slide-out Content Browser and Output Log drawers anchored to the editor status bar. |
 | `Editor/ContentBrowser/Private/AssetViewWidgets.cpp` | Matching Rust stem | AssetViewWidgets | Renders native Content Browser folder and asset thumbnail tiles with type color bars and legends. |
+| `Editor/PropertyEditor/Private/UserInterface/PropertyEditor/SPropertyEditorAsset.cpp` | Matching Rust stem | SPropertyEditorAsset | Displays mesh and material asset pickers with native embedded thumbnails inside Details rows. |
+| `Runtime/Engine/Classes/Components/SceneComponent.h` | Matching Rust stem | USceneComponent | Stores root component identity and `EComponentMobility` edited transactionally through Details. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

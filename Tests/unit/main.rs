@@ -457,6 +457,8 @@ pub fn run() -> Result<(), String> {
         };
         assert_eq!(FProjectDescriptor::parse(&bytes), Ok(descriptor));
         assert!(FProjectDescriptor::parse(br#"{"FileVersion":3,"Plugins":0}"#).is_err());
+        assert!(parse("inspect a.uasset --material").is_ok());
+        assert!(parse("inspect a.uasset --material other").is_err());
         assert!(parse("inspect a.umap --save-as b.umap --access other").is_err());
         assert!(parse("inspect a.ini --save-as b.ini --startup-map /Game/Map").is_ok());
     })

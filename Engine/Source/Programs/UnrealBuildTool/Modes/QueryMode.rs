@@ -2,6 +2,51 @@ use asset_registry::{FAssetData, FAssetRegistry};
 use std::path::Path;
 use ue_projects::FProjectDescriptor;
 
+/// Compile native material inputs and report the resolved layers and pixel program.
+fn material(path: &Path) -> crate::Outcome<()> {
+    use ue_engine::material_input::FMaterialGraph;
+    let file = path
+        .canonicalize()
+        .map_err(|e| format!("Resolve material path: {e}"))?;
+    let content = file
+        .ancestors()
+        .skip(1)
+        .find(|dir| {
+            dir.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("Content"))
+        })
+        .ok_or("Expected a material beneath a Content mount")?;
+    let mounts = game_project_generation::UTemplateProjectDefs::read(content)
+        .map_err(|e| format!("Read content mounts: {e}"))?;
+    let graph = FMaterialGraph::load(&file, |name| {
+        mounts
+            .resolve(name)
+            .map_err(|e| format!("Resolve {name}: {e}"))
+    })
+    .map_err(|e| format!("Read material graph: {e}"))?;
+    eprintln!("Layers: {}", graph.layers.join(" -> "));
+    let surface = graph
+        .surface
+        .map_err(|e| format!("Compile material: {e}"))?;
+    eprintln!(
+        "Roughness {} Metallic {} Sky terms {}",
+        surface.inputs.roughness, surface.inputs.metallic, surface.sky_terms
+    );
+    if let Some(program) = surface.program {
+        let shader = ue_engine::material_compiler::FMaterialShader::translate(&program)
+            .map_err(|e| format!("Translate material expressions: {e}"))?;
+        eprintln!(
+            "Base color: {} instructions, {} texture bytes, {} HLSL bytes",
+            program.instructions.len(),
+            std::mem::size_of_val(program.textures.as_slice()),
+            shader.source().len()
+        );
+    } else {
+        eprintln!("Base color: {:?}", surface.inputs.base_color);
+    }
+    Ok(())
+}
+
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
@@ -42,6 +87,9 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     }
     if args.get(1).is_some_and(|s| s == "--text") {
         return Err("Expected a .locres resource".into());
+    }
+    if args.get(1).is_some_and(|s| s == "--material") {
+        return material(path).map_err(|e| format!("Inspect material {}: {e}", path.display()));
     }
     if args.get(1).is_some_and(|s| s == "--payloads") {
         let bytes = std::fs::read(path).map_err(|e| format!("Package read failed: {e}"))?;

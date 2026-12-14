@@ -59,6 +59,13 @@ float3x3 MaterialExpression(uint op,float4 code,uint textures,float3 position,fl
     {
         [unroll] for(uint d=0;d<3;d++)result[d]=float3(coords[d]*code.yz,0);
     }
+    else if(op==13)
+    {
+        float3 forward=Scene[3].xyz;
+        result[0]=dot(position-Scene[0].xyz,forward).xxx;
+        result[1]=dot(dx,forward).xxx;
+        result[2]=dot(dy,forward).xxx;
+    }
     else if(op>=3)
     {
         if(op==3)

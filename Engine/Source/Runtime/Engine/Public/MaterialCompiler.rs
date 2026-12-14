@@ -38,7 +38,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if op > 12 || f32::from(op) != row[0] {
+            if op > 13 || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -393,6 +393,43 @@ impl<'a> FMaterialCompiler<'a> {
         Pin::link(tag.data).map_err(|e| format!("Pin {key} failed: {e}"))
     }
 
+    /// Convert an unconnected function preview from its serialized FVector4.
+    fn preview_constant(package: &FPackage, fields: &[Tag<'_>]) -> Result<[f32; 3], String> {
+        let kind = if let Some(tag) = fields.iter().find(|t| t.name == "InputType") {
+            package
+                .names
+                .resolve(&mut FArchive::new(tag.data))
+                .map_err(|e| format!("Preview input type: {e}"))?
+        } else {
+            "FunctionInput_Vector3".to_owned()
+        };
+        let mut values = [0.; 4];
+        if let Some(tag) = fields.iter().find(|t| t.name == "PreviewValue") {
+            match tag.data.len() {
+                16 => {
+                    values =
+                        Value::components(tag.data).map_err(|e| format!("Float preview: {e}"))?
+                }
+                32 => {
+                    for (dst, bytes) in values.iter_mut().zip(tag.data.as_chunks::<8>().0) {
+                        *dst = f64::from_le_bytes(*bytes) as f32;
+                        if !dst.is_finite() {
+                            return Err("Non-finite function preview".into());
+                        }
+                    }
+                }
+                n => return Err(format!("Invalid preview vector size {n}")),
+            }
+        }
+        let [x, y, z, _] = values;
+        match kind.as_str() {
+            "FunctionInput_Scalar" => Ok([x; 3]),
+            "FunctionInput_Vector2" => Ok([x, y, 0.]),
+            "FunctionInput_Vector3" => Ok([x, y, z]),
+            _ => Err(format!("Unsupported unconnected function input {kind}")),
+        }
+    }
+
     /// Read a function endpoint identifier without assuming export or pin ordering.
     fn guid(fields: &[Tag<'_>], key: &str) -> Result<Guid, String> {
         let tag = Self::field(fields, key).map_err(|e| format!("Function ID failed: {e}"))?;
@@ -565,7 +602,20 @@ impl<'a> FMaterialCompiler<'a> {
                     return Ok(arg);
                 }
                 if flag("bUsePreviewValueAsDefault") {
-                    return input(self, "Preview").map_err(|e| format!("Preview failed: {e}"));
+                    if tags.iter().any(|t| t.name == "Preview") {
+                        let preview =
+                            Self::pin(&tags, "Preview").map_err(|e| format!("Preview pin: {e}"))?;
+                        if preview.expression != 0 {
+                            return self
+                                .emit(scope, preview, depth)
+                                .map_err(|e| format!("Preview link: {e}"));
+                        }
+                    }
+                    let value = Self::preview_constant(p, &tags)
+                        .map_err(|e| format!("Function preview: {e}"))?;
+                    return self
+                        .push(0, value)
+                        .map_err(|e| format!("Preview literal: {e}"));
                 }
                 Err(format!("Unbound argument {key:x?}"))
             }
@@ -609,6 +659,7 @@ impl<'a> FMaterialCompiler<'a> {
                 let v = scalar("VTiling", 1.).map_err(|e| format!("Read V tiling: {e}"))?;
                 self.push(12, [u, v, 0.])
             }
+            "PixelDepth" => self.push(13, [0.; 3]),
             "WorldPosition" => self.push(1, [0.; 3]),
             "VertexNormalWS" => self.push(2, [0.; 3]),
             "ComponentMask" => {

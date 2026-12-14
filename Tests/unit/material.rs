@@ -178,6 +178,15 @@ pub fn graph() {
         "IntProperty",
         "R",
         "ConstAlpha",
+        "Id",
+        "Guid",
+        "bUsePreviewValueAsDefault",
+        "InputType",
+        "ByteProperty",
+        "EFunctionInputType",
+        "FunctionInput_Scalar",
+        "PreviewValue",
+        "Vector4",
     ];
     let empty = Table {
         count: 0,
@@ -446,6 +455,15 @@ pub fn graph() {
     variant.instructions[2][1] = 0.5;
     assert!(FMaterialShader::translate(&variant).is_err());
     assert!(program.textures.is_empty());
+    package.imports[6].name = "MaterialExpressionPixelDepth".into();
+    let Ok(depth) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
+        panic!("PixelDepth failed")
+    };
+    assert_eq!(depth.instructions[0], [13., 0., 0., 0.]);
+    assert!(
+        FMaterialShader::translate(&depth)
+            .is_ok_and(|s| s.source().contains("MaterialExpression(13,"))
+    );
     package.imports[6].name = "MaterialExpressionConstant".into();
     let source = &mut package.exports[5];
     source.offset = bytes.len() as u64;
@@ -511,6 +529,34 @@ pub fn graph() {
     bytes[end - 8..].fill(0);
     package.exports[5].size = end as u64 - package.exports[5].offset;
     package.exports[5].script = 0..package.exports[5].size;
+    package.imports[6].name = "MaterialExpressionFunctionInput".into();
+    bytes[output - 4] = 6;
+    let source = &mut package.exports[5];
+    source.offset = bytes.len() as u64;
+    bytes.push(0);
+    bytes.extend(tag(34, &[(4, 1), (35, 0)], &[7; 16]));
+    let mut use_preview = tag(36, &[(21, 0)], &[]);
+    use_preview[24] = 16;
+    bytes.extend(use_preview);
+    bytes.extend(tag(37, &[(38, 1), (39, 0)], &40u64.to_le_bytes()));
+    let vector: Vec<_> = [0.375f64, 2., 3., 4.]
+        .into_iter()
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    bytes.extend(tag(41, &[(4, 1), (42, 0)], &vector));
+    bytes.extend([0; 8]);
+    source.size = bytes.len() as u64 - source.offset;
+    source.script = 0..source.size;
+    let Ok(preview) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
+        panic!("Default function value failed")
+    };
+    assert_eq!(preview.instructions, [[0., 0.375, 0.375, 0.375]]);
+    let value = bytes.len() - 40;
+    bytes[value..value + 8].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert!(
+        FMaterialCompiler::compile(&bytes, &package, &[], &deny_import)
+            .is_err_and(|e| e.contains("Non-finite"))
+    );
     bytes[output - 4] = 99;
     assert!(FMaterialCompiler::compile(&bytes, &package, &[], &deny_import).is_err());
     package.exports = instance_exports;

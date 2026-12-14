@@ -1046,6 +1046,34 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     slate[4..8].fill(0);
     use ue_engine::ESceneTextureId as Channel;
     view.buffer = Channel::BaseColor;
+    // The near face is 1150 units forward even when the ray travels diagonally.
+    for parallel in [false, true] {
+        let mut probe = view.clone();
+        probe.parallel = parallel;
+        probe.focal = if parallel { 1. } else { 100. };
+        probe.origin[0] = -575.;
+        probe.center[0] -= if parallel { 575. } else { 50. };
+        probe.preview_program = Some(std::sync::Arc::new(
+            ue_engine::material_compiler::FMaterialProgram {
+                instructions: vec![
+                    [13., 0., 0., 0.],
+                    [0., 4600., 4600., 4600.],
+                    [7., 0., 1., 0.],
+                ],
+                color: 2,
+                ..Default::default()
+            },
+        ));
+        let pixels = renderer
+            .render(&probe, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Render pixel depth (parallel={parallel}): {e}"))?
+            .ok_or("Missing depth readback")?;
+        let color = &pixels[center..center + 3];
+        assert!(
+            color.iter().all(|channel| channel.abs_diff(137) <= 1),
+            "Pixel depth (parallel={parallel}): {color:?}"
+        );
+    }
     for (scale, expected) in [(0.001, 255_u8), (10., 137)] {
         let mut program = ue_engine::material_compiler::FMaterialProgram::default();
         let mut pixels = [[0, 0, 0, 255]; 4];

@@ -60,36 +60,88 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
         }
         eprintln!("Spline component={id} triangles={}", faces.len());
     }
-    lanterns(content, world).map_err(|e| format!("Lantern actor: {e}"))?;
+    interact(content, world).map_err(|e| format!("Spline interactions: {e}"))?;
     let (view, effects) = trace(content, world).map_err(|e| format!("Spline effects: {e}"))?;
     animate(content, world, &view, &effects).map_err(|e| format!("Animated spline: {e}"))
 }
 
-/// Execute the original lantern graph through construction, vector updates and component writes.
-fn lanterns(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> {
+/// Run the pressure plate, player possession, animated meshes and lights in one world.
+fn interact(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> {
     let bytes = std::fs::read(content.join("Maps/Blueprint/Blueprint_Splines.umap"))
         .map_err(|e| format!("Read lantern map: {e}"))?;
     let partition = world.partition.as_ref().ok_or("Missing lantern world")?;
     let initial = partition.local_lights.clone();
     let mut lights = initial.clone();
-    let bindings = ue_engine::blueprint_generated_class::FLevelScriptBindings::link(
-        content, &bytes, partition, 41,
+    let bindings = ue_engine::blueprint_generated_class::FLevelScriptBindings::for_interaction(
+        content, &bytes, partition,
     )
     .map_err(|e| format!("Link moving spline: {e}"))?;
     let mut level = bindings
         .instantiate(&mut lights)
         .map_err(|e| format!("Instantiate lanterns: {e}"))?;
+    level.bind_default_character("PlayerCharacter_C");
     level
         .begin_play()
         .map_err(|e| format!("Activate moving spline: {e}"))?;
+    let home = level.actor_transform(42).ok_or("Missing fish spawn")?;
+    let mut camera = None;
     let mut first = None::<Vec<[f64; 3]>>;
+    let config = ue_core::config::FConfigFile::read(
+        &content
+            .parent()
+            .ok_or("No project")?
+            .join("Config/DefaultInput.ini"),
+    )
+    .map_err(|e| format!("Read axes: {e}"))?;
+    let settings = ue_engine::input_settings::UInputSettings::read(&config)
+        .map_err(|e| format!("Pawn mappings: {e}"))?;
+    let mut input = ue_engine::player_input::UPlayerInput::new(settings);
+    input.input_key("W", true);
+    input.input_key("D", true);
+    let mut plate = level
+        .triggers()
+        .iter()
+        .find(|t| t.actor == 35 && t.component == 24)
+        .ok_or("Missing pressure plate")?
+        .pose
+        .translation;
+    plate[2] += 75.;
+    level
+        .update_overlaps(0, plate, 40., 100.)
+        .map_err(|e| format!("Press button: {e}"))?;
+    level
+        .tick_world(world, 0.25)
+        .map_err(|e| format!("Pressure timeline: {e}"))?;
+    if level.controlled_character() != Some(42) {
+        return Err("Button did not possess fish".into());
+    }
     for i in 0..=12 {
+        input
+            .process_input(0.25, 90.)
+            .map_err(|e| format!("Read pawn input: {e}"))?;
         level
-            .tick(0.25)
+            .set_frame_delta(0.25)
+            .map_err(|e| format!("Pawn time: {e}"))?;
+        let count = level
+            .process_input(&mut input, false)
+            .map_err(|e| format!("Pawn axes {i}: {e}"))?;
+        if count < 3 {
+            return Err(format!("Expected three pawn axes, got {count}"));
+        }
+        level
+            .tick_world(world, 0.25)
             .map_err(|e| format!("Lantern frame {i}: {e}"))?;
         level
             .publish(world)
             .map_err(|e| format!("Publish lanterns: {e}"))?;
+        let eye = level
+            .controlled_view()
+            .ok_or("Missing spring arm")?
+            .cam_position;
+        if eye.iter().any(|x| !x.is_finite()) || camera == Some(eye) {
+            return Err(format!("Invalid camera frame {i}: {eye:?}"));
+        }
+        camera = Some(eye);
         let positions = (266..=269)
             .map(|id| {
                 level
@@ -122,6 +174,22 @@ fn lanterns(content: &std::path::Path, world: &mut UWorld) -> Result<(), String>
             first = Some(positions.clone())
         }
         if i == 12 {
+            let velocity = level
+                .character_velocity(42)
+                .ok_or("No movement component")?;
+            let pose = level.actor_transform(42).ok_or("No pawn")?;
+            let head = level.component_transform(271).ok_or("No head")?;
+            let tail = level.component_transform(235).ok_or("No body")?;
+            if velocity == [0.; 3]
+                || pose.translation == home.translation
+                || pose.rotation == home.rotation
+                || head.rotation != tail.rotation
+                || head.rotation == pose.rotation
+            {
+                return Err(format!(
+                    "Fish pose {pose:?} head {head:?} body {tail:?} velocity {velocity:?}"
+                ));
+            }
             let start = first.as_ref().ok_or("No first lantern frame")?;
             if start
                 .iter()
@@ -137,6 +205,42 @@ fn lanterns(content: &std::path::Path, world: &mut UWorld) -> Result<(), String>
             );
         }
     }
+    level
+        .clear_overlaps(0)
+        .map_err(|e| format!("Leave pressure plate: {e}"))?;
+    input.input_key("Q", true);
+    input
+        .process_input(0.016, 90.)
+        .map_err(|e| format!("Return input: {e}"))?;
+    level
+        .process_input(&mut input, false)
+        .map_err(|e| format!("Return possession: {e}"))?;
+    if level.controlled_character().is_some()
+        || level.actor_transform(42) != Some(home)
+        || level.character_velocity(42) != Some([0.; 3])
+        || level.controlled_view().is_some()
+    {
+        return Err(format!(
+            "Failed to return pawn: {:?}, {:?}",
+            level.controlled_character(),
+            level.actor_transform(42)
+        ));
+    }
+    let mut player = ue_engine::character::ACharacter::default();
+    let mut movement = ue_engine::character_movement::UCharacterMovementComponent {
+        max_walk_speed: 0.,
+        ..Default::default()
+    };
+    level.update_default_player(&mut player, &mut movement);
+    if movement.max_walk_speed != 600. {
+        return Err(format!(
+            "Level graph did not restore walk speed: {}",
+            movement.max_walk_speed
+        ));
+    }
+    eprintln!(
+        "Spline pawn: plate, movement axes, attached body, spring arm, Q reset and walk speed passed"
+    );
     level
         .reset_components(&initial)
         .map_err(|e| format!("Reset moving spline: {e}"))?;

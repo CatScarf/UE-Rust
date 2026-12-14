@@ -82,6 +82,44 @@ impl FActorReceiver<'_, '_> {
         Ok(Value::Object(id))
     }
 
+    /// Transfer controller ownership and remove pending axes from the previous pawn.
+    fn possess(&mut self, target: &Value) -> Result<Value, String> {
+        let next = match target {
+            Value::Object(id)
+                if self
+                    .actors
+                    .get(id)
+                    .is_some_and(|a| a.data.character.is_some()) =>
+            {
+                Some(*id)
+            }
+            Value::ExternalObject(_, key) if key == "DefaultPawn" => None,
+            _ => return Err(format!("Unbound possession target {target:?}")),
+        };
+        if self.input.controlled == next {
+            return Ok(Value::Void);
+        }
+        if let Some(id) = self.input.controlled {
+            let actor = self.actors.get_mut(&id).ok_or("Possessed actor expired")?;
+            let body = actor
+                .data
+                .character
+                .as_mut()
+                .ok_or("Missing possessed character")?;
+            self.input.set_enabled(id, actor.data.input.priority, false);
+            body.release();
+        }
+        if let Some(id) = next {
+            let actor = self.actors.get_mut(&id).ok_or("No possession target")?;
+            let body = actor.data.character.as_mut().ok_or("Missing character")?;
+            body.character.pawn.local_player = true;
+            body.activate();
+            self.input.set_enabled(id, actor.data.input.priority, true);
+        }
+        self.input.controlled = next;
+        Ok(Value::Void)
+    }
+
     /// Switch the receiver for a cross-package call and restore it on both exits.
     pub(super) fn dispatch(
         &mut self,
@@ -202,6 +240,9 @@ impl FActorReceiver<'_, '_> {
 
 impl ScriptObject for FActorReceiver<'_, '_> {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
+        ("K2_SetActorTransform", &[2]),
+        ("K2_AddActorLocalRotation", &[2]),
+        ("BreakRotator", &[1, 2, 3]),
         ("Array_Get", &[2]),
         ("BreakColor", &[1, 2, 3, 4]),
         ("BreakVector", &[1, 2, 3]),
@@ -245,7 +286,8 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                             .any(|layer| layer.package.object(layer.owner) == Ok(class))
                     })
             })),
-            Value::ExternalObject(kind, _) => Ok(kind.eq_ignore_ascii_case(class)),
+            Value::ExternalObject(kind, key) => Ok(kind.eq_ignore_ascii_case(class)
+                || (key == "DefaultPawn" && matches!(class, "Character" | "Pawn" | "Actor"))),
             _ => Ok(false),
         }
     }
@@ -290,7 +332,52 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .cloned()
                 .or_else(|| self.actors.get(&self.id)?.data.scene.property(*id, name))
                 .ok_or_else(|| format!("Unbound context {id}.{name}")),
+            Value::ExternalObject(_, key)
+                if key == "DefaultPawn" && name == "CharacterMovement" =>
+            {
+                Ok(Value::ExternalObject(
+                    "CharacterMovementComponent".into(),
+                    key.clone(),
+                ))
+            }
             _ => Err(format!("Invalid property target {target:?}.{name}")),
+        }
+    }
+
+    /// Forward native movement property assignments from nested Blueprint contexts.
+    fn set_property_on(&mut self, target: &Value, name: &str, value: Value) -> Result<(), String> {
+        match (target, name, value) {
+            (Value::SelfObject, field, value) => self
+                .set_property(&[field], value)
+                .map_err(|e| format!("Actor assignment: {e}")),
+            (Value::ExternalObject(kind, key), "MaxWalkSpeed", Value::Float(speed))
+                if kind == "CharacterMovementComponent"
+                    && key == "DefaultPawn"
+                    && speed.is_finite() =>
+            {
+                self.input.max_walk_speed = Some(speed.into());
+                Ok(())
+            }
+            (Value::Object(id), "Velocity", Value::Vector(velocity))
+                if velocity.iter().all(|v| v.is_finite()) =>
+            {
+                let actor = self
+                    .actors
+                    .get_mut(&self.id)
+                    .ok_or("Missing velocity owner")?;
+                if actor.data.fields.get("CharacterMovement") != Some(&Value::Object(*id)) {
+                    return Err(format!("Unknown movement component {id}"));
+                }
+                actor
+                    .data
+                    .character
+                    .as_mut()
+                    .ok_or("Missing movement component")?
+                    .movement
+                    .velocity = velocity;
+                Ok(())
+            }
+            (owner, key, _) => Err(format!("Unsupported assignment {owner:?}.{key}")),
         }
     }
 
@@ -400,6 +487,64 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             ("MakeLiteralText" | "Conv_StringToText", [Value::String(text)]) => {
                 Ok(Value::String(text.clone()))
             }
+            ("GetPlayerPawn" | "GetPlayerCharacter", [_, Value::Int(index)]) => {
+                if *index != 0 {
+                    return Ok(Value::Object(0));
+                }
+                Ok(self.input.controlled.map(Value::Object).unwrap_or_else(|| {
+                    Value::ExternalObject(
+                        self.input
+                            .default_class
+                            .clone()
+                            .unwrap_or_else(|| "Character".into()),
+                        "DefaultPawn".into(),
+                    )
+                }))
+            }
+            (
+                "SetCinematicMode",
+                [
+                    Value::Bool(enabled),
+                    Value::Bool(hide),
+                    Value::Bool(hud),
+                    Value::Bool(movement),
+                    Value::Bool(turn),
+                ],
+            ) => {
+                self.input.cinematic = *enabled;
+                self.input.hide_player = *enabled && *hide;
+                if *hud {
+                    self.input.hide_hud = *enabled
+                }
+                if *movement {
+                    self.input.ignore_move = *enabled
+                }
+                if *turn {
+                    self.input.ignore_look = *enabled
+                }
+                Ok(Value::Void)
+            }
+            (
+                "K2_SetActorTransform",
+                [Value::Transform(pose), sweep, hit, Value::Bool(teleport)],
+            ) => {
+                let actor = self
+                    .actors
+                    .get_mut(&self.id)
+                    .ok_or("Missing transform target")?;
+                actor
+                    .data
+                    .scene
+                    .set_transform(**pose, sweep, hit)
+                    .map_err(|e| format!("Set actor transform: {e}"))?;
+                if let Some(body) = &mut actor.data.character {
+                    body.movement.position = pose.translation;
+                    if !*teleport {
+                        body.movement.velocity = [0.; 3]
+                    }
+                }
+                Ok(Value::Bool(true))
+            }
             ("GetPlayerController", [_, Value::Int(index)]) => Ok(if *index == 0 {
                 Value::ExternalObject("PlayerController".into(), index.to_string())
             } else {
@@ -413,7 +558,60 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                     .set_enabled(self.id, actor.data.input.priority, name == "EnableInput");
                 Ok(Value::Void)
             }
-            ("GetWorldDeltaSeconds", [_]) => Ok(Value::Float(self.delta_seconds)),
+            ("GetWorldDeltaSeconds", [_]) => Ok(
+                if self.active_package().is_some_and(|p| p.summary.ue5 >= 1004) {
+                    Value::Double(self.delta_seconds.into())
+                } else {
+                    Value::Float(self.delta_seconds)
+                },
+            ),
+            ("GetVelocity", []) => {
+                let actor = self.actors.get(&self.id).ok_or("Missing velocity target")?;
+                Ok(Value::Vector(
+                    actor
+                        .data
+                        .character
+                        .as_ref()
+                        .map_or([0.; 3], |body| body.movement.velocity),
+                ))
+            }
+            (
+                "Jump"
+                | "StopJumping"
+                | "AddMovementInput"
+                | "CanJump"
+                | "GetPendingMovementInputVector"
+                | "GetLastMovementInputVector",
+                pins,
+            ) => {
+                let body = self
+                    .actors
+                    .get_mut(&self.id)
+                    .and_then(|actor| actor.data.character.as_mut())
+                    .ok_or_else(|| format!("No character for {name}"))?;
+                body.character.pawn.ignore_move_input = self.input.ignore_move;
+                body.character.pawn.ignore_look_input = self.input.ignore_look;
+                let value = body
+                    .character
+                    .invoke(name, pins)
+                    .map_err(|e| format!("Character {name}: {e}"))?;
+                if matches!(name, "Jump" | "AddMovementInput") {
+                    body.activate()
+                }
+                Ok(value)
+            }
+            ("K2_AddActorLocalRotation", [Value::Rotator(delta), sweep, hit, Value::Bool(_)]) => {
+                let scene = &mut self
+                    .actors
+                    .get_mut(&self.id)
+                    .ok_or("Missing rotation target")?
+                    .data
+                    .scene;
+                scene
+                    .rotate(*delta, sweep, hit)
+                    .map_err(|e| format!("Actor local rotation: {e}"))?;
+                Ok(Value::Void)
+            }
             ("K2_GetActorLocation", []) => Ok(Value::Vector(
                 self.actors
                     .get(&self.id)
@@ -508,6 +706,13 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         name: &str,
         args: &mut [Value],
     ) -> Result<Value, String> {
+        if let (Value::ExternalObject(kind, _), "Possess", [pawn]) = (target, name, &*args)
+            && kind == "PlayerController"
+        {
+            return self
+                .possess(pawn)
+                .map_err(|e| format!("Controller possession: {e}"));
+        }
         if let Value::ExternalObject(kind, _) = target
             && kind == "PlayerController"
             && name == "GetInputMouseDelta"
@@ -521,6 +726,22 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             return Err(format!("Unknown {name} target {target:?}"));
         };
         if self.actors.contains_key(&id) {
+            if self.layer(id, name).is_none()
+                && matches!(
+                    name,
+                    "K2_SetActorTransform"
+                        | "GetTransform"
+                        | "GetActorTransform"
+                        | "K2_GetActorLocation"
+                        | "K2_GetActorRotation"
+                        | "GetVelocity"
+                )
+            {
+                let previous = std::mem::replace(&mut self.id, id);
+                let result = self.invoke(name, args);
+                self.id = previous;
+                return result.map_err(|e| format!("Native actor {id}.{name}: {e}"));
+            }
             return self
                 .dispatch(id, name, args)
                 .map_err(|e| format!("Call actor: {e}"));

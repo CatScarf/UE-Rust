@@ -10,7 +10,10 @@ pub(super) struct FSceneComponentBindings {
     labels: BTreeMap<i32, String>,
     text: BTreeMap<String, String>,
     pub(super) parent: FTransform,
+    base: FTransform,
+
     pub(super) splines: super::spline_script::FSplineBindings,
+    parents: BTreeMap<i32, i32>,
     initial: BTreeMap<i32, FTransform>,
     effects: BTreeMap<i32, (FTransform, FTransform)>,
     overrides: BTreeMap<i32, FTransform>,
@@ -50,6 +53,8 @@ impl FSceneComponentBindings {
             labels: Default::default(),
             text: Default::default(),
             parent,
+            base: parent,
+            parents: Default::default(),
             initial,
             effects: Default::default(),
             splines,
@@ -78,10 +83,10 @@ impl FSceneComponentBindings {
 
     /// Keep the light offset in the parent mesh frame for scripted movement.
     pub(super) fn bind_light(&mut self, slot: usize, parent: i32, pose: FTransform) {
-        if let Some(initial) = self.initial.get(&parent) {
-            self.attached_lights
-                .insert(slot, (parent, pose.relative_to(*initial)));
-        }
+        let local = self.world(parent).map_or(pose, |anchor| {
+            self.base.child(pose, [false; 3]).relative_to(anchor)
+        });
+        self.attached_lights.insert(slot, (parent, local));
     }
 
     /// Compose the local light pose after all component writes for the frame.
@@ -90,11 +95,12 @@ impl FSceneComponentBindings {
         lights: &mut [crate::local_light::ULocalLightComponent],
     ) -> Result<(), String> {
         for (&index, &(parent, local)) in &self.attached_lights {
-            if let Some(pose) = self.overrides.get(&parent) {
+            if self.parent != self.base || !self.overrides.is_empty() {
+                let pose = self.world(parent).unwrap_or(self.parent);
                 let light = lights
                     .get_mut(index)
                     .ok_or_else(|| format!("Unbound light {index}"))?;
-                light.relative = pose.child(local, [false; 3]);
+                light.relative = pose.child(local, [false; 3]).relative_to(self.base);
             }
         }
         Ok(())
@@ -110,6 +116,107 @@ impl FSceneComponentBindings {
             _ => None,
         }
     }
+    /// Apply a complete actor pose after validating the sweep mode and spatial values.
+    pub(super) fn set_transform(
+        &mut self,
+        pose: FTransform,
+        sweep: &Value,
+        hit: &mut Value,
+    ) -> Result<(), String> {
+        Self::unswept(sweep, hit).map_err(|e| format!("Set root pose: {e}"))?;
+        if !pose
+            .translation
+            .iter()
+            .chain(&pose.scale)
+            .chain(&pose.rotation.0)
+            .all(|x| x.is_finite())
+        {
+            return Err("Nonfinite root pose".into());
+        }
+        self.parent = pose;
+        Ok(())
+    }
+
+    /// Compose an unswept root rotation in actor space.
+    pub(super) fn rotate(
+        &mut self,
+        delta: [f64; 3],
+        sweep: &Value,
+        hit: &mut Value,
+    ) -> Result<(), String> {
+        Self::unswept(sweep, hit).map_err(|e| format!("Rotate root: {e}"))?;
+        if delta != [0.; 3] {
+            self.parent.rotation = self
+                .parent
+                .child(
+                    FTransform {
+                        rotation: FQuat::from_rotator(delta),
+                        ..FTransform::identity()
+                    },
+                    [false; 3],
+                )
+                .rotation;
+        }
+        Ok(())
+    }
+
+    /// Preserve the immediate mesh parent when the level stores flattened transforms.
+    pub(super) fn bind_hierarchy(
+        &mut self,
+        bytes: &[u8],
+        package: &core_uobject::package::FPackage,
+        root: i32,
+    ) -> Result<(), String> {
+        let mut relative = BTreeMap::new();
+        for (&id, &pose) in &self.initial {
+            if id == root {
+                continue;
+            }
+            let item = crate::level::ULevel::export(package, id)
+                .map_err(|e| format!("Attachment {id}: {e}"))?;
+            let tags = core_uobject::property::FPropertyTag::read(bytes, package, item)
+                .map_err(|e| format!("Attachment tags {id}: {e}"))?;
+            let parent = crate::level::ULevel::reference(&tags, "AttachParent")
+                .map_err(|e| format!("Parent of {id}: {e}"))?;
+            if parent != root
+                && let Some(&base) = self.initial.get(&parent)
+            {
+                self.parents.insert(id, parent);
+                relative.insert(id, pose.relative_to(base));
+            }
+        }
+        self.initial.extend(relative);
+        Ok(())
+    }
+
+    /// Resolve nested local poses against the current parent rather than the saved world pose.
+    fn attachment(&self, id: i32) -> FTransform {
+        self.parents
+            .get(&id)
+            .and_then(|p| self.world(*p))
+            .unwrap_or(self.parent)
+    }
+
+    /// Reproject from original geometry so root motion does not accumulate vertex drift.
+    fn render_poses(&self) -> std::borrow::Cow<'_, BTreeMap<i32, FTransform>> {
+        if self.parent == self.base && (self.overrides.is_empty() || self.parents.is_empty()) {
+            return std::borrow::Cow::Borrowed(&self.overrides);
+        }
+        let mut poses = BTreeMap::new();
+        for &id in self.initial.keys() {
+            if self.parent == self.base
+                && !self.parents.contains_key(&id)
+                && !self.overrides.contains_key(&id)
+            {
+                continue;
+            }
+            if let Some(world) = self.world(id) {
+                poses.insert(id, world.relative_to(self.base));
+            }
+        }
+        std::borrow::Cow::Owned(poses)
+    }
+
     /// Return the world-space rotation of the owning actor.
     pub(super) fn rotation(&self) -> [f64; 3] {
         self.parent.rotation.rotator()
@@ -121,10 +228,12 @@ impl FSceneComponentBindings {
             .get(&id)
             .or_else(|| self.initial.get(&id))
             .or_else(|| self.effects.get(&id).map(|v| &v.1))
-            .map(|pose| self.parent.child(*pose, [false; 3]))
+            .map(|pose| self.attachment(id).child(*pose, [false; 3]))
     }
     /// Return scripted transforms to the original component poses on EndPlay.
     pub(super) fn reset(&mut self) {
+        self.parent = self.base;
+
         self.overrides.clear();
         self.splines.reset();
         for (initial, current) in self.effects.values_mut() {
@@ -142,7 +251,7 @@ impl FSceneComponentBindings {
                 mesh.update_text(self.parent, &self.text)
                     .map_err(|e| format!("Actor {} labels: {e}", self.slot))?;
             }
-            mesh.update_components(self.parent, &self.overrides, &self.splines.published)
+            mesh.update_components(self.base, &self.render_poses(), &self.splines.published)
                 .map_err(|e| format!("Actor {} geometry: {e}", self.slot))?
         } else if !self.overrides.is_empty() || !self.text.is_empty() {
             return Err(format!(
@@ -195,8 +304,10 @@ impl FSceneComponentBindings {
         args: &mut [Value],
     ) -> Result<Value, String> {
         use Value::{Bool, Rotator, Transform, Vector};
-        let world = self.parent.child(pose, [false; 3]);
+        let parent = self.attachment(id);
+        let world = parent.child(pose, [false; 3]);
         match (name, args) {
+            ("GetForwardVector", []) => return Ok(Vector(world.rotation.rotate([1., 0., 0.]))),
             ("K2_GetComponentLocation", []) => return Ok(Vector(world.translation)),
             ("K2_GetComponentScale", []) => return Ok(Vector(world.scale)),
             ("K2_GetComponentToWorld" | "GetComponentTransform", []) => {
@@ -217,10 +328,7 @@ impl FSceneComponentBindings {
                 pose.rotation = match name {
                     "K2_AddLocalRotation" => pose.child(delta, [false; 3]).rotation,
                     "K2_AddWorldRotation" => {
-                        delta
-                            .child(world, [false; 3])
-                            .relative_to(self.parent)
-                            .rotation
+                        delta.child(world, [false; 3]).relative_to(parent).rotation
                     }
                     _ => delta.child(pose, [false; 3]).rotation,
                 };
@@ -229,9 +337,7 @@ impl FSceneComponentBindings {
             ("GetRelativeScale3D", []) => return Ok(Vector(pose.scale)),
             ("SetRelativeScale3D", [Vector(s)]) => pose.scale = *s,
             ("SetWorldScale3D", [Vector(s)]) => {
-                pose.scale = FTransform { scale: *s, ..world }
-                    .relative_to(self.parent)
-                    .scale
+                pose.scale = FTransform { scale: *s, ..world }.relative_to(parent).scale
             }
             (
                 "K2_SetRelativeLocation" | "K2_SetWorldLocation",
@@ -239,7 +345,7 @@ impl FSceneComponentBindings {
             ) => {
                 Self::unswept(sweep, hit).map_err(|e| format!("Location: {e}"))?;
                 pose.translation = if name == "K2_SetWorldLocation" {
-                    self.parent.inverse_position(*v)
+                    parent.inverse_position(*v)
                 } else {
                     *v
                 };
@@ -254,8 +360,7 @@ impl FSceneComponentBindings {
                     _ => *v,
                 };
                 pose.translation = if name == "K2_AddWorldOffset" {
-                    self.parent
-                        .inverse_position(std::array::from_fn(|i| world.translation[i] + v[i]))
+                    parent.inverse_position(std::array::from_fn(|i| world.translation[i] + v[i]))
                 } else {
                     std::array::from_fn(|i| pose.translation[i] + delta[i])
                 };
@@ -268,7 +373,7 @@ impl FSceneComponentBindings {
                 let rotation = FQuat::from_rotator(*r);
                 pose.rotation = if name == "K2_SetWorldRotation" {
                     FTransform { rotation, ..world }
-                        .relative_to(self.parent)
+                        .relative_to(parent)
                         .rotation
                 } else {
                     rotation
@@ -280,7 +385,7 @@ impl FSceneComponentBindings {
             ) => {
                 Self::unswept(sweep, hit).map_err(|e| format!("Transform: {e}"))?;
                 pose = if name == "K2_SetWorldTransform" {
-                    t.relative_to(self.parent)
+                    t.relative_to(parent)
                 } else {
                     **t
                 };

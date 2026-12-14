@@ -83,9 +83,26 @@ impl FActorInputBinding {
 pub(super) struct FActorInputStack {
     actors: Vec<(i32, i32)>,
     pub delta: [f32; 2],
+    pub controlled: Option<i32>,
+    pub default_class: Option<String>,
+    pub max_walk_speed: Option<f64>,
+    pub cinematic: bool,
+    pub hide_player: bool,
+    pub hide_hud: bool,
+    pub ignore_move: bool,
+    pub ignore_look: bool,
 }
 
 impl FActorInputStack {
+    /// Clear per-play input state while retaining the spawned character class.
+    pub fn reset(&mut self) {
+        let default_class = self.default_class.take();
+        *self = Self {
+            default_class,
+            ..Default::default()
+        };
+    }
+
     /// Push the latest component above equal-priority entries and remove stale registrations.
     pub fn set_enabled(&mut self, id: i32, priority: i32, enabled: bool) {
         self.actors.retain(|entry| entry.0 != id);

@@ -68,6 +68,8 @@ impl ScriptObject for APawn {
             return Ok(value);
         }
         match (name, &*args) {
+            ("GetPendingMovementInputVector", []) => Ok(Value::Vector(self.control_input_vector)),
+            ("GetLastMovementInputVector", []) => Ok(Value::Vector(self.last_control_input_vector)),
             ("GetControlRotation", []) => Ok(Value::Rotator(self.control_rotation)),
             ("GetActorForwardVector", []) => Ok(Value::Vector(self.forward)),
             ("GetActorRightVector", []) => Ok(Value::Vector(self.right)),

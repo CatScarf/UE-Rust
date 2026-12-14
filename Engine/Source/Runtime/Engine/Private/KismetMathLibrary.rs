@@ -67,6 +67,42 @@ impl UKismetMathLibrary {
                     *current, *target, *dt, *rate,
                 )));
             }
+            (
+                "MapRangeUnclamped" | "MapRangeClamped",
+                [
+                    Value::Double(x),
+                    Value::Double(a),
+                    Value::Double(b),
+                    Value::Double(c),
+                    Value::Double(d),
+                ],
+            ) => {
+                let mut alpha = if (b - a).abs() < 1e-8 {
+                    if x >= b { 1. } else { 0. }
+                } else {
+                    (x - a) / (b - a)
+                };
+                if name == "MapRangeClamped" {
+                    alpha = alpha.clamp(0., 1.)
+                }
+                return Some(Value::Double(c + (d - c) * alpha));
+            }
+            (
+                "FInterpTo",
+                [
+                    Value::Double(a),
+                    Value::Double(b),
+                    Value::Double(dt),
+                    Value::Double(rate),
+                ],
+            ) => {
+                let delta = b - a;
+                return Some(Value::Double(if *rate <= 0. || delta * delta < 1e-8 {
+                    *b
+                } else {
+                    a + delta * (dt * rate).clamp(0., 1.)
+                }));
+            }
             ("BooleanAND", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a && *b)),
             ("BooleanOR", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a || *b)),
             ("Subtract_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
@@ -186,6 +222,10 @@ impl UKismetMathLibrary {
             ("MakeRotator", [Float(roll), Float(pitch), Float(yaw)]) => {
                 Rotator([*pitch, *yaw, *roll].map(f64::from))
             }
+            ("FindLookAtRotation", [Vector(a), Vector(b)]) => {
+                let direction = std::array::from_fn(|i| b[i] - a[i]);
+                return Self::spatial("Conv_VectorToRotator", &[Vector(direction)]);
+            }
             ("Conv_VectorToRotator", [Vector([x, y, z])]) => Rotator([
                 z.atan2(x.hypot(*y)).to_degrees(),
                 y.atan2(*x).to_degrees(),
@@ -260,6 +300,15 @@ impl UKismetMathLibrary {
     fn vector(name: &str, args: &[Value]) -> Option<Value> {
         use Value::{Bool, Double, Float, Vector, Vector2};
         Some(match (name, args) {
+            ("VInterpTo", [Vector(a), Vector(b), Float(dt), Float(rate)]) => {
+                let delta = std::array::from_fn(|i| b[i] - a[i]);
+                if *rate <= 0. || Self::length_squared(delta) < 1e-4 {
+                    Vector(*b)
+                } else {
+                    let t = f64::from((dt * rate).clamp(0., 1.));
+                    Vector(std::array::from_fn(|i| a[i] + delta[i] * t))
+                }
+            }
             ("VLerp", [Vector(a), Vector(b), Float(alpha)]) => Vector(std::array::from_fn(|i| {
                 a[i] + (b[i] - a[i]) * f64::from(*alpha)
             })),

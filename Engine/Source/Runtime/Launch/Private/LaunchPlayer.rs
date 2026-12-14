@@ -321,6 +321,11 @@ impl FLocalPlayer<'_> {
 
     /// Resolve the lens in the same order as the camera transform.
     pub fn camera(&self) -> Option<&ue_engine::camera_component::UCameraComponent> {
+        if let FPlayerRouting::Legacy(p) = &self.routing
+            && let Some(camera) = p.level().controlled_camera()
+        {
+            return Some(camera);
+        }
         self.spring_arm
             .as_ref()
             .map(|arm| &arm.camera)
@@ -484,7 +489,9 @@ impl FLocalPlayer<'_> {
                 }
             }
         }
-        if let FPlayerRouting::Legacy(p) = &self.routing {
+        if let FPlayerRouting::Legacy(p) = &self.routing
+            && p.level().cinematic_visibility().1
+        {
             p.paint(&mut layer, bounds)
                 .map_err(|e| format!("Player HUD: {e}"))?;
         }
@@ -678,6 +685,9 @@ impl FLocalPlayer<'_> {
                 self.effects
                     .tick_level(self.content, p.level(), dt)
                     .map_err(|e| format!("Level effects: {e}"))?;
+                if let Some(view) = p.level().controlled_view() {
+                    return Ok(view);
+                }
             }
         }
         let delta = std::mem::take(&mut self.character.pawn.rotation_input);

@@ -13,6 +13,8 @@ use std::{collections::BTreeMap, path::Path};
 mod actor_input;
 #[path = "ActorScript.rs"]
 mod actor_script;
+#[path = "CharacterScript.rs"]
+mod character_script;
 #[path = "ActorLifecycle.rs"]
 mod lifecycle;
 #[path = "Components/PrimitiveComponentOverlap.rs"]
@@ -54,6 +56,7 @@ pub struct FLevelScriptBindings {
 
 #[derive(Clone)]
 struct FActorBinding {
+    character: Option<Box<character_script::FPlacedCharacter>>,
     tick: actor_tick::FActorTickFunction,
     input: actor_input::FActorInputBinding,
     scene: scene::FSceneComponentBindings,
@@ -89,6 +92,7 @@ pub struct FLevelScriptRuntime<'a> {
     particles: particles::FParticleSystemSpawns,
     profiles: Option<&'a crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FScriptClass<'a>>>,
+    initial_actors: &'a BTreeMap<i32, FActorBinding>,
     actors: BTreeMap<i32, FScriptActor>,
     spheres: &'a BTreeMap<i32, USphereComponent>,
     lights: &'a BTreeMap<i32, usize>,
@@ -273,10 +277,29 @@ impl FLevelScriptBindings {
                 .ok_or_else(|| format!("No persistent actor {id}"))?;
             let actor = ULevel::export(&map, id).map_err(|e| format!("Actor {id}: {e}"))?;
             let class = actor.class;
+            if class > 0
+                && let std::collections::btree_map::Entry::Vacant(entry) =
+                    linked.classes.entry(class)
+            {
+                let export = ULevel::export(&map, class)
+                    .map_err(|e| format!("Embedded actor class: {e}"))?;
+                if map.object(export.class) != Ok("BlueprintGeneratedClass") {
+                    return Err(format!("Unsupported level class {}", export.name));
+                }
+                let package = FPackage::read(bytes)
+                    .map_err(|e| format!("Read embedded class {}: {e}", export.name))?;
+                entry.insert(vec![FGeneratedClassData {
+                    package_name: export.name.clone(),
+                    bytes: bytes.to_vec(),
+                    package,
+                    owner: class,
+                }]);
+            }
             let layers = linked
                 .class(content, &map, class)
                 .map_err(|e| format!("Bind {}: {e}", actor.name))?;
             let mut instance = FActorBinding {
+                character: None,
                 tick: actor_tick::FActorTickFunction::load(layers)
                     .map_err(|e| format!("Bind actor {id} tick: {e}"))?,
                 input: actor_input::FActorInputBinding::load(layers)
@@ -287,14 +310,20 @@ impl FLevelScriptBindings {
                 interfaces: Self::interfaces(layers)
                     .map_err(|e| format!("Actor interfaces: {e}"))?,
                 class,
-                fields: Self::defaults(layers)
+                fields: Self::defaults(layers, class > 0)
                     .map_err(|e| format!("Defaults {}: {e}", actor.name))?,
                 delegates: BTreeMap::new(),
                 timelines: BTreeMap::new(),
             };
-            for field in FPropertyTag::read(bytes, &map, actor)
-                .map_err(|e| format!("Actor {} fields: {e}", actor.name))?
-            {
+            let fields = FPropertyTag::read(bytes, &map, actor)
+                .map_err(|e| format!("Actor {} fields: {e}", actor.name))?;
+            let root = ULevel::reference(&fields, "RootComponent")
+                .map_err(|e| format!("Root of {id}: {e}"))?;
+            instance
+                .scene
+                .bind_hierarchy(bytes, &map, root)
+                .map_err(|e| format!("Hierarchy of {id}: {e}"))?;
+            for field in fields {
                 if field.name == "PrimaryActorTick" {
                     instance
                         .tick
@@ -343,6 +372,12 @@ impl FLevelScriptBindings {
                         .map_err(|e| format!("Class of {}: {e}", item.name))?;
                     if owners.contains_key(&target) && kind.ends_with("_C") {
                         pending.push(target);
+                    } else if item.outer == id && kind == "CharacterMovementComponent" {
+                        let layers = linked.classes.get(&class).ok_or("No character class")?;
+                        instance.character = Some(Box::new(
+                            character_script::FPlacedCharacter::load(layers, instance.scene.parent)
+                                .map_err(|e| format!("Character {id}: {e}"))?,
+                        ));
                     } else if item.outer == id && kind == "SplineComponent" {
                         if let Some(curve) = partition
                             .persistent_level
@@ -447,6 +482,12 @@ impl FLevelScriptBindings {
             }
             instance.input.block =
                 matches!(instance.fields.get("bBlockInput"), Some(Value::Bool(true)));
+            if class > 0 {
+                pending.extend(instance.fields.values().filter_map(|value| match value {
+                    Value::Object(target) if owners.contains_key(target) => Some(*target),
+                    _ => None,
+                }));
+            }
             linked.actors.insert(id, instance);
         }
         linked.templates = crate::particle_system::FFXSystem::preload(content, &linked.classes)
@@ -456,7 +497,10 @@ impl FLevelScriptBindings {
     }
 
     /// Merge class defaults parent first, before applying map-instance overrides.
-    fn defaults(layers: &[FGeneratedClassData]) -> Result<BTreeMap<String, Value>, String> {
+    fn defaults(
+        layers: &[FGeneratedClassData],
+        embedded: bool,
+    ) -> Result<BTreeMap<String, Value>, String> {
         let mut fields = BTreeMap::new();
         for layer in layers {
             if layer.package.summary.ue5 < 1002
@@ -488,6 +532,7 @@ impl FLevelScriptBindings {
             for (name, mut value) in defaults {
                 if let Value::Object(id) = value
                     && id != 0
+                    && !(embedded && id > 0)
                 {
                     let object = layer
                         .package
@@ -701,6 +746,7 @@ impl FLevelScriptBindings {
             particles: Default::default(),
             profiles: self.profiles.as_ref(),
             actors,
+            initial_actors: &self.actors,
             classes,
             spheres: &self.spheres,
             lights: &self.lights,
@@ -766,10 +812,8 @@ impl FLevelScriptRuntime<'_> {
 
     /// Evaluate active timelines before dispatching callbacks that can change playback.
     pub fn tick(&mut self, seconds: f32) -> Result<(), String> {
-        if !seconds.is_finite() || seconds < 0. {
-            return Err(format!("Invalid timeline delta {seconds}"));
-        }
-        self.delta_seconds = seconds;
+        self.set_frame_delta(seconds)
+            .map_err(|e| format!("Level tick: {e}"))?;
         self.particles.frame.clear();
         self.particles.attached.clear();
         self.tick_actors(seconds)
@@ -826,17 +870,27 @@ impl FLevelScriptRuntime<'_> {
         for &index in self.lights.values() {
             self.components[index].clone_from(&initial[index])
         }
-        self.input = Default::default();
+        self.input.reset();
+        self.frame = 0;
+        self.delta_seconds = 0.;
+        self.next_component = i32::MAX;
         self.fx.reset();
         self.systems.clear();
         self.view_mode = None;
         self.touching.clear();
         self.particles.frame.clear();
         self.particles.attached.clear();
-        for actor in self.actors.values_mut() {
+        for (&id, actor) in &mut self.actors {
             actor.latent.remove_actions_for_object();
             actor.begun = false;
-            actor.data.tick.reset();
+            actor.data.clone_from(
+                self.initial_actors
+                    .get(&id)
+                    .ok_or("Missing initial actor")?,
+            );
+            for frame in &mut actor.frames {
+                *frame = Default::default()
+            }
             actor.data.scene.reset()
         }
         for overrides in self.parameters.values_mut() {

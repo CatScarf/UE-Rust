@@ -114,10 +114,15 @@ impl FPlayerInputAssets {
             );
         }
         let initial = self.lights.clone();
-        let level = self
+        let mut level = self
             .level
             .instantiate(&mut self.lights)
             .map_err(|e| format!("Level scripts: {e}"))?;
+        let name = class
+            .package
+            .object(class.owner)
+            .map_err(|e| format!("Player identity: {e}"))?;
+        level.bind_default_character(name);
         let mut state = FPlayerScriptState {
             class,
             level,
@@ -211,7 +216,10 @@ impl FPlayerInputSession<'_> {
 
     /// Return the active camera instance after script updates.
     pub fn camera(&self) -> Option<&ue_engine::camera_component::UCameraComponent> {
-        self.state.camera.as_ref().map(|(_, camera)| camera)
+        self.state
+            .level
+            .controlled_camera()
+            .or_else(|| self.state.camera.as_ref().map(|(_, camera)| camera))
     }
 
     /// Compose the camera with its pawn's live world pose.
@@ -221,6 +229,9 @@ impl FPlayerInputSession<'_> {
         yaw: f64,
         control: FVector,
     ) -> Option<ue_engine::FLevelViewportInfo> {
+        if let Some(view) = self.state.level.controlled_view() {
+            return Some(view);
+        }
         let pose = ue_core::transform::FTransform {
             translation: position,
             rotation: FQuat::from_rotator([0., yaw, 0.]),
@@ -327,16 +338,28 @@ impl FPlayerInputSession<'_> {
             }
             self.begun = true;
         }
+        receiver
+            .state
+            .level
+            .set_frame_delta(dt)
+            .map_err(|e| format!("Input time: {e}"))?;
         let actor_calls = receiver
             .state
             .level
             .process_input(&mut self.input, false)
             .map_err(|e| format!("Level input: {e}"))?;
+        receiver
+            .state
+            .level
+            .update_default_player(receiver.character, receiver.movement);
         let count = actor_calls
-            + self
-                .component
-                .dispatch(&mut self.input, false, &mut receiver)
-                .map_err(|e| format!("Pawn input: {e}"))?;
+            + if receiver.state.level.controlled_character().is_some() {
+                0
+            } else {
+                self.component
+                    .dispatch(&mut self.input, false, &mut receiver)
+                    .map_err(|e| format!("Pawn input: {e}"))?
+            };
         if self.component.implements("ReceiveTick") {
             self.component
                 .event("ReceiveTick", &[Value::Float(dt)], &mut receiver)
@@ -376,7 +399,7 @@ impl FPlayerInputSession<'_> {
         receiver
             .state
             .level
-            .tick(dt)
+            .tick_world(world, dt)
             .map_err(|e| format!("Level timelines: {e}"))?;
         Ok(count)
     }

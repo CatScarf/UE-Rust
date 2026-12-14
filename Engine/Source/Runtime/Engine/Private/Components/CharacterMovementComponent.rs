@@ -1,7 +1,7 @@
 use crate::{UWorld, character::ACharacter};
 use core_uobject::{package::FPackage, property::FPropertyTag};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct UCharacterMovementComponent {
     pub position: [f64; 3],
     pub velocity: [f64; 3],

@@ -1700,7 +1700,7 @@ fn folders() -> Result<(), String> {
         e.paint(1920, 1080, p).at(p)
     };
     assert!(hit(&editor, 120, 2).is_none());
-    let open = hit(&editor, 120, 0).ok_or("Missing folder toggle")?;
+    let open = hit(&editor, 98, 0).ok_or("Missing folder toggle")?;
     assert!(matches!(open, Action::Branch(_)));
     editor.execute(open);
     assert!(hit(&editor, 120, 2) == Some(Action::Select(0)));
@@ -1719,5 +1719,66 @@ fn folders() -> Result<(), String> {
     assert_eq!(editor.selected, Some(0));
     editor.execute(Action::ClearOutliner);
     assert!(hit(&editor, 120, 2) == Some(Action::Select(0)));
+    check_folder_edit(&mut editor).map_err(|e| format!("Folder history: {e}"))
+}
+
+/// Check that grouping, naming and restoring keep stable folder and actor identities.
+fn check_folder_edit(editor: &mut SLevelEditor) -> Result<(), String> {
+    let parent = editor
+        .world
+        .partition
+        .as_ref()
+        .ok_or("Missing test partition")?
+        .actors[0]
+        .folder;
+    editor.execute(Action::CreateFolder);
+    let p = editor
+        .world
+        .partition
+        .as_ref()
+        .ok_or("Missing grouped actors")?;
+    let guid = p.actors[0].folder;
+    assert_ne!(guid, parent);
+    assert_eq!(p.folders[&guid].parent, parent);
+    let original = p.folders[&guid].label.clone();
+    assert_eq!(editor.unsaved_packages(), 2);
+    for c in "Columns".chars() {
+        editor.character(c);
+    }
+    assert!(editor.search_key(13));
+    let check = |e: &SLevelEditor, label: &str| -> Result<(), String> {
+        let p = e
+            .world
+            .partition
+            .as_ref()
+            .ok_or("Missing folder partition")?;
+        assert_eq!(p.actors[0].folder, guid);
+        assert_eq!(p.folders[&guid].label, label);
+        Ok(())
+    };
+    check(editor, "Columns")?;
+    editor.execute(Action::Undo);
+    check(editor, &original)?;
+    editor.execute(Action::Undo);
+    let p = editor
+        .world
+        .partition
+        .as_ref()
+        .ok_or("Missing restored actors")?;
+    assert_eq!(p.actors[0].folder, parent);
+    assert!(!p.folders.contains_key(&guid));
+    assert_eq!(editor.unsaved_packages(), 0);
+    editor.execute(Action::Redo);
+    editor.execute(Action::Redo);
+    check(editor, "Columns")?;
+    editor.execute(Action::SelectFolder(guid));
+    editor.execute(Action::CreateFolder);
+    assert!(editor.search_key(27));
+    let p = editor
+        .world
+        .partition
+        .as_ref()
+        .ok_or("Missing nested folders")?;
+    assert!(p.folders.values().any(|f| f.parent == guid));
     Ok(())
 }

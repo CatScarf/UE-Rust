@@ -18,6 +18,7 @@ mod widget;
 pub use viewport_settings::ULevelEditorViewportSettings;
 pub use widget::EWidgetMode;
 
+use scene_outliner::Item;
 use slate::{BACKGROUND, SCanvas};
 use slate_core::{Point, Rect};
 use std::time::{Duration, Instant};
@@ -41,6 +42,8 @@ pub enum Action {
     SelectNone,
     NextActor,
     PreviousActor,
+    CreateFolder,
+    SelectFolder([u32; 4]),
     Branch(scene_outliner::Item),
     BranchVisibility(scene_outliner::Item),
     OutputLog,
@@ -152,6 +155,7 @@ pub enum Action {
 
 #[derive(Default)]
 struct ActorSelection {
+    folder: Option<[u32; 4]>,
     earlier: Vec<usize>,
     anchor: Option<usize>,
 }
@@ -179,7 +183,7 @@ pub struct SLevelEditor {
     locked_details: Vec<usize>,
     name_edit: slate::SInlineEditableTextBlock,
     rename_targets: Vec<usize>,
-    rename_row: Option<usize>,
+    rename_row: Option<Item>,
     detail_expansion: property_editor::FDetailExpansion,
     preserve_scale_ratio: bool,
     pub numeric: slate::SSpinBox,
@@ -696,8 +700,63 @@ impl SLevelEditor {
         self.name_edit.enter(if same { label } else { "" });
     }
 
-    /// Route the level rename command to the single selected actor in the visible tree.
-    fn rename_outliner_actor(&mut self) -> bool {
+    /// Group the selection and reveal the new folder for inline editing.
+    fn create_folder(&mut self) {
+        if self.preview || self.world.partition.is_none() {
+            return;
+        }
+        let actors: Vec<_> = self
+            .selection
+            .earlier
+            .iter()
+            .copied()
+            .chain(self.selected)
+            .collect();
+        match self.transactions.create_folder(
+            &mut self.world,
+            &actors,
+            self.selection.folder,
+            &self.hierarchy,
+        ) {
+            Ok(id) => {
+                self.hierarchy.rebuild(&self.world);
+                self.select_actor(None);
+                self.selection.folder = Some(id);
+                self.actor_search.input.clear();
+                self.drawable_only = false;
+                self.selected_only = false;
+                self.rename_outliner();
+            }
+            Err(e) => self.error = Some(format!("Group selection: {e}")),
+        }
+    }
+
+    /// Route the level rename command to a visible folder or single actor.
+    fn rename_outliner(&mut self) -> bool {
+        if let Some(id) = self.selection.folder {
+            let item = Item::Folder(id);
+            if self.preview || !(0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Outliner))
+            {
+                return false;
+            }
+            self.hierarchy.reveal_item(item);
+            if !self.outliner().rows().iter().any(|r| r.item == item) {
+                return false;
+            }
+            let Some(folder) = self
+                .world
+                .partition
+                .as_ref()
+                .and_then(|p| p.folders.get(&id))
+            else {
+                return false;
+            };
+            self.collapsed = false;
+            self.scroll.reveal = Some(item);
+            self.rename_row = Some(item);
+            self.name_edit.enter(&folder.label);
+            return true;
+        }
         let Some(index) = self.selected else {
             return false;
         };
@@ -714,9 +773,9 @@ impl SLevelEditor {
             return false;
         }
         self.collapsed = false;
-        self.scroll.reveal = Some(index);
+        self.scroll.reveal = Some(Item::Actor(index));
         self.rename_targets = vec![index];
-        self.rename_row = Some(index);
+        self.rename_row = Some(Item::Actor(index));
         self.name_edit.enter(&self.world.actors[index].label);
         true
     }
@@ -730,11 +789,16 @@ impl SLevelEditor {
         let row = self.rename_row.take();
         let targets = std::mem::take(&mut self.rename_targets);
         let value = self.name_edit.input.text().trim();
-        if !commit || value.is_empty() {
+        if !commit {
             return;
         }
-        if let Err(e) = self.transactions.rename(&mut self.world, &targets, value) {
-            self.error = Some(format!("Rename actors: {e}"));
+        let result = match row {
+            Some(Item::Folder(id)) => self.transactions.rename_folder(&mut self.world, id, value),
+            _ if value.is_empty() => return,
+            _ => self.transactions.rename(&mut self.world, &targets, value),
+        };
+        if let Err(e) = result {
+            self.error = Some(format!("Rename selection: {e}"));
         } else {
             self.hierarchy.sort_children(&self.world);
             if row.is_some() {
@@ -896,7 +960,7 @@ impl SLevelEditor {
         if let Some(i) = self.selected {
             self.collapsed = false;
             self.hierarchy.reveal(i);
-            self.scroll.reveal = Some(i);
+            self.scroll.reveal = Some(Item::Actor(i));
         }
     }
 
@@ -939,6 +1003,7 @@ impl SLevelEditor {
         order.retain(|&item| item != i);
         self.select_actor(Some(i));
         self.selection = ActorSelection {
+            folder: None,
             earlier: order,
             anchor,
         };
@@ -973,6 +1038,7 @@ impl SLevelEditor {
         }
         self.select_actor(order.pop());
         self.selection = ActorSelection {
+            folder: None,
             earlier: order,
             anchor: hit,
         };
@@ -986,6 +1052,8 @@ impl SLevelEditor {
             world: &self.world,
             selected: self.selected,
             earlier: &self.selection.earlier,
+            folder: self.selection.folder,
+            dirty_folders: &self.transactions.dirty_folders,
             dirty_actors: &self.transactions.dirty_actors,
             scroll: self.scroll,
             search: &self.actor_search.input,
@@ -1303,7 +1371,7 @@ impl SLevelEditor {
             return true;
         }
         if !self.search.focused {
-            return key == 113 && self.rename_outliner_actor();
+            return key == 113 && self.rename_outliner();
         }
         if self.search.key(key) {
             self.refilter();
@@ -1606,6 +1674,11 @@ impl SLevelEditor {
                     self.select_actor(Some(rows[next]));
                 }
             }
+            Action::CreateFolder => self.create_folder(),
+            Action::SelectFolder(id) => {
+                self.select_actor(None);
+                self.selection.folder = Some(id);
+            }
             Action::Branch(item) => {
                 self.hierarchy.toggle(item);
                 self.scroll.reveal = None;
@@ -1831,7 +1904,17 @@ impl SLevelEditor {
                 {
                     self.error = Some(format!("History failed: {e}"));
                 } else {
-                    self.hierarchy.sort_children(&self.world);
+                    self.hierarchy.rebuild(&self.world);
+                    if let Some(id) = self.selection.folder
+                        && !self
+                            .world
+                            .partition
+                            .as_ref()
+                            .is_some_and(|p| p.folders.contains_key(&id))
+                    {
+                        self.selection.folder = None;
+                        self.scroll.reveal = None;
+                    }
                 }
             }
             Action::SetBookmark(index, bounds) => {
@@ -2800,6 +2883,8 @@ impl SLevelEditor {
                     [Action::Select, Action::Toggle],
                     Action::ScrollBar(Panel::Outliner),
                     scene_outliner::FOutlinerActions {
+                        create_folder: Action::CreateFolder,
+                        select_folder: Action::SelectFolder,
                         rename: self
                             .rename_row
                             .map(|i| (i, &self.name_edit, Action::OutlinerName)),

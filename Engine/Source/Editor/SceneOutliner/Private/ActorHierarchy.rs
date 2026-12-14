@@ -132,6 +132,14 @@ impl FActorHierarchy {
         }
     }
 
+    /// Refresh parent edges while keeping the active sort and expansion preferences.
+    pub fn rebuild(&mut self, world: &UWorld) {
+        let tree = Self::load(world);
+        self.children = tree.children;
+        self.parents = tree.parents;
+        self.sort_children(world);
+    }
+
     /// Flip the expansion state while retaining descendant preferences.
     pub fn toggle(&mut self, item: Item) {
         if !self.collapsed.remove(&item) {
@@ -141,7 +149,11 @@ impl FActorHierarchy {
 
     /// Expand all parents required to see an actor selected in the viewport.
     pub fn reveal(&mut self, index: usize) {
-        let mut cursor = Item::Actor(index);
+        self.reveal_item(Item::Actor(index));
+    }
+
+    /// Open every ancestor of a newly selected tree item.
+    pub fn reveal_item(&mut self, mut cursor: Item) {
         while let Some(&parent) = self.parents.get(&cursor) {
             self.collapsed.remove(&parent);
             cursor = parent;

@@ -10,11 +10,13 @@ use slate_core::{Rect, style::FStyleColors as Style};
 #[derive(Clone, Copy, Default)]
 pub struct FOutlinerScroll {
     pub offset: i32,
-    pub reveal: Option<usize>,
+    pub reveal: Option<Item>,
 }
 
 pub struct FOutlinerActions<'a, A> {
-    pub rename: Option<(usize, &'a slate::SInlineEditableTextBlock, A)>,
+    pub create_folder: A,
+    pub select_folder: fn([u32; 4]) -> A,
+    pub rename: Option<(Item, &'a slate::SInlineEditableTextBlock, A)>,
     pub search: A,
     pub clear: A,
     pub collapse: A,
@@ -30,6 +32,8 @@ pub struct SSceneOutliner<'a> {
     pub hierarchy: &'a FActorHierarchy,
     pub world: &'a ue_engine::UWorld,
     pub selected: Option<usize>,
+    pub folder: Option<[u32; 4]>,
+    pub dirty_folders: &'a std::collections::BTreeMap<[u32; 4], usize>,
     pub earlier: &'a [usize],
     pub dirty_actors: &'a std::collections::BTreeMap<usize, usize>,
     pub scroll: FOutlinerScroll,
@@ -175,7 +179,7 @@ impl SSceneOutliner<'_> {
         let mut offset = self.scroll.offset;
         let count = if self.collapsed { 0 } else { rows.len() };
         if let Some(id) = self.scroll.reveal
-            && let Some(index) = rows.iter().position(|row| row.item == Item::Actor(id))
+            && let Some(index) = rows.iter().position(|row| row.item == id)
         {
             let world = if self.stack_headers { 0 } else { row_height };
             let height = body.height() + world;
@@ -247,7 +251,12 @@ impl SSceneOutliner<'_> {
         let controls = SHorizontalBox::on_arrange_children(bands[1], &slots);
         filter.paint(ui, controls[0], Some(actions.filter), self.drawable_only);
         if extra {
-            folder.paint(ui, controls[2], None, false);
+            folder.paint(
+                ui,
+                controls[2],
+                self.world.partition.as_ref().map(|_| actions.create_folder),
+                false,
+            );
             settings.paint(ui, controls[3], Some(actions.settings), false);
         }
         self.search.paint_filter(
@@ -427,7 +436,10 @@ impl SSceneOutliner<'_> {
             let mid = top + row_height / 2;
             let bottom = top + row_height;
             let body = Rect::new(x, top, right, bottom);
-            let selected = matches!(entry.item,Item::Actor(i) if self.is_selected(i));
+            let selected = match entry.item {
+                Item::Actor(i) => self.is_selected(i),
+                Item::Folder(id) => self.folder == Some(id),
+            };
             ui.draw.fill(
                 body,
                 Self::row_color(index + 1, selected, body.contains(ui.pointer)),
@@ -435,7 +447,10 @@ impl SSceneOutliner<'_> {
             if extra && let Some(p) = &self.world.partition {
                 let badge = match entry.item {
                     Item::Actor(i) => p.source.get(i).map(|_| self.dirty_actors.contains_key(&i)),
-                    Item::Folder(guid) => p.folders.contains_key(&guid).then_some(false),
+                    Item::Folder(guid) => p
+                        .folders
+                        .contains_key(&guid)
+                        .then_some(self.dirty_folders.contains_key(&guid)),
                 };
                 if let Some(dirty) = badge {
                     ui.icon(
@@ -469,7 +484,7 @@ impl SSceneOutliner<'_> {
                     else {
                         continue;
                     };
-                    ui.hit(body, branch[0](entry.item));
+                    ui.hit(body, (actions.select_folder)(guid));
                     ui.icon(
                         icon,
                         mid,
@@ -512,7 +527,7 @@ impl SSceneOutliner<'_> {
             }
             let bounds = Rect::new(icon + 12, top, divider, bottom);
             if let Some((i, edit, action)) = actions.rename
-                && entry.item == Item::Actor(i)
+                && entry.item == i
             {
                 edit.paint(ui, bounds, label, font, action);
             } else {

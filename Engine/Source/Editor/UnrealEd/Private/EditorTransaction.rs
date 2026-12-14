@@ -5,7 +5,11 @@ type Poses = std::collections::BTreeMap<usize, FTransform>;
 
 type Labels = std::collections::BTreeMap<usize, String>;
 
+#[path = "EditorActorFolders.rs"]
+mod folders;
+
 enum FTransaction {
+    Folder(folders::FolderEdit),
     Rename(Labels),
     Transform(Poses),
     Bookmark(usize, Option<UBookMark>),
@@ -15,6 +19,7 @@ enum FTransaction {
 #[derive(Default)]
 pub struct UTransBuffer {
     pending: Poses,
+    pub dirty_folders: std::collections::BTreeMap<[u32; 4], usize>,
     pub dirty_actors: std::collections::BTreeMap<usize, usize>,
     entries: Vec<FTransaction>,
     cursor: usize,
@@ -24,7 +29,7 @@ pub struct UTransBuffer {
 impl UTransBuffer {
     /// Count the level package once alongside each modified external actor.
     pub fn unsaved_packages(&self) -> usize {
-        self.dirty_actors.len() + usize::from(self.map_edits > 0)
+        self.dirty_actors.len() + self.dirty_folders.len() + usize::from(self.map_edits > 0)
     }
 
     /// Retrieve the gesture origin without copying mesh data.
@@ -46,7 +51,7 @@ impl UTransBuffer {
     }
 
     /// Remove the badge only after the last applied edit for an actor is undone.
-    fn release(counts: &mut std::collections::BTreeMap<usize, usize>, i: usize) {
+    fn release<K: Ord>(counts: &mut std::collections::BTreeMap<K, usize>, i: K) {
         if let std::collections::btree_map::Entry::Occupied(mut entry) = counts.entry(i) {
             if *entry.get() == 1 {
                 entry.remove();
@@ -194,6 +199,14 @@ impl UTransBuffer {
         };
         Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
         let affected = match change {
+            FTransaction::Folder(edit) => {
+                if redo {
+                    *self.dirty_folders.entry(edit.guid).or_default() += 1;
+                } else {
+                    Self::release(&mut self.dirty_folders, edit.guid);
+                }
+                Some(edit.actors.keys().copied().collect())
+            }
             FTransaction::Transform(poses) => Some(poses.keys().copied().collect::<Vec<_>>()),
             FTransaction::Rename(labels) => Some(labels.keys().copied().collect()),
             _ => None,
@@ -232,6 +245,9 @@ impl UTransBuffer {
     /// Swap the saved state with its live counterpart, including derived bounds.
     fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
         match change {
+            FTransaction::Folder(edit) => edit
+                .exchange(world)
+                .map_err(|e| format!("Restore folder: {e}"))?,
             FTransaction::Rename(labels) => Self::swap_labels(world, labels)
                 .map_err(|e| format!("Restore actor labels: {e}"))?,
             FTransaction::Bookmarks(saved) => std::mem::swap(saved.as_mut(), &mut world.bookmarks),

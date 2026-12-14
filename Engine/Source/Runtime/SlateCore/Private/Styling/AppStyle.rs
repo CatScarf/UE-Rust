@@ -6,6 +6,11 @@ impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
             (
+                "ErrorReporting.Box",
+                "Slate/Common/TextBlockHighlightShape.png",
+                8,
+            ),
+            (
                 "Docking.UnhideTabwellButton",
                 "Slate/Starship/Docking/show-tab-well.svg",
                 8,
@@ -661,6 +666,9 @@ impl FAppStyle {
     /// Look up the active Starship brush for a Slate style key.
     pub fn brush(key: &str) -> Option<FSlateVectorImageBrush> {
         let mut brush = Self::STARSHIP.get(key)?;
+        if key == "ErrorReporting.Box" {
+            brush.box_margin = 3;
+        }
         if key == "Icons.SaveableBadge" {
             // Convert the linear Starship file badge tint to sRGB and straight alpha.
             let linear = 0.3_f32;

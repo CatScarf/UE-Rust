@@ -22,6 +22,9 @@ pub use search::SSearchBox;
 #[path = "../../Private/Widgets/Text/SInlineEditableTextBlock.rs"]
 mod inline;
 pub use inline::SInlineEditableTextBlock;
+#[path = "../../Private/Widgets/Notifications/SPopUpErrorText.rs"]
+mod popup_error;
+pub use popup_error::SPopupErrorText;
 #[path = "../../Private/Widgets/Input/SSpinBox.rs"]
 mod spin_box;
 pub use spin_box::SSpinBox;

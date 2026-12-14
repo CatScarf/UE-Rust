@@ -7,6 +7,7 @@ pub struct FSlateVectorImageBrush {
     pub path: &'static str,
     pub size: i32,
     pub tint: [u8; 4],
+    pub box_margin: u8,
 }
 
 pub struct FSlateStyleSet {
@@ -23,11 +24,50 @@ impl FSlateStyleSet {
                 path,
                 size: *size,
                 tint: [255; 4],
+                box_margin: 0,
             })
     }
 }
 
 impl FSlateVectorImageBrush {
+    /// Preserve both border strips and resample only the middle of each nine-slice axis.
+    fn box_axis(length: u32, texture: u32, margin: u32) -> Vec<usize> {
+        let edge = margin.min(texture / 2);
+        let extent = (length as f32 * 0.5).min(edge as f32);
+        (0..length)
+            .map(|i| {
+                let x = i as f32 + 0.5;
+                let right = length as f32 - x;
+                let source = if x < extent {
+                    x * edge as f32 / extent
+                } else if right <= extent {
+                    texture as f32 - right * edge as f32 / extent
+                } else {
+                    edge as f32
+                        + (x - extent) * (texture - edge * 2) as f32 / (length as f32 - extent * 2.)
+                };
+                (source as u32).min(texture - 1) as usize
+            })
+            .collect()
+    }
+
+    /// Map the nine brush regions into a single cacheable premultiplied bitmap.
+    fn draw_box(&self, canvas: &mut tiny_skia::Pixmap, bitmap: &tiny_skia::Pixmap) {
+        let margin = u32::from(self.box_margin);
+        let columns = Self::box_axis(canvas.width(), bitmap.width(), margin);
+        let rows = Self::box_axis(canvas.height(), bitmap.height(), margin);
+        for (target, row) in canvas
+            .pixels_mut()
+            .chunks_exact_mut(columns.len())
+            .zip(rows)
+        {
+            let source = &bitmap.pixels()[row * bitmap.width() as usize..];
+            for (pixel, &column) in target.iter_mut().zip(&columns) {
+                *pixel = source[column];
+            }
+        }
+    }
+
     /// Decode an external vector or bitmap into premultiplied, tinted BGRA pixels.
     pub fn rasterize(self, width: u32, height: u32, tint: Color) -> Result<Vec<[u8; 4]>, String> {
         let root = std::env::var_os("UE_ENGINE_DIR").ok_or("No engine content root")?;
@@ -42,18 +82,22 @@ impl FSlateVectorImageBrush {
         if self.path.ends_with(".png") {
             let bitmap = tiny_skia::Pixmap::decode_png(&bytes)
                 .map_err(|e| format!("Decode {}: {e}", self.path))?;
-            let scale = tiny_skia::Transform::from_scale(
-                width as f32 / bitmap.width() as f32,
-                height as f32 / bitmap.height() as f32,
-            );
-            canvas.draw_pixmap(
-                0,
-                0,
-                bitmap.as_ref(),
-                &tiny_skia::PixmapPaint::default(),
-                scale,
-                None,
-            );
+            if self.box_margin > 0 {
+                self.draw_box(&mut canvas, &bitmap);
+            } else {
+                let scale = tiny_skia::Transform::from_scale(
+                    width as f32 / bitmap.width() as f32,
+                    height as f32 / bitmap.height() as f32,
+                );
+                canvas.draw_pixmap(
+                    0,
+                    0,
+                    bitmap.as_ref(),
+                    &tiny_skia::PixmapPaint::default(),
+                    scale,
+                    None,
+                );
+            }
         } else {
             let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default())
                 .map_err(|e| format!("Parse {}: {e}", self.path))?;

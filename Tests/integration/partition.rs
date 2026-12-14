@@ -1742,6 +1742,16 @@ fn check_folder_edit(editor: &mut SLevelEditor) -> Result<(), String> {
     assert_eq!(p.folders[&guid].parent, parent);
     let original = p.folders[&guid].label.clone();
     assert_eq!(editor.unsaved_packages(), 2);
+    editor.character('/');
+    assert!(editor.search_key(13));
+    assert!(editor.editing(Action::OutlinerName));
+    let frame = editor.paint(1920, 1080, ue_core::FIntPoint::default());
+    let error = slate_core::app_style::FAppStyle::brush("ErrorReporting.Box");
+    assert_eq!(frame.draw.elements.iter().filter(|(_, element)|
+        matches!(element, slate_core::FSlateDrawElement::Brush(rect, brush, _) if Some(*brush) == error && rect.max.x <= 1920)).count(), 2);
+    assert!(editor.search_key(8));
+    assert!(editor.search_key(13));
+    assert!(editor.editing(Action::OutlinerName));
     for c in "Columns".chars() {
         editor.character(c);
     }

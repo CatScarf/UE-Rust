@@ -130,7 +130,44 @@ impl UTransBuffer {
         Ok(guid)
     }
 
-    /// Validate the leaf name before exchanging the label while preserving folder identity.
+    /// Use the Scene Outliner validation rules for both live feedback and commit.
+    pub fn validate_folder(world: &UWorld, guid: Guid, name: &str) -> Result<(), String> {
+        let p = world.partition.as_ref().ok_or("Missing folder hierarchy")?;
+        let folder = p.folders.get(&guid).ok_or("Missing folder to rename")?;
+        let error =
+            |key, text| slate_core::FText::localized("SceneOutlinerHelpers", key, text).to_owned();
+        if name.is_empty() {
+            return Err(error(
+                "RenameFailed_LeftBlank",
+                "Names cannot be left blank",
+            ));
+        }
+        if name.encode_utf16().count() >= 1024 {
+            return Err(error(
+                "RenameFailed_TooLong",
+                "Names must be less than {CharCount} characters long.",
+            )
+            .replace("{CharCount}", "1024"));
+        }
+        if name == folder.label {
+            return Ok(());
+        }
+        if name.contains(['/', '\\']) {
+            return Err(error(
+                "RenameFailed_InvalidChar",
+                "Folder names cannot contain / or \\.",
+            ));
+        }
+        if FolderEdit::exists(p, folder.parent, name) {
+            return Err(error(
+                "RenameFailed_AlreadyExists",
+                "A folder with this name already exists at this level",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Exchange the validated label while preserving identity.
     pub fn rename_folder(
         &mut self,
         world: &mut UWorld,
@@ -142,12 +179,7 @@ impl UTransBuffer {
         if name == folder.label {
             return Ok(());
         }
-        if name.is_empty() || name.contains(['/', '\\']) || name.encode_utf16().count() >= 1024 {
-            return Err(format!("Invalid folder name '{name}'"));
-        }
-        if FolderEdit::exists(p, folder.parent, name) {
-            return Err(format!("Folder '{name}' already exists"));
-        }
+        Self::validate_folder(world, guid, name).map_err(|e| format!("Validate folder: {e}"))?;
         let saved = Some(UActorFolder {
             label: name.to_owned(),
             ..*folder

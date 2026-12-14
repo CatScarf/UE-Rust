@@ -780,11 +780,25 @@ impl SLevelEditor {
         true
     }
 
+    /// Revalidate the current text after typing, pasting or restoring editor history.
+    fn rename_error(&self) -> Option<String> {
+        let Item::Folder(id) = self.rename_row? else {
+            return None;
+        };
+        transaction::UTransBuffer::validate_folder(
+            &self.world,
+            id,
+            self.name_edit.input.text().trim(),
+        )
+        .err()
+    }
+
     /// Commit one label transaction and re-sort siblings without changing viewport selection.
     fn finish_rename(&mut self, commit: bool) {
         if !self.name_edit.input.focused {
             return;
         }
+        let commit = commit && self.rename_error().is_none();
         self.name_edit.input.commit();
         let row = self.rename_row.take();
         let targets = std::mem::take(&mut self.rename_targets);
@@ -1309,6 +1323,7 @@ impl SLevelEditor {
     pub fn search_key(&mut self, key: usize) -> bool {
         if self.name_edit.input.focused {
             match key {
+                13 if self.rename_error().is_some() => {}
                 13 => self.finish_rename(true),
                 27 => self.finish_rename(false),
                 _ => {
@@ -2980,6 +2995,11 @@ impl SLevelEditor {
             Action::Dismiss,
             Action::RecallOutliner,
         );
+        if let Some(error) = self.rename_error()
+            && let Some(anchor) = ui.anchor(Action::OutlinerName)
+        {
+            slate::SPopupErrorText::paint(&mut ui, anchor, &error);
+        }
         self.paint_menus(&mut ui);
         ui
     }

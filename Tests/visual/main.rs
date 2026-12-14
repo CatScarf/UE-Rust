@@ -122,6 +122,19 @@ fn slate_resources() -> Result<(), String> {
                 .rasterize(px, px, 0xffffff)
                 .map_err(|e| format!("Brush {key}: {e}"))?;
             assert!(pixels.iter().any(|p| p[3] != 0), "Empty brush {key}");
+            if key == "ErrorReporting.Box" {
+                let wide = brush
+                    .rasterize(160, 18, 0xffffff)
+                    .map_err(|e| format!("Stretch error brush: {e}"))?;
+                for row in 0..3 {
+                    assert_eq!(&pixels[row * px as usize..][..3], &wide[row * 160..][..3]);
+                }
+                assert!(wide[0][3] < wide[80][3]);
+                let narrow = brush
+                    .rasterize(2, 1, 0xffffff)
+                    .map_err(|e| format!("Collapse error brush: {e}"))?;
+                assert_eq!(narrow.len(), 2);
+            }
             if key == "Icons.SaveableBadge" {
                 assert!(
                     pixels

@@ -104,6 +104,7 @@ impl FLightEdit {
 }
 
 enum FTransaction {
+    Components(usize, Vec<ue_engine::scene_component::USceneComponent>),
     Mobility(usize, EComponentMobility),
     Light(FLightEdit),
     EditorVisibility(std::collections::BTreeMap<usize, bool>),
@@ -129,6 +130,54 @@ impl UTransBuffer {
     /// Count the level package once alongside each modified external actor.
     pub fn unsaved_packages(&self) -> usize {
         self.dirty_actors.len() + self.dirty_folders.len() + usize::from(self.map_edits > 0)
+    }
+
+    /// Attach a named scene component to the inspected root or detach a user-created child.
+    pub fn edit_components(
+        &mut self,
+        world: &mut UWorld,
+        index: usize,
+        remove: Option<usize>,
+    ) -> Result<(), String> {
+        let root = world
+            .roots
+            .get(&index)
+            .ok_or_else(|| format!("Missing root component for {index}"))?;
+        let mut children = world
+            .instance_components
+            .get(&index)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(id) = remove {
+            if id >= children.len() {
+                return Err(format!("Missing instance component {id}"));
+            }
+            children.remove(id);
+        } else {
+            let name = (0..=children.len() + 1)
+                .map(|n| {
+                    if n == 0 {
+                        "Scene".to_owned()
+                    } else {
+                        format!("Scene{n}")
+                    }
+                })
+                .find(|name| {
+                    !root.name.eq_ignore_ascii_case(name)
+                        && children.iter().all(|c| !c.name.eq_ignore_ascii_case(name))
+                })
+                .ok_or("No available scene component name")?;
+            children.push(ue_engine::scene_component::USceneComponent {
+                name,
+                mobility: root.mobility,
+            });
+        }
+        let mut change = FTransaction::Components(index, children);
+        Self::exchange(world, &mut change).map_err(|e| format!("Update actor components: {e}"))?;
+        self.record(change);
+        *self.dirty_actors.entry(index).or_default() += 1;
+        world.modified = true;
+        Ok(())
     }
 
     /// Record one root mobility edit independent of the active mesh visualization.
@@ -408,7 +457,7 @@ impl UTransBuffer {
         };
         Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
         let affected = match change {
-            FTransaction::Mobility(i, _) => Some(vec![*i]),
+            FTransaction::Components(i, _) | FTransaction::Mobility(i, _) => Some(vec![*i]),
             FTransaction::Light(light) => Some(vec![light.owner]),
             FTransaction::EditorVisibility(_) => Some(Vec::new()),
             FTransaction::Folder(edit) => {
@@ -465,6 +514,16 @@ impl UTransBuffer {
     /// Swap the saved state with its live counterpart, including derived bounds.
     fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
         match change {
+            FTransaction::Components(i, saved) => {
+                if !world.roots.contains_key(i) {
+                    return Err(format!("Restore components: missing root {i}"));
+                }
+                let previous = world.instance_components.remove(i).unwrap_or_default();
+                if !saved.is_empty() {
+                    world.instance_components.insert(*i, std::mem::take(saved));
+                }
+                *saved = previous;
+            }
             FTransaction::Mobility(i, saved) => {
                 let root = world
                     .roots

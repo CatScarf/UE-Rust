@@ -65,6 +65,36 @@ impl SLevelEditor {
     /// Resolve the legend from the control actually painted, including disabled and split buttons.
     pub(super) fn paint_icon_tip(&self, ui: &mut Canvas, tip: slate::SToolTip<Action>) {
         use content_browser::{BrowserAction as Cmd, BrowserMenu as Menu};
+        if let Some(Action::Detail(command)) = tip.owner {
+            use property_editor::{EDetailAction as D, EDetailMenu as M};
+            let (title, help) = match command {
+                D::Menu(M::Add) => (
+                    FText::by_key("ComponentClassCombo", "Add", "Add"),
+                    "Attach a new scene component to this actor.",
+                ),
+                D::Menu(M::Settings) => (
+                    "View Options",
+                    "Change the visible sections or fold property categories.",
+                ),
+                D::Menu(M::Actor) => ("Actor Actions", "Rename or lock the inspected actor."),
+                D::Menu(M::Matrix) => (
+                    "Transform Matrix",
+                    "Inspect or edit individual transform coordinates.",
+                ),
+                D::ToggleModified => (
+                    "Modified Properties",
+                    "Show transform channels with non-default values.",
+                ),
+                D::Reset(_) => (
+                    "Reset to Default",
+                    "Restore all three coordinates in this row.",
+                ),
+                D::RemoveScene(_) => ("Remove Component", "Detach this instance component."),
+                _ => return,
+            };
+            tip.paint(ui, title, help);
+            return;
+        }
         if let Some(Action::Browser(command)) = tip.owner {
             let (key, title, help) = match command {
                 Cmd::Menu(Menu::Add) => (

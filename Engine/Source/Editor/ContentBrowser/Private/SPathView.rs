@@ -287,7 +287,11 @@ impl SPathView {
     /// Return a display name for a registry folder.
     pub fn name(&self, i: usize) -> &str {
         if i == 0 {
-            slate_core::FText::by_key("ContentBrowser", "Content", "Content")
+            slate_core::FText::by_key(
+                "ContentBrowserAssetDataUtils",
+                "GameFolderDisplayName",
+                "Content",
+            )
         } else {
             self.folders.get(i).map_or("", |f| f.name.as_str())
         }
@@ -560,7 +564,11 @@ impl SPathView {
         Self::group(
             ui,
             collections,
-            label("Collections", "Collections"),
+            slate_core::FText::by_key(
+                "CollectionScriptingContainerSource",
+                "ProjectCollectionSource_Name",
+                "Collections",
+            ),
             cfg.collections_open,
             cmd(Command::Collections),
             cmd(Command::Menu(Menu::Collections)),

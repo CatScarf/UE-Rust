@@ -572,6 +572,17 @@ impl FAppStyle {
                 "Slate/Starship/Common/folder-closed.svg",
                 16,
             ),
+            ("Icons.Star", "Slate/Starship/Common/Favorite.svg", 16),
+            (
+                "Icons.PropertyMatrix",
+                "Editor/Slate/Starship/Common/tool-properties.svg",
+                16,
+            ),
+            (
+                "PropertyWindow.DiffersFromDefault",
+                "Slate/Starship/Common/ResetToDefault.svg",
+                16,
+            ),
             ("Fab.Logo", "Plugins/Fab/Resources/FabLogo.svg", 16),
             ("Icons.Import", "Slate/Starship/Common/import.svg", 16),
             (

@@ -8,6 +8,7 @@ pub enum EComponentMobility {
     Movable,
 }
 
+#[derive(Clone)]
 pub struct USceneComponent {
     pub name: String,
     pub mobility: EComponentMobility,

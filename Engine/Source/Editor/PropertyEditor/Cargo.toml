@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+ue-core = { path = "../../Runtime/Core" }
 asset-registry = { path = "../../Runtime/AssetRegistry" }
 slate-core = { path = "../../Runtime/SlateCore" }
 slate = { path = "../../Runtime/Slate" }

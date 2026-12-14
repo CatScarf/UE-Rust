@@ -2,18 +2,25 @@
 mod asset_field;
 #[path = "SDetailNameArea.rs"]
 mod name_area;
+#[path = "SDetailsViewBase.rs"]
+mod view;
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
 use slate_core::FText;
 use slate_core::Rect;
 use slate_core::font::FSlateFontInfo;
 use slate_core::layout::{Align, FMargin, SHorizontalBox, Slot};
 use ue_engine::mesh::EMeshView;
+pub use view::{EDetailAction, EDetailMenu, EPropertySection, FDetailsViewConfig};
 type TransformControls<A> = (fn(usize, usize) -> A, A);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EDetailCategory {
     Package,
     WorldPartition,
     RegistryTags,
+    Actor,
+    Lod,
+    Collision,
+    Component,
     Root,
     Transform,
     Rendering,
@@ -174,7 +181,8 @@ impl FDetailLayout {
                 key.fields()
             };
             if fields.is_empty() {
-                return true;
+                let title = title.to_lowercase();
+                return words.iter().all(|word| title.contains(word));
             }
             let rows: Vec<_> = fields
                 .iter()
@@ -236,6 +244,9 @@ impl FDetailLayout {
 }
 
 pub struct SDetailsView<'a, A> {
+    pub config: &'a FDetailsViewConfig,
+    pub detail: fn(EDetailAction) -> A,
+    pub children: &'a [ue_engine::scene_component::USceneComponent],
     pub numeric: Option<(usize, usize, &'a slate::SSpinBox)>,
     pub name_area_padding: FMargin,
     pub name_edit: (Option<&'a slate::SInlineEditableTextBlock>, A),
@@ -309,11 +320,7 @@ impl<A: Copy> SDetailsView<'_, A> {
             && let Some(p) = self.partition
         {
             layout.mobility = self.root.is_some();
-            layout.heading = if layout.mobility && !self.tree.0 {
-                22
-            } else {
-                2 * 22
-            };
+            layout.heading = if layout.mobility { 0 } else { 2 * 22 };
             add(
                 Category::WorldTransform,
                 FText::localized("ActorDetails", "TransformCommonCategory", "Transform").into(),
@@ -345,7 +352,44 @@ impl<A: Copy> SDetailsView<'_, A> {
                     FText::by_key("UObjectCategory", "Rendering", "Rendering").into(),
                     16 + 26,
                 );
+                if layout.mobility {
+                    for (key, title, rows) in [
+                        (Category::Actor, "Actor", 2),
+                        (Category::Lod, "LOD", 2),
+                        (Category::Component, "Component", 2),
+                        (Category::Collision, "Collision", 2),
+                        (Category::WorldPartition, "World Partition", 2),
+                    ] {
+                        add(
+                            key,
+                            FText::by_key("UObjectCategory", title, title).into(),
+                            rows * 26,
+                        );
+                    }
+                }
+                if layout.mobility {
+                    layout
+                        .sections
+                        .retain(|(key, _, _)| self.config.section.contains(*key));
+                }
                 layout.filter(self.search.text());
+                if self.config.modified {
+                    let mut rows = layout
+                        .filtered_rows
+                        .remove(&Category::WorldTransform)
+                        .unwrap_or_else(|| vec![0, 1, 2]);
+                    rows.retain(|&i| FDetailsViewConfig::changed(i, &p.transforms[index]));
+                    layout.sections.retain_mut(|(key, _, h)| {
+                        if *key != Category::WorldTransform || rows.is_empty() {
+                            return false;
+                        }
+                        if let Some(height) = h {
+                            *height = 2 + 25 * rows.len() as i32;
+                        }
+                        true
+                    });
+                    layout.filtered_rows.insert(Category::WorldTransform, rows);
+                }
                 return layout;
             }
             let label = if let Some(s) = self.geometry {
@@ -416,7 +460,7 @@ impl<A: Copy> SDetailsView<'_, A> {
         if self.asset.is_some() || self.partition.is_none() || self.actor.is_none() {
             return None;
         }
-        let top = self.actor_row(r).max.y;
+        let top = self.actor_row(r).max.y + self.tree_height();
         let mut slot = Slot::fill(1);
         slot.padding = FMargin {
             left: 6,
@@ -424,13 +468,14 @@ impl<A: Copy> SDetailsView<'_, A> {
             right: 6,
             bottom: 6,
         };
-        Some(slot.arrange(Rect::new(r.min.x, top, r.max.x, top + 2 * 6 + 26)))
+        let tools = if self.root.is_some() { 3 * 24 } else { 0 };
+        Some(slot.arrange(Rect::new(r.min.x, top, r.max.x - tools, top + 2 * 6 + 24)))
     }
 
     /// Separate the fixed search area from the scrollable category list.
     fn arrange(&self, mut r: Rect) -> (FDetailLayout, slate::SScrollBar) {
         if let Some(search) = self.filter_rect(r) {
-            r.min.y = (search.max.y + 6).min(r.max.y);
+            r.min.y = (search.max.y + 6 + self.section_height(r)).min(r.max.y);
         }
         let view = r;
         let mut layout = self.sections(r.width());
@@ -439,7 +484,8 @@ impl<A: Copy> SDetailsView<'_, A> {
         }
         let bar = slate::SScrollBar::vertical(view, layout.height().max(0), self.offset);
         layout.rect = r;
-        if bar.range > 0 {
+        // Keep numeric columns stable when filtering removes the last scrollable row.
+        if bar.range > 0 || self.root.is_some() {
             layout.rect.max.x = bar.track.min.x;
         }
         layout.rect.min.y -= bar.offset;
@@ -552,9 +598,30 @@ impl<A: Copy> SDetailsView<'_, A> {
                 } else {
                     ""
                 };
+                let area = self.actor_row(r);
+                let name = if let Some(root) = self.root {
+                    let tree = Rect::new(
+                        r.min.x,
+                        area.max.y,
+                        r.max.x,
+                        area.max.y + self.tree_height(),
+                    );
+                    self.component_tree(
+                        ui,
+                        FMargin::symmetric(4, 0).inset(tree),
+                        common_class,
+                        title,
+                        &root.name,
+                    );
+                    self.section_selector(ui, r, rect);
+                    self.actor_buttons(ui, area)
+                } else {
+                    area
+                };
                 name_area::SDetailNameArea::actor(
                     ui,
-                    self.actor_row(r),
+                    area,
+                    name.max.x,
                     common_class,
                     title,
                     self.name_edit,
@@ -760,15 +827,7 @@ impl<A: Copy> SDetailsView<'_, A> {
         } else {
             "Actor"
         };
-        if let Some(root) = self.root {
-            self.component_tree(
-                ui,
-                Rect::new(x, y, r.max.x, y + layout.heading),
-                class,
-                &actor.label,
-                &root.name,
-            );
-        } else {
+        if self.root.is_none() {
             ui.label(
                 FMargin::symmetric(6, 0).inset(Rect::new(x, y, r.max.x, y + layout.heading)),
                 FText::class_name(class),
@@ -837,26 +896,28 @@ impl<A: Copy> SDetailsView<'_, A> {
                 y + 7 + row * 33
             };
             let row = Rect::new(x, top, r.max.x, top + 22);
-            let mut name = Slot::auto(50, 22);
-            name.padding = FMargin {
-                left: 7,
-                right: 2,
-                ..Default::default()
-            };
-            let mut button = Slot::auto(16, 16);
-            button.vertical = Align::Center;
-            button.padding.left = 4;
+            let [mut name, mut input, extension] = Self::columns(row);
+            let mut lock_slot = name;
+            if i == 2 && editable {
+                lock_slot.min.x = lock_slot.max.x - 20;
+                name.max.x = lock_slot.min.x;
+            }
+            if i < 3 {
+                let changed = FDetailsViewConfig::changed(i, &t) || mixed[i].iter().any(|v| *v);
+                self.transform_label(ui, name, key, i, (editable && changed).then_some(extension));
+            } else {
+                ui.label(name, key, FSlateFontInfo::SMALL, FG);
+            }
+            input.min.x += (input.width() / 8).min(12);
             let mut value = Slot::fill(1);
             value.padding.right = 2;
-            let cells =
-                SHorizontalBox::on_arrange_children(row, &[name, button, value, value, value]);
-            ui.label(cells[0], key, FSlateFontInfo::SMALL, FG);
-            if cells[2].width() < 18 {
+            let cells = SHorizontalBox::on_arrange_children(input, &[value; 3]);
+            if cells[2].width() < 12 {
                 continue;
             }
             if i == 2 && editable && row.max.y <= r.max.y {
                 ui.tool(
-                    cells[1],
+                    lock_slot,
                     slate::Icon::Lock(self.preserve_scale_ratio),
                     "",
                     lock,
@@ -865,7 +926,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                 );
             }
             for (j, number) in values.into_iter().enumerate() {
-                let cell = cells[j + 2];
+                let cell = cells[j];
                 let value = if i < 3 && mixed[i][j] {
                     let namespace = if i == 1 {
                         "SRotatorInputBox"
@@ -901,6 +962,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                 .geometry
                 .and_then(|scene| scene.components[index].as_ref())
             {
+                self.mesh_info(ui, layout, index, mesh);
                 if let Some(top) = layout.body(Category::Mesh) {
                     self.paint_reference(
                         ui,

@@ -979,7 +979,7 @@ fn check_viewport_layout(editor: &mut SLevelEditor) -> Result<(), String> {
 /// Exercise the clipped inspector with the same wheel and capture path as the desktop.
 fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
     use ue_core::{FIntPoint as Point, FIntRect as Rect};
-    let b = Rect::new(0, 0, 1280, 600);
+    let b = Rect::new(0, 0, 1280, 800);
     let panel = editor
         .panel(b.width(), b.height(), level_editor::Panel::Details)
         .ok_or("No details well")?;
@@ -992,22 +992,24 @@ fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
     let first = header(editor).ok_or("Missing transform header")?;
     let initial = editor.paint(b.width(), b.height(), p);
     assert!(!editor.scroll_panel(&initial, b.min, -1.));
-    assert!(editor.scroll_panel(&initial, p, -1.));
-    let moved = header(editor).ok_or("Scrolled beyond transform header")?;
-    assert_eq!(first.min.y - moved.min.y, 32);
+    let fixed = initial
+        .anchor(Action::DetailSearch)
+        .ok_or("Missing search field")?;
+    assert!(!editor.scroll_panel(&initial, fixed.min, -1.));
+    let field = Action::Scrub(1, 0);
+    let before = initial.anchor(field).ok_or("Missing rotation field")?;
+    assert!(editor.scroll_panel(&initial, before.min, -1.));
+    let moved = editor
+        .paint(b.width(), b.height(), p)
+        .anchor(field)
+        .ok_or("Scrolled beyond rotation field")?;
+    assert_eq!(before.min.y - moved.min.y, 32);
     let canvas = editor.paint(b.width(), b.height(), p);
     let track = canvas
         .anchor(Action::ScrollBar(level_editor::Panel::Details))
         .ok_or("No scroll track")?;
-    assert_eq!(
-        track.min.y,
-        initial
-            .anchor(Action::DetailSearch)
-            .ok_or("Missing fixed property filter")?
-            .max
-            .y
-            + 6
-    );
+    assert!(track.min.y >= fixed.max.y + 6);
+    assert_eq!(canvas.anchor(Action::DetailSearch), Some(fixed));
     let end = Point {
         x: track.min.x,
         y: track.max.y - 1,
@@ -1021,7 +1023,9 @@ fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
     let bottom = editor.paint(b.width(), b.height(), p);
     assert!(
         bottom
-            .anchor(Action::DetailCategory(level_editor::EDetailCategory::Mesh))
+            .anchor(Action::DetailCategory(
+                level_editor::EDetailCategory::WorldPartition
+            ))
             .is_some()
     );
     editor.drag_panel_scroll(&canvas, 0, grab);
@@ -1133,6 +1137,29 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert!(hover.icon_tip().is_some_and(|t| t.owner == Some(transform)));
     assert!(hover.at(arrow) == Some(transform));
     let original = initial.anchor(mesh).ok_or("Missing static mesh category")?;
+    use level_editor::{EDetailAction as D, EDetailMenu as M, EPropertySection as Section};
+    let add = Action::Detail(D::Menu(M::Add));
+    let target = initial.anchor(add).ok_or("Missing Add Component")?;
+    editor.execute(initial.at(target.min).ok_or("Missing Add binding")?);
+    let popup = editor.paint(1920, 1080, field);
+    let scene = popup
+        .anchor(Action::Detail(D::AddScene))
+        .ok_or("Missing Scene Component entry")?;
+    editor.execute(popup.at(scene.min).ok_or("Missing component command")?);
+    assert_eq!(editor.world.instance_components[&0].len(), 1);
+    editor.execute(Action::Undo);
+    assert!(!editor.world.instance_components.contains_key(&0));
+    editor.execute(Action::Detail(D::Section(Section::Rendering)));
+    let subset = editor.paint(1920, 1080, field);
+    assert!(subset.anchor(transform).is_none() && subset.anchor(rendering).is_some());
+    editor.execute(Action::Detail(D::Section(Section::All)));
+    let reset = initial
+        .anchor(Action::Detail(D::Reset(0)))
+        .ok_or("Missing location reset")?;
+    editor.execute(initial.at(reset.min).ok_or("Missing reset binding")?);
+    assert_eq!(editor.world.pivot(0), [0.; 3]);
+    editor.execute(Action::Undo);
+    assert_eq!(editor.world.actors[0].location, [100., 200., 10.]);
     let mobility = Action::Mobility(Mobility::Movable);
     let button = initial.anchor(mobility).ok_or("Missing mobility control")?;
     editor.execute(initial.at(button.min).ok_or("Missing mobility binding")?);

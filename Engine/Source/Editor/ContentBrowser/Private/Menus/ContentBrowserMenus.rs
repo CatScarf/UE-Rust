@@ -227,7 +227,11 @@ impl SContentBrowser {
                     config.favorites.contains(view.paths.prefix()),
                 );
                 push(
-                    label("Collections", "Collections"),
+                    slate_core::FText::by_key(
+                        "CollectionScriptingContainerSource",
+                        "ProjectCollectionSource_Name",
+                        "Collections",
+                    ),
                     Command::SaveCollection,
                     false,
                 );

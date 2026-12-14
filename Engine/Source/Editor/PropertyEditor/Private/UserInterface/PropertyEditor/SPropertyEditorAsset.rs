@@ -30,7 +30,9 @@ impl<A: Copy> SDetailsView<'_, A> {
             return;
         }
         ui.draw.set_clip(clip);
-        let name_width = (row.width() / 2).min((row.width() - THUMBNAIL - SHADOW).max(0));
+        let [name_column, value, _] = Self::columns(row);
+        let name_width = (name_column.width() + (value.width() / 8).min(12))
+            .min((row.width() - THUMBNAIL - SHADOW).max(0));
         row.min.y += TOP;
         row.max.y -= SHADOW;
         let name = Slot::auto(name_width, THUMBNAIL);

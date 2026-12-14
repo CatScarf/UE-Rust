@@ -518,6 +518,7 @@ dependencies = [
  "asset-registry",
  "slate",
  "slate-core",
+ "ue-core",
  "ue-engine",
 ]
 

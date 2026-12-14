@@ -90,6 +90,8 @@ pub struct UWorld {
     hidden_editor: std::collections::BTreeSet<usize>,
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
+    pub instance_components:
+        std::collections::BTreeMap<usize, Vec<scene_component::USceneComponent>>,
     pub roots: std::collections::BTreeMap<usize, scene_component::USceneComponent>,
     pub settings: AWorldSettings,
     pub map_name: Option<String>,
@@ -245,6 +247,20 @@ impl UWorld {
     /// Keep transient visibility aligned when deleting an actor from a loose scene.
     pub fn remove_actor(&mut self, index: usize) {
         self.actors.remove(index);
+        let roots = self.roots.split_off(&index);
+        self.roots.extend(
+            roots
+                .into_iter()
+                .filter(|(id, _)| *id != index)
+                .map(|(id, value)| (id - 1, value)),
+        );
+        let components = self.instance_components.split_off(&index);
+        self.instance_components.extend(
+            components
+                .into_iter()
+                .filter(|(id, _)| *id != index)
+                .map(|(id, value)| (id - 1, value)),
+        );
         let tail = self.hidden_editor.split_off(&index);
         self.hidden_editor
             .extend(tail.into_iter().filter(|&i| i != index).map(|i| i - 1));

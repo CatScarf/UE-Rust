@@ -4,7 +4,9 @@ mod browser;
 mod layout;
 pub use content_browser::{AssetSort, BrowserAction, BrowserMenu, PathAction};
 pub use layout::{EViewportConfig, Panel};
-pub use property_editor::EDetailCategory;
+#[path = "SActorDetails.rs"]
+mod actor_details;
+pub use property_editor::{EDetailAction, EDetailCategory, EDetailMenu, EPropertySection};
 pub use scene_outliner::EOutlinerColumn;
 #[path = "../../UnrealEd/Private/Subsystems/GridAlignmentSubsystem.rs"]
 mod grid_alignment;
@@ -112,6 +114,7 @@ pub enum Action {
     ScrollBar(Panel),
     SortOutliner(EOutlinerColumn),
     DetailCategory(EDetailCategory),
+    Detail(EDetailAction),
     Mobility(ue_engine::scene_component::EComponentMobility),
     ToggleComponentTree,
     PreserveScaleRatio,
@@ -242,6 +245,7 @@ pub struct SLevelEditor {
     rename_targets: Vec<usize>,
     rename_row: Option<Item>,
     component_tree_collapsed: bool,
+    details_config: property_editor::FDetailsViewConfig,
     detail_expansion: property_editor::FDetailExpansion,
     preserve_scale_ratio: bool,
     pub numeric: slate::SSpinBox,
@@ -326,6 +330,7 @@ impl SLevelEditor {
             rename_targets: Vec::new(),
             rename_row: None,
             component_tree_collapsed: false,
+            details_config: Default::default(),
             detail_expansion: Default::default(),
             preserve_scale_ratio: false,
             transactions: Default::default(),
@@ -957,6 +962,11 @@ impl SLevelEditor {
     ) -> property_editor::SDetailsView<'_, Action> {
         let (active, earlier) = self.detail_selection();
         property_editor::SDetailsView {
+            config: &self.details_config,
+            detail: Action::Detail,
+            children: active
+                .and_then(|i| self.world.instance_components.get(&i))
+                .map_or(&[], Vec::as_slice),
             numeric: self
                 .numeric_target
                 .as_ref()
@@ -1097,6 +1107,7 @@ impl SLevelEditor {
 
     /// Switch from package details to a live actor selection.
     pub fn select_actor(&mut self, actor: Option<usize>) {
+        self.details_config.menu = None;
         self.name_edit.selected = false;
         self.finish_rename(true);
         self.commit_number(false);
@@ -1650,6 +1661,9 @@ impl SLevelEditor {
 
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
+        if key == 27 && self.details_config.menu.take().is_some() {
+            return true;
+        }
         if key == 27 && self.browser.config.popup.is_some() {
             self.execute(Action::Browser(BrowserAction::Dismiss));
             return true;
@@ -2115,6 +2129,9 @@ impl SLevelEditor {
         ) {
             self.set_content_drawer(false);
         }
+        if !matches!(action, Action::Detail(_)) {
+            self.details_config.menu = None;
+        }
         if !matches!(action, Action::Browser(_)) {
             self.browser.config.popup = None;
         }
@@ -2364,6 +2381,7 @@ impl SLevelEditor {
                     self.refilter();
                 }
             }
+            Action::Detail(cmd) => self.detail_action(cmd),
             Action::ToggleComponentTree => {
                 self.component_tree_collapsed = !self.component_tree_collapsed;
                 self.detail_offset = 0;
@@ -3748,6 +3766,7 @@ impl SLevelEditor {
             }
         }
         self.layout.paint(&mut ui, &g);
+        self.detail_popup(&mut ui);
         if self.status_bar.content_open
             && let Some(overlay) = self
                 .status_bar

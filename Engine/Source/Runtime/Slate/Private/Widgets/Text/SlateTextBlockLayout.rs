@@ -35,9 +35,11 @@ impl FSlateTextBlockLayout {
                     remaining[..count]
                         .iter()
                         .rposition(|&end| {
-                            paragraph[..end].ends_with(|ch: char| {
-                                ch.is_whitespace() || matches!(ch, '/' | '\\' | '-')
-                            })
+                            (paragraph[..end].ends_with(char::is_lowercase)
+                                && paragraph[end..].starts_with(char::is_uppercase))
+                                || paragraph[..end].ends_with(|ch: char| {
+                                    ch.is_whitespace() || matches!(ch, '/' | '\\' | '-')
+                                })
                         })
                         .map_or(count, |i| i + 1)
                 };

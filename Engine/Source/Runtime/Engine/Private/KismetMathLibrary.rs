@@ -23,6 +23,23 @@ impl UKismetMathLibrary {
 
     /// Handle arithmetic, split pins and spatial helpers before object-specific functions.
     pub(crate) fn invoke(name: &str, args: &mut [Value]) -> Option<Value> {
+        match (name, &*args) {
+            ("BooleanAND", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a && *b)),
+            ("BooleanOR", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a || *b)),
+            ("Greater_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Bool(a > b));
+            }
+            ("FClamp", [Value::Double(value), Value::Double(lo), Value::Double(hi)]) => {
+                return Some(Value::Double(if value < lo {
+                    *lo
+                } else if value < hi {
+                    *value
+                } else {
+                    *hi
+                }));
+            }
+            _ => {}
+        }
         if let Some(value) = Self::integer(name, args) {
             return Some(value);
         }

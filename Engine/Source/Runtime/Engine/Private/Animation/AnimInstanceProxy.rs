@@ -209,6 +209,11 @@ impl FAnimInstanceProxy {
             .map_err(|e| format!("Player {node}: {e}"))
     }
 
+    /// Report whether the previous state traversal contributed this player.
+    pub(super) fn relevant(&self, node: usize) -> bool {
+        self.contributions.get(node).is_some_and(|v| *v > 0.)
+    }
+
     /// Apply graph inputs to a specific reflected BlendSpace player.
     pub fn set_blend_input(
         &mut self,

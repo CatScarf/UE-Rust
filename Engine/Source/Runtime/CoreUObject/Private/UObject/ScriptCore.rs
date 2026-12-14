@@ -60,6 +60,35 @@ pub trait ScriptObject {
     fn property(&self, name: &str) -> Result<Value, String> {
         Err(format!("Unknown instance property {name}"))
     }
+    /// Assign a native instance field or a reflected path within one of its structures.
+    fn set_property(&mut self, path: &[&str], _value: Value) -> Result<(), String> {
+        Err(format!(
+            "Instance property {} is not writable",
+            path.join(".")
+        ))
+    }
+
+    /// Read a reflected field on an explicit object context.
+    fn property_on(&self, target: &Value, name: &str) -> Result<Value, String> {
+        if *target == Value::SelfObject {
+            return self
+                .property(name)
+                .map_err(|e| format!("Self field {name}: {e}"));
+        }
+        Err(format!("No field {name} on {target:?}"))
+    }
+
+    /// Check a runtime object against the class requested by a Blueprint cast.
+    fn is_a(&self, target: &Value, class: &str) -> Result<bool, String> {
+        match target {
+            Value::Object(0) => Ok(false),
+            Value::ExternalObject(kind, _) => {
+                Ok(kind.eq_ignore_ascii_case(class) || class == "Object")
+            }
+            _ => Err(format!("Missing class metadata for {target:?} as {class}")),
+        }
+    }
+
     /// Resolve an explicit context separately from the current script object.
     fn invoke_on(
         &mut self,
@@ -161,6 +190,27 @@ impl<'p> FFrame<'p> {
             persistent: Default::default(),
             array_defaults,
         })
+    }
+
+    /// Follow the struct context chain of an instance lvalue without evaluating it twice.
+    fn instance_destination<'a>(
+        mut expression: &'a FExpression<'_>,
+    ) -> Result<Option<Vec<&'a str>>, String> {
+        let mut path = Vec::new();
+        loop {
+            match (expression.token, expression.operands.as_slice()) {
+                (0x42, [Operand::Property(p), Operand::Expr(base)]) => {
+                    path.push(p.path.first().ok_or("Empty member destination")?.as_str());
+                    expression = base;
+                }
+                (0x01, [Operand::Property(p)]) => {
+                    path.push(p.path.first().ok_or("Empty instance destination")?.as_str());
+                    path.reverse();
+                    return Ok(Some(path));
+                }
+                _ => return Ok(None),
+            }
+        }
     }
 
     /// Execute statement boundaries with a finite instruction budget and a separate flow stack.
@@ -312,6 +362,17 @@ impl<'p> FFrame<'p> {
             }
             (0x0f, [Property(_), Expr(dst), Expr(src)])
             | (0x14 | 0x5f | 0x60, [Expr(dst), Expr(src)]) => {
+                if let Some(path) = Self::instance_destination(dst)
+                    .map_err(|e| format!("Instance assignment: {e}"))?
+                {
+                    let value = self
+                        .eval(src, object)
+                        .map_err(|e| format!("Evaluate {}: {e}", path.join(".")))?;
+                    object
+                        .set_property(&path, value)
+                        .map_err(|e| format!("Write {}: {e}", path.join(".")))?;
+                    return Ok(Value::Void);
+                }
                 let addr = self
                     .address(dst, object)
                     .map_err(|e| format!("Assignment destination: {e}"))?;
@@ -407,6 +468,12 @@ impl<'p> FFrame<'p> {
                         Err(format!("Null context at {}", e.offset))
                     };
                 }
+                if let (0x01, [Property(p)]) = (body.token, body.operands.as_slice()) {
+                    let field = p.path.first().ok_or("Empty context property")?;
+                    return object
+                        .property_on(&receiver, field)
+                        .map_err(|e| format!("Context property {field}: {e}"));
+                }
                 let name = body
                     .call(self.package)
                     .map_err(|e| format!("Context method: {e}"))?
@@ -441,6 +508,23 @@ impl<'p> FFrame<'p> {
             (0x37, [Bytes(b)]) => Ok(Value::Double(f64::from_le_bytes(
                 (*b).try_into().map_err(|e| format!("Double: {e}"))?,
             ))),
+            (0x2e, [Operand::Object(index), Expr(src)]) => {
+                let class = self
+                    .package
+                    .object(*index)
+                    .map_err(|e| format!("Dynamic cast class: {e}"))?;
+                let value = self
+                    .eval(src, object)
+                    .map_err(|e| format!("Cast input: {e}"))?;
+                if object
+                    .is_a(&value, class)
+                    .map_err(|e| format!("Cast to {class}: {e}"))?
+                {
+                    Ok(value)
+                } else {
+                    Ok(Value::Object(0))
+                }
+            }
             (0x38, [Bytes([kind]), Expr(src)]) => {
                 let v = self
                     .eval(src, object)

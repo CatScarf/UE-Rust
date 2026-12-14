@@ -1,7 +1,12 @@
 use core_uobject::{package::FPackage, property::FPropertyTag};
 use ue_core::archive::FArchive;
+#[path = "ExposedValueHandler.rs"]
+mod access;
+#[path = "AnimInstance.rs"]
+mod animation;
 #[path = "AnimNode_StateMachine.rs"]
 mod state;
+pub use animation::{FAnimMovementSnapshot, UAnimInstance};
 pub use state::{
     FAnimNodeStateMachine, FAnimationTransitionBetweenStates, FBakedAnimationState,
     FBakedAnimationStateMachine, FBakedStateExitTransition,
@@ -195,6 +200,9 @@ impl FAnimGraphNode {
 }
 
 pub struct UAnimBlueprintGeneratedClass {
+    owner: i32,
+    package: String,
+    node_names: Vec<String>,
     pub name: String,
     pub skeleton: String,
     pub nodes: Vec<FAnimGraphNode>,
@@ -242,6 +250,7 @@ impl UAnimBlueprintGeneratedClass {
         let defaults =
             FPropertyTag::read(bytes, pkg, cdo).map_err(|e| format!("Animation defaults: {e}"))?;
         let mut nodes = Vec::new();
+        let mut node_names = Vec::new();
         for tag in defaults {
             let Some(kind) = tag.types.get(1).filter(|k| k.starts_with("AnimNode_")) else {
                 continue;
@@ -249,6 +258,7 @@ impl UAnimBlueprintGeneratedClass {
             let fields =
                 FPropertyTag::fields(&mut FArchive::new(tag.data), &pkg.names, pkg.summary.ue5)
                     .map_err(|e| format!("Node {}: {e}", tag.name))?;
+            node_names.push(tag.name.clone());
             nodes.push(
                 FAnimGraphNode::read(kind, &FFields { pkg, tags: &fields })
                     .map_err(|e| format!("Default {}: {e}", tag.name))?,
@@ -277,6 +287,9 @@ impl UAnimBlueprintGeneratedClass {
         }
         Ok(Self {
             name: blueprint.name.clone(),
+            node_names,
+            owner: id,
+            package: pkg.summary.name.clone(),
             skeleton,
             nodes,
             machines,

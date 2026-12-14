@@ -153,5 +153,6 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/InputCore/Private/{InputCoreTypes,Windows/WindowsPlatformInput}.cpp` | Matching Rust stems under `Runtime/InputCore/` | Dedicated InputCore crate | Maps side-specific Windows virtual keys, modifiers and mouse wheel pulses for `EnhancedInput`. |
 | `Runtime/Engine/Private/PostProcessVolume.cpp` | Matching Rust stem | APostProcessVolume | Loads World Partition post-process volumes and blends exposure/film settings per camera position. |
 | `Runtime/Slate/Public/Widgets/Input/SNumericEntryBox.h` | Matching Rust stem | SNumericEntryBox | Renders Starship colored-axis numeric entry fields with integrated `SSpinBox` editing in Details panels. |
+| `Developer/ToolWidgets/Private/SWidgetDrawer.cpp` | Matching Rust stem under `Developer/ToolWidgets` | SWidgetDrawer | Hosts resizable slide-out Content Browser and Output Log drawers anchored to the editor status bar. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

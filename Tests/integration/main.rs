@@ -108,6 +108,14 @@ fn browser() -> Result<(), String> {
     assert!(restored.max.x < 1280);
     editor.set_window_maximized(false);
     assert_eq!(close(&editor)?, restored);
+    editor.execute(Action::Menu(14));
+    let menu = editor.paint(1280, 720, Default::default());
+    assert!(menu.anchor(Action::PlayLocation(true)).is_some());
+    editor.execute(Action::PlayLocation(true));
+    let start = editor
+        .play_start(1280, 720)
+        .ok_or("Missing viewport start")?;
+    assert_eq!(start.cam_position, editor.view(1280, 720).origin);
     assert_eq!(editor.assets()[0].name, "Map9");
     assert_eq!(editor.selected, None);
     let hit = |e: &SLevelEditor, x, y| {

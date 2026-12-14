@@ -32,24 +32,52 @@ pub struct FLocalPlayer<'a> {
 impl FPlayerAssets {
     /// Resolve the same configured game classes for a play session in a loaded editor map.
     pub fn from_project(project: &Path, world: &UWorld) -> Result<Self, String> {
+        Self::from_project_at(project, world, None)
+            .map_err(|e| format!("Default player start: {e}"))
+    }
+
+    /// Accept the active viewport transform for a play-from-camera session.
+    pub fn from_project_at(
+        project: &Path,
+        world: &UWorld,
+        start: Option<FLevelViewportInfo>,
+    ) -> Result<Self, String> {
         let root = project.parent().ok_or("Missing project directory")?;
         let content = root.join("Content");
         let config = ue_core::config::FConfigFile::read(&root.join("Config/DefaultEngine.ini"))
             .map_err(|e| format!("Game configuration: {e}"))?;
         let game = AGameModeBase::load(&content, &config).map_err(|e| format!("Game mode: {e}"))?;
-        Self::load(&content, &game, world).map_err(|e| format!("Player startup: {e}"))
+        Self::spawn(&content, &game, world, start).map_err(|e| format!("Player startup: {e}"))
     }
     /// Load the selected Blueprint classes and choose an available world partition player start.
     pub fn load(content: &Path, game: &AGameModeBase, world: &UWorld) -> Result<Self, String> {
-        let partition = world.partition.as_ref().ok_or("Missing player partition")?;
-        let start = partition
-            .capsules
-            .first()
-            .ok_or("No PlayerStart in this world")?;
-        let pose = partition
-            .transforms
-            .get(start.owner)
-            .ok_or("Missing PlayerStart transform")?;
+        Self::spawn(content, game, world, None).map_err(|e| format!("Map player start: {e}"))
+    }
+
+    /// Resolve the initial pawn transform before running Blueprint startup.
+    fn spawn(
+        content: &Path,
+        game: &AGameModeBase,
+        world: &UWorld,
+        start: Option<FLevelViewportInfo>,
+    ) -> Result<Self, String> {
+        let (position, rotation) = if let Some(view) = start {
+            (
+                view.cam_position.map(f64::from),
+                view.cam_rotation.map(f64::from),
+            )
+        } else {
+            let partition = world.partition.as_ref().ok_or("Missing player partition")?;
+            let start = partition
+                .capsules
+                .first()
+                .ok_or("No PlayerStart in this world")?;
+            let pose = partition
+                .transforms
+                .get(start.owner)
+                .ok_or("Missing PlayerStart transform")?;
+            (pose.translation, pose.rotation.rotator())
+        };
         let (controller, table, index) = game
             .player_controller_class
             .load(content)
@@ -68,7 +96,7 @@ impl FPlayerAssets {
             .ok_or("No pawn input bindings")?;
         let mut movement = UCharacterMovementComponent::load(&bytes, &package, owner)
             .map_err(|e| format!("Movement: {e}"))?;
-        movement.position = pose.translation;
+        movement.position = position;
         let defaults = package
             .class_defaults(&bytes, owner)
             .map_err(|e| format!("Character defaults: {e}"))?;
@@ -79,7 +107,6 @@ impl FPlayerAssets {
             Some(Value::Float(h)) => f64::from(*h),
             _ => 64.,
         };
-        let rotation = pose.rotation.rotator();
         tracing::info!(class=%game.default_pawn_class.name, mappings=context.mappings.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
         Ok(Self {
             bytes,

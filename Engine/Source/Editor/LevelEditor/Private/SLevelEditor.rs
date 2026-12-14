@@ -158,6 +158,7 @@ pub enum Action {
     New,
     Preview,
     PlayInViewport,
+    PlayLocation(bool),
     Simulate,
     PossessEjectPlayer,
     PausePlaySession,
@@ -241,6 +242,8 @@ pub struct SLevelEditor {
     pub preview: bool,
     pub play_state: EPlaySessionState,
     pub simulating: bool,
+    simulate_last: bool,
+    camera_start: bool,
     saved_editor_camera: Option<Box<Camera>>,
     pub play_camera: Option<ue_engine::FLevelViewportInfo>,
     pub project_file: Option<std::path::PathBuf>,
@@ -320,6 +323,8 @@ impl SLevelEditor {
             preview: false,
             play_state: Default::default(),
             simulating: false,
+            simulate_last: false,
+            camera_start: false,
             saved_editor_camera: None,
             play_camera: None,
             project_file: None,
@@ -448,6 +453,20 @@ impl SLevelEditor {
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
         self.home.load(path, &layers);
+        for file in &layers {
+            if let Some(value) = file
+                .repeated(Self::PLAY_SETTINGS, "LastExecutedPlayModeType")
+                .last()
+            {
+                self.simulate_last = *value == "PlayMode_Simulate";
+            }
+            if let Some(value) = file
+                .repeated(Self::PLAY_SETTINGS, "LastExecutedPlayModeLocation")
+                .last()
+            {
+                self.camera_start = *value == "PlayLocation_CurrentCameraLocation";
+            }
+        }
         self.project_file = Some(path.to_owned());
         self.settings = Some(settings);
         self.grids = grids;
@@ -507,6 +526,8 @@ impl SLevelEditor {
         self.locked_details.clear();
         self.project = Some(name);
         self.project_file = None;
+        self.simulate_last = false;
+        self.camera_start = false;
         self.layout.use_project_frame();
         self.mounts = None;
         self.default_surface = None;
@@ -1478,6 +1499,61 @@ impl SLevelEditor {
                 .map_or(0, |s| s.transactions.unsaved_packages())
     }
 
+    const PLAY_SETTINGS: &'static str = "/Script/UnrealEd.LevelEditorPlaySettings";
+
+    /// Persist only the selected play preference without overwriting other editor settings.
+    fn save_play_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let Some(path) = &self.settings else {
+            return Ok(());
+        };
+        let mut file = ue_core::config::FConfigFile::optional(path)
+            .map_err(|e| format!("Read play preferences: {e}"))?
+            .unwrap_or_default();
+        file.set_string(Self::PLAY_SETTINGS, key, value)
+            .map_err(|e| format!("Set {key}: {e}"))?;
+        file.save_settings(path)
+            .map_err(|e| format!("Save {key}: {e}"))
+    }
+
+    /// Repeat the last selected in-editor play mode.
+    pub fn repeat_play(&self) -> Action {
+        if self.simulate_last {
+            Action::Simulate
+        } else {
+            Action::PlayInViewport
+        }
+    }
+
+    /// Use the active viewport when no map start is available.
+    fn has_player_start(&self) -> bool {
+        self.world
+            .partition
+            .as_ref()
+            .is_some_and(|p| !p.capsules.is_empty())
+    }
+
+    /// Resolve the current editor camera including orbit, focus and panning.
+    pub fn play_start(&self, width: i32, height: i32) -> Option<ue_engine::FLevelViewportInfo> {
+        if !self.camera_start && self.has_player_start() {
+            return None;
+        }
+        let view = self.view(width, height);
+        let [x, y, z] = view.forward;
+        Some(ue_engine::FLevelViewportInfo {
+            cam_position: view.origin,
+            cam_rotation: self.camera.pose.filter(|_| !view.parallel).map_or_else(
+                || {
+                    [
+                        z.clamp(-1., 1.).asin().to_degrees(),
+                        y.atan2(x).to_degrees(),
+                        0.,
+                    ]
+                },
+                |p| p.cam_rotation,
+            ),
+        })
+    }
+
     /// Merge the current scale lock into the latest per-project editor settings.
     fn save_scale_lock(&self) -> Result<(), String> {
         use ue_core::config::FConfigFile;
@@ -2161,6 +2237,20 @@ impl SLevelEditor {
             }
             Action::Dismiss => self.camera.alignment.picking = false,
             Action::Preview => self.preview = !self.preview,
+            Action::PlayLocation(camera) => {
+                if self.play_state == EPlaySessionState::Idle && (camera || self.has_player_start())
+                {
+                    self.camera_start = camera;
+                    let value = if camera {
+                        "PlayLocation_CurrentCameraLocation"
+                    } else {
+                        "PlayLocation_DefaultPlayerStart"
+                    };
+                    if let Err(e) = self.save_play_setting("LastExecutedPlayModeLocation", value) {
+                        self.error = Some(e);
+                    }
+                }
+            }
             Action::PlayInViewport | Action::Simulate => {
                 if self.play_state == EPlaySessionState::Idle
                     && self.project_file.is_some()
@@ -2169,6 +2259,17 @@ impl SLevelEditor {
                     && !self.preview
                 {
                     self.simulating = action == Action::Simulate;
+                    if self.simulate_last != self.simulating {
+                        self.simulate_last = self.simulating;
+                        let value = if self.simulating {
+                            "PlayMode_Simulate"
+                        } else {
+                            "PlayMode_InViewPort"
+                        };
+                        if let Err(e) = self.save_play_setting("LastExecutedPlayModeType", value) {
+                            self.error = Some(e);
+                        }
+                    }
                     self.play_state = EPlaySessionState::Requested;
                 }
             }

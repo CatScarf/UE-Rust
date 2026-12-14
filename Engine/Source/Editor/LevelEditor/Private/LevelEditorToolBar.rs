@@ -330,7 +330,9 @@ impl SLevelEditor {
             slate::EToolBarBlock::Start,
             Some(if self.play_state == super::EPlaySessionState::Playing {
                 Icon::Pause
-            } else if self.simulating {
+            } else if self.simulating
+                || (self.play_state == super::EPlaySessionState::Idle && self.simulate_last)
+            {
                 Icon::PlaySimulate
             } else {
                 Icon::Play
@@ -342,7 +344,7 @@ impl SLevelEditor {
                     Action::ResumePlaySession
                 }
                 super::EPlaySessionState::Idle | super::EPlaySessionState::Requested => {
-                    Action::PlayInViewport
+                    self.repeat_play()
                 }
             }),
             false,
@@ -382,7 +384,7 @@ impl SLevelEditor {
             slate::EToolBarBlock::EndSettings,
             Some(Icon::More),
             "",
-            Some(Action::Menu(14)),
+            (!self.play_state.active()).then_some(Action::Menu(14)),
             false,
             false,
         );
@@ -1252,6 +1254,55 @@ impl SLevelEditor {
                 slate::EMenuPlacement::BelowAnchor
             },
         };
+        if n == 14 {
+            let entry = |key, label, command, kind| SMenuEntryBlock {
+                label: FText::localized("UICommands.PlayWorld", key, label).to_owned(),
+                command,
+                kind,
+                submenu: None,
+            };
+            let modes = vec![
+                entry(
+                    "PlayInViewport",
+                    "Selected Viewport",
+                    Action::PlayInViewport,
+                    Entry::ToggleButton(!self.simulate_last),
+                ),
+                entry(
+                    "Simulate",
+                    "Simulate",
+                    Action::Simulate,
+                    Entry::ToggleButton(self.simulate_last),
+                ),
+            ];
+            let available = self.has_player_start();
+            let mut locations = vec![entry(
+                "PlayInCameraLocation",
+                "Current Camera Location",
+                Action::PlayLocation(true),
+                Entry::RadioButton(self.camera_start || !available),
+            )];
+            if available {
+                locations.push(entry(
+                    "PlayInDefaultPlayerStart",
+                    "Default Player Start",
+                    Action::PlayLocation(false),
+                    Entry::RadioButton(!self.camera_start),
+                ));
+            }
+            let title = FText::localized(
+                "DebuggerCommands",
+                "PlayButtonLocationSection",
+                "Spawn player at...",
+            );
+            SMenuEntryBlock::popup(
+                ui,
+                anchor,
+                Action::Dismiss,
+                &[("", modes), (title, locations)],
+            );
+            return;
+        }
         if n == 31 {
             let ns = "SSceneOutliner";
             let mut hierarchy: Vec<_> = [
@@ -1827,10 +1878,6 @@ impl SLevelEditor {
             ],
             12 => &[
                 ("Platform Information", Action::PlatformInfo),
-                ("Output Log", Action::OutputLog),
-            ],
-            14 => &[
-                ("Keyboard Shortcuts", Action::Shortcuts),
                 ("Output Log", Action::OutputLog),
             ],
             5 => &[],

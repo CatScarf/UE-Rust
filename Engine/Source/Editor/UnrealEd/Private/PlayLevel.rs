@@ -239,7 +239,9 @@ impl EditorWindow {
             .project_file
             .as_deref()
             .ok_or("No active game project")?;
-        let mut assets = FPlayerAssets::from_project(project, &self.editor.world)
+        let bounds = self.canvas.draw.bounds;
+        let start = self.editor.play_start(bounds.width(), bounds.height());
+        let mut assets = FPlayerAssets::from_project_at(project, &self.editor.world, start)
             .map_err(|e| format!("Play {}: {e}", project.display()))?;
         let player = assets.bind().map_err(|e| format!("Play input: {e}"))?;
         let mut session = FPlaySession {

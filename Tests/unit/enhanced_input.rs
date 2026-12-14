@@ -67,5 +67,71 @@ pub fn run() -> Result<(), String> {
     movement.tick_component(&world, &mut character, 1. / 60.);
     assert!(movement.velocity[0] > 0. && movement.position[0] > 0. && character.falling);
     assert_eq!(character.pawn.control_input_vector, [0.; 3]);
+    stairs().map_err(|e| format!("Walk stairs: {e}"))?;
+    Ok(())
+}
+
+/// Walk across a low step and stop at a wall higher than the allowed rise.
+fn stairs() -> Result<(), String> {
+    use ue_engine::{body::UBodySetup, box_elem::FKBoxElem, mesh};
+    let mut world = ue_engine::UWorld::default();
+    let mut components = Vec::new();
+    let rotation = ue_core::transform::FQuat::from_rotator([0.; 3]);
+    let pose = ue_core::transform::FTransform {
+        rotation,
+        translation: [0.; 3],
+        scale: [1.; 3],
+    };
+    for (x, width, height) in [(0., 1000., 0.), (100., 120., 30.), (330., 60., 100.)] {
+        let center = [x, 0., height - 10.];
+        let dimensions = [width, 200., 20.];
+        let body = UBodySetup {
+            hulls: vec![
+                FKBoxElem {
+                    center,
+                    dimensions,
+                    rotation,
+                }
+                .hull(),
+            ],
+        };
+        world.spawn_box(
+            "Step",
+            center.map(|v| v as f32),
+            dimensions.map(|v| v as f32),
+        );
+        components.push(
+            mesh::FStaticMeshInstance::build("Step".into(), &body, pose)
+                .map_err(|e| format!("Build step at {x}: {e}"))?,
+        );
+    }
+    world.geometry = Some(mesh::FStaticMeshScene {
+        mode: mesh::EMeshView::Collision,
+        components,
+        unresolved: Vec::new(),
+    });
+    let mut character = ue_engine::character::ACharacter::default();
+    let mut movement = ue_engine::character_movement::UCharacterMovementComponent::default();
+    movement.position = [-50., 0., movement.half_height + 2.15];
+    let mut peak = 0_f64;
+    for _ in 0..60 {
+        character.pawn.add_movement_input([1., 0., 0.], 1., false);
+        movement.tick_component(&world, &mut character, 1. / 60.);
+        peak = peak.max(movement.position[2]);
+        assert!(
+            !character.falling,
+            "Lost support at {:?}",
+            movement.position
+        );
+    }
+    assert!(
+        (peak - movement.half_height - 32.15).abs() < 0.3,
+        "Peak {peak}"
+    );
+    assert!(
+        (movement.position[0] - 266.).abs() < 0.1,
+        "{:?}",
+        movement.position
+    );
     Ok(())
 }

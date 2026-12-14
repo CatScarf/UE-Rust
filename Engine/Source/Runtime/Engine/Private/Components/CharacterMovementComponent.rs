@@ -20,6 +20,7 @@ pub struct UCharacterMovementComponent {
     pub gravity_z: f64,
     pub terminal_velocity: f64,
     pub walkable_floor_z: f64,
+    pub max_step_height: f64,
     pub jump_max_count: i32,
 }
 
@@ -44,6 +45,7 @@ impl Default for UCharacterMovementComponent {
             gravity_z: -980.,
             terminal_velocity: 4000.,
             walkable_floor_z: 0.71,
+            max_step_height: 45.,
             jump_max_count: 1,
         }
     }
@@ -82,6 +84,7 @@ impl UCharacterMovementComponent {
                     "AirControl" => &mut result.air_control,
                     "JumpZVelocity" => &mut result.jump_z_velocity,
                     "GravityScale" => &mut result.gravity_scale,
+                    "MaxStepHeight" => &mut result.max_step_height,
                     "WalkableFloorZ" => &mut result.walkable_floor_z,
                     _ => continue,
                 };
@@ -173,7 +176,18 @@ impl UCharacterMovementComponent {
     }
 
     /// Query the earliest blocking capsule contact across loaded static mesh components.
-    fn sweep(&self, world: &UWorld, dir: [f64; 3], mut length: f64) -> Option<chaos::FHit> {
+    fn sweep(&self, world: &UWorld, dir: [f64; 3], length: f64) -> Option<chaos::FHit> {
+        self.sweep_at(world, self.position, dir, length)
+    }
+
+    /// Probe a tentative capsule pose without publishing partial movement.
+    fn sweep_at(
+        &self,
+        world: &UWorld,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        mut length: f64,
+    ) -> Option<chaos::FHit> {
         let geometry = world.geometry.as_ref()?;
         let capsule = chaos::FCapsule {
             radius: self.radius,
@@ -189,7 +203,9 @@ impl UCharacterMovementComponent {
                 tree: &shape.tree,
                 faces: &shape.faces,
             };
-            if let Some(hit) = mesh.sweep_geom(capsule, self.position, dir, length) {
+            if let Some(hit) = mesh.sweep_geom(capsule, origin, dir, length)
+                && nearest.is_none_or(|old| hit.precedes(old, dir))
+            {
                 length = hit.distance;
                 nearest = Some(hit);
             }
@@ -197,8 +213,69 @@ impl UCharacterMovementComponent {
         nearest
     }
 
+    const FLOOR_MIN: f64 = 1.9;
+    const FLOOR_MAX: f64 = 2.4;
+    const FLOOR_TARGET: f64 = (Self::FLOOR_MIN + Self::FLOOR_MAX) * 0.5;
+
+    /// Reject glancing contacts along a vertical wall when looking for support.
+    fn walkable(&self, hit: chaos::FHit) -> bool {
+        hit.normal[2] > 1e-5 && hit.impact_normal[2] >= self.walkable_floor_z
+    }
+
+    /// Sweep up, forward and down, committing only a supported step within the height limit.
+    fn step_up(&mut self, world: &UWorld, delta: [f64; 3]) -> bool {
+        let distance = delta[0].hypot(delta[1]);
+        if self.max_step_height <= 0. || distance < 1e-6 {
+            return false;
+        }
+        let down = [0., 0., -1.];
+        let Some(floor) = self
+            .sweep(world, down, Self::FLOOR_MAX)
+            .filter(|h| self.walkable(*h))
+        else {
+            return false;
+        };
+        let height = (self.max_step_height - floor.distance).max(0.);
+        let clearance = self
+            .sweep(world, [0., 0., 1.], height)
+            .map_or(height, |h| h.distance);
+        if clearance < 1e-6 {
+            return false;
+        }
+        let mut trial = self.position;
+        trial[2] += clearance;
+        let forward = [delta[0] / distance, delta[1] / distance, 0.];
+        if self.sweep_at(world, trial, forward, distance).is_some() {
+            return false;
+        }
+        trial[0] += delta[0];
+        trial[1] += delta[1];
+        let Some(landing) = self.sweep_at(
+            world,
+            trial,
+            down,
+            self.max_step_height + 2. * Self::FLOOR_MAX,
+        ) else {
+            return false;
+        };
+        let edge = self.radius * landing.normal[0].hypot(landing.normal[1]);
+        let rise =
+            clearance - landing.distance + floor.distance + self.radius * (1. - landing.normal[2]);
+        if !self.walkable(landing)
+            || edge >= self.radius - 0.15
+            || rise > self.max_step_height + 1e-5
+        {
+            return false;
+        }
+        trial[2] -= landing.distance;
+        let lift = self.sweep_at(world, trial, [0., 0., 1.], Self::FLOOR_TARGET);
+        trial[2] += lift.map_or(Self::FLOOR_TARGET, |h| h.distance);
+        self.position = trial;
+        true
+    }
+
     /// Project residual movement onto the surface and sweep again to stop at corners.
-    fn move_along_floor(&mut self, world: &UWorld, dt: f64) {
+    fn move_along_floor(&mut self, world: &UWorld, dt: f64, grounded: bool) {
         let mut delta = [self.velocity[0] * dt, self.velocity[1] * dt, 0.];
         for _ in 0..3 {
             let length = delta[0].hypot(delta[1]).hypot(delta[2]);
@@ -215,6 +292,9 @@ impl UCharacterMovementComponent {
             let [x, y, z] = hit.normal;
             let remainder = length - travel;
             delta = dir.map(|v| v * remainder);
+            if grounded && z < self.walkable_floor_z && z >= -1e-5 && self.step_up(world, delta) {
+                break;
+            }
             if z >= self.walkable_floor_z {
                 delta[2] = -(delta[0] * x + delta[1] * y) / z;
             } else {
@@ -243,11 +323,20 @@ impl UCharacterMovementComponent {
                 self.velocity[2] = 0.;
                 return;
             }
-        } else if let Some(hit) = self.sweep(world, [0., 0., -1.], 2.4 - delta) {
-            if hit.normal[2] >= self.walkable_floor_z {
+        } else if let Some(hit) = self.sweep(
+            world,
+            [0., 0., -1.],
+            Self::FLOOR_MAX - delta
+                + if character.falling {
+                    0.
+                } else {
+                    self.max_step_height.max(0.)
+                },
+        ) {
+            if self.walkable(hit) {
                 let gap = hit.distance;
-                if !(1.9..=2.4).contains(&gap) {
-                    self.position[2] += (1.9 + 2.4) * 0.5 - gap
+                if !(Self::FLOOR_MIN..=Self::FLOOR_MAX).contains(&gap) {
+                    self.position[2] += Self::FLOOR_TARGET - gap
                 }
                 self.velocity[2] = 0.;
                 character.falling = false;
@@ -297,7 +386,7 @@ impl UCharacterMovementComponent {
             };
             remaining -= time;
             self.calc_velocity(time, input, character.falling);
-            self.move_along_floor(world, time);
+            self.move_along_floor(world, time, !character.falling);
             self.vertical(world, character, time);
         }
     }

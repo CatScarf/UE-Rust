@@ -2,6 +2,28 @@ use crate::{FCapsule, FHit};
 
 type V = [f64; 3];
 
+/// Preserve the triangle face normal separately from the capsule's separation direction.
+fn contact(distance: f64, normal: V, face: [V; 3]) -> FHit {
+    let a = sub(face[1], face[0]);
+    let b = sub(face[2], face[0]);
+    let n = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let length = dot(n, n).sqrt();
+    let impact_normal = if length > 1e-12 {
+        n.map(|v| v / length.copysign(dot(n, normal)))
+    } else {
+        normal
+    };
+    FHit {
+        distance,
+        normal,
+        impact_normal,
+    }
+}
+
 /// Project one query vector on another.
 fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -121,7 +143,7 @@ pub(crate) fn raycast(
     for _ in 0..32 {
         let length = dot(closest, closest).sqrt();
         if length < 1e-10 {
-            return Some(FHit { distance, normal });
+            return Some(contact(distance, normal, face));
         }
         let v = closest.map(|x| x / length);
         let mut corner = face[0];
@@ -165,7 +187,7 @@ pub(crate) fn raycast(
             if dot(normal, dir) >= -1e-8 {
                 return None;
             }
-            return Some(FHit { distance, normal });
+            return Some(contact(distance, normal, face));
         }
         previous = d;
     }

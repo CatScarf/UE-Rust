@@ -13,6 +13,24 @@ pub struct FCapsule {
 pub struct FHit {
     pub distance: f64,
     pub normal: [f64; 3],
+    pub impact_normal: [f64; 3],
+}
+
+impl FHit {
+    /// Prefer the face opposing motion when a sweep touches two sides of a shared edge.
+    pub fn precedes(&self, other: Self, direction: [f64; 3]) -> bool {
+        if (self.distance - other.distance).abs() > 1e-6 {
+            return self.distance < other.distance;
+        }
+        let approach = |hit: Self| {
+            hit.impact_normal
+                .into_iter()
+                .zip(direction)
+                .map(|(n, d)| n * d)
+                .sum::<f64>()
+        };
+        approach(*self) < approach(other)
+    }
 }
 
 pub struct FTriangleMeshImplicitObject<'a> {
@@ -56,7 +74,7 @@ impl FTriangleMeshImplicitObject<'_> {
                 if let Some(face) = self.faces.get(id)
                     && let Some(hit) =
                         gjk::raycast(capsule, origin, dir, limit, face.map(|v| v.map(f64::from)))
-                    && (nearest.is_none() || hit.distance < limit)
+                    && nearest.is_none_or(|old: FHit| hit.precedes(old, dir))
                 {
                     nearest = Some(hit);
                     limit = hit.distance;

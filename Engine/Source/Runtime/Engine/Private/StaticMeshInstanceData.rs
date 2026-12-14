@@ -12,6 +12,43 @@ pub(super) struct FComponentTemplates {
 
 type FResolvedMesh = (String, Vec<Option<String>>);
 impl FComponentTemplates {
+    /// Apply text component archetypes from the generated class up to its native parent.
+    pub(super) fn text(
+        &mut self,
+        component: &crate::text_render::UTextRenderComponent,
+        resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<crate::text_render::FTextProperties, String> {
+        let mut properties = component.properties.clone();
+        let mut visited = std::collections::BTreeSet::new();
+        let mut current = component.blueprint.clone();
+        while let Some(class) = current {
+            if !visited.insert(class.clone()) {
+                return Err(format!("Circular text class {class}"));
+            }
+            let table = self
+                .classes
+                .entry(class.clone())
+                .or_insert_with(|| {
+                    let path = resolve(&class)
+                        .map_err(|e| format!("Find {class}: {e}"))?
+                        .ok_or_else(|| format!("Missing {class}"))?;
+                    instanced_static_mesh::templates(&path)
+                        .map_err(|e| format!("Text class {class}: {e}"))
+                })
+                .as_ref()
+                .map_err(|e| format!("Text defaults: {e}"))?;
+            if let Some(template) = table.text.get(&component.name) {
+                properties.inherit(
+                    template
+                        .as_ref()
+                        .map_err(|e| format!("Text template {}: {e}", component.name))?,
+                );
+            }
+            current = table.parent.clone();
+        }
+        Ok(properties)
+    }
+
     /// Load the owning generated class once and apply instance overrides over its template.
     pub(super) fn resolve(
         &mut self,

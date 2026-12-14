@@ -34,6 +34,7 @@ enum Folded {
 
 #[path = "../Private/Materials/MaterialShared.rs"]
 mod shared;
+pub(crate) use shared::FMaterialTextureData;
 
 #[derive(Default)]
 pub struct FMaterialProgram {
@@ -348,6 +349,7 @@ pub struct FMaterialCompiler<'a> {
     remaining: usize,
     spatial: bool,
     custom: &'a [f32],
+    font: Option<(&'a str, std::sync::Arc<FMaterialTextureData>, [f32; 4])>,
 }
 
 impl<'a> FMaterialCompiler<'a> {
@@ -365,6 +367,7 @@ impl<'a> FMaterialCompiler<'a> {
             remaining: 1024,
             spatial: false,
             custom: &[],
+            font: None,
         }
     }
 
@@ -465,6 +468,29 @@ impl<'a> FMaterialCompiler<'a> {
     ) -> Result<FMaterialProgram, String> {
         let mut compiler = Self::new(instances, resolve);
         compiler.custom = custom;
+        Self::surface(compiler, bytes, package).map_err(|e| format!("Instance surface: {e}"))
+    }
+
+    /// Bind the component tint and the active offline atlas to the original text graph.
+    pub(crate) fn compile_text(
+        bytes: &[u8],
+        package: &FPackage,
+        resolve: &'a Resolve<'a>,
+        font: &'a str,
+        page: std::sync::Arc<FMaterialTextureData>,
+        color: [u8; 4],
+    ) -> Result<FMaterialProgram, String> {
+        let mut compiler = Self::new(&[], resolve);
+        compiler.font = Some((font, page, ue_core::color::FLinearColor::from_bgra(color).0));
+        Self::surface(compiler, bytes, package).map_err(|e| format!("Text surface: {e}"))
+    }
+
+    /// Compile live surface outputs with the primitive's parameter bindings.
+    fn surface(
+        mut compiler: Self,
+        bytes: &[u8],
+        package: &FPackage,
+    ) -> Result<FMaterialProgram, String> {
         compiler.program.blend =
             EBlendMode::read(bytes, package).map_err(|e| format!("Surface policy: {e}"))?;
         let fields = FMaterialInputs::fields(bytes, package)
@@ -992,6 +1018,14 @@ impl<'a> FMaterialCompiler<'a> {
 
     /// Pack four BGRA texels per row for the existing scene upload.
     fn texture(&mut self, path: &str) -> Result<usize, String> {
+        if let Some((name, source, _)) = &self.font
+            && *name == path
+        {
+            return self
+                .program
+                .bind_source(source.clone())
+                .map_err(|e| format!("Bind font: {e}"));
+        }
         if let Some(&index) = self.textures.get(path) {
             return Ok(index);
         }
@@ -1098,6 +1132,9 @@ impl<'a> FMaterialCompiler<'a> {
                 "MaterialFunctionCall"
                     | "TextureSample"
                     | "TextureSampleParameter2D"
+                    | "FontSampleParameter"
+                    | "FontSample"
+                    | "VertexColor"
                     | "VectorParameter"
             )
         {
@@ -1584,6 +1621,27 @@ impl<'a> FMaterialCompiler<'a> {
                     } as f32;
                 }
                 self.push(10, operands)
+            }
+            "VertexColor" if output <= 4 && self.font.is_some() => {
+                let (_, _, value) = self.font.as_ref().ok_or("Missing text tint")?;
+                let [r, g, b, _] = *value;
+                self.push(
+                    0,
+                    if output == 0 {
+                        [r, g, b]
+                    } else {
+                        [value[output - 1]; 3]
+                    },
+                )
+            }
+            "FontSampleParameter" | "FontSample" if output <= 4 => {
+                let (name, _, _) = self.font.as_ref().ok_or("Missing font binding")?;
+                let next = self.textures.len();
+                let index = *self.textures.entry((*name).to_owned()).or_insert(next);
+                let uv = self
+                    .push(12, [1., 1., 0.])
+                    .map_err(|e| format!("Font coordinates: {e}"))?;
+                self.push(11, [uv as f32, output as f32, index as f32])
             }
             "TextureSample" | "TextureSampleParameter2D" if output <= 4 => {
                 let binding = if connected("TextureObject")

@@ -88,6 +88,15 @@ impl UTexture2D {
             .iter()
             .find(|e| e.asset)
             .ok_or("Missing texture asset")?;
+        Self::export_source(bytes, &package, asset).map_err(|e| format!("Texture export: {e}"))
+    }
+
+    /// Decode a texture subobject such as a font page in its owning package.
+    pub fn export_source(
+        bytes: &[u8],
+        package: &FPackage,
+        asset: &core_uobject::resource::FObjectExport,
+    ) -> Result<(FObjectThumbnail, bool), String> {
         if package
             .object(asset.class)
             .map_err(|e| format!("Texture class failed: {e}"))?
@@ -95,7 +104,7 @@ impl UTexture2D {
         {
             return Err("Expected Texture2D asset".into());
         }
-        let tags = FPropertyTag::read(bytes, &package, asset)
+        let tags = FPropertyTag::read(bytes, package, asset)
             .map_err(|e| format!("Texture tags failed: {e}"))?;
         let source = tags
             .iter()
@@ -161,18 +170,11 @@ impl UTexture2D {
             return Err(format!("Unsupported texture dimensions {width}x{height}"));
         }
         let mut compressed = if package.summary.ue5 == 0 {
-            Self::legacy_source(bytes, &package, asset)
+            Self::legacy_source(bytes, package, asset)
                 .map_err(|e| format!("Legacy texture source: {e}"))?
         } else {
-            let sources = FEditorBulkData::local_payloads(bytes, &package)
-                .map_err(|e| format!("Texture source failed: {e}"))?;
-            let [source] = sources.as_slice() else {
-                return Err(format!(
-                    "Expected one texture source, got {}",
-                    sources.len()
-                ));
-            };
-            source
+            FEditorBulkData::texture_payload(bytes, package, asset)
+                .map_err(|e| format!("Texture source failed: {e}"))?
                 .decompress(128 << 20)
                 .map_err(|e| format!("Texture data failed: {e}"))?
         };

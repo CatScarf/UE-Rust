@@ -99,8 +99,10 @@ impl FStaticMeshInstance {
         default_surface: Option<&str>,
         mut load: impl FnMut(&str) -> Result<FMaterialResource, String>,
     ) -> Result<(), String> {
-        self.bind_instance_sections(slots, overrides, default_surface, &[], |path, _| load(path))
-            .map_err(|e| format!("Bind material sections: {e}"))
+        self.bind_instance_sections(slots, overrides, default_surface, &[], |_, path, _| {
+            load(path)
+        })
+        .map_err(|e| format!("Bind material sections: {e}"))
     }
 
     /// Specialize each section against the custom data of its source instance group.
@@ -110,7 +112,7 @@ impl FStaticMeshInstance {
         overrides: &[Option<String>],
         default_surface: Option<&str>,
         custom: &[Vec<f32>],
-        mut load: impl FnMut(&str, &[f32]) -> Result<FMaterialResource, String>,
+        mut load: impl FnMut(usize, &str, &[f32]) -> Result<FMaterialResource, String>,
     ) -> Result<(), String> {
         let mut resolved = slots.to_vec();
         for (slot, replacement) in resolved.iter_mut().zip(overrides) {
@@ -135,6 +137,7 @@ impl FStaticMeshInstance {
                 .or(default_surface);
             let surface = material.map(|path| {
                 load(
+                    polygon_group,
                     path,
                     custom.get(polygon_group).map_or(&[][..], Vec::as_slice),
                 )

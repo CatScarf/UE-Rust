@@ -104,3 +104,43 @@ pub fn run() {
         }
     }
 }
+
+#[test]
+/// Resolve nested ordered fields without reinterpreting braces in user text.
+fn formatted_label() -> Result<(), String> {
+    let mut bytes = vec![0, 0, 0, 0, 10, 0, 0, 0, 0, 2];
+    for value in ["{0}: {1}", "room {1}"] {
+        bytes.extend([2, 0, 0, 0, 255, 1, 0, 0, 0]);
+        bytes.extend(((value.len() + 1) as i32).to_le_bytes());
+        bytes.extend(value.as_bytes());
+        bytes.push(0);
+        if value.starts_with('{') {
+            bytes.extend([2, 0, 0, 0, 4]);
+        }
+    }
+    bytes.push(0);
+    bytes.extend(42i64.to_le_bytes());
+    bytes.push(1);
+    let label = FText::deserialize(&bytes).map_err(|e| format!("Read formatted label: {e}"))?;
+    assert_eq!(label, "ROOM {1}: 42");
+    assert!(FText::deserialize(&bytes[..bytes.len() - 1]).is_err());
+    Ok(())
+}
+
+#[test]
+/// Preserve serialized grouping, sign, rounding and minimum fraction settings.
+fn decimal_label() -> Result<(), String> {
+    let mut bytes = vec![0, 0, 0, 0, 4, 3];
+    bytes.extend(1234.125f64.to_le_bytes());
+    for flag in [1i32, 1, 1] {
+        bytes.extend(flag.to_le_bytes());
+    }
+    bytes.push(0);
+    for n in [1i32, 324, 2, 2, 3] {
+        bytes.extend(n.to_le_bytes());
+    }
+    bytes.extend(b"en\0");
+    let label = FText::deserialize(&bytes).map_err(|e| format!("Read numeric label: {e}"))?;
+    assert_eq!(label, "+1,234.12");
+    Ok(())
+}

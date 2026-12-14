@@ -12,10 +12,15 @@ pub struct FEditorBulkData {
 impl FEditorBulkData {
     /// Decode one non-virtualized payload locator from a versioned editor export.
     pub fn read(ar: &mut FArchive<'_>) -> Result<Self, String> {
+        Self::read_location(ar, false).map_err(|e| format!("Bulk record: {e}"))
+    }
+
+    /// Trailer-backed records omit the inline payload offset.
+    fn read_location(ar: &mut FArchive<'_>, allow_trailer: bool) -> Result<Self, String> {
         let flags = ar
             .i32("bulk flags")
             .map_err(|e| format!("Missing storage flags: {e}"))?;
-        if flags & !0x50 != 0 {
+        if flags & !(if allow_trailer { 0x250 } else { 0x50 }) != 0 {
             return Err(format!("Unsupported editor bulk flags {flags:#x}"));
         }
         let id = ar.guid().map_err(|e| format!("Bulk data ID failed: {e}"))?;
@@ -34,7 +39,11 @@ impl FEditorBulkData {
             usize::try_from(value).map_err(|e| format!("Invalid bulk location {value}: {e}"))
         };
         let raw_size = field(ar).map_err(|e| format!("Editor payload size failed: {e}"))?;
-        let offset = field(ar).map_err(|e| format!("Editor payload offset failed: {e}"))?;
+        let offset = if flags & 0x200 == 0 {
+            field(ar).map_err(|e| format!("Editor payload offset failed: {e}"))?
+        } else {
+            usize::MAX
+        };
         if raw_size > 0 && (id == [0; 4] || content_id == [0; 20]) {
             return Err("Missing nonempty payload identity".into());
         }
@@ -96,7 +105,8 @@ impl FEditorBulkData {
         {
             return Err("Texture source data stripped".into());
         }
-        let meta = Self::read(&mut ar).map_err(|e| format!("Editor record failed: {e}"))?;
+        let meta = Self::read_location(&mut ar, texture)
+            .map_err(|e| format!("Editor record failed: {e}"))?;
         if !texture {
             ar.guid().map_err(|e| format!("Mesh GUID failed: {e}"))?;
             ar.boolean()
@@ -106,6 +116,33 @@ impl FEditorBulkData {
             }
         }
         Ok(meta)
+    }
+
+    /// Select a texture by its serialized content identifier when several pages share a package.
+    pub fn texture_payload<'a>(
+        bytes: &'a [u8],
+        package: &FPackage,
+        item: &FObjectExport,
+    ) -> Result<FCompressedBuffer<'a>, String> {
+        let mut sources =
+            Self::local_payloads(bytes, package).map_err(|e| format!("Texture payloads: {e}"))?;
+        if sources.len() == 1
+            && package
+                .exports
+                .iter()
+                .filter(|e| package.object(e.class) == Ok("Texture2D"))
+                .take(2)
+                .count()
+                == 1
+        {
+            return sources.pop().ok_or_else(|| "Missing texture data".into());
+        }
+        let metadata = Self::export(bytes, package, item, true)
+            .map_err(|e| format!("Page {} metadata: {e}", item.name))?;
+        sources
+            .into_iter()
+            .find(|s| s.hash[..20] == metadata.content_id && s.raw_size == metadata.raw_size)
+            .ok_or_else(|| format!("No matching local payload for {}", item.name))
     }
 
     /// Use the trailer when present and resolve older in-package sources through their exports.

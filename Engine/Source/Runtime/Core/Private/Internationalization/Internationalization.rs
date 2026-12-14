@@ -1,5 +1,7 @@
 #[path = "Culture.rs"]
 mod culture;
+#[path = "FastDecimalFormat.rs"]
+mod decimal;
 #[path = "TextLocalizationResource.rs"]
 mod resource;
 pub use culture::FCulture;

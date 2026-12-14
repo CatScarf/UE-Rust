@@ -270,6 +270,8 @@ impl<'a> FPropertyTag<'a> {
                     | "MaterialInstanceConstant"
                     | "BodySetup"
                     | "Texture2D"
+                    | "Font"
+                    | "TextRenderComponent"
                     | "StaticMesh"
                     | "StaticMeshDescriptionBulkData"
                     | "StaticMeshComponent"

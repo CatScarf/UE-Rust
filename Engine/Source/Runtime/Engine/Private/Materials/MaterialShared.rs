@@ -14,8 +14,23 @@ pub struct FMaterialTextureData {
 impl FMaterialTextureData {
     /// Cache converted source packages only while a material retains their mip chains.
     fn load(bytes: &[u8]) -> Result<Arc<Self>, String> {
-        static CACHE: Mutex<Cache> = Mutex::new(Cache::new());
         let id = *blake3::hash(bytes).as_bytes();
+        Self::load_image(id, || {
+            let (source, srgb) = UTexture2D::source_with_gamma(bytes)
+                .map_err(|e| format!("Read texture source: {e}"))?;
+            let image = image_wrapper::FImage::decode(&source)
+                .map_err(|e| format!("Decode material texture: {e}"))?;
+            Ok((image, srgb))
+        })
+        .map_err(|e| format!("Texture image: {e}"))
+    }
+
+    /// Share converted font pages and ordinary textures across material programs.
+    pub(crate) fn load_image(
+        id: Digest,
+        decode: impl FnOnce() -> Result<(image_wrapper::FImage, bool), String>,
+    ) -> Result<Arc<Self>, String> {
+        static CACHE: Mutex<Cache> = Mutex::new(Cache::new());
         let lock = || {
             CACHE
                 .lock()
@@ -24,11 +39,7 @@ impl FMaterialTextureData {
         if let Some(texture) = lock()?.get(&id).and_then(Weak::upgrade) {
             return Ok(texture);
         }
-        let (source, srgb) = UTexture2D::source_with_gamma(bytes)
-            .map_err(|e| format!("Read texture source: {e}"))?;
-        let image = image_wrapper::FImage::decode(&source)
-            .map_err(|e| format!("Decode material texture: {e}"))?;
-        drop(source);
+        let (image, srgb) = decode().map_err(|e| format!("Decode texture: {e}"))?;
         let mut program = FMaterialProgram::default();
         program
             .append_texture(image.width, image.height, &image.pixels, srgb)
@@ -61,6 +72,15 @@ impl FMaterialProgram {
     pub(super) fn bind_texture(&mut self, bytes: &[u8]) -> Result<usize, String> {
         let source = FMaterialTextureData::load(bytes)
             .map_err(|e| format!("Load material resource: {e}"))?;
+        self.bind_source(source)
+            .map_err(|e| format!("Bind texture: {e}"))
+    }
+
+    /// Assign shared mip data an address in the material texture table.
+    pub(super) fn bind_source(
+        &mut self,
+        source: Arc<FMaterialTextureData>,
+    ) -> Result<usize, String> {
         if let Some((&index, _)) = self
             .sources
             .iter()

@@ -91,6 +91,8 @@ pub mod box_elem;
 pub mod component;
 #[path = "../PhysicsEngine/ConvexElem.rs"]
 pub mod convex;
+#[path = "../../Private/Font.rs"]
+pub mod font;
 #[path = "../../Private/InstancedStaticMesh.rs"]
 pub mod instanced_static_mesh;
 #[path = "../../Private/Level.rs"]
@@ -107,6 +109,8 @@ mod scene;
 pub mod scene_component;
 #[path = "../../Public/ShowFlags.rs"]
 mod show_flags;
+#[path = "../../Private/Components/TextRenderComponent.rs"]
+pub mod text_render;
 pub use show_flags::FEngineShowFlags;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;

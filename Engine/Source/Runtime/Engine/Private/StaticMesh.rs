@@ -604,6 +604,7 @@ impl FStaticMeshScene {
         let mut components = Vec::new();
         let mut unresolved = Vec::new();
         let mut templates = instance_data::FComponentTemplates::default();
+        let mut text_proxy = crate::text_render::FTextRenderSceneProxy::default();
         if let Some(level) = &world.persistent_level {
             unresolved.extend_from_slice(&level.component_errors);
         }
@@ -629,7 +630,14 @@ impl FStaticMeshScene {
             };
             let combined;
             let mut custom_rows = Vec::new();
-            let (name, model, overrides) = if let Some(children) = attached {
+            let labels = world
+                .persistent_level
+                .as_ref()
+                .and_then(|level| level.text.get(&i))
+                .filter(|_| mode == EMeshView::Source);
+            let mut text_materials = BTreeMap::new();
+            let (name, model, overrides) = if attached.is_some() || labels.is_some() {
+                let children = attached.into_iter().flatten();
                 let mut merged = instance_data::FActorMesh::default();
                 if let Some(component) = &root {
                     Self::cache_geometry(
@@ -677,6 +685,37 @@ impl FStaticMeshScene {
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
                     }
                 }
+                for label in labels.into_iter().flatten() {
+                    let batches = templates
+                        .text(label, &resolve)
+                        .and_then(|properties| text_proxy.build(&properties, &resolve));
+                    match batches {
+                        Err(e) => unresolved.push(format!("{}.{}: {e}", a.label, label.name)),
+                        Ok(batches) => {
+                            for batch in batches {
+                                let index = merged.mesh.materials.len();
+                                let slot = FStaticMaterial {
+                                    name: batch.path.clone(),
+                                    imported_name: batch.path.clone(),
+                                    interface: Some(batch.path),
+                                };
+                                merged
+                                    .append(
+                                        &label.name,
+                                        &batch.mesh,
+                                        &[slot],
+                                        &[],
+                                        &[label.relative],
+                                        &[],
+                                    )
+                                    .map_err(|e| format!("Text {}.{}: {e}", a.label, label.name))?;
+                                if merged.mesh.materials.len() > index {
+                                    text_materials.insert(index, batch.resource);
+                                }
+                            }
+                        }
+                    }
+                }
                 if merged.mesh.triangles.is_empty() {
                     continue;
                 }
@@ -711,7 +750,10 @@ impl FStaticMeshScene {
                             &overrides,
                             default_surface,
                             &custom_rows,
-                            |material, custom| {
+                            |group, material, custom| {
+                                if let Some(resource) = text_materials.get(&group) {
+                                    return Ok(resource.clone());
+                                }
                                 materials
                                     .entry((
                                         material.to_owned(),

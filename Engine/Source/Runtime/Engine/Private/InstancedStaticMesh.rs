@@ -104,7 +104,7 @@ impl FLevelMeshComponent {
     }
 
     /// Apply parent component transforms from the actor root down to this mesh.
-    fn attachment(
+    pub(crate) fn attachment(
         bytes: &[u8],
         package: &FPackage,
         item: &FObjectExport,
@@ -259,6 +259,8 @@ impl UInstancedStaticMeshComponent {
 }
 
 pub(crate) struct FBlueprintTemplates {
+    pub text:
+        std::collections::BTreeMap<String, Result<crate::text_render::FTextProperties, String>>,
     pub components: std::collections::BTreeMap<String, Option<UStaticMeshComponent>>,
     pub parent: Option<String>,
 }
@@ -268,6 +270,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
     let package = FPackage::read(&bytes).map_err(|e| format!("Blueprint package: {e}"))?;
     let mut result = std::collections::BTreeMap::new();
+    let mut text = std::collections::BTreeMap::new();
     let mut variables = std::collections::BTreeMap::new();
     for node in &package.exports {
         if package.object(node.class) != Ok("SCS_Node") {
@@ -293,6 +296,20 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
         let class = package
             .object(item.class)
             .map_err(|e| format!("Template class: {e}"))?;
+        if class == "TextRenderComponent" {
+            let fields = FPropertyTag::read(&bytes, &package, item)
+                .map_err(|e| format!("Template {}: {e}", item.name))
+                .and_then(|tags| crate::text_render::FTextProperties::read(&package, &tags));
+            let name = item
+                .name
+                .strip_suffix("_GEN_VARIABLE")
+                .unwrap_or(&item.name);
+            if let Some(variable) = variables.get(&((row + 1) as i32)) {
+                text.insert(variable.clone(), fields.clone());
+            }
+            text.insert(name.to_owned(), fields);
+            continue;
+        }
         if !matches!(
             class,
             "StaticMeshComponent" | "InstancedStaticMeshComponent"
@@ -333,6 +350,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
     }
     Ok(FBlueprintTemplates {
         components: result,
+        text,
         parent,
     })
 }

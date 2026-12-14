@@ -10,6 +10,7 @@ use ue_core::{
 pub struct ULevel {
     pub actor_exports: Vec<i32>,
     pub attached: BTreeMap<usize, Vec<crate::instanced_static_mesh::FLevelMeshComponent>>,
+    pub text: BTreeMap<usize, Vec<crate::text_render::UTextRenderComponent>>,
     pub component_errors: Vec<String>,
     pub meshes: BTreeMap<usize, crate::component::UStaticMeshComponent>,
 }
@@ -106,6 +107,23 @@ impl ULevel {
             let kind = package
                 .object(item.class)
                 .map_err(|e| format!("Owned component {}: {e}", item.name))?;
+            if kind == "TextRenderComponent" {
+                let root = components[owner].index;
+                match crate::text_render::UTextRenderComponent::read(
+                    bytes,
+                    &package,
+                    item,
+                    root == (j + 1) as i32,
+                    root,
+                    result.transforms[owner],
+                ) {
+                    Ok(text) => persistent.text.entry(owner).or_default().push(text),
+                    Err(e) => persistent
+                        .component_errors
+                        .push(format!("{}.{}: {e}", result.actors[owner].label, item.name)),
+                }
+                continue;
+            }
             if !matches!(kind, "StaticMeshComponent" | "InstancedStaticMeshComponent") {
                 continue;
             }

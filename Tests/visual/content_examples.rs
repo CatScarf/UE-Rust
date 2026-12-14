@@ -62,6 +62,8 @@ pub fn run(project: &Path) -> Result<(), String> {
     let mut failures = Vec::new();
     let mut maps = 0;
     let mut actors = 0;
+    let mut label_count = 0;
+    let mut label_errors = std::collections::BTreeMap::new();
     for map in assets.iter().filter(|asset| {
         asset.class == "World"
             && asset
@@ -75,7 +77,21 @@ pub fn run(project: &Path) -> Result<(), String> {
             continue;
         }
         match UWorld::bounds(assets, map) {
-            Ok(Some(world)) => actors += world.actors.len(),
+            Ok(Some(world)) => {
+                actors += world.actors.len();
+                if let Some(level) = world
+                    .partition
+                    .as_ref()
+                    .and_then(|p| p.persistent_level.as_ref())
+                {
+                    label_count += level.text.values().map(Vec::len).sum::<usize>();
+                    for error in &level.component_errors {
+                        if let Some((_, reason)) = error.split_once(": Text ") {
+                            *label_errors.entry(reason.to_owned()).or_insert(0usize) += 1;
+                        }
+                    }
+                }
+            }
             Ok(None) => {}
             Err(error) => failures.push(format!("{}: {error}", map.name)),
         }
@@ -86,6 +102,16 @@ pub fn run(project: &Path) -> Result<(), String> {
         failures.len(),
         start.elapsed()
     );
+    eprintln!(
+        "Text secondary maps components={label_count} errors={:?}",
+        label_errors.iter().take(4).collect::<Vec<_>>()
+    );
+    if !label_errors.is_empty() {
+        return Err(format!(
+            "Unsupported map labels: {:?}",
+            label_errors.first_key_value()
+        ));
+    }
     for failure in failures.iter().take(6) {
         eprintln!("Map failure {failure}");
     }
@@ -124,6 +150,8 @@ pub fn run(project: &Path) -> Result<(), String> {
         return Err("No visible constructed meshes in welcome scene".into());
     }
     let mut materials = std::collections::BTreeMap::new();
+    let mut text_sections = 0;
+    let mut glyphs = 0;
     let mut masked = 0;
     let mut additive = 0;
     use ue_engine::material_compiler::EBlendMode;
@@ -135,6 +163,15 @@ pub fn run(project: &Path) -> Result<(), String> {
             {
                 match program.blend {
                     EBlendMode::Masked { .. } if program.opacity_output.is_some() => {
+                        if path == "/Engine/EngineMaterials/DefaultTextMaterialOpaque"
+                            && !program.textures.is_empty()
+                        {
+                            if text_sections == 0 {
+                                validate_atlas(program)?;
+                            }
+                            text_sections += 1;
+                            glyphs += section.triangles().len() / 2;
+                        }
                         masked += section.triangles().len()
                     }
                     EBlendMode::Additive
@@ -187,6 +224,17 @@ pub fn run(project: &Path) -> Result<(), String> {
         scene.triangles()
     );
     eprintln!("Welcome blend modes masked={masked} additive={additive}");
+    let labels: Vec<_> = level.text.values().flatten().collect();
+    eprintln!(
+        "Text labels={} sections={text_sections} glyphs={glyphs}",
+        labels.len()
+    );
+    if !labels.iter().any(|l| l.text() == Some("'viewmode unlit'"))
+        || text_sections != labels.len()
+        || glyphs == 0
+    {
+        return Err("Missing formatted text or masked font pages in welcome scene".into());
+    }
     if masked == 0 || additive == 0 || emissive == 0 || ready != scene.triangles() {
         return Err("Incomplete welcome material bindings or optical outputs".into());
     }
@@ -380,6 +428,32 @@ fn render_map(
         return Err(format!(
             "Camera update failed to retain resident geometry on {path}"
         ));
+    }
+    Ok(())
+}
+
+/// Check the actual hardware mip data for both sides of the distance field contour.
+fn validate_atlas(program: &ue_engine::material_compiler::FMaterialProgram) -> Result<(), String> {
+    let bindings = program
+        .texture_bindings()
+        .map_err(|e| format!("Font samplers: {e}"))?;
+    let [offset] = bindings.as_slice() else {
+        return Err(format!("Unexpected font bindings {bindings:?}"));
+    };
+    let image = program
+        .texture_resource(*offset)
+        .map_err(|e| format!("Font texture: {e}"))?;
+    let data = image.mips.first().ok_or("No font mip")?;
+    let mut range = [255u8, 0u8];
+    for &[r, g, b, _] in data.as_chunks::<4>().0 {
+        if r != g || g != b {
+            return Err("Expected grayscale distance data".into());
+        }
+        range = [range[0].min(r), range[1].max(r)];
+    }
+    eprintln!("Text atlas {:?} contour={range:?}", image.extent);
+    if image.srgb || range[0] >= 128 || range[1] <= 128 {
+        return Err("Invalid distance field font texture".into());
     }
     Ok(())
 }

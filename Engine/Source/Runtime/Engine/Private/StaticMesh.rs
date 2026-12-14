@@ -352,6 +352,11 @@ impl FStaticMeshInstance {
         self.position_revision
     }
 
+    /// Isolate per-frame component motion from the resident level geometry.
+    pub fn has_component_motion(&self) -> bool {
+        self.motion.is_some()
+    }
+
     /// Refit world-space triangles and picking bounds after a viewport transform.
     pub fn transform(&mut self, old: FTransform, next: FTransform) -> Result<(), String> {
         if self.faces.is_empty() || old.scale.iter().any(|v| v.abs() < 1e-8) {

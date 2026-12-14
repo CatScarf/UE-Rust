@@ -36,6 +36,32 @@ impl FMaterialParameterBinding {
 }
 
 impl FMaterialCompiler<'_> {
+    /// Retain particle RGBA as independent virtual registers through constant folding.
+    pub(super) fn particle_channel(&mut self, output: usize) -> Result<Register, String> {
+        let source = match output {
+            0 => EMaterialParameterSource::Rgb,
+            1..=4 => EMaterialParameterSource::Channel(output - 1),
+            _ => return Err(format!("Invalid ParticleColor output {output}")),
+        };
+        if let Some(slot) = self
+            .program
+            .parameters
+            .iter()
+            .find(|p| p.name == "ParticleColor" && p.source == source)
+        {
+            return Ok(slot.register);
+        }
+        let register = self.program.instructions.len();
+        self.program.instructions.push([0., 1., 1., 1.]);
+        self.program.parameters.push(FMaterialParameterBinding {
+            name: "ParticleColor".into(),
+            source,
+            register,
+            default: [1.; 3],
+        });
+        Ok(register)
+    }
+
     /// Keep parameter nodes independent of equal-valued literals during constant folding.
     pub(super) fn dynamic_input(
         &mut self,
@@ -127,6 +153,22 @@ impl FMaterialProgram {
             }
         }
         Ok(next)
+    }
+
+    /// Apply dynamic particle channels to an existing material permutation.
+    pub fn particle_uniforms(&self, color: [f32; 4]) -> Result<Vec<[f32; 4]>, String> {
+        let mut values = self
+            .uniform_parameters()
+            .map_err(|e| format!("Particle uniform layout: {e}"))?;
+        for (slot, binding) in values.iter_mut().zip(&self.parameters) {
+            if binding.name == "ParticleColor" {
+                let channels = binding
+                    .select(&Value::Vector(color))
+                    .map_err(|e| format!("Particle channel: {e}"))?;
+                slot[..3].copy_from_slice(&channels);
+            }
+        }
+        Ok(values)
     }
 
     /// Pack shader-visible slots in stable register order with HLSL float4 alignment.

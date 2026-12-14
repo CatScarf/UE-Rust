@@ -159,8 +159,6 @@ pub fn run(project: &Path) -> Result<(), String> {
     }
     let (mut game, settings) =
         ue_launch::load_world(project, None).map_err(|e| format!("Launch welcome: {e}"))?;
-    timeline::run(&folder.join("Content"), &mut game)
-        .map_err(|e| format!("Welcome Timeline: {e}"))?;
     camera::run(project, &game).map_err(|e| format!("Welcome Player start: {e}"))?;
     player::run(project, &mut game, &scripts).map_err(|e| format!("Welcome Player: {e}"))?;
     let scene = game.geometry.as_ref().ok_or("No welcome geometry")?;
@@ -279,7 +277,8 @@ pub fn run(project: &Path) -> Result<(), String> {
     if masked == 0 || additive == 0 || emissive == 0 || ready != scene.triangles() {
         return Err("Incomplete welcome material bindings or optical outputs".into());
     }
-    render(&mut game, settings, pose, &scripts).map_err(|e| format!("Draw welcome: {e}"))?;
+    render(&mut game, settings, pose, &scripts, &folder.join("Content"))
+        .map_err(|e| format!("Draw welcome: {e}"))?;
     drop(game);
     let config = ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
         .map_err(|e| format!("Map config: {e}"))?;
@@ -551,6 +550,7 @@ fn render(
     settings: ue_engine::FPostProcessSettings,
     pose: ue_engine::FLevelViewportInfo,
     scripts: &ue_engine::blueprint_generated_class::FLevelScriptBindings,
+    content: &Path,
 ) -> Result<(), String> {
     let shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Welcome shaders: {e}"))?;
@@ -648,6 +648,8 @@ fn render(
     }
     blueprint::render(scripts, world, &mut renderer, pose, settings)
         .map_err(|e| format!("Welcome hardware interaction: {e}"))?;
+    timeline::run(content, world, &mut renderer, settings)
+        .map_err(|e| format!("Welcome Timeline: {e}"))?;
     let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
     view.perspective(pose, 1.);
     view.grid = false;

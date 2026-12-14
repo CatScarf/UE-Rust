@@ -43,6 +43,8 @@ pub struct FRenderTimings {
     pub raster_triangles: usize,
     pub raster_draws: usize,
     pub translucent_triangles: usize,
+    pub particle_triangles: usize,
+    pub dynamic_triangles: usize,
     pub local_lights: usize,
     pub local_light_pairs: usize,
     pub shadow_faces: usize,
@@ -668,6 +670,8 @@ impl FSceneRenderer {
         timings.raster_triangles = 0;
         timings.raster_draws = 0;
         timings.translucent_triangles = 0;
+        timings.particle_triangles = 0;
+        timings.dynamic_triangles = 0;
         timings.deferred = false;
         timings.base_pass_fallback = None;
         timings.local_lights = 0;
@@ -749,9 +753,14 @@ impl FSceneRenderer {
             .is_some_and(|pass| matches!(pass.channel, rhi::EGBufferChannel::Deferred));
         timings.deferred = deferred;
         timings.gbuffer_views = usize::from(base_pass.is_some());
-        timings.gbuffer_vertices = base_pass.as_ref().map_or(0, |p| p.geometry.vertices.len());
+        timings.gbuffer_vertices = base_pass.as_ref().map_or(0, |p| {
+            p.geometry.vertices.len()
+                + p.dynamic_geometry
+                    .as_ref()
+                    .map_or(0, |d| d.geometry.vertices.len())
+        });
         timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| {
-            p.geometry.indices.len() / 3 - timings.translucent_triangles
+            p.geometry.indices.len() / 3 + timings.dynamic_triangles - timings.translucent_triangles
         });
         self.upload.reset();
         let mut layout = rhi::FRHISceneLayout::default();

@@ -14,6 +14,7 @@ pub struct FParticleLight {
 #[derive(Clone)]
 pub struct FMeshParticle {
     pub system: u64,
+    pub render_data: Arc<super::FParticleMeshRenderData>,
     pub mesh: Arc<str>,
     pub material: Arc<str>,
     pub pose: FTransform,
@@ -97,6 +98,7 @@ impl FBaseParticle {
         });
         Ok(FMeshParticle {
             system: request.serial,
+            render_data: instance.render_data.clone(),
             mesh: instance.mesh.clone(),
             material: instance.material.clone(),
             pose,
@@ -108,6 +110,7 @@ impl FBaseParticle {
 }
 
 struct FParticleEmitterInstance {
+    render_data: Arc<super::FParticleMeshRenderData>,
     mesh: Arc<str>,
     material: Arc<str>,
     particles: Vec<FBaseParticle>,
@@ -117,8 +120,9 @@ struct FParticleEmitterInstance {
 
 impl FParticleEmitterInstance {
     /// Retain stable mesh and material handles across updates.
-    fn new(emitter: &UParticleEmitter) -> Self {
+    fn new(emitter: &UParticleEmitter, render_data: &Arc<super::FParticleMeshRenderData>) -> Self {
         Self {
+            render_data: render_data.clone(),
             mesh: emitter.mesh.as_str().into(),
             material: emitter.material.as_str().into(),
             particles: Vec::new(),
@@ -178,7 +182,8 @@ impl UParticleSystemComponent {
         let emitters = template
             .emitters
             .iter()
-            .map(FParticleEmitterInstance::new)
+            .zip(&template.render_data)
+            .map(|(emitter, data)| FParticleEmitterInstance::new(emitter, data))
             .collect();
         Self {
             template,

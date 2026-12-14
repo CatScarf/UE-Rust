@@ -131,6 +131,11 @@ pub struct FRHIGBufferSection {
     pub textures: [Option<std::sync::Arc<FRHIGBufferTexture>>; 2],
 }
 
+pub struct FRHIDynamicGeometry {
+    pub first_section: usize,
+    pub geometry: std::sync::Arc<FRHIIndexedGeometry>,
+}
+
 #[derive(Default, PartialEq)]
 pub struct FRHIIndexedGeometry {
     pub vertices: Vec<FGBufferVertex>,
@@ -177,6 +182,7 @@ pub struct FRHIShadowAtlas {
 }
 
 pub struct FRHIBasePass {
+    pub dynamic_geometry: Option<FRHIDynamicGeometry>,
     pub shadows: FRHIShadowAtlas,
     pub clock: [f32; 2],
     pub sv_position_to_translated_world: [[f32; 4]; 4],

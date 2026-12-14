@@ -1,5 +1,7 @@
 #[path = "MeshDrawCommands.rs"]
 mod mesh_draw_commands;
+#[path = "ParticleRendering.rs"]
+mod particles;
 #[path = "ShadowSetup.rs"]
 mod shadow_setup;
 #[path = "ConvexVolume.rs"]
@@ -239,7 +241,9 @@ pub(super) fn opaque(
     let mut draw_index = 0u32;
     let mut transform = FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]);
     let volume = FConvexVolume::from_projection(transform, view.origin);
-    let mut vertices = mesh_draw_commands::FMeshDrawCommandBuilder::default();
+    let mut resident = mesh_draw_commands::FMeshDrawCommandBuilder::default();
+    let mut transient = mesh_draw_commands::FMeshDrawCommandBuilder::default();
+    let mut moving = Vec::new();
     let mut draws = Vec::new();
     let mut keys = Vec::new();
     for (i, actor) in world.actors.iter().enumerate() {
@@ -318,6 +322,10 @@ pub(super) fn opaque(
                 .as_ref()
                 .is_some_and(|code| code.tangent_space);
             let primitive = first + ordinal as u32 + 1;
+            if deferred && shape.has_component_motion() {
+                moving.push((i, batch, primitive, material, tangent_space, visible));
+                continue;
+            }
             if deferred {
                 keys.push(FDrawKey {
                     mesh: shape.render_id(),
@@ -331,6 +339,8 @@ pub(super) fn opaque(
             draws.push((i, batch, primitive, material, tangent_space, visible));
         }
     }
+    let static_count = draws.len();
+    draws.append(&mut moving);
     let cached = if deferred {
         processor.deferred_stream.take().filter(|s| s.keys == keys)
     } else {
@@ -355,6 +365,8 @@ pub(super) fn opaque(
         lights,
     );
     let mut ranges = Vec::new();
+    let mut first_dynamic = None;
+    let origin = cached.as_ref().map_or(view.origin, |stream| stream.origin);
     for (index, (i, batch, primitive, mut material, tangent_space, visible)) in
         draws.into_iter().enumerate()
     {
@@ -403,7 +415,14 @@ pub(super) fn opaque(
         } else {
             None
         };
-        if let Some(stream) = &cached {
+        let dynamic = index >= static_count;
+        if dynamic {
+            first_dynamic.get_or_insert(sections.len());
+            if caster {
+                shadows.animated = true;
+            }
+        }
+        if !dynamic && let Some(stream) = &cached {
             let command = &stream.ranges[index];
             let (first, count) = command.range();
             if count != 0 {
@@ -435,6 +454,11 @@ pub(super) fn opaque(
         }
         let shape = batch.mesh;
         let inputs = material.inputs;
+        let vertices = if dynamic {
+            &mut transient
+        } else {
+            &mut resident
+        };
         let start = vertices.len();
         let properties = [
             inputs.metallic,
@@ -494,7 +518,7 @@ pub(super) fn opaque(
                 vertices.push(rhi::FGBufferVertex {
                     primitive,
                     coordinates,
-                    position: std::array::from_fn(|axis| position[axis] - view.origin[axis]),
+                    position: std::array::from_fn(|axis| position[axis] - origin[axis]),
                     normal,
                     // A translated normal pass does not consume uniform surface properties.
                     properties: tangent.map_or(properties, |basis| basis[corner]),
@@ -513,7 +537,7 @@ pub(super) fn opaque(
                     &mut shadows,
                     &volumes,
                     &command,
-                    view.origin,
+                    origin,
                     sections.len(),
                     timings,
                 );
@@ -524,13 +548,36 @@ pub(super) fn opaque(
                 translucent_distance,
                 first,
                 count,
-                spans: command.visible(&volume, view.origin, visible),
+                spans: command.visible(&volume, origin, visible),
                 textures: material.textures,
                 pixel_shader: material.pixel_shader,
             });
         }
-        ranges.push(command);
+        if !dynamic {
+            ranges.push(command)
+        }
     }
+    if deferred && !world.mesh_particles.is_empty() {
+        first_dynamic.get_or_insert(sections.len());
+        let mut collector = particles::FMeshParticleCollector {
+            origin,
+            view,
+            vertices: &mut transient,
+            sections: &mut sections,
+            processor,
+            timings,
+        };
+        collector
+            .submit(&world.mesh_particles, draw_index)
+            .map_err(|e| format!("Mesh particle draws: {e}"))?;
+    }
+    let mut dynamic_geometry =
+        first_dynamic
+            .filter(|_| transient.len() != 0)
+            .map(|first_section| rhi::FRHIDynamicGeometry {
+                first_section,
+                geometry: std::sync::Arc::new(transient.finish()),
+            });
     for section in &sections {
         timings.raster_draws += section.spans.len();
         timings.raster_triangles += section
@@ -539,13 +586,13 @@ pub(super) fn opaque(
             .map(|range| range.len() / 3)
             .sum::<usize>();
     }
-    let geometry = if let Some(stream) = cached {
+    let mut geometry = if let Some(stream) = cached {
         stream.rebase(view, &mut transform);
         let vertices = stream.geometry.clone();
         processor.deferred_stream = Some(stream);
         vertices
     } else {
-        let vertices = std::sync::Arc::new(vertices.finish());
+        let vertices = std::sync::Arc::new(resident.finish());
         if deferred {
             processor.deferred_stream = Some(FDeferredStream {
                 keys,
@@ -557,8 +604,14 @@ pub(super) fn opaque(
         vertices
     };
     if geometry.indices.is_empty() {
-        return Ok(None);
+        let Some(dynamic) = dynamic_geometry.take() else {
+            return Ok(None);
+        };
+        geometry = dynamic.geometry;
     }
+    timings.dynamic_triangles = dynamic_geometry
+        .as_ref()
+        .map_or(0, |d| d.geometry.indices.len() / 3);
     if !view.focal.is_finite() || view.focal <= 0. {
         return Err("Invalid perspective focal length".into());
     }
@@ -575,6 +628,7 @@ pub(super) fn opaque(
     inverse[2][3] = transform[3][2].recip();
     timings.shadow_faces += shadows.projections.len();
     Ok(Some(rhi::FRHIBasePass {
+        dynamic_geometry,
         shadows,
         sv_position_to_translated_world: inverse,
         clock,

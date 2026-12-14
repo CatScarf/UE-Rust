@@ -355,6 +355,7 @@ pub struct FMaterialCompiler<'a> {
     textures: BTreeMap<String, usize>,
     remaining: usize,
     dynamic: bool,
+    particle: bool,
     spatial: bool,
     custom: &'a [f32],
     font: Option<(&'a str, std::sync::Arc<FMaterialTextureData>, [f32; 4])>,
@@ -374,6 +375,7 @@ impl<'a> FMaterialCompiler<'a> {
             textures: BTreeMap::new(),
             remaining: 1024,
             dynamic: false,
+            particle: false,
             spatial: false,
             custom: &[],
             font: None,
@@ -454,6 +456,17 @@ impl<'a> FMaterialCompiler<'a> {
             .map_err(|e| format!("Bind vertex expressions: {e}"))?;
         colors.first_person = FFirstPersonMaterial::compile(&scope, &fields, instances, resolve);
         Ok(colors)
+    }
+
+    /// Lower particle color outputs to per-draw constants without specializing shader code.
+    pub fn compile_particle(
+        bytes: &[u8],
+        package: &FPackage,
+        resolve: &'a Resolve<'a>,
+    ) -> Result<FMaterialProgram, String> {
+        let mut compiler = Self::new(&[], resolve);
+        compiler.particle = true;
+        Self::surface(compiler, bytes, package).map_err(|e| format!("Particle mesh material: {e}"))
     }
 
     /// Compile an already decoded material package, resolving only the required dependencies.
@@ -1175,6 +1188,7 @@ impl<'a> FMaterialCompiler<'a> {
                     | "TextureSampleParameter2D"
                     | "FontSampleParameter"
                     | "FontSample"
+                    | "ParticleColor"
                     | "VertexColor"
                     | "VectorParameter"
             )
@@ -1666,6 +1680,9 @@ impl<'a> FMaterialCompiler<'a> {
                 }
                 self.push(10, operands)
             }
+            "ParticleColor" if self.particle && output <= 4 => self
+                .particle_channel(output)
+                .map_err(|e| format!("Particle color: {e}")),
             "VertexColor" if output <= 4 && self.font.is_some() => {
                 let (_, _, value) = self.font.as_ref().ok_or("Missing text tint")?;
                 let [r, g, b, _] = *value;

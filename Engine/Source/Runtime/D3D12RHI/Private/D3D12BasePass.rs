@@ -97,6 +97,7 @@ struct FPassView {
     camera: [f32; 24],
     textures: FSceneTextures,
     stream: std::sync::Arc<FVertexStream>,
+    dynamic: Option<(usize, Arc<FVertexStream>)>,
     sections: Vec<FSection>,
     translucent: Vec<(usize, f32)>,
     rect: [u32; 4],
@@ -105,6 +106,23 @@ struct FPassView {
 }
 
 impl FPassView {
+    /// Select the matching index buffer for opaque, shadow, selection and sorted draws.
+    fn bind_section(&self, list: &ID3D12GraphicsCommandList, index: usize) {
+        if let Some((split, stream)) = &self.dynamic
+            && index >= *split
+        {
+            stream.bind(list)
+        } else {
+            self.stream.bind(list)
+        }
+    }
+    /// Return the first draw using a different index space.
+    fn boundary(&self) -> usize {
+        self.dynamic
+            .as_ref()
+            .map_or(self.sections.len(), |(first, _)| *first)
+    }
+
     /// Test only materials participating in this face, so other lights can retain their depths.
     fn matches_shadow(
         &self,
@@ -279,6 +297,21 @@ impl FBasePass {
             self.uploads.push(upload);
             stream
         };
+        let dynamic = if let Some(extra) = &pass.dynamic_geometry {
+            if !deferred
+                || extra.first_section >= pass.sections.len()
+                || extra.geometry.indices.is_empty()
+            {
+                return Err("Invalid dynamic geometry range".into());
+            }
+            let upload = FGeometryUpload::new(rhi, extra.geometry.clone(), true)
+                .map_err(|e| format!("Create dynamic vertex stream: {e}"))?;
+            let vertex_stream = upload.stream();
+            self.uploads.push(upload);
+            Some((extra.first_section, vertex_stream))
+        } else {
+            None
+        };
         let shadow_materials = if pass.shadows.projections.is_empty() {
             Vec::new()
         } else {
@@ -335,6 +368,7 @@ impl FBasePass {
             .collect();
         translucent.sort_by(|a, b| b.1.total_cmp(&a.1));
         Ok(FPassView {
+            dynamic,
             shadows: pass.shadows.clone(),
             cached_shadows,
             shadow_valid: false,
@@ -485,7 +519,17 @@ impl FBasePass {
     ) -> Result<Vec<FSection>, String> {
         let mut sections = Vec::with_capacity(pass.sections.len());
         let mut cursor = 0;
-        for section in &pass.sections {
+        let mut expected_indices = pass.geometry.indices.len();
+        for (index, section) in pass.sections.iter().enumerate() {
+            if let Some(extra) = &pass.dynamic_geometry
+                && index == extra.first_section
+            {
+                if cursor as usize != expected_indices {
+                    return Err(format!("Static section range ends at {cursor}"));
+                }
+                cursor = 0;
+                expected_indices = extra.geometry.indices.len();
+            }
             if section.first != cursor || section.count == 0 || !section.count.is_multiple_of(3) {
                 return Err(format!("Invalid section at vertex {cursor}"));
             }
@@ -583,7 +627,7 @@ impl FBasePass {
                 textures,
             });
         }
-        if cursor as usize != pass.geometry.indices.len() {
+        if cursor as usize != expected_indices {
             return Err(format!("GBuffer range ends at {cursor}"));
         }
         Ok(sections)
@@ -632,6 +676,9 @@ impl FBasePass {
         };
         let mut cursor = 0;
         while let Some(section) = view.sections.get(cursor) {
+            if cursor == view.boundary() {
+                view.bind_section(list, cursor)
+            }
             if !section.opaque || section.spans.is_empty() {
                 cursor += 1;
                 continue;
@@ -641,7 +688,8 @@ impl FBasePass {
             let complete = section.complete();
             cursor += 1;
             while let Some(next) = view.sections.get(cursor) {
-                if !complete
+                if cursor == view.boundary()
+                    || !complete
                     || !next.opaque
                     || !next.complete()
                     || section
@@ -751,6 +799,7 @@ impl FBasePass {
         self.draw_sections(list, view, 0, &shared.srv, &self.geometry[0]);
         view.textures.bind_translucency(list);
         for &(index, _) in &view.translucent {
+            view.bind_section(list, index);
             let section = &view.sections[index];
             let pso = section
                 .pipeline
@@ -759,8 +808,9 @@ impl FBasePass {
             Self::draw_material(list, view, section, pso, &shared.srv);
         }
         view.textures.bind_selection(list);
-        for section in &view.sections {
+        for (index, section) in view.sections.iter().enumerate() {
             if let Some(pso) = &section.selection {
+                view.bind_section(list, index);
                 Self::draw_material(list, view, section, pso, &shared.srv);
             }
         }
@@ -790,7 +840,13 @@ impl FBasePass {
                 .viewport(list, face.rect)
                 .map_err(|e| format!("Light {} viewport: {e}", face.light))?;
             let camera = Self::shadow_camera(face, &view.camera);
+            let mut dynamic = false;
+            view.stream.bind(list);
             for command in &face.draws {
+                if dynamic != (command.section >= view.boundary()) {
+                    view.bind_section(list, command.section);
+                    dynamic = !dynamic;
+                }
                 let section = view
                     .sections
                     .get(command.section)

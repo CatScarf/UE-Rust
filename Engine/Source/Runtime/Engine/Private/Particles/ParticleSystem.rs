@@ -6,8 +6,11 @@ use ue_core::archive::FArchive;
 mod distribution;
 #[path = "ParticleEmitterInstances.rs"]
 mod instances;
+#[path = "ParticleMeshEmitterInstance.rs"]
+mod mesh;
 #[path = "ParticleModules.rs"]
 mod modules;
+pub use mesh::FParticleMeshRenderData;
 #[path = "FXSystem.rs"]
 mod system;
 pub use instances::{FMeshParticle, FParticleLight};
@@ -124,6 +127,7 @@ impl<'a> FParticlePackage<'a> {
 
 pub struct UParticleSystem {
     emitters: Vec<UParticleEmitter>,
+    render_data: Vec<std::sync::Arc<FParticleMeshRenderData>>,
 }
 
 impl UParticleSystem {
@@ -158,6 +162,17 @@ impl UParticleSystem {
                 emitters.push(emitter)
             }
         }
-        Ok(Self { emitters })
+        let render_data = emitters
+            .iter()
+            .map(|e| {
+                FParticleMeshRenderData::load(content, &e.mesh, &e.material)
+                    .map(std::sync::Arc::new)
+            })
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("Render resources for {path}: {e}"))?;
+        Ok(Self {
+            emitters,
+            render_data,
+        })
     }
 }

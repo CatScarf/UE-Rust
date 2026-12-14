@@ -1025,7 +1025,15 @@ fn external_clear() -> Result<(), String> {
             }
         );
     }
-    eprintln!("ClearCS verified bounded uint writes and untouched neighbors");
+    let mut vectors = [[0u32; 4]; 67];
+    let pattern = [1, 0x80000000, 0x7fc00000, u32::MAX];
+    device
+        .clear_structured_uint4(&mut vectors, 1..66, pattern)
+        .map_err(|e| format!("Vector UAV clear: {e}"))?;
+    assert_eq!(vectors[0], [0; 4]);
+    assert!(vectors[1..66].iter().all(|v| *v == pattern));
+    assert_eq!(vectors[66], [0; 4]);
+    eprintln!("ClearCS verified bounded uint and uint4 writes and untouched neighbors");
     for red in [37_u8, 193] {
         let pixels = device
             .clear_visibility(f32::from(red) / 255., true)

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 pub struct FGlobalShader {
+    pub defines: &'static [&'static str],
     pub source: &'static str,
     pub entry: &'static str,
     pub profile: &'static str,
@@ -13,26 +14,31 @@ impl FGlobalShader {
         [
             Self {
                 source,
+                defines: &[],
                 entry: "MainVS",
                 profile: "vs_6_0",
             },
             Self {
                 source,
+                defines: &[],
                 entry: "MainPS",
                 profile: "ps_6_0",
             },
             Self {
                 source,
+                defines: &[],
                 entry: "TraceScreenProbesCS",
                 profile: "cs_6_0",
             },
             Self {
                 source,
+                defines: &[],
                 entry: "SpatialFilterCS",
                 profile: "cs_6_0",
             },
             Self {
                 source,
+                defines: &[],
                 entry: "MainCS",
                 profile: "cs_6_0",
             },
@@ -43,6 +49,7 @@ impl FGlobalShader {
     pub fn wide_resolve_vertex() -> Self {
         Self {
             source: "/Engine/Private/WideCustomResolveShaders.usf",
+            defines: &[],
             entry: "WideCustomResolveVS",
             profile: "vs_6_0",
         }
@@ -52,8 +59,17 @@ impl FGlobalShader {
     pub fn clear_structured() -> Self {
         Self {
             source: "/Engine/Private/ClearReplacementShaders.usf",
+            defines: &["-DVALUE_TYPE=uint"],
             entry: "ClearCS",
             profile: "cs_6_0",
+        }
+    }
+
+    /// Select four independently writable uint channels per structured element.
+    pub fn clear_structured_uint4() -> Self {
+        Self {
+            defines: &["-DVALUE_TYPE=uint4"],
+            ..Self::clear_structured()
         }
     }
 
@@ -61,6 +77,7 @@ impl FGlobalShader {
     pub fn visibility_clear() -> Self {
         Self {
             source: "/Engine/Private/HairStrands/HairStrandsVisibilityClearPS.usf",
+            defines: &["-DPERMUTATION_OUTPUT_FORMAT=2"],
             entry: "ClearPS",
             profile: "ps_6_0",
         }
@@ -75,7 +92,16 @@ impl FGlobalShader {
 
     /// Isolate shader objects from authored HLSL.
     pub fn output(&self, root: &Path) -> PathBuf {
-        root.join("Intermediate/Shaders/D3D12")
-            .join(format!("{}.dxil", self.entry))
+        let mut key = blake3::Hasher::new();
+        for field in [self.source, self.entry, self.profile]
+            .into_iter()
+            .chain(self.defines.iter().copied())
+        {
+            key.update(&(field.len() as u64).to_le_bytes());
+            key.update(field.as_bytes());
+        }
+        root.join("Intermediate/Shaders/D3D12/Global")
+            .join(key.finalize().to_hex().as_str())
+            .join("Shader.dxil")
     }
 }

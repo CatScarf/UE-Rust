@@ -3,12 +3,13 @@ use std::ops::Range;
 
 pub(super) struct FStructuredClear {
     root: ID3D12RootSignature,
-    pipeline: ID3D12PipelineState,
+    scalar: ID3D12PipelineState,
+    vector: ID3D12PipelineState,
 }
 
 impl FStructuredClear {
-    /// Bind the scalar clear value and two aligned uint4 bounds at b0 with the UAV at u0.
-    pub(super) fn new(device: &ID3D12Device, code: &[u8]) -> Result<Self, String> {
+    /// Bind the clear value and two aligned uint4 bounds at b0 with the UAV at u0.
+    pub(super) fn new(device: &ID3D12Device, stages: &[Vec<u8>; 2]) -> Result<Self, String> {
         let parameters = [
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -51,21 +52,26 @@ impl FStructuredClear {
             device.CreateRootSignature(0, bytes)
         }
         .map_err(|e| format!("Create clear signature: {e}"))?;
-        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: ManuallyDrop::new(Some(root.clone())),
-            CS: D3D12_SHADER_BYTECODE {
-                pShaderBytecode: code.as_ptr().cast(),
-                BytecodeLength: code.len(),
-            },
-            ..Default::default()
+        let create = |code: &[u8]| {
+            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: ManuallyDrop::new(Some(root.clone())),
+                CS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: code.as_ptr().cast(),
+                    BytecodeLength: code.len(),
+                },
+                ..Default::default()
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: The shader bytecode and root are retained until creation completes.
+            let pipeline = unsafe { device.CreateComputePipelineState(&desc) };
+            drop(ManuallyDrop::into_inner(desc.pRootSignature));
+            pipeline
         };
-        #[allow(unsafe_code)]
-        // SAFETY: The shader bytecode and root are retained until creation completes.
-        let pipeline = unsafe { device.CreateComputePipelineState(&desc) };
-        drop(ManuallyDrop::into_inner(desc.pRootSignature));
         Ok(Self {
+            scalar: create(&stages[0]).map_err(|e| format!("Create uint ClearCS pipeline: {e}"))?,
+            vector: create(&stages[1])
+                .map_err(|e| format!("Create uint4 ClearCS pipeline: {e}"))?,
             root,
-            pipeline: pipeline.map_err(|e| format!("Create ClearCS pipeline: {e}"))?,
         })
     }
 
@@ -75,18 +81,22 @@ impl FStructuredClear {
         list: &ID3D12GraphicsCommandList,
         target: &ID3D12Resource,
         range: Range<u32>,
-        value: u32,
+        value: [u32; 4],
+        vector: bool,
     ) {
         let mut start = range.start;
         #[allow(unsafe_code)]
         // SAFETY: The caller validates element bounds and holds the UAV until the queue fence.
         unsafe {
-            list.SetPipelineState(&self.pipeline);
+            list.SetPipelineState(if vector { &self.vector } else { &self.scalar });
             list.SetComputeRootSignature(&self.root);
             list.SetComputeRootUnorderedAccessView(1, target.GetGPUVirtualAddress());
             while start < range.end {
                 let count = (range.end - start).min(65535 * 64);
-                let constants = [value, 0, 0, 0, start, 0, 0, 0, start + count, 0, 0, 0];
+                let mut constants = [0u32; 12];
+                constants[..4].copy_from_slice(&value);
+                constants[4] = start;
+                constants[8] = start + count;
                 list.SetComputeRoot32BitConstants(0, 12, constants.as_ptr().cast(), 0);
                 list.Dispatch(count.div_ceil(64), 1, 1);
                 start += count;
@@ -103,10 +113,33 @@ impl FD3D12DynamicRHI {
         range: Range<u32>,
         value: u32,
     ) -> Result<(), String> {
-        if range.start > range.end || range.end as usize > data.len() {
+        self.clear_elements(data, range, [value, 0, 0, 0], false)
+            .map_err(|e| format!("Clear uint elements: {e}"))
+    }
+
+    /// Clear four-channel structured elements without changing the byte layout.
+    pub fn clear_structured_uint4(
+        &mut self,
+        data: &mut [[u32; 4]],
+        range: Range<u32>,
+        value: [u32; 4],
+    ) -> Result<(), String> {
+        self.clear_elements(data.as_flattened_mut(), range, value, true)
+            .map_err(|e| format!("Clear uint4 elements: {e}"))
+    }
+
+    /// Validate bounds in elements before sharing upload and readback across permutations.
+    fn clear_elements(
+        &mut self,
+        data: &mut [u32],
+        range: Range<u32>,
+        value: [u32; 4],
+        vector: bool,
+    ) -> Result<(), String> {
+        let elements = data.len() / if vector { 4 } else { 1 };
+        if range.start > range.end || range.end as usize > elements {
             return Err(format!(
-                "Invalid clear range {range:?} for {} elements",
-                data.len()
+                "Invalid clear range {range:?} for {elements} elements"
             ));
         }
         if range.is_empty() {
@@ -144,12 +177,7 @@ impl FD3D12DynamicRHI {
                 .map_err(|e| format!("Clear allocator: {e}"))?;
             let list: ID3D12GraphicsCommandList = self
                 .device
-                .CreateCommandList(
-                    0,
-                    D3D12_COMMAND_LIST_TYPE_DIRECT,
-                    &allocator,
-                    &clear.pipeline,
-                )
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, &clear.scalar)
                 .map_err(|e| format!("Clear commands: {e}"))?;
             list.CopyResource(&target, &upload);
             Self::transition(
@@ -158,7 +186,7 @@ impl FD3D12DynamicRHI {
                 D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             );
-            clear.dispatch(&list, &target, range, value);
+            clear.dispatch(&list, &target, range, value, vector);
             Self::transition(
                 &list,
                 &target,

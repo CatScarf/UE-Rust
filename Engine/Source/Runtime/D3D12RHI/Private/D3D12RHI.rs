@@ -161,7 +161,7 @@ impl FD3D12DynamicRHI {
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
         let structured_clear = shaders
             .clear_structured
-            .as_deref()
+            .as_ref()
             .map(|code| uav::FStructuredClear::new(&device, code))
             .transpose()
             .map_err(|e| format!("Structured clear PSO: {e}"))?;

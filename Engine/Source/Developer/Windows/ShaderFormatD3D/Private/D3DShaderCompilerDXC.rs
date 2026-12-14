@@ -216,6 +216,7 @@ pub(super) fn compile(
         "-DCOMPILER_DXC=1",
         "-DSM6_PROFILE=1",
     ];
+    args.extend_from_slice(shader.defines);
     let input = match shader.profile {
         "vs_6_0" => {
             args.push("-DVERTEXSHADER=1");
@@ -223,14 +224,13 @@ pub(super) fn compile(
                 .map_err(|e| format!("Minify standalone vertex entry: {e}"))?
         }
         "ps_6_0" => {
-            args.extend(["-DPIXELSHADER=1", "-DPERMUTATION_OUTPUT_FORMAT=2"]);
+            args.push("-DPIXELSHADER=1");
             source.as_slice()
         }
         "cs_6_0" if shader.source == FGlobalShader::clear_structured().source => {
             args.extend([
                 "-DCOMPUTESHADER=1",
                 "-DRESOURCE_TYPE=4",
-                "-DVALUE_TYPE=uint",
                 "-DENABLE_CLEAR_VALUE=1",
                 "-DENABLE_BOUNDS=1",
                 "-DUSE_WRAPPED_GROUP_COUNT=0",

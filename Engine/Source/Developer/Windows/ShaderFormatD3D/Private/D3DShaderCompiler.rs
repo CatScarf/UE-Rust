@@ -78,6 +78,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
             FGlobalShader::wide_resolve_vertex(),
             FGlobalShader::visibility_clear(),
             FGlobalShader::clear_structured(),
+            FGlobalShader::clear_structured_uint4(),
         ] {
             native::compile(root, mount, &dxc, &compiler_key, &shader)
                 .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;
@@ -133,6 +134,9 @@ fn compile_stage(
     for arg in args {
         key.append(arg.as_bytes());
     }
+    for define in shader.defines {
+        key.append(define.as_bytes());
+    }
     for input in [
         &source, &common, &material, &brdf, &selection, &tonemap, &probes, &filter,
     ] {
@@ -159,6 +163,7 @@ fn compile_stage(
         command.args(["-D", "COMPILED_MATERIAL=1", "-I"]).arg(dir);
     }
     let status = command
+        .args(shader.defines)
         .args(args)
         .arg(output)
         .arg(&source)

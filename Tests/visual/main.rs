@@ -1102,6 +1102,37 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
             frame[center + 2]
         );
     }
+    view.preview_program = Some(std::sync::Arc::new(
+        ue_engine::material_compiler::FMaterialProgram {
+            instructions: vec![
+                [13., 0., 0., 0.],
+                [0., 4600., 4600., 4600.],
+                [7., 0., 1., 0.],
+                [0., 1., 1., 1.],
+                [5., 3., 2., 0.],
+            ],
+            color: 3,
+            roughness_output: Some(4),
+            metallic_output: Some(2),
+            ..Default::default()
+        },
+    ));
+    for (channel, expected) in [
+        (Channel::Roughness, 225),
+        (Channel::Metallic, 137),
+        (Channel::BaseColor, 255),
+    ] {
+        view.buffer = channel;
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Render linked {channel:?}: {e}"))?
+            .ok_or("No property capture")?;
+        let pixel = &frame[center..center + 3];
+        assert!(
+            pixel.iter().all(|v| v.abs_diff(expected) <= 1),
+            "{channel:?} received {pixel:?}"
+        );
+    }
     view.preview_program = None;
     for channel in Channel::CHANNELS {
         view.buffer = channel;

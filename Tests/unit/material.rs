@@ -187,6 +187,9 @@ pub fn graph() {
         "FunctionInput_Scalar",
         "PreviewValue",
         "Vector4",
+        "Roughness",
+        "Metallic",
+        "ScalarMaterialInput",
     ];
     let empty = Table {
         count: 0,
@@ -400,7 +403,7 @@ pub fn graph() {
     bytes[output - 4] = 8;
     for (class, props) in [
         (-7, Vec::new()),
-        (-8, edge(24, 6)),
+        (-8, [edge(24, 6), edge(25, 0)].concat()),
         (-9, [edge(24, 7), edge(25, 7)].concat()),
     ] {
         let offset = bytes.len() as u64;
@@ -439,6 +442,41 @@ pub fn graph() {
         color: 2,
         ..Default::default()
     };
+    let roots = &mut package.exports[1];
+    let original_graph = (roots.offset, roots.size, roots.script.clone());
+    roots.offset = bytes.len() as u64;
+    bytes.push(0);
+    let mut base = [0; 56];
+    base[36] = 1;
+    base[40..44].copy_from_slice(&0.25f32.to_le_bytes());
+    bytes.extend(tag(3, &[(4, 1), (5, 0)], &base));
+    for (field, reference) in [(43, 6), (44, 7)] {
+        let mut pin = [0; 44];
+        pin[0] = reference;
+        bytes.extend(tag(field, &[(4, 1), (45, 0)], &pin));
+    }
+    bytes.extend([0; 8]);
+    roots.size = bytes.len() as u64 - roots.offset;
+    roots.script = 0..roots.size;
+    let Ok(multi) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
+        panic!("Multi-output material failed")
+    };
+    assert_eq!(multi.instructions[multi.color], [0., 0.25, 0., 0.]);
+    assert_eq!(
+        (multi.roughness_output, multi.metallic_output),
+        (Some(1), Some(3))
+    );
+    assert_eq!(multi.output_indices(), Some((2 << 6) | (4 << 13)));
+    let Ok(compiled) = FMaterialShader::translate(&multi) else {
+        panic!("Multi-output translation failed")
+    };
+    assert!(compiled.source().contains("properties.x=saturate(r1"));
+    assert!(compiled.source().contains("properties.y=saturate(r3"));
+    variant.roughness_output = Some(3);
+    assert!(variant.output_indices().is_none());
+    variant.roughness_output = None;
+    let roots = &mut package.exports[1];
+    (roots.offset, roots.size, roots.script) = original_graph;
     variant.instructions[1][1] = 4.;
     assert!(FMaterialShader::translate(&variant).is_ok_and(|s| s == shader));
     variant.instructions[2][1] = 1.;

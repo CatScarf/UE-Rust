@@ -20,6 +20,8 @@ pub struct FMaterialProgram {
     pub roughness: f32,
     pub metallic: f32,
     pub color: Register,
+    pub roughness_output: Option<Register>,
+    pub metallic_output: Option<Register>,
 }
 
 /// Identify shader code independently of uniform values and texture bindings.
@@ -27,12 +29,14 @@ pub struct FMaterialProgram {
 pub struct FMaterialShader {
     expressions: Vec<(u8, [usize; 3])>,
     color: usize,
+    roughness: Option<Register>,
+    metallic: Option<Register>,
 }
 
 impl FMaterialShader {
     /// Validate the instruction graph and preserve only its register dependencies.
     pub fn translate(program: &FMaterialProgram) -> Result<Self, String> {
-        if program.instructions.len() > 64 || program.color >= program.instructions.len() {
+        if program.output_indices().is_none() {
             return Err("Invalid material output register".into());
         }
         let mut expressions = Vec::new();
@@ -65,13 +69,15 @@ impl FMaterialShader {
         Ok(Self {
             expressions,
             color: program.color,
+            roughness: program.roughness_output,
+            metallic: program.metallic_output,
         })
     }
 
     /// Emit named HLSL expressions so DXC can eliminate unused channels and derivatives.
     pub fn source(&self) -> String {
         let mut code = String::from(
-            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords)\n{\n    float3x3 zero=0;\n",
+            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float2 properties)\n{\n    float3x3 zero=0;\n",
         );
         for (i, &(op, inputs)) in self.expressions.iter().enumerate() {
             let mut args = String::new();
@@ -90,12 +96,39 @@ impl FMaterialShader {
             };
             code.push_str(&format!("    float3x3 r{i}=MaterialExpression({op},{params},textures,position,normal,dx,dy,coords{args});\n"));
         }
+        for (channel, output) in [("x", self.roughness), ("y", self.metallic)] {
+            if let Some(register) = output {
+                code.push_str(&format!(
+                    "    properties.{channel}=saturate(r{register}[0].x);\n"
+                ));
+            }
+        }
         code.push_str(&format!("    return r{}[0];\n}}\n", self.color));
         code
     }
 }
 
 impl FMaterialProgram {
+    /// Pack base color and two optional one-based property registers into twenty exact bits.
+    pub fn output_indices(&self) -> Option<u32> {
+        let count = self.instructions.len();
+        if count > 64
+            || self.color >= count
+            || [self.roughness_output, self.metallic_output]
+                .into_iter()
+                .flatten()
+                .any(|r| r >= count)
+        {
+            return None;
+        }
+        let index = |slot: Option<usize>| slot.map_or(0, |r| r as u32 + 1);
+        Some(
+            self.color as u32
+                | (index(self.roughness_output) << 6)
+                | (index(self.metallic_output) << 13),
+        )
+    }
+
     /// Append tightly packed mip levels with a dimensions and gamma header per level.
     pub fn append_texture(
         &mut self,
@@ -210,24 +243,28 @@ impl<'a> FMaterialCompiler<'a> {
             .map_err(|e| format!("{key} failed: {e}"))?;
             if key == "BaseColor" {
                 color = Some(
-                    compiler
-                        .emit(&scope, pin, 0)
-                        .map_err(|e| format!("Base color failed: {e}"))?,
+                    match pin.constant {
+                        Some(Value::Vector([r, g, b, _])) => compiler.push(0, [r, g, b]),
+                        _ => compiler.emit(&scope, pin, 0),
+                    }
+                    .map_err(|e| format!("Base color failed: {e}"))?,
                 );
-            } else if let Some(value) = pin
-                .routed(bytes, package, compiler.instances)
-                .map_err(|e| format!("{key} route failed: {e}"))?
-                .evaluate(bytes, package, compiler.instances)
-                .map_err(|e| format!("{key} failed: {e}"))?
-            {
-                let Value::Scalar(n) = value else {
-                    return Err(format!("Expected scalar {key}"));
-                };
-                if key == "Roughness" {
-                    compiler.program.roughness = n;
-                } else {
-                    compiler.program.metallic = n;
-                }
+                continue;
+            }
+            if pin.expression == 0 && pin.constant.is_none() {
+                continue;
+            }
+            let register = match pin.constant {
+                Some(Value::Scalar(value)) => compiler.push(0, [value; 3]),
+                _ => compiler.emit(&scope, pin, 0),
+            }
+            .map_err(|e| format!("{key} failed: {e}"))?;
+            let row = compiler.program.instructions[register];
+            match (key, row[0] == 0.) {
+                ("Roughness", true) => compiler.program.roughness = row[1],
+                ("Roughness", false) => compiler.program.roughness_output = Some(register),
+                (_, true) => compiler.program.metallic = row[1],
+                (_, false) => compiler.program.metallic_output = Some(register),
             }
         }
         compiler.program.color = color.ok_or("Missing base color")?;
@@ -277,11 +314,17 @@ impl<'a> FMaterialCompiler<'a> {
         }
     }
 
-    /// Keep only instructions reachable from base color and load live texture sources once.
+    /// Keep only instructions reachable from material outputs and load live texture sources once.
     fn finish(mut self) -> Result<FMaterialProgram, String> {
         let code = std::mem::take(&mut self.program.instructions);
         let mut live = vec![false; code.len()];
         live[self.program.color] = true;
+        for r in [self.program.roughness_output, self.program.metallic_output]
+            .into_iter()
+            .flatten()
+        {
+            live[r] = true;
+        }
         for (index, row) in code.iter().enumerate().rev() {
             if live[index] {
                 for &operand in &row[1..1 + Self::arity(row[0])] {
@@ -317,6 +360,8 @@ impl<'a> FMaterialCompiler<'a> {
             self.program.instructions.push(row);
         }
         self.program.color = registers[self.program.color];
+        self.program.roughness_output = self.program.roughness_output.map(|r| registers[r]);
+        self.program.metallic_output = self.program.metallic_output.map(|r| registers[r]);
         Ok(self.program)
     }
 
@@ -576,6 +621,14 @@ impl<'a> FMaterialCompiler<'a> {
             this.emit(scope, next, depth)
                 .map_err(|e| format!("{kind}.{key} failed: {e}"))
         };
+        let connected = |key: &str| -> Result<bool, String> {
+            let Some(tag) = tags.iter().find(|tag| tag.name == key) else {
+                return Ok(false);
+            };
+            Pin::link(tag.data)
+                .map(|v| v.expression != 0)
+                .map_err(|e| format!("Read {kind}.{key}: {e}"))
+        };
         let scalar = |key: &str, default: f32| -> Result<f32, String> {
             let Some(tag) = tags.iter().find(|f| f.name == key) else {
                 return Ok(default);
@@ -682,7 +735,7 @@ impl<'a> FMaterialCompiler<'a> {
             "Add" | "Subtract" | "Multiply" | "Divide" => {
                 let mut operands = [0.; 3];
                 for (i, key) in ["A", "B"].into_iter().enumerate() {
-                    operands[i] = if tags.iter().any(|t| t.name == key) {
+                    operands[i] = if connected(key).map_err(|e| format!("Check operand: {e}"))? {
                         input(self, key).map_err(|e| format!("Arithmetic operand failed: {e}"))?
                     } else {
                         let defaults = match kind {
@@ -731,7 +784,7 @@ impl<'a> FMaterialCompiler<'a> {
             "LinearInterpolate" => {
                 let mut operands = [0.; 3];
                 for (i, key) in ["A", "B", "Alpha"].into_iter().enumerate() {
-                    operands[i] = if tags.iter().any(|p| p.name == key) {
+                    operands[i] = if connected(key).map_err(|e| format!("Check operand: {e}"))? {
                         input(self, key).map_err(|e| format!("Interpolation failed: {e}"))?
                     } else {
                         let n = scalar(&format!("Const{key}"), [0., 1., 0.5][i])

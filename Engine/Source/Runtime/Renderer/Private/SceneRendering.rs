@@ -335,9 +335,9 @@ impl FSceneRenderer {
         bins.upload(data);
         for (start, program) in ordered {
             let count = program.instructions.len();
-            if count > 64 || program.color >= count {
-                return Err("Invalid material register count".into());
-            }
+            let outputs = program
+                .output_indices()
+                .ok_or("Invalid material output registers")?;
             let compiled = if let Some(shader) = material {
                 FMaterialShader::translate(program)
                     .map_err(|e| format!("Match scene material: {e}"))?
@@ -346,11 +346,7 @@ impl FSceneRenderer {
                 false
             };
             data.push(
-                [
-                    count as f32,
-                    program.color as f32,
-                    (start + 1 + count) as f32,
-                ],
+                [count as f32, outputs as f32, (start + 1 + count) as f32],
                 f32::from(compiled),
             );
             for &[a, b, c, d] in program.instructions.iter().chain(&program.textures) {

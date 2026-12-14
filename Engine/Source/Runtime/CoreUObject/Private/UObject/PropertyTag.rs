@@ -243,6 +243,20 @@ impl<'a> FPropertyTag<'a> {
             .map_err(|e| format!("{} index failed: {e}", self.name))
     }
 
+    /// Identify export classes with a verified leading tag stream before script offsets.
+    pub fn legacy_export(class: &str) -> bool {
+        class.starts_with("MaterialExpression")
+            || matches!(
+                class,
+                "Material"
+                    | "MaterialEditorOnlyData"
+                    | "BodySetup"
+                    | "Texture2D"
+                    | "StaticMesh"
+                    | "StaticMeshDescriptionBulkData"
+            )
+    }
+
     /// Resolve a tagged export within a standalone versioned editor package.
     pub fn read(
         bytes: &'a [u8],
@@ -257,17 +271,7 @@ impl<'a> FPropertyTag<'a> {
             let class = package
                 .object(export.class)
                 .map_err(|e| format!("Legacy class failed: {e}"))?;
-            if !class.starts_with("MaterialExpression")
-                && !matches!(
-                    class,
-                    "Material"
-                        | "MaterialEditorOnlyData"
-                        | "BodySetup"
-                        | "Texture2D"
-                        | "StaticMesh"
-                        | "StaticMeshDescriptionBulkData"
-                )
-            {
+            if !Self::legacy_export(class) {
                 return Err(format!("No script range for {class} at version {version}"));
             }
             let end = export

@@ -74,8 +74,9 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
     if(!any(illumination))return 0;
     uint program=(uint)Scene[hit+4].y;
     float3 base=Scene[hit+3].rgb;
-    if(program!=0)base=MaterialColor(program,p,n,uv);
-    return illumination*saturate(base)*(1-saturate(Scene[hit+4].x))/3.14159265;
+    float2 properties=float2(Scene[hit+3].w,Scene[hit+4].x);
+    if(program!=0)base=MaterialColor(program,p,n,uv,properties);
+    return illumination*saturate(base)*(1-saturate(properties.y))/3.14159265;
 }
 
 // Map square texels to equal solid angles using the folded octahedron.

@@ -28,15 +28,27 @@ fn material(path: &Path) -> crate::Outcome<()> {
     let surface = graph
         .surface
         .map_err(|e| format!("Compile material: {e}"))?;
+    let binding = |value: f32, output: Option<usize>| {
+        output.map_or_else(|| value.to_string(), |i| format!("r{i}"))
+    };
+    let program = surface.program.as_deref();
     eprintln!(
         "Roughness {} Metallic {} Sky terms {}",
-        surface.inputs.roughness, surface.inputs.metallic, surface.sky_terms
+        binding(
+            surface.inputs.roughness,
+            program.and_then(|p| p.roughness_output)
+        ),
+        binding(
+            surface.inputs.metallic,
+            program.and_then(|p| p.metallic_output)
+        ),
+        surface.sky_terms
     );
     if let Some(program) = surface.program {
         let shader = ue_engine::material_compiler::FMaterialShader::translate(&program)
             .map_err(|e| format!("Translate material expressions: {e}"))?;
         eprintln!(
-            "Base color: {} instructions, {} texture bytes, {} HLSL bytes",
+            "Material: {} instructions, {} texture bytes, {} HLSL bytes",
             program.instructions.len(),
             std::mem::size_of_val(program.textures.as_slice()),
             shader.source().len()
@@ -402,13 +414,7 @@ fn properties(path: &Path) -> crate::Outcome<()> {
             .object(export.class)
             .map_err(|e| format!("Class of {} failed: {e}", export.name))?;
         eprintln!("{} {} script {:?}", class, export.name, export.script);
-        if package.summary.ue5 < 1010
-            && !class.starts_with("MaterialExpression")
-            && !matches!(
-                class,
-                "BodySetup" | "Texture2D" | "StaticMesh" | "StaticMeshDescriptionBulkData"
-            )
-        {
+        if package.summary.ue5 < 1010 && !FPropertyTag::legacy_export(class) {
             eprintln!("  No recorded script range");
             continue;
         }

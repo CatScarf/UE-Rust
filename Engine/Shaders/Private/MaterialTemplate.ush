@@ -15,7 +15,10 @@ float3 MaterialPreview(float2 offset,float2 halfSize,float4 surface,float4 illum
     if(program!=0)
     {
         float2 uv=float2(atan2(normal.z,normal.x)*0.159154943,acos(clamp(normal.y,-1,1))*0.318309886);
-        surface.rgb=MaterialColor(program,normal*100.0,normal,uv);
+        float2 properties=float2(surface.w,illumination.w);
+        surface.rgb=MaterialColor(program,normal*100.0,normal,uv,properties);
+        surface.w=properties.x;
+        illumination.w=properties.y;
     }
     float3 linearColor=ShadeSurface(normal,float3(0,0,1),illumination.xyz,saturate(surface.rgb),surface.w,saturate(illumination.w),1.0);
     return LinearToDisplay(linearColor);

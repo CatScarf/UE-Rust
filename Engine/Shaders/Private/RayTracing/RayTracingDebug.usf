@@ -1,6 +1,6 @@
 #include "RayTracingCommon.ush"
 #include "../PostProcessSelectionOutline.usf"
-float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv);
+float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv,inout float2 properties);
 #include "../MaterialTemplate.ush"
 
 // Unpack a wrapped source pixel from the material texture rows.
@@ -109,12 +109,12 @@ float3x3 MaterialExpression(uint op,float4 code,uint textures,float3 position,fl
 #endif
 
 // Propagate position derivatives through material arithmetic before sampling textures.
-float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords)
+float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float2 properties)
 {
     uint3 header=(uint3)Scene[base].xyz;
 #ifdef COMPILED_MATERIAL
     [branch] if(Scene[base].w!=0)
-        return CompiledMaterial(base,header.z,position,normal,dx,dy,coords);
+        return CompiledMaterial(base,header.z,position,normal,dx,dy,coords,properties);
 #endif
     float3x3 values[64];
     [loop] for(uint i=0;i<header.x;i++)
@@ -128,13 +128,17 @@ float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float
         if(op==10)t=values[args.z];
         values[i]=MaterialExpression(op,code,header.z,position,normal,dx,dy,coords,a,b,t);
     }
-    return values[header.y][0];
+    uint roughness=(header.y>>6)&127;
+    uint metallic=header.y>>13;
+    if(roughness!=0)properties.x=saturate(values[roughness-1][0].x);
+    if(metallic!=0)properties.y=saturate(values[metallic-1][0].x);
+    return values[header.y&63][0];
 }
 
 // Evaluate a point sample without a projected pixel footprint.
-float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv)
+float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv,inout float2 properties)
 {
-    return MaterialColorGrad(base,position,normal,0,0,float3x2(uv,0,0,0,0));
+    return MaterialColorGrad(base,position,normal,0,0,float3x2(uv,0,0,0,0),properties);
 }
 
 // Expand the bound vertex-factory constants into clip space.
@@ -312,7 +316,8 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     float4 surface=Scene[hit+3];
     uint program=(uint)Scene[hit+4].y;
     uint channel=(uint)Scene[hit+4].z;
-    if(program!=0 && (mode==2 || mode==3 || (mode==12 && channel==5)))
+    float2 properties=float2(surface.w,Scene[hit+4].x);
+    if(program!=0 && (mode==2 || mode==3 || (mode==12 && (channel==5 || channel==7 || channel==11))))
     {
         float distanceScale=parallel ? 1 : depth*dot(ray,Scene[3].xyz);
         float2 scale=sampleSize*distanceScale/focal;
@@ -344,14 +349,15 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
             coords[1]=dot(dualU,dx)*du+dot(dualV,dx)*dv;
             coords[2]=dot(dualU,dy)*du+dot(dualV,dy)*dv;
         }
-        surface.rgb=MaterialColorGrad(program,p,normal,dx,dy,coords);
+        surface.rgb=MaterialColorGrad(program,p,normal,dx,dy,coords,properties);
+        surface.w=properties.x;
     }
     if(material) albedo=LinearToDisplay(surface.rgb);
     if(mode==12)
     {
         float3 buffer=normal*0.5+0.5;
         if(channel==5) buffer=albedo;
-        if(channel==7) buffer=LinearToDisplay(Scene[hit+4].xxx);
+        if(channel==7) buffer=LinearToDisplay(properties.yyy);
         if(channel==11) buffer=LinearToDisplay(surface.www);
         return lerp(buffer,ink,outline);
     }
@@ -361,7 +367,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     {
         float3 base=material && mode==3 ? saturate(surface.rgb) : pow(saturate(albedo),2.2);
         float roughness=material && mode==3 ? surface.w : 1;
-        float metallic=material && mode==3 ? saturate(Scene[hit+4].x) : 0;
+        float metallic=material && mode==3 ? saturate(properties.y) : 0;
         float3 color=0;
         if(hasSkyLight) color=base*(1-metallic)*SkyDiffuse(film-9,normal);
         else color=base*float3(0.16,0.19,0.23)*(0.75+0.25*normal.z);
@@ -420,7 +426,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     float3 shaded=albedo*sqrt(ambient+float3(0.92,0.85,0.75)*saturate(dot(normal,light))*visibility);
     if(material && mode==3)
     {
-        float3 radiance=ShadeSurface(normal,-ray,light,saturate(surface.rgb),surface.w,saturate(Scene[hit+4].x),visibility);
+        float3 radiance=ShadeSurface(normal,-ray,light,saturate(surface.rgb),surface.w,saturate(properties.y),visibility);
         shaded=LinearToDisplay(radiance*occlusion);
     }
     return lerp(shaded,ink,outline);

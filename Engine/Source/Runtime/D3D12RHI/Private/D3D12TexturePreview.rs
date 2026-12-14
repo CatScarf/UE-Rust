@@ -2,10 +2,10 @@ use super::simple::FSimpleElementBuffers;
 use super::*;
 use rhi::FRHITexturePreview;
 
-struct FResidentImage {
+pub(super) struct FResidentImage {
     _texture: FD3D12Texture,
-    srv: ID3D12DescriptorHeap,
-    bytes: std::sync::Weak<[u8]>,
+    pub(super) srv: ID3D12DescriptorHeap,
+    bytes: Option<std::sync::Weak<[u8]>>,
     extent: [u32; 2],
 }
 
@@ -27,8 +27,33 @@ pub(super) struct FTexturePreview {
 impl FResidentImage {
     /// Keep the descriptor heap alive for exactly as long as its underlying resource.
     fn new(rhi: &mut FD3D12DynamicRHI, image: &FRHITexturePreview) -> Result<Self, String> {
+        Self::upload(
+            rhi,
+            image.extent,
+            &[&image.rgba],
+            Some(std::sync::Arc::downgrade(&image.rgba)),
+        )
+        .map_err(|e| format!("Resident preview: {e}"))
+    }
+
+    /// Upload every mip of a retained material image through the same typed SRV path.
+    pub(super) fn material(
+        rhi: &mut FD3D12DynamicRHI,
+        image: &rhi::FRHIMeshTexture,
+    ) -> Result<Self, String> {
+        let mips: Vec<_> = image.levels.iter().map(Vec::as_slice).collect();
+        Self::upload(rhi, image.extent, &mips, None).map_err(|e| format!("Material mip chain: {e}"))
+    }
+
+    /// Create a typed shader resource view and keep its upload alive through draw completion.
+    fn upload(
+        rhi: &mut FD3D12DynamicRHI,
+        extent: [u32; 2],
+        mips: &[&[u8]],
+        bytes: Option<std::sync::Weak<[u8]>>,
+    ) -> Result<Self, String> {
         let texture = rhi
-            .create_texture_2d(image.extent, &[&image.rgba])
+            .create_texture_2d(extent, mips)
             .map_err(|e| format!("Upload preview: {e}"))?;
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -53,14 +78,18 @@ impl FResidentImage {
         Ok(Self {
             _texture: texture,
             srv,
-            bytes: std::sync::Arc::downgrade(&image.rgba),
-            extent: image.extent,
+            bytes,
+            extent,
         })
     }
 
     /// Identify a decoded image independently of its layout or selected color channel.
     fn matches(&self, image: &FRHITexturePreview) -> bool {
-        self.extent == image.extent && self.bytes.ptr_eq(&std::sync::Arc::downgrade(&image.rgba))
+        self.extent == image.extent
+            && self
+                .bytes
+                .as_ref()
+                .is_some_and(|b| b.ptr_eq(&std::sync::Arc::downgrade(&image.rgba)))
     }
 }
 
@@ -118,11 +147,12 @@ impl FTexturePreview {
     ) -> Result<(), String> {
         self.pending = None;
         let Some(image) = request else {
-            if self
-                .resident
-                .as_ref()
-                .is_some_and(|resource| resource.bytes.strong_count() == 0)
-            {
+            if self.resident.as_ref().is_some_and(|resource| {
+                resource
+                    .bytes
+                    .as_ref()
+                    .is_none_or(|bytes| bytes.strong_count() == 0)
+            }) {
                 self.resident = None;
             }
             return Ok(());

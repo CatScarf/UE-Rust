@@ -31,12 +31,38 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
         indices: indices[..6].into(),
         transform: std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1. } else { 0. })),
     };
-    for (enabled, occluded) in [(true, false), (true, true), (true, true), (false, false)] {
+    let sections: std::sync::Arc<[_]> = [73u8, 153, 219]
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let pixel = [value, value, value, 255];
+            rhi::FRHIMeshSection {
+                first: [0, 3, 6][i],
+                count: if i == 2 { 6 } else { 3 },
+                texture: Some(std::sync::Arc::new(rhi::FRHIMeshTexture {
+                    extent: [2, 2],
+                    levels: vec![pixel.repeat(4), pixel.to_vec()],
+                })),
+            }
+        })
+        .collect();
+    for (enabled, occluded, textured) in [
+        (true, false, false),
+        (true, false, true),
+        (true, true, true),
+        (true, true, true),
+        (false, false, false),
+    ] {
         let mut list = FSlateWindowElementList::new(32, 24);
         list.fill(list.bounds, 0x181818);
         list.fill(Rect::new(4, 4, 28, 20), 0x303030);
         list.fill(Rect::new(16, 8, 30, 14), 0x909090);
         let request = enabled.then(|| FRHIMeshPreview {
+            sections: if textured {
+                sections.clone()
+            } else {
+                Default::default()
+            },
             scene_depth: occluded.then(|| depth.clone()),
             rect: [4, 4, 28, 20],
             regions: Vec::new(),
@@ -71,7 +97,15 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
                     && (4..28).contains(&x)
                     && (4..20).contains(&y)
                     && !((16..30).contains(&x) && (8..14).contains(&y));
-                let expected = if mesh { 255 } else { ui[offset] };
+                let expected = if !mesh {
+                    ui[offset]
+                } else if !textured {
+                    255
+                } else if (2 * (x - 4) + 1) * 16 < (2 * (y - 4) + 1) * 24 {
+                    73
+                } else {
+                    153
+                };
                 if out[offset].abs_diff(expected) > 1 {
                     return Err(format!(
                         "Mesh enabled={enabled} at {x},{y}: {} vs {expected}",

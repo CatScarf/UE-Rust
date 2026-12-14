@@ -58,6 +58,17 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
                 || draw.indices.is_empty()
                 || draw.scene_depth.is_none()
                 || draw
+                    .sections
+                    .iter()
+                    .filter_map(|section| section.texture.as_ref())
+                    .filter(|tex| {
+                        tex.extent == [1024, 1024]
+                            && tex.levels.len() == 11
+                            && tex.levels.last().is_some_and(|m| m.len() == 4)
+                    })
+                    .count()
+                    != 2
+                || draw
                     .vertices
                     .iter()
                     .any(|v| !v.position.iter().all(|p| p.is_finite()))

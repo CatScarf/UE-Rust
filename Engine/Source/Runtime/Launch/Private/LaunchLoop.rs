@@ -11,6 +11,11 @@ pub fn run(
     settings: ue_engine::FPostProcessSettings,
     mut player: Option<crate::player::FLocalPlayer<'_>>,
 ) -> Result<(), String> {
+    if let Some(local) = &mut player {
+        local
+            .prepare_character()
+            .map_err(|e| format!("Load runtime mesh: {e}"))?;
+    }
     let app = FWindowsApplication::with_title("UE-Rust | UnrealGame")
         .map_err(|e| format!("Game window creation failed: {e}"))?;
     let window = &app.window;

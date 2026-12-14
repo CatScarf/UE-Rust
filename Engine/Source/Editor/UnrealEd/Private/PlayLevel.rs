@@ -266,7 +266,10 @@ impl EditorWindow<'_> {
         let start = self.editor.play_start(bounds.width(), bounds.height());
         let mut assets = FPlayerAssets::from_project_at(project, &self.editor.world, start)
             .map_err(|e| format!("Play {}: {e}", project.display()))?;
-        let player = assets.bind().map_err(|e| format!("Play input: {e}"))?;
+        let mut player = assets.bind().map_err(|e| format!("Play input: {e}"))?;
+        player
+            .prepare_character()
+            .map_err(|e| format!("Load PIE mesh: {e}"))?;
         let mut session = FPlaySession {
             player,
             viewport: ue_engine::FSceneViewport::new(&app.window),

@@ -10,6 +10,7 @@ use ue_engine::{
 struct FSection {
     range: std::ops::Range<usize>,
     colors: Option<Vec<[f32; 3]>>,
+    textured: bool,
 }
 
 struct FSurface {
@@ -28,6 +29,7 @@ struct FDepthGeometry {
 pub struct FSkeletalMeshSceneProxy {
     surfaces: Vec<FSurface>,
     indices: Arc<[u32]>,
+    materials: Arc<[rhi::FRHIMeshSection]>,
     vertex_count: usize,
     scene: Option<FDepthGeometry>,
 }
@@ -146,6 +148,7 @@ impl FSurface {
         mesh: &USkeletalMeshComponent<'_>,
         content: &Path,
         indices: &mut Vec<u32>,
+        materials: &mut Vec<rhi::FRHIMeshSection>,
         count: &mut usize,
     ) -> Result<Self, String> {
         let (model, colors) = mesh
@@ -156,20 +159,38 @@ impl FSurface {
         let base = u32::try_from(*count).map_err(|e| format!("Mesh base: {e}"))?;
         *count += skin.vertices().len();
         let mut sections = Vec::new();
+        let mut textures = Vec::with_capacity(colors.len());
+        for color in &colors {
+            let texture = color
+                .as_ref()
+                .map(|material| material.base_color_texture())
+                .transpose()
+                .map_err(|e| format!("Build section texture: {e}"))?
+                .flatten();
+            textures.push(texture.map(|data| {
+                Arc::new(rhi::FRHIMeshTexture {
+                    extent: data.extent,
+                    levels: data.mips,
+                })
+            }));
+        }
         for section in &model.lod0.sections {
             let start = section.base_vertex;
             let range = start..start + section.vertices.len();
+            let texture = textures.get(section.material_index).cloned().flatten();
             let cached = colors
                 .get(section.material_index)
                 .and_then(Option::as_ref)
+                .filter(|_| texture.is_none())
                 .map(|material| material.sample(section.vertices.iter().map(|v| v.uvs[0])))
                 .transpose()
                 .map_err(|e| format!("Sample section {}: {e}", section.material_index))?;
             sections.push(FSection {
                 range,
                 colors: cached,
+                textured: texture.is_some(),
             });
-            if section.disabled {
+            if section.disabled || section.triangles == 0 {
                 continue;
             }
             let start = section.base_index;
@@ -178,6 +199,11 @@ impl FSurface {
                 .indices
                 .get(start..start + section.triangles * 3)
                 .ok_or("Missing character triangles")?;
+            materials.push(rhi::FRHIMeshSection {
+                first: u32::try_from(indices.len()).map_err(|e| format!("Index start: {e}"))?,
+                count: u32::try_from(triangles.len()).map_err(|e| format!("Index count: {e}"))?,
+                texture,
+            });
             for &i in triangles {
                 indices.push(base.checked_add(i).ok_or("Character index overflow")?)
             }
@@ -229,11 +255,15 @@ impl FSurface {
                     .map(|x| x as f32);
                 let length = dot(normal, normal).sqrt().max(f32::EPSILON);
                 let [b, g, r, _] = v.color;
-                let base = section
-                    .colors
-                    .as_ref()
-                    .map(|values| values[index])
-                    .unwrap_or_else(|| [r, g, b].map(|c| f32::from(c) / 255.));
+                let base = if section.textured {
+                    [1.; 3]
+                } else {
+                    section
+                        .colors
+                        .as_ref()
+                        .map(|values| values[index])
+                        .unwrap_or_else(|| [r, g, b].map(|c| f32::from(c) / 255.))
+                };
                 let color = lighting.diffuse(normal.map(|n| n / length), base);
                 out.push(FSimpleElementVertex {
                     position,
@@ -280,17 +310,26 @@ impl FSkeletalMeshSceneProxy {
     pub fn new(animation: &FCharacterAnimation<'_>, content: &Path) -> Result<Self, String> {
         let mut indices = Vec::new();
         let mut surfaces = Vec::new();
+        let mut materials = Vec::new();
         let mut vertex_count = 0;
         for (index, mesh) in animation.components().enumerate() {
             if mesh.visible_to(true) {
-                let surface = FSurface::load(index, mesh, content, &mut indices, &mut vertex_count)
-                    .map_err(|e| format!("Owner mesh {}: {e}", mesh.mesh.name))?;
+                let surface = FSurface::load(
+                    index,
+                    mesh,
+                    content,
+                    &mut indices,
+                    &mut materials,
+                    &mut vertex_count,
+                )
+                .map_err(|e| format!("Owner mesh {}: {e}", mesh.mesh.name))?;
                 surfaces.push(surface)
             }
         }
         Ok(Self {
             surfaces,
             indices: indices.into(),
+            materials: materials.into(),
             vertex_count,
             scene: None,
         })
@@ -361,6 +400,7 @@ impl FSkeletalMeshSceneProxy {
             scene_depth,
             vertices: vertices.into(),
             indices: self.indices.clone(),
+            sections: self.materials.clone(),
             transform,
         }))
     }

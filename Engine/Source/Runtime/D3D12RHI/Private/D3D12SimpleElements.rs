@@ -13,6 +13,16 @@ impl FSimpleElementBuffers {
         device: &ID3D12Device,
         pixel_constants: bool,
     ) -> Result<ID3D12RootSignature, String> {
+        Self::sampled_signature(device, pixel_constants, false)
+            .map_err(|e| format!("Point sampler: {e}"))
+    }
+
+    /// Select wrapped trilinear filtering for mesh UVs without changing Slate preview sampling.
+    pub(super) fn sampled_signature(
+        device: &ID3D12Device,
+        pixel_constants: bool,
+        wrap: bool,
+    ) -> Result<ID3D12RootSignature, String> {
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
             NumDescriptors: 1,
@@ -50,10 +60,19 @@ impl FSimpleElementBuffers {
                 },
             },
         ];
+        let address = if wrap {
+            D3D12_TEXTURE_ADDRESS_MODE_WRAP
+        } else {
+            D3D12_TEXTURE_ADDRESS_MODE_CLAMP
+        };
         let sampler = D3D12_STATIC_SAMPLER_DESC {
-            Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
-            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            Filter: if wrap {
+                D3D12_FILTER_MIN_MAG_MIP_LINEAR
+            } else {
+                D3D12_FILTER_MIN_MAG_MIP_POINT
+            },
+            AddressU: address,
+            AddressV: address,
             AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
             MaxAnisotropy: 1,
             ComparisonFunc: D3D12_COMPARISON_FUNC_ALWAYS,
@@ -193,6 +212,12 @@ impl FSimpleElementBuffers {
 
     /// Issue a single indexed draw for all visible mesh proxies.
     pub(super) fn draw(&self, list: &ID3D12GraphicsCommandList) {
+        self.draw_section(list, 0, self.index_size / 4)
+    }
+
+    /// Bind shared streams and submit a validated material section.
+    pub(super) fn draw_section(&self, list: &ID3D12GraphicsCommandList, first: u32, count: u32) {
+        debug_assert!(first <= self.index_size / 4 && count <= self.index_size / 4 - first);
         #[allow(unsafe_code)]
         // SAFETY: Both GPU virtual address ranges are exact and the stream builder checked every index.
         unsafe {
@@ -209,7 +234,7 @@ impl FSimpleElementBuffers {
             list.IASetVertexBuffers(0, Some(&[vb]));
             list.IASetIndexBuffer(Some(&ib));
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            list.DrawIndexedInstanced(self.index_size / 4, 1, 0, 0, 0);
+            list.DrawIndexedInstanced(count, 1, first, 0, 0);
         }
     }
 }

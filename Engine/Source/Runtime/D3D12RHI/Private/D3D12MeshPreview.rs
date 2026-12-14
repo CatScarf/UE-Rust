@@ -45,12 +45,13 @@ pub(super) struct FMeshPreview {
     mesh: Option<FSimpleElementBuffers>,
     frame: Option<FRHIMeshPreview>,
     scratch: Vec<u8>,
+    textures: Vec<Option<Arc<preview::FResidentImage>>>,
 }
 
 impl FMeshPreview {
     /// Bind native SimpleElement stages with a writable reversed depth attachment.
     pub(super) fn new(device: &ID3D12Device, vertex: &[u8], pixel: &[u8]) -> Result<Self, String> {
-        let root = FSimpleElementBuffers::signature(device, true)
+        let root = FSimpleElementBuffers::sampled_signature(device, true, true)
             .map_err(|e| format!("Mesh signature: {e}"))?;
         let elements = FSimpleElementBuffers::layout();
         let create = |mask| {
@@ -79,7 +80,54 @@ impl FMeshPreview {
             mesh: None,
             frame: None,
             scratch: Vec::new(),
+            textures: Vec::new(),
         })
+    }
+
+    /// Require an exact partition of the index stream before issuing subrange draws.
+    fn validate_sections(frame: &FRHIMeshPreview) -> Result<(), String> {
+        if frame.sections.is_empty() {
+            return Ok(());
+        }
+        let mut cursor = 0u32;
+        for (i, section) in frame.sections.iter().enumerate() {
+            if section.first != cursor || section.count == 0 || !section.count.is_multiple_of(3) {
+                return Err(format!("Invalid triangle range for material {i}"));
+            }
+            cursor = cursor
+                .checked_add(section.count)
+                .ok_or("Material range overflow")?;
+        }
+        if cursor as usize != frame.indices.len() {
+            return Err("Incomplete material index ranges".into());
+        }
+        Ok(())
+    }
+
+    /// Share texture uploads among sections referring to the same material.
+    fn upload_sections(
+        rhi: &mut FD3D12DynamicRHI,
+        frame: &FRHIMeshPreview,
+    ) -> Result<Vec<Option<Arc<preview::FResidentImage>>>, String> {
+        let mut resources = std::collections::BTreeMap::new();
+        let mut result = Vec::with_capacity(frame.sections.len());
+        for (i, section) in frame.sections.iter().enumerate() {
+            let Some(texture) = &section.texture else {
+                result.push(None);
+                continue;
+            };
+            let key = Arc::as_ptr(texture);
+            let resident = match resources.entry(key) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    let image = preview::FResidentImage::material(rhi, texture)
+                        .map_err(|e| format!("Material section {i}: {e}"))?;
+                    e.insert(Arc::new(image))
+                }
+            };
+            result.push(Some(Arc::clone(resident)));
+        }
+        Ok(result)
     }
 
     /// Reuse resident vertex and index streams across orbit, layout and clip changes.
@@ -90,6 +138,7 @@ impl FMeshPreview {
     ) -> Result<(), String> {
         let Some(frame) = request else {
             self.frame = None;
+            self.textures.clear();
             self.mesh = None;
             self.occluders = None;
             self.depth = None;
@@ -107,6 +156,16 @@ impl FMeshPreview {
         {
             return Err("Invalid skeletal preview geometry".into());
         }
+        Self::validate_sections(&frame).map_err(|e| format!("Mesh sections: {e}"))?;
+        let replacement = if self
+            .frame
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(&old.sections, &frame.sections))
+        {
+            None
+        } else {
+            Some(Self::upload_sections(rhi, &frame).map_err(|e| format!("Mesh materials: {e}"))?)
+        };
         if let Some(depth) = &frame.scene_depth {
             if !depth.indices.len().is_multiple_of(3)
                 || depth
@@ -153,6 +212,9 @@ impl FMeshPreview {
                 FSimpleElementBuffers::new(rhi, &frame.vertices, &frame.indices)
                     .map_err(|e| format!("Upload posed mesh: {e}"))?,
             );
+        }
+        if let Some(textures) = replacement {
+            self.textures = textures
         }
         self.frame = Some(frame);
         Ok(())
@@ -232,7 +294,19 @@ impl FMeshPreview {
                     right,
                     bottom,
                 }]);
-                mesh.draw(list)
+                if frame.sections.is_empty() {
+                    mesh.draw(list);
+                    continue;
+                }
+                for (section, texture) in frame.sections.iter().zip(&self.textures) {
+                    let heap = texture.as_ref().map_or(srv, |image| &image.srv);
+                    list.SetDescriptorHeaps(&[Some(heap.clone())]);
+                    list.SetGraphicsRootDescriptorTable(
+                        1,
+                        heap.GetGPUDescriptorHandleForHeapStart(),
+                    );
+                    mesh.draw_section(list, section.first, section.count)
+                }
             }
         }
     }

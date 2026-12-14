@@ -116,6 +116,19 @@ pub struct FGPUTimings {
     pub readback: std::time::Duration,
 }
 
+/// A fully resident RGBA8 mip chain shared across posed sections.
+pub struct FRHIMeshTexture {
+    pub extent: [u32; 2],
+    pub levels: Vec<Vec<u8>>,
+}
+
+/// A contiguous range of triangle indices and its optional base color texture.
+pub struct FRHIMeshSection {
+    pub first: u32,
+    pub count: u32,
+    pub texture: Option<std::sync::Arc<FRHIMeshTexture>>,
+}
+
 /// Reusable opaque scene geometry for a hardware mesh depth prepass.
 #[derive(Clone)]
 pub struct FRHIMeshDepth {
@@ -126,6 +139,7 @@ pub struct FRHIMeshDepth {
 
 /// A posed indexed surface with its own projection and unobscured window regions.
 pub struct FRHIMeshPreview {
+    pub sections: std::sync::Arc<[FRHIMeshSection]>,
     pub scene_depth: Option<FRHIMeshDepth>,
     pub rect: [i32; 4],
     pub regions: Vec<[i32; 4]>,

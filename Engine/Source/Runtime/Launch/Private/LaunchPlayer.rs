@@ -225,14 +225,10 @@ impl FLocalPlayer<'_> {
             .map_or(1., |c| (c.field_of_view.to_radians() * 0.5).tan().recip())
     }
 
-    /// Create render resources lazily so headless movement ticks only produce bone transforms.
-    pub fn draw_character(
-        &mut self,
-        world: &UWorld,
-        view: &ue_engine::FSceneView,
-    ) -> Result<Option<renderer::FRHIMeshPreview>, String> {
+    /// Resolve the player mesh and immutable surface textures before starting the frame clock.
+    pub fn prepare_character(&mut self) -> Result<(), String> {
         let Some(animation) = &self.animation else {
-            return Ok(None);
+            return Ok(());
         };
         if self.proxy.is_none() {
             self.proxy = Some(
@@ -240,6 +236,21 @@ impl FLocalPlayer<'_> {
                     .map_err(|e| format!("Create character proxy: {e}"))?,
             );
         }
+        Ok(())
+    }
+
+    /// Submit the player pose after movement, optionally initializing a headless draw.
+    pub fn draw_character(
+        &mut self,
+        world: &UWorld,
+        view: &ue_engine::FSceneView,
+    ) -> Result<Option<renderer::FRHIMeshPreview>, String> {
+        self.prepare_character()
+            .map_err(|e| format!("Player resources: {e}"))?;
+        let Some(animation) = &self.animation else {
+            return Ok(None);
+        };
+
         let proxy = self.proxy.as_mut().ok_or("Missing character scene proxy")?;
         proxy
             .draw(animation, world, view, self.near_clip)

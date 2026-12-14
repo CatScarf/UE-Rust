@@ -67,11 +67,16 @@ impl FSourceTexture {
         let b = self.texel(x1, y0);
         let c = self.texel(x0, y1);
         let d = self.texel(x1, y1);
-        let mut rgba: [f32; 4] = std::array::from_fn(|i| {
+        let rgba: [f32; 4] = std::array::from_fn(|i| {
             let top = a[i] + dx * (b[i] - a[i]);
             let bottom = c[i] + dx * (d[i] - c[i]);
             top + dy * (bottom - top)
         });
+        Self::select(rgba, channel, normal)
+    }
+
+    /// Select the requested material output after optional normal reconstruction.
+    fn select(mut rgba: [f32; 4], channel: usize, normal: bool) -> Color {
         if normal {
             let x = 2. * rgba[0] - 1.;
             let y = 2. * rgba[1] - 1.;
@@ -191,6 +196,111 @@ impl FMaterialVertexColors {
     /// Return the live package bindings in compiler order for material inspection.
     pub fn textures(&self) -> impl Iterator<Item = &str> {
         self.images.iter().map(|image| image.package.as_str())
+    }
+
+    /// Resolve aligned, periodic UV inputs into a hardware texture at source resolution.
+    pub fn base_color_texture(&self) -> Result<Option<super::FMaterialTexture>, String> {
+        let Some(first) = self.images.first() else {
+            return Ok(None);
+        };
+        let width = first.width;
+        let height = first.height;
+        if self
+            .images
+            .iter()
+            .any(|image| image.width != width || image.height != height)
+        {
+            return Ok(None);
+        }
+        for op in &self.code {
+            if let FExpression::Sample { uv, .. } = op
+                && !matches!(self.code[*uv], FExpression::TexCoord([1., 1.]))
+            {
+                return Ok(None);
+            }
+        }
+        let mut pixels = vec![[0u8; 4]; width * height];
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8)
+            .min(height);
+        let rows = height.div_ceil(threads);
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for (i, block) in pixels.chunks_mut(rows * width).enumerate() {
+                jobs.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || self.fill(block, width, height, i * rows))
+                        .map_err(|e| format!("Create texture job: {e}"))?,
+                )
+            }
+            for job in jobs {
+                job.join()
+                    .map_err(|_| "Material sampling worker panicked")?
+                    .map_err(|e| format!("Surface rows: {e}"))?;
+            }
+            Ok::<_, String>(())
+        })
+        .map_err(|e| format!("Evaluate color texture: {e}"))?;
+        let mut mips = Vec::new();
+        texture_compressor::FTextureCompressorModule::generate_mip_chain(
+            width,
+            height,
+            &pixels,
+            true,
+            |_, _, level| {
+                let mut bytes = Vec::with_capacity(level.len() * 4);
+                for &[b, g, r, a] in level {
+                    bytes.extend_from_slice(&[r, g, b, a])
+                }
+                mips.push(bytes);
+            },
+        )
+        .map_err(|e| format!("Material color mips: {e}"))?;
+        Ok(Some(super::FMaterialTexture {
+            extent: [width as u32, height as u32],
+            srgb: true,
+            mips,
+        }))
+    }
+
+    /// Sample a disjoint span of source texel centers into the compressor's BGRA layout.
+    fn fill(
+        &self,
+        output: &mut [[u8; 4]],
+        width: usize,
+        height: usize,
+        start: usize,
+    ) -> Result<(), String> {
+        let mut registers = [[0.; 3]; 64];
+        for (y, row) in output.chunks_exact_mut(width).enumerate() {
+            let v = ((start + y) as f32 + 0.5) / height as f32;
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let uv = [(x as f32 + 0.5) / width as f32, v];
+                let index = (start + y) * width + x;
+                for (i, op) in self.code.iter().enumerate() {
+                    let value = match *op {
+                        FExpression::Sample {
+                            texture,
+                            output,
+                            normal,
+                            ..
+                        } => {
+                            let image = &self.images[texture];
+                            FSourceTexture::select(image.texel(x, start + y), output, normal)
+                        }
+                        _ => op.evaluate(&registers[..i], &self.images, uv),
+                    };
+                    registers[i] = value;
+                }
+                let [r, g, b] = registers[self.output];
+                if ![r, g, b].iter().all(|v| v.is_finite()) {
+                    return Err(format!("Invalid color texel {index}"));
+                }
+                *pixel = ue_core::color::FLinearColor([r, g, b, 1.]).to_bgra()
+            }
+        }
+        Ok(())
     }
 
     /// Fold a UV-only graph into immutable vertex attributes once per render section.

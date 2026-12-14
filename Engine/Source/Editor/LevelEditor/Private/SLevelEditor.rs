@@ -643,6 +643,23 @@ impl SLevelEditor {
             .map_err(|e| format!("Animation playback: {e}"))
     }
 
+    /// Project the current mesh into the physical Slate rectangle captured during layout.
+    pub fn mesh_preview(
+        &mut self,
+        canvas: &Canvas,
+    ) -> Result<Option<rhi::FRHIMeshPreview>, String> {
+        let Some(editor) = &mut self.skeleton else {
+            return Ok(None);
+        };
+        let Some(rect) = canvas.anchor(Action::Persona(skeleton_editor::EPersonaAction::Surface))
+        else {
+            return Ok(None);
+        };
+        editor
+            .mesh_preview(canvas.transform.rect(rect))
+            .map_err(|e| format!("Level mesh viewport: {e}"))
+    }
+
     /// Access the active bone hierarchy for editor command routing and automation.
     pub fn skeleton_editor(&self) -> Option<&skeleton_editor::FSkeletonEditor> {
         self.skeleton.as_ref()
@@ -655,7 +672,7 @@ impl SLevelEditor {
             .assets()
             .get(index)
             .ok_or_else(|| format!("Unknown package index {index}"))?;
-        let skeleton = if matches!(
+        let mut skeleton = if matches!(
             asset.class.as_str(),
             "Skeleton" | "SkeletalMesh" | "AnimSequence"
         ) {
@@ -673,6 +690,11 @@ impl SLevelEditor {
         } else {
             None
         };
+        if !self.wireframe_supported
+            && let Some(view) = &mut skeleton
+        {
+            view.use_bone_preview()
+        }
         let texture = if asset.class == "Texture2D" {
             match texture_editor::STextureEditorViewport::open(&asset.path, &asset.name) {
                 Ok(v) => Some(v),

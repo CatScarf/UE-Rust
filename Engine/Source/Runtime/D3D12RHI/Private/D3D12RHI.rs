@@ -27,6 +27,8 @@ mod base_pass;
 mod commands;
 #[path = "D3D12HitProxy.rs"]
 mod hit_proxy;
+#[path = "D3D12MeshPreview.rs"]
+mod mesh_preview;
 #[path = "D3D12TexturePreview.rs"]
 mod preview;
 #[path = "D3D12Query.rs"]
@@ -74,6 +76,7 @@ pub struct FD3D12DynamicRHI {
     probes: Option<([ID3D12Resource; 2], usize)>,
     primary: Option<(ID3D12Resource, usize)>,
     preview: Option<preview::FTexturePreview>,
+    mesh_preview: Option<mesh_preview::FMeshPreview>,
     wireframe: Option<wireframe::FWireframePass>,
     base_pass: Option<base_pass::FBasePass>,
     hit_proxy: Option<hit_proxy::FHitProxyPipeline>,
@@ -184,6 +187,13 @@ impl FD3D12DynamicRHI {
             .map(|(pixel, stages)| wireframe::FWireframePass::new(&device, &stages[0], pixel))
             .transpose()
             .map_err(|e| format!("Wireframe PSO: {e}"))?;
+        let mesh_preview = shaders
+            .color_mask
+            .as_deref()
+            .zip(shaders.hit_proxy.as_ref())
+            .map(|(pixel, stages)| mesh_preview::FMeshPreview::new(&device, &stages[0], pixel))
+            .transpose()
+            .map_err(|e| format!("Skeletal preview pipeline: {e}"))?;
         let preview = shaders
             .color_mask
             .as_deref()
@@ -234,6 +244,7 @@ impl FD3D12DynamicRHI {
             timings: None,
             previous: None,
             preview,
+            mesh_preview,
             wireframe,
             base_pass,
             hit_proxy,

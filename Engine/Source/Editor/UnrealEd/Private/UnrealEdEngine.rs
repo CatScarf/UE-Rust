@@ -344,7 +344,14 @@ impl<'w> EditorWindow<'w> {
             tool.paint(&mut self.canvas, self.pointer);
         }
         let transform = self.canvas.transform;
+        let mesh = self
+            .editor
+            .mesh_preview(&self.canvas)
+            .map_err(|e| format!("Prepare mesh preview: {e}"))?;
         let draw = transform.physical(&mut self.canvas.draw, w, h);
+        self.renderer
+            .stage_mesh(&draw, self.scene.backend.as_mut(), mesh)
+            .map_err(|e| format!("Submit mesh preview: {e}"))?;
         let ui = self
             .renderer
             .draw_window_rhi(

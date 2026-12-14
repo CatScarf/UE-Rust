@@ -21,6 +21,40 @@ impl FAnimationViewportClient {
         self.zoom = self.zoom.saturating_add(steps).clamp(0, 16)
     }
 
+    /// Fit an imported bounding sphere and reserve reversed depth for all mesh orientations.
+    pub fn mesh_projection(
+        &self,
+        rect: Rect,
+        center: [f64; 3],
+        radius: f64,
+        target: [f64; 3],
+    ) -> [[f32; 4]; 4] {
+        let (sy, cy) = f64::from(self.yaw).to_radians().sin_cos();
+        let (sp, cp) = f64::from(self.pitch).to_radians().sin_cos();
+        let w = f64::from(rect.width().max(1));
+        let h = f64::from(rect.height().max(1));
+        let scale = w.min(h) * 2_f64.powf(f64::from(self.zoom) / 4.) / radius;
+        let right = [-sy, cy, 0.];
+        let up = [-cy * sp, -sy * sp, cp];
+        let forward = [cy * cp, sy * cp, sp];
+        let focus = if self.zoom > 0 { target } else { center };
+        let mut matrix = [[0.; 4]; 4];
+        for i in 0..3 {
+            matrix[i] = [
+                (right[i] * scale / w) as f32,
+                (up[i] * scale / h) as f32,
+                (forward[i] / (2. * radius)) as f32,
+                0.,
+            ];
+            matrix[3][0] -= matrix[i][0] * focus[i] as f32;
+            matrix[3][1] -= matrix[i][1] * focus[i] as f32;
+            matrix[3][2] -= matrix[i][2] * center[i] as f32;
+        }
+        matrix[3][2] += 0.5;
+        matrix[3][3] = 1.;
+        matrix
+    }
+
     /// Resolve projected coordinates in the view plane and retain depth for picking.
     fn project(&self, pose: &[FTransform], rect: Rect, selected: usize) -> Vec<(Point, f64)> {
         let (sy, cy) = f64::from(self.yaw).to_radians().sin_cos();

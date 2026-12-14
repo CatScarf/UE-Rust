@@ -116,6 +116,15 @@ pub struct FGPUTimings {
     pub readback: std::time::Duration,
 }
 
+/// A posed indexed surface with its own projection and unobscured window regions.
+pub struct FRHIMeshPreview {
+    pub rect: [i32; 4],
+    pub regions: Vec<[i32; 4]>,
+    pub vertices: std::sync::Arc<[FSimpleElementVertex]>,
+    pub indices: std::sync::Arc<[u32]>,
+    pub transform: [[f32; 4]; 4],
+}
+
 /// A Slate texture preview submitted in physical window coordinates.
 pub struct FRHITexturePreview {
     pub extent: [u32; 2],
@@ -126,6 +135,9 @@ pub struct FRHITexturePreview {
 }
 
 pub trait FDynamicRHI {
+    /// Stage an optional depth-tested skeletal preview before presentation.
+    fn set_mesh_preview(&mut self, request: Option<FRHIMeshPreview>) -> Result<(), String>;
+
     /// Check native GBuffer support before choosing the scene rendering path.
     fn supports_base_pass(&self) -> bool;
 

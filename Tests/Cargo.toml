@@ -7,6 +7,7 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+rhi = { path = "../Engine/Source/Runtime/RHI" }
 movie-scene = { path = "../Engine/Source/Runtime/MovieScene" }
 skeleton-editor = { path = "../Engine/Source/Editor/SkeletonEditor" }
 input-core = { path = "../Engine/Source/Runtime/InputCore" }

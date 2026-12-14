@@ -206,7 +206,9 @@ fn main() -> Result<(), String> {
         samples[0], samples[4]
     );
     if project.is_some() {
-        persona::run(&mut editor, width, height).map_err(|e| format!("Persona preview: {e}"))?
+        editor.wireframe_supported = renderer.backend.supports_texture_preview();
+        persona::run(&mut editor, width, height, &mut renderer, &mut slate)
+            .map_err(|e| format!("Persona preview: {e}"))?
     }
     compare_reference(median).map_err(|e| format!("Performance comparison: {e}"))
 }

@@ -2,6 +2,7 @@ mod gbuffer;
 mod hit_proxy;
 mod navigation;
 mod reference;
+mod skinned_preview;
 mod texture;
 mod texture_preview;
 mod wireframe;
@@ -1092,6 +1093,7 @@ fn external_clear() -> Result<(), String> {
         shaders = render_core::shader::FShaderMap::load(&ubt::root())
             .map_err(|e| format!("Reload global shaders: {e}"))?;
     }
+    skinned_preview::run(&shaders).map_err(|e| format!("Depth-tested mesh preview: {e}"))?;
     texture_preview::run(&shaders).map_err(|e| format!("Hardware channel masks: {e}"))?;
     let mut device = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
         .map_err(|e| format!("Clear PSO failed: {e}"))?;

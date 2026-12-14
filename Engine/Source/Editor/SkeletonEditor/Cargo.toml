@@ -12,6 +12,8 @@ test = false
 doctest = false
 
 [dependencies]
+rhi = { path = "../../Runtime/RHI" }
+tracing = "0.1"
 persona = { path = "../Persona" }
 core-uobject = { path = "../../Runtime/CoreUObject" }
 slate-core = { path = "../../Runtime/SlateCore" }

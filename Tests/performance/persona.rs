@@ -2,7 +2,13 @@ use level_editor::{Action, SLevelEditor};
 use skeleton_editor::EPersonaAction as Op;
 
 /// Exercise asset activation, tree expansion, selection reveal and pose switching in one editor.
-pub fn run(editor: &mut SLevelEditor, width: i32, height: i32) -> Result<(), String> {
+pub fn run(
+    editor: &mut SLevelEditor,
+    width: i32,
+    height: i32,
+    renderer: &mut renderer::FSceneRenderer,
+    slate: &mut slate_rhi_renderer::FSlateRHIRenderer,
+) -> Result<(), String> {
     for name in ["SK_Mannequin", "SKM_Manny_Simple", "SKM_Quinn_Simple"] {
         let Some(index) = editor.assets().iter().position(|a| a.name == name) else {
             continue;
@@ -41,6 +47,57 @@ pub fn run(editor: &mut SLevelEditor, width: i32, height: i32) -> Result<(), Str
             "Persona {name}: {bone} / {pose} paint={:?}",
             start.elapsed()
         );
+        if name.starts_with("SKM_") && editor.wireframe_supported {
+            let request = editor
+                .mesh_preview(&ui)
+                .map_err(|e| format!("Stage {name}: {e}"))?
+                .ok_or("Missing hardware mesh")?;
+            let [x, y, u, v] = request.rect;
+            let total = request.indices.len() / 3;
+            slate
+                .stage_mesh(&ui.draw, renderer.backend.as_mut(), Some(request))
+                .map_err(|e| format!("Mesh stage: {e}"))?;
+            let data = slate
+                .draw_window(ui.draw)
+                .map_err(|e| format!("Mesh background: {e}"))?;
+            let views = editor.views(width, height);
+            let pixels = renderer
+                .render_timed(
+                    &views,
+                    &editor.world,
+                    (width as u32, height as u32),
+                    data,
+                    true,
+                    &mut renderer::FRenderTimings::default(),
+                )
+                .map_err(|e| format!("Mesh pass: {e}"))?
+                .ok_or("Missing mesh output")?;
+            let mut covered = 0;
+            for row in y..v {
+                for column in x..u {
+                    let i = ((row * width + column) * 4) as usize;
+                    if pixels[i..i + 3] != data[i..i + 3] {
+                        covered += 1
+                    }
+                }
+            }
+            if covered == 0 {
+                return Err(format!("No rasterized triangles in {name}"));
+            }
+            eprintln!("Persona surface {name} triangles={total} pixels={covered}");
+            editor.execute(Action::Persona(Op::ToggleMesh));
+            let bones = editor.paint(width, height, slate_core::Point { x: 0, y: 0 });
+            if editor
+                .mesh_preview(&bones)
+                .map_err(|e| format!("Return to hierarchy: {e}"))?
+                .is_some()
+            {
+                return Err("Retained mesh over hierarchy".into());
+            }
+            slate
+                .stage_mesh(&bones.draw, renderer.backend.as_mut(), None)
+                .map_err(|e| format!("Clear surface: {e}"))?;
+        }
     }
     for asset in [
         "MM_Pistol_Jump_Start",

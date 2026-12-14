@@ -10,6 +10,8 @@ use ue_engine::{
     skeletal_mesh::USkeletalMesh,
     skeleton::USkeleton,
 };
+#[path = "SkeletalMeshPreview.rs"]
+mod surface;
 #[path = "SSkeletonTree.rs"]
 mod tree;
 
@@ -20,6 +22,8 @@ pub enum EPersonaAction {
     Pose(i32),
     Play,
     Scrub(u8),
+    Surface,
+    ToggleMesh,
     Orbit(i32, i32),
     Zoom(i32),
     Reset,
@@ -52,6 +56,7 @@ struct FSequencePreview {
 }
 
 pub struct FSkeletonEditor {
+    mesh: Option<surface::FSkeletalMeshPreview>,
     sequence: Option<FSequencePreview>,
     name: String,
     skeleton: FReferenceSkeleton,
@@ -116,6 +121,7 @@ impl FSkeletonEditor {
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
         let mut sequence = None;
+        let mut surface = None;
         let (name, skeleton, poses) = match class {
             "AnimSequence" => {
                 let data = Self::read(path, ue_engine::anim_sequence::UAnimSequence::read)
@@ -153,8 +159,18 @@ impl FSkeletonEditor {
                 (asset.name, asset.reference_skeleton, poses)
             }
             "SkeletalMesh" => {
-                let mut mesh = Self::read(path, USkeletalMesh::read)
-                    .map_err(|e| format!("Mesh preview: {e}"))?;
+                let mut mesh=Self::read(path,|bytes,pkg|{
+                    match ue_engine::skeletal_mesh_model::FSkeletalMeshModel::read(bytes,pkg){
+                        Ok(model)=>{
+                            surface=Some(surface::FSkeletalMeshPreview::new(&model).map_err(|e|format!("Prepare preview: {e}"))?);
+                            Ok(model.mesh)
+                        }
+                        Err(e)=>{
+                            tracing::warn!(reason=%e,"Imported geometry unavailable, using bone hierarchy");
+                            USkeletalMesh::read(bytes,pkg).map_err(|e|format!("Read mesh hierarchy: {e}"))
+                        }
+                    }
+                }).map_err(|e|format!("Mesh preview: {e}"))?;
                 let source = if let Some(target) = &mesh.skeleton {
                     let location =
                         resolve(target).map_err(|e| format!("Skeleton mount {target}: {e}"))?;
@@ -186,6 +202,7 @@ impl FSkeletonEditor {
             tree,
             viewport: Default::default(),
             pose: 0,
+            mesh: surface,
             sequence,
             selected: 0,
             component_space: false,
@@ -229,9 +246,36 @@ impl FSkeletonEditor {
         Ok(poses)
     }
 
+    /// Retain the interactive hierarchy when external preview shaders are unavailable.
+    pub fn use_bone_preview(&mut self) {
+        self.mesh = None;
+    }
+
+    /// Prepare the mesh viewport only if this asset and backend support indexed rendering.
+    pub fn mesh_preview(&mut self, rect: Rect) -> Result<Option<rhi::FRHIMeshPreview>, String> {
+        let Some(mesh) = self.mesh.as_mut().filter(|m| m.enabled) else {
+            return Ok(None);
+        };
+        mesh.request(
+            &self.viewport,
+            rect,
+            self.pose,
+            self.selected,
+            &self.poses[self.pose].component,
+        )
+        .map(Some)
+        .map_err(|e| format!("{} surface: {e}", self.name))
+    }
+
     /// Apply tree, preview and space changes without reloading the package.
     pub fn execute(&mut self, action: EPersonaAction) {
         match action {
+            EPersonaAction::ToggleMesh => {
+                if let Some(mesh) = &mut self.mesh {
+                    mesh.enabled = !mesh.enabled
+                }
+            }
+            EPersonaAction::Surface => {}
             EPersonaAction::Select(i) => {
                 if i < self.skeleton.bones().len() {
                     self.selected = i;
@@ -379,25 +423,32 @@ impl FSkeletonEditor {
             ("−", EPersonaAction::Zoom(-1)),
             ("+", EPersonaAction::Zoom(1)),
             ("↺", EPersonaAction::Reset),
+            ("◇", EPersonaAction::ToggleMesh),
         ];
+        let controls = &controls[..controls.len() - usize::from(self.mesh.is_none())];
         for (i, (label, op)) in controls.iter().enumerate() {
             let x = |n: usize| r.min.x + r.width() * n as i32 / controls.len() as i32;
             ui.button(
                 Rect::new(x(i), layout.controls.min.y, x(i + 1), layout.controls.max.y),
                 label,
                 action(*op),
-                false,
+                *op == EPersonaAction::ToggleMesh && self.mesh.as_ref().is_some_and(|m| m.enabled),
             );
         }
         let pose = &self.poses[self.pose];
-        self.viewport.draw_bones(
-            ui,
-            layout.view,
-            &self.skeleton,
-            &pose.component,
-            self.selected,
-            |i| action(EPersonaAction::Select(i)),
-        );
+        if self.mesh.as_ref().is_some_and(|m| m.enabled) {
+            ui.draw.fill(layout.view, slate::RECESSED);
+            ui.hit(layout.view, action(EPersonaAction::Surface));
+        } else {
+            self.viewport.draw_bones(
+                ui,
+                layout.view,
+                &self.skeleton,
+                &pose.component,
+                self.selected,
+                |i| action(EPersonaAction::Select(i)),
+            );
+        }
         let row = layout.pose;
         let mut label = row;
         if self.poses.len() > 1 || self.sequence.is_some() {

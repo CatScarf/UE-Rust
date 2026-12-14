@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+rhi = { path = "../../Runtime/RHI" }
 skeleton-editor = { path = "../SkeletonEditor" }
 main-frame = { path = "../MainFrame" }
 editor-viewport = { path = "../EditorViewport" }

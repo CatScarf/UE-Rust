@@ -349,6 +349,7 @@ dependencies = [
  "main-frame",
  "material-editor",
  "property-editor",
+ "rhi",
  "scene-outliner",
  "skeleton-editor",
  "slate",
@@ -729,8 +730,10 @@ version = "0.1.0"
 dependencies = [
  "core-uobject",
  "persona",
+ "rhi",
  "slate",
  "slate-core",
+ "tracing",
  "ue-core",
  "ue-engine",
 ]
@@ -1025,6 +1028,7 @@ dependencies = [
  "png 0.18.1",
  "render-core",
  "renderer",
+ "rhi",
  "shader-compiler-common",
  "shader-format-d3d",
  "skeleton-editor",

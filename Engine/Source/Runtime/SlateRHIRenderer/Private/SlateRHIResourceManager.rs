@@ -119,6 +119,81 @@ impl FSlateTextureResource {
 }
 
 impl FSlateRHIRenderer {
+    /// Subtract a later Slate rectangle from all unobscured mesh regions.
+    fn exclude(regions: &mut Vec<Rect>, cover: Rect) {
+        let mut next = Vec::new();
+        for &r in regions.iter() {
+            let mut hit = cover;
+            hit.clip(r);
+            if hit.width() <= 0 || hit.height() <= 0 {
+                next.push(r);
+                continue;
+            }
+            for piece in [
+                Rect::new(r.min.x, r.min.y, r.max.x, hit.min.y),
+                Rect::new(r.min.x, hit.max.y, r.max.x, r.max.y),
+                Rect::new(r.min.x, hit.min.y, hit.min.x, hit.max.y),
+                Rect::new(hit.max.x, hit.min.y, r.max.x, hit.max.y),
+            ] {
+                if piece.width() > 0 && piece.height() > 0 {
+                    next.push(piece)
+                }
+            }
+        }
+        *regions = next;
+    }
+
+    /// Preserve later overlays while compositing a hardware viewport over its Slate background.
+    pub fn stage_mesh(
+        &mut self,
+        list: &FSlateWindowElementList,
+        backend: &mut dyn rhi::FDynamicRHI,
+        mut request: Option<rhi::FRHIMeshPreview>,
+    ) -> Result<(), String> {
+        if let Some(mesh) = &mut request {
+            let [x, y, u, v] = mesh.rect;
+            let view = Rect::new(x, y, u, v);
+            let anchor = list
+                .elements
+                .iter()
+                .position(|(_, e)| matches!(e,Draw::Box(r,_) if *r==view));
+            let mut regions = Vec::new();
+            if let Some(index) = anchor {
+                let mut visible = view;
+                visible.clip(list.elements[index].0);
+                visible.clip(list.bounds);
+                if visible.width() > 0 && visible.height() > 0 {
+                    regions.push(visible)
+                }
+                if let Some((_, overlay, _)) = list.overlay {
+                    Self::exclude(&mut regions, overlay)
+                }
+                for (clip, item) in &list.elements[index + 1..] {
+                    if regions.is_empty() {
+                        break;
+                    }
+                    if !FSlateTextureResource::intersects(self, item, *clip, visible)
+                        .map_err(|e| format!("Mesh overlay: {e}"))?
+                    {
+                        continue;
+                    }
+                    Self::exclude(&mut regions, item.coverage(*clip));
+                    if regions.len() > 32 {
+                        regions.clear();
+                        break;
+                    }
+                }
+            }
+            mesh.regions = regions
+                .into_iter()
+                .map(|r| [r.min.x, r.min.y, r.max.x, r.max.y])
+                .collect();
+        }
+        backend
+            .set_mesh_preview(request)
+            .map_err(|e| format!("Stage Slate mesh: {e}"))
+    }
+
     /// Promote the visible texture preview to an RHI quad and retain all other draw elements.
     pub fn draw_window_rhi(
         &mut self,

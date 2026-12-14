@@ -6,6 +6,20 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         self.base_pass.is_some()
     }
 
+    /// Stage the posed mesh and preserve the device cache between editor frames.
+    fn set_mesh_preview(&mut self, request: Option<rhi::FRHIMeshPreview>) -> Result<(), String> {
+        let Some(mut pass) = self.mesh_preview.take() else {
+            return if request.is_some() {
+                Err("Missing native skeletal preview shaders".into())
+            } else {
+                Ok(())
+            };
+        };
+        let result = pass.prepare(self, request);
+        self.mesh_preview = Some(pass);
+        result.map_err(|e| format!("Stage posed mesh: {e}"))
+    }
+
     /// Report the mounted channel mask permutation.
     fn supports_texture_preview(&self) -> bool {
         self.preview.is_some()
@@ -89,6 +103,11 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .resize(&self.device, (w, h))
                 .map_err(|e| format!("Resize viewport: {e}"))?;
             self.size = (w, h);
+        }
+        if let Some(preview) = &mut self.mesh_preview {
+            preview
+                .resize(&self.device, self.size)
+                .map_err(|e| format!("Mesh viewport: {e}"))?;
         }
         if let Some(mut pass) = self.base_pass.take() {
             let result = pass.prepare(self, frame.base_pass);
@@ -484,6 +503,11 @@ impl FD3D12DynamicRHI {
             && let Some(preview) = &self.preview
         {
             preview.draw(&list, self.size);
+        }
+        if clear.is_none()
+            && let Some(mesh) = &self.mesh_preview
+        {
+            mesh.draw(&list, &self.rtv)
         }
         stamp();
         let mut state = D3D12_RESOURCE_STATE_RENDER_TARGET;

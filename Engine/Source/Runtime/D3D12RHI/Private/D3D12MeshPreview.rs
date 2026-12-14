@@ -1,0 +1,180 @@
+use super::{simple::FSimpleElementBuffers, *};
+use rhi::FRHIMeshPreview;
+use std::sync::Arc;
+
+struct FPreviewDepth {
+    size: (u32, u32),
+    _depth: ID3D12Resource,
+    dsv: ID3D12DescriptorHeap,
+}
+
+impl FPreviewDepth {
+    /// Match the swap chain dimensions for direct depth-tested drawing into the Slate window.
+    fn new(device: &ID3D12Device, size: (u32, u32)) -> Result<Self, String> {
+        let depth = hit_proxy::FSelectionTargets::depth(device, [size.0, size.1])
+            .map_err(|e| format!("Mesh preview depth: {e}"))?;
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+            NumDescriptors: 1,
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The single typed depth target and its DSV remain owned by this frame resource.
+        let dsv = unsafe {
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&desc)
+                .map_err(|e| format!("Mesh preview DSV: {e}"))?;
+            device.CreateDepthStencilView(&depth, None, heap.GetCPUDescriptorHandleForHeapStart());
+            heap
+        };
+        Ok(Self {
+            size,
+            _depth: depth,
+            dsv,
+        })
+    }
+}
+
+pub(super) struct FMeshPreview {
+    root: ID3D12RootSignature,
+    pipeline: ID3D12PipelineState,
+    white: Option<(FD3D12Texture, ID3D12DescriptorHeap)>,
+    depth: Option<FPreviewDepth>,
+    mesh: Option<FSimpleElementBuffers>,
+    frame: Option<FRHIMeshPreview>,
+}
+
+impl FMeshPreview {
+    /// Bind native SimpleElement stages with a writable reversed depth attachment.
+    pub(super) fn new(device: &ID3D12Device, vertex: &[u8], pixel: &[u8]) -> Result<Self, String> {
+        let root = FSimpleElementBuffers::signature(device, true)
+            .map_err(|e| format!("Mesh signature: {e}"))?;
+        let elements = FSimpleElementBuffers::layout();
+        let pipeline = FD3D12DynamicRHI::graphics_pipeline(device, &root, vertex, pixel, |desc| {
+            desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
+                pInputElementDescs: elements.as_ptr(),
+                NumElements: elements.len() as u32,
+            };
+            desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+            desc.DepthStencilState.DepthEnable = TRUE;
+            desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+            desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+            desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            desc.BlendState.RenderTarget[0].RenderTargetWriteMask = 7;
+        })
+        .map_err(|e| format!("Mesh preview pipeline: {e}"))?;
+        Ok(Self {
+            root,
+            pipeline,
+            white: None,
+            depth: None,
+            mesh: None,
+            frame: None,
+        })
+    }
+
+    /// Reuse resident vertex and index streams across orbit, layout and clip changes.
+    pub(super) fn prepare(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        request: Option<FRHIMeshPreview>,
+    ) -> Result<(), String> {
+        let Some(frame) = request else {
+            self.frame = None;
+            self.mesh = None;
+            self.depth = None;
+            return Ok(());
+        };
+        let [x, y, u, v] = frame.rect;
+        if u <= x
+            || v <= y
+            || !frame.indices.len().is_multiple_of(3)
+            || frame
+                .transform
+                .as_flattened()
+                .iter()
+                .any(|n| !n.is_finite())
+        {
+            return Err("Invalid skeletal preview geometry".into());
+        }
+        if self.white.is_none() {
+            self.white = Some(
+                wireframe::FWireframePass::white(rhi)
+                    .map_err(|e| format!("Mesh preview source: {e}"))?,
+            );
+        }
+        if self.frame.as_ref().is_none_or(|old| {
+            !Arc::ptr_eq(&old.vertices, &frame.vertices)
+                || !Arc::ptr_eq(&old.indices, &frame.indices)
+        }) {
+            self.mesh = Some(
+                FSimpleElementBuffers::new(rhi, &frame.vertices, &frame.indices)
+                    .map_err(|e| format!("Upload posed mesh: {e}"))?,
+            );
+        }
+        self.frame = Some(frame);
+        Ok(())
+    }
+
+    /// Recreate depth storage after presentation resizing and before command recording.
+    pub(super) fn resize(&mut self, device: &ID3D12Device, size: (u32, u32)) -> Result<(), String> {
+        if self.frame.is_some() && self.depth.as_ref().is_none_or(|depth| depth.size != size) {
+            self.depth =
+                Some(FPreviewDepth::new(device, size).map_err(|e| format!("Resize preview: {e}"))?);
+        }
+        Ok(())
+    }
+
+    /// Restrict the mesh pass to the visible pieces of the editor viewport.
+    pub(super) fn draw(&self, list: &ID3D12GraphicsCommandList, heap: &ID3D12DescriptorHeap) {
+        let (Some(frame), Some(mesh), Some(depth), Some((_, srv))) =
+            (&self.frame, &self.mesh, &self.depth, &self.white)
+        else {
+            return;
+        };
+        if frame.regions.is_empty() {
+            return;
+        }
+        let [x, y, u, v] = frame.rect;
+        let weights = preview::FTexturePreview::weights(None);
+        #[allow(unsafe_code)]
+        // SAFETY: The window RTV, matching depth texture and all bound streams survive submission.
+        unsafe {
+            let rtv = heap.GetCPUDescriptorHandleForHeapStart();
+            let dsv = depth.dsv.GetCPUDescriptorHandleForHeapStart();
+            list.OMSetRenderTargets(1, Some(&rtv), false, Some(&dsv));
+            list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0., 0, &[]);
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                TopLeftX: x as f32,
+                TopLeftY: y as f32,
+                Width: (u - x) as f32,
+                Height: (v - y) as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]);
+            list.SetPipelineState(&self.pipeline);
+            list.SetGraphicsRootSignature(&self.root);
+            list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 16);
+            list.SetDescriptorHeaps(&[Some(srv.clone())]);
+            list.SetGraphicsRootDescriptorTable(1, srv.GetGPUDescriptorHandleForHeapStart());
+            list.SetGraphicsRoot32BitConstants(2, 20, weights.as_ptr().cast(), 0);
+            for &[left, top, right, bottom] in &frame.regions {
+                let left = left.max(x).max(0);
+                let top = top.max(y).max(0);
+                let right = right.min(u).min(depth.size.0 as i32);
+                let bottom = bottom.min(v).min(depth.size.1 as i32);
+                if left >= right || top >= bottom {
+                    continue;
+                }
+                list.RSSetScissorRects(&[RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                }]);
+                mesh.draw(list)
+            }
+        }
+    }
+}

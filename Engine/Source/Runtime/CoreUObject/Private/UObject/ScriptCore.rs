@@ -662,6 +662,7 @@ impl<'p> FFrame<'p> {
                     Some(Operand::Object(i)) => Some(*i),
                     _ => None,
                 };
+                let mut members = Vec::new();
                 let mut destinations = Vec::new();
                 let mut args = Vec::new();
                 for (i, p) in params.iter().enumerate() {
@@ -670,6 +671,18 @@ impl<'p> FFrame<'p> {
                     };
                     let mode = self.parameter_mode(name, index, i, object);
                     if let Some(read) = mode {
+                        if let Some(path) = Self::instance_destination(arg)
+                            .map_err(|e| format!("Instance argument {i} of {name}: {e}"))?
+                        {
+                            args.push(if read {
+                                self.eval(arg, object)
+                                    .map_err(|e| format!("Read instance pin {i} of {name}: {e}"))?
+                            } else {
+                                Value::Void
+                            });
+                            members.push((i, path, read));
+                            continue;
+                        }
                         let addr = self
                             .address(arg, object)
                             .map_err(|e| format!("{name} argument {i} address: {e}"))?;
@@ -702,6 +715,13 @@ impl<'p> FFrame<'p> {
                 } else {
                     self.dispatch(object, name, index, &mut args)
                 };
+                for (i, path, read) in members {
+                    if result.is_ok() || read {
+                        object
+                            .set_property(&path, std::mem::replace(&mut args[i], Value::Void))
+                            .map_err(|e| format!("Write back {name} instance pin {i}: {e}"))?;
+                    }
+                }
                 for (i, addr, read) in destinations {
                     if result.is_err() && !read {
                         continue;

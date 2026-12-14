@@ -11,6 +11,11 @@ use std::{collections::BTreeMap, path::Path};
 
 #[path = "ActorScript.rs"]
 mod actor_script;
+#[path = "Components/PrimitiveComponentOverlap.rs"]
+mod overlaps;
+#[path = "Components/BoxComponent.rs"]
+mod trigger;
+pub use trigger::UBoxComponent;
 #[path = "Particles/ParticleSystemComponent.rs"]
 mod particles;
 #[path = "Components/SceneComponentScript.rs"]
@@ -23,6 +28,7 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
+    boxes: Vec<UBoxComponent>,
     templates: BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
     profiles: Option<crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FGeneratedClassData>>,
@@ -49,6 +55,10 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    boxes: &'a [UBoxComponent],
+    touching: std::collections::BTreeSet<(i32, u64)>,
+    ticks: Vec<i32>,
+    view_mode: Option<crate::EViewModeIndex>,
     templates: &'a BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
     fx: crate::particle_system::FFXSystem,
     sources: &'a BTreeMap<i32, Vec<FGeneratedClassData>>,
@@ -112,6 +122,22 @@ impl FLevelScriptBindings {
             .iter()
             .filter_map(|e| match map.object(e.class) {
                 Ok("SphereComponent") => Some(Ok(e.outer)),
+                Ok("BoxComponent") => Some(
+                    FPropertyTag::read(bytes, &map, e)
+                        .map(|tags| {
+                            if tags.iter().any(|tag| {
+                                matches!(
+                                    tag.name.as_str(),
+                                    "OnComponentBeginOverlap" | "OnComponentEndOverlap"
+                                )
+                            }) {
+                                e.outer
+                            } else {
+                                0
+                            }
+                        })
+                        .map_err(|err| format!("Overlap bindings {}: {err}", e.name)),
+                ),
                 Ok("TimelineComponent") => Some(
                     FPropertyTag::read(bytes, &map, e)
                         .map(|tags| {
@@ -264,6 +290,16 @@ impl FLevelScriptBindings {
                         )
                         .map_err(|e| format!("Sphere {}: {e}", item.name))?;
                         linked.spheres.insert(target, sphere);
+                    } else if item.outer == id && kind == "BoxComponent" {
+                        let transform = *partition
+                            .transforms
+                            .get(slot)
+                            .ok_or("Missing trigger transform")?;
+                        let layers = linked.classes.get(&class).ok_or("Missing trigger class")?;
+                        let shape =
+                            UBoxComponent::load(bytes, &map, layers, target, transform, &profiles)
+                                .map_err(|e| format!("Bind box {target}: {e}"))?;
+                        linked.boxes.push(shape);
                     } else if item.outer == id && kind == "TimelineComponent" {
                         let tags = FPropertyTag::read(bytes, &map, item)
                             .map_err(|e| format!("Timeline {}: {e}", item.name))?;
@@ -271,11 +307,7 @@ impl FLevelScriptBindings {
                             .iter()
                             .find(|t| t.name == "TheTimeline")
                             .ok_or("Missing serialized timeline")?;
-                        let data = linked
-                            .classes
-                            .get(&class)
-                            .and_then(|v| v.last())
-                            .ok_or("Missing timeline class")?;
+                        let data = linked.classes.get(&class).ok_or("Missing timeline class")?;
                         let timeline = FTimeline::read(&map, tag, data, id)
                             .map_err(|e| format!("Bind timeline {}: {e}", item.name))?;
                         instance.timelines.insert(target, timeline);
@@ -307,7 +339,7 @@ impl FLevelScriptBindings {
     fn defaults(layers: &[FGeneratedClassData]) -> Result<BTreeMap<String, Value>, String> {
         let mut fields = BTreeMap::new();
         for layer in layers {
-            if layer.package.summary.ue5 < 1010 {
+            if layer.package.summary.ue5 < 1004 && layer.package.summary.property_version() != 425 {
                 continue;
             }
             let defaults = layer
@@ -365,6 +397,24 @@ impl FLevelScriptBindings {
                     .try_into()
                     .map_err(|e| format!("Double width: {e}"))?,
             )),
+            Some("StrProperty") => Value::String(
+                ue_core::archive::FArchive::new(tag.data)
+                    .string()
+                    .map_err(|e| format!("String {}: {e}", tag.name))?,
+            ),
+            Some("StructProperty") if tag.types.get(1).is_some_and(|t| t == "LinearColor") => {
+                let (channels, tail) = tag.data.as_chunks::<4>();
+                if channels.len() != 4 || !tail.is_empty() {
+                    return Err(format!("Invalid linear color {}", tag.name));
+                }
+                Value::Struct(
+                    "LinearColor".into(),
+                    channels
+                        .iter()
+                        .map(|v| Value::Float(f32::from_le_bytes(*v)))
+                        .collect(),
+                )
+            }
             Some("NameProperty") => Value::Name(
                 map.names
                     .resolve(&mut ue_core::archive::FArchive::new(tag.data))
@@ -380,7 +430,7 @@ impl FLevelScriptBindings {
         let mut result = Vec::new();
         for layer in layers {
             let package = &layer.package;
-            if package.summary.ue5 < 1010 {
+            if package.summary.ue5 < 1004 && package.summary.property_version() != 425 {
                 continue;
             }
             for export in package
@@ -449,7 +499,21 @@ impl FLevelScriptBindings {
                 )
             })
             .collect();
+        let ticks = self
+            .actors
+            .iter()
+            .filter_map(|(&id, actor)| {
+                classes[&actor.class]
+                    .iter()
+                    .any(|layer| layer.implements("ReceiveTick"))
+                    .then_some(id)
+            })
+            .collect();
         Ok(FLevelScriptRuntime {
+            boxes: &self.boxes,
+            touching: Default::default(),
+            ticks,
+            view_mode: None,
             templates: &self.templates,
             fx: Default::default(),
             sources: &self.classes,
@@ -501,6 +565,7 @@ impl FLevelScriptRuntime<'_> {
         let mut receiver = actor_script::FActorReceiver {
             sources: self.sources,
             particles: &mut self.particles,
+            view_mode: &mut self.view_mode,
             id,
             actors: &mut self.actors,
             classes: &self.classes,
@@ -521,6 +586,11 @@ impl FLevelScriptRuntime<'_> {
             return Err(format!("Invalid timeline delta {seconds}"));
         }
         self.particles.frame.clear();
+        for i in 0..self.ticks.len() {
+            let actor = self.ticks[i];
+            self.process_event(actor, "ReceiveTick", &[Value::Float(seconds)])
+                .map_err(|e| format!("Actor {actor} tick: {e}"))?;
+        }
         let mut pending = Vec::new();
         for (&id, actor) in &mut self.actors {
             for (&index, timeline) in &mut actor.data.timelines {
@@ -560,6 +630,8 @@ impl FLevelScriptRuntime<'_> {
             self.components[index].clone_from(&initial[index])
         }
         self.fx.reset();
+        self.view_mode = None;
+        self.touching.clear();
         self.particles.frame.clear();
         for actor in self.actors.values_mut() {
             actor.data.scene.reset()

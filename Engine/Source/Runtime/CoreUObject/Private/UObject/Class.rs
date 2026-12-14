@@ -55,6 +55,9 @@ impl<'a> FStructData<'a> {
             let (link, dim) = Self::legacy_header(&mut source, package)
                 .map_err(|e| format!("Property {}: {e}", field.name))?;
             next = link;
+            if package.object(field.class) == Ok("Function") {
+                continue;
+            }
             properties.push(
                 FSerializedProperty::legacy(&mut source, package, field, dim)
                     .map_err(|e| format!("Read {}: {e}", field.name))?,

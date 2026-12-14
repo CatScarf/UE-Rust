@@ -348,6 +348,11 @@ impl FLocalPlayer<'_> {
             axis: self.aspect_axis,
         }
         .apply(view);
+        if let FPlayerRouting::Legacy(player) = &self.routing
+            && let Some(mode) = player.view_mode()
+        {
+            view.mode = mode
+        }
     }
 
     /// Resolve the player mesh and immutable surface textures before starting the frame clock.

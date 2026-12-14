@@ -137,7 +137,7 @@ impl FTimelineFloatTrack {
     fn read(
         map: &FPackage,
         row: &[FPropertyTag<'_>],
-        class: &FGeneratedClassData,
+        classes: &[FGeneratedClassData],
     ) -> Result<Self, String> {
         let mut property = None;
         let mut delegate = None;
@@ -159,13 +159,18 @@ impl FTimelineFloatTrack {
                             .get(outer.unsigned_abs() as usize - 1)
                             .ok_or("Missing curve import")?
                             .outer;
-                        if outer < 0 && map.object(outer) == Ok(class.package_name.as_str()) {
+                        if outer < 0
+                            && classes
+                                .iter()
+                                .any(|class| map.object(outer) == Ok(class.package_name.as_str()))
+                        {
                             break;
                         }
                     }
-                    if map.object(outer) != Ok(class.package_name.as_str()) {
-                        return Err(format!("External timeline curve {name}"));
-                    }
+                    let class = classes
+                        .iter()
+                        .find(|class| map.object(outer) == Ok(class.package_name.as_str()))
+                        .ok_or_else(|| format!("External timeline curve {name}"))?;
                     curve = Some(
                         UCurveFloat::load(class, name)
                             .map_err(|e| format!("Load float track {name}: {e}"))?,
@@ -284,7 +289,7 @@ impl FTimeline {
     pub(crate) fn read(
         map: &FPackage,
         field: &FPropertyTag<'_>,
-        class: &FGeneratedClassData,
+        classes: &[FGeneratedClassData],
         owner: i32,
     ) -> Result<Self, String> {
         let version = map.summary.property_version();
@@ -348,7 +353,7 @@ impl FTimeline {
                         .map_err(|e| format!("Float tracks: {e}"))?
                     {
                         timeline.floats.push(
-                            FTimelineFloatTrack::read(map, &row, class)
+                            FTimelineFloatTrack::read(map, &row, classes)
                                 .map_err(|e| format!("Timeline track: {e}"))?,
                         );
                     }

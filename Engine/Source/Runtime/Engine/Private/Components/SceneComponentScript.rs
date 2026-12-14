@@ -102,6 +102,28 @@ impl FSceneComponentBindings {
                 return Ok(Transform(Box::new(world)));
             }
             ("GetRelativeTransform", []) => return Ok(Transform(Box::new(pose))),
+            ("K2_GetComponentRotation", []) => return Ok(Rotator(world.rotation.rotator())),
+            ("GetRelativeRotation", []) => return Ok(Rotator(pose.rotation.rotator())),
+            (
+                "K2_AddLocalRotation" | "K2_AddRelativeRotation" | "K2_AddWorldRotation",
+                [Rotator(r), sweep, hit] | [Rotator(r), sweep, hit, Bool(_)],
+            ) => {
+                Self::unswept(sweep, hit).map_err(|e| format!("Rotate: {e}"))?;
+                let delta = FTransform {
+                    rotation: FQuat::from_rotator(*r),
+                    ..FTransform::identity()
+                };
+                pose.rotation = match name {
+                    "K2_AddLocalRotation" => pose.child(delta, [false; 3]).rotation,
+                    "K2_AddWorldRotation" => {
+                        delta
+                            .child(world, [false; 3])
+                            .relative_to(self.parent)
+                            .rotation
+                    }
+                    _ => delta.child(pose, [false; 3]).rotation,
+                };
+            }
             ("GetRelativeLocation", []) => return Ok(Vector(pose.translation)),
             ("GetRelativeScale3D", []) => return Ok(Vector(pose.scale)),
             ("SetRelativeScale3D", [Vector(s)]) => pose.scale = *s,

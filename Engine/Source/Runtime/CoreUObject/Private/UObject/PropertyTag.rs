@@ -274,6 +274,8 @@ impl<'a> FPropertyTag<'a> {
             || matches!(
                 class,
                 "Material"
+                    | "Blueprint"
+                    | "BlueprintGeneratedClass"
                     | "MaterialEditorOnlyData"
                     | "MaterialInstanceConstant"
                     | "BodySetup"

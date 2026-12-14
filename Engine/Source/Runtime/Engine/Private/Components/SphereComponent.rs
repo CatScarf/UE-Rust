@@ -24,7 +24,7 @@ pub struct USphereComponent {
     responses: FCollisionResponseContainer,
 }
 
-struct FComponentPose {
+pub(crate) struct FComponentPose {
     local: FTransform,
     absolute: [bool; 3],
     parent: i32,
@@ -32,7 +32,7 @@ struct FComponentPose {
 
 impl FComponentPose {
     /// Begin with a scene component's default relative transform.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             local: FTransform::identity(),
             absolute: [false; 3],
@@ -41,7 +41,7 @@ impl FComponentPose {
     }
 
     /// Override only the channels actually present in this archetype layer.
-    fn apply(&mut self, tags: &[FPropertyTag<'_>]) -> Result<(), String> {
+    pub(crate) fn apply(&mut self, tags: &[FPropertyTag<'_>]) -> Result<(), String> {
         let (pose, absolute) =
             ULevel::transform(tags).map_err(|e| format!("Shape transform: {e}"))?;
         for tag in tags {
@@ -131,7 +131,7 @@ impl USphereComponent {
     }
 
     /// Compose intermediate attachments without applying the actor root a second time.
-    fn world_pose(
+    pub(crate) fn world_pose(
         bytes: &[u8],
         map: &FPackage,
         actor: i32,

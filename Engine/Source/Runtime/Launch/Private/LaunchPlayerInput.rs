@@ -224,6 +224,11 @@ impl FPlayerInputSession<'_> {
         Some(self.camera()?.attached_view(pose, control))
     }
 
+    /// Resolve the last view command issued by an active level Blueprint.
+    pub fn view_mode(&self) -> Option<ue_engine::EViewModeIndex> {
+        self.state.level.view_mode()
+    }
+
     /// Publish live component state into the game render scene.
     pub fn publish(&self, world: &mut UWorld) -> Result<(), String> {
         self.state
@@ -321,6 +326,16 @@ impl FPlayerInputSession<'_> {
                 .event("ReceiveTick", &[Value::Float(dt)], &mut receiver)
                 .map_err(|e| format!("Pawn Tick: {e}"))?;
         }
+        receiver
+            .state
+            .level
+            .update_overlaps(
+                0,
+                receiver.movement.position,
+                receiver.movement.radius,
+                receiver.movement.half_height,
+            )
+            .map_err(|e| format!("Character overlaps: {e}"))?;
         let mut callbacks = Vec::new();
         for timeline in receiver.state.timelines.values_mut() {
             timeline

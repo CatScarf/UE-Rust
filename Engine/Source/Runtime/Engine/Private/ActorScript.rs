@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
+    pub view_mode: &'a mut Option<crate::EViewModeIndex>,
     pub sources: &'a BTreeMap<i32, Vec<core_uobject::frame::FGeneratedClassData>>,
     pub particles: &'a mut super::particles::FParticleSystemSpawns,
     pub actors: &'a mut BTreeMap<i32, FScriptActor>,
@@ -147,11 +148,39 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         ("K2_AddRelativeLocation", &[2]),
         ("K2_AddWorldOffset", &[2]),
         ("K2_AddLocalOffset", &[2]),
+        ("K2_AddLocalRotation", &[2]),
+        ("K2_AddRelativeRotation", &[2]),
+        ("K2_AddWorldRotation", &[2]),
         (
             "BreakHitResult",
             crate::pawn::controller::FHitResult::OUTPUTS,
         ),
     ];
+
+    /// Forward mutable array parameters through Kismet's custom thunks.
+    fn reference_slots(&self, name: &str) -> &'static [usize] {
+        crate::kismet_math::UKismetMathLibrary::references(name)
+    }
+
+    /// Resolve Blueprint interface casts against the placed actor's inherited declarations.
+    fn is_a(&self, target: &Value, class: &str) -> Result<bool, String> {
+        match target {
+            Value::Object(id) => Ok(self.actors.get(id).is_some_and(|actor| {
+                actor
+                    .data
+                    .interfaces
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(class))
+                    || self.sources.get(&actor.data.class).is_some_and(|layers| {
+                        layers
+                            .iter()
+                            .any(|layer| layer.package.object(layer.owner) == Ok(class))
+                    })
+            })),
+            Value::ExternalObject(kind, _) => Ok(kind.eq_ignore_ascii_case(class)),
+            _ => Ok(false),
+        }
+    }
 
     /// Select the receiving object's override instead of the caller's definition.
     fn redirects_virtual(&self, name: &str) -> bool {
@@ -201,6 +230,10 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .dispatch(self.id, name, args)
                 .map_err(|e| format!("Virtual {name}: {e}"));
         }
+        if name.starts_with("Array_") {
+            return crate::kismet_array::UKismetArrayLibrary::invoke(name, args)
+                .map_err(|e| format!("Actor array operation: {e}"));
+        }
         if let Some(value) = crate::kismet_math::UKismetMathLibrary::invoke(name, args) {
             return Ok(value);
         }
@@ -218,6 +251,41 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .map_err(|e| format!("Spawn emitter: {e}"));
         }
         match (name, args) {
+            ("EqualEqual_ByteByte", [Value::Int(x), Value::Int(y)]) => Ok(Value::Bool(x == y)),
+            ("MakeRot", [Value::Float(pitch), Value::Float(yaw), Value::Float(roll)]) => {
+                Ok(Value::Rotator([*pitch, *yaw, *roll].map(f64::from)))
+            }
+            ("SelectString", [Value::String(a), Value::String(b), Value::Bool(flag)]) => {
+                Ok(Value::String(if *flag { a.clone() } else { b.clone() }))
+            }
+            ("LinearColorLerp", [a, b, Value::Float(t)]) => {
+                let start = Self::color(a).map_err(|e| format!("Start color: {e}"))?;
+                let end = Self::color(b).map_err(|e| format!("End color: {e}"))?;
+                Ok(Value::Struct(
+                    "LinearColor".into(),
+                    start
+                        .into_iter()
+                        .zip(end)
+                        .map(|(x, y)| Value::Float(x + (y - x) * *t))
+                        .collect(),
+                ))
+            }
+            ("ExecuteConsoleCommand", [_, Value::String(command), _]) => {
+                let mut words = command.split_whitespace();
+                match (words.next(), words.next(), words.next()) {
+                    (Some(cmd), Some(mode), None) if cmd.eq_ignore_ascii_case("viewmode") => {
+                        *self.view_mode = Some(match mode.to_ascii_lowercase().as_str() {
+                            "lit" => crate::EViewModeIndex::Lit,
+                            "unlit" => crate::EViewModeIndex::Unlit,
+                            "lightingonly" => crate::EViewModeIndex::LightingOnly,
+                            "wireframe" => crate::EViewModeIndex::BrushWireframe,
+                            _ => return Err(format!("Unknown view mode {mode}")),
+                        });
+                        Ok(Value::Void)
+                    }
+                    _ => Err(format!("Unsupported world command {command}")),
+                }
+            }
             ("BreakHitResult", [Value::Struct(kind, pins), out @ ..])
                 if kind == "HitResult" && pins.len() == out.len() =>
             {

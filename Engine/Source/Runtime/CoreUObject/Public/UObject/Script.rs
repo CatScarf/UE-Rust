@@ -219,7 +219,7 @@ impl<'a> Reader<'a, '_> {
                 self.pc += 8;
                 Ok(Operand::Object(i))
             }
-            Kind::Property if self.package.summary.property_version() == 425 => {
+            Kind::Property if matches!(self.package.summary.property_version(), 425 | 498) => {
                 let index = self.index().map_err(|e| format!("Legacy property: {e}"))?;
                 self.pc += 8;
                 let (owner, path) = if index == 0 {
@@ -341,6 +341,7 @@ impl<'a> Reader<'a, '_> {
             0x21 | 0x4b => (&[N], None),
             0x22 | 0x23 => (&[B(24)], None),
             0x24 | 0x2c => (&[B(1)], None),
+            0x29 if self.package.summary.property_version() == 498 => (&[E, E, E], None),
             0x29 => {
                 let kind = self.bytes(1).map_err(|e| format!("Text kind: {e}"))?;
                 let extra: &[Kind] = match kind[0] {

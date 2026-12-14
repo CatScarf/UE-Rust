@@ -122,6 +122,8 @@ pub(super) enum FExpression {
     Saturate(usize),
     Lerp(usize, usize, usize),
     Dot(usize, usize),
+    Normalize(usize),
+    Power(usize, usize),
     Clamp(usize, usize, usize),
     Sample {
         texture: usize,
@@ -153,6 +155,8 @@ impl FExpression {
             8 if a < cursor => Self::Absolute(a),
             9 if a < cursor => Self::Saturate(a),
             28 if a < cursor && b < cursor => Self::Dot(a, b),
+            32 if a < cursor => Self::Normalize(a),
+            33 if a < cursor && b < cursor => Self::Power(a, b),
             27 if a < cursor && b < cursor && c < cursor => Self::Clamp(a, b, c),
             10 if a < cursor && b < cursor && c < cursor => Self::Lerp(a, b, c),
             11 | 14 if a < cursor && b <= 4 && c < images => Self::Sample {
@@ -188,6 +192,11 @@ impl FExpression {
             Self::Absolute(a) => r[a].map(f32::abs),
             Self::Saturate(a) => r[a].map(|x| x.clamp(0., 1.)),
             Self::Dot(a, b) => [dot(r[a], r[b]); 3],
+            Self::Normalize(a) => {
+                let length = dot(r[a], r[a]).sqrt().max(f32::MIN_POSITIVE);
+                r[a].map(|v| v / length)
+            }
+            Self::Power(a, b) => std::array::from_fn(|i| r[a][i].max(0.).powf(r[b][i])),
             Self::Clamp(a, b, t) => std::array::from_fn(|i| r[a][i].max(r[b][i]).min(r[t][i])),
             Self::Lerp(a, b, t) => std::array::from_fn(|i| r[a][i] + r[t][i] * (r[b][i] - r[a][i])),
             Self::Sample {

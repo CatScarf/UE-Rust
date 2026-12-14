@@ -391,8 +391,9 @@ impl FMaterialInputs {
         if package.summary.ue5 < 1010
             && !props.iter().any(|f| f.name == "EditorOnlyData")
             && props.iter().any(|f| {
-                matches!(f.name.as_str(), "BaseColor" | "EmissiveColor")
-                    && f.types.get(1).is_some_and(|t| t == "ColorMaterialInput")
+                (matches!(f.name.as_str(), "BaseColor" | "EmissiveColor")
+                    && f.types.get(1).is_some_and(|t| t == "ColorMaterialInput"))
+                    || f.name == "MaterialAttributes"
             })
         {
             return Ok(props);

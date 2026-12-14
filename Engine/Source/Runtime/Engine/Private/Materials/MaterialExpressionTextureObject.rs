@@ -93,7 +93,7 @@ impl FMaterialCompiler<'_> {
         if let Some(arg) = scope.args.get(&id) {
             return Ok(match arg {
                 FMaterialArgument::Texture(object) => Some(object.clone()),
-                FMaterialArgument::Value(_) => None,
+                FMaterialArgument::Value(_) | FMaterialArgument::Attributes(_) => None,
             });
         }
         if tags

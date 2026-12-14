@@ -76,7 +76,7 @@ impl FComponentTemplates {
                 });
                 match templates {
                     Ok(table) => {
-                        if let Some(item) = table.components.get(&component.name) {
+                        if let Some(item) = table.mesh_template(&component.name) {
                             if item.is_none() && component.mesh.is_none() {
                                 return Ok(None);
                             }

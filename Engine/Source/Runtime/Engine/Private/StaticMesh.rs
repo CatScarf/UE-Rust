@@ -15,6 +15,8 @@ mod motion;
 mod scene_proxy;
 #[path = "StaticMeshRender.rs"]
 mod sections;
+#[path = "StaticMeshSourceData.rs"]
+mod source_data;
 #[path = "Components/TextRenderComponentMotion.rs"]
 mod text_motion;
 pub use material_instance::FMaterialUpdateContext;
@@ -52,7 +54,7 @@ pub fn load_source_model(
     package: &core_uobject::package::FPackage,
 ) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
     if package.summary.ue5 == 0 {
-        return legacy_source(bytes, package).map_err(|e| format!("Read RawMesh: {e}"));
+        return legacy_source(bytes, package).map_err(|e| format!("Read legacy mesh source: {e}"));
     }
     let buffers = core_uobject::editor_bulk::FEditorBulkData::local_payloads(bytes, package)
         .map_err(|e| format!("Source lookup failed: {e}"))?;
@@ -148,6 +150,13 @@ fn legacy_source(
         .map_err(|e| format!("Socket count: {e}"))?;
     ar.take(sockets * 4)
         .map_err(|e| format!("Socket references: {e}"))?;
+    if summary.editor_version() >= 35 {
+        let count = FArchive::new(sources.data)
+            .count("SourceModels")
+            .map_err(|e| format!("Source LOD count: {e}"))?;
+        return source_data::read(&mut ar, bytes, package, count)
+            .map_err(|e| format!("Inline MeshDescription: {e}"));
+    }
     let raw = raw_mesh::FRawMeshBulkData::read(&mut ar, bytes, summary.bulk_data_start)
         .map_err(|e| format!("Source model 0: {e}"))?;
     let materials = slots.iter().map(|s| s.imported_name.clone()).collect();

@@ -67,12 +67,25 @@ impl<'a> Attribute<'a> {
 
     /// Read dense attribute channels using the on-disk type and array extent.
     pub fn read(ar: &mut FArchive<'a>, count: usize, indexed: bool) -> Result<Self, String> {
+        Self::decode(ar, count, indexed, false).map_err(|e| format!("Mesh attribute: {e}"))
+    }
+
+    /// Older channel blocks store scalar extent implicitly for every attribute.
+    pub(super) fn decode(
+        ar: &mut FArchive<'a>,
+        count: usize,
+        indexed: bool,
+        legacy: bool,
+    ) -> Result<Self, String> {
         let kind = ar
             .count("kind")
             .map_err(|e| format!("Attribute type failed: {e}"))?;
-        let extent = ar
-            .count("extent")
-            .map_err(|e| format!("Attribute extent failed: {e}"))?;
+        let extent = if legacy {
+            1
+        } else {
+            ar.count("extent")
+                .map_err(|e| format!("Attribute extent failed: {e}"))?
+        };
         let n = ar
             .count("rows")
             .map_err(|e| format!("Attribute rows failed: {e}"))?;
@@ -90,9 +103,12 @@ impl<'a> Attribute<'a> {
         let mut first = None;
         let mut names = Vec::new();
         for c in 0..channels {
-            let dims = ar
-                .count("dimensions")
-                .map_err(|e| format!("Channel {c} extent failed: {e}"))?;
+            let dims = if legacy {
+                1
+            } else {
+                ar.count("dimensions")
+                    .map_err(|e| format!("Channel {c} extent failed: {e}"))?
+            };
             if dims != extent {
                 return Err("Inconsistent attribute extent".into());
             }

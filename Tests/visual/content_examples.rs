@@ -3,6 +3,7 @@ use ue_engine::{FSceneView, UWorld};
 
 mod blueprint;
 mod camera;
+pub(super) mod overview;
 mod player;
 mod pressure;
 mod slider;
@@ -285,47 +286,17 @@ pub fn run(project: &Path) -> Result<(), String> {
     let config = ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
         .map_err(|e| format!("Map config: {e}"))?;
     for path in [
+        overview::MAP,
         "/Game/Maps/Material/Material_Instances",
         "/Game/Maps/Blueprint/Blueprint_Communication",
     ] {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
-        let scene = level.geometry.as_ref().ok_or("Missing map geometry")?;
-        let mut missing = std::collections::BTreeMap::new();
-        let mut ready = 0;
-        for mesh in scene.components.iter().flatten() {
-            for section in mesh.sections() {
-                match &section.surface {
-                    Some(Ok(_)) => ready += section.triangles().len(),
-                    Some(Err(e)) => {
-                        *missing.entry(e.as_str()).or_insert(0usize) += section.triangles().len()
-                    }
-                    None => {
-                        *missing.entry("no surface").or_insert(0usize) += section.triangles().len()
-                    }
-                }
-            }
+        if path == overview::MAP {
+            overview::run(&folder.join("Content"), &mut level)
+                .map_err(|e| format!("Overview scripts: {e}"))?;
         }
-        eprintln!(
-            "Map coverage {path} actors={} ready={ready}/{} unresolved={}",
-            level.actors.len(),
-            scene.triangles(),
-            scene.unresolved.len()
-        );
-        for issue in scene.unresolved.iter().take(3) {
-            eprintln!("Map geometry {issue}");
-        }
-        let mut errors: Vec<_> = missing.into_iter().collect();
-        errors.sort_by_key(|row| std::cmp::Reverse(row.1));
-        for (error, count) in errors.iter().take(12) {
-            eprintln!("Map material {count} {error}");
-        }
-        if ready == 0 || !scene.unresolved.is_empty() || ready != scene.triangles() {
-            return Err(format!(
-                "Incomplete scene bindings on {path}: {ready}/{}",
-                scene.triangles()
-            ));
-        }
+        check_bindings(&level, path).map_err(|e| format!("Map bindings: {e}"))?;
         if path.ends_with("/Blueprint_Communication") {
             deformation(&mut level).map_err(|e| format!("Material replacement on {path}: {e}"))?;
         }
@@ -390,6 +361,45 @@ fn deformation(world: &mut UWorld) -> Result<(), String> {
         .map_err(|e| format!("Restore displacement: {e}"))?;
     if mesh.render_faces() != rendered || mesh.faces() != source || !mesh.is_displaced() {
         return Err("Vertex deformation changed source geometry or failed to restore".into());
+    }
+    Ok(())
+}
+
+/// Require all loaded mesh sections to resolve their original materials.
+fn check_bindings(level: &ue_engine::UWorld, path: &str) -> Result<(), String> {
+    let scene = level.geometry.as_ref().ok_or("Missing map geometry")?;
+    let mut missing = std::collections::BTreeMap::new();
+    let mut ready = 0;
+    for mesh in scene.components.iter().flatten() {
+        for section in mesh.sections() {
+            match &section.surface {
+                Some(Ok(_)) => ready += section.triangles().len(),
+                Some(Err(e)) => {
+                    *missing.entry(e.as_str()).or_insert(0usize) += section.triangles().len()
+                }
+                None => *missing.entry("no surface").or_insert(0usize) += section.triangles().len(),
+            }
+        }
+    }
+    eprintln!(
+        "Map coverage {path} actors={} ready={ready}/{} unresolved={}",
+        level.actors.len(),
+        scene.triangles(),
+        scene.unresolved.len()
+    );
+    for issue in scene.unresolved.iter().take(3) {
+        eprintln!("Map geometry {issue}");
+    }
+    let mut errors: Vec<_> = missing.into_iter().collect();
+    errors.sort_by_key(|row| std::cmp::Reverse(row.1));
+    for (error, count) in errors.iter().take(12) {
+        eprintln!("Map material {count} {error}");
+    }
+    if ready == 0 || !scene.unresolved.is_empty() || ready != scene.triangles() {
+        return Err(format!(
+            "Incomplete scene bindings on {path}: {ready}/{}",
+            scene.triangles()
+        ));
     }
     Ok(())
 }

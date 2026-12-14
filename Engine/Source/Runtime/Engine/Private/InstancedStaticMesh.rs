@@ -284,6 +284,7 @@ pub(crate) struct FBlueprintTemplates {
     pub text:
         std::collections::BTreeMap<String, Result<crate::text_render::FTextProperties, String>>,
     pub components: std::collections::BTreeMap<String, Option<UStaticMeshComponent>>,
+    pub construction: std::collections::BTreeMap<String, Vec<String>>,
     pub parent: Option<String>,
 }
 
@@ -316,11 +317,67 @@ pub(crate) fn construction_variables(
     Ok(variables)
 }
 
+/// Collect component templates created by the construction script outside the SCS tree.
+fn construction_templates(
+    bytes: &[u8],
+    package: &FPackage,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let mut names = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for class in &package.exports {
+        if package.object(class.class) != Ok("BlueprintGeneratedClass") {
+            continue;
+        }
+        let tags = FPropertyTag::read(bytes, package, class)
+            .map_err(|e| format!("Generated class {}: {e}", class.name))?;
+        for tag in tags.iter().filter(|t| t.name == "ComponentTemplates") {
+            let mut ar = FArchive::new(tag.data);
+            let count = ar
+                .count("component templates")
+                .map_err(|e| format!("Template count: {e}"))?;
+            for i in 0..count {
+                let id = ar
+                    .i32("template")
+                    .map_err(|e| format!("Template {i}: {e}"))?;
+                if id <= 0 {
+                    continue;
+                }
+                let export =
+                    ULevel::export(package, id).map_err(|e| format!("Template {id}: {e}"))?;
+                let kind = package
+                    .object(export.class)
+                    .map_err(|e| format!("Template class {id}: {e}"))?;
+                names
+                    .entry(kind.into())
+                    .or_default()
+                    .push(export.name.clone());
+            }
+        }
+    }
+    Ok(names)
+}
+
+impl FBlueprintTemplates {
+    /// Resolve generated node names only when their construction class identifies a unique template.
+    pub(crate) fn mesh_template(&self, name: &str) -> Option<&Option<UStaticMeshComponent>> {
+        if let Some(value) = self.components.get(name) {
+            return Some(value);
+        }
+        let (class, index) = name.strip_prefix("NODE_Add")?.rsplit_once('-')?;
+        index.parse::<usize>().ok()?;
+        let [template] = self.construction.get(class)?.as_slice() else {
+            return None;
+        };
+        self.components.get(template)
+    }
+}
+
 /// Read native mesh archetypes owned by a generated Blueprint class.
 pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
     let package = FPackage::read(&bytes).map_err(|e| format!("Blueprint package: {e}"))?;
     let mut result = std::collections::BTreeMap::new();
+    let construction = construction_templates(&bytes, &package)
+        .map_err(|e| format!("AddComponent templates: {e}"))?;
     let mut text = std::collections::BTreeMap::new();
     let variables =
         construction_variables(&bytes, &package).map_err(|e| format!("Component names: {e}"))?;
@@ -381,6 +438,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
         break;
     }
     Ok(FBlueprintTemplates {
+        construction,
         components: result,
         text,
         parent,

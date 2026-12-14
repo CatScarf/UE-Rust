@@ -173,7 +173,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=31) || f32::from(op) != row[0] {
+            if !matches!(op,0..=14|21..=33) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -337,7 +337,11 @@ impl FMaterialProgram {
 mod texture_object;
 use texture_object::FTextureObject;
 
+#[path = "../Private/Materials/MaterialAttributeDefinitions.rs"]
+mod attributes;
+
 enum FMaterialArgument {
+    Attributes(attributes::FMaterialAttributes),
     Value(Register),
     Texture(FTextureObject),
 }
@@ -537,6 +541,22 @@ impl<'a> FMaterialCompiler<'a> {
             args: BTreeMap::new(),
         };
         let mut color = None;
+        if fields
+            .iter()
+            .any(|t| t.name == "bUseMaterialAttributes" && t.flags & 16 != 0)
+        {
+            let root = Self::pin(package, &fields, "MaterialAttributes")
+                .map_err(|e| format!("Layer root: {e}"))?;
+            let values = compiler
+                .attributes(&scope, root, 0)
+                .map_err(|e| format!("Material layers: {e}"))?;
+            compiler
+                .bind_attributes(values, &fields)
+                .map_err(|e| format!("Bind layer outputs: {e}"))?;
+            return compiler
+                .finish(None)
+                .map_err(|e| format!("Link layer shader: {e}"));
+        }
         for field in fields {
             let key = field.name.as_str();
             if compiler
@@ -735,8 +755,8 @@ impl<'a> FMaterialCompiler<'a> {
     /// Count register operands separately from swizzles, texture IDs and literals.
     fn arity(op: f32) -> usize {
         match op as u8 {
-            3 | 8 | 9 | 11 | 14 | 21..=25 | 30 | 31 => 1,
-            4..=7 | 28 => 2,
+            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 => 1,
+            4..=7 | 28 | 33 => 2,
             10 | 26 | 27 => 3,
             _ => 0,
         }
@@ -987,13 +1007,14 @@ impl<'a> FMaterialCompiler<'a> {
     }
 
     /// Inline the requested output after binding caller pins to callee GUIDs.
-    fn call(
+    fn call<T>(
         &mut self,
         scope: &Scope<'_>,
         fields: &[Tag<'_>],
         output: usize,
         depth: usize,
-    ) -> Result<Register, String> {
+        compile: fn(&mut Self, &Scope<'_>, Pin, usize) -> Result<T, String>,
+    ) -> Result<T, String> {
         let package = scope.package;
         let path = Self::import(package, fields, "MaterialFunction")
             .map_err(|e| format!("Function import failed: {e}"))?;
@@ -1010,6 +1031,12 @@ impl<'a> FMaterialCompiler<'a> {
             .ok_or_else(|| format!("Missing output {output} on {path}"))?;
         let id = Self::guid(target, "ExpressionOutputId")
             .map_err(|e| format!("Output identity failed: {e}"))?;
+        let bytes = self
+            .load(path)
+            .map_err(|e| format!("Function {path} failed: {e}"))?;
+        let func = FPackage::read(&bytes).map_err(|e| format!("{path} header failed: {e}"))?;
+        let attribute_inputs = Self::attribute_inputs(&bytes, &func)
+            .map_err(|e| format!("Function {path} input types: {e}"))?;
         let mut args = BTreeMap::new();
         for row in ports("FunctionInputs", "FunctionExpressionInput")
             .map_err(|e| format!("Inputs failed: {e}"))?
@@ -1021,7 +1048,12 @@ impl<'a> FMaterialCompiler<'a> {
             if pin.expression == 0 {
                 continue;
             }
-            let reg = if let Some(texture) = self
+            let reg = if attribute_inputs.contains(&key) {
+                FMaterialArgument::Attributes(
+                    self.attributes(scope, pin, depth)
+                        .map_err(|e| format!("Layer argument {path}: {e}"))?,
+                )
+            } else if let Some(texture) = self
                 .texture_object(scope, &pin, depth)
                 .map_err(|e| format!("Texture argument of {path}: {e}"))?
             {
@@ -1036,10 +1068,6 @@ impl<'a> FMaterialCompiler<'a> {
                 return Err(format!("Duplicate pin {key:x?}"));
             }
         }
-        let bytes = self
-            .load(path)
-            .map_err(|e| format!("Function {path} failed: {e}"))?;
-        let func = FPackage::read(&bytes).map_err(|e| format!("{path} header failed: {e}"))?;
         for export in &func.exports {
             if func
                 .object(export.class)
@@ -1055,17 +1083,17 @@ impl<'a> FMaterialCompiler<'a> {
             }
             let root =
                 Self::pin(&func, &tags, "A").map_err(|e| format!("Function result failed: {e}"))?;
-            return self
-                .emit(
-                    &Scope {
-                        bytes: &bytes,
-                        package: &func,
-                        args,
-                    },
-                    root,
-                    depth,
-                )
-                .map_err(|e| format!("{path} output {output} failed: {e}"));
+            return compile(
+                self,
+                &Scope {
+                    bytes: &bytes,
+                    package: &func,
+                    args,
+                },
+                root,
+                depth,
+            )
+            .map_err(|e| format!("{path} output {output} failed: {e}"));
         }
         Err(format!("Unknown output {id:x?} on {path}"))
     }
@@ -1184,6 +1212,8 @@ impl<'a> FMaterialCompiler<'a> {
             && !matches!(
                 kind,
                 "MaterialFunctionCall"
+                    | "GetMaterialAttributes"
+                    | "BreakMaterialAttributes"
                     | "TextureSample"
                     | "TextureSampleParameter2D"
                     | "FontSampleParameter"
@@ -1197,13 +1227,16 @@ impl<'a> FMaterialCompiler<'a> {
         }
         match kind {
             "MaterialFunctionCall" => self
-                .call(scope, &tags, output, depth)
+                .call(scope, &tags, output, depth, Self::emit)
                 .map_err(|e| format!("{} failed: {e}", export.name)),
             "FunctionInput" => {
                 let key = Self::guid(&tags, "Id").map_err(|e| format!("Input ID failed: {e}"))?;
                 if let Some(arg) = scope.args.get(&key) {
                     return match arg {
                         FMaterialArgument::Value(index) => Ok(*index),
+                        FMaterialArgument::Attributes(_) => {
+                            Err("Expected a numeric function argument".into())
+                        }
                         FMaterialArgument::Texture(binding) => {
                             Err(format!("Texture {} needs a sampler", binding.path))
                         }
@@ -1549,9 +1582,65 @@ impl<'a> FMaterialCompiler<'a> {
             "PixelDepth" => self.push(13, [0.; 3]),
             "WorldPosition" => self.push(1, [0.; 3]),
             "VertexNormalWS" => self.push(2, [0.; 3]),
+            "GetMaterialAttributes" | "BreakMaterialAttributes" => self
+                .attribute_value(scope, &tags, kind, output, depth)
+                .map_err(|e| format!("Read material field: {e}")),
+            "Normalize" => {
+                let value = input(self, "VectorInput").map_err(|e| format!("Normalize: {e}"))?;
+                self.push(32, [value as f32, 0., 0.])
+            }
+            "DotProduct" => {
+                let a = input(self, "A").map_err(|e| format!("Dot A: {e}"))?;
+                let b = input(self, "B").map_err(|e| format!("Dot B: {e}"))?;
+                self.push(28, [a as f32, b as f32, 0.])
+            }
+            "QualitySwitch" => {
+                if let Some(pin) = tags
+                    .iter()
+                    .find(|tag| tag.name == "Inputs" && tag.index == 1)
+                {
+                    let link = Pin::from_package(p, pin.data, None)
+                        .map_err(|e| format!("High quality input: {e}"))?;
+                    if link.expression != 0 {
+                        return self
+                            .emit(scope, link, depth)
+                            .map_err(|e| format!("High quality branch: {e}"));
+                    }
+                }
+                input(self, "Default").map_err(|e| format!("Quality branch: {e}"))
+            }
+            "Power" => {
+                let base = input(self, "Base").map_err(|e| format!("Power base: {e}"))?;
+                let exp = if connected("Exponent").map_err(|e| format!("Power input: {e}"))? {
+                    input(self, "Exponent").map_err(|e| format!("Power exponent: {e}"))?
+                } else {
+                    let value =
+                        scalar("ConstExponent", 2.).map_err(|e| format!("Power literal: {e}"))?;
+                    self.push(0, [value; 3])
+                        .map_err(|e| format!("Power exponent literal: {e}"))?
+                };
+                self.push(33, [base as f32, exp as f32, 0.])
+            }
             "AppendVector" => {
                 let x = input(self, "A").map_err(|e| format!("Append first component: {e}"))?;
                 let y = input(self, "B").map_err(|e| format!("Append second component: {e}"))?;
+                if Self::is_pair(scope, &tags, "A").map_err(|e| format!("Append width: {e}"))? {
+                    let xy = self
+                        .push(0, [1., 1., 0.])
+                        .map_err(|e| format!("XY mask: {e}"))?;
+                    let z = self
+                        .push(0, [0., 0., 1.])
+                        .map_err(|e| format!("Z mask: {e}"))?;
+                    let a = self
+                        .push(6, [x as f32, xy as f32, 0.])
+                        .map_err(|e| format!("XY: {e}"))?;
+                    let b = self
+                        .push(6, [y as f32, z as f32, 0.])
+                        .map_err(|e| format!("Z: {e}"))?;
+                    return self
+                        .push(4, [a as f32, b as f32, 0.])
+                        .map_err(|e| format!("Append XYZ: {e}"));
+                }
                 let left = self
                     .push(3, [x as f32, 0., 0.])
                     .map_err(|e| format!("First scalar: {e}"))?;

@@ -102,7 +102,10 @@ impl FSceneComponentBindings {
             mesh.update_components(self.parent, &self.overrides)
                 .map_err(|e| format!("Actor {} geometry: {e}", self.slot))?
         } else if !self.overrides.is_empty() || !self.text.is_empty() {
-            return Err(format!("Missing actor mesh {}", self.slot));
+            return Err(format!(
+                "Missing actor mesh {} for {:?}",
+                self.slot, self.text
+            ));
         }
         Ok(())
     }

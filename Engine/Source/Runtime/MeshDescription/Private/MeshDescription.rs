@@ -1,5 +1,7 @@
 #[path = "MeshAttributeArray.rs"]
 mod attributes;
+#[path = "MeshDescriptionLegacy.rs"]
+mod legacy;
 use attributes::Attribute;
 use std::collections::BTreeMap;
 use ue_core::archive::FArchive;

@@ -49,6 +49,7 @@ impl FSerializedProperty {
             }
             "IntProperty" | "FloatProperty" => 4,
             "NameProperty" => 8,
+            "TextProperty" => 16,
             "ObjectProperty" | "StructProperty" | "ByteProperty" => {
                 let target = ar
                     .i32("type")

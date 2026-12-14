@@ -616,7 +616,8 @@ impl<'p> FFrame<'p> {
                 }
             }
             (0x29, [Bytes([0])]) => Ok(Value::String(String::new())),
-            (0x29, [Bytes([1]), Expr(source), Expr(key), Expr(namespace)]) => {
+            (0x29, [Expr(source), Expr(key), Expr(namespace)])
+            | (0x29, [Bytes([1]), Expr(source), Expr(key), Expr(namespace)]) => {
                 let [Value::String(source), Value::String(_), Value::String(_)] = [
                     self.eval(source, object)
                         .map_err(|e| format!("Text source: {e}"))?,

@@ -162,6 +162,8 @@ impl FHLSLMaterialTranslator {
                 }
                 30 => format!("sin(r{a})"),
                 31 => format!("cos(r{a})"),
+                32 => format!("normalize(r{a})"),
+                33 => format!("pow(max(r{a},0.0),r{b})"),
                 28 => format!("dot(r{a},r{b}).xxx"),
                 27 => format!("min(max(r{a},r{b}),r{t})"),
                 _ => return Ok(None),

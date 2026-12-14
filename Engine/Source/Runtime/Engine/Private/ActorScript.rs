@@ -251,6 +251,17 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .dispatch(self.id, name, args)
                 .map_err(|e| format!("Virtual {name}: {e}"));
         }
+        if matches!(
+            name,
+            "Delay" | "RetriggerableDelay" | "DelayUntilNextTick" | "DelayUntilNextFrame"
+        ) {
+            let actor = self.actors.get_mut(&self.id).ok_or("No delay target")?;
+            return actor
+                .latent
+                .invoke_delay(name, args)
+                .map_err(|e| format!("Actor {} delay: {e}", self.id))?
+                .ok_or_else(|| format!("Invalid {name} arguments {args:?}"));
+        }
         if name.starts_with("Array_") {
             return crate::kismet_array::UKismetArrayLibrary::invoke(name, args)
                 .map_err(|e| format!("Actor array operation: {e}"));
@@ -301,7 +312,10 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 }
                 Ok(Value::String(text))
             }
-            ("Conv_StringToText", [Value::String(text)]) => Ok(Value::String(text.clone())),
+            ("Conv_IntToString", [Value::Int(value)]) => Ok(Value::String(value.to_string())),
+            ("MakeLiteralText" | "Conv_StringToText", [Value::String(text)]) => {
+                Ok(Value::String(text.clone()))
+            }
             ("GetPlayerController", [_, Value::Int(index)]) => Ok(if *index == 0 {
                 Value::ExternalObject("PlayerController".into(), index.to_string())
             } else {

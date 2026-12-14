@@ -72,6 +72,12 @@ impl FTextProperties {
                     .map_err(|e| format!("{} package: {e}", field.name))
             };
             match field.name.as_str() {
+                "Text"
+                    if package.summary.editor_version() < 32
+                        && matches!(field.data, [_, _, _, _, 255]) =>
+                {
+                    result.text = Some(String::new());
+                }
                 "Text" => {
                     result.text = Some(
                         FText::deserialize_with_notes(

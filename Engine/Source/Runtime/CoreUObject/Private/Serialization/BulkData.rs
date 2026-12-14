@@ -5,6 +5,7 @@ use ue_core::archive::FArchive;
 const AT_END: u32 = 1;
 const ZLIB: u32 = 1 << 1;
 const INLINE: u32 = 1 << 6;
+const FORCE_NOT_INLINE: u32 = 1 << 9;
 const SIZE_64: u32 = 1 << 13;
 const PACKAGE_TAG: u64 = 0x9e2a83c1;
 
@@ -20,8 +21,9 @@ impl FByteBulkData {
         let flags = input
             .i32("bulk flags")
             .map_err(|e| format!("Read payload flags: {e}"))? as u32;
-        if flags & !(AT_END | ZLIB | INLINE | SIZE_64) != 0
+        if flags & !(AT_END | ZLIB | INLINE | SIZE_64 | FORCE_NOT_INLINE) != 0
             || flags & (AT_END | INLINE) == (AT_END | INLINE)
+            || flags & FORCE_NOT_INLINE != 0 && flags & AT_END == 0
         {
             return Err(format!("Unsupported byte bulk flags {flags:#x}"));
         }

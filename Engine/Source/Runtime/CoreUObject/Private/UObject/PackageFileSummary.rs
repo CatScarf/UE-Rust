@@ -50,6 +50,12 @@ pub struct FPackageFileSummary {
 }
 
 impl FPackageFileSummary {
+    /// Resolve the editor serialization milestones shared by text, mesh and material exports.
+    pub fn editor_version(&self) -> i32 {
+        self.custom_version([0xe4b068ed, 0xf49442e9, 0xa231da0b, 0x2e46bb41])
+            .unwrap_or(-1)
+    }
+
     /// Use the active engine version for tagged structs embedded inside other properties.
     pub fn property_version(&self) -> i32 {
         if self.ue5 == 0 { self.ue4 } else { self.ue5 }

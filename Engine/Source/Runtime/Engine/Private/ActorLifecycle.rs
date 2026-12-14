@@ -1,0 +1,87 @@
+use super::{FLevelScriptBindings, FLevelScriptRuntime};
+use core_uobject::frame::{FGeneratedClassData, Value};
+
+impl FLevelScriptBindings {
+    /// Detect generated lifecycle handlers without linking construction-only classes.
+    pub(super) fn has_lifecycle(layers: &[FGeneratedClassData]) -> bool {
+        layers.iter().any(|layer| {
+            layer.package.exports.iter().any(|item| {
+                item.outer == layer.owner
+                    && matches!(item.name.as_str(), "ReceiveBeginPlay" | "ReceiveTick")
+                    && layer.package.object(item.class) == Ok("Function")
+            })
+        })
+    }
+}
+
+impl FLevelScriptRuntime<'_> {
+    /// Dispatch startup events only after every placed object and its component references are bound.
+    pub fn begin_play(&mut self) -> Result<(), String> {
+        let ids: Vec<_> = self
+            .actors
+            .iter()
+            .filter_map(|(&id, actor)| (!actor.begun).then_some(id))
+            .collect();
+        for id in ids {
+            let actor = self.actors.get_mut(&id).ok_or("Lost startup actor")?;
+            actor.begun = true;
+            if self.classes[&actor.data.class]
+                .iter()
+                .any(|c| c.implements("ReceiveBeginPlay"))
+            {
+                self.process_event(id, "ReceiveBeginPlay", &[])
+                    .map_err(|e| format!("Actor {id} BeginPlay: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Count outstanding links without exposing mutable callback storage.
+    pub fn pending_latent_actions(&self, id: i32) -> Option<usize> {
+        self.actors.get(&id).map(|a| a.latent.pending_count())
+    }
+
+    /// Advance each ticking actor's actions after ReceiveTick, then process unticked objects once.
+    pub(super) fn tick_actors(&mut self, seconds: f32) -> Result<(), String> {
+        self.frame = self.frame.checked_add(1).ok_or("World frame overflow")?;
+        for i in 0..self.ticks.len() {
+            let actor = self.ticks[i];
+            if !self.actors[&actor].data.tick.enabled {
+                continue;
+            }
+            self.process_event(actor, "ReceiveTick", &[Value::Float(seconds)])
+                .map_err(|e| format!("Actor {actor} tick: {e}"))?;
+            self.resume(actor, seconds)
+                .map_err(|e| format!("Actor {actor} actions: {e}"))?;
+        }
+        let pending: Vec<_> = self
+            .actors
+            .iter()
+            .filter_map(|(&id, actor)| (actor.latent.pending_count() != 0).then_some(id))
+            .collect();
+        for actor in pending {
+            self.resume(actor, seconds)
+                .map_err(|e| format!("World action on actor {actor}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Drain completions before invoking code that may reuse an action UUID.
+    fn resume(&mut self, id: i32, seconds: f32) -> Result<(), String> {
+        let actor = self.actors.get_mut(&id).ok_or("Lost latent action owner")?;
+        let ready = actor
+            .latent
+            .process_latent_actions(self.frame, seconds)
+            .map_err(|e| format!("Advance latent actions: {e}"))?;
+        for info in ready {
+            self.process_event(id, &info.execution_function, &[Value::Int(info.linkage)])
+                .map_err(|e| {
+                    format!(
+                        "Resume {} at {}: {e}",
+                        info.execution_function, info.linkage
+                    )
+                })?;
+        }
+        Ok(())
+    }
+}

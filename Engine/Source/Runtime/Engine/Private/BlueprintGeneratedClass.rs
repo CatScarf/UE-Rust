@@ -13,6 +13,8 @@ use std::{collections::BTreeMap, path::Path};
 mod actor_input;
 #[path = "ActorScript.rs"]
 mod actor_script;
+#[path = "ActorLifecycle.rs"]
+mod lifecycle;
 #[path = "Components/PrimitiveComponentOverlap.rs"]
 mod overlaps;
 #[path = "Components/BoxComponent.rs"]
@@ -59,11 +61,14 @@ struct FActorBinding {
 }
 
 struct FScriptActor {
+    latent: crate::latent::FLatentActionManager,
+    begun: bool,
     data: FActorBinding,
     frames: Vec<FPersistentUberGraphFrame>,
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    frame: u64,
     shapes: &'a [FOverlapShape],
     touching: std::collections::BTreeSet<(i32, u64)>,
     ticks: Vec<i32>,
@@ -154,8 +159,16 @@ impl FLevelScriptBindings {
             .collect::<Result<_, String>>()
             .map_err(|e| format!("Interactive actors: {e}"))?;
         let mut roots = Vec::new();
+        let mut linked = Self::default();
+        let text_owners: std::collections::BTreeSet<_> = map
+            .exports
+            .iter()
+            .filter(|item| map.object(item.class) == Ok("TextRenderComponent"))
+            .map(|item| item.outer)
+            .collect();
+        let mut lifecycle = BTreeMap::new();
         for &id in &level.actor_exports {
-            if !owners.contains(&id) {
+            if !owners.contains(&id) && !text_owners.contains(&id) {
                 continue;
             }
             let export = ULevel::export(&map, id).map_err(|e| format!("Trace actor: {e}"))?;
@@ -163,10 +176,29 @@ impl FLevelScriptBindings {
                 .object(export.class)
                 .map_err(|e| format!("Trace class: {e}"))?;
             if export.class < 0 && kind.ends_with("_C") {
+                if !owners.contains(&id) {
+                    let active = match lifecycle.entry(export.class) {
+                        std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+                        std::collections::btree_map::Entry::Vacant(e) => {
+                            let layers = linked
+                                .class(content, &map, export.class)
+                                .map_err(|e| format!("Read lifecycle of {kind}: {e}"))?;
+                            let active = Self::has_lifecycle(layers);
+                            if !active {
+                                linked.classes.remove(&export.class);
+                            }
+                            *e.insert(active)
+                        }
+                    };
+                    if !active {
+                        continue;
+                    }
+                }
                 roots.push(id)
             }
         }
-        Self::link_roots(content, bytes, partition, map, roots)
+        linked
+            .link_roots(content, bytes, partition, map, roots)
             .map_err(|e| format!("Interaction bindings: {e}"))
     }
 
@@ -178,12 +210,14 @@ impl FLevelScriptBindings {
         root: i32,
     ) -> Result<Self, String> {
         let map = FPackage::read(bytes).map_err(|e| format!("Level package: {e}"))?;
-        Self::link_roots(content, bytes, partition, map, vec![root])
+        Self::default()
+            .link_roots(content, bytes, partition, map, vec![root])
             .map_err(|e| format!("Link actor: {e}"))
     }
 
     /// Link all roots against a single package and generated class cache.
     fn link_roots(
+        self,
         content: &Path,
         bytes: &[u8],
         partition: &crate::partition::UWorldPartition,
@@ -205,7 +239,7 @@ impl FLevelScriptBindings {
             .collect();
         let profiles = crate::collision_profile::UCollisionProfile::load(Some(content))
             .map_err(|e| format!("Level collision: {e}"))?;
-        let mut linked = Self::default();
+        let mut linked = self;
 
         while let Some(id) = pending.pop() {
             if linked.actors.contains_key(&id) {
@@ -355,7 +389,9 @@ impl FLevelScriptBindings {
     fn defaults(layers: &[FGeneratedClassData]) -> Result<BTreeMap<String, Value>, String> {
         let mut fields = BTreeMap::new();
         for layer in layers {
-            if layer.package.summary.ue5 < 1004 && layer.package.summary.property_version() != 425 {
+            if layer.package.summary.ue5 < 1004
+                && !matches!(layer.package.summary.property_version(), 425 | 498)
+            {
                 continue;
             }
             let defaults = layer
@@ -471,7 +507,9 @@ impl FLevelScriptBindings {
         let mut result = Vec::new();
         for layer in layers {
             let package = &layer.package;
-            if package.summary.ue5 < 1004 && package.summary.property_version() != 425 {
+            if package.summary.ue5 < 1004
+                && !matches!(package.summary.property_version(), 425 | 498)
+            {
                 continue;
             }
             for export in package
@@ -532,6 +570,8 @@ impl FLevelScriptBindings {
                 (
                     index,
                     FScriptActor {
+                        latent: Default::default(),
+                        begun: false,
                         data: data.clone(),
                         frames: (0..self.classes[&data.class].len())
                             .map(|_| FPersistentUberGraphFrame::default())
@@ -551,6 +591,7 @@ impl FLevelScriptBindings {
             })
             .collect();
         Ok(FLevelScriptRuntime {
+            frame: 0,
             shapes: &self.shapes,
             touching: Default::default(),
             ticks,
@@ -629,14 +670,8 @@ impl FLevelScriptRuntime<'_> {
             return Err(format!("Invalid timeline delta {seconds}"));
         }
         self.particles.frame.clear();
-        for i in 0..self.ticks.len() {
-            let actor = self.ticks[i];
-            if !self.actors[&actor].data.tick.enabled {
-                continue;
-            }
-            self.process_event(actor, "ReceiveTick", &[Value::Float(seconds)])
-                .map_err(|e| format!("Actor {actor} tick: {e}"))?;
-        }
+        self.tick_actors(seconds)
+            .map_err(|e| format!("Level actor frame: {e}"))?;
         let mut pending = Vec::new();
         for (&id, actor) in &mut self.actors {
             for (&index, timeline) in &mut actor.data.timelines {
@@ -681,6 +716,8 @@ impl FLevelScriptRuntime<'_> {
         self.touching.clear();
         self.particles.frame.clear();
         for actor in self.actors.values_mut() {
+            actor.latent.remove_actions_for_object();
+            actor.begun = false;
             actor.data.tick.reset();
             actor.data.scene.reset()
         }

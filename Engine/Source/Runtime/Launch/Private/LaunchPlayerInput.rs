@@ -310,6 +310,11 @@ impl FPlayerInputSession<'_> {
             scaled: self.input.settings.legacy_scales,
         };
         if !self.begun {
+            receiver
+                .state
+                .level
+                .begin_play()
+                .map_err(|e| format!("Begin level play: {e}"))?;
             if self.component.implements("ReceiveBeginPlay") {
                 self.component
                     .event("ReceiveBeginPlay", &[], &mut receiver)

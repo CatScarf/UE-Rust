@@ -1,0 +1,311 @@
+use super::{FMaterialArgument, FMaterialCompiler, Guid, Pin, Register};
+use super::{FPackage, Scope, Tag};
+use std::collections::{BTreeMap, BTreeSet};
+use ue_core::archive::FArchive;
+
+#[derive(Default, Clone)]
+pub(super) struct FMaterialAttributes(BTreeMap<&'static str, Register>);
+
+const FIELDS: [(&str, Guid, usize); 8] = [
+    (
+        "BaseColor",
+        [0x69b8d336, 0x16ed4d49, 0x9aa49729, 0x2f050f7a],
+        0,
+    ),
+    (
+        "Metallic",
+        [0x57c3a161, 0x7f064296, 0xb00b24a5, 0xa496f34c],
+        1,
+    ),
+    (
+        "Specular",
+        [0x9fdab399, 0x25564cc9, 0x8cd2d572, 0xc12c8fed],
+        2,
+    ),
+    (
+        "Roughness",
+        [0xd1dd967c, 0x4cad47d3, 0x9e6346fb, 0x08ecf210],
+        3,
+    ),
+    (
+        "EmissiveColor",
+        [0xb769b54d, 0xd08d4440, 0xabc21ba6, 0xcd27d0e2],
+        5,
+    ),
+    (
+        "Opacity",
+        [0xb8f50fba, 0x2a754ec1, 0x9ef672cf, 0xeb27bf51],
+        6,
+    ),
+    (
+        "OpacityMask",
+        [0x679ffb17, 0x2bb5422c, 0xad520483, 0x166e0c75],
+        7,
+    ),
+    (
+        "Normal",
+        [0x0fa2821a, 0x200f4a4a, 0xb719b789, 0xc1259c64],
+        8,
+    ),
+];
+
+/// Strip the serialized inner property descriptor from a native struct array.
+fn array<'a>(p: &FPackage, fields: &[Tag<'a>], key: &str) -> Result<(usize, FArchive<'a>), String> {
+    let tag = fields
+        .iter()
+        .find(|t| t.name == key)
+        .ok_or_else(|| format!("Missing {key}"))?;
+    let mut ar = FArchive::new(tag.data);
+    let count = ar.count(key).map_err(|e| format!("{key} count: {e}"))?;
+    let version = p.summary.property_version();
+    if (500..1012).contains(&version) {
+        let (_, size) = Tag::legacy(&mut ar, &p.names, version)
+            .map_err(|e| format!("{key} schema: {e}"))?
+            .ok_or("No inner struct")?;
+        if size != tag.data.len() - ar.position {
+            return Err(format!("Invalid {key} element bytes {size}"));
+        }
+    }
+    if count > 256 {
+        return Err(format!("Invalid {key} element count {count}"));
+    }
+    Ok((count, ar))
+}
+
+/// Resolve the serialized GUID rather than relying on pin display order.
+fn keys(p: &FPackage, fields: &[Tag<'_>], key: &str) -> Result<Vec<&'static str>, String> {
+    let (count, mut ar) = array(p, fields, key).map_err(|e| format!("{key} types: {e}"))?;
+    let mut names = Vec::new();
+    for index in 0..count {
+        let id = ar.guid().map_err(|e| format!("Attribute {index}: {e}"))?;
+        let &(name, _, _) = FIELDS
+            .iter()
+            .find(|(_, guid, _)| *guid == id)
+            .ok_or_else(|| format!("Unknown material property {id:x?}"))?;
+        names.push(name)
+    }
+    Ok(names)
+}
+
+impl FMaterialCompiler<'_> {
+    /// Distinguish aggregate function parameters from numeric and texture pins.
+    pub(super) fn attribute_inputs(bytes: &[u8], p: &FPackage) -> Result<BTreeSet<Guid>, String> {
+        let mut result = BTreeSet::new();
+        for item in &p.exports {
+            if p.object(item.class) != Ok("MaterialExpressionFunctionInput") {
+                continue;
+            }
+            let fields = Tag::read(bytes, p, item)
+                .map_err(|e| format!("Read function input {}: {e}", item.name))?;
+            if let Some(t) = fields.iter().find(|t| t.name == "InputType")
+                && t.data.len() == 8
+            {
+                let name = p
+                    .names
+                    .resolve(&mut FArchive::new(t.data))
+                    .map_err(|e| format!("Function input enum: {e}"))?;
+                if name == "FunctionInput_MaterialAttributes" {
+                    result.insert(
+                        Self::guid(&fields, "Id")
+                            .map_err(|e| format!("Attribute input ID: {e}"))?,
+                    );
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Follow a struct-valued expression without treating the entire bundle as a float vector.
+    pub(super) fn attributes(
+        &mut self,
+        scope: &Scope<'_>,
+        pin: Pin,
+        depth: usize,
+    ) -> Result<FMaterialAttributes, String> {
+        if depth >= 48 || self.remaining == 0 {
+            return Err("Material layer recursion limit".into());
+        }
+        self.remaining -= 1;
+        let p = scope.package;
+        let pin = pin
+            .routed(scope.bytes, p, self.instances)
+            .map_err(|e| format!("Layer route: {e}"))?;
+        if pin.expression == 0 {
+            return Ok(FMaterialAttributes::default());
+        }
+        let id = usize::try_from(pin.expression).map_err(|e| format!("Layer expression: {e}"))?;
+        let export = p.exports.get(id - 1).ok_or("Missing layer expression")?;
+        let fields =
+            Tag::read(scope.bytes, p, export).map_err(|e| format!("Layer {}: {e}", export.name))?;
+        let depth = depth + 1;
+        match p
+            .object(export.class)
+            .map_err(|e| format!("Layer type: {e}"))?
+        {
+            "MaterialExpressionMaterialFunctionCall" => self
+                .call(scope, &fields, pin.output as usize, depth, Self::attributes)
+                .map_err(|e| format!("Layer call: {e}")),
+            "MaterialExpressionFunctionInput" => {
+                let id = Self::guid(&fields, "Id").map_err(|e| format!("Layer parameter: {e}"))?;
+                match scope.args.get(&id) {
+                    Some(FMaterialArgument::Attributes(values)) => Ok(values.clone()),
+                    _ => Err(format!("Missing attribute argument {id:x?}")),
+                }
+            }
+            "MaterialExpressionGetMaterialAttributes" if pin.output == 0 => {
+                let input = Self::pin(p, &fields, "MaterialAttributes")
+                    .map_err(|e| format!("Pass-through: {e}"))?;
+                self.attributes(scope, input, depth)
+                    .map_err(|e| format!("Layer source: {e}"))
+            }
+            "MaterialExpressionMakeMaterialAttributes" => {
+                let mut values = FMaterialAttributes::default();
+                for (name, _, _) in FIELDS {
+                    if let Some(field) = fields.iter().find(|t| t.name == name) {
+                        let input = Pin::from_package(p, field.data, None)
+                            .map_err(|e| format!("Read {name}: {e}"))?;
+                        if input.expression != 0 {
+                            let reg = self
+                                .emit(scope, input, depth)
+                                .map_err(|e| format!("Make {name}: {e}"))?;
+                            values.0.insert(name, reg);
+                        }
+                    }
+                }
+                Ok(values)
+            }
+            "MaterialExpressionSetMaterialAttributes" => {
+                let names = keys(p, &fields, "AttributeSetTypes")
+                    .map_err(|e| format!("Write fields: {e}"))?;
+                let (count, mut ar) =
+                    array(p, &fields, "Inputs").map_err(|e| format!("Layer pins: {e}"))?;
+                if count != names.len() + 1 {
+                    return Err(format!("Unexpected layer input count {count}"));
+                }
+                let source =
+                    Pin::package_header(p, &mut ar).map_err(|e| format!("Layer source: {e}"))?;
+                let mut values = self
+                    .attributes(scope, source, depth)
+                    .map_err(|e| format!("Base attributes: {e}"))?;
+                for name in names {
+                    let input = Pin::package_header(p, &mut ar)
+                        .map_err(|e| format!("Read layer {name}: {e}"))?;
+                    if input.expression != 0 {
+                        let reg = self
+                            .emit(scope, input, depth)
+                            .map_err(|e| format!("Set {name}: {e}"))?;
+                        values.0.insert(name, reg);
+                    }
+                }
+                Ok(values)
+            }
+            kind => Err(format!("Unsupported attribute source {kind}")),
+        }
+    }
+
+    /// Read one property with the default value for an unconnected input.
+    pub(super) fn attribute_value(
+        &mut self,
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        kind: &str,
+        output: usize,
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let name = if kind == "GetMaterialAttributes" {
+            let index = output
+                .checked_sub(1)
+                .ok_or("Expected a scalar or vector output")?;
+            *keys(p, fields, "AttributeGetTypes")
+                .map_err(|e| format!("Read fields: {e}"))?
+                .get(index)
+                .ok_or("Missing field selector")?
+        } else {
+            FIELDS
+                .iter()
+                .find(|(_, _, i)| *i == output)
+                .map(|(name, _, _)| *name)
+                .ok_or("Unsupported material output")?
+        };
+        let source =
+            Self::pin(p, fields, "MaterialAttributes").map_err(|e| format!("Get {name}: {e}"))?;
+        let inputs = self
+            .attributes(scope, source, depth)
+            .map_err(|e| format!("Read {name}: {e}"))?;
+        if let Some(&value) = inputs.0.get(name) {
+            return Ok(value);
+        }
+        let default = match name {
+            "Normal" => [0., 0., 1.],
+            "Specular" | "Roughness" => [0.5; 3],
+            "Opacity" | "OpacityMask" => [1.; 3],
+            _ => [0.; 3],
+        };
+        self.push(0, default)
+            .map_err(|e| format!("Default {name}: {e}"))
+    }
+
+    /// Publish material outputs after the complete layer chain has been evaluated.
+    pub(super) fn bind_attributes(
+        &mut self,
+        values: FMaterialAttributes,
+        fields: &[Tag<'_>],
+    ) -> Result<(), String> {
+        let get = |key: &str| values.0.get(key).copied();
+        self.program.color = match get("BaseColor") {
+            Some(reg) => reg,
+            None => self
+                .push(0, [0.; 3])
+                .map_err(|e| format!("Default base: {e}"))?,
+        };
+        self.program.normal_output = get("Normal");
+        self.program.world_space_normal = fields
+            .iter()
+            .any(|t| t.name == "bTangentSpaceNormal" && t.flags & 16 == 0);
+        self.program.metallic_output = get("Metallic");
+        self.program.specular_output = get("Specular");
+        self.program.roughness_output = get("Roughness");
+        self.program.emissive_output = get("EmissiveColor");
+        self.program.opacity_output = get("OpacityMask").or_else(|| get("Opacity"));
+        Ok(())
+    }
+
+    /// Recognize two-component sources when appending the third vector component.
+    pub(super) fn is_pair(
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        key: &str,
+    ) -> Result<bool, String> {
+        let p = scope.package;
+        let pin = Self::pin(p, fields, key).map_err(|e| format!("Vector width: {e}"))?;
+        if pin.mask[0] != 0 {
+            return Ok(pin.mask[1..].iter().filter(|v| **v != 0).count() == 2);
+        }
+        if pin.expression <= 0 {
+            return Ok(false);
+        }
+        let item = p
+            .exports
+            .get(pin.expression as usize - 1)
+            .ok_or("Missing append source")?;
+        match p
+            .object(item.class)
+            .map_err(|e| format!("Append source type: {e}"))?
+        {
+            "MaterialExpressionTextureCoordinate" | "MaterialExpressionConstant2Vector" => Ok(true),
+            "MaterialExpressionComponentMask" => {
+                let tags =
+                    Tag::read(scope.bytes, p, item).map_err(|e| format!("Append mask: {e}"))?;
+                Ok(tags
+                    .iter()
+                    .filter(|t| {
+                        matches!(t.name.as_str(), "R" | "G" | "B" | "A") && t.flags & 16 != 0
+                    })
+                    .count()
+                    == 2)
+            }
+            _ => Ok(false),
+        }
+    }
+}

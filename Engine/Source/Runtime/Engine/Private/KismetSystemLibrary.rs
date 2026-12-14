@@ -70,28 +70,47 @@ impl<T: ScriptObject> ScriptObject for UKismetSystemLibrary<'_, T> {
             return crate::kismet_array::UKismetArrayLibrary::invoke(name, args)
                 .map_err(|e| format!("Script array {name}: {e}"));
         }
-        let (delay, callback) = match (name, &*args) {
-            ("IsValid", [Value::Object(id)]) => return Ok(Value::Bool(*id != 0)),
-            ("IsValid", [Value::Subsystem(_) | Value::ExternalObject(..) | Value::SelfObject]) => {
+        match &*args {
+            [Value::Object(id)] if name == "IsValid" => return Ok(Value::Bool(*id != 0)),
+            [Value::Subsystem(_) | Value::ExternalObject(..) | Value::SelfObject]
+                if name == "IsValid" =>
+            {
                 return Ok(Value::Bool(true));
             }
+            _ => {}
+        }
+        if let Some(value) = self
+            .manager
+            .invoke_delay(name, args)
+            .map_err(|e| format!("Latent function {name}: {e}"))?
+        {
+            return Ok(value);
+        }
+        self.object
+            .invoke(name, args)
+            .map_err(|e| format!("Receiver {name}: {e}"))
+    }
+}
+
+impl FLatentActionManager {
+    /// Decode delay arguments from either a pawn or a placed actor.
+    pub(crate) fn invoke_delay(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Option<Value>, String> {
+        let (delay, callback) = match (name, args) {
             ("Delay" | "RetriggerableDelay", [Value::SelfObject, Value::Float(duration), info]) => {
                 (FDelayAction::Seconds(*duration), info)
             }
             ("DelayUntilNextFrame", [Value::SelfObject, info]) => (FDelayAction::NextFrame, info),
             ("DelayUntilNextTick", [Value::SelfObject, info]) => (FDelayAction::NextTick, info),
-            _ => {
-                return self
-                    .object
-                    .invoke(name, args)
-                    .map_err(|e| format!("Receiver {name}: {e}"));
-            }
+            _ => return Ok(None),
         };
         let info =
             FLatentActionInfo::from_value(callback).map_err(|e| format!("Bind {name}: {e}"))?;
-        self.manager
-            .add_new_action(info, delay, name == "RetriggerableDelay")
+        self.add_new_action(info, delay, name == "RetriggerableDelay")
             .map_err(|e| format!("Schedule {name}: {e}"))?;
-        Ok(Value::Void)
+        Ok(Some(Value::Void))
     }
 }

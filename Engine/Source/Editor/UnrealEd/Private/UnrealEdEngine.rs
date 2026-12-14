@@ -203,21 +203,9 @@ impl EditorWindow {
         world: &ue_engine::UWorld,
         shaders: &mut render_core::shader::FShaderMap,
     ) -> Result<Option<ue_engine::material_compiler::FMaterialShader>, String> {
-        let Some(scene) = &world.geometry else {
-            return Ok(None);
-        };
-        let mut usage = std::collections::BTreeMap::new();
-        for p in scene
-            .components
-            .iter()
-            .flatten()
-            .filter_map(|c| c.resource()?.program.as_deref())
-        {
-            let shader = ue_engine::material_compiler::FMaterialShader::translate(p)
-                .map_err(|e| format!("Translate scene material: {e}"))?;
-            *usage.entry(shader).or_insert(0usize) += 1;
-        }
-        let Some((shader, instances)) = usage.into_iter().max_by_key(|(_, count)| *count) else {
+        let Some((shader, instances)) = renderer::FSceneRenderer::primary_material(world)
+            .map_err(|e| format!("Select primary material: {e}"))?
+        else {
             return Ok(None);
         };
         shaders.compute = shader_format_d3d::material_shader(root, &shader.source())

@@ -195,6 +195,7 @@ dependencies = [
  "application-core",
  "render-core",
  "rhi",
+ "tracing",
  "windows",
 ]
 

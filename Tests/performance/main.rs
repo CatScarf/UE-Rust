@@ -1,0 +1,130 @@
+use renderer::{FRenderTimings, FSceneRenderer};
+use std::{path::PathBuf, time::Duration};
+
+/// Reject an invalid or exceeded same-scene reference when one has been supplied.
+fn compare_reference(median: Duration) -> Result<(), String> {
+    let Some(input) = std::env::args_os()
+        .nth(2)
+        .or_else(|| std::env::var_os("UE_REFERENCE_GPU_MS"))
+    else {
+        eprintln!("GPU reference unavailable, reporting measurement only");
+        return Ok(());
+    };
+    let ms = input
+        .to_str()
+        .ok_or("Invalid GPU reference encoding")?
+        .parse::<f64>()
+        .map_err(|e| format!("Parse reference GPU milliseconds: {e}"))?;
+    if !ms.is_finite() || ms <= 0. {
+        return Err(format!("Invalid UE GPU reference {ms}"));
+    }
+    let ratio = median.as_secs_f64() * 1000. / ms;
+    eprintln!("GPU time relative to reference: {ratio:.3}x");
+    if ratio > 2. {
+        return Err(format!(
+            "GPU median {median:?} exceeds twice the reference {ms} ms"
+        ));
+    }
+    Ok(())
+}
+
+/// Measure camera motion without DXC, pipeline initialization, presentation wait or image readback.
+fn main() -> Result<(), String> {
+    let size = (1920, 1080);
+    slate_core::font::FCompositeFont::initialize()
+        .map_err(|e| format!("Load benchmark fonts: {e}"))?;
+    let (w, h) = size;
+    let project = std::env::args_os()
+        .nth(1)
+        .or_else(|| std::env::var_os("UE_PERFORMANCE_PROJECT"))
+        .map(PathBuf::from);
+    let mut editor = level_editor::SLevelEditor::new("D3D12".into());
+    if let Some(path) = &project {
+        editor
+            .open_project(path, None)
+            .map_err(|e| format!("Open {}: {e}", path.display()))?;
+        editor
+            .toggle_mesh(ue_engine::mesh::EMeshView::Source)
+            .map_err(|e| format!("Load source meshes: {e}"))?;
+        if let Some(engine) = std::env::var_os("UE_ENGINE_DIR") {
+            let defaults = PathBuf::from(engine).join("Config/Layouts/DefaultLayout.ini");
+            let saved = ubt::root().join("Engine/Saved/Config/WindowsEditor/EditorLayout.ini");
+            editor
+                .restore_layout(&defaults, &saved)
+                .map_err(|e| format!("Restore benchmark layout: {e}"))?;
+        }
+    }
+    editor
+        .apply_performance_settings(false, project.as_deref())
+        .map_err(|e| format!("Apply scene settings: {e}"))?;
+    let transform = slate_core::FSlateLayoutTransform::new(96)
+        .map_err(|e| format!("Resolve window DPI: {e}"))?;
+    let (width, height) = transform.extent(w, h);
+    let mut view = editor.view(width, height);
+    view.rect = transform.rect(view.rect);
+    editor.configure_resolution(&mut view, transform.scale());
+    view.center = view.center.map(|x| x * transform.scale());
+    view.focal *= transform.scale();
+    let mut canvas =
+        editor.paint_scaled(width, height, slate_core::Point { x: -1, y: -1 }, transform);
+    let draw = transform.physical(&mut canvas.draw, w, h);
+    let mut slate = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let ui = slate
+        .draw(&draw)
+        .map_err(|e| format!("Prepare Slate surface: {e}"))?;
+    let mut shaders = render_core::shader::FShaderMap::load(&ubt::root())
+        .map_err(|e| format!("Load shader map: {e}"))?;
+    let material = FSceneRenderer::primary_material(&editor.world)
+        .map_err(|e| format!("Select scene shader: {e}"))?
+        .map(|(shader, _)| shader);
+    if let Some(shader) = &material {
+        shaders.compute = shader_format_d3d::material_shader(&ubt::root(), &shader.source())
+            .map_err(|e| format!("Build benchmark material: {e}"))?;
+    }
+    let backend = d3d12_rhi::FD3D12DynamicRHI::offscreen(size, &shaders)
+        .map_err(|e| format!("Create benchmark backend: {e}"))?;
+    eprintln!(
+        "GPU={} project={project:?} map={:?} output={size:?} primary={:?} actors={}",
+        backend.adapter.name,
+        editor.world.map_name,
+        view.primary_extent(),
+        editor.world.actors.len()
+    );
+    let mut renderer = FSceneRenderer::new(Box::new(backend)).with_material(material);
+    renderer.backend.set_gpu_timing(true);
+    let origin = view.origin;
+    let mut samples = [Duration::ZERO; 5];
+    for i in 0..=samples.len() {
+        view.origin = std::array::from_fn(|axis| origin[axis] + view.right[axis] * i as f32);
+        let mut timings = FRenderTimings::default();
+        renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                &editor.world,
+                size,
+                ui,
+                false,
+                &mut timings,
+            )
+            .map_err(|e| format!("Render moving frame {i}: {e}"))?;
+        let gpu = renderer
+            .backend
+            .gpu_timings()
+            .ok_or("Missing GPU query results")?;
+        let total = gpu.upload + gpu.gather + gpu.filter + gpu.primary + gpu.composite;
+        if total.is_zero() || gpu.composite.is_zero() || !gpu.readback.is_zero() {
+            return Err(format!("Unexpected GPU sample {gpu:?}"));
+        }
+        if i != 0 {
+            samples[i - 1] = total;
+            eprintln!("frame={i} scene={:?} gpu={gpu:?}", timings.scene);
+        }
+    }
+    samples.sort_unstable();
+    let median = samples[samples.len() / 2];
+    eprintln!(
+        "GPU median={median:?} range={:?}..{:?}",
+        samples[0], samples[4]
+    );
+    compare_reference(median).map_err(|e| format!("Performance comparison: {e}"))
+}

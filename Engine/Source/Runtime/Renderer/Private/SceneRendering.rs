@@ -25,6 +25,25 @@ pub struct FSceneRenderer {
     material: Option<FMaterialShader>,
 }
 impl FSceneRenderer {
+    /// Choose the shader graph shared by the largest group of visible mesh instances.
+    pub fn primary_material(world: &UWorld) -> Result<Option<(FMaterialShader, usize)>, String> {
+        let Some(scene) = &world.geometry else {
+            return Ok(None);
+        };
+        let mut usage = std::collections::BTreeMap::new();
+        for p in scene
+            .components
+            .iter()
+            .flatten()
+            .filter_map(|c| c.resource()?.program.as_deref())
+        {
+            let shader = ue_engine::material_compiler::FMaterialShader::translate(p)
+                .map_err(|e| format!("Translate scene material: {e}"))?;
+            *usage.entry(shader).or_insert(0usize) += 1;
+        }
+        Ok(usage.into_iter().max_by_key(|(_, count)| *count))
+    }
+
     /// Retain independent visibility history for each viewport in a family.
     pub fn new(backend: Box<dyn FDynamicRHI>) -> Self {
         Self {

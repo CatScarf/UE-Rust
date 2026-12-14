@@ -17,7 +17,14 @@ pub fn budget(label: &str, elapsed: Duration, limit: Duration) -> Outcome<()> {
 
 /// Compile before measuring the complete process lifetime, including startup.
 pub fn run(suite: Suite) -> Outcome<()> {
-    let name = if suite == Suite::Visual {
+    execute(suite, &[]).map_err(|e| format!("Run {suite:?}: {e}"))
+}
+
+/// Forward benchmark inputs to the test binary without exposing them to Cargo.
+pub fn execute(suite: Suite, params: &[String]) -> Outcome<()> {
+    let name = if suite == Suite::Performance {
+        "performance"
+    } else if suite == Suite::Visual {
         "visual"
     } else {
         "fast"
@@ -32,7 +39,7 @@ pub fn run(suite: Suite) -> Outcome<()> {
         "--test",
         name,
     ];
-    if suite == Suite::Visual {
+    if matches!(suite, Suite::Visual | Suite::Performance) {
         shader_format_d3d::compile(&root())
             .map_err(|e| format!("Visual shader build failed: {e}"))?;
         args.extend(["--features", "visual"]);
@@ -45,6 +52,7 @@ pub fn run(suite: Suite) -> Outcome<()> {
         .and_then(|m| m["executable"].as_str())
         .ok_or_else(|| format!("Missing {name} harness"))?;
     let mut command = Command::new(path);
+    command.args(params);
     match suite {
         Suite::Unit => {
             command.arg("--unit");
@@ -52,7 +60,7 @@ pub fn run(suite: Suite) -> Outcome<()> {
         Suite::Integration => {
             command.arg("--integration");
         }
-        Suite::Fast | Suite::Visual => {}
+        Suite::Fast | Suite::Visual | Suite::Performance => {}
     }
     let status = command
         .current_dir(root())
@@ -63,7 +71,7 @@ pub fn run(suite: Suite) -> Outcome<()> {
     }
     let elapsed = start.elapsed();
     eprintln!("{suite:?} completed in {elapsed:?}");
-    if suite == Suite::Visual {
+    if matches!(suite, Suite::Visual | Suite::Performance) {
         Ok(())
     } else {
         budget("Fast tests", elapsed, Duration::from_secs(5))

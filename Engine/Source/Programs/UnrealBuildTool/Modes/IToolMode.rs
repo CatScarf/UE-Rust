@@ -15,7 +15,7 @@ mod query;
 pub type Outcome<T> = Result<T, String>;
 
 const USAGE: &str = "Release is the default for builds, launches, tests and verification.\ncargo ubt build [--debug|--release] [--target all|editor|runtime]
-cargo ubt test [--unit|--integration|--visual]
+cargo ubt test [--unit|--integration|--visual]\ncargo ubt test --performance [PROJECT [REFERENCE_GPU_MS]]
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
@@ -32,6 +32,7 @@ pub enum Mode {
         release: bool,
     },
     Test(Suite),
+    Performance(Vec<String>),
     Launch {
         target: Target,
         release: bool,
@@ -49,6 +50,7 @@ pub enum Suite {
     Fast,
     Unit,
     Integration,
+    Performance,
     Visual,
 }
 
@@ -83,6 +85,9 @@ impl Mode {
             ["test"] => Ok(Self::Test(Suite::Fast)),
             ["test", "--unit"] => Ok(Self::Test(Suite::Unit)),
             ["test", "--integration"] => Ok(Self::Test(Suite::Integration)),
+            ["test", "--performance", rest @ ..] if rest.len() <= 2 => {
+                Ok(Self::Performance(args[2..].to_vec()))
+            }
             ["test", "--visual"] => Ok(Self::Test(Suite::Visual)),
             ["inspect", _, "--properties" | "--payloads" | "--material"]
             | ["inspect", _, "--world" | "--text", _]
@@ -168,6 +173,7 @@ impl Mode {
             }
             Self::Build { target, release } => build::compile(target, release),
             Self::Test(suite) => test_mode::run(suite),
+            Self::Performance(args) => test_mode::execute(Suite::Performance, &args),
             Self::Inspect(args) => query::inspect(&args),
             Self::Verify => build::verify(),
             Self::Format => build::cargo(&["fmt", "--all"]),

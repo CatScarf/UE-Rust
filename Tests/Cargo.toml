@@ -46,6 +46,12 @@ path = "visual/main.rs"
 harness = false
 required-features = ["visual"]
 
+[[test]]
+name = "performance"
+path = "performance/main.rs"
+harness = false
+required-features = ["visual"]
+
 [features]
 visual = ["dep:windows","dep:application-core","dep:d3d12-rhi","dep:slate-rhi-renderer","dep:png"]
 

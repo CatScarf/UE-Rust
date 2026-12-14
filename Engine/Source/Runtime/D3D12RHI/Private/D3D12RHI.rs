@@ -15,6 +15,9 @@ use windows::{
     core::Interface,
 };
 
+#[path = "D3D12Adapter.rs"]
+mod adapter;
+pub use adapter::FD3D12AdapterDesc;
 #[path = "D3D12Buffer.rs"]
 mod buffer;
 use buffer::FD3D12Buffer;
@@ -22,6 +25,9 @@ use buffer::FD3D12Buffer;
 mod commands;
 #[path = "D3D12Query.rs"]
 mod query;
+#[path = "D3D12Texture.rs"]
+mod texture;
+use texture::Presentation;
 #[path = "D3D12Viewport.rs"]
 mod viewport;
 
@@ -32,13 +38,14 @@ struct FPrimaryViewState {
 }
 
 pub struct FD3D12DynamicRHI {
+    pub adapter: FD3D12AdapterDesc,
     profile_gpu: bool,
     query_heap: Option<query::FD3D12QueryHeap>,
     timings: Option<rhi::FGPUTimings>,
     previous: Option<FPrimaryViewState>,
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
-    chain: IDXGISwapChain3,
+    chain: Presentation,
     pipeline: ID3D12PipelineState,
     primary_pipeline: ID3D12PipelineState,
     probe_pipeline: ID3D12PipelineState,
@@ -60,12 +67,26 @@ impl FD3D12DynamicRHI {
         let size = window
             .size()
             .map_err(|e| format!("Missing swap-chain size: {e}"))?;
-        let mut device: Option<ID3D12Device> = None;
+        Self::create(Some(window), size, shaders).map_err(|e| format!("Window device: {e}"))
+    }
+
+    /// Use the standard graphics queue without requiring an interactive desktop.
+    pub fn offscreen(size: (u32, u32), shaders: &FShaderMap) -> Result<Self, String> {
+        Self::create(None, size, shaders).map_err(|e| format!("Offscreen device: {e}"))
+    }
+
+    /// Build shared command and shader state for both presentation targets.
+    fn create(
+        window: Option<&FWindowsWindow>,
+        size: (u32, u32),
+        shaders: &FShaderMap,
+    ) -> Result<Self, String> {
         #[allow(unsafe_code)]
-        // SAFETY: The adapter is system-selected and the COM out slot is initialized.
-        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device) }
-            .map_err(|e| format!("D3D12CreateDevice failed: {e}"))?;
-        let device = device.ok_or("D3D12 returned a null device")?;
+        // SAFETY: DXGI returns an owned factory with no external descriptor lifetime.
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }
+            .map_err(|e| format!("DXGI factory failed: {e}"))?;
+        let (adapter, device) =
+            FD3D12AdapterDesc::select(&factory).map_err(|e| format!("Select D3D12 device: {e}"))?;
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: size.0,
             Height: size.1,
@@ -82,16 +103,21 @@ impl FD3D12DynamicRHI {
         #[allow(unsafe_code)]
         // SAFETY: All descriptors live through their calls and the window owns the HWND.
         let (queue, chain, rtv, fence) = unsafe {
-            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))
-                .map_err(|e| format!("DXGI factory failed: {e}"))?;
             let queue: ID3D12CommandQueue = device
                 .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
                 .map_err(|e| format!("Direct queue failed: {e}"))?;
-            let chain: IDXGISwapChain3 = factory
-                .CreateSwapChainForHwnd(&queue, window.handle(), &desc, None, None)
-                .map_err(|e| format!("Swap chain failed: {e}"))?
-                .cast()
-                .map_err(|e| format!("Missing IDXGISwapChain3: {e}"))?;
+            let chain = if let Some(window) = window {
+                Presentation::Window(
+                    factory
+                        .CreateSwapChainForHwnd(&queue, window.handle(), &desc, None, None)
+                        .map_err(|e| format!("Swap chain failed: {e}"))?
+                        .cast()
+                        .map_err(|e| format!("Missing IDXGISwapChain3: {e}"))?,
+                )
+            } else {
+                Presentation::offscreen(&device, size)
+                    .map_err(|e| format!("Offscreen target: {e}"))?
+            };
             let heap = device
                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
@@ -139,6 +165,7 @@ impl FD3D12DynamicRHI {
             .transpose()
             .map_err(|e| format!("Visibility clear PSO failed: {e}"))?;
         Ok(Self {
+            adapter,
             device,
             queue,
             chain,

@@ -41,18 +41,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             }
         }
         if (w, h) != self.size {
-            #[allow(unsafe_code)]
-            // SAFETY: Previous frame submission is fenced and all references to its backbuffer have expired.
-            unsafe {
-                self.chain.ResizeBuffers(
-                    2,
-                    w,
-                    h,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_SWAP_CHAIN_FLAG(0),
-                )
-            }
-            .map_err(|e| format!("DXGI resize failed: {e}"))?;
+            self.chain
+                .resize(&self.device, (w, h))
+                .map_err(|e| format!("Resize viewport: {e}"))?;
             self.size = (w, h);
         }
         // Keep the previous target valid only while every compute input is unchanged.
@@ -205,10 +196,10 @@ impl FD3D12DynamicRHI {
         #[allow(unsafe_code)]
         // SAFETY: The heap, command allocator and backbuffer are retained through the fence below.
         let (target, allocator, list) = unsafe {
-            let target: ID3D12Resource = self
+            let target = self
                 .chain
-                .GetBuffer(self.chain.GetCurrentBackBufferIndex())
-                .map_err(|e| format!("Backbuffer unavailable: {e}"))?;
+                .current()
+                .map_err(|e| format!("Viewport target: {e}"))?;
             let allocator: ID3D12CommandAllocator = self
                 .device
                 .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
@@ -429,7 +420,10 @@ impl FD3D12DynamicRHI {
             list.Close()
                 .map_err(|e| format!("Command recording failed: {e}"))?;
             self.queue.ExecuteCommandLists(&[Some(commands)]);
-            self.chain.Present(1, DXGI_PRESENT(0))
+            match &self.chain {
+                Presentation::Window(chain) => chain.Present(1, DXGI_PRESENT(0)).ok(),
+                Presentation::Offscreen(_) => Ok(()),
+            }
         };
         self.wait()
             .map_err(|e| format!("Frame synchronization failed: {e}"))?;
@@ -451,9 +445,7 @@ impl FD3D12DynamicRHI {
             self.timings = Some(times);
             self.query_heap = queries;
         }
-        presented
-            .ok()
-            .map_err(|e| format!("DXGI presentation failed: {e}"))?;
+        presented.map_err(|e| format!("DXGI presentation failed: {e}"))?;
         let Some(buffer) = readback else {
             return Ok(None);
         };

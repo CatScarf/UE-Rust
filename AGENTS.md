@@ -71,12 +71,15 @@ This repository hosts UE-Rust, a Rust rewrite of Unreal Engine 6 (latest `ue6-ma
 
 ## 5. Testing Standards
 
-- Independent Test Tree: Place all unit tests, integration tests, and visual regression tests outside `Engine/` under the top-level `Tests/` directory. Do not place test suites inside `Engine/`.
+- Independent Test Tree: Place all unit tests, integration tests, performance tests, and visual regression tests outside `Engine/` under the top-level `Tests/` directory (`Tests/unit/`, `Tests/integration/`, `Tests/performance/`, `Tests/visual/`). Do not place test suites inside `Engine/`.
 - Blazing-Fast Execution:
   - Standard unit tests must complete in < 10 ms per test.
   - The entire non-visual unit and integration test suite must complete in < 5 seconds.
   - Avoid sleeps, network access, large disk scans, and live GPU initialization in standard unit tests.
 - Core Smoke Coverage First: During rapid bring-up, prioritize lean, fast smoke and integration tests covering core vertical execution paths over exhaustive fine-grained edge-case unit or visual regression suites for every minor helper.
+- Performance Tests & Runtime Budget:
+  - Place all performance tests under `Tests/performance/`, kept lean and very fast (completing within seconds, never long soak loops) behind a fast, repeatable test target so routine development stays swift.
+  - Avoid premature micro-optimization while building out engine subsystems, but do not allow runtime performance to lag severely behind Unreal Engine 6: for equivalent implemented functionality, execution and frame cost must stay within 2x of Unreal Engine 6.
 - Visual Regression Tests: Isolate offscreen/windowed pixel-comparison tests for editor UI parity under `Tests/visual/` behind a dedicated test target or feature so standard `cargo test` remains instant.
 
 ## 6. Git & Commit Workflow

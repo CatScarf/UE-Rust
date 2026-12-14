@@ -26,6 +26,8 @@ impl FStyleColors {
     pub const INPUT: Color = 0x0f0f0f;
     pub const DROPDOWN: Color = 0x383838;
     pub const OUTLINE: Color = 0x4c4c4c;
+    pub const ACCENT_FOLDER: Color = 0xb68f55;
+    pub const SECONDARY: Color = 0x383838;
     pub const HOVER: Color = 0x575757;
     pub const FOREGROUND: Color = 0xc0c0c0;
     pub const SUCCESS: Color = 0x1fe44b;

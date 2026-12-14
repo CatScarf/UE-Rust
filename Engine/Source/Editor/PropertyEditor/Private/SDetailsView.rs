@@ -442,7 +442,12 @@ impl<A: Copy> SDetailsView<'_, A> {
                 Style::PRIMARY,
             );
         }
-        ui.label(cells[1], "Visible", FSlateFontInfo::SMALL, FG);
+        ui.label(
+            cells[1],
+            FText::by_key("UObjectDisplayNames", "SceneComponent:bVisible", "Visible"),
+            FSlateFontInfo::SMALL,
+            FG,
+        );
     }
 
     /// Expose each coordinate as a pair of incremental transform actions.
@@ -756,14 +761,27 @@ impl<A: Copy> SDetailsView<'_, A> {
                 };
                 y + 7 + row * 33
             };
-            ui.draw.text(x + 7, top + 16, key, 13, FG);
-            let w = (r.width() - 74) / 3;
-            if w < 18 {
+            let row = Rect::new(x, top, r.max.x, top + 22);
+            let mut name = Slot::auto(50, 22);
+            name.padding = FMargin {
+                left: 7,
+                right: 2,
+                ..Default::default()
+            };
+            let mut button = Slot::auto(16, 16);
+            button.vertical = Align::Center;
+            button.padding.left = 4;
+            let mut value = Slot::fill(1);
+            value.padding.right = 2;
+            let cells =
+                SHorizontalBox::on_arrange_children(row, &[name, button, value, value, value]);
+            ui.label(cells[0], key, FSlateFontInfo::SMALL, FG);
+            if cells[2].width() < 18 {
                 continue;
             }
-            if i == 2 && editable && top + 22 <= r.max.y {
+            if i == 2 && editable && row.max.y <= r.max.y {
                 ui.tool(
-                    Rect::new(x + 47, top, x + 68, top + 22),
+                    cells[1],
                     slate::Icon::Lock(self.preserve_scale_ratio),
                     "",
                     lock,
@@ -771,57 +789,36 @@ impl<A: Copy> SDetailsView<'_, A> {
                     false,
                 );
             }
-            for (j, val) in values.iter().enumerate() {
-                let val = if val.abs() < 0.005 { 0. } else { *val };
-                let left = x + 70 + j as i32 * w;
-                let cell = Rect::new(left, top, left + w - 2, top + 22);
-                let active = editable && i < 3;
-                if active && cell.max.y <= r.max.y {
-                    ui.hit(cell, scrub(i, j));
-                    if let Some((field, axis, spin)) = self.numeric
-                        && (i, j) == (field, axis)
-                    {
-                        spin.paint(ui, cell, scrub(i, j));
-                        continue;
-                    }
-                }
-                ui.draw.fill(
-                    cell,
-                    if active && cell.contains(ui.pointer) {
-                        HEADER
+            for (j, number) in values.into_iter().enumerate() {
+                let cell = cells[j + 2];
+                let value = if i < 3 && mixed[i][j] {
+                    let namespace = if i == 1 {
+                        "SRotatorInputBox"
                     } else {
-                        RECESSED
-                    },
-                );
-                ui.draw.fill(
-                    Rect::new(left, top, left + 3, top + 22),
-                    [0xea5159, 0x83c744, 0x318ee8][j],
-                );
-                if cell.max.y <= r.max.y {
-                    let previous = ui.draw.clip;
-                    let mut clip = cell;
-                    clip.clip(previous);
-                    ui.draw.set_clip(clip);
-                    let digits = if w >= 79 || val.abs() < 100. {
+                        "SVectorInputBox"
+                    };
+                    FText::localized(namespace, "MultipleValues", "Multiple Values").to_owned()
+                } else {
+                    let number = if number.abs() < 0.005 { 0. } else { number };
+                    let digits = if cell.width() >= 79 || number.abs() < 100. {
                         2
-                    } else if val.abs() < 1000. {
+                    } else if number.abs() < 1000. {
                         1
                     } else {
                         0
                     };
-                    let value = if i < 3 && mixed[i][j] {
-                        let namespace = if i == 1 {
-                            "SRotatorInputBox"
-                        } else {
-                            "SVectorInputBox"
-                        };
-                        FText::localized(namespace, "MultipleValues", "Multiple Values").to_owned()
-                    } else {
-                        format!("{val:.digits$}")
-                    };
-                    ui.draw.text(left + 6, top + 16, value, 12, FG);
-                    ui.draw.set_clip(previous);
+                    format!("{number:.digits$}")
+                };
+                let action = (editable && i < 3 && cell.max.y <= r.max.y).then(|| scrub(i, j));
+                let edit = self
+                    .numeric
+                    .and_then(|(field, axis, spin)| ((i, j) == (field, axis)).then_some(spin));
+                slate::SNumericEntryBox {
+                    action,
+                    edit,
+                    axis: Some(j),
                 }
+                .paint(ui, cell, &value);
             }
         }
         if kind == Some(Category::Bounds) {
@@ -958,30 +955,16 @@ impl<A: Copy> SDetailsView<'_, A> {
                 if cell.width() < 18 {
                     continue;
                 }
-                let action = scrub(3, field);
-                if cell.max.y <= r.max.y {
-                    ui.hit(cell, action);
-                    if let Some((3, active, spin)) = self.numeric
-                        && active == field
-                    {
-                        spin.paint(ui, cell, action);
-                        continue;
-                    }
+                let action = (cell.max.y <= r.max.y).then(|| scrub(3, field));
+                let edit = self
+                    .numeric
+                    .and_then(|(row, index, spin)| (row == 3 && index == field).then_some(spin));
+                slate::SNumericEntryBox {
+                    action,
+                    edit,
+                    axis: None,
                 }
-                ui.draw.fill(
-                    cell,
-                    if cell.contains(ui.pointer) {
-                        HEADER
-                    } else {
-                        RECESSED
-                    },
-                );
-                ui.label(
-                    FMargin::symmetric(4, 0).inset(cell),
-                    &format!("{value:.2} {unit}"),
-                    FSlateFontInfo::NORMAL,
-                    FG,
-                );
+                .paint(ui, cell, &format!("{value:.2} {unit}"));
             }
             return;
         }

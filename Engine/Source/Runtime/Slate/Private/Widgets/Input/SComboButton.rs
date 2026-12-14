@@ -4,6 +4,7 @@ use slate_core::style_set::FSlateVectorImageBrush;
 use slate_core::{FSlateDrawElement, Rect, app_style::FAppStyle};
 
 pub struct SComboButton {
+    icon: Option<crate::Icon>,
     images: [Option<FSlateVectorImageBrush>; 2],
     padding: FMargin,
 }
@@ -12,6 +13,12 @@ impl SComboButton {
     /// Compose SimpleComboButtonWithIcon from the normal button margin and content override.
     pub fn simple_icon(key: &str, arrow: bool, content: FMargin) -> Self {
         Self {
+            icon: match key {
+                "Icons.Filter" => Some(crate::Icon::Filter),
+                "Icons.Settings" => Some(crate::Icon::Settings),
+                "SceneOutliner.NewFolderIcon" => Some(crate::Icon::NewFolder),
+                _ => None,
+            },
             images: [
                 FAppStyle::brush(key),
                 if arrow {
@@ -69,6 +76,9 @@ impl SComboButton {
         } else {
             FG
         };
+        if let Some(icon) = self.icon {
+            ui.hover_icon(bounds, icon, color);
+        }
         let cells =
             SHorizontalBox::on_arrange_children(self.padding.inset(bounds), &self.children());
         for (image, cell) in self.images.iter().zip(cells) {

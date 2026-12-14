@@ -241,7 +241,9 @@ impl SSearchBox {
         let border = if self.focused {
             ACCENT
         } else if r.contains(ui.pointer) {
-            MUTED
+            if search { FStyleColors::HOVER } else { MUTED }
+        } else if search {
+            FStyleColors::SECONDARY
         } else {
             HEADER
         };
@@ -271,8 +273,16 @@ impl SSearchBox {
                 );
                 crate::Icon::ClearSearch
             };
-            ui.brush(r.min.x + 4 + 7, mid, icon, MUTED, Some(14));
-            text.min.x += 4 + 14;
+            let image = 14;
+            let padding = 4;
+            let slot = Rect::new(r.min.x, r.min.y, r.min.x + padding + image, r.max.y);
+            let tint = if self.value.is_empty() {
+                FG
+            } else {
+                ui.icon_highlight(slot, icon, FG)
+            };
+            ui.brush(slot.max.x - image / 2, mid, icon, tint, Some(image));
+            text.min.x += padding + image;
             FSlateFontInfo::NORMAL
         } else {
             if !self.value.is_empty() && r.width() > 48 {
@@ -290,10 +300,8 @@ impl SSearchBox {
             let right = r.max.x - 4;
             let button = Rect::new(right - size, mid - size / 2, right, mid + size / 2);
             ui.hit(button, history);
-            if button.contains(ui.pointer) {
-                ui.draw.fill(button, HEADER);
-            }
-            ui.icon(right - size / 2, mid, crate::Icon::Chevron, FG);
+            let tint = ui.icon_highlight(button, crate::Icon::Chevron, FG);
+            ui.icon(right - size / 2, mid, crate::Icon::Chevron, tint);
         }
         if text.width() > 0 && text.height() > 0 {
             let mut clip = text;

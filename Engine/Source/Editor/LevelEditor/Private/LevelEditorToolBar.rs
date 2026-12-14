@@ -69,7 +69,78 @@ impl SLevelEditor {
         let level = "UICommands.LevelEditorActions";
         let bar = "UnrealEdViewportToolbar";
         let main = "LevelEditorToolBar";
+        let outliner = "SSceneOutliner";
         let (ns, key, title, help, chord) = match tip.icon {
+            Icon::PropertyLock(_) => (
+                "SDetailsView",
+                "LockSelectionButton",
+                "Lock Selection",
+                "Keep this selection in the Details panel.",
+                "",
+            ),
+            Icon::Lock(_) => (
+                "FComponentTransformDetails",
+                "PreserveScaleRatio",
+                "Preserve Scale Ratio",
+                "Change all scale axes proportionally.",
+                "",
+            ),
+            Icon::NewFolder => (
+                outliner,
+                "CreateFolder",
+                "Create Folder",
+                "Group the selection in a new folder.",
+                "",
+            ),
+            Icon::Filter => (
+                outliner,
+                "Filters",
+                "Filters",
+                "Choose which actors appear in the Outliner.",
+                "",
+            ),
+            Icon::Settings if tip.owner == Some(Action::Menu(31)) => (
+                outliner,
+                "ViewOptions",
+                "View Options",
+                "Configure the hierarchy and actor visibility filters.",
+                "",
+            ),
+            Icon::Eye | Icon::Hidden if tip.owner != Some(Action::Menu(8)) => (
+                "SceneOutlinerGutter",
+                "Visibility",
+                "Visibility",
+                "Show or hide an object in the editor.",
+                "",
+            ),
+            Icon::PackageBadge(_) => (
+                "SceneOutlinerActorUnsavedColumn",
+                "Unsaved",
+                "Unsaved",
+                "Identify objects with unsaved changes.",
+                "",
+            ),
+            Icon::Unpinned => (
+                "SceneOutlinerPinnedActorColumn",
+                "ForceLoad",
+                "Force Load",
+                "Keep actors loaded outside active partition regions.",
+                "",
+            ),
+            Icon::ClearSearch => (
+                "SSearchBox",
+                "ClearSearch",
+                "Clear Search",
+                "Remove the current search text.",
+                "",
+            ),
+            Icon::Chevron => (
+                "SFilterSearchBox",
+                "SearchHistory",
+                "Search History",
+                "Reuse a previous search.",
+                "",
+            ),
             Icon::Play | Icon::PlaySimulate if tip.owner == Some(Action::ResumePlaySession) => (
                 play,
                 "ResumePlaySession",
@@ -388,6 +459,11 @@ impl SLevelEditor {
             format!("{name}   {chord}")
         };
         let description = match tip.icon {
+            Icon::NewFolder => FText::by_key(outliner, "CreateFolderToolTip", help),
+            Icon::Unpinned => FText::by_key(ns, "SceneOutlinerForceLoadColumnToolTip", help),
+            Icon::Eye | Icon::Hidden if tip.owner != Some(Action::Menu(8)) => {
+                FText::by_key(ns, "SceneOutlinerVisibilityToggleTooltip", help)
+            }
             Icon::Blueprint => FText::by_key(main, "OpenBlueprint_ToolTip", help),
             Icon::Cinematic => FText::by_key(main, "EditCinematics_Tooltip", help),
             Icon::Magnet => FText::by_key(bar, "SnappingSubmenuTooltip", help),

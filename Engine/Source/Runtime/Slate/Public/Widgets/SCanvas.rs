@@ -31,6 +31,9 @@ pub use popup_error::SPopupErrorText;
 #[path = "../../Private/Widgets/Input/SSpinBox.rs"]
 mod spin_box;
 pub use spin_box::SSpinBox;
+#[path = "Input/SNumericEntryBox.rs"]
+mod numeric_entry;
+pub use numeric_entry::SNumericEntryBox;
 #[path = "../../Private/Widgets/Layout/SBorder.rs"]
 mod border;
 #[path = "../../Private/Widgets/Views/SHeaderRow.rs"]

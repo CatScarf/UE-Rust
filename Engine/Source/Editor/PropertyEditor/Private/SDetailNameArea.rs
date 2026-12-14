@@ -66,16 +66,13 @@ impl SDetailNameArea {
             return;
         }
         ui.hit(hit, action);
-        let hover = hit.contains(ui.pointer);
-        if hover {
-            ui.draw.rounded(hit, FStyleColors::HOVER, 4);
-        }
+        let tint = ui.icon_highlight(hit, slate::Icon::PropertyLock(locked), FG);
         let icon = image.arrange(hit);
         ui.icon(
             icon.min.x + icon.width() / 2,
             icon.min.y + icon.height() / 2,
             slate::Icon::PropertyLock(locked),
-            if hover { 0xffffff } else { FG },
+            tint,
         );
     }
 

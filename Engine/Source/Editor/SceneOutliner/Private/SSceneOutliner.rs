@@ -143,16 +143,18 @@ impl SSceneOutliner<'_> {
     }
 
     /// Choose the style brush matching the actor's visibility state.
-    fn eye<A: Copy>(ui: &mut SCanvas<A>, x: i32, y: i32, visible: bool) {
+    fn eye<A: Copy>(ui: &mut SCanvas<A>, cell: Rect, visible: bool) {
+        let icon = if visible {
+            slate::Icon::Eye
+        } else {
+            slate::Icon::Hidden
+        };
+        let color = ui.icon_highlight(cell, icon, if visible { FG } else { MUTED });
         ui.icon(
-            x,
-            y,
-            if visible {
-                slate::Icon::Eye
-            } else {
-                slate::Icon::Hidden
-            },
-            if visible { FG } else { MUTED },
+            cell.min.x + cell.width() / 2,
+            cell.min.y + cell.height() / 2,
+            icon,
+            color,
         );
     }
 
@@ -297,7 +299,8 @@ impl SSceneOutliner<'_> {
             slate::Icon::Unpinned,
         ];
         for (cell, icon) in gutters.iter().zip(icons) {
-            ui.icon(center(*cell), cell.min.y + cell.height() / 2, icon, FG);
+            let tint = ui.icon_highlight(*cell, icon, FG);
+            ui.icon(center(*cell), cell.min.y + cell.height() / 2, icon, tint);
             if cell.min.x > x {
                 ui.draw.fill(
                     Rect::new(cell.min.x, header, cell.min.x + 1, cell.max.y),
@@ -511,12 +514,7 @@ impl SSceneOutliner<'_> {
                     };
                     ui.hit(body, (actions.select_folder)(guid));
                     ui.draw.set_clip(primary_clip);
-                    ui.icon(
-                        icon,
-                        mid,
-                        slate::Icon::TreeFolder(entry.open),
-                        if entry.open { 0xdca95a } else { 0xb98945 },
-                    );
+                    ui.icon(icon, mid, slate::Icon::TreeFolder(entry.open), 0xffffff);
                     ui.draw.set_clip(row_clip);
                     let mut actors = self
                         .hierarchy
@@ -547,7 +545,7 @@ impl SSceneOutliner<'_> {
                     || body.contains(ui.pointer)
                     || Rect::new(x, top, gutters[0].max.x, bottom).contains(ui.pointer)
                 {
-                    Self::eye(ui, center(gutters[0]), mid, shown);
+                    Self::eye(ui, Rect::new(x, top, gutters[0].max.x, bottom), shown);
                 }
             }
             if entry.branch {

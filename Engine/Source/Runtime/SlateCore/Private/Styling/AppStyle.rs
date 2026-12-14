@@ -606,6 +606,11 @@ impl FAppStyle {
             ),
             ("Icons.Console", "Slate/Starship/Common/Console.svg", 16),
             (
+                "NumericEntrySpinBox.NarrowDecorator",
+                "Slate/Starship/CoreWidgets/NumericEntryBox/NarrowDecorator.svg",
+                16,
+            ),
+            (
                 "SearchBox.ClearImage",
                 "Slate/Starship/Common/close.svg",
                 16,
@@ -694,6 +699,13 @@ impl FAppStyle {
         let mut brush = Self::STARSHIP.get(key)?;
         if matches!(key, "TreeArrow_Collapsed" | "TreeArrow_Expanded") {
             let [b, g, r, _] = crate::style::FStyleColors::FOREGROUND.to_le_bytes();
+            brush.tint = [r, g, b, 255];
+        }
+        if matches!(
+            key,
+            "SceneOutliner.FolderOpen" | "SceneOutliner.FolderClosed"
+        ) {
+            let [b, g, r, _] = crate::style::FStyleColors::ACCENT_FOLDER.to_le_bytes();
             brush.tint = [r, g, b, 255];
         }
         if key == "ErrorReporting.Box" {

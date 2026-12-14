@@ -62,13 +62,30 @@ impl SSpinBox {
         ue_core::basic_math::FBasicMathExpressionEvaluator::evaluate(text, self.reference).ok()
     }
 
-    /// Clip the editable run and caret inside the focused spin box.
-    pub fn paint<A: Copy>(&self, ui: &mut SCanvas<A>, cell: Rect, action: A) {
-        let saved = ui.draw.clip;
-        ui.draw.rounded(cell, FStyleColors::PRIMARY, 3);
+    /// Share the Starship spin border and text inset across hover, display and inline editing.
+    pub fn frame<A: Copy>(ui: &mut SCanvas<A>, cell: Rect, active: bool, enabled: bool) -> Rect {
+        let border = if active {
+            FStyleColors::PRIMARY
+        } else if enabled && cell.contains(ui.pointer) {
+            FStyleColors::HOVER
+        } else {
+            FStyleColors::INPUT_OUTLINE
+        };
+        ui.draw.rounded(cell, border, 4);
         ui.draw
-            .rounded(FMargin::symmetric(1, 1).inset(cell), FStyleColors::INPUT, 2);
-        let text = FMargin::symmetric(4, 1).inset(cell);
+            .rounded(FMargin::symmetric(1, 1).inset(cell), FStyleColors::INPUT, 3);
+        FMargin {
+            left: 7,
+            right: 7,
+            top: 2,
+            bottom: 3,
+        }
+        .inset(cell)
+    }
+
+    /// Clip the editable run and caret to the same text area as the static value.
+    pub fn paint<A: Copy>(&self, ui: &mut SCanvas<A>, text: Rect, action: A) {
+        let saved = ui.draw.clip;
         let mut clip = text;
         clip.clip(saved);
         ui.draw.set_clip(clip);

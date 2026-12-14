@@ -13,6 +13,17 @@ pub struct SToolTip<A> {
 }
 
 impl<A: Copy> SCanvas<A> {
+    /// Highlight the icon slot independently of any neighboring text or menu affordance.
+    pub fn icon_highlight(&mut self, mut slot: Rect, icon: Icon, base: Color) -> Color {
+        slot.clip(self.draw.clip);
+        if !slot.contains(self.pointer) {
+            return base;
+        }
+        self.draw.rounded(slot, Style::HOVER, 4);
+        self.hover_icon(slot, icon, 0xffffff);
+        0xffffff
+    }
+
     /// Retain the icon and its arranged slot only for the current pointer frame.
     pub fn hover_icon(&mut self, mut anchor: Rect, icon: Icon, tint: Color) {
         anchor.clip(self.draw.clip);

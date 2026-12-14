@@ -1,5 +1,6 @@
 mod navigation;
 mod reference;
+mod texture;
 use ubt::visual;
 
 /// Compare partial repaints with full execution after moving and removing overlapping elements.
@@ -1072,8 +1073,10 @@ fn external_clear() -> Result<(), String> {
             .map_err(|e| format!("Translate world grid: {e}"))?;
         shaders.compute = shader_format_d3d::material_shader(&ubt::root(), &shader.source())
             .map_err(|e| format!("Build world grid permutation: {e}"))?;
-        let backend = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
+        let mut backend = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
             .map_err(|e| format!("Grid pipeline: {e}"))?;
+        texture::grid(&mut backend, program)
+            .map_err(|e| format!("World grid texture upload: {e}"))?;
         compare_grid(backend, w, h, grid, shader)
             .map_err(|e| format!("World grid rendering: {e}"))?;
         shaders = render_core::shader::FShaderMap::load(&ubt::root())
@@ -1081,6 +1084,7 @@ fn external_clear() -> Result<(), String> {
     }
     let mut device = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
         .map_err(|e| format!("Clear PSO failed: {e}"))?;
+    texture::run(&mut device).map_err(|e| format!("Texture transfer validation: {e}"))?;
     let mut values: Vec<u32> = (0..173).collect();
     device
         .clear_structured_uint(&mut values, 13..146, 0x1234abcd)

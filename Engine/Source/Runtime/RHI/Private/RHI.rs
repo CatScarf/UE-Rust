@@ -1,5 +1,9 @@
 use render_core::vertex::FVertexFactory;
 
+#[path = "RHIResources.rs"]
+mod resources;
+pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
+
 pub struct FRHIView {
     pub scissor: [i32; 4],
     pub scene_offset: usize,

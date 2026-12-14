@@ -83,6 +83,23 @@ impl FGlobalShader {
         }
     }
 
+    /// Copy bounded two-dimensional regions between typed SRV and UAV textures.
+    pub fn copy_texture_2d() -> Self {
+        Self {
+            source: "/Engine/Private/CopyTextureShaders.usf",
+            defines: &[
+                "-DSRC_TYPE=0",
+                "-DDST_TYPE=0",
+                "-DVALUE_TYPE=float4",
+                "-DTHREADGROUPSIZE_X=8",
+                "-DTHREADGROUPSIZE_Y=8",
+                "-DTHREADGROUPSIZE_Z=1",
+            ],
+            entry: "CopyTextureCS",
+            profile: "cs_6_0",
+        }
+    }
+
     /// Resolve the configured external engine mount without changing the fallback shader tree.
     pub fn external_root() -> Option<PathBuf> {
         std::env::var_os("UE_SHADER_ROOT")

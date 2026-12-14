@@ -28,6 +28,75 @@ pub struct FMaterialProgram {
     pub world_space_normal: bool,
 }
 
+/// A material texture decoded into RGBA8 mip subresources for hardware sampling.
+pub struct FMaterialTexture {
+    pub extent: [u32; 2],
+    pub srgb: bool,
+    pub mips: Vec<Vec<u8>>,
+}
+
+impl FMaterialProgram {
+    /// Resolve live texture bindings once, retaining their original instruction offsets.
+    pub fn texture_bindings(&self) -> Result<Vec<usize>, String> {
+        let mut bindings = std::collections::BTreeSet::new();
+        for row in &self.instructions {
+            if row[0] != 11. && row[0] != 14. {
+                continue;
+            }
+            let offset = row[3] as usize;
+            if row[3] != offset as f32 || offset >= self.textures.len() {
+                return Err(format!("Invalid material texture binding {}", row[3]));
+            }
+            bindings.insert(offset);
+        }
+        Ok(bindings.into_iter().collect())
+    }
+
+    /// Recover the mip chain from material rows without interpreting packed texels as floats.
+    pub fn texture_resource(&self, offset: usize) -> Result<FMaterialTexture, String> {
+        let &[w, h, gamma, _] = self
+            .textures
+            .get(offset)
+            .ok_or_else(|| format!("Missing texture header at {offset}"))?;
+        let extent = [w as u32, h as u32];
+        if !extent.iter().all(|v| (1..=16384).contains(v))
+            || extent.map(|v| v as f32) != [w, h]
+            || !matches!(gamma, 0. | 1.)
+        {
+            return Err(format!("Invalid material texture {w}x{h}, gamma {gamma}"));
+        }
+        let mut cursor = offset;
+        let mut mips = Vec::new();
+        let last = extent[0].max(extent[1]).ilog2();
+        for mip in 0..=last {
+            let [width, height] = extent.map(|v| (v >> mip).max(1));
+            let header = [width as f32, height as f32, gamma, (last - mip) as f32];
+            if self.textures.get(cursor) != Some(&header) {
+                return Err(format!("Invalid texture mip {mip} header at {cursor}"));
+            }
+            cursor += 1;
+            let texels = (width * height) as usize;
+            let end = cursor + texels.div_ceil(4);
+            let rows = self
+                .textures
+                .get(cursor..end)
+                .ok_or_else(|| format!("Truncated texture mip {mip} at {cursor}"))?;
+            let mut bytes = Vec::with_capacity(texels * 4);
+            for value in rows.as_flattened().iter().take(texels) {
+                let [b, g, r, a] = value.to_le_bytes();
+                bytes.extend_from_slice(&[r, g, b, a]);
+            }
+            mips.push(bytes);
+            cursor = end;
+        }
+        Ok(FMaterialTexture {
+            extent,
+            srgb: gamma == 1.,
+            mips,
+        })
+    }
+}
+
 /// Identify shader code independently of uniform values and texture bindings.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FMaterialShader {

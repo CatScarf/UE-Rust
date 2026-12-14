@@ -3843,7 +3843,11 @@ impl SLevelEditor {
         }
         if self.home.active {
             self.toolbar(&mut ui, &g);
-            let mut body = ui.draw.bounds;
+            let mut body = if self.project.is_some() {
+                slate_core::SWindow::client_area(ui.draw.bounds, self.layout.maximized)
+            } else {
+                ui.draw.bounds
+            };
             body.min.y = g.major.max.y;
             self.home
                 .paint(&mut ui, body, Action::OpenRecent, Action::Home);

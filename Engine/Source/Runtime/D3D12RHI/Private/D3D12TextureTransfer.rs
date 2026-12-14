@@ -1,0 +1,227 @@
+use super::*;
+
+struct FFootprint {
+    placed: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    end: usize,
+}
+
+impl FFootprint {
+    /// Align subresource starts independently of the row pitch.
+    fn new(offset: usize, [width, height]: [u32; 2]) -> Result<Self, String> {
+        let start = offset
+            .checked_next_multiple_of(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as usize)
+            .ok_or("Texture placement overflow")?;
+        let pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let end = start
+            .checked_add(pitch as usize * height as usize)
+            .ok_or("Texture staging overflow")?;
+        Ok(Self {
+            placed: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: start as u64,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Width: width,
+                    Height: height,
+                    Depth: 1,
+                    RowPitch: pitch,
+                },
+            },
+            end,
+        })
+    }
+
+    /// Walk initialized texel bytes only, excluding all alignment padding.
+    fn rows(&self) -> impl Iterator<Item = usize> + '_ {
+        let shape = &self.placed.Footprint;
+        (self.placed.Offset as usize..self.end).step_by(shape.RowPitch as usize)
+    }
+
+    /// Pair the placed buffer footprint with a texture subresource for either direction.
+    fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        image: &FD3D12Texture,
+        mip: u16,
+        buffer: &ID3D12Resource,
+        position: Option<[u32; 2]>,
+    ) {
+        let linear = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: ManuallyDrop::new(Some(buffer.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: self.placed,
+            },
+        };
+        let texture = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: ManuallyDrop::new(Some(image.resource.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: mip.into(),
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The region has been checked against both allocations, held until the fence.
+        unsafe {
+            if let Some([x, y]) = position {
+                list.CopyTextureRegion(&texture, x, y, 0, &linear, None);
+            } else {
+                list.CopyTextureRegion(&linear, 0, 0, 0, &texture, None);
+            }
+        }
+        drop(ManuallyDrop::into_inner(linear.pResource));
+        drop(ManuallyDrop::into_inner(texture.pResource));
+    }
+}
+
+impl FD3D12DynamicRHI {
+    /// Submit a complete set of texture operations under one fence.
+    pub(super) fn texture_commands(
+        &mut self,
+        record: impl FnOnce(&ID3D12GraphicsCommandList),
+    ) -> Result<(), String> {
+        #[allow(unsafe_code)]
+        // SAFETY: The allocator and direct command list share this device and outlive execution.
+        let (allocator, list) = unsafe {
+            let allocator: ID3D12CommandAllocator = self
+                .device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .map_err(|e| format!("Texture allocator: {e}"))?;
+            let list: ID3D12GraphicsCommandList = self
+                .device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                .map_err(|e| format!("Texture command list: {e}"))?;
+            (allocator, list)
+        };
+        record(&list);
+        #[allow(unsafe_code)]
+        // SAFETY: The recording closure borrows resources retained by its caller through completion.
+        unsafe {
+            list.Close()
+                .map_err(|e| format!("Close texture commands: {e}"))?;
+            let commands: ID3D12CommandList = list
+                .cast()
+                .map_err(|e| format!("Texture command interface: {e}"))?;
+            self.queue.ExecuteCommandLists(&[Some(commands)]);
+        }
+        self.wait()
+            .map_err(|e| format!("Wait for texture commands: {e}"))?;
+        drop(allocator);
+        Ok(())
+    }
+
+    /// Batch padded and tightly packed updates into the same mapped upload heap.
+    pub fn update_texture_2d(
+        &mut self,
+        image: &mut FD3D12Texture,
+        updates: &[FUpdateTextureRegion2D<'_>],
+    ) -> Result<(), String> {
+        image
+            .check_owner(&self.device)
+            .map_err(|e| format!("Texture update: {e}"))?;
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut size = 0;
+        let mut footprints = Vec::with_capacity(updates.len());
+        for region in updates {
+            region
+                .validate(image.desc)
+                .map_err(|e| format!("Texture update region: {e}"))?;
+            let footprint = FFootprint::new(size, region.size)
+                .map_err(|e| format!("Texture update footprint: {e}"))?;
+            size = footprint.end;
+            footprints.push(footprint);
+        }
+        let upload = self
+            .buffer(size, D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Texture staging heap: {e}"))?;
+        let mut mapped = std::ptr::null_mut();
+        #[allow(unsafe_code)]
+        // SAFETY: All pitched rows fit the validated input slices and disjoint mapped footprints.
+        unsafe {
+            upload
+                .Map(0, Some(&D3D12_RANGE::default()), Some(&mut mapped))
+                .map_err(|e| format!("Map upload texture: {e}"))?;
+            for (region, layout) in updates.iter().zip(&footprints) {
+                let count = region.size[0] as usize * 4;
+                for (row, offset) in layout.rows().enumerate() {
+                    let start = row * region.source_pitch;
+                    std::ptr::copy_nonoverlapping(
+                        region.source[start..].as_ptr(),
+                        mapped.cast::<u8>().add(offset),
+                        count,
+                    );
+                }
+            }
+            upload.Unmap(0, None);
+        }
+        self.texture_commands(|list| {
+            for (region, layout) in updates.iter().zip(&footprints) {
+                image.barrier(
+                    list,
+                    region.mip,
+                    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                );
+                layout.record(list, image, region.mip, &upload, Some(region.dest_position));
+                image.barrier(
+                    list,
+                    region.mip,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                );
+            }
+        })
+        .map_err(|e| format!("Upload texture regions: {e}"))
+    }
+
+    /// Return tightly packed RGBA texels after the selected mip reaches the readback heap.
+    pub fn read_texture_2d(&mut self, image: &FD3D12Texture, mip: u16) -> Result<Vec<u8>, String> {
+        image
+            .check_owner(&self.device)
+            .map_err(|e| format!("Texture read: {e}"))?;
+        let extent = image
+            .desc
+            .mip_extent(mip)
+            .map_err(|e| format!("Read texture mip: {e}"))?;
+        let layout = FFootprint::new(0, extent).map_err(|e| format!("Read texture layout: {e}"))?;
+        let readback = self
+            .buffer(layout.end, D3D12_HEAP_TYPE_READBACK)
+            .map_err(|e| format!("Texture readback heap: {e}"))?;
+        self.texture_commands(|list| {
+            image.barrier(
+                list,
+                mip,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            );
+            layout.record(list, image, mip, &readback, None);
+            image.barrier(
+                list,
+                mip,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+            );
+        })
+        .map_err(|e| format!("Read back texture: {e}"))?;
+        let row = extent[0] as usize * 4;
+        let mut result = vec![0; row * extent[1] as usize];
+        let mut mapped = std::ptr::null_mut();
+        #[allow(unsafe_code)]
+        // SAFETY: The fenced GPU copy initializes exactly the texel span read from each row.
+        unsafe {
+            readback
+                .Map(0, None, Some(&mut mapped))
+                .map_err(|e| format!("Map texture readback: {e}"))?;
+            for (dst, offset) in result.chunks_exact_mut(row).zip(layout.rows()) {
+                std::ptr::copy_nonoverlapping(
+                    mapped.cast::<u8>().add(offset),
+                    dst.as_mut_ptr(),
+                    row,
+                );
+            }
+            readback.Unmap(0, Some(&D3D12_RANGE::default()));
+        }
+        Ok(result)
+    }
+}

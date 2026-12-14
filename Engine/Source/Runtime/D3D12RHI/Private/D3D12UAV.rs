@@ -1,6 +1,57 @@
 use super::*;
 use std::ops::Range;
 
+/// Serialize a compute signature while its caller retains the descriptor ranges.
+pub(super) fn compute_root(
+    device: &ID3D12Device,
+    parameters: &[D3D12_ROOT_PARAMETER],
+) -> Result<ID3D12RootSignature, String> {
+    let desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: parameters.len() as u32,
+        pParameters: parameters.as_ptr(),
+        ..Default::default()
+    };
+    let mut signature = None;
+    #[allow(unsafe_code)]
+    // SAFETY: The parameter slice and output slot remain live through serialization.
+    unsafe {
+        D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut signature, None)
+    }
+    .map_err(|e| format!("Serialize compute signature: {e}"))?;
+    let blob = signature.ok_or("Missing compute signature")?;
+    #[allow(unsafe_code)]
+    // SAFETY: The owned blob retains the signature bytes through synchronous creation.
+    let root: ID3D12RootSignature = unsafe {
+        let bytes =
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        device.CreateRootSignature(0, bytes)
+    }
+    .map_err(|e| format!("Create compute signature: {e}"))?;
+
+    Ok(root)
+}
+
+/// Compile a compute pipeline from an owned DXIL object and its matching signature.
+pub(super) fn compute_pso(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    code: &[u8],
+) -> Result<ID3D12PipelineState, String> {
+    let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        pRootSignature: ManuallyDrop::new(Some(root.clone())),
+        CS: D3D12_SHADER_BYTECODE {
+            pShaderBytecode: code.as_ptr().cast(),
+            BytecodeLength: code.len(),
+        },
+        ..Default::default()
+    };
+    #[allow(unsafe_code)]
+    // SAFETY: The shader bytecode and root are retained until creation completes.
+    let pipeline = unsafe { device.CreateComputePipelineState(&desc) };
+    drop(ManuallyDrop::into_inner(desc.pRootSignature));
+    pipeline.map_err(|e| format!("Create compute pipeline: {e}"))
+}
+
 pub(super) struct FStructuredClear {
     root: ID3D12RootSignature,
     scalar: ID3D12PipelineState,
@@ -29,44 +80,8 @@ impl FStructuredClear {
                 ..Default::default()
             },
         ];
-        let desc = D3D12_ROOT_SIGNATURE_DESC {
-            NumParameters: parameters.len() as u32,
-            pParameters: parameters.as_ptr(),
-            ..Default::default()
-        };
-        let mut signature = None;
-        #[allow(unsafe_code)]
-        // SAFETY: The parameter slice and output slot remain live through serialization.
-        unsafe {
-            D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut signature, None)
-        }
-        .map_err(|e| format!("Serialize clear signature: {e}"))?;
-        let blob = signature.ok_or("Missing clear signature")?;
-        #[allow(unsafe_code)]
-        // SAFETY: The owned blob retains the signature bytes through synchronous creation.
-        let root: ID3D12RootSignature = unsafe {
-            let bytes = std::slice::from_raw_parts(
-                blob.GetBufferPointer().cast::<u8>(),
-                blob.GetBufferSize(),
-            );
-            device.CreateRootSignature(0, bytes)
-        }
-        .map_err(|e| format!("Create clear signature: {e}"))?;
-        let create = |code: &[u8]| {
-            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                pRootSignature: ManuallyDrop::new(Some(root.clone())),
-                CS: D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: code.as_ptr().cast(),
-                    BytecodeLength: code.len(),
-                },
-                ..Default::default()
-            };
-            #[allow(unsafe_code)]
-            // SAFETY: The shader bytecode and root are retained until creation completes.
-            let pipeline = unsafe { device.CreateComputePipelineState(&desc) };
-            drop(ManuallyDrop::into_inner(desc.pRootSignature));
-            pipeline
-        };
+        let root = compute_root(device, &parameters).map_err(|e| format!("Clear root: {e}"))?;
+        let create = |code: &[u8]| compute_pso(device, &root, code);
         Ok(Self {
             scalar: create(&stages[0]).map_err(|e| format!("Create uint ClearCS pipeline: {e}"))?,
             vector: create(&stages[1])

@@ -8,6 +8,7 @@ pub struct FShaderMap {
     pub probes: Vec<u8>,
     pub compute: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
+    pub copy_texture_2d: Option<Vec<u8>>,
     pub visibility_clear: Option<Vec<u8>>,
 }
 
@@ -45,6 +46,10 @@ impl FShaderMap {
                 })
                 .transpose()
                 .map_err(|e| format!("Structured clear shader: {e}"))?,
+            copy_texture_2d: FGlobalShader::external_root()
+                .map(|_| load(FGlobalShader::copy_texture_2d()))
+                .transpose()
+                .map_err(|e| format!("Texture copy shader failed: {e}"))?,
             visibility_clear,
             vertex: load(vs).map_err(|e| format!("Vertex shader failed: {e}"))?,
             filter: load(filter).map_err(|e| format!("Spatial filter shader failed: {e}"))?,

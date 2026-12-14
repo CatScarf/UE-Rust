@@ -1,5 +1,116 @@
 use super::*;
 
+/// A device-local RGBA8 resource kept shader-readable between command submissions.
+pub struct FD3D12Texture {
+    pub(super) resource: ID3D12Resource,
+    pub(super) owner: ID3D12Device,
+    pub(super) desc: FRHITextureDesc,
+}
+
+impl FD3D12Texture {
+    /// Return the immutable storage descriptor.
+    pub fn desc(&self) -> FRHITextureDesc {
+        self.desc
+    }
+
+    /// Reject cross-device bindings before recording GPU commands.
+    pub(super) fn check_owner(&self, device: &ID3D12Device) -> Result<(), String> {
+        if self.owner != *device {
+            return Err("Texture belongs to another D3D12 device".into());
+        }
+        Ok(())
+    }
+
+    /// Transition only the mip selected by the view.
+    pub(super) fn barrier(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        mip: u16,
+        from: D3D12_RESOURCE_STATES,
+        to: D3D12_RESOURCE_STATES,
+    ) {
+        FD3D12DynamicRHI::transition_subresource(list, &self.resource, u32::from(mip), from, to);
+    }
+}
+
+impl FD3D12DynamicRHI {
+    /// Allocate typed linear UNORM storage suitable for both sampling and unordered writes.
+    fn allocate_texture_2d(&self, desc: FRHITextureDesc) -> Result<FD3D12Texture, String> {
+        desc.validate()
+            .map_err(|e| format!("Texture allocation: {e}"))?;
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let descriptor = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(desc.extent[0]),
+            Height: desc.extent[1],
+            DepthOrArraySize: 1,
+            MipLevels: desc.num_mips,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut resource = None;
+        #[allow(unsafe_code)]
+        // SAFETY: Validated dimensions and heap descriptors remain live through allocation.
+        unsafe {
+            self.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &descriptor,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                None,
+                &mut resource,
+            )
+        }
+        .map_err(|e| format!("Create RGBA8 texture {desc:?}: {e}"))?;
+        Ok(FD3D12Texture {
+            owner: self.device.clone(),
+            desc,
+            resource: resource.ok_or("Missing texture resource")?,
+        })
+    }
+
+    /// Initialize every mip in one upload before exposing a texture to shader reads.
+    pub fn create_texture_2d(
+        &mut self,
+        extent: [u32; 2],
+        mips: &[&[u8]],
+    ) -> Result<FD3D12Texture, String> {
+        let desc = FRHITextureDesc {
+            extent,
+            num_mips: u16::try_from(mips.len()).map_err(|e| format!("Invalid mip count: {e}"))?,
+        };
+        desc.validate()
+            .map_err(|e| format!("Texture creation: {e}"))?;
+        let mut regions = Vec::with_capacity(mips.len());
+        for (i, bytes) in mips.iter().enumerate() {
+            let size = desc
+                .mip_extent(i as u16)
+                .map_err(|e| format!("Initial mip {i}: {e}"))?;
+            let region = FUpdateTextureRegion2D::packed(i as u16, size, bytes);
+            region
+                .validate(desc)
+                .map_err(|e| format!("Initial data mip {i}: {e}"))?;
+            regions.push(region);
+        }
+        let mut texture = self
+            .allocate_texture_2d(desc)
+            .map_err(|e| format!("Allocate texture chain: {e}"))?;
+        self.update_texture_2d(&mut texture, &regions)
+            .map_err(|e| format!("Initialize texture: {e}"))?;
+        Ok(texture)
+    }
+}
+
 pub(super) enum Presentation {
     Window(IDXGISwapChain3),
     Offscreen(ID3D12Resource),

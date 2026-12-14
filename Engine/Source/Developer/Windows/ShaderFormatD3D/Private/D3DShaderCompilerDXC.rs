@@ -269,6 +269,11 @@ pub(super) fn compile(
             )
             .map_err(|e| format!("Prune unused wrapped dispatch helpers: {e}"))?
         }
+        "cs_6_0" if shader.source == FGlobalShader::copy_texture_2d().source => {
+            args.push("-DCOMPUTESHADER=1");
+            shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
+                .map_err(|e| format!("Isolate native texture copy permutation: {e}"))?
+        }
         other => return Err(format!("Unsupported mounted profile {other}")),
     };
     let mut key = base.clone();

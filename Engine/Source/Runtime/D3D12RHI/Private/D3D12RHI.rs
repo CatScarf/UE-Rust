@@ -27,6 +27,12 @@ mod commands;
 mod query;
 #[path = "D3D12Texture.rs"]
 mod texture;
+#[path = "D3D12TextureCopy.rs"]
+mod texture_copy;
+#[path = "D3D12TextureTransfer.rs"]
+mod transfer;
+pub use rhi::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
+pub use texture::FD3D12Texture;
 #[path = "D3D12UAV.rs"]
 mod uav;
 use texture::Presentation;
@@ -53,6 +59,7 @@ pub struct FD3D12DynamicRHI {
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 2], usize)>,
     primary: Option<(ID3D12Resource, usize)>,
+    texture_copy: Option<texture_copy::FTextureCopy>,
     structured_clear: Option<uav::FStructuredClear>,
     visibility_clear: Option<ID3D12PipelineState>,
     root: ID3D12RootSignature,
@@ -138,27 +145,19 @@ impl FD3D12DynamicRHI {
             .map_err(|e| format!("Root signature creation failed: {e}"))?;
         let pipeline = Self::pipeline(&device, &root, &shaders.vertex, &shaders.pixel)
             .map_err(|e| format!("Scene PSO failed: {e}"))?;
-        let make_compute = |code: &[u8]| {
-            let compute_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                pRootSignature: ManuallyDrop::new(Some(root.clone())),
-                CS: D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: code.as_ptr().cast(),
-                    BytecodeLength: code.len(),
-                },
-                ..Default::default()
-            };
-            #[allow(unsafe_code)]
-            // SAFETY: The root and shader container remain live until PSO creation returns.
-            let result = unsafe { device.CreateComputePipelineState(&compute_desc) };
-            drop(ManuallyDrop::into_inner(compute_desc.pRootSignature));
-            result
-        };
+        let make_compute = |code: &[u8]| uav::compute_pso(&device, &root, code);
         let filter_pipeline =
             make_compute(&shaders.filter).map_err(|e| format!("Probe filter PSO failed: {e}"))?;
         let probe_pipeline =
             make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
         let primary_pipeline =
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
+        let texture_copy = shaders
+            .copy_texture_2d
+            .as_deref()
+            .map(|code| texture_copy::FTextureCopy::new(&device, code))
+            .transpose()
+            .map_err(|e| format!("Texture copy PSO: {e}"))?;
         let structured_clear = shaders
             .clear_structured
             .as_ref()
@@ -189,6 +188,7 @@ impl FD3D12DynamicRHI {
             query_heap: None,
             timings: None,
             previous: None,
+            texture_copy,
             structured_clear,
             visibility_clear,
             size,

@@ -8,13 +8,24 @@ impl FD3D12DynamicRHI {
         from: D3D12_RESOURCE_STATES,
         to: D3D12_RESOURCE_STATES,
     ) {
+        Self::transition_subresource(list, texture, 0, from, to);
+    }
+
+    /// Select a single mip without disturbing other texture views.
+    pub(super) fn transition_subresource(
+        list: &ID3D12GraphicsCommandList,
+        texture: &ID3D12Resource,
+        subresource: u32,
+        from: D3D12_RESOURCE_STATES,
+        to: D3D12_RESOURCE_STATES,
+    ) {
         let barrier = D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_0 {
                 Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
                     pResource: ManuallyDrop::new(Some(texture.clone())),
-                    Subresource: 0,
+                    Subresource: subresource,
                     StateBefore: from,
                     StateAfter: to,
                 }),

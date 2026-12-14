@@ -49,25 +49,28 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
             let render = std::time::Instant::now();
             let rect = slate_core::Rect::new(0, 0, 640, 360);
             let mut camera = ue_engine::FSceneView::orbit(rect, 0., 0., 1.);
-            camera.perspective(view, player.camera_zoom());
+            let mut looking_down = view;
+            looking_down.cam_rotation[0] = -70.;
+            camera.perspective(looking_down, player.camera_zoom());
             let draw = player
                 .draw_character(world, &camera)
                 .map_err(|e| format!("Player render {i}: {e}"))?
                 .ok_or("No owner draw")?;
             if draw.vertices.is_empty()
                 || draw.indices.is_empty()
-                || draw.scene_depth.is_none()
                 || draw
-                    .sections
+                    .indices
                     .iter()
-                    .filter_map(|section| section.texture.as_ref())
-                    .filter(|tex| {
+                    .any(|&i| i as usize >= draw.vertices.len())
+                || draw.scene_depth.is_none()
+                || draw.sections.is_empty()
+                || !draw.sections.iter().all(|section| {
+                    section.texture.as_ref().is_some_and(|tex| {
                         tex.extent == [1024, 1024]
                             && tex.levels.len() == 11
                             && tex.levels.last().is_some_and(|m| m.len() == 4)
                     })
-                    .count()
-                    != 2
+                })
                 || draw
                     .vertices
                     .iter()

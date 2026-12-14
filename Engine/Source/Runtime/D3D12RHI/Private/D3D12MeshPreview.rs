@@ -35,6 +35,11 @@ impl FPreviewDepth {
     }
 }
 
+struct FResidentSection {
+    source: std::sync::Weak<rhi::FRHIMeshTexture>,
+    resource: Arc<preview::FResidentImage>,
+}
+
 pub(super) struct FMeshPreview {
     root: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
@@ -46,6 +51,7 @@ pub(super) struct FMeshPreview {
     frame: Option<FRHIMeshPreview>,
     scratch: Vec<u8>,
     textures: Vec<Option<Arc<preview::FResidentImage>>>,
+    resident: Vec<FResidentSection>,
 }
 
 impl FMeshPreview {
@@ -81,6 +87,7 @@ impl FMeshPreview {
             frame: None,
             scratch: Vec::new(),
             textures: Vec::new(),
+            resident: Vec::new(),
         })
     }
 
@@ -106,26 +113,36 @@ impl FMeshPreview {
 
     /// Share texture uploads among sections referring to the same material.
     fn upload_sections(
+        &mut self,
         rhi: &mut FD3D12DynamicRHI,
         frame: &FRHIMeshPreview,
     ) -> Result<Vec<Option<Arc<preview::FResidentImage>>>, String> {
-        let mut resources = std::collections::BTreeMap::new();
+        self.resident
+            .retain(|entry| entry.source.strong_count() != 0);
         let mut result = Vec::with_capacity(frame.sections.len());
         for (i, section) in frame.sections.iter().enumerate() {
             let Some(texture) = &section.texture else {
                 result.push(None);
                 continue;
             };
-            let key = Arc::as_ptr(texture);
-            let resident = match resources.entry(key) {
-                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::btree_map::Entry::Vacant(e) => {
-                    let image = preview::FResidentImage::material(rhi, texture)
-                        .map_err(|e| format!("Material section {i}: {e}"))?;
-                    e.insert(Arc::new(image))
-                }
-            };
-            result.push(Some(Arc::clone(resident)));
+            let source = Arc::downgrade(texture);
+            if let Some(entry) = self
+                .resident
+                .iter()
+                .find(|entry| entry.source.ptr_eq(&source))
+            {
+                result.push(Some(entry.resource.clone()));
+                continue;
+            }
+            let resource = Arc::new(
+                preview::FResidentImage::material(rhi, texture)
+                    .map_err(|e| format!("Material section {i}: {e}"))?,
+            );
+            self.resident.push(FResidentSection {
+                source,
+                resource: resource.clone(),
+            });
+            result.push(Some(resource));
         }
         Ok(result)
     }
@@ -139,6 +156,8 @@ impl FMeshPreview {
         let Some(frame) = request else {
             self.frame = None;
             self.textures.clear();
+            self.resident
+                .retain(|entry| entry.source.strong_count() != 0);
             self.mesh = None;
             self.occluders = None;
             self.depth = None;
@@ -172,7 +191,10 @@ impl FMeshPreview {
         }) {
             None
         } else {
-            Some(Self::upload_sections(rhi, &frame).map_err(|e| format!("Mesh materials: {e}"))?)
+            Some(
+                self.upload_sections(rhi, &frame)
+                    .map_err(|e| format!("Mesh materials: {e}"))?,
+            )
         };
         if let Some(depth) = &frame.scene_depth {
             if !depth.indices.len().is_multiple_of(3)

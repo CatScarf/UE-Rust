@@ -1,3 +1,4 @@
+mod first_person;
 mod gbuffer;
 mod hit_proxy;
 mod navigation;
@@ -67,6 +68,10 @@ fn retained_window() -> Result<(), String> {
 
 /// Check exact per-pixel counting at both frame boundaries.
 fn main() -> Result<(), String> {
+    if let Some(path) = std::env::args_os().nth(1) {
+        return first_person::run(std::path::Path::new(&path))
+            .map_err(|e| format!("Project visual: {e}"));
+    }
     if let Some(path) = std::env::var_os("UE_REFERENCE_CAPTURE") {
         reference::capture(std::path::Path::new(&path))
             .map_err(|e| format!("Editor reference capture failed: {e}"))?;

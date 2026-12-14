@@ -1,5 +1,4 @@
-use rhi::{FRHIMeshSection, FSimpleElementVertex as Vertex};
-use std::sync::Arc;
+use rhi::FSimpleElementVertex as Vertex;
 use ue_engine::material_compiler::FFirstPersonMaterial;
 
 pub(super) struct FMask<'a> {
@@ -11,7 +10,7 @@ pub(super) struct FMask<'a> {
 
 impl FMask<'_> {
     /// Test the same camera-relative position passed to the material's world position input.
-    fn visible(&self, point: [f32; 3]) -> bool {
+    pub(super) fn visible(&self, point: [f32; 3]) -> bool {
         self.program
             .visible(point, self.object, self.origin, self.first)
     }
@@ -40,7 +39,7 @@ impl FMask<'_> {
     }
 
     /// Triangulate the surviving polygon without changing winding or sharing vertices across seams.
-    fn boundary(
+    pub(super) fn boundary(
         &self,
         triangle: [u32; 3],
         keep: [bool; 3],
@@ -73,76 +72,5 @@ impl FMask<'_> {
             indices.extend_from_slice(&[polygon[0], polygon[2], polygon[3]])
         }
         Ok(())
-    }
-}
-
-pub(super) struct FMaskedDraw {
-    pub indices: Arc<[u32]>,
-    pub sections: Arc<[FRHIMeshSection]>,
-}
-
-impl FMaskedDraw {
-    /// Keep immutable index buffers when no enabled material requests spatial clipping.
-    pub fn build(
-        original: &Arc<[u32]>,
-        sections: &Arc<[FRHIMeshSection]>,
-        masks: &[FMask<'_>],
-        vertices: &mut Vec<Vertex>,
-    ) -> Result<Self, String> {
-        if sections.len() != masks.len() {
-            return Err("Mismatched spatial material count".into());
-        }
-        if !masks.iter().any(|m| m.program.masked()) {
-            return Ok(Self {
-                indices: original.clone(),
-                sections: sections.clone(),
-            });
-        }
-        let mut result = Vec::with_capacity(original.len());
-        let mut batches = Vec::with_capacity(sections.len());
-        let mut visible = vec![None; vertices.len()];
-        for (mask, section) in masks.iter().zip(sections.iter()) {
-            let first = result.len();
-            let start = section.first as usize;
-            let source = original
-                .get(start..start + section.count as usize)
-                .ok_or("Invalid masked section")?;
-            if mask.program.masked() {
-                visible.fill(None);
-                for &tri in source.as_chunks::<3>().0 {
-                    let keep = tri.map(|index| {
-                        let i = index as usize;
-                        *visible[i].get_or_insert_with(|| mask.visible(vertices[i].position))
-                    });
-                    match keep {
-                        [true, true, true] => result.extend_from_slice(&tri),
-                        [false, false, false] => {}
-                        _ => mask
-                            .boundary(tri, keep, vertices, &mut result)
-                            .map_err(|e| format!("Cut mesh triangle: {e}"))?,
-                    }
-                }
-            } else {
-                result.extend_from_slice(source)
-            }
-            if first != result.len() {
-                batches.push(FRHIMeshSection {
-                    first: u32::try_from(first).map_err(|e| format!("Masked start: {e}"))?,
-                    count: u32::try_from(result.len() - first)
-                        .map_err(|e| format!("Masked count: {e}"))?,
-                    texture: section.texture.clone(),
-                });
-            }
-        }
-        if result.as_slice() == original.as_ref() {
-            return Ok(Self {
-                indices: original.clone(),
-                sections: sections.clone(),
-            });
-        }
-        Ok(Self {
-            indices: result.into(),
-            sections: batches.into(),
-        })
     }
 }

@@ -9,19 +9,22 @@ use ue_engine::{
 
 #[path = "FirstPersonRendering.rs"]
 mod first_person;
+#[path = "SceneVisibility.rs"]
+mod visibility;
 
 struct FSection {
     spatial: ue_engine::material_compiler::FFirstPersonMaterial,
-    enabled: bool,
+    triangles: Vec<[u32; 3]>,
     range: std::ops::Range<usize>,
     colors: Option<Vec<[f32; 3]>>,
-    textured: bool,
+    texture: Option<Arc<rhi::FRHIMeshTexture>>,
 }
 
 struct FSurface {
     component: usize,
     skin: FSkinnedMeshObjectCPUSkin,
     sections: Vec<FSection>,
+    visibility: visibility::FSectionVisibility,
 }
 
 type FPrimitiveState = Option<([f32; 3], [f32; 3], u64)>;
@@ -33,9 +36,6 @@ struct FDepthGeometry {
 
 pub struct FSkeletalMeshSceneProxy {
     surfaces: Vec<FSurface>,
-    indices: Arc<[u32]>,
-    materials: Arc<[rhi::FRHIMeshSection]>,
-    vertex_count: usize,
     scene: Option<FDepthGeometry>,
 }
 
@@ -152,17 +152,12 @@ impl FSurface {
         component: usize,
         mesh: &USkeletalMeshComponent<'_>,
         content: &Path,
-        indices: &mut Vec<u32>,
-        materials: &mut Vec<rhi::FRHIMeshSection>,
-        count: &mut usize,
     ) -> Result<Self, String> {
         let (model, colors) = mesh
             .render_model(content)
             .map_err(|e| format!("Render model: {e}"))?;
         let skin =
             FSkinnedMeshObjectCPUSkin::new(&model).map_err(|e| format!("Skin cache: {e}"))?;
-        let base = u32::try_from(*count).map_err(|e| format!("Mesh base: {e}"))?;
-        *count += skin.vertices().len();
         let mut sections = Vec::new();
         let mut textures = Vec::with_capacity(colors.len());
         for color in &colors {
@@ -180,6 +175,9 @@ impl FSurface {
             }));
         }
         for section in &model.lod0.sections {
+            if section.disabled || section.triangles == 0 {
+                continue;
+            }
             let start = section.base_vertex;
             let range = start..start + section.vertices.len();
             let texture = textures.get(section.material_index).cloned().flatten();
@@ -195,50 +193,54 @@ impl FSurface {
                 .and_then(Option::as_ref)
                 .map(|material| material.first_person.clone())
                 .unwrap_or_default();
-            sections.push(FSection {
-                spatial,
-                enabled: !section.disabled && section.triangles != 0,
-                range,
-                colors: cached,
-                textured: texture.is_some(),
-            });
-            if section.disabled || section.triangles == 0 {
-                continue;
-            }
             let start = section.base_index;
-            let triangles = model
+            let end = section
+                .triangles
+                .checked_mul(3)
+                .and_then(|n| n.checked_add(start))
+                .ok_or("Invalid owner triangle range")?;
+            let source = model
                 .lod0
                 .indices
-                .get(start..start + section.triangles * 3)
-                .ok_or("Missing character triangles")?;
-            materials.push(rhi::FRHIMeshSection {
-                first: u32::try_from(indices.len()).map_err(|e| format!("Index start: {e}"))?,
-                count: u32::try_from(triangles.len()).map_err(|e| format!("Index count: {e}"))?,
-                texture,
-            });
-            for &i in triangles {
-                indices.push(base.checked_add(i).ok_or("Character index overflow")?)
+                .get(start..end)
+                .ok_or("Missing owner triangles")?;
+            let mut triangles = Vec::with_capacity(section.triangles);
+            let base = u32::try_from(range.start).map_err(|e| format!("Section base: {e}"))?;
+            for tri in source.as_chunks::<3>().0 {
+                if tri.iter().any(|&i| !range.contains(&(i as usize))) {
+                    return Err("Owner index outside section".into());
+                }
+                triangles.push(tri.map(|i| i - base));
             }
+            sections.push(FSection {
+                spatial,
+                range,
+                texture,
+                colors: cached,
+                triangles,
+            });
         }
         Ok(Self {
             component,
+            visibility: Default::default(),
             skin,
             sections,
         })
     }
 
-    /// Stream camera-relative posed vertices while retaining the immutable index range.
+    /// Clip the posed surface in projection space before shading and streaming referenced vertices.
     fn append(
         &mut self,
         mesh: &USkeletalMeshComponent<'_>,
         view: &FSceneView,
         lens: FLens,
         lighting: &FLighting,
-        out: &mut Vec<FSimpleElementVertex>,
+        frustum: &visibility::FViewFrustum,
+        out: &mut visibility::FVisibleMesh,
     ) -> Result<(), String> {
         let vertices = self
             .skin
-            .skin_vertices(mesh.transforms())
+            .skin_positions_and_normals(mesh.transforms())
             .map_err(|e| format!("Deform {}: {e}", mesh.mesh.name))?;
         let mut transform = mesh.component_to_world();
         for i in 0..3 {
@@ -251,11 +253,17 @@ impl FSurface {
             let slice = vertices
                 .get(section.range.clone())
                 .ok_or("Missing section vertices")?;
-            for (index, v) in slice.iter().enumerate() {
+            let mask = first_person::FMask {
+                program: &section.spatial,
+                object,
+                origin: view.origin,
+                first,
+            };
+            let positions = slice.iter().map(|v| {
                 let relative = transform
                     .position(v.position.map(f64::from))
                     .map(|n| n as f32);
-                let position = if first {
+                if first {
                     let corrected = lens.position(relative, view.forward);
                     let alpha = section
                         .spatial
@@ -263,32 +271,38 @@ impl FSurface {
                     std::array::from_fn(|i| relative[i] + (corrected[i] - relative[i]) * alpha)
                 } else {
                     relative
-                };
-                let normal = transform
-                    .rotation
-                    .rotate(std::array::from_fn(|i| {
-                        f64::from(v.tangent_z[i]) * reciprocal[i]
-                    }))
-                    .map(|x| x as f32);
-                let length = dot(normal, normal).sqrt().max(f32::EPSILON);
-                let [b, g, r, _] = v.color;
-                let base = if section.textured {
-                    [1.; 3]
-                } else {
-                    section
-                        .colors
-                        .as_ref()
-                        .map(|values| values[index])
-                        .unwrap_or_else(|| [r, g, b].map(|c| f32::from(c) / 255.))
-                };
-                let color = lighting.diffuse(normal.map(|n| n / length), base);
-                out.push(FSimpleElementVertex {
-                    position,
-                    uv: v.uv,
-                    color,
-                    id: [0; 4],
-                });
-            }
+                }
+            });
+            self.visibility.project(positions, frustum, &mask);
+            self.visibility
+                .gather(section, &mask, out, |index, position| {
+                    let v = &slice[index];
+                    let normal = transform
+                        .rotation
+                        .rotate(std::array::from_fn(|i| {
+                            f64::from(v.tangent_z[i]) * reciprocal[i]
+                        }))
+                        .map(|x| x as f32);
+                    let length = dot(normal, normal).sqrt().max(f32::EPSILON);
+                    let [b, g, r, _] = v.color;
+                    let base = if section.texture.is_some() {
+                        [1.; 3]
+                    } else {
+                        section
+                            .colors
+                            .as_ref()
+                            .map(|values| values[index])
+                            .unwrap_or_else(|| [r, g, b].map(|c| f32::from(c) / 255.))
+                    };
+                    let color = lighting.diffuse(normal.map(|n| n / length), base);
+                    FSimpleElementVertex {
+                        position,
+                        uv: v.uv,
+                        color,
+                        id: [0; 4],
+                    }
+                })
+                .map_err(|e| format!("Gather visible triangles: {e}"))?;
         }
         Ok(())
     }
@@ -323,31 +337,18 @@ impl FDepthGeometry {
 }
 
 impl FSkeletalMeshSceneProxy {
-    /// Load the visible owner meshes and retain one combined index buffer for this possession.
+    /// Bind owner-visible meshes and validate local triangle ranges once per possession.
     pub fn new(animation: &FCharacterAnimation<'_>, content: &Path) -> Result<Self, String> {
-        let mut indices = Vec::new();
         let mut surfaces = Vec::new();
-        let mut materials = Vec::new();
-        let mut vertex_count = 0;
         for (index, mesh) in animation.components().enumerate() {
             if mesh.visible_to(true) {
-                let surface = FSurface::load(
-                    index,
-                    mesh,
-                    content,
-                    &mut indices,
-                    &mut materials,
-                    &mut vertex_count,
-                )
-                .map_err(|e| format!("Owner mesh {}: {e}", mesh.mesh.name))?;
+                let surface = FSurface::load(index, mesh, content)
+                    .map_err(|e| format!("Owner mesh {}: {e}", mesh.mesh.name))?;
                 surfaces.push(surface)
             }
         }
         Ok(Self {
             surfaces,
-            indices: indices.into(),
-            materials: materials.into(),
-            vertex_count,
             scene: None,
         })
     }
@@ -361,7 +362,7 @@ impl FSkeletalMeshSceneProxy {
         near: f32,
     ) -> Result<Option<FRHIMeshPreview>, String> {
         let r = view.rect;
-        if self.indices.is_empty() || view.parallel || r.width() <= 0 || r.height() <= 0 {
+        if self.surfaces.is_empty() || view.parallel || r.width() <= 0 || r.height() <= 0 {
             return Ok(None);
         }
         if near <= 0. || !near.is_finite() {
@@ -370,6 +371,24 @@ impl FSkeletalMeshSceneProxy {
         let rect = [r.min.x, r.min.y, r.max.x, r.max.y];
         let mut transform = FHitProxyMesh::projection(view, rect);
         transform[3][2] = near;
+
+        let lighting = FLighting::new(view, world);
+        let lens =
+            FLens::from_animation(animation).map_err(|e| format!("Camera projection: {e}"))?;
+        let frustum = visibility::FViewFrustum::new(transform);
+        let mut draw = visibility::FVisibleMesh::default();
+        for surface in &mut self.surfaces {
+            let mesh = animation
+                .components()
+                .nth(surface.component)
+                .ok_or("Changed player mesh list")?;
+            surface
+                .append(mesh, view, lens, &lighting, &frustum, &mut draw)
+                .map_err(|e| format!("Pose stream: {e}"))?;
+        }
+        if draw.indices.is_empty() {
+            return Ok(None);
+        }
         let visible = world.actors.iter().enumerate().map(|(i, a)| {
             if !a.visible || view.hidden(world, i) {
                 return None;
@@ -395,52 +414,13 @@ impl FSkeletalMeshSceneProxy {
             .scene
             .as_ref()
             .and_then(|s| s.project(view.origin, transform));
-        let lighting = FLighting::new(view, world);
-        let lens =
-            FLens::from_animation(animation).map_err(|e| format!("Camera projection: {e}"))?;
-        let mut vertices = Vec::with_capacity(self.vertex_count);
-        for surface in &mut self.surfaces {
-            let mesh = animation
-                .components()
-                .nth(surface.component)
-                .ok_or("Changed player mesh list")?;
-            surface
-                .append(mesh, view, lens, &lighting, &mut vertices)
-                .map_err(|e| format!("Pose stream: {e}"))?;
-        }
-        if vertices.len() != self.vertex_count {
-            return Err("Incomplete skinned mesh stream".into());
-        }
-        let mut masks = Vec::with_capacity(self.materials.len());
-        for surface in &self.surfaces {
-            let mesh = animation
-                .components()
-                .nth(surface.component)
-                .ok_or("Missing masked component")?;
-            let center = mesh.component_to_world().position(mesh.mesh.origin);
-            let object = std::array::from_fn(|i| (center[i] - f64::from(view.origin[i])) as f32);
-            for section in surface.sections.iter().filter(|s| s.enabled) {
-                masks.push(first_person::FMask {
-                    program: &section.spatial,
-                    object,
-                    origin: view.origin,
-                    first: mesh.first_person(),
-                })
-            }
-        }
-        let draw =
-            first_person::FMaskedDraw::build(&self.indices, &self.materials, &masks, &mut vertices)
-                .map_err(|e| format!("Player opacity: {e}"))?;
-        if draw.indices.is_empty() {
-            return Ok(None);
-        }
         Ok(Some(FRHIMeshPreview {
             rect,
             regions: vec![rect],
             scene_depth,
-            vertices: vertices.into(),
-            indices: draw.indices,
-            sections: draw.sections,
+            vertices: draw.vertices.into(),
+            indices: draw.indices.into(),
+            sections: draw.sections.into(),
             transform,
         }))
     }

@@ -15,7 +15,7 @@ mod query;
 pub type Outcome<T> = Result<T, String>;
 
 const USAGE: &str = "Release is the default for builds, launches, tests and verification.\ncargo ubt build [--debug|--release] [--target all|editor|runtime]
-cargo ubt test [--unit|--integration|--visual]\ncargo ubt test --performance [PROJECT [REFERENCE_GPU_MS]]
+cargo ubt test [--unit|--integration|--visual [PROJECT]]\ncargo ubt test --performance [PROJECT [REFERENCE_GPU_MS]]
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
@@ -39,6 +39,7 @@ pub enum Mode {
     },
     Test(Suite),
     Performance(Vec<String>),
+    ProjectVisual(String),
     Launch {
         target: Target,
         release: bool,
@@ -95,6 +96,7 @@ impl Mode {
                 Ok(Self::Performance(args[2..].to_vec()))
             }
             ["test", "--visual"] => Ok(Self::Test(Suite::Visual)),
+            ["test", "--visual", path] => Ok(Self::ProjectVisual((*path).to_owned())),
             [
                 "inspect",
                 _,
@@ -187,6 +189,7 @@ impl Mode {
             Self::Build { target, release } => build::compile(target, release),
             Self::Test(suite) => test_mode::run(suite),
             Self::Performance(args) => test_mode::execute(Suite::Performance, &args),
+            Self::ProjectVisual(path) => test_mode::execute(Suite::Visual, &[path]),
             Self::Inspect(args) => query::inspect(&args),
             Self::Verify => build::verify(),
             Self::Format => build::cargo(&["fmt", "--all"]),

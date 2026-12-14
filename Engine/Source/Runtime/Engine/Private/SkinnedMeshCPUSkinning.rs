@@ -175,6 +175,24 @@ impl FSkinnedMeshObjectCPUSkin {
         &mut self,
         component: &[FTransform],
     ) -> Result<&[FFinalSkinVertex], String> {
+        self.deform::<true>(component)
+            .map_err(|e| format!("Full tangent skinning: {e}"))
+    }
+
+    /// Skip tangent X for the position and diffuse-normal stream used by owner visibility.
+    pub fn skin_positions_and_normals(
+        &mut self,
+        component: &[FTransform],
+    ) -> Result<&[FFinalSkinVertex], String> {
+        self.deform::<false>(component)
+            .map_err(|e| format!("Position and normal skinning: {e}"))
+    }
+
+    /// Share the weighted pose palette while specializing the requested vertex attributes.
+    fn deform<const TANGENT: bool>(
+        &mut self,
+        component: &[FTransform],
+    ) -> Result<&[FFinalSkinVertex], String> {
         if component.len() < self.reference.len() {
             return Err(format!(
                 "Need {} component transforms, received {}",
@@ -196,7 +214,9 @@ impl FSkinnedMeshObjectCPUSkin {
                 FMatrix3x4::weighted(&self.palette, span)
             };
             out.position = m.position(v.position);
-            out.tangent_x = m.direction(v.tangent);
+            if TANGENT {
+                out.tangent_x = m.direction(v.tangent)
+            }
             out.tangent_z[..3].copy_from_slice(&m.direction(v.normal));
             start = v.end;
         }

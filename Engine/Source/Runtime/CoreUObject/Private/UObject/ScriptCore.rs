@@ -1,0 +1,251 @@
+use crate::{
+    UFunction,
+    package::FPackage,
+    script::{FExpression, FScript, Operand},
+};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Void,
+    Object(i32),
+    SelfObject,
+    Int(i32),
+    Float(f32),
+    Double(f64),
+    Bool(bool),
+    Vector([f64; 3]),
+    Vector2([f64; 2]),
+    String(String),
+}
+
+/// Resolve native calls through the current receiver's explicitly registered methods.
+pub trait ScriptObject {
+    /// Dispatch a fully evaluated parameter list.
+    fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String>;
+}
+
+pub struct FFrame<'p> {
+    package: &'p FPackage,
+    pub locals: BTreeMap<String, Value>,
+    pub flow_stack: Vec<usize>,
+    pub code: usize,
+    remaining: usize,
+}
+
+impl<'p> FFrame<'p> {
+    /// Bind arguments in serialized property order, excluding return slots.
+    pub fn new(
+        package: &'p FPackage,
+        function: &UFunction<'_>,
+        args: &[Value],
+    ) -> Result<Self, String> {
+        let mut locals = BTreeMap::new();
+        let mut inputs = args.iter();
+        for p in &function.properties {
+            if p.is_parameter() && p.flags & 0x400 == 0 {
+                let value = inputs
+                    .next()
+                    .ok_or_else(|| format!("Missing parameter {}", p.name))?;
+                if !matches!(
+                    (p.kind.as_str(), value),
+                    ("IntProperty", Value::Int(_))
+                        | ("FloatProperty", Value::Float(_))
+                        | ("DoubleProperty", Value::Double(_))
+                        | ("BoolProperty", Value::Bool(_))
+                        | ("ObjectProperty", Value::Object(_) | Value::SelfObject)
+                        | ("StrProperty", Value::String(_))
+                        | ("StructProperty", Value::Vector(_) | Value::Vector2(_))
+                ) {
+                    return Err(format!("Parameter {} expects {}", p.name, p.kind));
+                }
+                locals.insert(p.name.clone(), value.clone());
+            }
+        }
+        if inputs.next().is_some() {
+            return Err(format!("Too many parameters for {}", function.name));
+        }
+        Ok(Self {
+            package,
+            locals,
+            flow_stack: Vec::new(),
+            code: 0,
+            remaining: 100_000,
+        })
+    }
+
+    /// Execute statement boundaries with a finite instruction budget and a separate flow stack.
+    pub fn execute(
+        &mut self,
+        script: &FScript<'_>,
+        object: &mut impl ScriptObject,
+    ) -> Result<Value, String> {
+        loop {
+            let pc = self.code;
+            let expr = script
+                .statement(pc)
+                .ok_or_else(|| format!("No statement at {pc}"))?;
+            self.code = expr.end;
+            self.charge()
+                .map_err(|e| format!("Instruction at {pc}: {e}"))?;
+            let args = expr.operands.as_slice();
+            match (expr.token, args) {
+                (0x04, [Operand::Expr(value)]) => {
+                    return self
+                        .eval(value, object)
+                        .map_err(|e| format!("Return at {pc}: {e}"));
+                }
+                (0x06, [Operand::Target(target)]) => self.code = *target,
+                (0x07, [Operand::Target(target), Operand::Expr(condition)]) => {
+                    if !self
+                        .condition(condition, object)
+                        .map_err(|e| format!("Branch at {pc}: {e}"))?
+                    {
+                        self.code = *target;
+                    }
+                }
+                (0x4c, [Operand::Target(target)]) => self.flow_stack.push(*target),
+                (0x4d, []) => {
+                    self.code = self
+                        .flow_stack
+                        .pop()
+                        .ok_or_else(|| format!("Empty flow stack at {pc}"))?
+                }
+                (0x4e, [Operand::Expr(value)]) => {
+                    let Value::Int(offset) = self
+                        .eval(value, object)
+                        .map_err(|e| format!("Computed jump at {pc}: {e}"))?
+                    else {
+                        return Err(format!("Expected integer jump at {pc}"));
+                    };
+                    self.code =
+                        usize::try_from(offset).map_err(|e| format!("Jump to {offset}: {e}"))?;
+                }
+                (0x4f, [Operand::Expr(condition)]) => {
+                    if !self
+                        .condition(condition, object)
+                        .map_err(|e| format!("Flow condition at {pc}: {e}"))?
+                    {
+                        self.code = self
+                            .flow_stack
+                            .pop()
+                            .ok_or_else(|| format!("Empty conditional flow stack at {pc}"))?;
+                    }
+                }
+                (0x53, []) => return Err("Reached script terminator without returning".into()),
+                _ => {
+                    self.eval(expr, object)
+                        .map_err(|e| format!("Statement at {pc}: {e}"))?;
+                }
+            }
+        }
+    }
+
+    /// Count both branch-only loops and nested expression work.
+    fn charge(&mut self) -> Result<(), String> {
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or("Script execution limit reached")?;
+        Ok(())
+    }
+
+    /// Require a boolean condition rather than implicitly converting numeric values.
+    fn condition(
+        &mut self,
+        expr: &FExpression<'_>,
+        object: &mut impl ScriptObject,
+    ) -> Result<bool, String> {
+        match self
+            .eval(expr, object)
+            .map_err(|e| format!("Evaluate condition: {e}"))?
+        {
+            Value::Bool(b) => Ok(b),
+            v => Err(format!("Expected bool, got {v:?}")),
+        }
+    }
+
+    /// Evaluate a Kismet expression recursively, preserving f32 and f64 conversions.
+    fn eval(
+        &mut self,
+        e: &FExpression<'_>,
+        object: &mut impl ScriptObject,
+    ) -> Result<Value, String> {
+        use Operand::{Bytes, Expr, Property};
+        self.charge()
+            .map_err(|err| format!("Expression at {}: {err}", e.offset))?;
+        match (e.token, e.operands.as_slice()) {
+            (0x0b | 0x50 | 0x5a | 0x5e, []) => Ok(Value::Void),
+            (0x00 | 0x48, [Property(p)]) => {
+                let name = p.path.first().ok_or("Empty local property path")?;
+                self.locals
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("Uninitialized local {name}"))
+            }
+            (0x0f, [Property(_), Expr(dst), Expr(src)])
+            | (0x14 | 0x5f | 0x60, [Expr(dst), Expr(src)]) => {
+                let (0x00 | 0x48, [Property(p)]) = (dst.token, dst.operands.as_slice()) else {
+                    return Err(format!("Unsupported destination at {}", dst.offset));
+                };
+                let name = p.path.first().ok_or("Missing destination property")?;
+                let value = self
+                    .eval(src, object)
+                    .map_err(|err| format!("Assign {name}: {err}"))?;
+                self.locals.insert(name.clone(), value);
+                Ok(Value::Void)
+            }
+            (0x17, []) => Ok(Value::SelfObject),
+            (0x1d, [Bytes(b)]) => Ok(Value::Int(i32::from_le_bytes(
+                (*b).try_into().map_err(|e| format!("Integer: {e}"))?,
+            ))),
+            (0x1e, [Bytes(b)]) => Ok(Value::Float(f32::from_le_bytes(
+                (*b).try_into().map_err(|e| format!("Float: {e}"))?,
+            ))),
+            (0x20, [Operand::Object(i)]) => Ok(Value::Object(*i)),
+            (0x24 | 0x2c, [Bytes([n])]) => Ok(Value::Int((*n).into())),
+            (0x25, []) => Ok(Value::Int(0)),
+            (0x26, []) => Ok(Value::Int(1)),
+            (0x27 | 0x28, []) => Ok(Value::Bool(e.token == 0x27)),
+            (0x2a, []) => Ok(Value::Object(0)),
+            (0x37, [Bytes(b)]) => Ok(Value::Double(f64::from_le_bytes(
+                (*b).try_into().map_err(|e| format!("Double: {e}"))?,
+            ))),
+            (0x38, [Bytes([kind]), Expr(src)]) => {
+                let v = self
+                    .eval(src, object)
+                    .map_err(|e| format!("Cast source: {e}"))?;
+                match (*kind, v) {
+                    (1, Value::Object(i)) => Ok(Value::Bool(i != 0)),
+                    (1, Value::SelfObject) => Ok(Value::Bool(true)),
+                    (3, Value::Double(n)) => Ok(Value::Float(n as f32)),
+                    (4, Value::Float(n)) => Ok(Value::Double(n.into())),
+                    (k, v) => Err(format!("Unsupported cast {k} from {v:?}")),
+                }
+            }
+            (0x1b | 0x1c | 0x45 | 0x46 | 0x68, [_, params @ ..]) => {
+                let name = e
+                    .call(self.package)
+                    .map_err(|err| format!("Call lookup: {err}"))?
+                    .ok_or("Missing target")?;
+                let mut args = Vec::new();
+                for (i, p) in params.iter().enumerate() {
+                    let Expr(arg) = p else {
+                        return Err(format!("Invalid argument {i} of {name}"));
+                    };
+                    args.push(
+                        self.eval(arg, object)
+                            .map_err(|e| format!("{name} argument {i}: {e}"))?,
+                    );
+                }
+                object
+                    .invoke(name, &args)
+                    .map_err(|err| format!("Invoke {name}: {err}"))
+            }
+            _ => Err(format!(
+                "Unsupported VM expression {:#04x} at {}",
+                e.token, e.offset
+            )),
+        }
+    }
+}

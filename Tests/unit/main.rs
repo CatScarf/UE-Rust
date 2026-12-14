@@ -482,6 +482,14 @@ pub fn run() -> Result<(), String> {
             panic!("Missing script")
         };
         assert_eq!(code.statement(16).map(|e| e.storage.start), Some(12));
+        let Ok(mut frame) = core_uobject::frame::FFrame::new(&pkg, &f, &[]) else {
+            panic!("Missing frame")
+        };
+        let mut pawn = ue_engine::pawn::APawn::default();
+        assert_eq!(
+            frame.execute(&code, &mut pawn),
+            Ok(core_uobject::frame::Value::Object(0))
+        );
         f.script = &[0x06, 2, 0, 0, 0, 0x53];
         f.bytecode_size = 6;
         assert!(f.bytecode(&pkg).is_err());

@@ -126,9 +126,82 @@ fn blueprint(path: &Path) -> crate::Outcome<()> {
     Ok(())
 }
 
+/// Execute one Blueprint entry with an isolated local pawn and explicitly typed scalar arguments.
+fn invoke(path: &Path, method: &str, params: &[String]) -> crate::Outcome<()> {
+    use core_uobject::frame::{FFrame, Value};
+    let bytes = std::fs::read(path).map_err(|e| format!("Read script package: {e}"))?;
+    let package = core_uobject::package::FPackage::read(&bytes)
+        .map_err(|e| format!("Script package tables: {e}"))?;
+    let mut target = None;
+    for export in package
+        .exports
+        .iter()
+        .filter(|e| e.name.eq_ignore_ascii_case(method))
+    {
+        if package
+            .object(export.class)
+            .map_err(|e| format!("Class of {method}: {e}"))?
+            == "Function"
+            && target.replace(export).is_some()
+        {
+            return Err(format!("Ambiguous function {method}"));
+        }
+    }
+    let export = target.ok_or_else(|| format!("Unknown function {method}"))?;
+    let f = core_uobject::UFunction::read(&bytes, &package, export)
+        .map_err(|e| format!("Load {method}: {e}"))?;
+    let mut args = Vec::new();
+    let mut values = params.iter();
+    for p in f
+        .properties
+        .iter()
+        .filter(|p| p.is_parameter() && p.flags & 0x400 == 0)
+    {
+        let s = values.next().ok_or_else(|| format!("Missing {}", p.name))?;
+        args.push(match p.kind.as_str() {
+            "IntProperty" => Value::Int(s.parse().map_err(|e| format!("Parse {}: {e}", p.name))?),
+            "FloatProperty" => {
+                Value::Float(s.parse().map_err(|e| format!("Parse {}: {e}", p.name))?)
+            }
+            "DoubleProperty" => {
+                Value::Double(s.parse().map_err(|e| format!("Parse {}: {e}", p.name))?)
+            }
+            "BoolProperty" => Value::Bool(s.parse().map_err(|e| format!("Parse {}: {e}", p.name))?),
+            other => return Err(format!("Unsupported input {other}")),
+        });
+    }
+    if values.next().is_some() {
+        return Err(format!("Too many arguments for {method}"));
+    }
+    let code = f
+        .bytecode(&package)
+        .map_err(|e| format!("Load bytecode: {e}"))?;
+    let mut frame = FFrame::new(&package, &f, &args).map_err(|e| format!("Bind {method}: {e}"))?;
+    let mut pawn = ue_engine::pawn::APawn {
+        local_player: true,
+        ..Default::default()
+    };
+    let result = frame
+        .execute(&code, &mut pawn)
+        .map_err(|e| format!("Execute {method}: {e}"))?;
+    eprintln!(
+        "{method}({args:?}) returned {result:?}, movement={:?}, rotation={:?}",
+        pawn.control_input_vector, pawn.rotation_input
+    );
+    Ok(())
+}
+
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
+    if args.get(1).is_some_and(|s| s == "--invoke") {
+        return invoke(
+            path,
+            args.get(2).ok_or("Missing function name")?,
+            &args[3..],
+        )
+        .map_err(|e| format!("Script {}: {e}", path.display()));
+    }
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("locres"))

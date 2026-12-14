@@ -19,6 +19,7 @@ cargo ubt test [--unit|--integration|--visual]\ncargo ubt test --performance [PR
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
+cargo ubt inspect PACKAGE --invoke FUNCTION [ARGS...]
 cargo ubt inspect PACKAGE --properties|--payloads|--material|--blueprint
 cargo ubt inspect FILE.locres [--text LABEL]
 cargo ubt inspect CONTENT --world /Game/Map
@@ -94,6 +95,7 @@ impl Mode {
                 _,
                 "--properties" | "--payloads" | "--material" | "--blueprint",
             ]
+            | ["inspect", _, "--invoke", _, ..]
             | ["inspect", _, "--world" | "--text", _]
             | ["inspect", _]
             | ["inspect", _, "--save-as", _]

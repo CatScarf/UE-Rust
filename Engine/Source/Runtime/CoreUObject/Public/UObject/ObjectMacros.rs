@@ -7,6 +7,8 @@ mod function;
 pub use function::UFunction;
 #[path = "../../Private/Serialization/EditorBulkData.rs"]
 pub mod editor_bulk;
+#[path = "../../Private/UObject/ScriptCore.rs"]
+pub mod frame;
 #[path = "../../Private/UObject/PackageFileSummary.rs"]
 pub mod package;
 #[path = "../../Private/Misc/PackageName.rs"]

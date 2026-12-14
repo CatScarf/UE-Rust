@@ -8,12 +8,13 @@ pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D
 pub struct FRHIHitProxyPass<'a> {
     pub extent: [u32; 2],
     pub transform: [[f32; 4]; 4],
-    pub vertices: &'a [FHitProxyVertex],
+    pub vertices: &'a [FSimpleElementVertex],
     pub indices: &'a [u32],
 }
 
-#[derive(Clone, Copy)]
-pub struct FHitProxyVertex {
+#[derive(Clone, Copy, PartialEq)]
+pub struct FSimpleElementVertex {
+    pub color: [u8; 4],
     pub position: [f32; 3],
     pub uv: [f32; 2],
     pub id: [u8; 4],
@@ -50,6 +51,15 @@ impl FRHIHitProxyPass<'_> {
     }
 }
 
+/// A pane-local indexed mesh batch for hardware wireframe rendering.
+pub struct FRHIWireframe {
+    pub view_index: usize,
+    pub rect: [u32; 4],
+    pub transform: [[f32; 4]; 4],
+    pub vertices: Vec<FSimpleElementVertex>,
+    pub indices: Vec<u32>,
+}
+
 pub struct FRHIView {
     pub scissor: [i32; 4],
     pub scene_offset: usize,
@@ -61,6 +71,7 @@ pub struct FRHIFrame<'a> {
     pub screen_probes: bool,
     pub primary_view: Option<[u32; 6]>,
     pub additional_views: &'a [FRHIView],
+    pub wireframes: &'a [FRHIWireframe],
     pub scene: &'a [u8],
     pub slate: &'a [u8],
     pub vertices: FVertexFactory,

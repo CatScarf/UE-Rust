@@ -115,7 +115,7 @@ impl FSimpleElementBuffers {
     /// Serialize a tightly packed simple element vertex stream and 32-bit triangle indices.
     pub(super) fn new(
         rhi: &FD3D12DynamicRHI,
-        points: &[rhi::FHitProxyVertex],
+        points: &[rhi::FSimpleElementVertex],
         triangles: &[u32],
     ) -> Result<Self, String> {
         if triangles.iter().any(|&i| i as usize >= points.len())
@@ -143,7 +143,7 @@ impl FSimpleElementBuffers {
             {
                 vertices.extend_from_slice(&f.to_le_bytes());
             }
-            vertices.extend_from_slice(&[255; 4]);
+            vertices.extend_from_slice(&v.color);
             vertices.extend_from_slice(&v.id);
         }
         let mut indices = Vec::with_capacity(index_size as usize);

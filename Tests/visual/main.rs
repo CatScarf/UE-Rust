@@ -3,6 +3,7 @@ mod navigation;
 mod reference;
 mod texture;
 mod texture_preview;
+mod wireframe;
 use ubt::visual;
 
 /// Compare partial repaints with full execution after moving and removing overlapping elements.
@@ -1175,6 +1176,7 @@ fn compare_grid(
     view.center = [32., 32.];
     view.focal = 768.;
     view.grid = false;
+    wireframe::run(&mut renderer, &view, &world).map_err(|e| format!("Hardware wireframe: {e}"))?;
     hit_proxy::run(&mut renderer, &view, &world).map_err(|e| format!("GPU selection: {e}"))?;
 
     view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;

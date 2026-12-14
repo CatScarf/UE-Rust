@@ -37,6 +37,8 @@ mod texture;
 mod texture_copy;
 #[path = "D3D12TextureTransfer.rs"]
 mod transfer;
+#[path = "D3D12Wireframe.rs"]
+mod wireframe;
 pub use rhi::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
 pub use texture::FD3D12Texture;
 #[path = "D3D12UAV.rs"]
@@ -66,6 +68,7 @@ pub struct FD3D12DynamicRHI {
     probes: Option<([ID3D12Resource; 2], usize)>,
     primary: Option<(ID3D12Resource, usize)>,
     preview: Option<preview::FTexturePreview>,
+    wireframe: Option<wireframe::FWireframePass>,
     hit_proxy: Option<hit_proxy::FHitProxyPipeline>,
     texture_copy: Option<texture_copy::FTextureCopy>,
     structured_clear: Option<uav::FStructuredClear>,
@@ -160,6 +163,13 @@ impl FD3D12DynamicRHI {
             make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
         let primary_pipeline =
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
+        let wireframe = shaders
+            .color_mask
+            .as_deref()
+            .zip(shaders.hit_proxy.as_ref())
+            .map(|(pixel, stages)| wireframe::FWireframePass::new(&device, &stages[0], pixel))
+            .transpose()
+            .map_err(|e| format!("Wireframe PSO: {e}"))?;
         let preview = shaders
             .color_mask
             .as_deref()
@@ -210,6 +220,7 @@ impl FD3D12DynamicRHI {
             timings: None,
             previous: None,
             preview,
+            wireframe,
             hit_proxy,
             texture_copy,
             structured_clear,

@@ -100,7 +100,8 @@ impl FTexturePreview {
     /// Build a unit screen quad once per device, independent of preview size.
     fn geometry(rhi: &FD3D12DynamicRHI) -> Result<FSimpleElementBuffers, String> {
         let vertices =
-            [[0., 0.], [1., 0.], [0., 1.], [1., 1.]].map(|[u, v]| rhi::FHitProxyVertex {
+            [[0., 0.], [1., 0.], [0., 1.], [1., 1.]].map(|[u, v]| rhi::FSimpleElementVertex {
+                color: [255; 4],
                 position: [2. * u - 1., 1. - 2. * v, 0.],
                 uv: [u, v],
                 id: [0; 4],
@@ -167,7 +168,7 @@ impl FTexturePreview {
     }
 
     /// Bind row-major color weights, output gamma and the alpha-only flag.
-    fn weights(channel: Option<usize>) -> [u32; 20] {
+    pub(super) fn weights(channel: Option<usize>) -> [u32; 20] {
         let mut weights = [0; 20];
         for row in 0..4 {
             let column = if row == 3 { 3 } else { channel.unwrap_or(row) };

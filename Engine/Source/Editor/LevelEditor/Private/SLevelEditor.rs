@@ -241,6 +241,7 @@ struct FContentBrowserState {
 }
 
 pub struct SLevelEditor {
+    pub wireframe_supported: bool,
     sprites: Vec<ue_engine::billboard::UBillboardComponent>,
     label_share: f32,
     hierarchy: scene_outliner::FActorHierarchy,
@@ -355,6 +356,7 @@ impl SLevelEditor {
                 anchor: Some(1),
                 ..Default::default()
             },
+            wireframe_supported: false,
             camera: Camera::default(),
             panes: Default::default(),
             post_process: Default::default(),
@@ -1531,6 +1533,10 @@ impl SLevelEditor {
             (
                 "viewmode visualizebuffer",
                 Action::ViewMode(EViewModeIndex::VisualizeBuffer),
+            ),
+            (
+                "viewmode wireframe",
+                Action::ViewMode(EViewModeIndex::BrushWireframe),
             ),
             ("viewmode lit", Action::ViewMode(EViewModeIndex::Lit)),
             ("viewmode unlit", Action::ViewMode(EViewModeIndex::Unlit)),
@@ -2756,6 +2762,11 @@ impl SLevelEditor {
             }
             Action::AllSprites(show) => self.camera.sprite_visibility.fill(show),
             Action::BillboardSprites => self.camera.flags.billboard_sprites ^= true,
+            Action::ViewMode(ue_engine::EViewModeIndex::BrushWireframe)
+                if !self.wireframe_supported =>
+            {
+                self.error = Some("Wireframe requires mounted engine shaders".into());
+            }
             Action::ViewMode(mode) => self.camera.mode = mode,
             Action::VisualizeBuffer(channel) => {
                 self.camera.mode = ue_engine::EViewModeIndex::VisualizeBuffer;

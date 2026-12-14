@@ -1,4 +1,5 @@
 mod movement;
+mod wireframe;
 use renderer::{FRenderTimings, FSceneRenderer};
 use std::{path::PathBuf, time::Duration};
 
@@ -174,6 +175,14 @@ fn main() -> Result<(), String> {
     if idle_gpu.slate_upload_bytes != 0 || idle_gpu.scene_upload_bytes != 0 {
         return Err(format!("Redundant stationary upload: {idle_gpu:?}"));
     }
+    let wire = if render_core::global::FGlobalShader::external_root().is_some() {
+        Some(
+            wireframe::measure(&mut renderer, &view, &editor.world, size, idle_ui)
+                .map_err(|e| format!("Wireframe benchmark: {e}"))?,
+        )
+    } else {
+        None
+    };
     if slate.repainted_pixels() != 0 {
         return Err(format!(
             "Idle window repainted {} pixels",
@@ -189,7 +198,7 @@ fn main() -> Result<(), String> {
     samples.sort_unstable();
     let median = samples[samples.len() / 2];
     eprintln!(
-        "GPU median={median:?} range={:?}..{:?}",
+        "GPU median={median:?} range={:?}..{:?} wireframe_cpu_gpu={wire:?}",
         samples[0], samples[4]
     );
     compare_reference(median).map_err(|e| format!("Performance comparison: {e}"))

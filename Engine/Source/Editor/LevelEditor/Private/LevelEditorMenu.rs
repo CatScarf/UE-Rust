@@ -354,10 +354,10 @@ impl SLevelEditor {
                 Some(Mode::Unlit),
             ),
             (
-                mode("BrushWireframe", "Brush Wireframe"),
+                Mode::BrushWireframe.caption(),
                 "EditorViewport.WireframeMode",
                 "ALT+2",
-                None,
+                self.wireframe_supported.then_some(Mode::BrushWireframe),
             ),
             (
                 mode("Lit_DetailLighting", "Detail Lighting"),

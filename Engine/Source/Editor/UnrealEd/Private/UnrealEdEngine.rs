@@ -129,6 +129,7 @@ impl<'w> EditorWindow<'w> {
     fn load_level(window: &FWindowsWindow, options: &Options) -> Result<SLevelEditor, String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let mut editor = SLevelEditor::new("D3D12".into());
+        editor.wireframe_supported = render_core::global::FGlobalShader::external_root().is_some();
         if let Some(path) = &options.project {
             editor
                 .open_project(path, options.map.as_deref())
@@ -1170,9 +1171,10 @@ impl<'w> EditorWindow<'w> {
             {
                 self.editor.execute(Action::OutputLog)
             }
-            Event::AltKey(key @ (51 | 52 | 54 | 57)) if !self.captured => {
+            Event::AltKey(key @ (50 | 51 | 52 | 54 | 57)) if !self.captured => {
                 use ue_engine::EViewModeIndex as View;
                 self.editor.execute(match key {
+                    50 => Action::ViewMode(View::BrushWireframe),
                     51 => Action::ViewMode(View::Unlit),
                     52 => Action::ViewMode(View::Lit),
                     54 => Action::ViewMode(View::LightingOnly),

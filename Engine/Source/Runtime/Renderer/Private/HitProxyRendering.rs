@@ -1,50 +1,46 @@
 use super::{FSceneRenderer, FSceneView, UWorld};
-use rhi::{FHitProxyVertex, FRHIHitProxyPass};
-use std::collections::HashMap;
+use rhi::{FRHIHitProxyPass, FSimpleElementVertex};
+use ue_engine::mesh::FPositionVertexBuffer;
 
 #[derive(Default)]
-struct FHitProxyMesh {
-    vertices: Vec<FHitProxyVertex>,
-    indices: Vec<u32>,
+pub(super) struct FHitProxyMesh {
+    pub(super) vertices: Vec<FSimpleElementVertex>,
+    pub(super) indices: Vec<u32>,
 }
 
 impl FHitProxyMesh {
     /// Reuse identical source corners within one component while preserving the actor ID.
-    fn append(
+    pub(super) fn append(
         &mut self,
-        faces: &[ue_engine::mesh::Triangle],
+        stream: &FPositionVertexBuffer,
         origin: [f32; 3],
         actor: usize,
+        color: [u8; 4],
     ) -> Result<(), String> {
         if actor >= 0xffffff {
             return Err("Hit proxy index exceeds RGB capacity".into());
         }
         let [b, g, r, _] = (actor as u32 + 1).to_le_bytes();
         let id = [r, g, b, 255];
-        let mut corners = HashMap::with_capacity(faces.len());
-        for &point in faces.as_flattened() {
-            let key = point.map(f32::to_bits);
-            let index = match corners.entry(key) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let index = u32::try_from(self.vertices.len())
-                        .map_err(|e| format!("Hit proxy vertex index: {e}"))?;
-                    self.vertices.push(FHitProxyVertex {
-                        position: std::array::from_fn(|i| point[i] - origin[i]),
-                        uv: [0.5; 2],
-                        id,
-                    });
-                    entry.insert(index);
-                    index
-                }
-            };
-            self.indices.push(index);
+        let base =
+            u32::try_from(self.vertices.len()).map_err(|e| format!("Mesh batch offset: {e}"))?;
+        if stream.positions.len() > (u32::MAX - base) as usize {
+            return Err("Indexed draw exceeds 32-bit vertex range".into());
         }
+        self.vertices
+            .extend(stream.positions.iter().map(|point| FSimpleElementVertex {
+                position: std::array::from_fn(|i| point[i] - origin[i]),
+                uv: [0.5; 2],
+                id,
+                color,
+            }));
+        self.indices
+            .extend(stream.indices.iter().map(|&v| base + v));
         Ok(())
     }
 
     /// Use the same analytic boxes as the scene's non-mesh ray intersection path.
-    fn box_faces(center: [f32; 3], size: [f32; 3]) -> [ue_engine::mesh::Triangle; 12] {
+    pub(super) fn box_faces(center: [f32; 3], size: [f32; 3]) -> [ue_engine::mesh::Triangle; 12] {
         let corners: [[f32; 3]; 8] = std::array::from_fn(|i| {
             std::array::from_fn(|axis| {
                 center[axis] + if i & (1 << axis) == 0 { -0.5 } else { 0.5 } * size[axis]
@@ -68,7 +64,10 @@ impl FHitProxyMesh {
     }
 
     /// Project into the subrectangle with an infinite reversed-Z perspective matrix.
-    fn projection(view: &FSceneView, [left, top, right, bottom]: [i32; 4]) -> [[f32; 4]; 4] {
+    pub(super) fn projection(
+        view: &FSceneView,
+        [left, top, right, bottom]: [i32; 4],
+    ) -> [[f32; 4]; 4] {
         let sx = 2. / (right - left) as f32;
         let sy = 2. / (bottom - top) as f32;
         let dx = (view.center[0] - left as f32) * sx - 1.;
@@ -80,7 +79,15 @@ impl FHitProxyMesh {
             row[1] = view.up[i] * view.focal * sy + dy * z;
             row[3] = z;
         }
-        m[3][2] = 0.001;
+        if view.parallel {
+            for (i, row) in m.iter_mut().enumerate().take(3) {
+                row[0] = view.right[i] * view.focal * sx;
+                row[1] = view.up[i] * view.focal * sy;
+            }
+            m[3] = [dx, dy, 0.5, 1.];
+        } else {
+            m[3][2] = 0.001;
+        }
         m
     }
 
@@ -132,12 +139,18 @@ impl FSceneRenderer {
                 let Some(Some(component)) = scene.components.get(i) else {
                     continue;
                 };
-                component.faces()
+                component
+                    .position_buffer()
+                    .map_err(|e| format!("Index hit proxy {i}: {e}"))?
             } else {
-                bounds = FHitProxyMesh::box_faces(actor.location, actor.size);
+                bounds = FPositionVertexBuffer::from_triangles(&FHitProxyMesh::box_faces(
+                    actor.location,
+                    actor.size,
+                ))
+                .map_err(|e| format!("Index box proxy {i}: {e}"))?;
                 &bounds
             };
-            mesh.append(faces, view.origin, i)
+            mesh.append(faces, view.origin, i, [255; 4])
                 .map_err(|e| format!("Batch actor {i}: {e}"))?;
         }
         if mesh.indices.is_empty() {

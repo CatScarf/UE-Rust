@@ -1,3 +1,5 @@
+#[path = "BasePassRendering.rs"]
+mod base_pass;
 #[path = "HitProxyRendering.rs"]
 mod hit_proxy_rendering;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
@@ -86,11 +88,11 @@ impl FSceneRenderer {
         data.push(view.right, view.center[0]);
         data.push(view.up, view.center[1]);
         data.push(view.forward, view.mode as i32 as f32);
-        let visible = world
-            .actors
-            .iter()
-            .enumerate()
-            .filter(|(i, a)| a.visible && !view.hidden(world, *i));
+        let visible = world.actors.iter().enumerate().filter(|(i, a)| {
+            view.mode != ue_engine::EViewModeIndex::BrushWireframe
+                && a.visible
+                && !view.hidden(world, *i)
+        });
         let count = visible.clone().count();
         let preview = view.material_preview;
         let lights = world
@@ -472,6 +474,7 @@ impl FSceneRenderer {
                     screen_probes: false,
                     primary_view: None,
                     additional_views: &[],
+                    wireframes: &[],
                     scene: header.bytes(),
                     slate,
                     vertices: FVertexFactory::fullscreen(),
@@ -511,6 +514,8 @@ impl FSceneRenderer {
                 scene_offset,
             });
         }
+        let wireframes = base_pass::wireframes(views, world)
+            .map_err(|e| format!("Prepare wireframe panes: {e}"))?;
         let bytes = self.upload.bytes();
         timings.scene = begin.elapsed();
         timings.scene_bytes = bytes.len();
@@ -542,16 +547,14 @@ impl FSceneRenderer {
                     let [x, y] = view.primary_extent();
                     let r = view.rect;
                     let (w, h) = (r.width() as u32, r.height() as u32);
-                    (x > 0 && y > 0 && (probes || (x, y) != (w, h))).then_some([
-                        r.min.x as u32,
-                        r.min.y as u32,
-                        w,
-                        h,
-                        x,
-                        y,
-                    ])
+                    (view.mode != ue_engine::EViewModeIndex::BrushWireframe
+                        && x > 0
+                        && y > 0
+                        && (probes || (x, y) != (w, h)))
+                        .then_some([r.min.x as u32, r.min.y as u32, w, h, x, y])
                 },
                 additional_views: &additional_views,
+                wireframes: &wireframes,
                 scene: bytes,
                 slate,
                 vertices: FVertexFactory::fullscreen(),

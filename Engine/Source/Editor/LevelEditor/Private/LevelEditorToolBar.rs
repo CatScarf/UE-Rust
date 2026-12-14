@@ -1792,6 +1792,7 @@ impl SLevelEditor {
     fn view_icon(camera: &super::Camera) -> Icon {
         match camera.mode {
             Mode::Lit => Icon::Light,
+            Mode::BrushWireframe => Icon::Wireframe,
             Mode::Unlit => Icon::Unlit,
             Mode::LightingOnly => Icon::LightingOnly,
             Mode::VisualizeBuffer => Icon::VisualizeBuffer,

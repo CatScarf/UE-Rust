@@ -87,6 +87,12 @@ pub fn run() -> Result<(), String> {
             .world
             .spawn_box(name, [i as f32 * 20., 0., 0.], [10.; 3]);
     }
+    selection.wireframe_supported = true;
+    selection.execute(Action::ViewMode(ue_engine::EViewModeIndex::BrushWireframe));
+    assert_eq!(
+        selection.view(1920, 1080).mode,
+        ue_engine::EViewModeIndex::BrushWireframe
+    );
     selection.select_frustum(&[0, 1], false);
     selection.select_frustum(&[1, 2], true);
     let picked = selection.view(1920, 1080);

@@ -85,6 +85,13 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .map_err(|e| format!("Resize viewport: {e}"))?;
             self.size = (w, h);
         }
+        if let Some(mut pass) = self.wireframe.take() {
+            let result = pass.prepare(self, frame.wireframes);
+            self.wireframe = Some(pass);
+            result.map_err(|e| format!("Wireframe setup: {e}"))?;
+        } else if !frame.wireframes.is_empty() {
+            return Err("Wireframe requires native simple element shaders".into());
+        }
         // Keep the previous target valid only while every compute input is unchanged.
         let unchanged = self
             .stage_buffer(0, frame.scene)
@@ -372,11 +379,21 @@ impl FD3D12DynamicRHI {
             stamp();
             stamp();
         }
+        let wireframe = self.wireframe.as_ref().filter(|_| clear.is_none());
+        let rasterized = wireframe.is_some_and(wireframe::FWireframePass::active);
+        if let Some(pass) = wireframe {
+            pass.record(&list);
+            if let Some((rect, address)) = pass.resolve(0) {
+                dimensions[..6].copy_from_slice(&rect);
+                source = address;
+            }
+        }
         stamp();
         let values = [0, clear.unwrap_or_default().to_bits()];
         #[allow(unsafe_code)]
         // SAFETY: Both constant arrays are live and the scene PSO uses the two fenced device buffers.
         unsafe {
+            list.SetPipelineState(pipeline);
             let rtv = self.rtv.GetCPUDescriptorHandleForHeapStart();
             self.device.CreateRenderTargetView(&target, None, rtv);
             list.OMSetRenderTargets(1, Some(&rtv), false, None);
@@ -416,9 +433,17 @@ impl FD3D12DynamicRHI {
                     .ok_or("Missing scene upload for view family")?
                     .device
                     .GetGPUVirtualAddress();
-                dimensions.fill(0);
-                list.SetGraphicsRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                for view in additional_views {
+                for (index, view) in additional_views.iter().enumerate() {
+                    dimensions.fill(0);
+                    let mut input = 0;
+                    if let Some((rect, address)) =
+                        wireframe.and_then(|pass| pass.resolve(index + 1))
+                    {
+                        dimensions[..6].copy_from_slice(&rect);
+                        input = address;
+                    }
+                    list.SetGraphicsRootShaderResourceView(6, input);
+                    list.SetGraphicsRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                     let [left, top, right, bottom] = view.scissor;
                     list.RSSetScissorRects(&[RECT {
                         left,
@@ -475,7 +500,7 @@ impl FD3D12DynamicRHI {
                     }
                 }))
                 .map_err(|e| format!("Collect frame timings: {e}"))?;
-            if primary.is_none() || reuse {
+            if !rasterized && (primary.is_none() || reuse) {
                 times.primary = std::time::Duration::ZERO;
             }
             if primary.is_none() || reuse || !screen_probes {

@@ -36,6 +36,7 @@ impl ESceneTextureId {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(i32)]
 pub enum EViewModeIndex {
+    BrushWireframe = 0,
     Unlit = 2,
     #[default]
     Lit = 3,
@@ -48,6 +49,11 @@ impl EViewModeIndex {
     pub fn caption(self) -> &'static str {
         match self {
             Self::Lit => FText::localized("UViewModeUtils", "UViewModeUtils_VMI_Lit", "Lit"),
+            Self::BrushWireframe => FText::localized(
+                "UViewModeUtils",
+                "UViewModeUtils_VMI_BrushWireframe",
+                "Brush Wireframe",
+            ),
             Self::Unlit => FText::localized("UViewModeUtils", "UViewModeUtils_VMI_Unlit", "Unlit"),
             Self::LightingOnly => FText::localized(
                 "UViewModeUtils",

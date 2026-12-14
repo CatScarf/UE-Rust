@@ -43,7 +43,33 @@ impl Geometry {
     }
 }
 
+/// Indexed positions shared by solid identification and wireframe passes.
+pub struct FPositionVertexBuffer {
+    pub positions: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+}
+
+impl FPositionVertexBuffer {
+    /// Merge identical corners without changing triangle order or winding.
+    pub fn from_triangles(faces: &[Triangle]) -> Result<Self, String> {
+        let mut corners = std::collections::HashMap::with_capacity(faces.len());
+        let mut positions = Vec::new();
+        let mut indices = Vec::with_capacity(faces.len() * 3);
+        for &point in faces.as_flattened() {
+            let next = u32::try_from(positions.len())
+                .map_err(|e| format!("Position buffer vertex count: {e}"))?;
+            let index = corners.entry(point.map(f32::to_bits)).or_insert_with(|| {
+                positions.push(point);
+                next
+            });
+            indices.push(*index);
+        }
+        Ok(Self { positions, indices })
+    }
+}
+
 pub struct FStaticMeshInstance {
+    positions: std::sync::OnceLock<Result<FPositionVertexBuffer, String>>,
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
     uv0: Vec<[[f32; 2]; 3]>,
     pub root: Option<crate::scene_component::USceneComponent>,
@@ -62,6 +88,14 @@ pub struct FStaticMeshInstance {
 }
 
 impl FStaticMeshInstance {
+    /// Cache indexed world-space positions until the component transform changes.
+    pub fn position_buffer(&self) -> Result<&FPositionVertexBuffer, String> {
+        self.positions
+            .get_or_init(|| FPositionVertexBuffer::from_triangles(&self.faces))
+            .as_ref()
+            .map_err(|e| format!("Index {} positions: {e}", self.package))
+    }
+
     /// Expose the transformed triangles without permitting stale acceleration data.
     pub fn faces(&self) -> &[Triangle] {
         &self.faces
@@ -174,6 +208,7 @@ impl FStaticMeshInstance {
         self.center = array::from_fn(|i| low[i] * 0.5 + high[i] * 0.5);
         self.size = array::from_fn(|i| high[i] - low[i]);
         self.packed.take();
+        self.positions.take();
         self.tree = geometry_core::TMeshAABBTree3::build(&faces);
         self.faces = faces;
         self.normals = Self::world_normals(&self.local_normals, next);
@@ -224,6 +259,7 @@ impl FStaticMeshInstance {
             center,
             size,
             packed: Default::default(),
+            positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             reference_pose: None,
@@ -277,6 +313,7 @@ impl FStaticMeshInstance {
             center,
             size,
             packed: Default::default(),
+            positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             reference_pose: None,

@@ -157,5 +157,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Editor/ContentBrowser/Private/AssetViewWidgets.cpp` | Matching Rust stem | AssetViewWidgets | Renders native Content Browser folder and asset thumbnail tiles with type color bars and legends. |
 | `Editor/PropertyEditor/Private/UserInterface/PropertyEditor/SPropertyEditorAsset.cpp` | Matching Rust stem | SPropertyEditorAsset | Displays mesh and material asset pickers with native embedded thumbnails inside Details rows. |
 | `Runtime/Engine/Classes/Components/SceneComponent.h` | Matching Rust stem | USceneComponent | Stores root component identity and `EComponentMobility` edited transactionally through Details. |
+| `Editor/ContentBrowser/Private/{ContentBrowserConfig,Menus/ContentBrowserMenus}.cpp` | Matching Rust stems | ContentBrowserConfig and ContentBrowserMenus | Persists Content Browser source/filter state and renders `+ Add`, `Import`, `Save All`, breadcrumb and filter menus. |
+| `Editor/LevelEditor/Private/LevelEditorContentBrowser.cpp` | Matching Rust stem | LevelEditorContentBrowser | Connects Content Browser asset import, save-all and drawer actions to the Level Editor. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

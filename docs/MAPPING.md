@@ -179,5 +179,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Private/Animation/{AnimDataModel,AnimSequence,BonePose}.cpp` | Matching Rust stems | Animation runtime | Decodes native `AnimSequence` FK tracks, bone poses and reference skeleton remapping. |
 | `Runtime/MovieScene/Private/Channels/MovieSceneFloatChannel.cpp` | Matching Rust stem under `Runtime/MovieScene` | Dedicated MovieScene crate | Evaluates native UE 6 MovieScene keyframe float channels driving animation tracks. |
 | `Editor/{Persona/Private/AnimationEditorViewportClient,SkeletonEditor/Private/{SkeletonEditor,SSkeletonTree}}.cpp` | Matching Rust stems under `Editor/Persona` & `Editor/SkeletonEditor` | Dedicated Persona & SkeletonEditor crates | Provides interactive skeleton tree inspection, pose viewport and FK animation playback. |
+| `Runtime/D3D12RHI/Private/D3D12MeshPreview.cpp` | Matching Rust stem | D3D12MeshPreview | Renders depth-tested skinned skeletal mesh previews and bone weight overlays through D3D12. |
+| `Editor/SkeletonEditor/Private/{SkeletalMeshPreview,SBlendSpaceGridWidget}.cpp` | Matching Rust stems | Persona skinned & BlendSpace widgets | Drives interactive Persona mesh previews, timeline scrubbing and 1D/2D BlendSpace sampling grids. |
+| `Runtime/Engine/Private/Animation/{BlendSpace,BlendSpace1D,BlendSpaceData,AnimSync,AimOffsetBlendSpace}.cpp` | Matching Rust stems | BlendSpace, AimOffset & AnimSync | Evaluates triangulated 2D/1D BlendSpaces, marker sync groups and mesh-space Aim Offsets. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

@@ -40,7 +40,7 @@ impl FSimpleElementBuffers {
             .map_err(|e| format!("Texture table: {e}"))
     }
 
-    /// Expose material texture, scene depth and two per-section fade constants.
+    /// Expose material texture, scene depth and per-section fade and atlas parameters.
     pub(super) fn particle_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
         Self::element_signature(device, true, true, 2, true)
             .map_err(|e| format!("Particle signature: {e}"))
@@ -109,7 +109,7 @@ impl FSimpleElementBuffers {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 1,
                         RegisterSpace: 0,
-                        Num32BitValues: 2,
+                        Num32BitValues: 3,
                     },
                 },
             };

@@ -218,11 +218,22 @@ fn fingerprint(
 fn particle_depth_fade(module: &mut Vec<u8>) {
     module.extend_from_slice(br#"
 Texture2D<float> ParticleSceneDepth : register(t1);
-cbuffer ParticleDepthParameters : register(b1) {float NearDistance; float InverseFadeDistance;};
+cbuffer ParticleDepthParameters : register(b1) {float NearDistance; float InverseFadeDistance; float UseSubUV;};
 float4 ParticleDepthFadePS(float2 uv:TEXCOORD0,float4 tint:TEXCOORD1,float4 key:TEXCOORD2,float4 pixel:SV_Position):SV_Target0
 {
     float4 result;
     GammaMaskedMain(uv,tint,key,result);
+    if (UseSubUV>0 && key.w>0) {
+        uint3 packedFrame=(uint3)round(key.xyz*255);
+        uint2 dims=packedFrame.xy+uint2(packedFrame.z&15,packedFrame.z>>4)*256;
+        float2 tile=rcp(float2(dims)+1);
+        float wrapRow=dims.y>0 ? 1.0 : 0.0;
+        float2 next=uv+float2(tile.x-wrapRow,wrapRow*tile.y);
+        float4 adjacent;
+        GammaMaskedMain(next,tint,key,adjacent);
+        result=lerp(result,adjacent,key.w);
+    }
+    if (InverseFadeDistance==0) return result;
     float opaque=ParticleSceneDepth.Load(int3(pixel.xy,0));
     float separation=NearDistance*(rcp(max(opaque,1e-20))-rcp(max(pixel.z,1e-20)));
     result.a*=saturate(separation*InverseFadeDistance);

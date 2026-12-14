@@ -10,6 +10,7 @@ mod scene_upload;
 mod skinning;
 mod sound_cue;
 mod third_person;
+mod translucent_lighting;
 mod wireframe;
 use renderer::{FRenderTimings, FSceneRenderer};
 use std::{path::PathBuf, time::Duration};
@@ -79,6 +80,8 @@ fn main() -> Result<(), String> {
         .map_err(|e| format!("Resolve window DPI: {e}"))?;
     let (width, height) = transform.extent(w, h);
     let mut view = editor.view(width, height);
+    translucent_lighting::measure(&editor.world, &view)
+        .map_err(|e| format!("Translucency benchmark: {e}"))?;
     view.rect = transform.rect(view.rect);
     editor.configure_resolution(&mut view, transform.scale());
     view.center = view.center.map(|x| x * transform.scale());

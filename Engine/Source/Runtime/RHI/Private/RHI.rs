@@ -23,6 +23,39 @@ pub struct FSimpleElementVertex {
     pub id: [u8; 4],
 }
 
+impl FSimpleElementVertex {
+    /// Pack constant per-quad SubUV data into the particle permutation's second color stream.
+    pub fn sub_uv(atlas: [u16; 2], image: f32) -> Result<[u8; 4], String> {
+        let [columns, rows] = atlas.map(u32::from);
+        if !(1..=4096).contains(&columns)
+            || !(1..=4096).contains(&rows)
+            || !image.is_finite()
+            || image < 0.
+            || image >= (columns * rows) as f32
+        {
+            return Err(format!("Invalid sprite frame {image} in {columns}x{rows}"));
+        }
+        let next = image as u32 + 1;
+        if next >= columns * rows || image.fract() == 0. {
+            return Ok([0; 4]);
+        }
+        // A row transition implies at least two rows, leaving zero for horizontal steps.
+        let horizontal = columns - 1;
+        let vertical = if next.is_multiple_of(columns) {
+            rows - 1
+        } else {
+            0
+        };
+        let high = (horizontal >> 8) | ((vertical >> 8) << 4);
+        Ok([
+            horizontal as u8,
+            vertical as u8,
+            high as u8,
+            (image.fract() * 255.).round() as u8,
+        ])
+    }
+}
+
 impl FRHIHitProxyPass<'_> {
     /// Reject malformed index buffers and non-finite clip transforms before recording.
     pub fn validate(&self) -> Result<(), String> {
@@ -292,7 +325,14 @@ pub enum ERHIMeshBlend {
     Opaque,
     Masked(f32),
     Translucent,
-    DepthFade { distance: f32, translucent: bool },
+    DepthFade {
+        distance: f32,
+        translucent: bool,
+    },
+    SubUV {
+        fade: Option<f32>,
+        translucent: bool,
+    },
     Additive,
 }
 

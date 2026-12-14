@@ -2,6 +2,9 @@
 mod base_pass;
 #[path = "LightRendering.rs"]
 mod light_rendering;
+#[path = "TranslucentLighting.rs"]
+mod translucent_lighting;
+pub use translucent_lighting::FTranslucencyLightingVolume;
 #[path = "MeshPassProcessor.rs"]
 mod mesh_pass;
 #[path = "SkeletalMeshRendering.rs"]

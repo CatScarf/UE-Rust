@@ -117,6 +117,42 @@ impl FLocalLightSceneProxy {
         Ok(lights)
     }
 
+    /// Evaluate radial falloff and the spot cone at a translucent lighting cell.
+    pub(super) fn volume_radiance(
+        &self,
+        position: [f32; 3],
+        step: f32,
+    ) -> Option<([f32; 3], [f32; 3])> {
+        let delta: [f32; 3] = std::array::from_fn(|i| self.position[i] - position[i]);
+        let squared = delta.iter().map(|v| v * v).sum::<f32>();
+        if squared * self.inv_radius * self.inv_radius >= 1. {
+            return None;
+        }
+        let length = squared.sqrt();
+        let direction = delta.map(|d| d / length.max(f32::EPSILON));
+        let distance = length + step * 0.5;
+        let normalized = (distance * self.inv_radius).powi(2);
+        if normalized >= 1. {
+            return None;
+        }
+        let mut attenuation = if self.exponent < 0. {
+            (1. - normalized * normalized).powi(2) / (1. + distance * distance)
+        } else {
+            (1. - normalized).powf(self.exponent)
+        };
+        if self.cone[1] > 0. {
+            let alignment = -direction
+                .into_iter()
+                .zip(self.forward)
+                .map(|(d, v)| d * v)
+                .sum::<f32>();
+            attenuation *= ((alignment - self.cone[0]) * self.cone[1])
+                .clamp(0., 1.)
+                .powi(2);
+        }
+        (attenuation > 0.).then(|| (direction, self.color.map(|v| v * attenuation)))
+    }
+
     /// Apply quality increases before the resolution cap and softness reductions afterwards.
     fn projected_resolution(radius: f32, spot: bool, scale: f32) -> f32 {
         let density = 4. / std::f32::consts::PI * if spot { 2. } else { 1. };

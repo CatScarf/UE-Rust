@@ -29,6 +29,8 @@ struct Node {
 pub struct FParticleSpriteMaterial {
     uniform: Vec<super::FMaterialVertexColors>,
     pub translucent: bool,
+    pub sub_uv: Option<bool>,
+    pub lighting: Option<f32>,
     pub depth_fade: Option<f32>,
     program: Vec<Node>,
     emissive: usize,
@@ -79,14 +81,53 @@ impl FParticleSpriteMaterial {
         } else {
             "ShadingModel"
         };
-        let model = setting(key).map_err(|e| format!("Particle shading: {e}"))?;
-        if !matches!(model.as_str(), "MLM_Unlit" | "MSM_Unlit") {
-            return Err(format!("Unsupported particle lighting {model}"));
-        }
+        let model = if settings.iter().any(|s| s.name == key) {
+            setting(key).map_err(|e| format!("Particle shading: {e}"))?
+        } else {
+            "MSM_DefaultLit".to_owned()
+        };
+        let lit = match model.as_str() {
+            "MLM_Unlit" | "MSM_Unlit" => false,
+            "MLM_DefaultLit" | "MSM_DefaultLit" if translucent => true,
+            _ => return Err(format!("Unsupported particle lighting {model}")),
+        };
+        let lighting = if lit {
+            let mode = if settings
+                .iter()
+                .any(|f| f.name == "TranslucencyLightingMode")
+            {
+                setting("TranslucencyLightingMode")
+                    .map_err(|e| format!("Translucency lighting: {e}"))?
+            } else {
+                "TLM_VolumetricNonDirectional".to_owned()
+            };
+            Some(match mode.as_str() {
+                "TLM_VolumetricNonDirectional" | "TLM_VolumetricPerVertexNonDirectional" => 0.,
+                "TLM_VolumetricDirectional" | "TLM_VolumetricPerVertexDirectional" => {
+                    let intensity = settings
+                        .iter()
+                        .find(|f| f.name == "TranslucencyDirectionalLightingIntensity")
+                        .map(|tag| Value::components::<1>(tag.data))
+                        .transpose()
+                        .map_err(|e| format!("Sprite directional intensity: {e}"))?
+                        .unwrap_or([1.])[0];
+                    if !intensity.is_finite() {
+                        return Err("Invalid sprite directional intensity".into());
+                    }
+                    intensity
+                }
+                _ => return Err(format!("Unsupported sprite translucency lighting {mode}")),
+            })
+        } else {
+            None
+        };
+
         let fields = FMaterialInputs::fields(bytes, package)
             .map_err(|e| format!("Read sprite roots: {e}"))?;
         let mut material = Self {
             translucent,
+            lighting,
+            sub_uv: None,
             depth_fade: None,
             uniform: Vec::new(),
             program: Vec::new(),
@@ -109,8 +150,8 @@ impl FParticleSpriteMaterial {
             }
             Ok(index)
         };
-        let emissive =
-            root("EmissiveColor", Factor::Rgb).map_err(|e| format!("Sprite emission: {e}"))?;
+        let emissive = root(if lit { "BaseColor" } else { "EmissiveColor" }, Factor::Rgb)
+            .map_err(|e| format!("Sprite emission: {e}"))?;
         let opacity = root("Opacity", Factor::Alpha).map_err(|e| format!("Sprite opacity: {e}"))?;
         material.emissive = emissive;
         material.opacity = opacity;
@@ -177,7 +218,13 @@ impl FParticleSpriteMaterial {
                 return input(self, "InOpacity").map_err(|e| format!("Depth fade opacity: {e}"));
             }
             (
-                "Power" | "TextureSample" | "MaterialFunctionCall" | "Add" | "Subtract" | "Divide",
+                "Power"
+                | "ParticleSubUV"
+                | "TextureSample"
+                | "MaterialFunctionCall"
+                | "Add"
+                | "Subtract"
+                | "Divide",
                 _,
             ) => {
                 let scope = super::Scope {
@@ -190,6 +237,13 @@ impl FParticleSpriteMaterial {
                 compiler.program.color = compiler
                     .emit(&scope, pin, 0)
                     .map_err(|e| format!("Particle UV {kind}: {e}"))?;
+                if let Some(blend) = compiler.sub_uv_blend
+                    && self.sub_uv.replace(blend).is_some_and(|old| old != blend)
+                {
+                    return Err(
+                        "Particle color and opacity require different SubUV blending".into(),
+                    );
+                }
                 let mut images = Vec::new();
                 let program = compiler
                     .finish(Some(&mut images))
@@ -285,6 +339,16 @@ impl FParticleSpriteMaterial {
                 let a = input(self, "Input").map_err(|e| format!("Clamp input: {e}"))?;
                 let min = scalar("MinDefault", 0.).map_err(|e| format!("Clamp low: {e}"))?;
                 let max = scalar("MaxDefault", 1.).map_err(|e| format!("Clamp high: {e}"))?;
+                // Alpha modulation is bounded in the sprite stream and normalized texture.
+                if self.program[a].factor == Factor::Alpha
+                    && min == 0.
+                    && max == 1.
+                    && !fields
+                        .iter()
+                        .any(|t| matches!(t.name.as_str(), "Min" | "Max" | "ClampMode"))
+                {
+                    return Ok(a);
+                }
                 if min > max
                     || self.program[a].factor != Factor::Uniform
                     || fields

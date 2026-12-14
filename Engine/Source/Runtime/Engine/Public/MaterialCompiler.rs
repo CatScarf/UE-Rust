@@ -364,6 +364,7 @@ pub struct FMaterialCompiler<'a> {
     dynamic: bool,
     particle: bool,
     sprite_uv: bool,
+    sub_uv_blend: Option<bool>,
     spatial: bool,
     custom: &'a [f32],
     font: Option<(&'a str, std::sync::Arc<FMaterialTextureData>, [f32; 4])>,
@@ -385,6 +386,7 @@ impl<'a> FMaterialCompiler<'a> {
             dynamic: false,
             particle: false,
             sprite_uv: false,
+            sub_uv_blend: None,
             spatial: false,
             custom: &[],
             font: None,
@@ -1243,6 +1245,7 @@ impl<'a> FMaterialCompiler<'a> {
                     | "GetMaterialAttributes"
                     | "BreakMaterialAttributes"
                     | "TextureSample"
+                    | "ParticleSubUV"
                     | "TextureSampleParameter2D"
                     | "FontSampleParameter"
                     | "FontSample"
@@ -1854,7 +1857,23 @@ impl<'a> FMaterialCompiler<'a> {
                     .map_err(|e| format!("Font coordinates: {e}"))?;
                 self.push(11, [uv as f32, output as f32, index as f32])
             }
-            "TextureSample" | "TextureSampleParameter2D" if output <= 4 => {
+            "TextureSample" | "TextureSampleParameter2D" | "ParticleSubUV" if output <= 4 => {
+                if kind == "ParticleSubUV" {
+                    if !self.sprite_uv {
+                        return Err("SubUV sampling needs a sprite vertex factory".into());
+                    }
+                    let blend = tags
+                        .iter()
+                        .find(|f| f.name == "bBlend")
+                        .is_none_or(|f| f.flags & 16 != 0);
+                    if self
+                        .sub_uv_blend
+                        .replace(blend)
+                        .is_some_and(|prior| prior != blend)
+                    {
+                        return Err("Mixed SubUV blend modes in one sprite output".into());
+                    }
+                }
                 let binding = if connected("TextureObject")
                     .map_err(|e| format!("Read sampler object: {e}"))?
                 {

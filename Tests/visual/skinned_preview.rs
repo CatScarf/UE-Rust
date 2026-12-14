@@ -171,20 +171,51 @@ fn particle_depth(
     });
     let indices: std::sync::Arc<[u32]> = [0, 1, 2, 1, 3, 2].into();
     let mut samples = Vec::new();
-    for (depth, translucent) in [
-        (3., false),
-        (4., false),
-        (5., false),
-        (6., false),
-        (5., true),
+    let atlas = std::sync::Arc::new(rhi::FRHIMeshTexture {
+        extent: [2, 2],
+        levels: vec![vec![
+            0, 0, 0, 255, 64, 64, 64, 255, 192, 192, 192, 255, 255, 255, 255, 255,
+        ]],
+    });
+    for (depth, translucent, image) in [
+        (3., false, None),
+        (4., false, None),
+        (5., false, None),
+        (6., false, None),
+        (5., true, None),
+        (6., true, Some(0.5)),
+        (6., true, Some(1.5)),
+        (6., true, Some(3.)),
+        (5., true, Some(1.5)),
     ] {
+        let mut vertices = quad(4.);
+        if let Some(index) = image {
+            let data = FSimpleElementVertex::sub_uv([2, 2], index)
+                .map_err(|e| format!("Atlas key: {e}"))?;
+            let cell = index as u32;
+            for v in &mut vertices {
+                v.id = data;
+                v.uv = [cell % 2, cell / 2].map(|n| (n as f32 + 0.5) * 0.5);
+            }
+        }
         let section = rhi::FRHIMeshSection {
             first: 0,
             count: 6,
-            texture: Some(texture.clone()),
-            blend: rhi::ERHIMeshBlend::DepthFade {
-                distance: 2.,
-                translucent,
+            texture: Some(if image.is_some() {
+                atlas.clone()
+            } else {
+                texture.clone()
+            }),
+            blend: if image.is_some() {
+                rhi::ERHIMeshBlend::SubUV {
+                    fade: (depth < 6.).then_some(2.),
+                    translucent,
+                }
+            } else {
+                rhi::ERHIMeshBlend::DepthFade {
+                    distance: 2.,
+                    translucent,
+                }
             },
         };
         let request = FRHIMeshPreview {
@@ -199,7 +230,7 @@ fn particle_depth(
             }),
             rect: [0, 0, 32, 24],
             regions: Vec::new(),
-            vertices: quad(4.).into(),
+            vertices: vertices.into(),
             indices: indices.clone(),
             transform: projection,
         };
@@ -227,7 +258,7 @@ fn particle_depth(
     eprintln!("Particle fade samples {samples:?}");
     if samples
         .iter()
-        .zip([32, 32, 160, 255, 144])
+        .zip([32, 32, 160, 255, 144, 32, 128, 255, 80])
         .any(|(a, b)| a.abs_diff(b) > 1)
     {
         return Err(format!("Depth fade response {samples:?}"));

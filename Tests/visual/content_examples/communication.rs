@@ -130,6 +130,8 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
             }
         }
     }
+    steam(content, world, &runtime).map_err(|e| format!("Steam emitter: {e}"))?;
+    moving_light(world).map_err(|e| format!("Moving volume light: {e}"))?;
     runtime
         .reset_components(&initial)
         .map_err(|e| format!("Reset communication: {e}"))?;
@@ -144,6 +146,95 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
     }
     eprintln!(
         "Communication 8 button cycles, 4 battery contacts, 6 pulsing lights, both material slots restored"
+    );
+    Ok(())
+}
+
+/// Compare the same world receiver with the source in front, behind and outside its radius.
+fn moving_light(world: &mut UWorld) -> Result<(), String> {
+    let view = ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 640, 360), 0., 0., 1.);
+    let point: [f32; 3] = std::array::from_fn(|i| view.origin[i] + view.forward[i] * 900.);
+    let mut samples = Vec::new();
+    for distance in [300., -300., 1800.] {
+        world
+            .sprite_lights
+            .push(ue_engine::particle_system::FParticleLight {
+                position: std::array::from_fn(|i| point[i] + distance * view.forward[i]),
+                color: [40.; 3],
+                radius: 800.,
+                exponent: 2.,
+            });
+        let grid = renderer::FTranslucencyLightingVolume::new(world, &view);
+        world.sprite_lights.pop();
+        let mut grid = grid.map_err(|e| format!("Moving light at {distance}: {e}"))?;
+        samples.push([
+            grid.sample(point, view.forward, 1.)[0],
+            grid.sample(point, view.forward, 0.)[0],
+        ]);
+    }
+    if samples[0][0] <= samples[1][0]
+        || samples[0][1] <= samples[2][1]
+        || samples[1][1] <= samples[2][1]
+    {
+        return Err(format!("Volume light response {samples:?}"));
+    }
+    Ok(())
+}
+
+/// Follow the placed steam emitter through simulation, texture binding and vertex expansion.
+fn steam(
+    content: &std::path::Path,
+    world: &UWorld,
+    level: &ue_engine::blueprint_generated_class::FLevelScriptRuntime<'_>,
+) -> Result<(), String> {
+    let mut effects = ue_launch::FNiagaraWorldManager::default();
+    effects
+        .tick_level(content, level, 0.)
+        .map_err(|e| format!("Publish steam: {e}"))?;
+    let particle = effects
+        .sprites
+        .values()
+        .flatten()
+        .find(|p| p.atlas == [8, 8] && p.sub_image.fract() > 0. && p.color[3] > 0.)
+        .ok_or("No interpolated steam sprite")?;
+    let mut view =
+        ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 640, 360), 0., 0.3, 1.);
+    view.origin = std::array::from_fn(|i| particle.position[i] - view.forward[i] * 500.);
+    let mut frame = rhi::FRHIMeshBatch::default();
+    let mut volume = renderer::FTranslucencyLightingVolume::new(world, &view)
+        .map_err(|e| format!("Steam lighting: {e}"))?;
+    niagara::FNiagaraRendererSprites::default()
+        .append_lit(
+            content,
+            &view,
+            &effects.sprites,
+            &mut frame,
+            |position, normal, intensity| Ok(volume.sample(position, normal, intensity)),
+        )
+        .map_err(|e| format!("Render steam: {e}"))?;
+    if !frame.sections.iter().any(|s| {
+        matches!(
+            s.blend,
+            rhi::ERHIMeshBlend::SubUV {
+                fade: Some(150.),
+                translucent: true
+            }
+        )
+    }) || !frame
+        .vertices
+        .iter()
+        .any(|v| matches!(v.id, [7, 0 | 7, 0, 1..=255]))
+    {
+        return Err("Missing soft SubUV draw".into());
+    }
+    if volume.resident_cells() == [0; 2] {
+        return Err("Steam did not sample the lighting volume".into());
+    }
+    eprintln!(
+        "Communication steam cells={:?} sprites={} atlas={:?}",
+        volume.resident_cells(),
+        frame.vertices.len() / 4,
+        frame.sections[0].texture.as_ref().map(|t| t.extent)
     );
     Ok(())
 }

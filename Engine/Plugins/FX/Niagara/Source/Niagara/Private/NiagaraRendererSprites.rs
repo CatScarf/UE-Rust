@@ -31,7 +31,12 @@ impl FSpriteResource {
 
     /// Bind the authored blend mode without changing opaque depth writes.
     fn draw(&self) -> (Arc<FRHIMeshTexture>, ERHIMeshBlend) {
-        let blend = if let Some(distance) = self.material.depth_fade {
+        let blend = if self.material.sub_uv == Some(true) {
+            ERHIMeshBlend::SubUV {
+                fade: self.material.depth_fade,
+                translucent: self.material.translucent,
+            }
+        } else if let Some(distance) = self.material.depth_fade {
             ERHIMeshBlend::DepthFade {
                 distance,
                 translucent: self.material.translucent,
@@ -124,14 +129,8 @@ impl FNiagaraRendererSprites {
             return Ok(0.);
         }
         let [columns, rows] = p.atlas.map(u32::from);
-        if columns == 0
-            || rows == 0
-            || !p.sub_image.is_finite()
-            || p.sub_image < 0.
-            || p.sub_image >= (columns * rows) as f32
-        {
-            return Err("Invalid particle atlas frame".into());
-        }
+        let interpolation = FSimpleElementVertex::sub_uv(p.atlas, p.sub_image)
+            .map_err(|e| format!("SubUV coordinates: {e}"))?;
         let frame_index = p.sub_image.floor() as u32;
         let (right, down) = Self::tangents(p, view, center);
         let color = p.color.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
@@ -151,7 +150,7 @@ impl FNiagaraRendererSprites {
                     (uv[1] + (frame_index / columns) as f32) / rows as f32,
                 ],
                 color,
-                id: [0; 4],
+                id: interpolation,
             });
         }
         frame.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
@@ -166,7 +165,23 @@ impl FNiagaraRendererSprites {
         batches: &BTreeMap<String, Vec<FParticle>>,
         frame: &mut FRHIMeshBatch,
     ) -> Result<(), String> {
+        self.append_lit(content, view, batches, frame, |_, _, _| {
+            Err("Lit sprites require scene lighting".into())
+        })
+        .map_err(|e| format!("Draw unlit sprites: {e}"))
+    }
+
+    /// Share the lighting grid across sprite materials while keeping the renderer dependency external.
+    pub fn append_lit(
+        &mut self,
+        content: &Path,
+        view: &FSceneView,
+        batches: &BTreeMap<String, Vec<FParticle>>,
+        frame: &mut FRHIMeshBatch,
+        mut lighting: impl FnMut([f32; 3], [f32; 3], f32) -> Result<[f32; 3], String>,
+    ) -> Result<(), String> {
         for (name, batch) in batches {
+            let first_vertex = frame.vertices.len();
             let start = frame.indices.len();
             let mut extent = 0_f32;
             for particle in batch {
@@ -180,6 +195,20 @@ impl FNiagaraRendererSprites {
             let (texture, blend) = self
                 .resource(content, name, extent)
                 .map_err(|e| format!("Resolve particle material: {e}"))?;
+            if let Some(intensity) = self.resources.get(name).and_then(|r| r.material.lighting) {
+                let normal = view.forward.map(|v| -v);
+                for vertex in &mut frame.vertices[first_vertex..] {
+                    let position = std::array::from_fn(|i| view.origin[i] + vertex.position[i]);
+                    let irradiance = lighting(position, normal, intensity)
+                        .map_err(|e| format!("Light sprite {name}: {e}"))?;
+                    for (channel, light) in vertex.color[..3].iter_mut().zip(irradiance) {
+                        if !light.is_finite() {
+                            return Err(format!("Nonfinite lighting for {name}"));
+                        }
+                        *channel = (f32::from(*channel) * light).round().clamp(0., 255.) as u8;
+                    }
+                }
+            }
             frame.sections.push(FRHIMeshSection {
                 first: u32::try_from(start).map_err(|e| format!("Sprite start: {e}"))?,
                 count: u32::try_from(frame.indices.len() - start)

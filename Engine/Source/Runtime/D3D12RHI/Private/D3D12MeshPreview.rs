@@ -378,7 +378,12 @@ impl FMeshPreview {
         if frame.sections.iter().any(|s| match s.blend {
             ERHIMeshBlend::Opaque => false,
             ERHIMeshBlend::Masked(v) => !v.is_finite() || self.masked.is_none(),
-            ERHIMeshBlend::DepthFade { distance, .. } => {
+            ERHIMeshBlend::SubUV { fade: None, .. } => self.fade.is_none() || s.texture.is_none(),
+            ERHIMeshBlend::SubUV {
+                fade: Some(distance),
+                ..
+            }
+            | ERHIMeshBlend::DepthFade { distance, .. } => {
                 self.fade.is_none()
                     || s.texture.is_none()
                     || !distance.is_finite()
@@ -463,7 +468,10 @@ impl FMeshPreview {
         if let (Some(frame), Some(depth)) = (&self.frame, &mut self.depth) {
             depth.tables.retain(|row| row.image.strong_count() != 0);
             for (section, texture) in frame.sections.iter().zip(&self.textures) {
-                if matches!(section.blend, ERHIMeshBlend::DepthFade { .. }) {
+                if matches!(
+                    section.blend,
+                    ERHIMeshBlend::DepthFade { .. } | ERHIMeshBlend::SubUV { .. }
+                ) {
                     let image = texture.as_ref().ok_or("No soft particle material")?;
                     depth
                         .bind(device, image)
@@ -547,7 +555,10 @@ impl FMeshPreview {
                 }
                 let mut sampling = false;
                 for (section, texture) in frame.sections.iter().zip(&self.textures) {
-                    let soft = matches!(section.blend, ERHIMeshBlend::DepthFade { .. });
+                    let soft = matches!(
+                        section.blend,
+                        ERHIMeshBlend::DepthFade { .. } | ERHIMeshBlend::SubUV { .. }
+                    );
                     if soft != sampling {
                         depth.sample(list, &rtv, soft);
                         list.SetGraphicsRootSignature(if soft {
@@ -584,16 +595,24 @@ impl FMeshPreview {
                         1,
                         heap.GetGPUDescriptorHandleForHeapStart(),
                     );
+                    let particle_state = |fade: Option<f32>, atlas: bool, translucent: bool| {
+                        let params = [
+                            frame.transform[3][2],
+                            fade.map_or(0., f32::recip),
+                            f32::from(atlas),
+                        ];
+                        list.SetGraphicsRoot32BitConstants(3, 3, params.as_ptr().cast(), 0);
+                        self.fade
+                            .as_ref()
+                            .map(|states| (&states[usize::from(translucent)], 0., 0.))
+                    };
                     let state = match section.blend {
                         ERHIMeshBlend::DepthFade {
-                            distance,
                             translucent,
-                        } => {
-                            let params = [frame.transform[3][2], distance.recip()];
-                            list.SetGraphicsRoot32BitConstants(3, 2, params.as_ptr().cast(), 0);
-                            self.fade
-                                .as_ref()
-                                .map(|states| (&states[usize::from(translucent)], 0., 0.))
+                            distance,
+                        } => particle_state(Some(distance), false, translucent),
+                        ERHIMeshBlend::SubUV { translucent, fade } => {
+                            particle_state(fade, true, translucent)
                         }
                         ERHIMeshBlend::Opaque => None,
                         ERHIMeshBlend::Masked(clip) => {

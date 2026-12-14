@@ -400,8 +400,25 @@ impl FLocalPlayer<'_> {
                     self.particles
                         .append(self.content, view.origin, self.effects.particles(), frame)
                         .map_err(|e| format!("Draw effects: {e}"))?;
+                    let mut volume = None;
                     self.sprites
-                        .append(self.content, view, &self.effects.sprites, frame)
+                        .append_lit(
+                            self.content,
+                            view,
+                            &self.effects.sprites,
+                            frame,
+                            |position, normal, intensity| {
+                                let grid = if let Some(grid) = volume.as_mut() {
+                                    grid
+                                } else {
+                                    volume.insert(
+                                        renderer::FTranslucencyLightingVolume::new(world, view)
+                                            .map_err(|e| format!("Create sprite lighting: {e}"))?,
+                                    )
+                                };
+                                Ok(grid.sample(position, normal, intensity))
+                            },
+                        )
                         .map_err(|e| format!("Draw sprite effects: {e}"))?;
                     self.sprites
                         .append_ribbons(self.content, view, &self.effects.ribbons, frame)

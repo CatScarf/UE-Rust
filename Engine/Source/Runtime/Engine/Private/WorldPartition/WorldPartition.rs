@@ -15,6 +15,7 @@ pub struct UWorldPartition {
     pub sky_lights: Vec<crate::sky_light::USkyLightComponent>,
     pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,
     pub atmospheres: Vec<crate::sky_atmosphere::USkyAtmosphereComponent>,
+    pub local_lights: Vec<crate::local_light::ULocalLightComponent>,
     pub lights: Vec<crate::directional_light::UDirectionalLightComponent>,
     pub capsules: Vec<crate::capsule::UCapsuleComponent>,
     pub runtime_bounds: bool,
@@ -65,6 +66,8 @@ impl UWorldPartition {
             matches!(
                 a.class.as_str(),
                 "DirectionalLight"
+                    | "PointLight"
+                    | "SpotLight"
                     | "SkyLight"
                     | "SkyAtmosphere"
                     | "ExponentialHeightFog"
@@ -74,6 +77,13 @@ impl UWorldPartition {
             let path = &assets[result.source[i]].path;
             let bytes = std::fs::read(path)
                 .map_err(|e| format!("Component package {} read failed: {e}", path.display()))?;
+            if matches!(a.class.as_str(), "PointLight" | "SpotLight") {
+                result.local_lights.push(
+                    crate::local_light::ULocalLightComponent::read(&bytes, a.guid, i, &a.class)
+                        .map_err(|e| format!("Local light {}: {e}", a.label))?,
+                );
+                continue;
+            }
             if a.class == "PlayerStart" {
                 result.capsules.push(
                     crate::capsule::UCapsuleComponent::read(&bytes, a.guid, i)

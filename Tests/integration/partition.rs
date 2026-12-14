@@ -22,6 +22,15 @@ fn capsule_shape() -> Result<(), String> {
         }
     }
     assert_eq!(extents, [92., 40., 40.]);
+    let light = ue_engine::local_light::ULocalLightComponent::from_fields(0, true, &[])
+        .map_err(|e| format!("Spotlight defaults: {e}"))?;
+    let mut edges = 0;
+    light.wire(pose, |_, b, _| {
+        let distance = ((b[0] - 20.).powi(2) + b[1].powi(2) + b[2].powi(2)).sqrt();
+        assert!((distance - 1000.).abs() < 0.001);
+        edges += 1;
+    });
+    assert_eq!(edges, 84);
     Ok(())
 }
 

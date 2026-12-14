@@ -274,6 +274,9 @@ impl Camera {
         if !editor.preview || editor.immersive() {
             if !self.game_view {
                 editor.paint_capsules(ui, &view);
+                if self.flags.light_radius {
+                    editor.paint_local_lights(ui, &view);
+                }
             }
             editor.paint_sprites(ui, rect, self);
         }
@@ -422,6 +425,27 @@ impl super::SLevelEditor {
         }
         tracing::info!(count = result.len(), "Loaded editor billboards");
         result
+    }
+
+    /// Depth-test the selected lights' attenuation and source geometry against the world.
+    fn paint_local_lights(&self, ui: &mut Canvas, view: &FSceneView) {
+        let Some(p) = &self.world.partition else {
+            return;
+        };
+        for light in &p.local_lights {
+            if self.selected != Some(light.owner) && !self.selection.earlier.contains(&light.owner)
+            {
+                continue;
+            }
+            let Some(pose) = p.transforms.get(light.owner) else {
+                continue;
+            };
+            light.wire(*pose, |a, b, color| {
+                view.visible_line(&self.world, a, b, |x, y| {
+                    ui.draw.line(x.x, x.y, y.x, y.y, color)
+                });
+            });
+        }
     }
 
     /// Draw selected navigation capsules independently of billboard visibility.

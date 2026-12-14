@@ -45,7 +45,23 @@ impl UCapsuleComponent {
     }
 
     /// Emit both rings, four meridians and the four longitudinal edges in world space.
-    pub fn wire(&self, pose: FTransform, mut line: impl FnMut([f32; 3], [f32; 3])) {
+    pub fn wire(&self, pose: FTransform, line: impl FnMut([f32; 3], [f32; 3])) {
+        let scale = pose
+            .scale
+            .into_iter()
+            .map(f64::abs)
+            .fold(f64::INFINITY, f64::min);
+        let radius = f64::from(self.radius.min(self.half_height)) * scale;
+        self.wire_sides(pose, ((radius / 4.) as usize).clamp(16, 64), line);
+    }
+
+    /// Allow component visualizers to request a fixed capsule tessellation.
+    pub(crate) fn wire_sides(
+        &self,
+        pose: FTransform,
+        sides: usize,
+        mut line: impl FnMut([f32; 3], [f32; 3]),
+    ) {
         let scale = pose
             .scale
             .into_iter()
@@ -54,10 +70,16 @@ impl UCapsuleComponent {
         let height = f64::from(self.half_height) * scale;
         let radius = (f64::from(self.radius) * scale).min(height);
         if radius <= 0. {
+            if height > 0. {
+                let axis = pose.rotation.rotate([0., 0., height]);
+                let tip = |sign: f64| {
+                    std::array::from_fn(|i| (pose.translation[i] + sign * axis[i]) as f32)
+                };
+                line(tip(-1.), tip(1.));
+            }
             return;
         }
         let stem = height - radius;
-        let sides = ((radius / 4.) as usize).clamp(16, 64);
         let world = |point| {
             let v = pose.rotation.rotate(point);
             std::array::from_fn(|i| (v[i] + pose.translation[i]) as f32)

@@ -23,7 +23,7 @@ impl FSpriteCategory {
         match class {
             "PlayerStart" if arrow => Some(Self::Navigation),
             "PlayerStart" => Some(Self::PlayerStart),
-            "SkyLight" | "DirectionalLight" => Some(Self::Lighting),
+            "SkyLight" | "DirectionalLight" | "PointLight" | "SpotLight" => Some(Self::Lighting),
             "SkyAtmosphere" | "VolumetricCloud" | "ExponentialHeightFog" => Some(Self::Fog),
             _ => None,
         }
@@ -51,6 +51,8 @@ impl UBillboardComponent {
     /// Identify editor sprite resources and the default component scale for supported actor classes.
     pub fn resource(class: &str) -> Option<(&'static str, f32)> {
         match class {
+            "PointLight" => Some(("/Engine/EditorResources/LightIcons/S_LightPoint", 0.5)),
+            "SpotLight" => Some(("/Engine/EditorResources/LightIcons/S_LightSpot", 0.5)),
             "SkyLight" => Some(("/Engine/EditorResources/LightIcons/SkyLight", 1.)),
             "DirectionalLight" => {
                 Some(("/Engine/EditorResources/LightIcons/S_LightDirectional", 0.5))

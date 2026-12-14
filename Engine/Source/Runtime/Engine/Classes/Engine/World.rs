@@ -20,10 +20,14 @@ pub use bookmark::UBookMark;
 pub mod directional_light;
 #[path = "../../Private/Components/ExponentialHeightFogComponent.rs"]
 pub mod height_fog;
+#[path = "../../Private/Components/LocalLightComponent.rs"]
+pub mod local_light;
 #[path = "../../Public/MaterialCompiler.rs"]
 pub mod material_compiler;
 #[path = "../../Private/Materials/MaterialExpressionIO.rs"]
 pub mod material_input;
+#[path = "../../Private/PrimitiveDrawingUtils.rs"]
+pub mod primitive_drawing;
 #[path = "../../Private/Components/SkyAtmosphereComponent.rs"]
 pub mod sky_atmosphere;
 #[path = "../../Private/Components/SkyLightComponent.rs"]
@@ -195,6 +199,9 @@ impl UWorld {
     pub fn visibility(&self, index: usize) -> Option<bool> {
         let actor = self.actors.get(index)?;
         if let Some(p) = &self.partition {
+            if let Some(local) = p.local_lights.iter().find(|l| l.owner == index) {
+                return Some(local.visible);
+            }
             if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
                 return Some(light.visible);
             }
@@ -214,6 +221,10 @@ impl UWorld {
     /// Route editor visibility changes to the owning scene component.
     pub fn set_visibility(&mut self, index: usize, visible: bool) {
         if let Some(p) = &mut self.partition {
+            if let Some(local) = p.local_lights.iter_mut().find(|l| l.owner == index) {
+                local.visible = visible;
+                return;
+            }
             if let Some(light) = p.lights.iter_mut().find(|l| l.owner == index) {
                 light.visible = visible;
                 return;

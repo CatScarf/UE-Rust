@@ -62,6 +62,350 @@ impl SLevelEditor {
         Some(FText::localized("UnrealEdViewportToolbar", key, source))
     }
 
+    /// Resolve the legend from the control actually painted, including disabled and split buttons.
+    pub(super) fn paint_icon_tip(&self, ui: &mut Canvas, tip: slate::SToolTip<Action>) {
+        let viewport = "UICommands.EditorViewportCommands";
+        let play = "UICommands.PlayWorld";
+        let level = "UICommands.LevelEditorActions";
+        let bar = "UnrealEdViewportToolbar";
+        let main = "LevelEditorToolBar";
+        let (ns, key, title, help, chord) = match tip.icon {
+            Icon::Play | Icon::PlaySimulate if tip.owner == Some(Action::ResumePlaySession) => (
+                play,
+                "ResumePlaySession",
+                "Resume",
+                "Continue the paused session.",
+                "",
+            ),
+            Icon::Play if tip.owner == Some(Action::Preview) => (
+                "UnrealEd",
+                "Preview",
+                "Preview",
+                "Open a full viewport preview.",
+                "Esc",
+            ),
+            Icon::Arrow => (viewport, "SelectMode", "Select Mode", "Select objects", "Q"),
+            Icon::Move => (
+                viewport,
+                "TranslateMode",
+                "Translate Mode",
+                "Select and translate objects",
+                "W",
+            ),
+            Icon::Rotate => (
+                viewport,
+                "RotateMode",
+                "Rotate Mode",
+                "Select and rotate objects",
+                "E",
+            ),
+            Icon::Scale => (
+                viewport,
+                "ScaleMode",
+                "Scale Mode",
+                "Select and scale objects",
+                "R",
+            ),
+            Icon::CoordinateSystem(_) => (
+                viewport,
+                "CycleTransformGizmoCoordSystem",
+                "Coordinate System",
+                "Switch between world and local axes",
+                "",
+            ),
+            Icon::SnapSurface(_) => (
+                viewport,
+                "SurfaceSnapping",
+                "Surface Snapping",
+                "Snap dragged objects to nearby surfaces.",
+                "",
+            ),
+            Icon::SnapLocation => (
+                viewport,
+                "LocationGridSnap",
+                "Grid Snap",
+                "Snap movement to the current grid size.",
+                "",
+            ),
+            Icon::SnapRotation => (
+                viewport,
+                "RotationGridSnap",
+                "Rotation Snap",
+                "Rotate objects in fixed angle increments.",
+                "",
+            ),
+            Icon::SnapScale => (
+                viewport,
+                "ScaleGridSnap",
+                "Scale Snap",
+                "Resize objects in fixed steps.",
+                "",
+            ),
+            Icon::AlignGrid(_) => (
+                viewport,
+                "ToggleGridAlignment",
+                "Grid Alignment",
+                "Align the grid with the chosen transform.",
+                "",
+            ),
+            Icon::MaximizeViewport(_) => (
+                viewport,
+                "ViewportConfig_ToggleMaximize",
+                "Maximize Viewport",
+                "Switch between this viewport and the split layout.",
+                "",
+            ),
+            Icon::RealTimeReset | Icon::RealTimeLocked => (
+                viewport,
+                "ToggleRealTime",
+                "Realtime",
+                "Update this viewport continuously.",
+                "",
+            ),
+            Icon::PlaySimulate => (
+                play,
+                "Simulate",
+                "Simulate",
+                "Run the level with a free editor camera.",
+                "Alt+S",
+            ),
+            Icon::Play => (
+                play,
+                "PlayInViewport",
+                "Selected Viewport",
+                "Play this level in the active viewport.",
+                "",
+            ),
+            Icon::SingleFrameAdvance => (
+                play,
+                "SingleFrameAdvance",
+                "Skip",
+                "Advance the paused session by one frame.",
+                "",
+            ),
+            Icon::Possess | Icon::Eject => (
+                play,
+                "PossessEjectPlayer",
+                "Possess or Eject Player",
+                "Switch between player control and the editor camera.",
+                "F8",
+            ),
+            Icon::Browse => (
+                level,
+                "BrowseLevel",
+                "Browse To Level",
+                "Find this level in the Content Browser.",
+                "",
+            ),
+            Icon::Save => (
+                "UICommands.GenericCommands",
+                "SaveAsset",
+                "Save",
+                "Save changes to the current asset.",
+                "",
+            ),
+            Icon::Copy => (
+                "UICommands.GenericCommands",
+                "Duplicate",
+                "Duplicate",
+                "Create a copy of the selection.",
+                "",
+            ),
+            Icon::Remove => (
+                "UICommands.GenericCommands",
+                "Delete",
+                "Delete",
+                "Delete the selected objects.",
+                "",
+            ),
+            Icon::SelectMode => (
+                viewport,
+                "SelectMode",
+                "Select Mode",
+                "Choose how to select objects.",
+                "",
+            ),
+            Icon::Pause => (
+                play,
+                "PausePlaySession",
+                "Pause",
+                "Pause the running session.",
+                "",
+            ),
+            Icon::Stop => (
+                play,
+                "StopPlaySession",
+                "Stop",
+                "End the play session.",
+                "Esc",
+            ),
+            Icon::PlaceActors => (
+                main,
+                "OpenAddContent",
+                "Add",
+                "Place actors and add content to the level.",
+                "",
+            ),
+            Icon::Blueprint => (
+                main,
+                "OpenBlueprint_Label",
+                "Blueprints",
+                "Create or edit level Blueprints.",
+                "",
+            ),
+            Icon::Cinematic => (
+                main,
+                "EditCinematics_Label",
+                "Cinematics",
+                "Open sequences in their editors.",
+                "",
+            ),
+            Icon::QuickRender => (
+                main,
+                "QuickRender",
+                "Quick Render",
+                "Render a preview of this level.",
+                "",
+            ),
+            Icon::CameraSpeed | Icon::CameraSpeedReset => (
+                bar,
+                "CameraSpeedLabel",
+                "Camera Speed",
+                "Adjust the camera movement speed.",
+                "",
+            ),
+            Icon::Eye => (
+                bar,
+                "ShowSubmenuLabel",
+                "Show",
+                "Choose what appears in the viewport.",
+                "",
+            ),
+            Icon::Settings => (
+                main,
+                "QuickSettingsCombo",
+                "Settings",
+                "Configure the viewport.",
+                "",
+            ),
+            Icon::Magnet => (
+                bar,
+                "SnappingLabel",
+                "Snapping",
+                "Choose the snapping rules for transforms.",
+                "",
+            ),
+            Icon::Scalability => (
+                "LevelEditorViewportToolbar",
+                "PerformanceAndScalabilityLabel",
+                "Performance & Scalability",
+                "Configure rendering quality.",
+                "",
+            ),
+            Icon::More if tip.owner == Some(Action::Menu(Self::PLAY_MENU)) => (
+                play,
+                "PlaySettings",
+                "Play Options",
+                "Choose how to run the level.",
+                "",
+            ),
+            Icon::More if tip.owner == Some(Action::Menu(11)) => (
+                bar,
+                "TransformsSubmenuLabel",
+                "Transforms",
+                "Configure transform tools.",
+                "",
+            ),
+            Icon::More if tip.owner == Some(Action::Menu(29)) => (
+                bar,
+                "ViewportLayoutLabel",
+                "Viewport Layout",
+                "Choose a pane layout.",
+                "",
+            ),
+            Icon::More | Icon::ExpandToolbar => (
+                main,
+                "QuickSettingsCombo",
+                "Settings",
+                "Show more options.",
+                "",
+            ),
+            Icon::Folder | Icon::ContentBrowser => (
+                level,
+                "OpenContentBrowser",
+                "Content Browser",
+                "Browse project assets.",
+                "",
+            ),
+            Icon::Focus => (
+                viewport,
+                "FocusViewportToSelection",
+                "Frame Selected",
+                "Focus the camera on the selection.",
+                "F",
+            ),
+            Icon::Reset => (
+                bar,
+                "ResetView",
+                "Reset View",
+                "Return to the initial camera position.",
+                "",
+            ),
+            Icon::Add => (
+                main,
+                "OpenAddContent",
+                "Add",
+                "Add an actor to the scene.",
+                "",
+            ),
+            Icon::Back | Icon::LevelTab => (
+                "LevelEditor",
+                "LevelEditor",
+                "Level Editor",
+                "Return to the current level.",
+                "",
+            ),
+            _ if tip.owner == Some(Action::Menu(7)) => (
+                bar,
+                "CameraSubmenuLabel",
+                "Camera",
+                "Choose a camera projection.",
+                "",
+            ),
+            _ if tip.owner == Some(Action::Menu(10)) => (
+                bar,
+                "ViewModesSubmenuLabel",
+                "View Mode",
+                "Choose a rendering mode.",
+                "",
+            ),
+            _ => return,
+        };
+        let name = FText::by_key(ns, key, title);
+        let caption = if chord.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name}   {chord}")
+        };
+        let description = match tip.icon {
+            Icon::Blueprint => FText::by_key(main, "OpenBlueprint_ToolTip", help),
+            Icon::Cinematic => FText::by_key(main, "EditCinematics_Tooltip", help),
+            Icon::Magnet => FText::by_key(bar, "SnappingSubmenuTooltip", help),
+            Icon::More if tip.owner == Some(Action::Menu(11)) => {
+                FText::by_key(bar, "TransformsSubmenuTooltip", help)
+            }
+            _ => tip
+                .owner
+                .and_then(Self::viewport_tip)
+                .unwrap_or_else(|| FText::by_key(ns, &format!("{key}_ToolTip"), help)),
+        };
+        tip.paint(
+            ui,
+            &caption,
+            if name == description { "" } else { description },
+        );
+    }
+
     const MENU_PADDING: FMargin = FMargin::symmetric(12, 4);
     const APP_PADDING: FMargin = FMargin::symmetric(5, 5);
 

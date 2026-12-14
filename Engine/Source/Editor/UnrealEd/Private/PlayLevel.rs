@@ -276,7 +276,7 @@ impl EditorWindow<'_> {
         self.end_navigation()
             .map_err(|e| format!("Enter PIE: {e}"))?;
         self.editor.play_state = State::Playing;
-        self.editor.tooltip = None;
+        self.editor.show_tooltips = false;
         app.window
             .invalidate()
             .map_err(|e| format!("Start PIE: {e}"))?;

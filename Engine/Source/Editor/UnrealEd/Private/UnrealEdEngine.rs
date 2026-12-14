@@ -297,9 +297,6 @@ impl<'w> EditorWindow<'w> {
         self.canvas = self
             .editor
             .paint_scaled(width, height, self.pointer, transform);
-        if let Some(tip) = &self.editor.tooltip {
-            tip.paint(&mut self.canvas, start);
-        }
         let transform = self.canvas.transform;
         let draw = transform.physical(&mut self.canvas.draw, w, h);
         let ui = self
@@ -506,18 +503,13 @@ impl<'w> EditorWindow<'w> {
                 | Event::Wheel(..)
                 | Event::Key(27)
         ) {
-            self.editor.tooltip = None;
+            self.editor.show_tooltips = false;
         }
         match event {
             Event::Paint => {
                 let moving = self.update_flight();
                 let now = std::time::Instant::now();
-                let pending = self.editor.tick_menu(now)
-                    || self
-                        .editor
-                        .tooltip
-                        .as_ref()
-                        .is_some_and(|tip| tip.animating(now));
+                let pending = self.editor.tick_menu(now);
                 let keep = self
                     .render(window, options)
                     .map_err(|e| format!("Viewport repaint failed: {e}"))?;

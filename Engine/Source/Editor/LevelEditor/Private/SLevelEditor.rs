@@ -240,7 +240,7 @@ pub struct SLevelEditor {
     menu_origin: Option<Rect>,
     context_panel: Option<Panel>,
     submenu: Option<usize>,
-    pub tooltip: Option<slate::SToolTip<Action>>,
+    pub show_tooltips: bool,
     menu_focus: Option<Action>,
     menu_hover: Option<(Option<Action>, Action)>,
     menu_opened: Vec<(usize, Instant)>,
@@ -323,7 +323,7 @@ impl SLevelEditor {
             menu_origin: None,
             context_panel: None,
             submenu: None,
-            tooltip: None,
+            show_tooltips: true,
             menu_focus: None,
             menu_hover: None,
             menu_opened: Vec::new(),
@@ -1659,7 +1659,7 @@ impl SLevelEditor {
 
     /// Cancel pointer-driven transitions without dismissing menus or keyboard focus.
     pub fn leave_pointer(&mut self) {
-        self.tooltip = None;
+        self.show_tooltips = false;
         self.menu_hover = None;
         self.menu_pending = None;
     }
@@ -1668,11 +1668,7 @@ impl SLevelEditor {
     pub fn hover_menu(&mut self, ui: &Canvas, point: Point, dx: i32, now: Instant) {
         const MIN_LIFETIME: Duration = Duration::from_millis(500);
         const CLOBBER_TIME: Duration = Duration::from_millis(500);
-        let target = ui
-            .at(point)
-            .filter(|_| self.menu.is_none())
-            .and_then(|action| Self::viewport_tip(action).map(|text| (action, text)));
-        slate::SToolTip::update(&mut self.tooltip, target, now);
+        self.show_tooltips = true;
         let row = self.menu.and_then(|_| ui.menu_entry(point));
         let key = row.map(|(owner, command, _)| (owner, command));
         if key == self.menu_hover {
@@ -1838,7 +1834,7 @@ impl SLevelEditor {
         self.blur();
         self.actor_search.open = action == Action::OutlinerHistory && !self.actor_search.open;
         self.menu_pending = None;
-        self.tooltip = None;
+        self.show_tooltips = false;
         self.menu_hover = None;
         self.menu_focus = None;
         self.menu_opened.clear();
@@ -3478,6 +3474,10 @@ impl SLevelEditor {
             if let Some(child) = self.submenu {
                 self.paint_submenus(ui, child);
             }
+        } else if self.show_tooltips
+            && let Some(tip) = ui.icon_tip()
+        {
+            self.paint_icon_tip(ui, tip);
         }
     }
 }

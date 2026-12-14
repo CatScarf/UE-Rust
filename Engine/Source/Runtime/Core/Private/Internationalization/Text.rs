@@ -20,6 +20,18 @@ impl<'a> FText<'a> {
         !crc
     }
 
+    /// Look up a command by identity when the host supplies the localized text and no source hash.
+    pub fn by_key(namespace: &str, key: &str, fallback: &'a str) -> &'a str {
+        FTextLocalizationManager::current()
+            .and_then(|manager| {
+                manager
+                    .resources
+                    .iter()
+                    .find_map(|resource| resource.namespaces.get(namespace)?.get(key))
+            })
+            .map_or(fallback, |entry| &entry.translation)
+    }
+
     /// Resolve a stable text identity without translating dynamic user data.
     pub fn localized(namespace: &'a str, key: &'a str, source: &'a str) -> &'a str {
         let text = Self {

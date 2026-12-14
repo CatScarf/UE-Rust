@@ -96,40 +96,37 @@ fn main() -> Result<(), String> {
     thumbnail().map_err(|e| format!("Thumbnail regression: {e}"))
 }
 
-/// Check delayed single-layer opacity, DPI placement and pointer transparency.
+/// Check first-frame icon help, edge flipping and input transparency at high DPI.
 fn tooltip() -> Result<(), String> {
-    use slate_core::{FSlateLayoutTransform, Point};
-    use std::time::{Duration, Instant};
-    let start = Instant::now();
-    let time = |ms| start + Duration::from_millis(ms);
-    let mut tip = None;
-    let target = Some((1u8, "Camera\nSpeed"));
-    slate::SToolTip::update(&mut tip, target, start);
-    slate::SToolTip::update(&mut tip, target, time(100));
-    let active = tip.as_ref().ok_or("Tooltip did not start")?;
-    let mut ui = slate::SCanvas::new(200, 100, Point { x: 199, y: 99 });
+    use slate_core::{FSlateLayoutTransform, Point, Rect};
+    let mut ui = slate::SCanvas::new(260, 120, Point { x: 247, y: 105 });
     ui.transform = FSlateLayoutTransform::new(144).map_err(|e| format!("Scale tooltip: {e}"))?;
-    ui.hit(ui.draw.bounds, 1);
-    ui.draw.fill(ui.draw.bounds, 0);
-    active.paint(&mut ui, time(150));
-    assert_eq!(ui.draw.elements.len(), 1);
-    active.paint(&mut ui, time(200));
-    let (_, area, alpha) = ui.draw.overlay.ok_or("Missing half-opacity tooltip")?;
-    assert_eq!(alpha, 128);
-    assert!(area.max.x <= 200 && area.max.y < 99);
-    assert_eq!(ui.at(area.min), Some(1));
-    assert!(active.animating(time(249)));
-    assert!(!active.animating(time(250)));
-    let draw = ui.transform.physical(&mut ui.draw, 300, 150);
-    let mut renderer = slate_rhi_renderer::FSlateRHIRenderer::default();
-    let pixels = renderer
+    ui.hit(ui.draw.bounds, 0u8);
+    ui.tool(
+        Rect::new(230, 90, 260, 120),
+        slate::Icon::Move,
+        "",
+        1,
+        false,
+        false,
+    );
+    let tip = ui.icon_tip().ok_or("Missing first-frame icon")?;
+    let start = ui.draw.elements.len();
+    let panel = tip.paint(&mut ui, "Translate Mode", "Select and translate objects");
+    assert!(panel.max.x <= 260 && panel.max.y < 90);
+    assert_eq!(ui.at(panel.min), Some(0));
+    assert_eq!(ui.at(ui.pointer), Some(1));
+    assert!(
+        ui.draw.elements[start..]
+            .iter()
+            .any(|(_, e)| matches!(e, slate_core::FSlateDrawElement::Brush(..)))
+    );
+    let draw = ui.transform.physical(&mut ui.draw, 390, 180);
+    slate_rhi_renderer::FSlateRHIRenderer::default()
         .draw(&draw)
-        .map_err(|e| format!("Draw tooltip: {e}"))?;
-    let rect = ui.transform.rect(area);
-    let offset = ((rect.min.y + 3) * 300 + rect.min.x + 3) as usize * 4;
-    assert_eq!(&pixels[offset..offset + 4], &[28, 28, 28, 255]);
-    slate::SToolTip::update(&mut tip, None, time(300));
-    assert!(tip.is_none());
+        .map_err(|e| format!("Render icon legend: {e}"))?;
+    ui.hit(ui.draw.bounds, 2);
+    assert!(ui.icon_tip().is_none());
     Ok(())
 }
 

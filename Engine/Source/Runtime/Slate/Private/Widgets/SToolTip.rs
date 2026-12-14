@@ -1,108 +1,131 @@
-use crate::SCanvas;
-use slate_core::font::FSlateFontInfo;
-use slate_core::style::FStyleColors as Style;
-use slate_core::{Point, Rect};
-use std::time::{Duration, Instant};
+use crate::{FSlateTextBlockLayout, FToolBarStyle, Icon, SCanvas};
+use slate_core::{
+    Color, Rect, font::FSlateFontInfo as Font, layout::FMargin, style::FStyleColors as Style,
+};
 
+#[derive(Clone, Copy)]
 pub struct SToolTip<A> {
-    owner: A,
-    text: &'static str,
-    summoned: Instant,
+    pub icon: Icon,
+    pub owner: Option<A>,
+    pub anchor: Rect,
+    tint: Color,
+    hit_count: usize,
 }
 
-impl<A: Copy + PartialEq> SToolTip<A> {
-    const DELAY: Duration = Duration::from_millis(150);
-    const INTRO: Duration = Duration::from_millis(100);
-    const FONT: FSlateFontInfo = FSlateFontInfo {
-        points: 9,
-        ..FSlateFontInfo::NORMAL
-    };
+impl<A: Copy> SCanvas<A> {
+    /// Retain the icon and its arranged slot only for the current pointer frame.
+    pub fn hover_icon(&mut self, mut anchor: Rect, icon: Icon, tint: Color) {
+        anchor.clip(self.draw.clip);
+        if anchor.contains(self.pointer) {
+            self.hovered_icon = Some(SToolTip {
+                icon,
+                anchor,
+                owner: self.at(self.pointer),
+                tint,
+                hit_count: self.hits.len(),
+            });
+        }
+    }
 
-    /// Preserve the summon time while moving inside one widget.
-    pub fn update(active: &mut Option<Self>, target: Option<(A, &'static str)>, now: Instant) {
-        if let Some((owner, text)) = target {
-            if !active.as_ref().is_some_and(|tip| tip.owner == owner) {
-                *active = Some(Self {
-                    owner,
-                    text,
-                    summoned: now,
-                });
-            }
+    /// Discard a covered toolbar when a higher layer owns the pointer.
+    pub fn icon_tip(&self) -> Option<SToolTip<A>> {
+        self.hovered_icon.filter(|tip| {
+            !self.hits[tip.hit_count..]
+                .iter()
+                .any(|(r, _)| r.contains(self.pointer))
+        })
+    }
+}
+
+impl<A: Copy> SToolTip<A> {
+    /// Keep the panel stationary across the button and flip above bottom-edge tools.
+    fn arrange(&self, area: Rect, width: i32, height: i32, gap: i32) -> Rect {
+        let x = self.anchor.min.x.min(area.max.x - width).max(area.min.x);
+        let below = self.anchor.max.y + gap;
+        let above = self.anchor.min.y - gap - height;
+        let y = if below + height <= area.max.y {
+            below
         } else {
-            *active = None;
-        }
+            above.max(area.min.y)
+        };
+        Rect::new(
+            x,
+            y,
+            (x + width).min(area.max.x),
+            (y + height).min(area.max.y),
+        )
     }
 
-    /// Request paints only during the initial delay and transition.
-    pub fn animating(&self, now: Instant) -> bool {
-        now.duration_since(self.summoned) < Self::DELAY + Self::INTRO
-    }
-
-    /// Fit the non-interactive window next to the cursor, flipping above near the lower edge.
-    fn arrange(&self, ui: &SCanvas<A>, width: i32, height: i32, opacity: f32) -> Rect {
+    /// Draw the command legend on the first hover frame without registering any input targets.
+    pub fn paint(&self, ui: &mut SCanvas<A>, title: &str, description: &str) -> Rect {
         let area = ui.draw.bounds;
-        let slide = (1.0 - opacity).powi(3);
-        let offset = ui.transform.local(Point {
-            x: (12.0 + slide * 30.0).round() as i32,
-            y: (8.0 + slide * 5.0).round() as i32,
-        });
-        let x = (ui.pointer.x + offset.x)
-            .min(area.max.x - width)
-            .max(area.min.x);
-        let mut y = ui.pointer.y + offset.y;
-        if y + height > area.max.y {
-            y = (ui.pointer.y - offset.y - height).max(area.min.y);
-        }
-        Rect::new(x, y, x + width, y + height)
-    }
-
-    /// Paint the complete tooltip last without adding it to the hit grid.
-    pub fn paint(&self, ui: &mut SCanvas<A>, now: Instant) {
-        let elapsed = now.duration_since(self.summoned);
-        if elapsed <= Self::DELAY || ui.at(ui.pointer) != Some(self.owner) {
-            return;
-        }
-        let opacity = ((elapsed - Self::DELAY).as_secs_f32() / Self::INTRO.as_secs_f32()).min(1.0);
+        let margin = 8;
+        let radius = 4u16;
+        let gap = margin / 2;
+        let icon = FToolBarStyle::VIEWPORT_LAYOUT.icon;
+        let leading = icon + margin;
+        let available = (area.width() - leading - 2 * margin).clamp(1, 1000);
+        let mut lines = Vec::new();
         let mut width = 0;
         let mut height = 0;
-        let mut lines = Vec::new();
-        for line in self.text.lines() {
-            let (w, h, _) = ui.transform.measure(line, Self::FONT).unwrap_or((
-                line.chars().count() as i32 * 7,
-                Self::FONT.pixels() as i32,
-                0,
-            ));
-            width = width.max(w);
-            height += h;
-            lines.push((line, h));
+        for (text, font) in [(title, Font::NORMAL_BOLD), (description, Font::NORMAL)] {
+            if text.is_empty() {
+                continue;
+            }
+            let mut spacing = if lines.is_empty() { 0 } else { gap };
+            for line in FSlateTextBlockLayout::wrap(text, available, ui.transform, font) {
+                let (w, h, _) = ui.transform.measure(line, font).unwrap_or((
+                    line.chars().count() as i32 * font.pixels() as i32,
+                    font.pixels() as i32,
+                    0,
+                ));
+                width = width.max(w);
+                height += spacing;
+                lines.push((line, font, height, h));
+                height += h;
+                spacing = 0;
+            }
         }
-        let margin = 8;
-        let rect = self.arrange(ui, width + 2 * margin, height + 2 * margin, opacity);
-        if opacity < 1.0 {
-            ui.draw.overlay = Some((
-                ui.draw.elements.len(),
-                rect,
-                (opacity * 255.0).round() as u8,
-            ));
-        }
-        let saved = ui.draw.clip;
-        ui.draw.set_clip(rect);
-        ui.draw.fill(rect, Style::OUTLINE);
-        ui.draw.fill(
-            slate_core::layout::FMargin::symmetric(1, 1).inset(rect),
-            Style::DROPDOWN,
+        let panel = self.arrange(
+            area,
+            width + leading + 2 * margin,
+            height.max(icon) + 2 * margin,
+            gap,
         );
-        let x = rect.min.x + margin;
-        let mut y = rect.min.y + margin;
-        for (line, h) in lines {
+        let saved = ui.draw.clip;
+        ui.draw.set_clip(panel);
+        ui.draw.rounded(panel, Style::OUTLINE, radius);
+        ui.draw.rounded(
+            FMargin::symmetric(1, 1).inset(panel),
+            Style::PANEL,
+            radius - 1,
+        );
+        let left = panel.min.x + margin;
+        let center = panel.min.y + panel.height() / 2;
+        let badge = Rect::new(left, center - icon / 2, left + icon, center + icon / 2);
+        ui.draw.rounded(badge, Style::DROPDOWN, radius);
+        ui.brush(
+            left + icon / 2,
+            center,
+            self.icon,
+            self.tint,
+            Some(FToolBarStyle::SLIM.icon),
+        );
+        let top = panel.min.y + (panel.height() - height) / 2;
+        for (line, font, offset, h) in lines {
+            let y = top + offset;
             ui.label(
-                Rect::new(x, y, x + width, y + h),
+                Rect::new(left + leading, y, panel.max.x - margin, y + h),
                 line,
-                Self::FONT,
-                Style::FOREGROUND,
+                font,
+                if offset == 0 {
+                    0xffffff
+                } else {
+                    Style::FOREGROUND
+                },
             );
-            y += h;
         }
         ui.draw.set_clip(saved);
+        panel
     }
 }

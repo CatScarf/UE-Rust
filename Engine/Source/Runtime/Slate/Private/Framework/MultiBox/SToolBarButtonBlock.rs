@@ -150,6 +150,7 @@ impl<A: Copy> SCanvas<A> {
         } else {
             r.min.x + 14
         };
+        self.hover_icon(r, icon, tint);
         self.icon(x, center, icon, tint);
         if !title.is_empty() {
             self.label(

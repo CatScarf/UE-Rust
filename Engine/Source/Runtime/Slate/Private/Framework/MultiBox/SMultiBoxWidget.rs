@@ -517,7 +517,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
             let mut clip = rect;
             clip.clip(saved);
             ui.draw.set_clip(clip);
-            let hovered = block.action.is_some() && clip.contains(ui.pointer);
+            let hovered = clip.contains(ui.pointer);
             if let Some(toggle) = block.toggle {
                 let mut left = rect;
                 left.max.x =
@@ -534,13 +534,12 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 block.kind,
                 B::Start | B::Middle | B::EndSettings | B::ViewportSizing | B::MaximizeRestore
             );
-            if hovered
-                || matches!(block.kind, B::Warning | B::Wrap)
+            if matches!(block.kind, B::Warning | B::Wrap)
                 || grouped
                 || block.kind == B::Mode
                 || block.menu && self.style.viewport && block.kind != B::Raised
             {
-                let color = if hovered {
+                let color = if hovered && block.icon.is_none() {
                     Style::HOVER
                 } else {
                     Style::DROPDOWN
@@ -586,6 +585,9 @@ impl<A: Copy> SMultiBoxWidget<A> {
                         .rounded(background, color, if self.style.viewport { 5 } else { 4 });
                 }
             }
+            if hovered && block.icon.is_none() && !block.menu {
+                ui.draw.rounded(rect, Style::HOVER, 4);
+            }
             let fg = if block.kind == B::Warning {
                 if block.action.is_none() {
                     Style::disabled(
@@ -612,6 +614,20 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 } else {
                     fg
                 };
+                if hovered {
+                    let radius = if self.style.viewport { 5 } else { 4 };
+                    let mut button = rect;
+                    if block.menu || !block.label.is_empty() {
+                        button.max.x = (x + block.icon_width + block.padding.right).min(rect.max.x);
+                    }
+                    let fill = if block.kind == B::Warning {
+                        Style::WARNING
+                    } else {
+                        Style::HOVER
+                    };
+                    ui.draw.rounded(button, fill, radius);
+                    ui.hover_icon(rect, icon, tint);
+                }
                 ui.brush(
                     x + block.icon_width / 2,
                     center,

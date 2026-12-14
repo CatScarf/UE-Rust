@@ -146,7 +146,9 @@ impl SAssetTileItem<'_> {
                 slate_core::FSlateDrawElement::Brush(slot, brush, 0xffffff),
             ));
         }
-        if self.asset.class == "SoundWave" && (playing || frame.contains(ui.pointer)) {
+        if matches!(self.asset.class.as_str(), "SoundWave" | "SoundCue")
+            && (playing || frame.contains(ui.pointer))
+        {
             Self::sound_overlay(ui, slot, preview, playing);
         }
         if let Some(color) = self.asset_color() {

@@ -258,6 +258,12 @@ impl<'a> FPropertyTag<'a> {
                     | "Texture2D"
                     | "StaticMesh"
                     | "StaticMeshDescriptionBulkData"
+                    | "SoundCue"
+                    | "SoundNodeWavePlayer"
+                    | "SoundNodeMixer"
+                    | "SoundNodeConcatenator"
+                    | "SoundNodeDelay"
+                    | "SoundNodeModulator"
             )
     }
 

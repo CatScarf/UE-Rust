@@ -12,6 +12,7 @@ pub(super) struct FMixerSource {
     ramp: usize,
     stopping: bool,
     paused: bool,
+    delay: usize,
 }
 
 impl FMixerSource {
@@ -38,6 +39,12 @@ impl FMixerSource {
         if frame >= wave.frames() {
             return Err(format!("Start frame {frame} exceeds source"));
         }
+        if !params.delay.is_finite()
+            || params.delay < 0.
+            || params.delay * f64::from(rate) >= usize::MAX as f64
+        {
+            return Err("Invalid source scheduling delay".into());
+        }
         let base_ratio = f64::from(wave.sample_rate) * f64::from(wave.pitch) / f64::from(rate);
         let mut voice = Self {
             wave,
@@ -49,6 +56,7 @@ impl FMixerSource {
             ramp: 0,
             stopping: false,
             paused: false,
+            delay: (params.delay * f64::from(rate)).round() as usize,
         };
         voice
             .update(params.volume, params.pan, params.pitch, 0)
@@ -101,6 +109,10 @@ impl FMixerSource {
 
     /// Fade a playing source to zero and release it on the final ramp frame.
     pub(super) fn release(&mut self, frames: usize) {
+        if self.delay > 0 {
+            self.gain = [0.; 2];
+            self.delay = 0
+        }
         self.ramp = frames;
         self.target = [0.; 2];
         self.stopping = true;
@@ -112,11 +124,14 @@ impl FMixerSource {
         if self.paused {
             return (true, output.len());
         }
-        if self.wave.channels == 1 {
-            self.render::<1>(output)
+        let skip = self.delay.min(output.len());
+        self.delay -= skip;
+        let (alive, written) = if self.wave.channels == 1 {
+            self.render::<1>(&mut output[skip..])
         } else {
-            self.render::<2>(output)
-        }
+            self.render::<2>(&mut output[skip..])
+        };
+        (alive, skip + written)
     }
 
     /// Preserve phase and gain interpolation across arbitrary device callback boundaries.

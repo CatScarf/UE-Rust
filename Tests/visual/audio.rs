@@ -25,6 +25,31 @@ pub fn run() -> Result<(), String> {
         return Err(format!("Unexpected XAudio2 frame count {frames}"));
     }
     eprintln!("XAudio2 muted source={expected} drained={frames}");
+    let cue_path = path
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or("Missing engine content")?
+        .join("EditorSounds/GamePreview/StartPlayInEditor_Cue.uasset");
+    if cue_path
+        .try_exists()
+        .map_err(|e| format!("Locate PIE cue: {e}"))?
+    {
+        let data = std::fs::read(&cue_path).map_err(|e| format!("Read PIE cue: {e}"))?;
+        let cue = ue_engine::sound_cue::USoundCue::read(
+            &data,
+            &|name| ue_core::paths::FPaths::engine_asset(&path, name),
+            0,
+        )
+        .map_err(|e| format!("PIE sound: {e}"))?;
+        let stream =
+            FAudioMixerStream::play_cue(&cue, 0.).map_err(|e| format!("Start PIE cue: {e}"))?;
+        let count = stream.wait().map_err(|e| format!("Finish PIE cue: {e}"))?;
+        if (count as f64 - cue.duration * 48000.).abs() > 1.01 {
+            return Err(format!("PIE cue frames {count}"));
+        }
+        eprintln!("XAudio2 PIE cue frames={count}");
+        overlay(&cue_path).map_err(|e| format!("Cue overlay: {e}"))?;
+    }
     overlay(&path).map_err(|e| format!("Content browser sound button: {e}"))
 }
 
@@ -58,7 +83,8 @@ fn overlay(path: &std::path::Path) -> Result<(), String> {
         return Err("Sound preview lost hit priority".into());
     }
     eprintln!(
-        "SoundWave hover={}x{} selection preserved",
+        "{} hover={}x{} selection preserved",
+        editor.assets()[0].class,
         button.width(),
         button.height()
     );

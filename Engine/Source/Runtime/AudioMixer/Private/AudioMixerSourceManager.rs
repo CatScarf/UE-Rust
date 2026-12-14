@@ -15,6 +15,7 @@ pub struct FPlaybackParameters {
     pub pitch: f32,
     pub looping: Option<bool>,
     pub start_time: f64,
+    pub delay: f64,
 }
 
 impl Default for FPlaybackParameters {
@@ -26,6 +27,7 @@ impl Default for FPlaybackParameters {
             pitch: 1.,
             looping: None,
             start_time: 0.,
+            delay: 0.,
         }
     }
 }
@@ -71,6 +73,39 @@ impl FMixerSourceManager {
         let id = FSourceId(self.serial);
         self.sources.insert(id, source);
         Ok(id)
+    }
+
+    /// Roll back allocation if any connected wave fails to join the mix.
+    pub fn play_cue(
+        &mut self,
+        cue: &ue_engine::sound_cue::USoundCue,
+    ) -> Result<Vec<FSourceId>, String> {
+        if cue.instances.is_empty() || cue.instances.len() > self.limit - self.sources.len() {
+            return Err(format!(
+                "Cannot allocate {} cue voices",
+                cue.instances.len()
+            ));
+        }
+        let mut handles = Vec::with_capacity(cue.instances.len());
+        for instance in &cue.instances {
+            let params = FPlaybackParameters {
+                volume: instance.volume,
+                pitch: instance.pitch,
+                looping: Some(instance.looping),
+                delay: instance.start,
+                ..Default::default()
+            };
+            match self.play(instance.wave.clone(), params) {
+                Ok(id) => handles.push(id),
+                Err(e) => {
+                    for id in handles {
+                        self.sources.remove(&id);
+                    }
+                    return Err(format!("Create cue voice: {e}"));
+                }
+            }
+        }
+        Ok(handles)
     }
 
     /// Ramp volume, pan and pitch to new values over a device-frame interval.

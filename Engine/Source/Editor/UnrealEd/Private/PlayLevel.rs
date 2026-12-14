@@ -50,6 +50,7 @@ impl FPlaySession<'_, '_> {
             .last
             .replace(now)
             .map_or(0., |t| now.duration_since(t).as_secs_f64());
+        editor.editor.tick_audio();
         let state = editor.editor.play_state;
         let flying =
             editor.editor.simulating && editor.editor.fly(editor.canvas.draw.bounds, dt as f32);
@@ -312,7 +313,7 @@ impl EditorWindow<'_> {
         };
         self.end_navigation()
             .map_err(|e| format!("Enter PIE: {e}"))?;
-        self.editor.play_state = State::Playing;
+        self.editor.begin_play_session();
         self.editor.show_tooltips = false;
         app.window
             .invalidate()

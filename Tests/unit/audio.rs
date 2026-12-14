@@ -42,7 +42,7 @@ pub fn run() -> Result<(), String> {
     assert_eq!(mixer.active(), 0);
     mixer
         .play(
-            wave,
+            wave.clone(),
             FPlaybackParameters {
                 pitch: 2.,
                 ..Default::default()
@@ -51,6 +51,24 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("One shot: {e}"))?;
     mixer.mix(&mut block);
     assert_eq!(block, [[0., 0.5], [0.5, -0.5], [0.; 2]]);
+    assert_eq!(mixer.active(), 0);
+    let cue = ue_engine::sound_cue::USoundCue {
+        instances: vec![ue_engine::sound_cue::FWaveInstance {
+            wave,
+            volume: 0.5,
+            pitch: 2.,
+            start: 4. / 48000.,
+            looping: false,
+        }],
+        duration: 6. / 48000.,
+    };
+    mixer
+        .play_cue(&cue)
+        .map_err(|e| format!("Schedule cue: {e}"))?;
+    assert_eq!(mixer.mix(&mut block), 3);
+    assert_eq!(block, [[0.; 2]; 3]);
+    assert_eq!(mixer.mix(&mut block), 3);
+    assert_eq!(block, [[0.; 2], [0., 0.25], [0.25, -0.25]]);
     assert_eq!(mixer.active(), 0);
     Ok(())
 }

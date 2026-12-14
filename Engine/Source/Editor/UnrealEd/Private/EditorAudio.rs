@@ -1,30 +1,111 @@
 use audio_mixer_xaudio2::FAudioMixerStream;
-use std::sync::Arc;
-use ue_engine::sound_wave::USoundWave;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use ue_engine::{sound_cue::USoundCue, sound_wave::USoundWave};
 
-#[derive(Default)]
 pub(super) struct FPreviewAudioComponent {
-    active: Option<(usize, FAudioMixerStream)>,
+    active: Option<(Option<usize>, FAudioMixerStream)>,
+    enabled: bool,
+    volume: f32,
+    cues: BTreeMap<String, USoundCue>,
+    play_order: u32,
+}
+
+impl Default for FPreviewAudioComponent {
+    /// Start an editor session with an empty set of lazily loaded notifications.
+    fn default() -> Self {
+        Self {
+            active: None,
+            enabled: true,
+            volume: 1.,
+            cues: BTreeMap::new(),
+            play_order: 0,
+        }
+    }
 }
 
 impl FPreviewAudioComponent {
-    /// Resolve the currently previewed tile without touching the audio device from Slate.
-    pub(super) fn playing(&self) -> Option<usize> {
-        self.active.as_ref().map(|(index, _)| *index)
+    /// Apply each editor preference layer in installation, project and user order.
+    pub(super) fn configure(&mut self, file: &ue_core::config::FConfigFile) -> Result<(), String> {
+        const SECTION: &str = "/Script/UnrealEd.LevelEditorMiscSettings";
+        if let Some(enabled) = file.get_bool(SECTION, "bEnableEditorSounds") {
+            self.enabled = enabled
+        }
+        if let Some(value) = file.repeated(SECTION, "EditorVolumeLevel").last() {
+            let level = value
+                .parse::<f32>()
+                .map_err(|e| format!("EditorVolumeLevel {value}: {e}"))?;
+            if !level.is_finite() {
+                return Err("Nonfinite preview volume".into());
+            }
+            self.volume = level.clamp(0., 1.);
+        }
+        Ok(())
     }
 
-    /// Stop a previous source before activating the next content browser sound.
-    pub(super) fn toggle(&mut self, index: usize, path: &std::path::Path) -> Result<(), String> {
+    /// Resolve the current content tile separately from editor notifications.
+    pub(super) fn playing(&self) -> Option<usize> {
+        self.active.as_ref().and_then(|(index, _)| *index)
+    }
+
+    /// Reuse installed editor cues across play, simulation and possession transitions.
+    pub(super) fn notify(
+        &mut self,
+        event: &str,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<(), String> {
+        if !self.enabled || self.volume == 0. {
+            return Ok(());
+        }
+        if !self.cues.contains_key(event) {
+            let package = format!("/Engine/EditorSounds/GamePreview/{event}_Cue");
+            let Some(file) = resolve(&package).map_err(|e| format!("Find {package}: {e}"))? else {
+                return Ok(());
+            };
+            let bytes =
+                std::fs::read(&file).map_err(|e| format!("Read {}: {e}", file.display()))?;
+            let cue = USoundCue::read(&bytes, &resolve, self.play_order)
+                .map_err(|e| format!("Decode {event}: {e}"))?;
+            self.cues.insert(event.to_owned(), cue);
+        }
+        self.stop()
+            .map_err(|e| format!("End previous notification: {e}"))?;
+        let cue = self.cues.get(event).ok_or("Missing cached notification")?;
+        let stream = FAudioMixerStream::play_cue(cue, self.volume)
+            .map_err(|e| format!("Preview {event}: {e}"))?;
+        self.active = Some((None, stream));
+        Ok(())
+    }
+
+    /// Toggle a wave or connected sound cue without opening an asset editor.
+    pub(super) fn toggle(
+        &mut self,
+        index: usize,
+        path: &Path,
+        is_cue: bool,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<(), String> {
         let playing = self.playing() == Some(index);
         self.stop().map_err(|e| format!("Replace preview: {e}"))?;
         if playing {
             return Ok(());
         }
+        self.play_order = self.play_order.wrapping_add(1);
         let bytes = std::fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
-        let wave = USoundWave::read(&bytes).map_err(|e| format!("Load {}: {e}", path.display()))?;
-        let stream = FAudioMixerStream::play(Arc::new(wave), Default::default(), 1.)
-            .map_err(|e| format!("Play {}: {e}", path.display()))?;
-        self.active = Some((index, stream));
+        let stream = if is_cue {
+            let cue = USoundCue::read(&bytes, &resolve, self.play_order)
+                .map_err(|e| format!("Load cue {}: {e}", path.display()))?;
+            FAudioMixerStream::play_cue(&cue, self.volume)
+        } else {
+            let wave =
+                USoundWave::read(&bytes).map_err(|e| format!("Load {}: {e}", path.display()))?;
+            FAudioMixerStream::play(Arc::new(wave), Default::default(), self.volume)
+        }
+        .map_err(|e| format!("Play {}: {e}", path.display()))?;
+        self.active = Some((Some(index), stream));
         Ok(())
     }
 

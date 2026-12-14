@@ -522,6 +522,9 @@ impl SLevelEditor {
         );
         self.home.load(path, &layers);
         for file in &layers {
+            self.sound
+                .configure(file)
+                .map_err(|e| format!("Editor sound settings: {e}"))?;
             if let Some(prefix) = file
                 .values("LevelEditor", "ProjectNameWatermarkPrefix")
                 .last()
@@ -613,6 +616,7 @@ impl SLevelEditor {
         if let Err(e) = self.sound.stop() {
             self.error = Some(format!("Close project audio: {e}"))
         }
+        self.sound = Default::default();
         self.mounts = None;
         self.default_surface = None;
         self.status_bar.content_open = false;
@@ -711,6 +715,26 @@ impl SLevelEditor {
         editor
             .mesh_preview(canvas.transform.rect(rect))
             .map_err(|e| format!("Level mesh viewport: {e}"))
+    }
+
+    /// Start the play session only after the world and player have finished initialization.
+    pub fn begin_play_session(&mut self) {
+        self.play_state = EPlaySessionState::Playing;
+        self.play_notification(if self.simulating {
+            "StartSimulate"
+        } else {
+            "StartPlayInEditor"
+        });
+    }
+
+    /// Keep editor sound failures independent of the state transition being announced.
+    fn play_notification(&mut self, event: &str) {
+        let Some(mounts) = self.mounts.as_ref() else {
+            return;
+        };
+        if let Err(error) = self.sound.notify(event, |package| mounts.resolve(package)) {
+            tracing::warn!(%event,%error,"Editor notification unavailable");
+        }
     }
 
     /// Poll preview completion without closing the editor on a missing audio endpoint.
@@ -2625,16 +2649,21 @@ impl SLevelEditor {
                 }
             }
             Action::PreviewSound(i) => {
-                let Some(path) = self
+                let Some((path, cue)) = self
                     .assets()
                     .get(i)
-                    .filter(|a| a.class == "SoundWave")
-                    .map(|a| a.path.clone())
+                    .filter(|a| matches!(a.class.as_str(), "SoundWave" | "SoundCue"))
+                    .map(|a| (a.path.clone(), a.class == "SoundCue"))
                 else {
                     self.error = Some(format!("Invalid sound asset {i}"));
                     return;
                 };
-                if let Err(e) = self.sound.toggle(i, &path) {
+                if let Err(e) = self.sound.toggle(i, &path, cue, |package| {
+                    let mounts = self.mounts.as_ref().ok_or("No project sound mounts")?;
+                    mounts
+                        .resolve(package)
+                        .map_err(|e| format!("Resolve {package}: {e}"))
+                }) {
                     self.error = Some(format!("Preview sound: {e}"))
                 }
             }
@@ -3058,6 +3087,11 @@ impl SLevelEditor {
                 if self.play_state.active() {
                     self.stop_flight();
                     self.simulating = !self.simulating;
+                    self.play_notification(if self.simulating {
+                        "EjectFromPlayer"
+                    } else {
+                        "PossessPlayer"
+                    });
                     if self.simulating {
                         self.enter_simulation()
                     }
@@ -3079,6 +3113,13 @@ impl SLevelEditor {
                 }
             }
             Action::StopPlaySession => {
+                if self.play_state.active() {
+                    self.play_notification(if self.simulating {
+                        "EndSimulate"
+                    } else {
+                        "EndPlayInEditor"
+                    });
+                }
                 self.play_state = EPlaySessionState::Idle;
                 self.play_camera = None;
                 self.simulating = false;

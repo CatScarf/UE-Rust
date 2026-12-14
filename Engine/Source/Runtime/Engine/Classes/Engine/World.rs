@@ -46,6 +46,8 @@ pub mod skeletal_mesh_model;
 pub mod skeleton;
 #[path = "../../Private/SkinnedMeshCPUSkinning.rs"]
 pub mod skinned_mesh_cpu_skinning;
+#[path = "../../Private/SoundCue.rs"]
+pub mod sound_cue;
 #[path = "../../Private/SoundWave.rs"]
 pub mod sound_wave;
 #[path = "../../Private/GameFramework/SpringArmComponent.rs"]

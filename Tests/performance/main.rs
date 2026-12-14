@@ -5,6 +5,7 @@ mod niagara;
 mod persona;
 mod rig_vm;
 mod skinning;
+mod sound_cue;
 mod third_person;
 mod wireframe;
 use renderer::{FRenderTimings, FSceneRenderer};
@@ -39,6 +40,7 @@ fn compare_reference(median: Duration) -> Result<(), String> {
 
 /// Measure camera motion without DXC, pipeline initialization, presentation wait or image readback.
 fn main() -> Result<(), String> {
+    let start = std::time::Instant::now();
     let size = (1920, 1080);
     slate_core::font::FCompositeFont::initialize()
         .map_err(|e| format!("Load benchmark fonts: {e}"))?;
@@ -56,6 +58,7 @@ fn main() -> Result<(), String> {
             .toggle_mesh(ue_engine::mesh::EMeshView::Source)
             .map_err(|e| format!("Load source meshes: {e}"))?;
         if let Some(engine) = std::env::var_os("UE_ENGINE_DIR") {
+            sound_cue::run(std::path::Path::new(&engine)).map_err(|e| format!("SoundCue: {e}"))?;
             audio::run(std::path::Path::new(&engine)).map_err(|e| format!("SoundWave: {e}"))?;
             niagara::run(std::path::Path::new(&engine)).map_err(|e| format!("Niagara: {e}"))?;
             let defaults = PathBuf::from(engine).join("Config/Layouts/DefaultLayout.ini");
@@ -77,6 +80,7 @@ fn main() -> Result<(), String> {
     view.center = view.center.map(|x| x * transform.scale());
     view.focal *= transform.scale();
     let mut slate = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let loaded = std::time::Instant::now();
     let mut shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Load shader map: {e}"))?;
     if let Some(path) = &project {
@@ -84,6 +88,7 @@ fn main() -> Result<(), String> {
         rig_vm::run(path).map_err(|e| format!("RigVM: {e}"))?;
         movement::run(&editor.world, path).map_err(|e| format!("Movement benchmark: {e}"))?;
     }
+    let simulated = std::time::Instant::now();
     let material = FSceneRenderer::primary_material(&editor.world)
         .map_err(|e| format!("Select scene shader: {e}"))?
         .map(|(shader, _)| shader);
@@ -100,6 +105,7 @@ fn main() -> Result<(), String> {
         view.primary_extent(),
         editor.world.actors.len()
     );
+    let ready = std::time::Instant::now();
     let mut renderer = FSceneRenderer::new(Box::new(backend)).with_material(material);
     renderer.backend.set_gpu_timing(true);
     let bounds = slate_core::Rect::new(0, 0, width, height);
@@ -212,10 +218,19 @@ fn main() -> Result<(), String> {
         "GPU median={median:?} range={:?}..{:?} wireframe_cpu_gpu={wire:?}",
         samples[0], samples[4]
     );
+    let rendered = std::time::Instant::now();
     if project.is_some() {
         editor.wireframe_supported = renderer.backend.supports_texture_preview();
         persona::run(&mut editor, width, height, &mut renderer, &mut slate)
             .map_err(|e| format!("Persona preview: {e}"))?
     }
+    eprintln!(
+        "Phases assets={:?} shaders_and_game={:?} device={:?} viewport={:?} persona={:?}",
+        loaded - start,
+        simulated - loaded,
+        ready - simulated,
+        rendered - ready,
+        rendered.elapsed()
+    );
     compare_reference(median).map_err(|e| format!("Performance comparison: {e}"))
 }

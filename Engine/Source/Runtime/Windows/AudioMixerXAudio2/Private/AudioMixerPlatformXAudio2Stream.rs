@@ -19,6 +19,26 @@ impl FAudioMixerStream {
         params: FPlaybackParameters,
         volume: f32,
     ) -> Result<Self, String> {
+        let mut mixer =
+            FMixerSourceManager::new(RATE, 1).map_err(|e| format!("Initialize mixer: {e}"))?;
+        mixer
+            .play(wave, params)
+            .map_err(|e| format!("Prepare preview: {e}"))?;
+        Self::start(mixer, volume).map_err(|e| format!("Start wave: {e}"))
+    }
+
+    /// Admit a complete cue to one shared sample clock and platform voice.
+    pub fn play_cue(cue: &ue_engine::sound_cue::USoundCue, volume: f32) -> Result<Self, String> {
+        let mut mixer = FMixerSourceManager::new(RATE, cue.instances.len())
+            .map_err(|e| format!("Cue mixer: {e}"))?;
+        mixer
+            .play_cue(cue)
+            .map_err(|e| format!("Prepare sound cue: {e}"))?;
+        Self::start(mixer, volume).map_err(|e| format!("Start cue: {e}"))
+    }
+
+    /// Hand off a ready-to-mix source set to the platform thread.
+    fn start(mixer: FMixerSourceManager, volume: f32) -> Result<Self, String> {
         if !(0. ..=1.).contains(&volume) {
             return Err(format!("Invalid output level {volume}"));
         }
@@ -26,7 +46,7 @@ impl FAudioMixerStream {
         let worker = thread::Builder::new()
             .name("AudioMixerRenderThread".into())
             .spawn(move || {
-                Self::render(wave, params, volume, receiver)
+                Self::render(mixer, volume, receiver)
                     .map_err(|e| format!("Audio render thread: {e}"))
             })
             .map_err(|e| format!("Start audio worker: {e}"))?;
@@ -38,16 +58,10 @@ impl FAudioMixerStream {
 
     /// Fill reclaimed buffers on the device clock and drain the last block before returning.
     fn render(
-        wave: Arc<USoundWave>,
-        params: FPlaybackParameters,
+        mut mixer: FMixerSourceManager,
         volume: f32,
         cancel: mpsc::Receiver<()>,
     ) -> Result<u64, String> {
-        let mut mixer =
-            FMixerSourceManager::new(RATE, 1).map_err(|e| format!("Initialize mixer: {e}"))?;
-        mixer
-            .play(wave, params)
-            .map_err(|e| format!("Prepare preview: {e}"))?;
         let mut device =
             FMixerPlatformXAudio2::open(volume).map_err(|e| format!("Audio device: {e}"))?;
         let interval = Duration::from_secs_f64(BLOCK as f64 / f64::from(RATE) * 0.5);

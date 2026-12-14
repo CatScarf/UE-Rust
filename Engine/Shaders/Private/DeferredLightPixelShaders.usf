@@ -1,5 +1,5 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=4,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12))"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=4,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=2))"
 StructuredBuffer<uint2> ReflectionSceneColor:register(t10);
 Texture2D<float> SceneDepthTexture:register(t9);
 cbuffer DepthConversion:register(b4){float NearClip;};
@@ -21,6 +21,7 @@ Texture2D<float> EditorPrimitivesDepth : register(t8);
 Texture2D<float4> Translucency : register(t7);
 Texture2D<float4> GBufferA : register(t3);
 Texture2D<float4> GBufferB : register(t4);
+Texture2D<float4> GBufferD : register(t13);
 Texture2D<float4> GBufferC : register(t5);
 Texture2D<float4> SceneEmission : register(t6);
 
@@ -32,6 +33,8 @@ struct FDeferredSurface
     float3 normal;
     float3 base;
     float3 emission;
+    float4 transmission;
+    bool subsurface;
     float roughness;
     float metallic;
     float specular;
@@ -54,6 +57,13 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
     surface.metallic=parameters.x;
     surface.specular=parameters.y;
     surface.roughness=parameters.z;
+    surface.subsurface=round(parameters.w*255)==2;
+    surface.transmission=0;
+    if(surface.subsurface)
+    {
+        float4 customData=GBufferD.Load(at);
+        surface.transmission=float4(customData.rgb*customData.rgb,customData.a);
+    }
     if((uint)Scene[3].w==5)
     {
         surface.base=pow(0.72,2.2).xxx;
@@ -62,6 +72,7 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
         surface.specular=0.5;
         surface.occlusion=1;
         surface.emission=0;
+        surface.subsurface=false;
     }
     return surface;
 }
@@ -83,6 +94,17 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
     return lighting*s.occlusion;
 }
 
+// Integrate the wrapped diffuse and forward scattering lobes for visible incident light.
+float3 DeferredTransmission(FDeferredSurface s,float3 v,float3 l)
+{
+    float coverage=s.transmission.a;
+    float incident=saturate((2*dot(l,s.normal)+1)/3);
+    float wrap=(5.0/3.0)*incident*sqrt(incident);
+    float diffuse=s.occlusion*lerp(1,wrap,coverage)/(2*3.14159265);
+    float forward=pow(saturate(-dot(v,l)),12)*lerp(3,0.1,coverage);
+    return s.transmission.rgb*(diffuse+forward*(1-diffuse));
+}
+
 // Reuse the primary tile and receiver masks for direct directional and local shadows.
 float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,uint first,uint primary,uint4 bins)
 {
@@ -94,7 +116,8 @@ float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,ui
     [loop] for(uint k=lights;k<first;k+=(k<localStart?2:4))
     {
         FIncidentLight incident=IncidentLight(k,lights,localStart,count,s.primitive,s.position);
-        if(dot(incident.direction,s.normal)<=0 || !any(incident.energy>0))continue;
+        bool front=dot(incident.direction,s.normal)>0;
+        if((!front && !s.subsurface) || !any(incident.energy>0))continue;
         uint slot=(k-lights)/2;
         uint shadow=end+1+(bins.y+slot*count+s.primitive)*bins.z;
         uint tileMask=primary+(bins.y+directional*count+slot*bins.y)*bins.z;
@@ -107,7 +130,8 @@ float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,ui
             incident.energy*=ProjectedShadowVisibility(k,s.position,s.normal);
         }
         else if(LightBlocked(incident,s.position,s.normal,first,count,hit,shadow,tileMask,bins.z))continue;
-        total+=DirectSurface(s.normal,v,incident.direction,s.base,s.roughness,s.metallic,s.specular)*incident.energy;
+        if(s.subsurface)total+=incident.energy*DeferredTransmission(s,v,incident.direction);
+        if(front)total+=DirectSurface(s.normal,v,incident.direction,s.base,s.roughness,s.metallic,s.specular)*incident.energy;
     }
     return total;
 }

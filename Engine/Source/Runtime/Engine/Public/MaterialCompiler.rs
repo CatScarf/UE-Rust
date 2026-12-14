@@ -57,6 +57,7 @@ pub struct FMaterialProgram {
     pub specular_output: Option<Register>,
     pub normal_output: Option<Register>,
     pub emissive_output: Option<Register>,
+    pub subsurface_output: Option<Register>,
     pub blend: EBlendMode,
     pub opacity_output: Option<Register>,
     pub refraction_output: Option<Register>,
@@ -159,6 +160,7 @@ pub struct FMaterialShader {
     specular: Option<Register>,
     normal: Option<Register>,
     emissive: Option<Register>,
+    subsurface: Option<Register>,
     opacity: Option<Register>,
     refraction: Option<Register>,
     occlusion: Option<Register>,
@@ -205,6 +207,7 @@ impl FMaterialShader {
             specular: program.specular_output,
             normal: program.normal_output,
             emissive: program.emissive_output,
+            subsurface: program.subsurface_output,
             opacity: program.opacity_output,
             refraction: program.refraction_output,
             occlusion: program.ambient_occlusion,
@@ -541,6 +544,14 @@ impl<'a> FMaterialCompiler<'a> {
             args: BTreeMap::new(),
         };
         let mut color = None;
+        let subsurface =
+            Self::uses_subsurface(&scope).map_err(|e| format!("Shading model: {e}"))?;
+        if subsurface {
+            let default = compiler
+                .push(0, [1.; 3])
+                .map_err(|e| format!("Subsurface default: {e}"))?;
+            compiler.program.subsurface_output = Some(default);
+        }
         if fields
             .iter()
             .any(|t| t.name == "bUseMaterialAttributes" && t.flags & 16 != 0)
@@ -563,6 +574,19 @@ impl<'a> FMaterialCompiler<'a> {
                 .optical_input(&scope, &field)
                 .map_err(|e| format!("Material optics: {e}"))?
             {
+                continue;
+            }
+            if key == "SubsurfaceColor" && subsurface {
+                let pin = Pin::from_package(package, field.data, Some(true))
+                    .map_err(|e| format!("Subsurface pin: {e}"))?;
+                if pin.expression != 0 || pin.constant.is_some() {
+                    let index = match pin.constant {
+                        Some(Value::Vector([r, g, b, _])) => compiler.push(0, [r, g, b]),
+                        _ => compiler.emit(&scope, pin, 0),
+                    }
+                    .map_err(|e| format!("Subsurface expression: {e}"))?;
+                    compiler.program.subsurface_output = Some(index);
+                }
                 continue;
             }
             if key == "EmissiveColor" {
@@ -776,6 +800,7 @@ impl<'a> FMaterialCompiler<'a> {
             self.program.specular_output,
             self.program.normal_output,
             self.program.emissive_output,
+            self.program.subsurface_output,
             self.program.opacity_output,
             self.program.refraction_output,
             self.program.ambient_occlusion,
@@ -843,6 +868,7 @@ impl<'a> FMaterialCompiler<'a> {
         self.program.opacity_output = self.program.opacity_output.map(|r| registers[r]);
         self.program.refraction_output = self.program.refraction_output.map(|r| registers[r]);
         self.program.emissive_output = self.program.emissive_output.map(|r| registers[r]);
+        self.program.subsurface_output = self.program.subsurface_output.map(|r| registers[r]);
         self.program.normal_output = self.program.normal_output.map(|r| registers[r]);
         self.program.color = registers[self.program.color];
         self.program.roughness_output = self.program.roughness_output.map(|r| registers[r]);

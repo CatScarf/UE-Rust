@@ -48,6 +48,7 @@ impl FHLSLMaterialTranslator {
                     program.normal_output,
                     program.ambient_occlusion,
                     program.emissive_output,
+                    program.subsurface_output,
                     program.roughness_output,
                     program.metallic_output,
                     program.specular_output,
@@ -233,7 +234,12 @@ impl FHLSLMaterialTranslator {
                 code.push_str(&format!("PixelMaterialInputs.{field}={expression};\n"));
             }
             let target = usize::from(attachment == 3);
-            code.push_str(&format!("Out.MRT[{target}]=float4(GetMaterialMetallic(PixelMaterialInputs), GetMaterialSpecular(PixelMaterialInputs), GetMaterialRoughness(PixelMaterialInputs),1.0/255.0);\n"));
+            let model = if program.subsurface_output.is_some() {
+                2
+            } else {
+                1
+            };
+            code.push_str(&format!("Out.MRT[{target}]=float4(GetMaterialMetallic(PixelMaterialInputs), GetMaterialSpecular(PixelMaterialInputs), GetMaterialRoughness(PixelMaterialInputs),{model}.0/255.0);\n"));
         }
         if matches!(attachment, 2 | 3) {
             let target = if attachment == 3 { 2 } else { 0 };
@@ -247,6 +253,16 @@ impl FHLSLMaterialTranslator {
                 .emissive_output
                 .map_or_else(|| "float3(0,0,0)".into(), |r| format!("r{r}"));
             code.push_str(&format!("Out.MRT[3]=float4({emissive},1);\n"));
+            if let Some(scatter) = program.subsurface_output {
+                let opacity = program
+                    .opacity_output
+                    .map_or_else(|| "1.0".into(), |i| format!("saturate(r{i}.x)"));
+                code.push_str(&format!(
+                    "Out.MRT[4]=float4(sqrt(saturate(r{scatter})),{opacity});\n"
+                ));
+            } else {
+                code.push_str("Out.MRT[4]=0;\n")
+            }
         }
         Ok(Some(result))
     }

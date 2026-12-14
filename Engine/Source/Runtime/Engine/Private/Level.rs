@@ -11,6 +11,7 @@ pub(crate) type FDynamicSlots = BTreeMap<String, BTreeMap<usize, i32>>;
 #[derive(Default)]
 pub struct ULevel {
     pub(crate) dynamic_materials: BTreeMap<usize, FDynamicSlots>,
+    pub splines: BTreeMap<i32, crate::spline_component::USplineComponent>,
     pub actor_exports: Vec<i32>,
     pub attached: BTreeMap<usize, Vec<crate::instanced_static_mesh::FLevelMeshComponent>>,
     pub text: BTreeMap<usize, Vec<crate::text_render::UTextRenderComponent>>,
@@ -159,7 +160,43 @@ impl ULevel {
                 }
                 continue;
             }
-            if !matches!(kind, "StaticMeshComponent" | "InstancedStaticMeshComponent") {
+            if kind == "SplineComponent" {
+                let root = components[owner].index;
+                let index = (j + 1) as i32;
+                let fields = FPropertyTag::read(bytes, &package, item)
+                    .map_err(|e| format!("Spline {}: {e}", item.name))?;
+                if let Some(tag) = fields.iter().find(|t| t.name == "SplineCurves") {
+                    let spline = (|| -> Result<_, String> {
+                        let curves = crate::spline_component::FSplineCurves::read(&package, tag)
+                            .map_err(|e| format!("Spline curves: {e}"))?;
+                        let actor = result.transforms[owner];
+                        let transform = if index == root {
+                            actor
+                        } else {
+                            let relative =
+                                crate::instanced_static_mesh::FLevelMeshComponent::attachment(
+                                    bytes, &package, item, root, actor, &fields,
+                                )
+                                .map_err(|e| format!("Spline attachment: {e}"))?;
+                            actor.child(relative, [false; 3])
+                        };
+                        Ok(crate::spline_component::USplineComponent { curves, transform })
+                    })();
+                    match spline {
+                        Ok(value) => {
+                            persistent.splines.insert(index, value);
+                        }
+                        Err(e) => persistent
+                            .component_errors
+                            .push(format!("{}.{}: {e}", result.actors[owner].label, item.name)),
+                    }
+                }
+                continue;
+            }
+            if !matches!(
+                kind,
+                "StaticMeshComponent" | "InstancedStaticMeshComponent" | "SplineMeshComponent"
+            ) {
                 continue;
             }
             let root = components[owner].index;

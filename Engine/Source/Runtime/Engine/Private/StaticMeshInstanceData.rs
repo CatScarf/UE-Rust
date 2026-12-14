@@ -14,6 +14,7 @@ type FResolvedMesh = (
     String,
     Vec<Option<String>>,
     crate::body_instance::FBodyInstance,
+    Option<Box<crate::spline_mesh_component::USplineMeshComponent>>,
 );
 impl FComponentTemplates {
     /// Apply text component archetypes from the generated class up to its native parent.
@@ -60,6 +61,7 @@ impl FComponentTemplates {
         resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Option<FResolvedMesh>, String> {
         let mut template = None;
+        let mut spline = component.spline.clone();
         if let Some(class) = &component.blueprint {
             let mut visited = std::collections::BTreeSet::new();
             let mut class = class.clone();
@@ -79,6 +81,11 @@ impl FComponentTemplates {
                         if let Some(item) = table.mesh_template(&component.name) {
                             if item.is_none() && component.mesh.is_none() {
                                 return Ok(None);
+                            }
+                            if let Some(s) = spline.as_mut()
+                                && let Some(base) = table.splines.get(&component.name)
+                            {
+                                s.inherit(base)
                             }
                             template = item.clone();
                             break;
@@ -119,7 +126,7 @@ impl FComponentTemplates {
         if let Some(template) = &template {
             body.inherit(&template.body)
         }
-        Ok(Some((path.clone(), overrides, body)))
+        Ok(Some((path.clone(), overrides, body, spline)))
     }
 }
 

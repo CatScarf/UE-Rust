@@ -65,6 +65,27 @@ impl FMaterialProgram {
 }
 
 impl FMaterialCompiler<'_> {
+    /// Resolve the shading model on the material owner independently of editor-only graph data.
+    pub(super) fn uses_subsurface(scope: &Scope<'_>) -> Result<bool, String> {
+        let asset = scope
+            .package
+            .exports
+            .iter()
+            .find(|e| e.asset)
+            .ok_or("Missing material owner")?;
+        let tags = Tag::read(scope.bytes, scope.package, asset)
+            .map_err(|e| format!("Material settings: {e}"))?;
+        let Some(tag) = tags.iter().find(|t| t.name == "ShadingModel") else {
+            return Ok(false);
+        };
+        let name = scope
+            .package
+            .names
+            .resolve(&mut FArchive::new(tag.data))
+            .map_err(|e| format!("Shading model name: {e}"))?;
+        Ok(name.ends_with("MSM_Subsurface"))
+    }
+
     /// Connect only the optical properties consumed by the selected blend policy.
     pub(super) fn optical_input(
         &mut self,
@@ -73,6 +94,7 @@ impl FMaterialCompiler<'_> {
     ) -> Result<bool, String> {
         let key = field.name.as_str();
         match (self.program.blend, key) {
+            (EBlendMode::Opaque, "Opacity") if self.program.subsurface_output.is_some() => {}
             (_, "AmbientOcclusion")
             | (EBlendMode::Masked { .. }, "OpacityMask")
             | (EBlendMode::Additive | EBlendMode::Translucent, "Opacity" | "Refraction") => {}

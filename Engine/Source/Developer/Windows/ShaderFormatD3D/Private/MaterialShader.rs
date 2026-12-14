@@ -265,6 +265,7 @@ impl FMaterialShaderCompiler {
                 "-DPIXELSHADEROUTPUT_MRT1=1",
                 "-DPIXELSHADEROUTPUT_MRT2=1",
                 "-DPIXELSHADEROUTPUT_MRT3=1",
+                "-DPIXELSHADEROUTPUT_MRT4=1",
             ]);
         }
         args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);

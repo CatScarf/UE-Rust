@@ -10,6 +10,7 @@ pub struct FLevelMeshComponent {
     pub name: String,
     pub(crate) export: i32,
     pub(crate) instanced: bool,
+    pub(crate) spline: Option<Box<crate::spline_mesh_component::USplineMeshComponent>>,
     pub(crate) body: crate::body_instance::FBodyInstance,
     pub blueprint: Option<String>,
     pub mesh: Option<String>,
@@ -100,6 +101,14 @@ impl FLevelMeshComponent {
             name: item.name.clone(),
             export: index,
             instanced: class == "InstancedStaticMeshComponent",
+            spline: if class == "SplineMeshComponent" {
+                Some(Box::new(
+                    crate::spline_mesh_component::USplineMeshComponent::read(package, &fields)
+                        .map_err(|e| format!("Spline instance: {e}"))?,
+                ))
+            } else {
+                None
+            },
             body: crate::body_instance::FBodyInstance::read(package, &fields)
                 .map_err(|e| format!("Mesh collision: {e}"))?,
             blueprint,
@@ -284,6 +293,8 @@ pub(crate) struct FBlueprintTemplates {
     pub text:
         std::collections::BTreeMap<String, Result<crate::text_render::FTextProperties, String>>,
     pub components: std::collections::BTreeMap<String, Option<UStaticMeshComponent>>,
+    pub splines:
+        std::collections::BTreeMap<String, crate::spline_mesh_component::USplineMeshComponent>,
     pub construction: std::collections::BTreeMap<String, Vec<String>>,
     pub parent: Option<String>,
 }
@@ -362,7 +373,18 @@ impl FBlueprintTemplates {
         if let Some(value) = self.components.get(name) {
             return Some(value);
         }
-        let (class, index) = name.strip_prefix("NODE_Add")?.rsplit_once('-')?;
+        let node = name.strip_prefix("NODE_Add")?;
+        let node = if let Some((base, suffix)) = node.rsplit_once('_')
+            && suffix.parse::<usize>().is_ok()
+        {
+            if let Some(template) = self.components.get(&format!("NODE_Add{base}")) {
+                return Some(template);
+            }
+            base
+        } else {
+            node
+        };
+        let (class, index) = node.rsplit_once('-')?;
         index.parse::<usize>().ok()?;
         let [template] = self.construction.get(class)?.as_slice() else {
             return None;
@@ -378,6 +400,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
     let mut result = std::collections::BTreeMap::new();
     let construction = construction_templates(&bytes, &package)
         .map_err(|e| format!("AddComponent templates: {e}"))?;
+    let mut splines = std::collections::BTreeMap::new();
     let mut text = std::collections::BTreeMap::new();
     let variables =
         construction_variables(&bytes, &package).map_err(|e| format!("Component names: {e}"))?;
@@ -401,7 +424,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
         }
         if !matches!(
             class,
-            "StaticMeshComponent" | "InstancedStaticMeshComponent"
+            "StaticMeshComponent" | "InstancedStaticMeshComponent" | "SplineMeshComponent"
         ) {
             continue;
         }
@@ -415,6 +438,15 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
             .unwrap_or(&item.name);
         if let Some(variable) = variables.get(&((row + 1) as i32)) {
             result.insert(variable.clone(), component.clone());
+        }
+        if class == "SplineMeshComponent" {
+            let spline =
+                crate::spline_mesh_component::USplineMeshComponent::read(&package, &fields)
+                    .map_err(|e| format!("Spline template {name}: {e}"))?;
+            if let Some(variable) = variables.get(&((row + 1) as i32)) {
+                splines.insert(variable.clone(), spline.clone());
+            }
+            splines.insert(name.to_owned(), spline);
         }
         result.insert(name.to_owned(), component);
     }
@@ -438,6 +470,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
         break;
     }
     Ok(FBlueprintTemplates {
+        splines,
         construction,
         components: result,
         text,

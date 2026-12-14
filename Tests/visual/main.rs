@@ -73,12 +73,10 @@ fn retained_window() -> Result<(), String> {
 fn main() -> Result<(), String> {
     if let Some(path) = std::env::args_os().nth(1) {
         let project = std::path::Path::new(&path);
-        if project
-            .file_name()
-            .is_some_and(|name| name == "Blueprint_Overview.umap")
-        {
-            return content_examples::overview::focused(project)
-                .map_err(|e| format!("Overview: {e}"));
+        if project.file_name().is_some_and(|name| {
+            name == "Blueprint_Overview.umap" || name == "Blueprint_Splines.umap"
+        }) {
+            return content_examples::focused(project).map_err(|e| format!("Example map: {e}"));
         }
         if content_examples::matches_project(project)
             .map_err(|e| format!("Identify example project: {e}"))?

@@ -3,7 +3,46 @@ use ue_engine::{FSceneView, UWorld};
 
 mod blueprint;
 mod camera;
-pub(super) mod overview;
+mod overview;
+mod splines;
+
+/// Load the requested example directly for isolated event playback.
+pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
+    let path = match map.file_name().and_then(|s| s.to_str()) {
+        Some("Blueprint_Overview.umap") => overview::MAP,
+        Some("Blueprint_Splines.umap") => splines::MAP,
+        _ => return Err(format!("Unknown example {}", map.display())),
+    };
+    let content = map
+        .ancestors()
+        .nth(3)
+        .ok_or("Missing map content directory")?;
+    let folder = content.parent().ok_or("Missing project directory")?;
+    let mut project = None;
+    for entry in std::fs::read_dir(folder).map_err(|e| format!("List example project: {e}"))? {
+        let path = entry
+            .map_err(|e| format!("Read project entry: {e}"))?
+            .path();
+        if path.extension().is_some_and(|ext| ext == "uproject") {
+            project = Some(path);
+            break;
+        }
+    }
+    let (mut world, settings) =
+        ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(path))
+            .map_err(|e| format!("Open {path}: {e}"))?;
+    if path == overview::MAP {
+        overview::run(content, &mut world).map_err(|e| format!("Overview events: {e}"))?
+    } else {
+        splines::run(&world).map_err(|e| format!("Spline components: {e}"))?
+    }
+    check_bindings(&world, path).map_err(|e| format!("Map geometry: {e}"))?;
+    let bytes = std::fs::read(map).map_err(|e| format!("Read saved camera: {e}"))?;
+    world.editor_views = ue_engine::FLevelViewportInfo::read(&bytes)
+        .map_err(|e| format!("Read map cameras: {e}"))?;
+    render_map(&world, path, settings).map_err(|e| format!("Render {path}: {e}"))
+}
+
 mod player;
 mod pressure;
 mod slider;
@@ -287,11 +326,15 @@ pub fn run(project: &Path) -> Result<(), String> {
         .map_err(|e| format!("Map config: {e}"))?;
     for path in [
         overview::MAP,
+        splines::MAP,
         "/Game/Maps/Material/Material_Instances",
         "/Game/Maps/Blueprint/Blueprint_Communication",
     ] {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
+        if path == splines::MAP {
+            splines::run(&level).map_err(|e| format!("Spline example: {e}"))?
+        }
         if path == overview::MAP {
             overview::run(&folder.join("Content"), &mut level)
                 .map_err(|e| format!("Overview scripts: {e}"))?;

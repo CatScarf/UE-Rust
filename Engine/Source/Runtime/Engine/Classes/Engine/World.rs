@@ -119,6 +119,12 @@ mod scene;
 pub mod scene_component;
 #[path = "../../Public/ShowFlags.rs"]
 mod show_flags;
+#[path = "../../Private/Components/SplineComponent.rs"]
+pub mod spline_component;
+#[path = "../../Private/Components/SplineMeshComponent.rs"]
+pub mod spline_mesh_component;
+#[path = "../../Private/SplineMeshSceneProxyDesc.rs"]
+pub mod spline_mesh_scene_proxy_desc;
 #[path = "../../Private/Components/TextRenderComponent.rs"]
 pub mod text_render;
 pub use show_flags::FEngineShowFlags;

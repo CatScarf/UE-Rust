@@ -471,7 +471,7 @@ impl FBasePass {
                     blend.SrcBlendAlpha = D3D12_BLEND_ZERO;
                     blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
                 } else if code.attachment == 3 {
-                    desc.NumRenderTargets = 4;
+                    desc.NumRenderTargets = FSceneTextures::DEFERRED.len() as u32;
                     for (i, index) in FSceneTextures::DEFERRED.into_iter().enumerate() {
                         desc.RTVFormats[i] = FSceneTextures::FORMATS[index];
                     }

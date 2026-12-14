@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
     pub(super) shadow: Option<shadow_depth::FShadowDepthAtlas>,
-    images: [ID3D12Resource; 8],
+    images: [ID3D12Resource; 9],
     depth: ID3D12Resource,
     pub(super) near_clip: f32,
     selection_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -16,11 +16,12 @@ pub(super) struct FSceneTextures {
 }
 
 impl FSceneTextures {
-    pub(super) const DEFERRED: [usize; 4] = [4, 1, 2, 5];
+    pub(super) const DEFERRED: [usize; 5] = [4, 1, 2, 5, Self::CUSTOM_DATA];
+    const CUSTOM_DATA: usize = 8;
     pub(super) const SAMPLED: [usize; 6] = [4, 1, 2, 5, 6, 7];
     pub(super) const SELECTION: usize = 7;
     pub(super) const TRANSLUCENCY: usize = 6;
-    pub(super) const FORMATS: [DXGI_FORMAT; 8] = [
+    pub(super) const FORMATS: [DXGI_FORMAT; 9] = [
         DXGI_FORMAT_R10G10B10A2_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
@@ -29,6 +30,7 @@ impl FSceneTextures {
         DXGI_FORMAT_R16G16B16A16_FLOAT,
         DXGI_FORMAT_R16G16B16A16_FLOAT,
         DXGI_FORMAT_R32_FLOAT,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
     ];
 
     /// Allow display-encoded targets to be sampled without applying a second gamma conversion.
@@ -103,7 +105,7 @@ impl FSceneTextures {
         };
         let rtv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            8,
+            Self::FORMATS.len() as u32,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
@@ -115,7 +117,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            12,
+            13,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -128,6 +130,7 @@ impl FSceneTextures {
             emissive,
             translucency,
             selection,
+            custom,
         ] = Self::FORMATS.map(|format| Self::image(device, size, format));
         let images = [
             a.map_err(|e| format!("GBuffer A: {e}"))?,
@@ -138,6 +141,7 @@ impl FSceneTextures {
             emissive.map_err(|e| format!("Deferred emission: {e}"))?,
             translucency.map_err(|e| format!("Deferred translucency: {e}"))?,
             selection.map_err(|e| format!("Editor selection depth: {e}"))?,
+            custom.map_err(|e| format!("Deferred custom data: {e}"))?,
         ];
         #[allow(unsafe_code)]
         // SAFETY: All resources and their typed descriptor slots belong to this device.
@@ -228,6 +232,11 @@ impl FSceneTextures {
             unsafe {
                 let mut handle = self.srv.GetCPUDescriptorHandleForHeapStart();
                 handle.ptr += index * self.srv_stride as usize;
+                if index == Self::CUSTOM_DATA {
+                    handle.ptr = self.srv.GetCPUDescriptorHandleForHeapStart().ptr
+                        + 12 * self.srv_stride as usize;
+                    device.CreateShaderResourceView(resource, Some(&srv), handle);
+                }
                 if index < 4 {
                     device.CreateShaderResourceView(resource, Some(&srv), handle);
                 }
@@ -316,10 +325,15 @@ impl FSceneTextures {
         let handles = Self::DEFERRED.map(|i| self.target(i));
         self.bind(list, 1);
         #[allow(unsafe_code)]
-        // SAFETY: Four independent RTV handles refer to matching attachments and a shared depth extent.
+        // SAFETY: Five independent RTV handles refer to matching attachments and a shared depth extent.
         unsafe {
             let depth = self.dsv.GetCPUDescriptorHandleForHeapStart();
-            list.OMSetRenderTargets(4, Some(handles.as_ptr()), false, Some(&depth));
+            list.OMSetRenderTargets(
+                handles.len() as u32,
+                Some(handles.as_ptr()),
+                false,
+                Some(&depth),
+            );
             for (slot, rtv) in handles.into_iter().enumerate() {
                 if slot != 1 {
                     list.ClearRenderTargetView(rtv, &[0.; 4], None);
@@ -369,7 +383,10 @@ impl FSceneTextures {
             shadow.transition(list, read)
         }
         FD3D12DynamicRHI::transition(list, &self.depth, from, to);
-        for index in Self::SAMPLED {
+        for index in Self::DEFERRED
+            .into_iter()
+            .chain([Self::TRANSLUCENCY, Self::SELECTION])
+        {
             FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
         }
     }

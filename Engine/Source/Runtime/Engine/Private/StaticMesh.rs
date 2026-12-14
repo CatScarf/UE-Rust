@@ -777,7 +777,7 @@ impl FStaticMeshScene {
                     }
                 }
                 for child in children {
-                    let (path, bindings, body) = match templates.resolve(child, &resolve) {
+                    let (path, bindings, body, spline) = match templates.resolve(child, &resolve) {
                         Ok(Some(value)) => value,
                         Ok(None) => continue,
                         Err(error) => {
@@ -788,6 +788,16 @@ impl FStaticMeshScene {
                     Self::cache_geometry(mode, &path, &mut cache, &mut unresolved, &resolve)
                         .map_err(|e| format!("Child {}: {e}", child.name))?;
                     if let Some(Some(Geometry::Source(mesh, slots, setup))) = cache.get(&path) {
+                        let deformed;
+                        let mesh = if let Some(params) = spline {
+                            let desc=crate::spline_mesh_scene_proxy_desc::FSplineMeshSceneProxyDesc::new(&params,mesh).map_err(|e|format!("Spline {} bounds: {e}",child.name))?;
+                            deformed = desc
+                                .deform(mesh)
+                                .map_err(|e| format!("Deform {}: {e}", child.name))?;
+                            &deformed
+                        } else {
+                            mesh
+                        };
                         collision
                             .append(
                                 merged.mesh.triangles.len(),

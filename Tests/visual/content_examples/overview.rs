@@ -4,34 +4,6 @@ use ue_engine::{UWorld, blueprint_generated_class::FLevelScriptBindings};
 
 pub const MAP: &str = "/Game/Maps/Blueprint/Blueprint_Overview";
 
-/// Load the requested example directly for isolated event playback.
-pub fn focused(map: &Path) -> Result<(), String> {
-    let content = map
-        .ancestors()
-        .nth(3)
-        .ok_or("Missing map content directory")?;
-    let folder = content.parent().ok_or("Missing project directory")?;
-    let mut project = None;
-    for entry in std::fs::read_dir(folder).map_err(|e| format!("List example project: {e}"))? {
-        let path = entry
-            .map_err(|e| format!("Read project entry: {e}"))?
-            .path();
-        if path.extension().is_some_and(|ext| ext == "uproject") {
-            project = Some(path);
-            break;
-        }
-    }
-    let (mut world, settings) =
-        ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(MAP))
-            .map_err(|e| format!("Open Overview: {e}"))?;
-    run(content, &mut world).map_err(|e| format!("Overview events: {e}"))?;
-    super::check_bindings(&world, MAP).map_err(|e| format!("Overview geometry: {e}"))?;
-    let bytes = std::fs::read(map).map_err(|e| format!("Read saved camera: {e}"))?;
-    world.editor_views = ue_engine::FLevelViewportInfo::read(&bytes)
-        .map_err(|e| format!("Read Overview cameras: {e}"))?;
-    super::render_map(&world, MAP, settings).map_err(|e| format!("Render Overview: {e}"))
-}
-
 /// Read the string actually bound to the generated component mesh.
 fn label<'a>(world: &'a UWorld, actor: i32, name: &str) -> Result<&'a str, String> {
     let slot = world

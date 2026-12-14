@@ -165,7 +165,7 @@ impl<'a> FPropertyTag<'a> {
     ) -> Result<Vec<Self>, String> {
         let mut fields = Vec::new();
         if version < 1012 {
-            if !(315..=522).contains(&version) && !(1004..=1011).contains(&version) {
+            if !(315..=522).contains(&version) && !(1002..=1011).contains(&version) {
                 return Err(format!("Unsupported legacy tag version {version}"));
             }
             while let Some((mut tag, size)) =
@@ -289,6 +289,8 @@ impl<'a> FPropertyTag<'a> {
                     | "StaticMeshDescriptionBulkData"
                     | "StaticMeshComponent"
                     | "InstancedStaticMeshComponent"
+                    | "SplineMeshComponent"
+                    | "SplineComponent"
                     | "SCS_Node"
                     | "SoundCue"
                     | "SoundNodeWavePlayer"

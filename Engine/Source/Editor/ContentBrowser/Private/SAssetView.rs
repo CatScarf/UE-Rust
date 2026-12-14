@@ -1,3 +1,64 @@
+#[derive(Clone, Copy)]
+pub struct SAssetView {
+    size: usize,
+    zoom: f32,
+}
+
+impl Default for SAssetView {
+    /// Start in the medium thumbnail band at its minimum magnification.
+    fn default() -> Self {
+        Self { size: 2, zoom: 0. }
+    }
+}
+
+impl SAssetView {
+    const SIZES: [i32; 7] = [64, 80, 96, 112, 128, 136, 160];
+
+    /// Step by category with Shift or adjust the current band's interpolation.
+    pub fn zoom(&mut self, steps: f32, shift: bool) {
+        if steps == 0. || !steps.is_finite() {
+            return;
+        }
+        let up = steps > 0.;
+        let next = self
+            .size
+            .saturating_add_signed(if up { 1 } else { -1 })
+            .min(Self::SIZES.len() - 2);
+        if shift {
+            self.size = next;
+        } else if (up && self.zoom == 1.) || (!up && self.zoom == 0.) {
+            if self.size != next {
+                self.size = next;
+                self.zoom = if up { 0. } else { 1. };
+            }
+        } else {
+            self.zoom = (self.zoom + steps.signum() * 0.4).clamp(0., 1.);
+        }
+    }
+
+    /// Evaluate the tile dimension in Slate units before monitor scaling.
+    pub fn dimension(self) -> i32 {
+        let min = Self::SIZES[self.size];
+        min + ((Self::SIZES[self.size + 1] - min) as f32 * self.zoom).round() as i32
+    }
+
+    /// Reserve a type and name area on all but the tiny tiles.
+    pub fn label_height(self) -> i32 {
+        if self.size == 0 { 0 } else { 67 }
+    }
+
+    /// Use the same row and column strides for layout, wheel paging and asset synchronization.
+    pub fn stride(self) -> (i32, i32) {
+        let size = self.dimension();
+        (size + 8, size + self.label_height() + 9)
+    }
+
+    /// Limit wrapped names to the number of lines supported by the selected band.
+    pub fn name_lines(self) -> usize {
+        self.size + 1
+    }
+}
+
 pub struct FAssetView<'a> {
     pub paths: &'a crate::SPathView,
     pub filtered: &'a [usize],

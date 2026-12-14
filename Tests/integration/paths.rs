@@ -53,23 +53,36 @@ pub fn run() -> Result<(), String> {
         .ok_or("Missing Content dock")?;
     let tiles = |e: &SLevelEditor| {
         let frame = e.paint(1920, 1080, Point { x: 250, y: 900 });
-        (0..8)
-            .filter_map(|i| {
-                match frame.at(Point {
-                    x: 250 + i * 147,
-                    y: 900,
-                }) {
-                    Some(Action::Asset(j)) => Some(j),
-                    _ => None,
-                }
+        (0..12)
+            .filter(|&i| {
+                frame
+                    .anchor(Action::Asset(i))
+                    .is_some_and(|r| frame.at(r.min) == Some(Action::Asset(i)))
             })
             .collect::<Vec<_>>()
     };
     let content = e
         .panel_content(1920, 1080, Panel::Content)
         .ok_or("Missing browser content")?;
-    e.scroll_content(content, Point { x: 400, y: 900 }, 1);
-    assert_eq!(tiles(&e), [8, 9, 10, 11]);
+    let window = ue_core::FIntRect::new(0, 0, 1920, 1080);
+    let pointer = Point { x: 400, y: 900 };
+    let before = e
+        .paint(1920, 1080, pointer)
+        .anchor(Action::Asset(0))
+        .ok_or("Missing medium tile")?;
+    assert!(e.zoom_content(window, pointer, 1., false));
+    let after = e
+        .paint(1920, 1080, pointer)
+        .anchor(Action::Asset(0))
+        .ok_or("Missing enlarged tile")?;
+    assert!(after.width() > before.width());
+    for _ in 0..3 {
+        assert!(e.zoom_content(window, pointer, 1., true));
+    }
+    let first_page = tiles(&e);
+    assert!(!first_page.is_empty() && first_page.len() < 12);
+    e.scroll_content(content, pointer, 1);
+    assert_eq!(tiles(&e), (first_page.len()..12).collect::<Vec<_>>());
     click(&mut e, 90, 936).map_err(|e| format!("Art folder: {e}"))?;
     assert_eq!(tiles(&e), [1, 2, 3, 4]);
     click(&mut e, 89, 982).map_err(|e| format!("Wood folder: {e}"))?;
@@ -79,7 +92,7 @@ pub fn run() -> Result<(), String> {
     click(&mut e, 56, 826).map_err(|e| format!("Forward: {e}"))?;
     assert_eq!(tiles(&e), [3, 4]);
     click(&mut e, 93, 826).map_err(|e| format!("Root breadcrumb: {e}"))?;
-    assert_eq!(tiles(&e), (0..8).collect::<Vec<_>>());
+    assert_eq!(tiles(&e), first_page);
     click(&mut e, 25, 826).map_err(|e| format!("Return to Wood: {e}"))?;
     click(&mut e, 92, 936).map_err(|e| format!("New branch: {e}"))?;
     assert!(hit(&e, 56, 826).is_none());

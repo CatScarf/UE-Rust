@@ -4,7 +4,9 @@ mod asset;
 mod history;
 #[path = "SPathView.rs"]
 mod path;
-pub use asset::FAssetView;
+#[path = "AssetViewWidgets.rs"]
+mod widgets;
+pub use asset::{FAssetView, SAssetView};
 pub use path::{PathAction, SPathView};
 use slate::{ACCENT, FG, HEADER, MUTED, SCanvas};
 use slate_core::{Point, Rect};
@@ -23,6 +25,7 @@ pub enum BrowserWheel {
 }
 pub struct SContentBrowser {
     pub bounds: Rect,
+    pub view: SAssetView,
 }
 impl SContentBrowser {
     /// Show the built-in shape palette and instantiate assets on click.
@@ -115,7 +118,7 @@ impl SContentBrowser {
                 ((r.height() - 124) / 23).max(1) as usize,
             ));
         }
-        let capacity = Self::capacity(r);
+        let capacity = self.capacity();
         let last = total.saturating_sub(1) / capacity;
         BrowserWheel::Page(
             page.min(last)
@@ -124,16 +127,35 @@ impl SContentBrowser {
         )
     }
 
+    /// Exclude the source tree and toolbar from thumbnail magnification.
+    pub fn asset_area(&self) -> Rect {
+        let mut r = self.bounds;
+        r.min.x += 225;
+        r.min.y += 43;
+        r
+    }
+
     /// Count complete rows and columns with a fallback to one clipped tile.
-    fn capacity(r: Rect) -> usize {
-        ((r.width() - 225) / 147).max(1) as usize * ((r.height() - 36) / 163).max(1) as usize
+    pub fn capacity(&self) -> usize {
+        let (cols, rows) = self.grid();
+        cols * rows
+    }
+
+    /// Share the available tile area with the thumbnail zoom and wheel input handlers.
+    pub fn grid(&self) -> (usize, usize) {
+        let (width, height) = self.view.stride();
+        let r = self.asset_area();
+        (
+            (r.width() / width).max(1) as usize,
+            (r.height() / height).max(1) as usize,
+        )
     }
 
     /// Resolve a synchronized asset against the current tile capacity after docking or resizing.
     pub fn synced_page(&self, filtered: &[usize], selected: Option<usize>, page: usize) -> usize {
         selected
             .and_then(|id| filtered.iter().position(|&i| i == id))
-            .map_or(page, |i| i / Self::capacity(self.bounds))
+            .map_or(page, |i| i / self.capacity())
     }
 
     /// Reserve the measured dock command at the trailing edge of the drawer toolbar.
@@ -169,7 +191,7 @@ impl SContentBrowser {
         } = commands;
         let r = self.bounds;
         let left = r.min.x - 5;
-        let (y, end) = (r.min.y, r.max.x);
+        let y = r.min.y;
         ui.draw.set_clip(r);
         if !view.shapes {
             if dock.is_none() {
@@ -181,9 +203,9 @@ impl SContentBrowser {
                 slate::RECESSED,
             );
 
-            let cols = ((end - left - 230) / 147).max(1) as usize;
-            let rows = ((r.height() - 36) / 163).max(1) as usize;
-            let count = Self::capacity(r);
+            let (cols, rows) = self.grid();
+            let (width, height) = self.view.stride();
+            let count = cols * rows;
             let end = Self::drawer_dock_button(ui, r, dock);
             let pages = view.filtered.len().div_ceil(count).max(1);
             let index = view.page.min(pages - 1);
@@ -238,18 +260,24 @@ impl SContentBrowser {
                 ui.draw.text(left + 234, y + 69, "No matches", 14, MUTED);
             }
             for (n, &i) in view.filtered[start..stop].iter().enumerate() {
-                let x = left + 232 + (n % cols) as i32 * 147;
-                let top = y + 43 + (n / cols) as i32 * 163;
-                let tile = Rect::new(x, top, x + 137, (top + 153).min(r.max.y - 3));
-                self.asset_tile(
-                    ui,
-                    tile,
-                    &view.assets[i],
-                    select(i),
-                    view.selected == Some(i),
+                let x = left + 232 + (n % cols) as i32 * width;
+                let top = y + 43 + (n / cols) as i32 * height;
+                let dimension = self.view.dimension();
+                let tile = Rect::new(
+                    x,
+                    top,
+                    x + dimension,
+                    top + dimension + self.view.label_height(),
                 );
+                widgets::SAssetTileItem {
+                    tile,
+                    view: self.view,
+                    asset: &view.assets[i],
+                    active: view.selected == Some(i),
+                }
+                .paint(ui, select(i));
             }
-            if r.height() >= rows as i32 * 163 + 61
+            if r.height() >= rows as i32 * height + 61
                 && let Some(a) = view.selected.and_then(|i| view.assets.get(i))
             {
                 ui.draw
@@ -288,122 +316,5 @@ impl SContentBrowser {
             navigate,
         );
         ui.draw.set_clip(ui.draw.bounds);
-    }
-
-    /// Draw class badges for packages whose thumbnail data is not decoded.
-    fn asset_tile<A: Copy>(
-        &self,
-        ui: &mut SCanvas<A>,
-        tile: Rect,
-        asset: &asset_registry::FAssetData,
-        select: A,
-        active: bool,
-    ) {
-        let (x, y, b) = (tile.min.x, tile.min.y, tile.max.y);
-        ui.hit(tile, select);
-        let (color, badge) = match asset.class.as_str() {
-            "World" => (0xe89a46, "World"),
-            "Blueprint" => (0x5489e5, "BP"),
-            "MaterialInstanceConstant" => (0x60bb97, "MI"),
-            "StaticMesh" => (0x6ab5c7, "Mesh"),
-            "Texture2D" => (0xce6767, "2D"),
-            _ => (0x939db8, "Asset"),
-        };
-        ui.draw.fill(
-            tile,
-            if active {
-                ACCENT
-            } else if tile.contains(ui.pointer) {
-                0x444444
-            } else {
-                HEADER
-            },
-        );
-        let mut clip = tile;
-        clip.clip(self.bounds);
-        ui.draw.set_clip(clip);
-        ui.draw
-            .fill(Rect::new(x + 3, y + 3, x + 134, b - 47), slate::RECESSED);
-        ui.draw
-            .fill(Rect::new(x + 3, b - 47, x + 134, b - 44), color);
-        if let Some(image) = &asset.thumbnail {
-            let h = (b - y - 50).clamp(1, 131);
-            let scale = (131.0 / image.width as f32).min(h as f32 / image.height as f32);
-            let w = (image.width as f32 * scale).round() as i32;
-            let height = (image.height as f32 * scale).round() as i32;
-            let left = x + (137 - w) / 2;
-            let top = y + 3 + (h - height) / 2;
-            ui.draw
-                .image(Rect::new(left, top, left + w, top + height), image.clone());
-        } else if asset.class == "World" {
-            let cy = (y + b - 44) / 2;
-            ui.draw.triangle(
-                [
-                    Point {
-                        x: x + 23,
-                        y: cy + 22,
-                    },
-                    Point {
-                        x: x + 53,
-                        y: cy - 22,
-                    },
-                    Point {
-                        x: x + 85,
-                        y: cy + 22,
-                    },
-                ],
-                0xb58049,
-            );
-            ui.draw.triangle(
-                [
-                    Point {
-                        x: x + 54,
-                        y: cy + 22,
-                    },
-                    Point {
-                        x: x + 85,
-                        y: cy - 10,
-                    },
-                    Point {
-                        x: x + 113,
-                        y: cy + 22,
-                    },
-                ],
-                color,
-            );
-            ui.draw.triangle(
-                [
-                    Point {
-                        x: x + 43,
-                        y: cy - 7,
-                    },
-                    Point {
-                        x: x + 53,
-                        y: cy - 22,
-                    },
-                    Point {
-                        x: x + 64,
-                        y: cy - 7,
-                    },
-                ],
-                0xf6dfb5,
-            );
-        } else {
-            ui.draw.text(x + 44, (y + b - 44) / 2 + 7, badge, 20, color);
-        }
-        let label = if asset.name.chars().count() > 16 {
-            format!("{}…", asset.name.chars().take(15).collect::<String>())
-        } else {
-            asset.name.clone()
-        };
-        ui.draw.text(x + 7, b - 26, label, 14, 0xf0f0f0);
-        ui.draw.text(
-            x + 7,
-            b - 8,
-            &asset.class,
-            12,
-            if active { 0xececec } else { MUTED },
-        );
-        ui.draw.set_clip(self.bounds);
     }
 }

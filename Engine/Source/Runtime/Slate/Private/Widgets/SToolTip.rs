@@ -38,6 +38,50 @@ impl<A: Copy> SCanvas<A> {
         }
     }
 
+    /// Highlight a visible billboard behind its artwork and repeat the original image in the legend.
+    pub fn sprite_legend<'a>(
+        &mut self,
+        physical: slate_core::Point,
+        accepts: impl FnMut(Rect, &std::sync::Arc<slate_core::FObjectThumbnail>) -> bool,
+        caption: impl FnOnce(A) -> Option<(Icon, &'a str, &'a str)>,
+    ) -> Option<Rect> {
+        if self.sprites.is_empty() || self.icon_tip().is_some() {
+            return None;
+        }
+        let index = self.hit_index(physical, accepts)?;
+        let proxy = self.sprites.iter().find(|s| s.index == index)?;
+        let (anchor, owner) = self.hits[index];
+        let (icon, title, description) = caption(owner)?;
+        let image = proxy.source.clone();
+        let element = proxy.element;
+        let clip = self.draw.elements.get(element)?.0;
+        self.draw.elements.insert(
+            element,
+            (
+                clip,
+                slate_core::FSlateDrawElement::RoundedBox(proxy.bounds, Style::HOVER, 4),
+            ),
+        );
+        if let Some((first, _, _)) = &mut self.draw.overlay
+            && *first > element
+        {
+            *first += 1;
+        }
+        for other in &mut self.sprites {
+            if other.element >= element {
+                other.element += 1;
+            }
+        }
+        let tip = SToolTip {
+            icon,
+            owner: Some(owner),
+            anchor,
+            tint: 0xffffff,
+            hit_count: self.hits.len(),
+        };
+        Some(tip.paint_with_image(self, title, description, Some(&image)))
+    }
+
     /// Discard a covered toolbar when a higher layer owns the pointer.
     pub fn icon_tip(&self) -> Option<SToolTip<A>> {
         self.hovered_icon.filter(|tip| {
@@ -67,8 +111,40 @@ impl<A: Copy> SToolTip<A> {
         )
     }
 
+    /// Fit a decoded package thumbnail into a brush slot without changing its aspect ratio.
+    pub fn thumbnail(
+        ui: &mut SCanvas<A>,
+        slot: Rect,
+        source: &std::sync::Arc<slate_core::FObjectThumbnail>,
+    ) {
+        if slot.width() <= 0 || slot.height() <= 0 || source.width == 0 || source.height == 0 {
+            return;
+        }
+        let scale = (slot.width() as f32 / source.width as f32)
+            .min(slot.height() as f32 / source.height as f32);
+        let width = (source.width as f32 * scale).round() as i32;
+        let height = (source.height as f32 * scale).round() as i32;
+        let left = slot.min.x + (slot.width() - width) / 2;
+        let top = slot.min.y + (slot.height() - height) / 2;
+        ui.draw.image(
+            Rect::new(left, top, left + width, top + height),
+            source.clone(),
+        );
+    }
+
     /// Draw the command legend on the first hover frame without registering any input targets.
     pub fn paint(&self, ui: &mut SCanvas<A>, title: &str, description: &str) -> Rect {
+        self.paint_with_image(ui, title, description, None)
+    }
+
+    /// Reuse an asset's own thumbnail for the legend when the package supplies one.
+    pub fn paint_with_image(
+        &self,
+        ui: &mut SCanvas<A>,
+        title: &str,
+        description: &str,
+        image: Option<&std::sync::Arc<slate_core::FObjectThumbnail>>,
+    ) -> Rect {
         let area = ui.draw.bounds;
         let margin = 8;
         let radius = 4u16;
@@ -115,13 +191,17 @@ impl<A: Copy> SToolTip<A> {
         let center = panel.min.y + panel.height() / 2;
         let badge = Rect::new(left, center - icon / 2, left + icon, center + icon / 2);
         ui.draw.rounded(badge, Style::DROPDOWN, radius);
-        ui.brush(
-            left + icon / 2,
-            center,
-            self.icon,
-            self.tint,
-            Some(FToolBarStyle::SLIM.icon),
-        );
+        if let Some(source) = image {
+            Self::thumbnail(ui, badge, source);
+        } else {
+            ui.brush(
+                left + icon / 2,
+                center,
+                self.icon,
+                self.tint,
+                Some(FToolBarStyle::SLIM.icon),
+            );
+        }
         let top = panel.min.y + (panel.height() - height) / 2;
         for (line, font, offset, h) in lines {
             let y = top + offset;

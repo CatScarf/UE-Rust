@@ -71,6 +71,19 @@ impl SLevelEditor {
         let main = "LevelEditorToolBar";
         let outliner = "SSceneOutliner";
         let (ns, key, title, help, chord) = match tip.icon {
+            Icon::Asset(_) => {
+                if let Some(Action::Asset(index)) = tip.owner
+                    && let Some(asset) = self.assets().get(index)
+                {
+                    let description = format!(
+                        "{}\n{}",
+                        FText::class_name(&asset.class),
+                        asset.package_name
+                    );
+                    tip.paint_with_image(ui, &asset.name, &description, asset.thumbnail.as_ref());
+                }
+                return;
+            }
             Icon::Class(key) => {
                 let name = key.strip_prefix("ClassIcon.").unwrap_or(key);
                 let title = FText::class_name(name);

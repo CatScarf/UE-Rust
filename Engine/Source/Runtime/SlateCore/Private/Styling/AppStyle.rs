@@ -1,4 +1,8 @@
 use super::style_set::{FSlateStyleSet, FSlateVectorImageBrush};
+use std::{collections::HashMap, sync::OnceLock};
+
+static ASSET_BRUSHES: OnceLock<HashMap<String, String>> = OnceLock::new();
+
 pub struct FAppStyle;
 
 impl FAppStyle {
@@ -709,9 +713,68 @@ impl FAppStyle {
         ],
     };
 
+    /// Index the mounted Starship class artwork once, before the first editor frame.
+    pub fn mount_asset_icons() -> Result<usize, String> {
+        if let Some(index) = ASSET_BRUSHES.get() {
+            return Ok(index.len());
+        }
+        let Some(engine) = std::env::var_os("UE_ENGINE_DIR").filter(|s| !s.is_empty()) else {
+            return Ok(0);
+        };
+        let folder = "Editor/Slate/Starship/AssetIcons";
+        let root = std::path::Path::new(&engine).join("Content").join(folder);
+        let entries = match std::fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(format!("Read class brushes in {}: {e}", root.display())),
+        };
+        let mut index = HashMap::new();
+        for entry in entries {
+            let file = entry
+                .map_err(|e| format!("Enumerate {}: {e}", root.display()))?
+                .file_name();
+            let Some(file) = file.to_str() else { continue };
+            let Some((kind, size)) = file
+                .strip_suffix(".svg")
+                .and_then(|stem| stem.rsplit_once('_'))
+            else {
+                continue;
+            };
+            let path = format!("{folder}/{file}");
+            match size {
+                "16" => {
+                    index.insert(format!("ClassIcon.{kind}"), path.clone());
+                    index
+                        .entry(format!("ClassThumbnail.{kind}"))
+                        .or_insert(path);
+                }
+                "64" => {
+                    index.insert(format!("ClassThumbnail.{kind}"), path);
+                }
+                _ => {}
+            }
+        }
+        Ok(ASSET_BRUSHES.get_or_init(|| index).len())
+    }
+
+    /// Resolve a package type to its mounted class thumbnail with the UObject fallback.
+    pub fn thumbnail_key(kind: &str) -> &'static str {
+        let name = kind.rsplit('.').next().unwrap_or(kind);
+        ASSET_BRUSHES
+            .get()
+            .and_then(|map| map.get_key_value(&format!("ClassThumbnail.{name}")))
+            .map_or("ClassThumbnail.Object", |(key, _)| key.as_str())
+    }
+
     /// Retain the registered key so a class legend can reuse the exact row brush.
     pub fn actor_icon_key(kind: &str) -> &'static str {
         let name = kind.rsplit('.').next().unwrap_or(kind);
+        if let Some((key, _)) = ASSET_BRUSHES
+            .get()
+            .and_then(|map| map.get_key_value(&format!("ClassIcon.{name}")))
+        {
+            return key;
+        }
         Self::STARSHIP
             .brushes
             .iter()
@@ -726,7 +789,19 @@ impl FAppStyle {
 
     /// Look up the active Starship brush for a Slate style key.
     pub fn brush(key: &str) -> Option<FSlateVectorImageBrush> {
-        let mut brush = Self::STARSHIP.get(key)?;
+        let mut brush = Self::STARSHIP.get(key).or_else(|| {
+            let path = ASSET_BRUSHES.get()?.get(key)?;
+            Some(FSlateVectorImageBrush {
+                path,
+                size: if key.starts_with("ClassThumbnail.") {
+                    64
+                } else {
+                    16
+                },
+                tint: [255; 4],
+                box_margin: [0; 4],
+            })
+        })?;
         if matches!(key, "TreeArrow_Collapsed" | "TreeArrow_Expanded") {
             let [b, g, r, _] = crate::style::FStyleColors::FOREGROUND.to_le_bytes();
             brush.tint = [r, g, b, 255];

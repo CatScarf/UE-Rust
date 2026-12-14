@@ -209,6 +209,7 @@ struct EditingSession {
 
 #[derive(Default, Clone)]
 struct FContentBrowserState {
+    view: content_browser::SAssetView,
     page: usize,
     synced_asset: Option<usize>,
     shapes: bool,
@@ -1280,10 +1281,59 @@ impl SLevelEditor {
             .is_some_and(|drawer| drawer.tick(now))
     }
 
+    /// Zoom the active asset grid without sending the wheel event to the underlying camera.
+    pub fn zoom_content(&mut self, window: Rect, p: Point, steps: f32, shift: bool) -> bool {
+        if self.project.is_none()
+            || self.browser.shapes
+            || self.preview
+            || self.menu.is_some()
+            || self.home.active
+        {
+            return false;
+        }
+        let bounds = if let Some(drawer) = self.status_bar.overlay(window, self.layout.maximized) {
+            if !self.status_bar.content_open {
+                return false;
+            }
+            let mut bounds = drawer.content;
+            bounds.clip(status_bar::SStatusBar::content_area(
+                window,
+                self.layout.maximized,
+            ));
+            bounds
+        } else if let Some(panel) =
+            self.panel_content(window.width(), window.height(), Panel::Content)
+        {
+            panel
+        } else {
+            return false;
+        };
+        let mut browser = content_browser::SContentBrowser {
+            bounds,
+            view: self.browser.view,
+        };
+        if !browser.asset_area().contains(p) {
+            return false;
+        }
+        let old = browser.capacity();
+        let first = self
+            .browser
+            .page
+            .saturating_mul(old)
+            .min(self.browser.filtered.len().saturating_sub(1));
+        browser.view.zoom(steps, shift);
+        self.browser.view = browser.view;
+        self.browser.page = first / browser.capacity();
+        true
+    }
+
     /// Route Content Browser wheel events through the active dock geometry.
     pub fn scroll_content(&mut self, bounds: Rect, p: Point, delta: i32) {
         use content_browser::BrowserWheel;
-        let browser = content_browser::SContentBrowser { bounds };
+        let browser = content_browser::SContentBrowser {
+            bounds,
+            view: self.browser.view,
+        };
         if self.project.is_none() {
             return;
         }
@@ -3391,7 +3441,10 @@ impl SLevelEditor {
 
     /// Share the asset grid and folder tree between the permanent tab and the floating drawer.
     fn paint_browser(&self, ui: &mut Canvas, r: Rect, state: &FContentBrowserState, drawer: bool) {
-        let browser = content_browser::SContentBrowser { bounds: r };
+        let browser = content_browser::SContentBrowser {
+            bounds: r,
+            view: state.view,
+        };
         if state.shapes {
             browser.paint(ui, Action::Spawn, Action::Menu(6));
         }

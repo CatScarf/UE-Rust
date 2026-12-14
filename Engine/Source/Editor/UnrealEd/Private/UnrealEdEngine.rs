@@ -98,6 +98,7 @@ struct EditorWindow<'w> {
     editor: SLevelEditor,
     canvas: Canvas,
     pointer: Point,
+    physical_pointer: Option<Point>,
     dragging: bool,
     captured: bool,
     console_key: bool,
@@ -258,6 +259,7 @@ impl<'w> EditorWindow<'w> {
             editor,
             canvas,
             pointer,
+            physical_pointer: None,
             dragging: false,
             navigation: None,
             camera_capture: ue_engine::FSceneViewport::new(window),
@@ -299,6 +301,15 @@ impl<'w> EditorWindow<'w> {
         self.canvas = self
             .editor
             .paint_scaled(width, height, self.pointer, transform);
+        if !self.captured
+            && self.navigation.is_none()
+            && let Some(point) = self.physical_pointer
+        {
+            self.editor
+                .paint_sprite_legend(&mut self.canvas, point, |rect, source| {
+                    self.renderer.sprite_hit(rect, source, point)
+                });
+        }
         let transform = self.canvas.transform;
         let draw = transform.physical(&mut self.canvas.draw, w, h);
         let ui = self
@@ -495,6 +506,17 @@ impl<'w> EditorWindow<'w> {
             }
         }
         let transform = self.canvas.transform;
+        match event {
+            Event::Pointer(x, y) => self.physical_pointer = Some(Point { x, y }),
+            Event::PointerLeave
+            | Event::Blur
+            | Event::Button(..)
+            | Event::DoubleClick(..)
+            | Event::Wheel(..)
+            | Event::RightButton(..)
+            | Event::MiddleButton(..) => self.physical_pointer = None,
+            _ => {}
+        }
         if matches!(
             event,
             Event::Blur
@@ -877,7 +899,7 @@ impl<'w> EditorWindow<'w> {
             Event::Key(27) if self.editor.home.active => self.editor.execute(Action::LevelTab),
             Event::Key(key) if self.editor.home.active && key != 120 => {}
             Event::ControlKey(_) | Event::Character(_) if self.editor.home.active => {}
-            Event::Wheel(n, x, y) if self.anchor.is_some() => {
+            Event::Wheel(n, x, y, _) if self.anchor.is_some() => {
                 let cursor = transform.local(Point { x, y });
                 let bounds = self.canvas.draw.bounds;
                 let view = self.editor.view(bounds.width(), bounds.height());
@@ -888,9 +910,16 @@ impl<'w> EditorWindow<'w> {
                     self.editor.flight_speed(n);
                 }
             }
-            Event::Wheel(n, x, y) => {
+            Event::Wheel(n, x, y, modifiers) => {
                 self.pointer = transform.local(Point { x, y });
                 let bounds = self.canvas.draw.bounds;
+                if modifiers.control
+                    && self
+                        .editor
+                        .zoom_content(bounds, self.pointer, n, modifiers.shift)
+                {
+                    return Ok(true);
+                }
                 if self
                     .editor
                     .scroll_log(bounds, self.pointer, (-n.signum() * 3.) as i32)
@@ -1061,6 +1090,10 @@ fn main() -> Result<(), String> {
         .try_init()
         .map_err(|e| format!("Tracing initialization failed: {e}"))?;
     slate_core::font::FCompositeFont::initialize().map_err(|e| format!("Editor typefaces: {e}"))?;
+    match slate_core::app_style::FAppStyle::mount_asset_icons() {
+        Ok(count) => tracing::info!(count, "Indexed Starship asset brushes"),
+        Err(error) => tracing::warn!(%error,"Class icon mount unavailable"),
+    }
     match slate_core::FTextLocalizationManager::initialize(true) {
         Ok(manager) => {
             tracing::info!(culture=%manager.culture.name,resources=manager.resources.len(),"Loaded localization")

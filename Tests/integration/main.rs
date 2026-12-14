@@ -147,11 +147,16 @@ fn browser() -> Result<(), String> {
     assert!(editor.search_key(27));
     assert!(!editor.search_key(46));
     assert!(hit(&editor, 250, 900).map_err(|e| format!("Reset filter: {e}"))? == Action::Asset(0));
+    let grid = editor.paint(1920, 1080, Default::default());
+    let first_page = (0..editor.assets().len())
+        .take_while(|&i| grid.anchor(Action::Asset(i)).is_some())
+        .count();
+    assert!(first_page > 0 && first_page < editor.assets().len());
     let next = hit(&editor, 1435, 825).map_err(|e| format!("Next page: {e}"))?;
     assert!(next == Action::Page(1));
     editor.execute(next);
     let item = hit(&editor, 250, 900).map_err(|e| format!("Package: {e}"))?;
-    assert!(item == Action::Asset(8));
+    assert!(item == Action::Asset(first_page));
     editor.execute(item);
     editor.execute(Action::New);
     assert_eq!(editor.assets().len(), 12);

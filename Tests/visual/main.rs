@@ -170,6 +170,18 @@ fn slate_resources() -> Result<(), String> {
     check_text_coverage().map_err(|e| format!("SDR font coverage: {e}"))?;
     if std::env::var_os("UE_ENGINE_DIR").is_some_and(|v| !v.is_empty()) {
         use slate_core::app_style::FAppStyle;
+        FAppStyle::mount_asset_icons().map_err(|e| format!("Mount test asset icons: {e}"))?;
+        let key = FAppStyle::thumbnail_key("/Script/Engine.World");
+        assert_eq!(key, "ClassThumbnail.World");
+        let world = FAppStyle::brush(key).ok_or("Missing World thumbnail")?;
+        assert!(world.path.ends_with("World_64.svg"));
+        assert!(
+            world
+                .rasterize(64, 64, 0xffffff)
+                .map_err(|e| format!("World thumbnail: {e}"))?
+                .iter()
+                .any(|pixel| pixel[3] > 0)
+        );
         for &(key, _, size) in FAppStyle::STARSHIP.brushes {
             let brush = FAppStyle::brush(key).ok_or_else(|| format!("Missing {key}"))?;
             let px = (size * 3 / 2) as u32;
@@ -859,7 +871,25 @@ fn thumbnail() -> Result<(), String> {
             Some(expected)
         );
     }
+    for x in [0, 3] {
+        let pixel = slate_core::Point { x, y: 0 };
+        let legend = masked.sprite_legend(
+            pixel,
+            |r, image| renderer.sprite_hit(r, image, pixel),
+            |_| Some((slate::Icon::Light, "Sky", "Light")),
+        );
+        assert_eq!(legend.is_some(), x == 3);
+    }
     masked.hit(masked.draw.bounds, 3);
+    assert!(
+        masked
+            .sprite_legend(
+                slate_core::Point { x: 3, y: 0 },
+                |_, _| true,
+                |_| Some((slate::Icon::Light, "Sky", "Light"))
+            )
+            .is_none()
+    );
     assert_eq!(
         masked.hit_test(slate_core::Point { x: 0, y: 0 }, |_, _| false),
         Some(3)

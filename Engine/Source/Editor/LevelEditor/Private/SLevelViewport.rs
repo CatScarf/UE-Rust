@@ -489,6 +489,33 @@ impl super::SLevelEditor {
         }
     }
 
+    /// Resolve a viewport icon to its live actor label and localized class.
+    pub fn paint_sprite_legend(
+        &self,
+        ui: &mut Canvas,
+        physical: Point,
+        accepts: impl FnMut(Rect, &std::sync::Arc<slate_core::FObjectThumbnail>) -> bool,
+    ) {
+        if !self.show_tooltips || self.menu.is_some() || self.home.active || self.preview {
+            return;
+        }
+        let Some(partition) = &self.world.partition else {
+            return;
+        };
+        ui.sprite_legend(physical, accepts, |action| {
+            let Action::Select(owner) = action else {
+                return None;
+            };
+            let kind = &partition.actors.get(owner)?.class;
+            let class = slate_core::app_style::FAppStyle::actor_icon_key(kind);
+            Some((
+                slate::Icon::Class(class),
+                self.world.actors.get(owner)?.label.as_str(),
+                slate_core::FText::class_name(kind),
+            ))
+        });
+    }
+
     /// Paint distant sprites first so the closest actor owns overlapping hit regions.
     pub(super) fn paint_sprites(&self, ui: &mut Canvas, rect: Rect, camera: &Camera) {
         if camera.game_view || !camera.flags.billboard_sprites {

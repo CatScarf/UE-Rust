@@ -36,7 +36,7 @@ pub enum Event {
     RightButton(bool, i32, i32),
     MiddleButton(bool, i32, i32),
     KeyUp(usize),
-    Wheel(f32, i32, i32),
+    Wheel(f32, i32, i32, FModifierKeysState),
     Key(usize),
     Character(char),
     ControlKey(usize),
@@ -238,7 +238,12 @@ impl FWindowsApplication {
                         .window
                         .screen_to_client(x, y)
                         .map_err(|e| format!("Resolve wheel position: {e}"))?;
-                    (delta != 0).then_some(Event::Wheel(f32::from(delta) / 120., x, y))
+                    (delta != 0).then_some(Event::Wheel(
+                        f32::from(delta) / 120.,
+                        x,
+                        y,
+                        FModifierKeysState::from_mouse_flags(msg.wParam.0),
+                    ))
                 }
                 WM_CHAR if msg.hwnd == self.window.handle() => {
                     let unit = msg.wParam.0 as u16;

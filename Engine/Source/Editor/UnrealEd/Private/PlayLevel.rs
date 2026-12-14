@@ -204,7 +204,7 @@ impl FPlaySession<'_, '_> {
                     }
                 }
             }
-            Event::Wheel(steps, x, y) if editor.editor.simulating => {
+            Event::Wheel(steps, x, y, _) if editor.editor.simulating => {
                 let b = editor.canvas.draw.bounds;
                 let p = editor.canvas.transform.local(Point { x, y });
                 let view = editor.editor.view(b.width(), b.height());

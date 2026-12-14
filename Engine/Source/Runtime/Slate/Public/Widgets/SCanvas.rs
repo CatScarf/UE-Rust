@@ -93,6 +93,7 @@ impl SComplexGradient<'_> {
 
 struct FSpriteHitProxy {
     index: usize,
+    element: usize,
     bounds: Rect,
     source: std::sync::Arc<slate_core::FObjectThumbnail>,
 }
@@ -278,6 +279,7 @@ impl<A: Copy> SCanvas<A> {
         self.draw.sprite(bounds, source.clone());
         self.sprites.push(FSpriteHitProxy {
             index: self.hits.len(),
+            element: self.draw.elements.len() - 1,
             bounds,
             source,
         });
@@ -288,14 +290,24 @@ impl<A: Copy> SCanvas<A> {
     pub fn hit_test(
         &self,
         physical: Point,
-        mut accepts: impl FnMut(Rect, &std::sync::Arc<slate_core::FObjectThumbnail>) -> bool,
+        accepts: impl FnMut(Rect, &std::sync::Arc<slate_core::FObjectThumbnail>) -> bool,
     ) -> Option<A> {
+        self.hit_index(physical, accepts)
+            .map(|index| self.hits[index].1)
+    }
+
+    /// Let hover and click share the same transparent-pixel and occlusion decisions.
+    fn hit_index(
+        &self,
+        physical: Point,
+        mut accepts: impl FnMut(Rect, &std::sync::Arc<slate_core::FObjectThumbnail>) -> bool,
+    ) -> Option<usize> {
         let point = self.transform.local(physical);
         self.hits
             .iter()
             .enumerate()
             .rev()
-            .find_map(|(index, (bounds, action))| {
+            .find_map(|(index, (bounds, _))| {
                 if !bounds.contains(point) {
                     return None;
                 }
@@ -304,7 +316,7 @@ impl<A: Copy> SCanvas<A> {
                 {
                     return None;
                 }
-                Some(*action)
+                Some(index)
             })
     }
 

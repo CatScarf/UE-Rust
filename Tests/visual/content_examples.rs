@@ -45,6 +45,28 @@ pub fn run(project: &Path) -> Result<(), String> {
         .and_then(|p| p.persistent_level.as_ref())
     {
         let components: Vec<_> = level.attached.values().flatten().collect();
+        if let Some(partition) = &editor.world.partition {
+            let bulb = partition
+                .local_lights
+                .iter()
+                .find(|l| l.component_name.as_deref() == Some("Light"))
+                .ok_or("Missing Blueprint bulb")?;
+            if bulb.intensity != 0.
+                || bulb.attenuation_radius != 350.
+                || (bulb.relative.translation[2] - 42.).abs() > 0.001
+            {
+                return Err(format!("Lost bulb archetype {bulb:?}"));
+            }
+            for light in &partition.local_lights {
+                eprintln!(
+                    "Welcome light {:?} intensity={} local={:?} energy={:?}",
+                    light.component_name,
+                    light.intensity,
+                    light.relative.translation,
+                    light.radiance()
+                );
+            }
+        }
         let instances: usize = components.iter().map(|c| c.instances.len()).sum();
         eprintln!(
             "Welcome components={} instances={instances} errors={} first={:?}",
@@ -418,10 +440,17 @@ fn render_map(
         .gpu_timings()
         .ok_or("Missing moved camera profile")?;
     eprintln!(
-        "Map coverage {path} moved={} scene={:?} submit={:?} primary={:?}",
-        gpu.scene_upload_bytes, stats.scene, stats.submission, gpu.primary
+        "Map coverage {path} deferred={} raster={} moved={} scene={:?} submit={:?} primary={:?}",
+        stats.deferred,
+        stats.gbuffer_triangles,
+        gpu.scene_upload_bytes,
+        stats.scene,
+        stats.submission,
+        gpu.primary
     );
-    if pixels == second
+    if !stats.deferred
+        || stats.gbuffer_triangles == 0
+        || pixels == second
         || gpu.scene_upload_bytes == 0
         || gpu.scene_upload_bytes >= cold.scene_upload_bytes
     {
@@ -493,13 +522,23 @@ fn render(
             .map_err(|e| format!("Camera {yaw}: {e}"))?
             .ok_or("No welcome readback")?;
         eprintln!(
-            "Welcome yaw={yaw} bytes={} textures={} shared={} evicted={} lights={}",
+            "Welcome yaw={yaw} deferred={} raster={} local={} interactions={} bytes={} textures={} shared={} evicted={} lights={}",
+            stats.deferred,
+            stats.gbuffer_triangles,
+            stats.local_lights,
+            stats.local_light_pairs,
             stats.scene_bytes,
             stats.resident_textures,
             stats.shared_textures,
             stats.evicted_mips,
             world.partition.as_ref().map_or(0, |p| p.lights.len())
         );
+        if !stats.deferred || stats.gbuffer_triangles == 0 {
+            return Err(format!(
+                "Welcome yaw {yaw} missing hardware base pass for {:?}: {:?}",
+                view.mode, stats.base_pass_fallback
+            ));
+        }
         if stats.resident_textures == 0 || stats.shared_textures == 0 {
             return Err("Missing shared welcome material textures".into());
         }

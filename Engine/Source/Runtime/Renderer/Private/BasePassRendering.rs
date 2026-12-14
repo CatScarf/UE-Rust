@@ -4,6 +4,32 @@ use super::{FSceneView, UWorld, hit_proxy_rendering::FHitProxyMesh};
 use ue_engine::{EViewModeIndex, scene_component::EComponentMobility};
 use volume::FConvexVolume;
 
+#[derive(PartialEq)]
+struct FDrawKey {
+    mesh: u64,
+    revision: u64,
+    primitive: u32,
+    tangent: bool,
+    uv: bool,
+    triangles: usize,
+}
+
+pub(super) struct FDeferredStream {
+    keys: Vec<FDrawKey>,
+    ranges: Vec<(u32, u32)>,
+    origin: [f32; 3],
+    vertices: std::sync::Arc<Vec<rhi::FGBufferVertex>>,
+}
+
+impl FDeferredStream {
+    /// Preserve vertex data across camera movement while rebasing its original translated origin.
+    fn rebase(&self, view: &FSceneView, matrix: &mut [[f32; 4]; 4]) {
+        let [a, b, c, d] = *matrix;
+        let [x, y, z] = std::array::from_fn(|i| self.origin[i] - view.origin[i]);
+        matrix[3] = std::array::from_fn(|i| d[i] + x * a[i] + y * b[i] + z * c[i]);
+    }
+}
+
 /// Convert static mesh proxy colors and selection intensity into display-space vertex colors.
 fn wire_color(mobility: EComponentMobility, selected: bool) -> [u8; 4] {
     let linear = if selected {
@@ -119,13 +145,51 @@ fn geometric_normal([a, b, c]: ue_engine::mesh::Triangle) -> Option<[f32; 3]> {
     (length > 1e-12 && length.is_finite()).then(|| cross.map(|v| v / length))
 }
 
+/// Reconstruct a signed texture basis for sections merged without imported tangents.
+fn triangle_basis(
+    face: ue_engine::mesh::Triangle,
+    uv: Option<[[f32; 2]; 3]>,
+    normals: [[f32; 3]; 3],
+) -> [[f32; 4]; 3] {
+    let [a, b, c] = face;
+    let ab: [f32; 3] = std::array::from_fn(|i| b[i] - a[i]);
+    let ac: [f32; 3] = std::array::from_fn(|i| c[i] - a[i]);
+    let [u, v, w] = uv.unwrap_or_default();
+    let det = (v[0] - u[0]) * (w[1] - u[1]) - (w[0] - u[0]) * (v[1] - u[1]);
+    let axis: [f32; 3] =
+        std::array::from_fn(|i| ((w[1] - u[1]) * ab[i] - (v[1] - u[1]) * ac[i]) * det.signum());
+    let other: [f32; 3] =
+        std::array::from_fn(|i| ((v[0] - u[0]) * ac[i] - (w[0] - u[0]) * ab[i]) * det.signum());
+    normals.map(|n| {
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let scale = dot(axis, n) / dot(n, n);
+        let mut t = std::array::from_fn(|i| axis[i] - scale * n[i]);
+        if dot(t, t) < 1e-12 || det.abs() < 1e-12 {
+            t = if n[0].abs() > n[2].abs() {
+                [-n[1], n[0], 0.]
+            } else {
+                [0., -n[2], n[1]]
+            };
+        }
+        let length = dot(t, t).sqrt();
+        let [x, y, z] = t.map(|e| e / length);
+        let cross = [
+            n[1] * z - n[2] * y,
+            n[2] * x - n[0] * z,
+            n[0] * y - n[1] * x,
+        ];
+        [x, y, z, if dot(cross, other) < 0. { -1. } else { 1. }]
+    })
+}
+
 /// Bind opaque sections only when every visible material can run in the hardware pass.
 pub(super) fn opaque(
     view: &FSceneView,
     world: &UWorld,
     clock: [f32; 2],
     processor: &mut super::mesh_pass::FMeshPassProcessor,
-    culled: &mut usize,
+    timings: &mut super::FRenderTimings,
+    primary: bool,
 ) -> Result<Option<rhi::FRHIBasePass>, String> {
     use super::mesh_pass::FMeshMaterialShader;
 
@@ -133,7 +197,13 @@ pub(super) fn opaque(
     use rhi::EGBufferChannel as Channel;
     use ue_engine::ESceneTextureId as Source;
     let r = view.rect;
-    if view.mode != EViewModeIndex::VisualizeBuffer
+    let deferred = primary
+        && matches!(
+            view.mode,
+            EViewModeIndex::Lit | EViewModeIndex::LightingOnly
+        )
+        && world.partition.is_some();
+    if (!deferred && view.mode != EViewModeIndex::VisualizeBuffer)
         || view.parallel
         || view.mesh_edges
         || view.material_preview.is_some()
@@ -150,17 +220,24 @@ pub(super) fn opaque(
     let Some(scene) = &world.geometry else {
         return Ok(None);
     };
-    let channel = match view.buffer {
-        Source::BaseColor => Channel::BaseColor,
-        Source::MaterialAO => Channel::MaterialAO,
-        Source::WorldNormal => Channel::WorldNormal,
-        Source::Metallic => Channel::Metallic,
-        Source::Specular => Channel::Specular,
-        Source::Roughness => Channel::Roughness,
+    let channel = if deferred {
+        Channel::Deferred
+    } else {
+        match view.buffer {
+            Source::BaseColor => Channel::BaseColor,
+            Source::MaterialAO => Channel::MaterialAO,
+            Source::WorldNormal => Channel::WorldNormal,
+            Source::Metallic => Channel::Metallic,
+            Source::Specular => Channel::Specular,
+            Source::Roughness => Channel::Roughness,
+        }
     };
-    let transform = FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]);
+    let mut draw_index = 0u32;
+    let mut transform = FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]);
     let volume = FConvexVolume::from_projection(transform, view.origin);
     let mut vertices = Vec::new();
+    let mut draws = Vec::new();
+    let mut keys = Vec::new();
     for (i, actor) in world.actors.iter().enumerate() {
         if !actor.visible || view.hidden(world, i) {
             continue;
@@ -168,16 +245,28 @@ pub(super) fn opaque(
         let Some(Some(shape)) = scene.components.get(i) else {
             return Ok(None);
         };
+        let mut batches = shape.batches(view.surface_override.is_some());
+        let first = draw_index;
+        draw_index = draw_index
+            .checked_add(batches.len() as u32)
+            .ok_or("Draw index overflow")?;
         let (center, size) = shape.render_bounds();
-        if !volume.intersects(center, size) {
-            *culled += 1;
-            continue;
+        let visible = volume.intersects(center, size);
+        if !visible {
+            timings.culled_primitives += 1;
+            if !deferred {
+                continue;
+            }
         }
-        for batch in shape.batches(view.surface_override.is_some()) {
+        for (ordinal, batch) in batches.by_ref().enumerate() {
             let mut material = if let Some(inputs) = view.surface_override {
                 FMeshMaterialShader::uniform(inputs)
             } else {
                 let Some(resource) = batch.resource() else {
+                    if primary {
+                        timings.base_pass_fallback =
+                            Some(format!("{} section {ordinal} has no material", actor.label));
+                    }
                     return Ok(None);
                 };
                 if let Some(program) = &resource.program {
@@ -192,6 +281,12 @@ pub(super) fn opaque(
                         .material(program, channel)
                         .map_err(|e| format!("Primitive {i} material: {e}"))?
                     else {
+                        if primary {
+                            timings.base_pass_fallback = Some(format!(
+                                "{} section {ordinal} shader unavailable",
+                                actor.label
+                            ));
+                        }
                         return Ok(None);
                     };
                     shader
@@ -199,79 +294,159 @@ pub(super) fn opaque(
                     FMeshMaterialShader::uniform(resource.inputs)
                 }
             };
+            if deferred && material.pixel_shader.is_none() {
+                let Some(shader) = processor
+                    .deferred_uniform(material.inputs)
+                    .map_err(|e| format!("Uniform primitive {i}: {e}"))?
+                else {
+                    timings.base_pass_fallback = Some(format!(
+                        "{} section {ordinal} constant shader unavailable",
+                        actor.label
+                    ));
+                    return Ok(None);
+                };
+                material = shader;
+            }
             let tangent_space = material
                 .pixel_shader
                 .as_ref()
                 .is_some_and(|code| code.tangent_space);
-            let inputs = material.inputs;
-            let start = vertices.len();
-            let properties = [
-                inputs.metallic,
-                inputs.specular,
-                inputs.roughness,
-                1. / 255.,
-            ];
-            vertices
-                .try_reserve(batch.triangles().len() * 3)
-                .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
-            for triangle in batch.triangles() {
-                let face = shape.render_faces()[triangle];
-                let Some(flat) = geometric_normal(face) else {
-                    continue;
-                };
-                let tangent = if tangent_space {
-                    let Some(frame) = shape.tangent_frame(triangle) else {
-                        return Ok(None);
-                    };
-                    Some(frame)
-                } else {
-                    None
-                };
-                let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
-                let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
-                // Varying normals need the material shader's per-pixel normalization after interpolation.
-                if material.pixel_shader.is_none()
-                    && matches!(channel, Channel::WorldNormal)
-                    && (normals[0] != normals[1] || normals[1] != normals[2])
-                {
-                    let Some(shader) = processor
-                        .smooth_normals()
-                        .map_err(|e| format!("Primitive {i} normals: {e}"))?
-                    else {
-                        return Ok(None);
-                    };
-                    material.pixel_shader = Some(shader);
-                }
-                for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
-                    let Some(coordinates) = material.coordinates(
-                        shape
-                            .texture_coordinates()
-                            .get(triangle)
-                            .map(|face| face[corner]),
-                    ) else {
-                        return Ok(None);
-                    };
-                    vertices.push(rhi::FGBufferVertex {
-                        coordinates,
-                        position: std::array::from_fn(|axis| position[axis] - view.origin[axis]),
-                        normal,
-                        // A translated normal pass does not consume uniform surface properties.
-                        properties: tangent.map_or(properties, |basis| basis[corner]),
-                        base_color: inputs.base_color,
-                    });
-                }
+            let primitive = first + ordinal as u32 + 1;
+            if deferred {
+                keys.push(FDrawKey {
+                    mesh: shape.render_id(),
+                    revision: shape.position_revision(),
+                    primitive,
+                    tangent: tangent_space,
+                    uv: material.uses_uv(),
+                    triangles: batch.triangles().len(),
+                });
             }
-            if start < vertices.len() {
+            draws.push((i, batch, primitive, material, tangent_space, visible));
+        }
+    }
+    let cached = if deferred {
+        processor.deferred_stream.take().filter(|s| s.keys == keys)
+    } else {
+        None
+    };
+    let mut ranges = Vec::new();
+    for (index, (i, batch, primitive, mut material, tangent_space, visible)) in
+        draws.into_iter().enumerate()
+    {
+        if let Some(stream) = &cached {
+            let (first, count) = stream.ranges[index];
+            if count != 0 {
                 sections.push(rhi::FRHIGBufferSection {
-                    first: u32::try_from(start).map_err(|e| format!("Primitive {i} start: {e}"))?,
-                    count: u32::try_from(vertices.len() - start)
-                        .map_err(|e| format!("Primitive {i} size: {e}"))?,
-                    textures: material.textures,
+                    visible,
+                    first,
+                    count,
                     pixel_shader: material.pixel_shader,
+                    textures: material.textures,
+                });
+            }
+            continue;
+        }
+        let shape = batch.mesh;
+        let inputs = material.inputs;
+        let start = vertices.len();
+        let properties = [
+            inputs.metallic,
+            inputs.specular,
+            inputs.roughness,
+            1. / 255.,
+        ];
+        vertices
+            .try_reserve(batch.triangles().len() * 3)
+            .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
+        for triangle in batch.triangles() {
+            let face = shape.render_faces()[triangle];
+            let Some(flat) = geometric_normal(face) else {
+                continue;
+            };
+            let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
+            let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
+            let tangent = if tangent_space {
+                match shape.tangent_frame(triangle) {
+                    Some(frame) => Some(frame),
+                    None if deferred => Some(triangle_basis(
+                        face,
+                        shape.texture_coordinates().get(triangle).copied(),
+                        normals,
+                    )),
+                    None => return Ok(None),
+                }
+            } else {
+                None
+            };
+            // Varying normals need the material shader's per-pixel normalization after interpolation.
+            if material.pixel_shader.is_none()
+                && matches!(channel, Channel::WorldNormal)
+                && (normals[0] != normals[1] || normals[1] != normals[2])
+            {
+                let Some(shader) = processor
+                    .smooth_normals()
+                    .map_err(|e| format!("Primitive {i} normals: {e}"))?
+                else {
+                    return Ok(None);
+                };
+                material.pixel_shader = Some(shader);
+            }
+            for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
+                let Some(coordinates) = material.coordinates(
+                    shape
+                        .texture_coordinates()
+                        .get(triangle)
+                        .map(|face| face[corner]),
+                ) else {
+                    if primary {
+                        timings.base_pass_fallback =
+                            Some(format!("{} triangle {triangle} missing UV0", shape.package));
+                    }
+                    return Ok(None);
+                };
+                vertices.push(rhi::FGBufferVertex {
+                    primitive,
+                    coordinates,
+                    position: std::array::from_fn(|axis| position[axis] - view.origin[axis]),
+                    normal,
+                    // A translated normal pass does not consume uniform surface properties.
+                    properties: tangent.map_or(properties, |basis| basis[corner]),
+                    base_color: inputs.base_color,
                 });
             }
         }
+        let first = u32::try_from(start).map_err(|e| format!("Primitive {i} start: {e}"))?;
+        let count = u32::try_from(vertices.len() - start)
+            .map_err(|e| format!("Primitive {i} size: {e}"))?;
+        ranges.push((first, count));
+        if count != 0 {
+            sections.push(rhi::FRHIGBufferSection {
+                first,
+                count,
+                visible,
+                textures: material.textures,
+                pixel_shader: material.pixel_shader,
+            });
+        }
     }
+    let vertices = if let Some(stream) = cached {
+        stream.rebase(view, &mut transform);
+        let vertices = stream.vertices.clone();
+        processor.deferred_stream = Some(stream);
+        vertices
+    } else {
+        let vertices = std::sync::Arc::new(vertices);
+        if deferred {
+            processor.deferred_stream = Some(FDeferredStream {
+                keys,
+                ranges,
+                origin: view.origin,
+                vertices: vertices.clone(),
+            });
+        }
+        vertices
+    };
     if vertices.is_empty() {
         return Ok(None);
     }
@@ -302,7 +477,7 @@ pub(super) fn opaque(
             r.height() as u32,
         ],
         transform,
-        vertices: std::sync::Arc::new(vertices),
+        vertices,
         channel,
     }))
 }

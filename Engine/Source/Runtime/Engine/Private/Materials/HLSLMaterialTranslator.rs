@@ -42,6 +42,22 @@ impl FHLSLMaterialTranslator {
                     live[r] = true;
                 }
             }
+            3 => {
+                live[program.color] = true;
+                for output in [
+                    program.normal_output,
+                    program.ambient_occlusion,
+                    program.emissive_output,
+                    program.roughness_output,
+                    program.metallic_output,
+                    program.specular_output,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    live[output] = true;
+                }
+            }
             _ => return Err(format!("Unknown GBuffer attachment {attachment}")),
         }
         if let Some(mask) = program.opacity_output {
@@ -58,7 +74,7 @@ impl FHLSLMaterialTranslator {
             expressions: String::new(),
             textures: Vec::new(),
             uses_uv: false,
-            tangent_space: attachment == 0
+            tangent_space: matches!(attachment, 0 | 3)
                 && program.normal_output.is_some()
                 && !program.world_space_normal,
         };
@@ -70,7 +86,7 @@ impl FHLSLMaterialTranslator {
             if ![x, y, z].iter().all(|v| v.is_finite()) {
                 return Err(format!("Invalid expression {i}"));
             }
-            let position = if result.tangent_space {
+            let position = if result.tangent_space || attachment == 3 {
                 "SvPositionToResolvedTranslatedWorld(In.SvPosition)"
             } else {
                 "Parameters.Position.xyz"
@@ -152,38 +168,47 @@ impl FHLSLMaterialTranslator {
                 .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
             code.push_str(&format!("PixelMaterialInputs.OpacityMask={value};\nclip(GetMaterialMaskInputRaw(PixelMaterialInputs)-({clip:?}));\n"));
         }
-        match attachment {
-            0 => {
-                let normal = program.normal_output.map_or_else(
-                    || "DecodeNormal(Parameters.Normal.xyz)".to_owned(),
-                    |r| format!("r{r}"),
-                );
-                let normal = if result.tangent_space {
-                    format!(
-                        "mul({normal}, AssembleTangentToWorld(Parameters.Position.xyz, float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)))"
-                    )
-                } else {
-                    normal
-                };
+        if matches!(attachment, 0 | 3) {
+            let normal = program.normal_output.map_or_else(
+                || "DecodeNormal(Parameters.Normal.xyz)".to_owned(),
+                |r| format!("r{r}"),
+            );
+            let normal = if result.tangent_space {
+                format!(
+                    "mul({normal}, AssembleTangentToWorld(Parameters.Position.xyz, float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)))"
+                )
+            } else {
+                normal
+            };
+            if attachment == 3 {
+                code.push_str(&format!("Out.MRT[0]=float4(EncodeNormal(normalize({normal})),round(Parameters.Normal.w));\n"));
+            } else {
                 code.push_str(&Self::encode_normal(&normal));
             }
-            1 => {
-                for (field, index, value) in outputs {
-                    if !value.is_finite() {
-                        return Err(format!("Invalid {field} value"));
-                    }
-                    let expression =
-                        index.map_or_else(|| format!("{value:?}"), |i| format!("r{i}.x"));
-                    code.push_str(&format!("PixelMaterialInputs.{field}={expression};\n"));
+        }
+        if matches!(attachment, 1 | 3) {
+            for (field, index, value) in outputs {
+                if !value.is_finite() {
+                    return Err(format!("Invalid {field} value"));
                 }
-                code.push_str("Out.MRT[0]=float4(GetMaterialMetallic(PixelMaterialInputs), GetMaterialSpecular(PixelMaterialInputs), GetMaterialRoughness(PixelMaterialInputs),1.0/255.0);\n");
+                let expression = index.map_or_else(|| format!("{value:?}"), |i| format!("r{i}.x"));
+                code.push_str(&format!("PixelMaterialInputs.{field}={expression};\n"));
             }
-            _ => {
-                let ao = program
-                    .ambient_occlusion
-                    .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
-                code.push_str(&format!("PixelMaterialInputs.BaseColor=r{};\nPixelMaterialInputs.AmbientOcclusion={ao};\nOut.MRT[0]=float4(GetMaterialBaseColor(PixelMaterialInputs),GetMaterialAmbientOcclusion(PixelMaterialInputs));\n",program.color));
-            }
+            let target = usize::from(attachment == 3);
+            code.push_str(&format!("Out.MRT[{target}]=float4(GetMaterialMetallic(PixelMaterialInputs), GetMaterialSpecular(PixelMaterialInputs), GetMaterialRoughness(PixelMaterialInputs),1.0/255.0);\n"));
+        }
+        if matches!(attachment, 2 | 3) {
+            let target = if attachment == 3 { 2 } else { 0 };
+            let ao = program
+                .ambient_occlusion
+                .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
+            code.push_str(&format!("PixelMaterialInputs.BaseColor=r{};\nPixelMaterialInputs.AmbientOcclusion={ao};\nOut.MRT[{target}]=float4(GetMaterialBaseColor(PixelMaterialInputs),GetMaterialAmbientOcclusion(PixelMaterialInputs));\n",program.color));
+        }
+        if attachment == 3 {
+            let emissive = program
+                .emissive_output
+                .map_or_else(|| "float3(0,0,0)".into(), |r| format!("r{r}"));
+            code.push_str(&format!("Out.MRT[3]=float4({emissive},dot(SvPositionToResolvedTranslatedWorld(In.SvPosition),ResolvedView.Forward));\n"));
         }
         Ok(Some(result))
     }

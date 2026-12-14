@@ -272,6 +272,8 @@ impl<'a> FPropertyTag<'a> {
                     | "Texture2D"
                     | "Font"
                     | "TextRenderComponent"
+                    | "PointLightComponent"
+                    | "SpotLightComponent"
                     | "StaticMesh"
                     | "StaticMeshDescriptionBulkData"
                     | "StaticMeshComponent"

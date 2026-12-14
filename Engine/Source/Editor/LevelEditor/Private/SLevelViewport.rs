@@ -458,7 +458,7 @@ impl super::SLevelEditor {
             let Some(pose) = p.transforms.get(light.owner) else {
                 continue;
             };
-            light.wire(*pose, |a, b, color| {
+            light.wire(light.world_transform(*pose), |a, b, color| {
                 view.visible_line(&self.world, a, b, |x, y| {
                     ui.draw.line(x.x, x.y, y.x, y.y, color)
                 });

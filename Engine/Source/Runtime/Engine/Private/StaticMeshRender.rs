@@ -66,6 +66,21 @@ impl<'a> FStaticMeshBatch<'a> {
         (0..count).map(move |i| indices.map_or(i, |list| list[i]))
     }
 
+    /// Bound one material by its own transformed hierarchy, including displaced vertices.
+    pub fn bounds(self) -> Option<([f32; 3], [f32; 3])> {
+        let Some(section) = self.section else {
+            return self.mesh.is_displaced().then(|| self.mesh.render_bounds());
+        };
+        let tree = section.tree(self.mesh.render_faces());
+        let root = tree.nodes.first()?;
+        let center = std::array::from_fn(|i| 0.5 * root.min[i] + 0.5 * root.max[i]);
+        let extent = std::array::from_fn(|i| {
+            let pad = 0.001 + root.min[i].abs().max(root.max[i].abs()) * f32::EPSILON * 4.;
+            2. * ((root.max[i] - center[i]).max(center[i] - root.min[i]) + pad)
+        });
+        Some((center, extent))
+    }
+
     /// Count exactly the hierarchy rows and triangle rows submitted for this material.
     pub fn layout(self) -> (usize, usize) {
         let Some(section) = self.section else {

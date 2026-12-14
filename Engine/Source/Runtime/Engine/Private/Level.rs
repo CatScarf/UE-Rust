@@ -23,6 +23,16 @@ struct FLevelComponent<'a> {
 impl ULevel {
     /// Follow the world's serialized persistent level and retain the level's actor order.
     pub fn read(bytes: &[u8], source: usize) -> Result<UWorldPartition, String> {
+        Self::read_with_assets(bytes, source, &[]).map_err(|e| format!("Level: {e}"))
+    }
+
+    /// Resolve component archetypes from the same asset registry used to open this map.
+    pub(crate) fn read_with_assets(
+        bytes: &[u8],
+        source: usize,
+        assets: &[asset_registry::FAssetData],
+    ) -> Result<UWorldPartition, String> {
+        let mut light_templates = crate::light_component::FLightTemplates::default();
         let package = FPackage::read(bytes).map_err(|e| format!("Read map package: {e}"))?;
         let (row, world) = package
             .exports
@@ -107,6 +117,24 @@ impl ULevel {
             let kind = package
                 .object(item.class)
                 .map_err(|e| format!("Owned component {}: {e}", item.name))?;
+            if matches!(kind, "PointLightComponent" | "SpotLightComponent") {
+                let root = components[owner].index;
+                if root != (j + 1) as i32 {
+                    let attachment = crate::light_component::FLightAttachment {
+                        owner,
+                        root,
+                        actor: result.transforms[owner],
+                    };
+                    match light_templates.component(bytes, &package, item, attachment, assets) {
+                        Ok(light) => result.local_lights.push(light),
+                        Err(e) => persistent.component_errors.push(format!(
+                            "{}.{}: Local light: {e}",
+                            result.actors[owner].label, item.name
+                        )),
+                    }
+                }
+                continue;
+            }
             if kind == "TextRenderComponent" {
                 let root = components[owner].index;
                 match crate::text_render::UTextRenderComponent::read(
@@ -200,9 +228,15 @@ impl ULevel {
         let Some(tag) = fields.iter().find(|f| f.name == name) else {
             return Ok(default);
         };
-        let value = FArchive::new(tag.data)
-            .doubles::<3>()
-            .map_err(|e| format!("Read {name}: {e}"))?;
+        let value = if tag.data.len() == 12 {
+            crate::materials::FMaterialParameterValue::components::<3>(tag.data)
+                .map_err(|e| format!("Legacy {name}: {e}"))?
+                .map(f64::from)
+        } else {
+            FArchive::new(tag.data)
+                .doubles::<3>()
+                .map_err(|e| format!("Read {name}: {e}"))?
+        };
         if !value.iter().all(|v| v.is_finite()) {
             return Err(format!("Invalid {name}"));
         }
@@ -354,7 +388,9 @@ impl ULevel {
                 crate::local_light::ULocalLightComponent::from_package(
                     package,
                     i,
-                    &actor.class,
+                    package
+                        .object(root.class)
+                        .map_err(|e| format!("Light class: {e}"))?,
                     fields,
                 )
                 .map_err(|e| format!("Local light: {e}"))?,

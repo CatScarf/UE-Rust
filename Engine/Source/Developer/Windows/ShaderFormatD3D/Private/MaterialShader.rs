@@ -173,6 +173,13 @@ pub fn gbuffer_shader(expressions: &str, textures: usize) -> Result<Vec<u8>, Str
         "-DINPUT_POSITION_QUALIFIERS=",
         "-DOPTIONAL_IsFrontFace=, in bool bIsFrontFace : SV_IsFrontFace",
     ];
+    if expressions.contains("Out.MRT[3]") {
+        args.extend([
+            "-DPIXELSHADEROUTPUT_MRT1=1",
+            "-DPIXELSHADEROUTPUT_MRT2=1",
+            "-DPIXELSHADEROUTPUT_MRT3=1",
+        ]);
+    }
     args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
     key.append(&source);
     for arg in &args {

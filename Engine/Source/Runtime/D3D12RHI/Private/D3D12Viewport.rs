@@ -137,10 +137,16 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         let unchanged = self
             .stage_scene(frame.scene, frame.layout)
             .map_err(|e| format!("Stage scene: {e}"))?;
+        let deferred = self
+            .base_pass
+            .as_ref()
+            .and_then(base_pass::FBasePass::deferred)
+            .is_some();
         let reuse = self.previous.take().is_some_and(|state| {
             unchanged
                 && Some(state.rect) == frame.primary_view
                 && state.probes == frame.screen_probes
+                && state.deferred == deferred
         });
         self.stage_buffer(1, frame.slate)
             .map_err(|e| format!("Stage Slate: {e}"))?;
@@ -213,6 +219,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
             rect,
             probes: frame.screen_probes,
+            deferred,
         });
         Ok(result)
     }
@@ -404,8 +411,34 @@ impl FD3D12DynamicRHI {
                     }
                     list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                     stamp();
-                    list.SetComputeRootUnorderedAccessView(5, source);
-                    list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                    if let Some(pass) = self.base_pass.as_ref()
+                        && let Some(textures) = pass.deferred()
+                    {
+                        pass.record_deferred(&list)
+                            .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
+                        list.SetPipelineState(&self.deferred_pipeline);
+                        list.SetComputeRootSignature(&self.deferred_root);
+                        let scene_address = scene.device.GetGPUVirtualAddress();
+                        list.SetComputeRootShaderResourceView(0, scene_address);
+                        list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+                        let input = if screen_probes {
+                            self.probes
+                                .as_ref()
+                                .ok_or("Missing filtered probe atlas")?
+                                .0[1]
+                                .GetGPUVirtualAddress()
+                        } else {
+                            scene_address
+                        };
+                        list.SetComputeRootShaderResourceView(6, input);
+                        list.SetComputeRootUnorderedAccessView(5, source);
+                        textures.transition_deferred(&list, true);
+                        list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                        textures.transition_deferred(&list, false);
+                    } else {
+                        list.SetComputeRootUnorderedAccessView(5, source);
+                        list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                    }
                     list.SetPipelineState(pipeline);
                 }
                 Self::transition(

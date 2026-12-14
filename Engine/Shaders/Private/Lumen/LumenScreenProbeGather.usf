@@ -44,16 +44,39 @@ uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 posi
     return hit;
 }
 
+float3 ProbeSky(uint header,float3 ray);
+
+// Stratify a cosine-weighted continuation across the probe's direction lanes.
+float3 DiffuseDirection(uint probe,uint lane,uint bounce,float3 normal)
+{
+    uint seed=probe*747796405u+2891336453u+bounce*277803737u;
+    uint permutation=((seed>>((seed>>28u)+4u))^seed)*277803737u;
+    uint2 rotation=uint2(seed,(permutation>>22u)^permutation);
+#if UE_EXTERNAL_BRDF
+    return CosineSampleHemisphereWorld(Hammersley(lane,64,rotation),normal).xyz;
+#else
+    float azimuth=6.28318530718*frac(lane/64.0+(rotation.x&65535)/65536.0);
+    float z=1-2*((reversebits(lane)^rotation.y)/4294967296.0);
+    float xy=sqrt(saturate(1-z*z));
+    float3 v=normal+float3(xy*cos(azimuth),xy*sin(azimuth),z);
+    return dot(v,v)>1e-10?normalize(v):normal;
+#endif
+}
+
 // Evaluate diffuse radiance leaving a secondary surface towards the probe.
-float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float travel)
+float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 origin,float3 direction,
+                      out float travel,out float3 throughput,out float3 position,out float3 surfaceNormal)
 {
     travel=1e9;
+    throughput=0;
+    position=0;
+    surfaceNormal=0;
     float3 p,n;
     float2 uv;
     uint face;
-    uint hit=ProbeHit(begin,end,ProbePosition+ProbeNormal*0.025,direction,p,n,uv,face);
+    uint hit=ProbeHit(begin,end,origin,direction,p,n,uv,face);
     if(hit==0)return 0;
-    travel=length(p-ProbePosition);
+    travel=length(p-origin);
     if(Scene[hit+4].w==0)return 0;
     uint program=(uint)Scene[hit+4].y;
     float3 base=Scene[hit+3].rgb;
@@ -69,32 +92,28 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
         n=MeshMaterialNormal(program,face,Scene[hit+2].z==5,n,mapped);
     }
     float3 illumination=0;
-    [loop] for(uint k=lights;k<begin;k+=2)
+    uint count=(end-begin)/5;
+    uint receiver=(hit-begin)/5;
+    uint4 bins=(uint4)Scene[end];
+    [loop] for(uint k=lights;k<begin;k+=(k<localStart?2:4))
     {
-        float3 sun=normalize(Scene[k].xyz);
-        float gain=saturate(dot(n,sun))*Scene[k+1].w;
-        if(gain<=0)continue;
-        if(Scene[k].w>0)
-        {
-            float3 inverse=(step(0.0,sun)*2-1)/max(abs(sun),1e-7);
-            [loop] for(uint j=begin;j<end;j+=5)
-            {
-                if((j!=hit || asuint(Scene[j+2].y)>0) && Occluded(ShadowOrigin(p,n,sun),sun,inverse,j))
-                {
-                    gain=0;
-                    break;
-                }
-            }
-        }
-        illumination+=gain*Scene[k+1].rgb;
+        FIncidentLight incident=IncidentLight(k,lights,localStart,count,receiver,p);
+        float gain=saturate(dot(n,incident.direction))*incident.indirect;
+        if(gain<=0 || !any(incident.energy>0))continue;
+        uint group=bins.y+((k-lights)/2)*count+receiver;
+        uint shadow=end+1+group*bins.z;
+        if(!LightBlocked(incident,p,n,begin,count,hit,shadow,0,bins.z))
+            illumination+=gain*incident.energy;
     }
-    if(!any(illumination))return emission;
     if(program!=0 && !evaluate)
     {
         float3 unused=0;
         base=MaterialColor(program,p,n,uv,properties,unused);
     }
-    return emission+illumination*saturate(base)*(1-saturate(properties.y))/3.14159265;
+    throughput=saturate(base)*(1-saturate(properties.y));
+    position=p;
+    surfaceNormal=n;
+    return emission+illumination*throughput/3.14159265;
 }
 
 // Map square texels to equal solid angles using the folded octahedron.
@@ -135,7 +154,8 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
 {
     uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
-    uint first=lights+(uint)Scene[header].x*2;
+    uint localStart=lights+(uint)Scene[header].x*2;
+    uint first=localStart+4*(uint)Scene[lights-1].w;
     uint end=first+5*(uint)Scene[4].x;
     if(lane==0)
     {
@@ -165,8 +185,27 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
     float distanceToHit=-1;
     float3 color=0;
     if(dot(ProbeNormal,ray)>0)
-        color=BounceRadiance(lights,first,end,ray,distanceToHit);
-    if(distanceToHit>=1e9)color=ProbeSky(header,ray);
+    {
+        float3 origin=ShadowOrigin(ProbePosition,ProbeNormal,ray);
+        float3 weight=1;
+        [loop] for(uint bounce=0;bounce<3;++bounce)
+        {
+            float distance;
+            float3 albedo,position,normal;
+            float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal);
+            if(bounce==0)distanceToHit=distance;
+            if(distance>=1e9)
+            {
+                color+=weight*ProbeSky(header,ray);
+                break;
+            }
+            color+=weight*incoming;
+            weight*=albedo;
+            if(!any(weight>0) || bounce==2)break;
+            ray=DiffuseDirection(probe,lane,bounce,normal);
+            origin=ShadowOrigin(position,normal,ray);
+        }
+    }
     SceneOutput[address]=asuint(color.xy);
     SceneOutput[address+1]=asuint(float2(color.z,distanceToHit));
     if(lane==0)

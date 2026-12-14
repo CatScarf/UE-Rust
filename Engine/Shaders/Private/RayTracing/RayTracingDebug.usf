@@ -294,6 +294,7 @@ uint NextInstance(uint base, uint tileMask, uint chunks, uint count, inout uint 
     return index;
 }
 
+#include "../DeferredLightingCommon.ush"
 #include "../Lumen/LumenScreenProbeGather.usf"
 
 // Fold visible transparent sections front to back, preserving opaque coverage and depth.
@@ -374,7 +375,9 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     uint lights=film+34;
     bool hasFog=environmentRows%9!=0;
     bool hasSkyLight=environmentRows>=9;
-    first=lights+2*lightCount;
+    uint localStart=lights+2*lightCount;
+    uint localCount=(uint)Scene[lights-1].w;
+    first=localStart+4*localCount;
     float3 origin = Scene[0].xyz;
     bool parallel = Scene[0].w < 0;
     float focal = abs(Scene[0].w);
@@ -512,7 +515,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     }
     if(mode==2) return lerp(albedo,ink,outline);
     if(mode==5) albedo=0.72;
-    if(lightCount>0 || hasSkyLight || ProbeSpacing>0)
+    if(lightCount>0 || localCount>0 || hasSkyLight || ProbeSpacing>0)
     {
         float3 base=material && mode==3 ? saturate(surface.rgb) : pow(saturate(albedo),2.2);
         float roughness=material && mode==3 ? surface.w : 1;
@@ -531,33 +534,16 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
             color+=roughSpecular*EnvBRDFApprox(f0,roughness,dot(normal,-ray));
         }
         if(mode==3)color*=materialAO;
-        for(uint k=lights;k<first;k+=2)
+        uint receiver=(hit-first)/5;
+        [loop] for(uint k=lights;k<first;k+=(k<localStart?2:4))
         {
-            float3 sun=normalize(Scene[k].xyz);
-            float3 energy=Scene[k+1].rgb;
-            if(dot(sun,normal)<=0 || !any(energy>0))continue;
-            float3 inverse=(step(0.0,sun)*2-1)/max(abs(sun),1e-7);
-            if(Scene[k].w>0)
-            {
-                uint receiver=(hit-first)/5;
-                uint group=bins.y+((k-lights)/2)*count+receiver;
-                uint shadow=end+1+group*bins.z;
-                uint tileMask=primary+(bins.y+lightCount*count+((k-lights)/2)*bins.y)*bins.z;
-                uint offsetWord=0,casters=0;
-                [loop] while(true)
-                {
-                    uint candidate=NextInstance(shadow,tileMask,bins.z,count,offsetWord,casters);
-                    if(candidate>=count) break;
-                    uint j=first+5*candidate;
-                    if(j==hit && !mesh)continue;
-                    if(Occluded(ShadowOrigin(p,normal,sun),sun,inverse,j))
-                    {
-                        energy=0;
-                        break;
-                    }
-                }
-            }
-            color+=DirectSurface(normal,-ray,sun,base,roughness,metallic,specular)*energy;
+            FIncidentLight incident=IncidentLight(k,lights,localStart,count,receiver,p);
+            if(dot(incident.direction,normal)<=0 || !any(incident.energy>0))continue;
+            uint group=bins.y+((k-lights)/2)*count+receiver;
+            uint shadow=end+1+group*bins.z;
+            uint tileMask=primary+(bins.y+lightCount*count+((k-lights)/2)*bins.y)*bins.z;
+            if(LightBlocked(incident,p,normal,first,count,hit,shadow,tileMask,bins.z))continue;
+            color+=DirectSurface(normal,-ray,incident.direction,base,roughness,metallic,specular)*incident.energy;
         }
         if(mode==3)color=(color+emission)*layer.w+layer.rgb;
         if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
@@ -591,11 +577,19 @@ float GridCoverage(float2 coords,float spacing,float pixelsPerUnit)
     return saturate(1-min(distanceToLine.x,distanceToLine.y));
 }
 
+float3 ApplyEditorGrid(float2 pixel,float depth,float3 color);
+
 // Keep orthographic grids axis-aligned and intersect the custom perspective plane before the scene hit.
 float3 TraceScene(float2 pixel,float2 sampleSize,out uint selected)
 {
     float depth;
     float3 color=TraceSceneGeometry(pixel,sampleSize,selected,depth);
+    return ApplyEditorGrid(pixel,depth,color);
+}
+
+// Project the editor grid over either a rasterized or traced depth.
+float3 ApplyEditorGrid(float2 pixel,float depth,float3 color)
+{
     if(Scene[4].y<1.5)return color;
     bool parallel=Scene[0].w<0;
     float focal=abs(Scene[0].w);

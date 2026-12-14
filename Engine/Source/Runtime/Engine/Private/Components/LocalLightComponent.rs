@@ -15,6 +15,14 @@ pub struct ULocalLightComponent {
     pub source_length: f32,
     pub cone_angles: Option<[f32; 2]>,
     pub visible: bool,
+    pub affects_world: bool,
+    pub cast_shadows: bool,
+    pub indirect_lighting_intensity: f32,
+    pub color: [f32; 3],
+    pub temperature: f32,
+    pub use_temperature: bool,
+    pub relative: FTransform,
+    pub component_name: Option<String>,
 }
 
 impl ULocalLightComponent {
@@ -75,8 +83,12 @@ impl ULocalLightComponent {
         class: &str,
         fields: &[FPropertyTag<'_>],
     ) -> Result<Self, String> {
-        let mut light = Self::from_fields(owner, class == "SpotLight", fields)
-            .map_err(|e| format!("Decode {class}: {e}"))?;
+        let mut light = Self::from_fields(
+            owner,
+            matches!(class, "SpotLight" | "SpotLightComponent"),
+            fields,
+        )
+        .map_err(|e| format!("Decode {class}: {e}"))?;
         for field in fields
             .iter()
             .filter(|f| matches!(f.name.as_str(), "Mobility" | "IntensityUnits"))
@@ -114,20 +126,45 @@ impl ULocalLightComponent {
             source_length: 0.,
             cone_angles: spot.then_some([0., 44.]),
             visible: true,
+            affects_world: true,
+            cast_shadows: true,
+            indirect_lighting_intensity: 1.,
+            color: [1.; 3],
+            temperature: 6500.,
+            use_temperature: false,
+            relative: FTransform::identity(),
+            component_name: None,
         };
         for field in fields {
             let name = field.name.as_str();
             let kind = field.types.first().map(String::as_str);
             let dest = match name {
-                "bVisible" | "bUseInverseSquaredFalloff" => {
+                "LightColor" => {
+                    let bgra = field
+                        .data
+                        .try_into()
+                        .map_err(|e| format!("Local light color: {e}"))?;
+                    let [r, g, b, _] = ue_core::color::FLinearColor::from_bgra(bgra).0;
+                    light.color = [r, g, b];
+                    continue;
+                }
+                "Temperature" => &mut light.temperature,
+                "IndirectLightingIntensity" => &mut light.indirect_lighting_intensity,
+                "bVisible"
+                | "bUseInverseSquaredFalloff"
+                | "bAffectsWorld"
+                | "CastShadows"
+                | "bUseTemperature" => {
                     if kind != Some("BoolProperty") || !field.data.is_empty() {
                         return Err(format!("Invalid light flag {name}"));
                     }
                     let on = field.flags & 16 != 0;
-                    if name == "bVisible" {
-                        light.visible = on;
-                    } else {
-                        light.inverse_squared = on;
+                    match name {
+                        "bVisible" => light.visible = on,
+                        "bAffectsWorld" => light.affects_world = on,
+                        "CastShadows" => light.cast_shadows = on,
+                        "bUseTemperature" => light.use_temperature = on,
+                        _ => light.inverse_squared = on,
                     }
                     continue;
                 }
@@ -159,6 +196,37 @@ impl ULocalLightComponent {
             *dest = value;
         }
         Ok(light)
+    }
+
+    /// Combine photometric intensity, sRGB tint and color temperature in linear light.
+    pub fn radiance(&self) -> [f32; 3] {
+        if !self.visible || !self.affects_world || self.attenuation_radius <= 0. {
+            return [0.; 3];
+        }
+        let tint = if self.use_temperature {
+            ue_core::color::FLinearColor::from_temperature(self.temperature).0
+        } else {
+            [1.; 4]
+        };
+        let energy = self.compute_light_brightness().max(0.);
+        std::array::from_fn(|i| self.color[i] * energy * tint[i])
+    }
+
+    /// Pack the outer cosine and inverse penumbra width for spot attenuation.
+    pub fn spot_angles(&self) -> Option<[f32; 2]> {
+        let [inner, outer] = self.cone_angles?;
+        let inner = inner.clamp(0., 88.9).to_radians();
+        let outer = outer
+            .to_radians()
+            .clamp(inner + 0.001, 88.9f32.to_radians() + 0.001);
+        Some([outer.cos(), (inner.cos() - outer.cos()).recip()])
+    }
+
+    /// Compose an attached light with the current actor pose before discarding scale.
+    pub fn world_transform(&self, actor: FTransform) -> FTransform {
+        let mut pose = actor.child(self.relative, [false; 3]);
+        pose.scale = [1.; 3];
+        pose
     }
 
     /// Draw in unscaled light space so actor scale never stretches the attenuation volume.

@@ -109,7 +109,10 @@ pub fn compile(root: &Path) -> Result<(), String> {
         .map(scene_library)
         .transpose()
         .map_err(|e| format!("Global lighting library: {e}"))?;
-    for shader in FGlobalShader::scene() {
+    for shader in FGlobalShader::scene()
+        .into_iter()
+        .chain([FGlobalShader::deferred()])
+    {
         if external.is_some() && shader.profile.starts_with("vs_") {
             continue;
         }
@@ -144,7 +147,27 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
     for (path, functions) in [
         (
             "/Engine/Private/Common.ush",
-            &[("Pow4", &["float"][..]), ("Pow5", &["float"][..])][..],
+            &[
+                ("Square", &["float"][..]),
+                ("Pow4", &["float"][..]),
+                ("Pow5", &["float"][..]),
+            ][..],
+        ),
+        (
+            "/Engine/Private/DynamicLightingCommon.ush",
+            &[
+                ("RadialAttenuationMask", &["float3"][..]),
+                ("RadialAttenuation", &["float3", "half"][..]),
+                ("SpotAttenuationMask", &["float3", "float3", "float2"][..]),
+                ("SpotAttenuation", &["float3", "float3", "float2"][..]),
+            ][..],
+        ),
+        (
+            "/Engine/Private/MonteCarlo.ush",
+            &[
+                ("Hammersley", &["uint", "uint", "uint2"][..]),
+                ("CosineSampleHemisphereWorld", &["float2", "float3"][..]),
+            ][..],
         ),
         (
             "/Engine/Private/ShadingCommon.ush",
@@ -187,6 +210,8 @@ fn compile_stage(
 ) -> Result<(), String> {
     let source =
         resolve(root, shader.source).map_err(|e| format!("Failed to resolve scene pass: {e}"))?;
+    let scene = resolve(root, "/Engine/Private/RayTracing/RayTracingDebug.usf")
+        .map_err(|e| format!("Scene helpers: {e}"))?;
     let common = resolve(root, "/Engine/Private/RayTracing/RayTracingCommon.ush")
         .map_err(|e| format!("Invalid common include: {e}"))?;
     let material = resolve(root, "/Engine/Private/MaterialTemplate.ush")
@@ -199,6 +224,8 @@ fn compile_stage(
         .map_err(|e| format!("Screen probe include failed: {e}"))?;
     let tonemap = resolve(root, "/Engine/Private/TonemapCommon.ush")
         .map_err(|e| format!("Tone mapping include failed: {e}"))?;
+    let lighting = resolve(root, "/Engine/Private/DeferredLightingCommon.ush")
+        .map_err(|e| format!("Local light include: {e}"))?;
     let brdf = resolve(root, "/Engine/Private/BRDF.ush")
         .map_err(|e| format!("BRDF include failed: {e}"))?;
 
@@ -226,7 +253,8 @@ fn compile_stage(
         key.append(define.as_bytes());
     }
     for input in [
-        &source, &common, &material, &brdf, &selection, &tonemap, &probes, &filter,
+        &source, &scene, &common, &material, &brdf, &selection, &tonemap, &probes, &filter,
+        &lighting,
     ] {
         key.file(input)
             .map_err(|e| format!("Failed to fingerprint {}: {e}", shader.entry))?;

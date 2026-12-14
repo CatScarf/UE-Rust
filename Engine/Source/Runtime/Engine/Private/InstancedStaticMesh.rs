@@ -112,7 +112,22 @@ impl FLevelMeshComponent {
         actor: FTransform,
         fields: &[FPropertyTag<'_>],
     ) -> Result<FTransform, String> {
-        let mut chain = vec![ULevel::transform(fields).map_err(|e| format!("Relative pose: {e}"))?];
+        let pose = ULevel::transform(fields).map_err(|e| format!("Relative pose: {e}"))?;
+        Self::attachment_with_pose(bytes, package, item, root, actor, fields, pose)
+            .map_err(|e| format!("Mesh parent chain: {e}"))
+    }
+
+    /// Walk parent attachments starting with a pose resolved from a component template.
+    pub(crate) fn attachment_with_pose(
+        bytes: &[u8],
+        package: &FPackage,
+        item: &FObjectExport,
+        root: i32,
+        actor: FTransform,
+        fields: &[FPropertyTag<'_>],
+        pose: (FTransform, [bool; 3]),
+    ) -> Result<FTransform, String> {
+        let mut chain = vec![pose];
         let mut parent =
             ULevel::reference(fields, "AttachParent").map_err(|e| format!("Parent: {e}"))?;
         let mut seen = BTreeSet::new();
@@ -265,18 +280,17 @@ pub(crate) struct FBlueprintTemplates {
     pub parent: Option<String>,
 }
 
-/// Read native mesh archetypes owned by a generated Blueprint class.
-pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
-    let package = FPackage::read(&bytes).map_err(|e| format!("Blueprint package: {e}"))?;
-    let mut result = std::collections::BTreeMap::new();
-    let mut text = std::collections::BTreeMap::new();
+/// Map construction script template export indices to serialized variable names.
+pub(crate) fn construction_variables(
+    bytes: &[u8],
+    package: &FPackage,
+) -> Result<std::collections::BTreeMap<i32, String>, String> {
     let mut variables = std::collections::BTreeMap::new();
     for node in &package.exports {
         if package.object(node.class) != Ok("SCS_Node") {
             continue;
         }
-        let tags = FPropertyTag::read(&bytes, &package, node)
+        let tags = FPropertyTag::read(bytes, package, node)
             .map_err(|e| format!("Construction node {}: {e}", node.name))?;
         let id = ULevel::reference(&tags, "ComponentTemplate")
             .map_err(|e| format!("Construction template: {e}"))?;
@@ -292,6 +306,17 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
             variables.insert(id, variable);
         }
     }
+    Ok(variables)
+}
+
+/// Read native mesh archetypes owned by a generated Blueprint class.
+pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+    let package = FPackage::read(&bytes).map_err(|e| format!("Blueprint package: {e}"))?;
+    let mut result = std::collections::BTreeMap::new();
+    let mut text = std::collections::BTreeMap::new();
+    let variables =
+        construction_variables(&bytes, &package).map_err(|e| format!("Component names: {e}"))?;
     for (row, item) in package.exports.iter().enumerate() {
         let class = package
             .object(item.class)

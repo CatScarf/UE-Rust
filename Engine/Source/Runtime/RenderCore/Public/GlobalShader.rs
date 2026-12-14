@@ -8,6 +8,16 @@ pub struct FGlobalShader {
 }
 
 impl FGlobalShader {
+    /// Dispatch deferred lighting from the hardware material attachments.
+    pub fn deferred() -> Self {
+        Self {
+            source: "/Engine/Private/DeferredLightPixelShaders.usf",
+            entry: "DeferredLightingCS",
+            profile: "cs_6_0",
+            defines: &[],
+        }
+    }
+
     /// Enumerate the fullscreen scene pass stages.
     pub fn scene() -> [Self; 5] {
         let source = "/Engine/Private/RayTracing/RayTracingDebug.usf";

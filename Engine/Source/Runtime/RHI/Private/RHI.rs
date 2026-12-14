@@ -66,6 +66,7 @@ pub struct FRHIWireframe {
 /// Default-layout opaque material interpolants before render-target conversion.
 #[derive(Clone, Copy, PartialEq)]
 pub struct FGBufferVertex {
+    pub primitive: u32,
     pub coordinates: [[f32; 2]; 2],
     pub position: [f32; 3],
     pub normal: [f32; 3],
@@ -75,6 +76,7 @@ pub struct FGBufferVertex {
 
 #[derive(Clone, Copy)]
 pub enum EGBufferChannel {
+    Deferred,
     WorldNormal,
     Metallic,
     Specular,
@@ -87,6 +89,7 @@ impl EGBufferChannel {
     /// Select the native normal, surface property or base color attachment for a visualization.
     pub fn attachment(self) -> usize {
         match self {
+            Self::Deferred => 3,
             Self::WorldNormal => 0,
             Self::Metallic | Self::Specular | Self::Roughness => 1,
             Self::BaseColor | Self::MaterialAO => 2,
@@ -117,6 +120,7 @@ pub struct FRHIMaterialShader {
 }
 
 pub struct FRHIGBufferSection {
+    pub visible: bool,
     pub pixel_shader: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub first: u32,
     pub count: u32,

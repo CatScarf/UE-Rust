@@ -1,0 +1,109 @@
+// Evaluate the radial mask and angular penumbra in unscaled world space.
+float LocalLightFalloff(float3 toLight,float3 l,float distanceSquared,uint light)
+{
+    float invRadius=Scene[light].w;
+    float ratio=distanceSquared*invRadius*invRadius;
+    if(ratio>=1)return 0;
+    float exponent=Scene[light+1].w;
+    float4 settings=Scene[light+3];
+    float weight;
+    if(exponent<0)
+    {
+        float fade=1-ratio*ratio;
+        weight=fade*fade/max(distanceSquared+1,settings.z*settings.z);
+    }
+    else
+    {
+#if UE_EXTERNAL_BRDF
+        weight=RadialAttenuation(toLight*invRadius,exponent);
+#else
+        weight=pow(1-ratio,exponent);
+#endif
+    }
+    if(settings.y>0)
+    {
+        float3 forward=Scene[light+2].xyz;
+#if UE_EXTERNAL_BRDF
+        weight*=SpotAttenuation(l,forward,settings.xy);
+#else
+        float angular=saturate((-dot(forward,l)-settings.x)*settings.y);
+        weight*=angular*angular;
+#endif
+    }
+    return weight;
+}
+
+struct FIncidentLight
+{
+    float3 direction;
+    float3 energy;
+    float distanceToLight;
+    float indirect;
+    bool shadow;
+    uint mask;
+};
+
+// Set up common directional and finite-distance shadow traversal.
+FIncidentLight IncidentLight(uint index,uint lights,uint localStart,uint count,uint receiver,float3 p)
+{
+    FIncidentLight result=(FIncidentLight)0;
+    if(index<localStart)
+    {
+        result.direction=normalize(Scene[index].xyz);
+        result.distanceToLight=1e9;
+        result.energy=Scene[index+1].rgb;
+        result.shadow=Scene[index].w>0;
+        result.indirect=Scene[index+1].w;
+        return result;
+    }
+    uint masks=(uint)Scene[lights-2].w;
+    if(masks!=0)
+    {
+        uint chunks=(count+127)/128;
+        result.mask=masks+((index-localStart)/4)*chunks;
+        uint word=asuint(Scene[result.mask+receiver/128][(receiver>>5)&3]);
+        if((word&(1u<<(receiver&31)))==0)return result;
+    }
+    float3 delta=Scene[index].xyz-p;
+    float distanceSquared=dot(delta,delta);
+    result.direction=delta*rsqrt(max(1e-10,distanceSquared));
+    result.distanceToLight=sqrt(distanceSquared);
+    result.energy=Scene[index+1].rgb*LocalLightFalloff(delta,result.direction,distanceSquared,index);
+    result.indirect=Scene[index+2].w;
+    result.shadow=Scene[index+3].w>0;
+    return result;
+}
+
+// Clip finite rays at the emitter and share a single masked traversal across light types.
+bool LightBlocked(FIncidentLight incident,float3 p,float3 n,uint first,uint count,uint hit,uint mask,uint tiles,uint chunks)
+{
+    if(!incident.shadow)return false;
+    float3 origin=ShadowOrigin(p,n,incident.direction);
+    float3 ray=incident.direction;
+    float limit=incident.distanceToLight;
+    if(limit<1e9)
+    {
+        float3 delta=p+limit*ray-origin;
+        limit=length(delta);
+        if(limit<=0.001)return false;
+        ray=delta/limit;
+        mask=incident.mask;
+        chunks=mask!=0?(count+127)/128:0;
+        tiles=0;
+    }
+    float3 inverse=(step(0.0,ray)*2-1)/max(abs(ray),1e-7);
+    uint word=0,bits=0;
+    [loop] while(true)
+    {
+        uint candidate=NextInstance(mask,tiles,chunks,count,word,bits);
+        if(candidate>=count)break;
+        uint index=first+candidate*5;
+        if(index==hit && asuint(Scene[index+2].y)==0)continue;
+        float3 unused;
+        float2 uv;
+        uint face;
+        float t=TraceInstanceImpl(origin,ray,inverse,index,limit,true,unused,uv,face);
+        if(t>0 && t<limit)return true;
+    }
+    return false;
+}

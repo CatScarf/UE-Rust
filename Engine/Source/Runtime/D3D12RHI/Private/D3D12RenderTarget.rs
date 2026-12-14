@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
-    images: [ID3D12Resource; 4],
+    images: [ID3D12Resource; 6],
     _depth: ID3D12Resource,
     rtv: ID3D12DescriptorHeap,
     dsv: ID3D12DescriptorHeap,
@@ -12,11 +12,14 @@ pub(super) struct FSceneTextures {
 }
 
 impl FSceneTextures {
-    pub(super) const FORMATS: [DXGI_FORMAT; 4] = [
+    pub(super) const DEFERRED: [usize; 4] = [4, 1, 2, 5];
+    pub(super) const FORMATS: [DXGI_FORMAT; 6] = [
         DXGI_FORMAT_R10G10B10A2_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+        DXGI_FORMAT_R32G32B32A32_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
     ];
 
     /// Allow display-encoded targets to be sampled without applying a second gamma conversion.
@@ -88,7 +91,7 @@ impl FSceneTextures {
         };
         let rtv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            4,
+            6,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
@@ -100,16 +103,19 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            4,
+            8,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
-        let [a, b, c, display] = Self::FORMATS.map(|format| Self::image(device, size, format));
+        let [a, b, c, display, normal_id, emissive_depth] =
+            Self::FORMATS.map(|format| Self::image(device, size, format));
         let images = [
             a.map_err(|e| format!("GBuffer A: {e}"))?,
             b.map_err(|e| format!("GBuffer B: {e}"))?,
             c.map_err(|e| format!("GBuffer C: {e}"))?,
             display.map_err(|e| format!("Display conversion: {e}"))?,
+            normal_id.map_err(|e| format!("Deferred normal and primitive: {e}"))?,
+            emissive_depth.map_err(|e| format!("Deferred emission and depth: {e}"))?,
         ];
         #[allow(unsafe_code)]
         // SAFETY: All resources and their typed descriptor slots belong to this device.
@@ -162,11 +168,20 @@ impl FSceneTextures {
                 },
             };
             #[allow(unsafe_code)]
-            // SAFETY: Each descriptor lies in the matching four-slot heap with a compatible format.
+            // SAFETY: Each view references an allocated slot with its resource-compatible format.
             unsafe {
                 let mut handle = self.srv.GetCPUDescriptorHandleForHeapStart();
                 handle.ptr += index * self.srv_stride as usize;
-                device.CreateShaderResourceView(resource, Some(&srv), handle);
+                if index < 4 {
+                    device.CreateShaderResourceView(resource, Some(&srv), handle);
+                }
+                if let Some(slot) = Self::DEFERRED.iter().position(|&i| i == index) {
+                    handle.ptr = self.srv.GetCPUDescriptorHandleForHeapStart().ptr
+                        + (4 + slot) * self.srv_stride as usize;
+                    let mut linear = srv;
+                    linear.Format = format;
+                    device.CreateShaderResourceView(resource, Some(&linear), handle);
+                }
                 device.CreateRenderTargetView(resource, Some(&rtv), self.target(index));
             }
         }
@@ -175,7 +190,7 @@ impl FSceneTextures {
     /// Offset by the device's actual RTV descriptor size.
     fn target(&self, index: usize) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         #[allow(unsafe_code)]
-        // SAFETY: All private callers use an attachment index below four.
+        // SAFETY: All private callers use a valid attachment index.
         let mut handle = unsafe { self.rtv.GetCPUDescriptorHandleForHeapStart() };
         handle.ptr += index * self.rtv_stride;
         handle
@@ -211,6 +226,45 @@ impl FSceneTextures {
                 right: w as i32,
                 bottom: h as i32,
             }]);
+        }
+    }
+
+    /// Bind both material targets, world normal with primitive ID, and HDR emissive with depth.
+    pub(super) fn bind_deferred(&self, list: &ID3D12GraphicsCommandList) {
+        let handles = Self::DEFERRED.map(|i| self.target(i));
+        self.bind(list, 1);
+        #[allow(unsafe_code)]
+        // SAFETY: Four independent RTV handles refer to matching attachments and a shared depth extent.
+        unsafe {
+            let depth = self.dsv.GetCPUDescriptorHandleForHeapStart();
+            list.OMSetRenderTargets(4, Some(handles.as_ptr()), false, Some(&depth));
+            for (slot, rtv) in handles.into_iter().enumerate() {
+                if slot != 1 {
+                    list.ClearRenderTargetView(rtv, &[0.; 4], None);
+                }
+            }
+        }
+    }
+
+    /// Make the attachments shader-readable for one deferred dispatch and restore them afterwards.
+    pub(super) fn transition_deferred(&self, list: &ID3D12GraphicsCommandList, read: bool) {
+        let mut before = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let mut after = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        if !read {
+            std::mem::swap(&mut before, &mut after);
+        }
+        for index in Self::DEFERRED {
+            FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
+        }
+        if read {
+            #[allow(unsafe_code)]
+            // SAFETY: Slots four through seven hold the retained MRT shader views for root table seven.
+            unsafe {
+                let mut handle = self.srv.GetGPUDescriptorHandleForHeapStart();
+                handle.ptr += 4 * self.srv_stride;
+                list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
+                list.SetComputeRootDescriptorTable(7, handle);
+            }
         }
     }
 

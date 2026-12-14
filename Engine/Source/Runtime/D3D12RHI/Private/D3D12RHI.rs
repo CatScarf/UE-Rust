@@ -58,6 +58,7 @@ use texture::Presentation;
 mod viewport;
 
 struct FPrimaryViewState {
+    deferred: bool,
     rect: [u32; 6],
     probes: bool,
 }
@@ -73,6 +74,8 @@ pub struct FD3D12DynamicRHI {
     chain: Presentation,
     pipeline: ID3D12PipelineState,
     primary_pipeline: ID3D12PipelineState,
+    deferred_root: ID3D12RootSignature,
+    deferred_pipeline: ID3D12PipelineState,
     probe_pipeline: ID3D12PipelineState,
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 2], usize)>,
@@ -175,6 +178,12 @@ impl FD3D12DynamicRHI {
             make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
         let primary_pipeline =
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
+        #[allow(unsafe_code)]
+        // SAFETY: The deferred DXIL container embeds the scene signature extended by four MRT views.
+        let deferred_root = unsafe { device.CreateRootSignature(0, &shaders.deferred) }
+            .map_err(|e| format!("Deferred root: {e}"))?;
+        let deferred_pipeline = uav::compute_pso(&device, &deferred_root, &shaders.deferred)
+            .map_err(|e| format!("Deferred lighting pipeline: {e}"))?;
         let base_pass = shaders
             .color_mask
             .as_deref()
@@ -244,6 +253,8 @@ impl FD3D12DynamicRHI {
             root,
             pipeline,
             primary_pipeline,
+            deferred_root,
+            deferred_pipeline,
             probe_pipeline,
             filter_pipeline,
             probes: None,

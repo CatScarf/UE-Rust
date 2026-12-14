@@ -175,6 +175,7 @@ impl FPositionVertexBuffer {
 
 pub struct FStaticMeshInstance {
     displaced: Option<scene_proxy::FDisplacedMesh>,
+    render_id: u64,
     position_revision: u64,
     positions: std::sync::OnceLock<Result<FPositionVertexBuffer, String>>,
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
@@ -201,6 +202,18 @@ pub struct FStaticMeshInstance {
 }
 
 impl FStaticMeshInstance {
+    /// Allocate a process-local identity independent of recycled CPU addresses.
+    fn allocate_render_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Track vertex ownership separately from transform revisions.
+    pub fn render_id(&self) -> u64 {
+        self.render_id
+    }
+
     /// Cache indexed world-space positions until the component transform changes.
     pub fn position_buffer(&self) -> Result<&FPositionVertexBuffer, String> {
         self.positions
@@ -443,6 +456,7 @@ impl FStaticMeshInstance {
             size,
             packed: Default::default(),
             displaced: None,
+            render_id: Self::allocate_render_id(),
             position_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
@@ -505,6 +519,7 @@ impl FStaticMeshInstance {
             size,
             packed: Default::default(),
             displaced: None,
+            render_id: Self::allocate_render_id(),
             position_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),

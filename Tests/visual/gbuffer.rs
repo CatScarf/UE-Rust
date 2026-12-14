@@ -2,6 +2,8 @@
 mod coverage;
 #[path = "view_family.rs"]
 mod family;
+#[path = "local_lights.rs"]
+mod local_lights;
 #[path = "material_shader.rs"]
 mod material_shader;
 #[path = "static_mesh.rs"]
@@ -60,6 +62,7 @@ fn scene_with_basis(
 
 /// Verify depth ownership, attachment format conversions and channel selection on the adapter.
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    local_lights::run(renderer, camera).map_err(|e| format!("Local lights: {e}"))?;
     coverage::run(renderer, camera).map_err(|e| format!("Material coverage: {e}"))?;
     static_mesh::run(renderer, camera).map_err(|e| format!("Static mesh sections: {e}"))?;
     material_shader::run(renderer, camera).map_err(|e| format!("Generated materials: {e}"))?;

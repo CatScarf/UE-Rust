@@ -38,6 +38,7 @@ struct FVertexStream {
 }
 
 struct FSection {
+    visible: bool,
     pipeline: Option<FMaterialPipeline>,
     first: u32,
     count: u32,
@@ -85,7 +86,26 @@ impl FVertexStream {
         let [r, g, blue] = vertex.base_color;
         let [[u, v], [s, t]] = vertex.coordinates;
         [
-            x, y, z, 1., nx, ny, nz, 0., a, b, c, d, r, g, blue, 1., u, v, s, t,
+            x,
+            y,
+            z,
+            1.,
+            nx,
+            ny,
+            nz,
+            vertex.primitive as f32,
+            a,
+            b,
+            c,
+            d,
+            r,
+            g,
+            blue,
+            1.,
+            u,
+            v,
+            s,
+            t,
         ]
     }
 
@@ -262,12 +282,15 @@ impl FBasePass {
         }
         let cached = previous
             .as_ref()
-            .filter(|old| old.stream.vertices == pass.vertices)
+            .filter(|old| {
+                Arc::ptr_eq(&old.stream.vertices, &pass.vertices)
+                    || old.stream.vertices == pass.vertices
+            })
             .or_else(|| {
-                self.views[..index]
-                    .iter()
-                    .flatten()
-                    .find(|v| v.stream.vertices == pass.vertices)
+                self.views[..index].iter().flatten().find(|v| {
+                    Arc::ptr_eq(&v.stream.vertices, &pass.vertices)
+                        || v.stream.vertices == pass.vertices
+                })
             });
         let stream = if let Some(other) = cached {
             other.stream.clone()
@@ -345,7 +368,14 @@ impl FBasePass {
                     pInputElementDescs: layout.as_ptr(),
                     NumElements: layout.len() as u32,
                 };
-                desc.RTVFormats[0] = FSceneTextures::FORMATS[code.attachment];
+                if code.attachment == 3 {
+                    desc.NumRenderTargets = 4;
+                    for (i, index) in FSceneTextures::DEFERRED.into_iter().enumerate() {
+                        desc.RTVFormats[i] = FSceneTextures::FORMATS[index];
+                    }
+                } else {
+                    desc.RTVFormats[0] = FSceneTextures::FORMATS[code.attachment];
+                }
                 desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
                 desc.DepthStencilState.DepthEnable = TRUE;
                 desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
@@ -395,6 +425,7 @@ impl FBasePass {
                 None
             };
             sections.push(FSection {
+                visible: section.visible,
                 pipeline,
                 first: section.first,
                 count: section.count,
@@ -450,11 +481,16 @@ impl FBasePass {
         };
         let mut cursor = 0;
         while let Some(section) = view.sections.get(cursor) {
+            if !section.visible {
+                cursor += 1;
+                continue;
+            }
             let binding = heap(section);
             let mut count = section.count;
             cursor += 1;
             while let Some(next) = view.sections.get(cursor) {
-                if heap(next) != binding
+                if !next.visible
+                    || heap(next) != binding
                     || next.pipeline.as_ref().map(|p| &p.state)
                         != section.pipeline.as_ref().map(|p| &p.state)
                 {
@@ -489,14 +525,45 @@ impl FBasePass {
     /// Resolve by original view index so intermediate wireframe and compute panes remain independent.
     pub(super) fn resolve(&self, index: usize) -> Option<([u32; 6], u64)> {
         let view = self.views.get(index)?.as_ref()?;
+        if matches!(view.channel, EGBufferChannel::Deferred) {
+            return None;
+        }
         let [l, t, w, h] = view.rect;
         Some(([l, t, w, h, w, h], view.textures.color.address()))
+    }
+
+    /// Locate the primary MRT set without treating visualization views as lit geometry.
+    pub(super) fn deferred(&self) -> Option<&FSceneTextures> {
+        self.views
+            .first()?
+            .as_ref()
+            .filter(|v| matches!(v.channel, EGBufferChannel::Deferred))
+            .map(|v| &v.textures)
+    }
+
+    /// Submit opaque and masked sections under a common reversed-Z depth test.
+    pub(super) fn record_deferred(&self, list: &ID3D12GraphicsCommandList) -> Result<(), String> {
+        let view = self
+            .views
+            .first()
+            .and_then(Option::as_ref)
+            .ok_or("Missing primary GBuffer")?;
+        let shared = self.shared.as_ref().ok_or("Missing BasePass resources")?;
+        if view.sections.iter().any(|s| s.pipeline.is_none()) {
+            return Err("Missing MRT shader".into());
+        }
+        view.stream.bind(list);
+        view.textures.bind_deferred(list);
+        self.draw_sections(list, view, 0, &shared.srv, &self.geometry[0]);
+        Ok(())
     }
 
     /// Submit every active pane before the scene composite reads its output.
     pub(super) fn record(&self, list: &ID3D12GraphicsCommandList) -> Result<(), String> {
         for (i, view) in self.views.iter().enumerate() {
-            if let Some(view) = view {
+            if let Some(view) = view
+                && !matches!(view.channel, EGBufferChannel::Deferred)
+            {
                 self.record_view(list, view)
                     .map_err(|e| format!("Record pane {i}: {e}"))?
             }

@@ -7,6 +7,7 @@ pub struct FShaderMap {
     pub filter: Vec<u8>,
     pub probes: Vec<u8>,
     pub compute: Vec<u8>,
+    pub deferred: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
     pub color_mask: Option<Vec<u8>>,
     pub masked: Option<Vec<u8>>,
@@ -38,6 +39,8 @@ impl FShaderMap {
             vs
         };
         Ok(Self {
+            deferred: load(FGlobalShader::deferred())
+                .map_err(|e| format!("Deferred lighting shader: {e}"))?,
             clear_structured: FGlobalShader::external_root()
                 .map(|_| -> Result<_, String> {
                     Ok([

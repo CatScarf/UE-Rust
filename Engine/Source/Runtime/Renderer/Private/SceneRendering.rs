@@ -1,5 +1,7 @@
 #[path = "BasePassRendering.rs"]
 mod base_pass;
+#[path = "LightRendering.rs"]
+mod light_rendering;
 #[path = "MeshPassProcessor.rs"]
 mod mesh_pass;
 #[path = "SkeletalMeshRendering.rs"]
@@ -25,7 +27,11 @@ use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 #[derive(Default)]
 pub struct FRenderTimings {
     pub gbuffer_triangles: usize,
+    pub local_lights: usize,
+    pub local_light_pairs: usize,
     pub gbuffer_views: usize,
+    pub deferred: bool,
+    pub base_pass_fallback: Option<String>,
     pub culled_primitives: usize,
     pub scene: std::time::Duration,
     pub submission: std::time::Duration,
@@ -210,15 +216,12 @@ impl FSceneRenderer {
         let mut adjusted = Vec::new();
         for &(_, actor, batch) in &draws {
             let bound = batch
-                .filter(|batch| batch.mesh.is_displaced())
-                .map(|batch| {
-                    let (location, size) = batch.mesh.render_bounds();
-                    ue_engine::AActor {
-                        location,
-                        size,
-                        label: String::new(),
-                        visible: actor.visible,
-                    }
+                .and_then(|batch| batch.bounds())
+                .map(|(location, size)| ue_engine::AActor {
+                    location,
+                    size,
+                    label: String::new(),
+                    visible: actor.visible,
                 });
             adjusted.push(bound);
         }
@@ -230,7 +233,13 @@ impl FSceneRenderer {
         let (bins, reused) = state.culling.update(view, size, &candidates, lights);
         timings.reused_culling += usize::from(reused);
         timings.rejected_tiles += bins.rejected_tiles;
+        let local = light_rendering::FLocalLightSceneProxy::collect(world, view)
+            .map_err(|e| format!("Scene lights: {e}"))?;
+        timings.local_lights += local.len();
+        let light_masks = light_rendering::FLightInteractionMask::build(&local, &candidates);
+        timings.local_light_pairs += light_masks.interactions;
         let mut offset = film.len()
+            + 4 * local.len()
             + bins.row_count()
             + 2
             + usize::from(draw_grid) * 3
@@ -241,6 +250,8 @@ impl FSceneRenderer {
             + count * 5
             + usize::from(preview.is_some()) * 4
             + 2 * lights.len();
+        let local_mask_base = if light_masks.is_empty() { 0 } else { offset };
+        offset += light_masks.row_count();
         data.push(
             [
                 count as f32,
@@ -355,7 +366,7 @@ impl FSceneRenderer {
                 rect.min.y as f32 + half[1],
                 scale,
             ],
-            0.,
+            local_mask_base as f32,
         );
         data.push(
             [
@@ -363,7 +374,7 @@ impl FSceneRenderer {
                 response.expand_gamut.max(0.),
                 response.blue_correction.clamp(0., 1.),
             ],
-            0.,
+            local.len() as f32,
         );
         for light in lights {
             data.push(light.direction, f32::from(light.cast_shadows));
@@ -376,6 +387,9 @@ impl FSceneRenderer {
                 }
             }
             data.push(energy, light.indirect_lighting_intensity.max(0.));
+        }
+        for light in local {
+            light.upload(data);
         }
         let mut programs = std::collections::BTreeMap::new();
         if view.surface_override.is_none() {
@@ -439,6 +453,7 @@ impl FSceneRenderer {
             offset += rows;
         }
         bins.upload(data);
+        light_masks.upload(data);
         for (start, program) in ordered {
             let count = program.instructions.len();
             let layout = program
@@ -540,6 +555,10 @@ impl FSceneRenderer {
         let begin = std::time::Instant::now();
         let (width, height) = size;
         timings.gbuffer_triangles = 0;
+        timings.deferred = false;
+        timings.base_pass_fallback = None;
+        timings.local_lights = 0;
+        timings.local_light_pairs = 0;
         timings.gbuffer_views = 0;
         timings.culled_primitives = 0;
         timings.reused_culling = 0;
@@ -592,17 +611,15 @@ impl FSceneRenderer {
         let clock = [self.game_time.unwrap_or(real_time), real_time];
         self.mesh_pass.begin();
         let base_pass = if hardware {
-            base_pass::opaque(
-                view,
-                world,
-                clock,
-                &mut self.mesh_pass,
-                &mut timings.culled_primitives,
-            )
-            .map_err(|e| format!("Collect GBuffer primitives: {e}"))?
+            base_pass::opaque(view, world, clock, &mut self.mesh_pass, timings, true)
+                .map_err(|e| format!("Collect GBuffer primitives: {e}"))?
         } else {
             None
         };
+        let deferred = base_pass
+            .as_ref()
+            .is_some_and(|pass| matches!(pass.channel, rhi::EGBufferChannel::Deferred));
+        timings.deferred = deferred;
         timings.gbuffer_views = usize::from(base_pass.is_some());
         timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| p.vertices.len() / 3);
         self.upload.reset();
@@ -612,7 +629,7 @@ impl FSceneRenderer {
             self.material.as_ref(),
             &mut self.states[0],
             timings,
-            (view, base_pass.is_some(), clock),
+            (view, base_pass.is_some() && !deferred, clock),
             world,
             size,
         )
@@ -622,14 +639,8 @@ impl FSceneRenderer {
             let r = other.rect;
             let scene_offset = layout.byte_count();
             let pane = if hardware {
-                base_pass::opaque(
-                    other,
-                    world,
-                    clock,
-                    &mut self.mesh_pass,
-                    &mut timings.culled_primitives,
-                )
-                .map_err(|e| format!("Secondary GBuffer at {r:?}: {e}"))?
+                base_pass::opaque(other, world, clock, &mut self.mesh_pass, timings, false)
+                    .map_err(|e| format!("Secondary GBuffer at {r:?}: {e}"))?
             } else {
                 None
             };
@@ -671,6 +682,12 @@ impl FSceneRenderer {
                             && !view.hidden(world, s.owner)
                             && s.affects_world
                             && s.captured_scene
+                    }) || p.local_lights.iter().any(|l| {
+                        l.visible
+                            && l.affects_world
+                            && !view.hidden(world, l.owner)
+                            && l.indirect_lighting_intensity > 0.
+                            && l.radiance() != [0.; 3]
                     }) || p.lights.iter().any(|l| {
                         l.visible
                             && !view.hidden(world, l.owner)
@@ -690,11 +707,11 @@ impl FSceneRenderer {
                     let [x, y] = view.primary_extent();
                     let r = view.rect;
                     let (w, h) = (r.width() as u32, r.height() as u32);
-                    (base_pass.is_none()
+                    ((base_pass.is_none() || deferred)
                         && view.mode != ue_engine::EViewModeIndex::BrushWireframe
                         && x > 0
                         && y > 0
-                        && (probes || (x, y) != (w, h)))
+                        && (deferred || probes || (x, y) != (w, h)))
                         .then_some([r.min.x as u32, r.min.y as u32, w, h, x, y])
                 },
                 additional_views: &additional_views,

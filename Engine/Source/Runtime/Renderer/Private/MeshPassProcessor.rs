@@ -128,6 +128,10 @@ pub(super) struct FMeshMaterialShader {
 }
 
 impl FMeshMaterialShader {
+    /// Determine whether the translated pixel stage consumes UV0.
+    pub(super) fn uses_uv(&self) -> bool {
+        self.coordinates.iter().any(Option::is_some)
+    }
     /// Bind an untextured material to the white default resource.
     pub fn uniform(inputs: FMaterialInputs) -> Self {
         Self {
@@ -152,7 +156,8 @@ impl FMeshMaterialShader {
         program: &FMaterialProgram,
         attachment: usize,
     ) -> Option<(FMaterialInputs, [Option<Sample>; 2])> {
-        if program.blend != ue_engine::material_compiler::EBlendMode::Opaque
+        if attachment == 3
+            || program.blend != ue_engine::material_compiler::EBlendMode::Opaque
             || attachment == 0 && program.normal_output.is_some()
             || attachment == 2 && program.ambient_occlusion.is_some()
         {
@@ -346,9 +351,38 @@ pub(super) struct FMeshPassProcessor {
     #[cfg(windows)]
     smooth: Option<Arc<rhi::FRHIMaterialShader>>,
     materials: std::collections::BTreeMap<(usize, usize), FMaterialEntry>,
+    pub(super) deferred_stream: Option<super::base_pass::FDeferredStream>,
+    constants: std::collections::BTreeMap<[u32; 6], FMeshMaterialShader>,
 }
 
 impl FMeshPassProcessor {
+    /// Route constant surfaces through the same MRT shader path as textured materials.
+    pub fn deferred_uniform(
+        &mut self,
+        inputs: FMaterialInputs,
+    ) -> Result<Option<FMeshMaterialShader>, String> {
+        let [r, g, b] = inputs.base_color;
+        let key = [r, g, b, inputs.metallic, inputs.specular, inputs.roughness].map(f32::to_bits);
+        if let Some(shader) = self.constants.get(&key) {
+            return Ok(Some(shader.clone()));
+        }
+        let program = FMaterialProgram {
+            instructions: vec![[0., r, g, b]],
+            color: 0,
+            metallic: inputs.metallic,
+            specular: inputs.specular,
+            roughness: inputs.roughness,
+            ..Default::default()
+        };
+        let Some(shader) = FMeshMaterialShader::build(&program, 3, &mut self.textures)
+            .map_err(|e| format!("Constant deferred material: {e}"))?
+        else {
+            return Ok(None);
+        };
+        self.constants.insert(key, shader.clone());
+        Ok(Some(shader))
+    }
+
     /// Share one texture-free normal permutation for all smooth static meshes.
     pub fn smooth_normals(&mut self) -> Result<Option<Arc<rhi::FRHIMaterialShader>>, String> {
         #[cfg(windows)]

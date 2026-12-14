@@ -63,6 +63,8 @@ pub use world_settings::AWorldSettings;
 pub mod directional_light;
 #[path = "../../Private/Components/ExponentialHeightFogComponent.rs"]
 pub mod height_fog;
+#[path = "../../Private/Components/LightComponent.rs"]
+mod light_component;
 #[path = "../../Private/Lights/LightUnitConversion.rs"]
 mod light_units;
 #[path = "../../Private/Components/LocalLightComponent.rs"]
@@ -196,7 +198,7 @@ impl UWorld {
                 .ok_or_else(|| format!("Map {} missing from registry", map.name))?;
             let bytes = std::fs::read(&map.path)
                 .map_err(|e| format!("Read {}: {e}", map.path.display()))?;
-            partition = level::ULevel::read(&bytes, source)
+            partition = level::ULevel::read_with_assets(&bytes, source, assets)
                 .map_err(|e| format!("Persistent level {}: {e}", map.name))?;
         }
         if partition.actors.is_empty() {
@@ -350,7 +352,11 @@ impl UWorld {
     pub fn visibility(&self, index: usize) -> Option<bool> {
         let actor = self.actors.get(index)?;
         if let Some(p) = &self.partition {
-            if let Some(local) = p.local_lights.iter().find(|l| l.owner == index) {
+            if let Some(local) = p
+                .local_lights
+                .iter()
+                .find(|l| l.owner == index && l.component_name.is_none())
+            {
                 return Some(local.visible);
             }
             if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
@@ -372,7 +378,11 @@ impl UWorld {
     /// Route editor visibility changes to the owning scene component.
     pub fn set_visibility(&mut self, index: usize, visible: bool) {
         if let Some(p) = &mut self.partition {
-            if let Some(local) = p.local_lights.iter_mut().find(|l| l.owner == index) {
+            if let Some(local) = p
+                .local_lights
+                .iter_mut()
+                .find(|l| l.owner == index && l.component_name.is_none())
+            {
                 local.visible = visible;
                 return;
             }

@@ -1,0 +1,136 @@
+#include "RayTracing/RayTracingDebug.usf"
+
+Texture2D<float4> GBufferA : register(t3);
+Texture2D<float4> GBufferB : register(t4);
+Texture2D<float4> GBufferC : register(t5);
+Texture2D<float4> SceneColorDepth : register(t6);
+
+struct FDeferredSurface
+{
+    float3 position;
+    float3 normal;
+    float3 base;
+    float3 emission;
+    float roughness;
+    float metallic;
+    float specular;
+    float occlusion;
+    uint primitive;
+};
+
+// Decode a single hardware depth winner and its linear material values.
+FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,float3 emission)
+{
+    FDeferredSurface surface;
+    float4 parameters=GBufferB.Load(at);
+    float4 color=GBufferC.Load(at);
+    surface.position=position;
+    surface.normal=normalize(normalId.xyz*2-1);
+    surface.primitive=(uint)normalId.w-1;
+    surface.base=color.rgb;
+    surface.occlusion=color.a;
+    surface.emission=emission;
+    surface.metallic=parameters.x;
+    surface.specular=parameters.y;
+    surface.roughness=parameters.z;
+    if((uint)Scene[3].w==5)
+    {
+        surface.base=pow(0.72,2.2).xxx;
+        surface.roughness=1;
+        surface.metallic=0;
+        surface.specular=0.5;
+        surface.occlusion=1;
+        surface.emission=0;
+    }
+    return surface;
+}
+
+// Integrate screen probes and sky irradiance before applying material occlusion.
+float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uint film,bool sky)
+{
+    float3 diffuse=s.base*(1-s.metallic);
+    float3 lighting=sky?diffuse*SkyDiffuse(film-9,s.normal):0;
+    if(ProbeSpacing>0)
+    {
+        float3 reflection;
+        float4 irradiance=GatherIndirect(pixel,s.position,s.normal,depth,reflection);
+        float3 f0=MaterialF0(s.base,s.metallic,s.specular);
+        lighting=lighting*(1-irradiance.a)+diffuse*irradiance.rgb;
+        lighting+=reflection*EnvBRDFApprox(f0,s.roughness,dot(s.normal,v));
+    }
+    return lighting*s.occlusion;
+}
+
+// Reuse the primary tile and receiver masks for direct directional and local shadows.
+float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,uint first,uint primary,uint4 bins)
+{
+    uint count=(uint)Scene[4].x;
+    uint hit=first+5*s.primitive;
+    uint end=first+5*count;
+    uint directional=(localStart-lights)/2;
+    float3 total=0;
+    [loop] for(uint k=lights;k<first;k+=(k<localStart?2:4))
+    {
+        FIncidentLight incident=IncidentLight(k,lights,localStart,count,s.primitive,s.position);
+        if(dot(incident.direction,s.normal)<=0 || !any(incident.energy>0))continue;
+        uint slot=(k-lights)/2;
+        uint shadow=end+1+(bins.y+slot*count+s.primitive)*bins.z;
+        uint tileMask=primary+(bins.y+directional*count+slot*bins.y)*bins.z;
+        if(LightBlocked(incident,s.position,s.normal,first,count,hit,shadow,tileMask,bins.z))continue;
+        total+=DirectSurface(s.normal,v,incident.direction,s.base,s.roughness,s.metallic,s.specular)*incident.energy;
+    }
+    return total;
+}
+
+// Shade the rasterized opaque layer and composite transparent sections in front of its depth.
+float3 DeferredScene(uint2 coord,float2 pixel)
+{
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint skyRows=(uint)Scene[header].z;
+    uint environment=(uint)Scene[header].w;
+    uint fog=header+1+skyRows;
+    uint film=fog+environment;
+    uint lights=film+34;
+    uint localStart=lights+2*(uint)Scene[header].x;
+    uint first=localStart+4*(uint)Scene[lights-1].w;
+    uint count=(uint)Scene[4].x;
+    uint4 bins=(uint4)Scene[first+count*5];
+    uint2 tile=(uint2)pixel/bins.w;
+    uint primary=first+count*5+1+(tile.y*bins.x+tile.x)*bins.z;
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float3 ray=normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
+    int3 at=int3(coord,0);
+    float4 normalId=GBufferA.Load(at);
+    float4 hdr=SceneColorDepth.Load(at);
+    float depth=1e9;
+    float3 color=0;
+    if(normalId.w>0 && normalId.w<=count)
+    {
+        depth=hdr.w/max(1e-6,dot(ray,Scene[3].xyz));
+        FDeferredSurface surface=LoadDeferredSurface(at,Scene[0].xyz+ray*depth,normalId,hdr.rgb);
+        if(dot(surface.normal,ray)>0)surface.normal=-surface.normal;
+        color=DeferredIndirect(surface,pixel,depth,-ray,film,environment>=9);
+        color+=DeferredDirect(surface,-ray,lights,localStart,first,primary,bins)+surface.emission;
+    }
+    else if(skyRows>0)color=AtmosphereView(header+1,skyRows,ray,true);
+    if((uint)Scene[3].w==3)
+    {
+        float3 invRay=(step(0.0,ray)*2-1)/max(abs(ray),1e-7);
+        float4 layer=CompositeTranslucency(primary,bins,count,first,Scene[0].xyz,ray,invRay,depth,true);
+        color=color*layer.w+layer.rgb;
+    }
+    if(environment%9!=0)color=HeightFog(color,fog,ray.z,depth);
+    return ApplyEditorGrid(pixel,depth,FilmDisplay(film,color,pixel));
+}
+
+// Consume hardware GBuffer attachments at the scaled primary extent.
+[RootSignature(SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=4))")]
+[numthreads(8,8,1)]
+void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    float2 pixel=ViewMin+(float2(id.xy)+0.5)*ViewExtent/PrimaryExtent;
+    uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
+    uint3 encoded=f32tof16(DeferredScene(coord,pixel));
+    SceneOutput[id.y*PrimaryExtent.x+id.x]=uint2(encoded.x|(encoded.y<<16),encoded.z);
+}

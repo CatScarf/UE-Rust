@@ -921,21 +921,16 @@ impl<A: Copy> SDetailsView<'_, A> {
         };
         let Some(key) = kind else { return };
         if let Some(light) = p.local_lights.iter().find(|l| l.owner == index) {
-            let mut fields = vec![
-                format!(
-                    "Intensity    {:.2} {}",
-                    light.intensity,
-                    light.units.symbol()
-                ),
-                format!("Attenuation Radius    {:.2} cm", light.attenuation_radius),
-                format!("Source Radius    {:.2} cm", light.source_radius),
-                format!("Source Length    {:.2} cm", light.source_length),
+            let fields = [
+                ("Intensity", light.units.symbol()),
+                ("Attenuation Radius", "cm"),
+                ("Source Radius", "cm"),
+                ("Source Length", "cm"),
+                ("Inner Cone Angle", "°"),
+                ("Outer Cone Angle", "°"),
             ];
-            if let Some([inner, outer]) = light.cone_angles {
-                fields.push(format!("Inner Cone Angle    {inner:.2}°"));
-                fields.push(format!("Outer Cone Angle    {outer:.2}°"));
-            }
-            if let Some(row) = layout.row(key, fields.len()) {
+            let count = if light.cone_angles.is_some() { 6 } else { 4 };
+            if let Some(row) = layout.row(key, count) {
                 let top = y + 4 + 26 * row;
                 Self::visibility(
                     ui,
@@ -944,10 +939,49 @@ impl<A: Copy> SDetailsView<'_, A> {
                     toggle(index),
                 );
             }
-            for (field, value) in fields.into_iter().enumerate() {
-                if let Some(row) = layout.row(key, field) {
-                    ui.draw.text(x + 16, y + 23 + 26 * row, value, 14, FG);
+            for (field, (label, unit)) in fields.into_iter().take(count).enumerate() {
+                let Some(row) = layout.row(key, field) else {
+                    continue;
+                };
+                let Some(value) = light.scalar(field) else {
+                    continue;
+                };
+                let top = y + 4 + 26 * row;
+                let split = x + r.width() / 2;
+                let cell = Rect::new(split, top, r.max.x - 6, top + 22);
+                ui.label(
+                    Rect::new(x + 10, top, split, top + 22),
+                    label,
+                    FSlateFontInfo::NORMAL,
+                    FG,
+                );
+                if cell.width() < 18 {
+                    continue;
                 }
+                let action = scrub(3, field);
+                if cell.max.y <= r.max.y {
+                    ui.hit(cell, action);
+                    if let Some((3, active, spin)) = self.numeric
+                        && active == field
+                    {
+                        spin.paint(ui, cell, action);
+                        continue;
+                    }
+                }
+                ui.draw.fill(
+                    cell,
+                    if cell.contains(ui.pointer) {
+                        HEADER
+                    } else {
+                        RECESSED
+                    },
+                );
+                ui.label(
+                    FMargin::symmetric(4, 0).inset(cell),
+                    &format!("{value:.2} {unit}"),
+                    FSlateFontInfo::NORMAL,
+                    FG,
+                );
             }
             return;
         }

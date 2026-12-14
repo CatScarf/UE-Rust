@@ -18,6 +18,41 @@ pub struct ULocalLightComponent {
 }
 
 impl ULocalLightComponent {
+    /// Read a scalar in Details display order, excluding cone angles on point lights.
+    pub fn scalar(&self, property: usize) -> Option<f32> {
+        match property {
+            0 => Some(self.intensity),
+            1 => Some(self.attenuation_radius),
+            2 => Some(self.source_radius),
+            3 => Some(self.source_length),
+            4 | 5 => Some(self.cone_angles?[property - 4]),
+            _ => None,
+        }
+    }
+
+    /// Apply a property edit and preserve the edited side of a crossing cone angle pair.
+    pub fn set_scalar(&mut self, property: usize, value: f32) -> Result<(), String> {
+        if !value.is_finite() {
+            return Err(format!("Invalid light value {value}"));
+        }
+        match property {
+            0 => self.intensity = value,
+            1 => self.attenuation_radius = value,
+            2 => self.source_radius = value.min(10000.),
+            3 => self.source_length = value,
+            4 | 5 => {
+                let angles = self.cone_angles.as_mut().ok_or("Point light has no cone")?;
+                if property == 4 {
+                    *angles = [value, angles[1].max(value)];
+                } else {
+                    *angles = [angles[0].min(value), value];
+                }
+            }
+            _ => return Err(format!("Unknown light property {property}")),
+        }
+        Ok(())
+    }
+
     /// Resolve the native point or spot root of a partition actor.
     pub fn read(bytes: &[u8], guid: [u32; 4], owner: usize, class: &str) -> Result<Self, String> {
         let component = match class {

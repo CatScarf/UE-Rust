@@ -3084,6 +3084,18 @@ impl SLevelEditor {
         let Some(partition) = &self.world.partition else {
             return;
         };
+        if field == 3
+            && others.is_empty()
+            && let Some(value) = partition
+                .local_lights
+                .iter()
+                .find(|l| l.owner == index)
+                .and_then(|l| l.scalar(axis))
+        {
+            self.numeric.enter(f64::from(value));
+            self.numeric_target = Some((vec![index], field, axis));
+            return;
+        }
         if field >= 3 || axis >= 3 {
             return;
         }
@@ -3108,6 +3120,15 @@ impl SLevelEditor {
         axis: usize,
         value: f64,
     ) -> Result<(), String> {
+        if field == 3
+            && let [index] = targets
+        {
+            self.transactions
+                .edit_light(&mut self.world, *index, axis, value as f32, false)
+                .map_err(|e| format!("Commit light property {axis}: {e}"))?;
+            self.end_axis();
+            return Ok(());
+        }
         let partition = self
             .world
             .partition
@@ -3166,7 +3187,7 @@ impl SLevelEditor {
         if let Some(value) = self.numeric.number()
             && let Err(e) = self.apply_number(&targets, field, axis, value)
         {
-            self.error = Some(format!("Commit numeric transform: {e}"));
+            self.error = Some(format!("Commit numeric property: {e}"));
         }
         if stay {
             self.edit_number(field, axis);
@@ -3181,6 +3202,17 @@ impl SLevelEditor {
         let Some(p) = &self.world.partition else {
             return;
         };
+        if field == 3 {
+            let (_, distance) = self.spin.get_or_insert((p.transforms[i], 0.));
+            *distance += f64::from(dx);
+            if let Err(e) =
+                self.transactions
+                    .edit_light(&mut self.world, i, axis, *distance as f32, true)
+            {
+                self.error = Some(format!("Drag light property {axis}: {e}"));
+            }
+            return;
+        }
         if axis >= 3 || dx == 0 {
             return;
         }

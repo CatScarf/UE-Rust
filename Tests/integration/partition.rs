@@ -190,6 +190,37 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
     assert_eq!(direction(&editor), Ok([-1., 0., 0.]));
     editor.execute(Action::Redo);
     assert_eq!(direction(&editor), Ok(rotated));
+    let p = editor
+        .world
+        .partition
+        .as_mut()
+        .ok_or("Missing light partition")?;
+    p.lights.clear();
+    p.local_lights.push(
+        ue_engine::local_light::ULocalLightComponent::from_fields(0, true, &[])
+            .map_err(|e| format!("Create editable spotlight: {e}"))?,
+    );
+    let angles = |editor: &SLevelEditor| {
+        editor
+            .world
+            .partition
+            .as_ref()
+            .and_then(|p| p.local_lights.first()?.cone_angles)
+    };
+    editor.edit_number(3, 4);
+    for ch in "60".chars() {
+        editor.character(ch);
+    }
+    editor.blur();
+    assert_eq!(angles(&editor), Some([60., 60.]));
+    editor.scrub(3, 5, -10);
+    editor.scrub(3, 5, -10);
+    assert_eq!(angles(&editor), Some([40., 40.]));
+    editor.end_axis();
+    editor.execute(Action::Undo);
+    assert_eq!(angles(&editor), Some([60., 60.]));
+    editor.execute(Action::Undo);
+    assert_eq!(angles(&editor), Some([0., 44.]));
     Ok(())
 }
 
@@ -677,6 +708,12 @@ pub fn run() -> Result<(), String> {
         .project([100., 200., 40.])
         .ok_or("Missing actor projection")?;
     assert_eq!(view.pick(&editor.world, pixel), Some(0));
+    editor.execute(Action::BranchVisibility(level_editor::Item::Actor(0)));
+    assert_eq!(view.pick(&editor.world, pixel), None);
+    let mut game = view.clone();
+    game.editor = false;
+    assert_eq!(game.pick(&editor.world, pixel), Some(0));
+    editor.execute(Action::Undo);
     editor.execute(Action::Move(0, 20));
     editor.execute(Action::Remove);
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);

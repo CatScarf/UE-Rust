@@ -11,6 +11,11 @@ use std::{collections::BTreeMap, path::Path};
 
 #[path = "ActorScript.rs"]
 mod actor_script;
+#[path = "Particles/ParticleSystemComponent.rs"]
+mod particles;
+#[path = "Components/SceneComponentScript.rs"]
+mod scene;
+pub use particles::FParticleSystemSpawn;
 #[path = "Collision/WorldCollisionScript.rs"]
 mod trace;
 use crate::sphere_component::USphereComponent;
@@ -28,6 +33,7 @@ pub struct FLevelScriptBindings {
 
 #[derive(Clone)]
 struct FActorBinding {
+    scene: scene::FSceneComponentBindings,
     interfaces: Vec<String>,
     tags: Vec<String>,
     class: i32,
@@ -42,6 +48,8 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    sources: &'a BTreeMap<i32, Vec<FGeneratedClassData>>,
+    particles: particles::FParticleSystemSpawns,
     profiles: Option<&'a crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FScriptClass<'a>>>,
     actors: BTreeMap<i32, FScriptActor>,
@@ -85,7 +93,7 @@ impl FLevelScriptBindings {
             .ok_or_else(|| format!("Missing linked class {index}"))
     }
 
-    /// Gather generated actors that own interface collision primitives in a persistent level.
+    /// Gather actors with interactive shapes or automatically activated timeline components.
     pub fn for_interaction(
         content: &Path,
         bytes: &[u8],
@@ -99,9 +107,26 @@ impl FLevelScriptBindings {
         let owners: std::collections::BTreeSet<_> = map
             .exports
             .iter()
-            .filter(|e| map.object(e.class) == Ok("SphereComponent"))
-            .map(|e| e.outer)
-            .collect();
+            .filter_map(|e| match map.object(e.class) {
+                Ok("SphereComponent") => Some(Ok(e.outer)),
+                Ok("TimelineComponent") => Some(
+                    FPropertyTag::read(bytes, &map, e)
+                        .map(|tags| {
+                            if tags
+                                .iter()
+                                .any(|tag| tag.name == "bAutoActivate" && tag.flags & 16 != 0)
+                            {
+                                e.outer
+                            } else {
+                                0
+                            }
+                        })
+                        .map_err(|err| format!("Timeline activation {}: {err}", e.name)),
+                ),
+                _ => None,
+            })
+            .collect::<Result<_, String>>()
+            .map_err(|e| format!("Interactive actors: {e}"))?;
         let mut roots = Vec::new();
         for &id in &level.actor_exports {
             if !owners.contains(&id) {
@@ -169,6 +194,8 @@ impl FLevelScriptBindings {
                 .class(content, &map, class)
                 .map_err(|e| format!("Bind {}: {e}", actor.name))?;
             let mut instance = FActorBinding {
+                scene: scene::FSceneComponentBindings::gather(partition, slot)
+                    .map_err(|e| format!("Bind actor {id} transforms: {e}"))?,
                 tags: Vec::new(),
                 interfaces: Self::interfaces(layers)
                     .map_err(|e| format!("Actor interfaces: {e}"))?,
@@ -418,6 +445,8 @@ impl FLevelScriptBindings {
             })
             .collect();
         Ok(FLevelScriptRuntime {
+            sources: &self.classes,
+            particles: Default::default(),
             profiles: self.profiles.as_ref(),
             actors,
             classes,
@@ -463,6 +492,8 @@ impl FLevelScriptRuntime<'_> {
         args: &mut [Value],
     ) -> Result<Value, String> {
         let mut receiver = actor_script::FActorReceiver {
+            sources: self.sources,
+            particles: &mut self.particles,
             id,
             actors: &mut self.actors,
             classes: &self.classes,
@@ -482,6 +513,7 @@ impl FLevelScriptRuntime<'_> {
         if !seconds.is_finite() || seconds < 0. {
             return Err(format!("Invalid timeline delta {seconds}"));
         }
+        self.particles.frame.clear();
         let mut pending = Vec::new();
         for (&id, actor) in &mut self.actors {
             for (&index, timeline) in &mut actor.data.timelines {
@@ -497,6 +529,18 @@ impl FLevelScriptRuntime<'_> {
         Ok(())
     }
 
+    /// Read the original Blueprint emitter requests produced by this frame's timeline events.
+    pub fn particle_spawns(&self) -> &[FParticleSystemSpawn] {
+        &self.particles.frame
+    }
+
+    /// Query a linked mesh component using its map export index.
+    pub fn component_transform(&self, id: i32) -> Option<ue_core::transform::FTransform> {
+        self.actors
+            .values()
+            .find_map(|actor| actor.data.scene.world(id))
+    }
+
     /// Clear dynamic parameter overrides and recover the lights captured before BeginPlay.
     pub fn reset_components(&mut self, initial: &[ULocalLightComponent]) -> Result<(), String> {
         if initial.len() != self.components.len() {
@@ -504,6 +548,9 @@ impl FLevelScriptRuntime<'_> {
         }
         for &index in self.lights.values() {
             self.components[index].clone_from(&initial[index])
+        }
+        for actor in self.actors.values_mut() {
+            actor.data.scene.reset()
         }
         for overrides in self.parameters.values_mut() {
             overrides.clear()
@@ -528,6 +575,15 @@ impl FLevelScriptRuntime<'_> {
                 .ok_or("Missing scene light")?;
             if live.owner != light.owner || live.component_name != light.component_name {
                 return Err(format!("World changed for component {index}"));
+            }
+        }
+        if let Some(scene) = world.geometry.as_mut() {
+            for actor in self.actors.values() {
+                actor
+                    .data
+                    .scene
+                    .publish(scene)
+                    .map_err(|e| format!("Scene component update: {e}"))?
             }
         }
         let updates = world

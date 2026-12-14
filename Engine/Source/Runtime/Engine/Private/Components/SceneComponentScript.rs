@@ -1,0 +1,179 @@
+use crate::pawn::controller::FHitResult;
+use core_uobject::frame::Value;
+use std::collections::BTreeMap;
+use ue_core::transform::{FQuat, FTransform};
+
+#[derive(Clone)]
+pub(super) struct FSceneComponentBindings {
+    pub slot: usize,
+    parent: FTransform,
+    initial: BTreeMap<i32, FTransform>,
+    overrides: BTreeMap<i32, FTransform>,
+}
+
+impl FSceneComponentBindings {
+    /// Index the placed, non-instanced mesh components owned by this actor.
+    pub(super) fn gather(
+        partition: &crate::partition::UWorldPartition,
+        slot: usize,
+    ) -> Result<Self, String> {
+        let parent = *partition
+            .transforms
+            .get(slot)
+            .ok_or("Missing component owner transform")?;
+        let mut initial = BTreeMap::new();
+        if let Some(components) = partition
+            .persistent_level
+            .as_ref()
+            .and_then(|level| level.attached.get(&slot))
+        {
+            for item in components {
+                if !item.instanced
+                    && let [pose] = item.instances.as_slice()
+                {
+                    initial.insert(item.export, *pose);
+                }
+            }
+        }
+        Ok(Self {
+            slot,
+            parent,
+            initial,
+            overrides: BTreeMap::new(),
+        })
+    }
+    /// Read the current world pose before any subsequent timeline callbacks.
+    pub(super) fn world(&self, id: i32) -> Option<FTransform> {
+        self.overrides
+            .get(&id)
+            .or_else(|| self.initial.get(&id))
+            .map(|pose| self.parent.child(*pose, [false; 3]))
+    }
+    /// Return scripted transforms to the original component poses on EndPlay.
+    pub(super) fn reset(&mut self) {
+        self.overrides.clear();
+    }
+    /// Send one combined pose per actor to the renderer and physics scene.
+    pub(super) fn publish(&self, scene: &mut crate::mesh::FStaticMeshScene) -> Result<(), String> {
+        if self.initial.is_empty() {
+            return Ok(());
+        }
+        if let Some(mesh) = scene.components.get_mut(self.slot).and_then(Option::as_mut) {
+            mesh.update_components(self.parent, &self.overrides)
+                .map_err(|e| format!("Actor {} geometry: {e}", self.slot))?
+        } else if !self.overrides.is_empty() {
+            return Err(format!("Missing actor mesh {}", self.slot));
+        }
+        Ok(())
+    }
+    /// Resolve component functions in the owning actor's scene hierarchy.
+    pub(super) fn invoke(
+        &mut self,
+        id: i32,
+        name: &str,
+        args: &mut [Value],
+    ) -> Option<Result<Value, String>> {
+        let initial = *self.initial.get(&id)?;
+        let pose = self.overrides.get(&id).copied().unwrap_or(initial);
+        Some(self.call(id, pose, name, args))
+    }
+    /// Match unswept scene component setters and return the reflected empty hit.
+    fn unswept(sweep: &Value, hit: &mut Value) -> Result<(), String> {
+        if !matches!(sweep, Value::Bool(false)) {
+            return Err("Component move requires a blocking sweep".into());
+        }
+        *hit = Value::Struct("HitResult".into(), FHitResult::pins(None));
+        Ok(())
+    }
+    /// Evaluate spatial pins and keep relative writes visible inside the current VM frame.
+    fn call(
+        &mut self,
+        id: i32,
+        mut pose: FTransform,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        use Value::{Bool, Rotator, Transform, Vector};
+        let world = self.parent.child(pose, [false; 3]);
+        match (name, args) {
+            ("K2_GetComponentLocation", []) => return Ok(Vector(world.translation)),
+            ("K2_GetComponentScale", []) => return Ok(Vector(world.scale)),
+            ("K2_GetComponentToWorld" | "GetComponentTransform", []) => {
+                return Ok(Transform(Box::new(world)));
+            }
+            ("GetRelativeTransform", []) => return Ok(Transform(Box::new(pose))),
+            ("GetRelativeLocation", []) => return Ok(Vector(pose.translation)),
+            ("GetRelativeScale3D", []) => return Ok(Vector(pose.scale)),
+            ("SetRelativeScale3D", [Vector(s)]) => pose.scale = *s,
+            ("SetWorldScale3D", [Vector(s)]) => {
+                pose.scale = FTransform { scale: *s, ..world }
+                    .relative_to(self.parent)
+                    .scale
+            }
+            (
+                "K2_SetRelativeLocation" | "K2_SetWorldLocation",
+                [Vector(v), sweep, hit, Bool(_)],
+            ) => {
+                Self::unswept(sweep, hit).map_err(|e| format!("Location: {e}"))?;
+                pose.translation = if name == "K2_SetWorldLocation" {
+                    self.parent.inverse_position(*v)
+                } else {
+                    *v
+                };
+            }
+            (
+                "K2_AddRelativeLocation" | "K2_AddWorldOffset" | "K2_AddLocalOffset",
+                [Vector(v), sweep, hit, Bool(_)],
+            ) => {
+                Self::unswept(sweep, hit).map_err(|e| format!("Offset: {e}"))?;
+                let delta = match name {
+                    "K2_AddLocalOffset" => pose.rotation.rotate(*v),
+                    _ => *v,
+                };
+                pose.translation = if name == "K2_AddWorldOffset" {
+                    self.parent
+                        .inverse_position(std::array::from_fn(|i| world.translation[i] + v[i]))
+                } else {
+                    std::array::from_fn(|i| pose.translation[i] + delta[i])
+                };
+            }
+            (
+                "K2_SetRelativeRotation" | "K2_SetWorldRotation",
+                [Rotator(r), sweep, hit, Bool(_)],
+            ) => {
+                Self::unswept(sweep, hit).map_err(|e| format!("Rotation: {e}"))?;
+                let rotation = FQuat::from_rotator(*r);
+                pose.rotation = if name == "K2_SetWorldRotation" {
+                    FTransform { rotation, ..world }
+                        .relative_to(self.parent)
+                        .rotation
+                } else {
+                    rotation
+                };
+            }
+            (
+                "K2_SetRelativeTransform" | "K2_SetWorldTransform",
+                [Transform(t), sweep, hit, Bool(_)],
+            ) => {
+                Self::unswept(sweep, hit).map_err(|e| format!("Transform: {e}"))?;
+                pose = if name == "K2_SetWorldTransform" {
+                    t.relative_to(self.parent)
+                } else {
+                    **t
+                };
+            }
+            _ => return Err(format!("Unsupported component {id} method {name}")),
+        }
+        if !pose
+            .translation
+            .iter()
+            .chain(&pose.scale)
+            .chain(&pose.rotation.0)
+            .all(|v| v.is_finite())
+        {
+            return Err(format!("Invalid component {id} pose from {name}"));
+        }
+        self.overrides.insert(id, pose);
+        Ok(Value::Void)
+    }
+}

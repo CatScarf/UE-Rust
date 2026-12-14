@@ -18,6 +18,7 @@ struct FShapeSpan {
     end: usize,
     component: i32,
     instance: i32,
+    pose: FTransform,
     responses: std::sync::Arc<FCollisionResponseContainer>,
     complex: bool,
     simple: bool,
@@ -84,6 +85,7 @@ impl FStaticMeshCollision {
                 end,
                 component: shape.export,
                 instance,
+                pose: transform,
                 responses: responses.clone(),
                 complex: !shape.setup.use_simple_as_complex,
                 simple: shape.setup.use_complex_as_simple,
@@ -109,12 +111,47 @@ impl FStaticMeshCollision {
                     end: self.local.len(),
                     component: shape.export,
                     instance,
+                    pose: transform,
                     responses: responses.clone(),
                     complex: shape.setup.use_simple_as_complex,
                     simple: true,
                 });
             }
         }
+        Ok(())
+    }
+
+    /// Locate one non-instanced component's source triangles and original actor-space pose.
+    pub(crate) fn component(&self, id: i32) -> Option<(std::ops::Range<usize>, FTransform)> {
+        let span = self
+            .source
+            .iter()
+            .find(|s| s.component == id && s.instance < 0)?;
+        Some((span.first..span.end, span.pose))
+    }
+
+    /// Rebuild collision samples for changed components in the same pose as the render cache.
+    pub(crate) fn animate(
+        &mut self,
+        parent: FTransform,
+        poses: &std::collections::BTreeMap<i32, FTransform>,
+    ) -> Result<(), String> {
+        let mut faces = Vec::with_capacity(self.local.len());
+        for span in &self.simple {
+            let next = poses.get(&span.component);
+            for tri in &self.local[span.first..span.end] {
+                let face = tri.map(|p| {
+                    let local = next.map_or(p, |pose| pose.position(span.pose.inverse_position(p)));
+                    parent.position(local).map(|v| v as f32)
+                });
+                if !face.iter().flatten().all(|v| v.is_finite()) {
+                    return Err(format!("Invalid collision on component {}", span.component));
+                }
+                faces.push(face)
+            }
+        }
+        self.tree = TMeshAABBTree3::build(&faces);
+        self.faces = faces;
         Ok(())
     }
 

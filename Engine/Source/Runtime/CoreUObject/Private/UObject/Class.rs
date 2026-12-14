@@ -100,11 +100,20 @@ impl<'a> FStructData<'a> {
             return Self::legacy(bytes, package, export, data)
                 .map_err(|e| format!("Legacy {}: {e}", export.name));
         }
-        let start = usize::try_from(export.script.end)
-            .map_err(|e| format!("Tagged property extent: {e}"))?;
         let mut ar = FArchive::new(data);
-        ar.seek(start)
-            .map_err(|e| format!("Skip tagged data: {e}"))?;
+        if package.summary.ue5 < 1010 {
+            crate::property::FPropertyTag::fields(
+                &mut ar,
+                &package.names,
+                package.summary.property_version(),
+            )
+            .map_err(|e| format!("Tagged fields for {}: {e}", export.name))?;
+        } else {
+            let start = usize::try_from(export.script.end)
+                .map_err(|e| format!("Tagged property extent: {e}"))?;
+            ar.seek(start)
+                .map_err(|e| format!("Skip tagged data: {e}"))?;
+        }
         if ar
             .boolean()
             .map_err(|e| format!("Struct GUID marker: {e}"))?
@@ -271,7 +280,7 @@ impl<'a> UFunction<'a> {
         package: &FPackage,
         export: &FObjectExport,
     ) -> Result<Self, String> {
-        if (package.summary.ue5 < 1010 && package.summary.property_version() != 425)
+        if (package.summary.ue5 < 1004 && package.summary.property_version() != 425)
             || package.summary.flags & 0x8000_2200 != 0
         {
             return Err("Expected versioned UE editor script data".into());

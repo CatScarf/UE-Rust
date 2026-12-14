@@ -9,6 +9,8 @@ pub use mesh_description::FMeshDescription;
 mod instance_data;
 #[path = "Materials/MaterialInstanceSupport.rs"]
 mod material_instance;
+#[path = "Components/StaticMeshComponentMotion.rs"]
+mod motion;
 #[path = "StaticMeshSceneProxy.rs"]
 mod scene_proxy;
 #[path = "StaticMeshRender.rs"]
@@ -201,6 +203,7 @@ pub struct FStaticMeshInstance {
     local_tangents: Vec<FTangentTriangle>,
     tangents: Vec<FTangentTriangle>,
     normals: Vec<Triangle>,
+    motion: Option<Box<motion::FComponentMotion>>,
     reference_pose: Option<(FTransform, Vec<Triangle>)>,
     pub(crate) tree: geometry_core::TMeshAABBTree3,
     pub(crate) collision: Option<Box<crate::static_mesh_collision::FStaticMeshCollision>>,
@@ -470,6 +473,7 @@ impl FStaticMeshInstance {
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
+            motion: None,
             reference_pose: None,
             collision: None,
             root: None,
@@ -534,6 +538,7 @@ impl FStaticMeshInstance {
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
+            motion: None,
             reference_pose: None,
             collision: None,
             root: None,

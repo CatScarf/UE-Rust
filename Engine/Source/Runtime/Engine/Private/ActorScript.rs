@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
+    pub sources: &'a BTreeMap<i32, Vec<core_uobject::frame::FGeneratedClassData>>,
+    pub particles: &'a mut super::particles::FParticleSystemSpawns,
     pub actors: &'a mut BTreeMap<i32, FScriptActor>,
     pub classes: &'a BTreeMap<i32, Vec<FScriptClass<'b>>>,
     pub lights: &'a BTreeMap<i32, usize>,
@@ -136,6 +138,15 @@ impl FActorReceiver<'_, '_> {
 impl ScriptObject for FActorReceiver<'_, '_> {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
         ("BreakColor", &[1, 2, 3, 4]),
+        ("K2_SetRelativeLocation", &[2]),
+        ("K2_SetWorldLocation", &[2]),
+        ("K2_SetRelativeRotation", &[2]),
+        ("K2_SetWorldRotation", &[2]),
+        ("K2_SetRelativeTransform", &[2]),
+        ("K2_SetWorldTransform", &[2]),
+        ("K2_AddRelativeLocation", &[2]),
+        ("K2_AddWorldOffset", &[2]),
+        ("K2_AddLocalOffset", &[2]),
         (
             "BreakHitResult",
             crate::pawn::controller::FHitResult::OUTPUTS,
@@ -190,6 +201,22 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .dispatch(self.id, name, args)
                 .map_err(|e| format!("Virtual {name}: {e}"));
         }
+        if let Some(value) = crate::kismet_math::UKismetMathLibrary::invoke(name, args) {
+            return Ok(value);
+        }
+        if name == "SpawnEmitterAtLocation" {
+            let (_, layer) = self.stack.last().ok_or("No executing emitter frame")?;
+            let actor = self.actors.get(&self.id).ok_or("No emitter owner")?;
+            let data = self
+                .sources
+                .get(&actor.data.class)
+                .and_then(|layers| layers.get(*layer))
+                .ok_or("No emitter package")?;
+            return self
+                .particles
+                .spawn(&data.package, args)
+                .map_err(|e| format!("Spawn emitter: {e}"));
+        }
         match (name, args) {
             ("BreakHitResult", [Value::Struct(kind, pins), out @ ..])
                 if kind == "HitResult" && pins.len() == out.len() =>
@@ -232,6 +259,13 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             return self
                 .dispatch(id, name, args)
                 .map_err(|e| format!("Call actor: {e}"));
+        }
+        if let Some(result) = self
+            .actors
+            .get_mut(&self.id)
+            .and_then(|actor| actor.data.scene.invoke(id, name, args))
+        {
+            return result.map_err(|e| format!("Scene component {id}: {e}"));
         }
         if let Some(timeline) = self
             .actors

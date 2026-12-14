@@ -169,6 +169,12 @@ impl UKismetMathLibrary {
     fn vector(name: &str, args: &[Value]) -> Option<Value> {
         use Value::{Bool, Double, Float, Vector, Vector2};
         Some(match (name, args) {
+            ("VLerp", [Vector(a), Vector(b), Float(alpha)]) => Vector(std::array::from_fn(|i| {
+                a[i] + (b[i] - a[i]) * f64::from(*alpha)
+            })),
+            ("VLerp", [Vector(a), Vector(b), Double(alpha)]) => {
+                Vector(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * alpha))
+            }
             ("MakeVector", [Double(x), Double(y), Double(z)]) => Vector([*x, *y, *z]),
             ("MakeVector2D", [Double(x), Double(y)]) => Vector2([*x, *y]),
             ("Conv_VectorToVector2D", [Vector([x, y, _])]) => Vector2([*x, *y]),

@@ -31,8 +31,34 @@ pub struct FTimeline {
     owner: i32,
     direction: Option<String>,
     floats: Vec<FTimelineFloatTrack>,
+    events: Vec<FTimelineEvent>,
     update: Option<FScriptDelegate>,
     finished: Option<FScriptDelegate>,
+}
+
+#[derive(Clone, Debug)]
+struct FTimelineEvent {
+    time: f32,
+    callback: FScriptDelegate,
+}
+
+impl FTimelineEvent {
+    /// Decode a placed event key and its dynamic function binding.
+    fn read(map: &FPackage, row: &[FPropertyTag<'_>]) -> Result<Option<Self>, String> {
+        let mut time = 0.;
+        let mut callback = None;
+        for field in row {
+            match field.name.as_str() {
+                "Time" => time = scalar(field).map_err(|e| format!("Event time: {e}"))?,
+                "EventFunc" => {
+                    callback = FScriptDelegate::read(map, field)
+                        .map_err(|e| format!("Timeline event delegate: {e}"))?
+                }
+                _ => {}
+            }
+        }
+        Ok(callback.map(|callback| Self { time, callback }))
+    }
 }
 
 /// Read a finite scalar in serialized timeline units.
@@ -181,6 +207,7 @@ impl FTimeline {
             owner: class.owner,
             direction: None,
             floats: Vec::new(),
+            events: Vec::new(),
             update: None,
             finished: None,
         };
@@ -273,6 +300,7 @@ impl FTimeline {
             owner,
             direction: None,
             floats: Vec::new(),
+            events: Vec::new(),
             update: None,
             finished: None,
         };
@@ -285,6 +313,10 @@ impl FTimeline {
                 }
                 "PlayRate" => timeline.rate = scalar(tag).map_err(|e| format!("Rate: {e}"))?,
                 "bLooping" => timeline.looping = tag.flags & 16 != 0,
+                "PlayingStateTracker" => match tag.data {
+                    [state] => timeline.playing = state & 1 != 0,
+                    data => return Err(format!("Invalid timeline state {data:?}")),
+                },
                 "bPlaying" => timeline.playing = tag.flags & 16 != 0,
                 "bReversePlayback" => timeline.reverse = tag.flags & 16 != 0,
                 "LengthMode" => {
@@ -321,9 +353,19 @@ impl FTimeline {
                         );
                     }
                 }
-                "InterpVectors" | "InterpLinearColors" | "Events"
-                    if !tag.data.starts_with(&[0; 4]) =>
-                {
+                "Events" => {
+                    for fields in tag
+                        .structures(&map.names, version, "TimelineEventEntry")
+                        .map_err(|e| format!("Event tracks: {e}"))?
+                    {
+                        if let Some(event) = FTimelineEvent::read(map, &fields)
+                            .map_err(|e| format!("Event key: {e}"))?
+                        {
+                            timeline.events.push(event)
+                        }
+                    }
+                }
+                "InterpVectors" | "InterpLinearColors" if !tag.data.starts_with(&[0; 4]) => {
                     return Err(format!("Unsupported timeline track {}", tag.name));
                 }
                 _ => {}
@@ -334,6 +376,7 @@ impl FTimeline {
                 .floats
                 .iter()
                 .map(|t| t.curve.end())
+                .chain(timeline.events.iter().map(|event| event.time))
                 .fold(0., f32::max)
         }
         if timeline.length < 0. || timeline.owner != owner {
@@ -369,6 +412,21 @@ impl FTimeline {
         Ok(Value::Void)
     }
 
+    /// Queue keys in stored order with a closed boundary at either end of playback.
+    fn events_between(&self, old: f32, next: f32, calls: &mut Vec<(FScriptDelegate, Vec<Value>)>) {
+        for event in &self.events {
+            let fired = if self.reverse {
+                event.time <= old && (event.time > next || (next == 0. && event.time == 0.))
+            } else {
+                event.time >= old
+                    && (event.time < next || (next == self.length && event.time == self.length))
+            };
+            if fired {
+                calls.push((event.callback.clone(), Vec::new()))
+            }
+        }
+    }
+
     /// Advance once and queue post-update before completion, including the last sample.
     pub fn tick(
         &mut self,
@@ -384,8 +442,12 @@ impl FTimeline {
         if !next.is_finite() {
             return Err("Timeline position overflow".into());
         }
+        let mut from = self.position;
         let crossed = (delta > 0. && next > self.length) || (delta < 0. && next < 0.);
         if crossed && self.looping && self.length > 0. {
+            let end = if delta > 0. { self.length } else { 0. };
+            self.events_between(from, end, calls);
+            from = self.length - end;
             next = next.rem_euclid(self.length);
             if next == 0. && delta > 0. {
                 next = self.length
@@ -407,6 +469,7 @@ impl FTimeline {
         if let Some(property) = &self.direction {
             fields.insert(property.clone(), Value::Int(i32::from(self.reverse)));
         }
+        self.events_between(from, next, calls);
         if let Some(binding) = &self.update {
             calls.push((binding.clone(), Vec::new()))
         }

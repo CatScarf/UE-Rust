@@ -2,7 +2,7 @@ use super::*;
 use std::time::Duration;
 
 type FProbeHeader = [[u32; 2]; 6];
-const COUNT: u32 = 10;
+const COUNT: u32 = 11;
 const BYTES: usize = COUNT as usize * size_of::<u64>();
 
 pub(super) struct FD3D12QueryHeap {
@@ -194,15 +194,18 @@ impl FD3D12QueryHeap {
             geometry_upload_bytes: 0,
             slate_upload_bytes,
             upload: elapsed(0),
-            base_pass: elapsed(1),
+            shadow_depth: elapsed(1),
+            shadow_faces: 0,
+            cached_shadow_faces: 0,
+            base_pass: elapsed(2),
             probe_history: false,
             probe_resolution: Default::default(),
-            gather: elapsed(2),
-            filter: elapsed(3),
-            primary: elapsed(4) + elapsed(6),
-            reflections: elapsed(5),
-            composite: elapsed(7),
-            readback: elapsed(8),
+            gather: elapsed(3),
+            filter: elapsed(4),
+            primary: elapsed(5) + elapsed(7),
+            reflections: elapsed(6),
+            composite: elapsed(8),
+            readback: elapsed(9),
         })
     }
 }

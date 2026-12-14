@@ -2,15 +2,22 @@ use render_core::FShaderParameters;
 use ue_engine::{FSceneView, UWorld};
 
 pub(super) struct FLocalLightSceneProxy {
-    position: [f32; 3],
-    inv_radius: f32,
+    pub(super) position: [f32; 3],
+    pub(super) inv_radius: f32,
     color: [f32; 3],
     exponent: f32,
-    forward: [f32; 3],
+    pub(super) forward: [f32; 3],
+    pub(super) lateral: [f32; 3],
+    pub(super) vertical: [f32; 3],
     indirect: f32,
-    cone: [f32; 2],
+    pub(super) cone: [f32; 2],
     source_radius: f32,
-    shadows: bool,
+    pub(super) shadows: bool,
+    pub(super) shadow_resolution: f32,
+    shadow_bias: f32,
+    shadow_slope_bias: f32,
+    shadow_sharpen: f32,
+    shadow_fade: f32,
 }
 
 impl FLocalLightSceneProxy {
@@ -38,10 +45,23 @@ impl FLocalLightSceneProxy {
             let pose = light.world_transform(*transform);
             let position = pose.translation.map(|v| v as f32);
             let forward = pose.rotation.rotate([1., 0., 0.]).map(|v| v as f32);
+            let spot = light.cone_angles.is_some();
+            let distance = position
+                .iter()
+                .zip(view.origin)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f32>()
+                .sqrt();
+            let radius = view.focal * light.attenuation_radius / distance.max(1.);
+            let shadow_resolution =
+                Self::projected_resolution(radius, spot, light.shadow_resolution_scale);
+            let shadow_fade = Self::fade(shadow_resolution);
             lights.push(Self {
                 color,
                 position,
                 forward,
+                lateral: pose.rotation.rotate([0., 1., 0.]).map(|v| v as f32),
+                vertical: pose.rotation.rotate([0., 0., 1.]).map(|v| v as f32),
                 inv_radius: light.attenuation_radius.recip(),
                 exponent: if light.inverse_squared {
                     -1.
@@ -51,20 +71,62 @@ impl FLocalLightSceneProxy {
                 indirect: light.indirect_lighting_intensity.max(0.),
                 cone: light.spot_angles().unwrap_or([0.; 2]),
                 source_radius: light.source_radius.max(0.),
-                shadows: light.cast_shadows,
+                shadows: light.cast_shadows && shadow_fade > 1. / 256.,
+                shadow_resolution,
+                shadow_fade,
+                shadow_bias: light.shadow_bias.max(0.),
+                shadow_slope_bias: light.shadow_slope_bias.max(0.),
+                shadow_sharpen: light.shadow_sharpen.clamp(0., 1.),
             });
         }
         Ok(lights)
     }
 
+    /// Apply quality increases before the resolution cap and softness reductions afterwards.
+    fn projected_resolution(radius: f32, spot: bool, scale: f32) -> f32 {
+        let density = 4. / std::f32::consts::PI * if spot { 2. } else { 1. };
+        let pixels = radius * density;
+        (pixels * scale.max(1.)).min(1024.) * scale.clamp(0., 1.)
+    }
+
+    /// Fade between the minimum and full-shadow screen sizes.
+    fn fade(resolution: f32) -> f32 {
+        if resolution >= 64. {
+            return 1.;
+        }
+        if resolution <= 32. {
+            return 0.;
+        }
+        let first = (1_f32 / 32.).sqrt().sqrt();
+        let ratio = ((resolution - 32.) / 32.).sqrt().sqrt();
+        ((ratio - first) / (1. - first)).clamp(0., 1.)
+    }
+
+    /// Convert the projected shadow bias into light-space distance before reversed-Z comparison.
+    pub(super) fn filter(&self, resolution: u32, near: f32) -> [f32; 4] {
+        let range = (self.inv_radius.recip() - near).max(0.);
+        let scale = 1024. * self.shadow_bias / resolution as f32;
+        let bias = if self.cone[1] > 0. {
+            (3. * scale).min(0.1 * range)
+        } else {
+            0.02 * scale * range
+        };
+        [
+            bias,
+            3. * self.shadow_slope_bias,
+            1. + 7. * self.shadow_sharpen,
+            self.shadow_fade,
+        ]
+    }
+
     /// Store local lights after directional records and before geometry ranges.
-    pub(super) fn upload(&self, data: &mut FShaderParameters) {
+    pub(super) fn upload(&self, data: &mut FShaderParameters, shadow: Option<usize>) {
         data.push(self.position, self.inv_radius);
         data.push(self.color, self.exponent);
         data.push(self.forward, self.indirect);
         data.push(
             [self.cone[0], self.cone[1], self.source_radius],
-            f32::from(self.shadows),
+            shadow.map_or(f32::from(self.shadows), |row| row as f32),
         );
     }
 }

@@ -25,6 +25,27 @@ fn sample(
             timing.local_lights
         ));
     }
+    let expected = world
+        .partition
+        .as_ref()
+        .ok_or("No local lighting")?
+        .local_lights
+        .iter()
+        .filter(|light| light.cast_shadows && light.shadow_resolution_scale > 0.)
+        .map(|light| {
+            if light.cone_angles.is_some() {
+                1usize
+            } else {
+                6
+            }
+        })
+        .sum::<usize>();
+    if timing.shadow_faces != expected {
+        return Err(format!(
+            "Expected {expected} projected faces, got {}",
+            timing.shadow_faces
+        ));
+    }
     let offset = (32 * 64 + 32) * 4;
     Ok([frame[offset + 2], frame[offset + 1], frame[offset]])
 }
@@ -105,6 +126,93 @@ pub(super) fn run(
             "Finite shadow segment {unobstructed:?} versus {occlusion:?}"
         ));
     }
+    spot_shadows(renderer, &view, &mut world).map_err(|e| format!("Spot light shadow: {e}"))?;
+    Ok(())
+}
+
+/// Check depth reuse for a camera move and rejection after changing the caster mask.
+fn spot_shadows(
+    renderer: &mut renderer::FSceneRenderer,
+    view: &FSceneView,
+    world: &mut UWorld,
+) -> Result<(), String> {
+    let scene = world.partition.as_mut().ok_or("Missing spotlight scene")?;
+    scene.transforms[0].rotation = FQuat::from_rotator([0., 135., 0.]);
+    scene.local_lights[0].cast_shadows = true;
+    scene.local_lights[0].cone_angles = Some([10., 30.]);
+    let blocked = sample(renderer, view, world).map_err(|e| format!("Initial spot depth: {e}"))?;
+    let cold = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("No cold shadow timer")?;
+    if cold.shadow_faces != 1 || cold.cached_shadow_faces != 0 || cold.shadow_depth.is_zero() {
+        return Err(format!("Missing spotlight rasterization {cold:?}"));
+    }
+    let mut moved = view.clone();
+    moved.origin[0] += 0.25;
+    let dark = sample(renderer, &moved, world).map_err(|e| format!("Move around spot: {e}"))?;
+    let warm = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("No warm shadow timer")?;
+    if warm.cached_shadow_faces != 1 || !warm.shadow_depth.is_zero() || warm.base_pass.is_zero() {
+        return Err(format!(
+            "Camera movement invalidated local shadows {warm:?}"
+        ));
+    }
+    let mut colors = Vec::new();
+    for alpha in [0, 255] {
+        set_mask(world, alpha).map_err(|e| format!("Caster alpha {alpha}: {e}"))?;
+        let color =
+            sample(renderer, &moved, world).map_err(|e| format!("Shadow clip {alpha}: {e}"))?;
+        let gpu = renderer
+            .backend
+            .gpu_timings()
+            .ok_or("Missing shadow cache timers")?;
+        if gpu.cached_shadow_faces != 0 || gpu.shadow_depth.is_zero() {
+            return Err(format!("Stale masked shadow {gpu:?}"));
+        }
+        colors.push(color);
+    }
+    eprintln!(
+        "Shadow spot={blocked:?} camera={dark:?} mask={colors:?} depth={:?} cached={:?}",
+        cold.shadow_depth, warm.shadow_depth
+    );
+    let scene = world.partition.as_mut().ok_or("No shadow settings")?;
+    scene.local_lights[0].shadow_resolution_scale = 0.;
+    let faded = sample(renderer, &moved, world).map_err(|e| format!("Fade shadow: {e}"))?;
+    if faded != colors[0] {
+        return Err(format!("Zero resolution retained a shadow {faded:?}"));
+    }
+    if colors[0][0] <= dark[0] || colors[1] != dark || blocked != dark {
+        return Err(format!(
+            "Invalid spotlight occlusion {blocked:?} {dark:?} {colors:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Bind a native masked material to the off-camera shadow caster.
+fn set_mask(world: &mut UWorld, alpha: u8) -> Result<(), String> {
+    use ue_engine::material_compiler::{EBlendMode, FMaterialProgram};
+    let material = world
+        .geometry
+        .as_mut()
+        .and_then(|g| g.components[1].as_mut())
+        .and_then(|shape| shape.surface.as_mut())
+        .ok_or("No caster surface")?
+        .as_mut()
+        .map_err(|e| format!("Caster material: {e}"))?;
+    let mut program = FMaterialProgram {
+        instructions: vec![[0., 1., 1., 1.], [12., 1., 1., 0.], [11., 1., 4., 0.]],
+        opacity_output: Some(2),
+        blend: EBlendMode::Masked { clip: 0.5 },
+        ..Default::default()
+    };
+    program
+        .append_texture(1, 1, &[[0, 0, 0, alpha]], false)
+        .map_err(|e| format!("Shadow alpha texture: {e}"))?;
+    material.program = Some(std::sync::Arc::new(program));
     Ok(())
 }
 

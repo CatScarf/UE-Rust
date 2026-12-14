@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
+    pub(super) shadow: Option<shadow_depth::FShadowDepthAtlas>,
     images: [ID3D12Resource; 8],
     depth: ID3D12Resource,
     pub(super) near_clip: f32,
@@ -114,7 +115,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            11,
+            12,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -159,6 +160,7 @@ impl FSceneTextures {
             )
         };
         let result = Self {
+            shadow: None,
             color,
             images,
             depth,
@@ -194,6 +196,8 @@ impl FSceneTextures {
             let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
             slot.ptr += (4 + Self::SAMPLED.len()) * self.srv_stride as usize;
             device.CreateShaderResourceView(&self.depth, Some(&depth_view), slot);
+            slot.ptr += self.srv_stride as usize;
+            shadow_depth::FShadowDepthAtlas::install(None, device, slot);
         }
         for (index, resource) in self.images.iter().enumerate() {
             let format = Self::FORMATS[index];
@@ -237,6 +241,32 @@ impl FSceneTextures {
                 device.CreateRenderTargetView(resource, Some(&rtv), self.target(index));
             }
         }
+    }
+
+    /// Keep a shadow target across camera updates while its layout remains compatible.
+    pub(super) fn prepare_shadow(
+        &mut self,
+        device: &ID3D12Device,
+        extent: [u32; 2],
+    ) -> Result<(), String> {
+        if self.shadow.as_ref().map_or([0, 0], |s| s.size) == extent {
+            return Ok(());
+        }
+        let next = if extent == [0, 0] {
+            None
+        } else {
+            Some(
+                shadow_depth::FShadowDepthAtlas::new(device, extent)
+                    .map_err(|e| format!("Prepare shadow texture: {e}"))?,
+            )
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Slot eleven follows the seven deferred inputs and the last submission completed.
+        let mut slot = unsafe { self.srv.GetCPUDescriptorHandleForHeapStart() };
+        slot.ptr += 11 * self.srv_stride as usize;
+        shadow_depth::FShadowDepthAtlas::install(next.as_ref(), device, slot);
+        self.shadow = next;
+        Ok(())
     }
 
     /// Offset by the device's actual RTV descriptor size.
@@ -335,6 +365,9 @@ impl FSceneTextures {
         } else {
             (before, D3D12_RESOURCE_STATE_DEPTH_WRITE)
         };
+        if let Some(shadow) = &self.shadow {
+            shadow.transition(list, read)
+        }
         FD3D12DynamicRHI::transition(list, &self.depth, from, to);
         for index in Self::SAMPLED {
             FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
@@ -350,6 +383,8 @@ impl FSceneTextures {
             handle.ptr += 4 * self.srv_stride;
             list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
             list.SetComputeRootDescriptorTable(7, handle);
+            handle.ptr += 7 * self.srv_stride;
+            list.SetComputeRootDescriptorTable(13, handle);
             list.SetComputeRoot32BitConstant(10, self.near_clip.to_bits(), 0);
         }
     }

@@ -46,6 +46,8 @@ mod render_target;
 mod resolve;
 #[path = "D3D12ShaderResourceView.rs"]
 mod shader_resource_view;
+#[path = "D3D12ShadowDepth.rs"]
+mod shadow_depth;
 #[path = "D3D12SimpleElements.rs"]
 mod simple;
 #[path = "D3D12Texture.rs"]

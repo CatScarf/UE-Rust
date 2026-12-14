@@ -8,6 +8,7 @@ use std::sync::{Arc, Weak};
 
 #[derive(Clone)]
 struct FMaterialPipeline {
+    depth_only: bool,
     state: ID3D12PipelineState,
     root: ID3D12RootSignature,
     heap: Option<ID3D12DescriptorHeap>,
@@ -38,6 +39,7 @@ struct FSection {
     spans: Vec<std::ops::Range<u32>>,
     pipeline: Option<FMaterialPipeline>,
     selection: Option<FMaterialPipeline>,
+    shadow: Option<FMaterialPipeline>,
     first: u32,
     count: u32,
     textures: [Option<std::sync::Arc<shader_resource_view::FD3D12ShaderResourceView>>; 2],
@@ -62,6 +64,10 @@ impl FSection {
 }
 
 struct FPassView {
+    shadows: rhi::FRHIShadowAtlas,
+    cached_shadows: Vec<bool>,
+    shadow_valid: bool,
+    shadow_materials: Vec<Option<Weak<rhi::FRHIMaterialShader>>>,
     camera: [f32; 24],
     textures: FSceneTextures,
     stream: std::sync::Arc<FVertexStream>,
@@ -70,6 +76,28 @@ struct FPassView {
     rect: [u32; 4],
     channel: EGBufferChannel,
     transform: [[f32; 4]; 4],
+}
+
+impl FPassView {
+    /// Test only materials participating in this face, so other lights can retain their depths.
+    fn matches_shadow(
+        &self,
+        index: usize,
+        face: &rhi::FRHIProjectedShadow,
+        materials: &[Option<Weak<rhi::FRHIMaterialShader>>],
+    ) -> bool {
+        if self.shadows.projections.get(index) != Some(face) {
+            return false;
+        }
+        face.draws.iter().all(|draw| {
+            let current = materials.get(draw.section).and_then(Option::as_ref);
+            let old = self
+                .shadow_materials
+                .get(draw.section)
+                .and_then(Option::as_ref);
+            current.zip(old).is_some_and(|(a, b)| a.ptr_eq(b))
+        })
+    }
 }
 
 impl FBasePass {
@@ -88,6 +116,9 @@ impl FBasePass {
     /// Drop temporary staging allocations after successful presentation.
     pub(super) fn complete(&mut self) {
         self.uploads.clear();
+        if let Some(Some(view)) = self.views.first_mut() {
+            view.shadow_valid = true;
+        }
     }
 
     /// Route each material interpolant through the native color mask shader and shared depth.
@@ -219,6 +250,31 @@ impl FBasePass {
             self.uploads.push(upload);
             stream
         };
+        let shadow_materials = if pass.shadows.projections.is_empty() {
+            Vec::new()
+        } else {
+            pass.sections
+                .iter()
+                .map(|section| section.shadow_depth.as_ref().map(Arc::downgrade))
+                .collect::<Vec<_>>()
+        };
+        let reusable = previous.as_ref().filter(|old| {
+            old.shadow_valid
+                && !pass.shadows.animated
+                && !old.shadows.animated
+                && old.textures.color.sizes == [w, h]
+                && Arc::ptr_eq(&stream, &old.stream)
+                && old.shadows.extent == pass.shadows.extent
+        });
+        let cached_shadows = pass
+            .shadows
+            .projections
+            .iter()
+            .enumerate()
+            .map(|(index, face)| {
+                reusable.is_some_and(|old| old.matches_shadow(index, face, &shadow_materials))
+            })
+            .collect();
         let mut textures = match previous {
             Some(old) if old.textures.color.sizes == [w, h] => old.textures,
             _ => {
@@ -226,6 +282,9 @@ impl FBasePass {
             }
         };
         textures.near_clip = pass.transform[3][2];
+        textures
+            .prepare_shadow(&rhi.device, pass.shadows.extent)
+            .map_err(|e| format!("Prepare hardware shadows: {e}"))?;
         let sections = self
             .prepare_sections(rhi, pass)
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
@@ -247,6 +306,10 @@ impl FBasePass {
             .collect();
         translucent.sort_by(|a, b| b.1.total_cmp(&a.1));
         Ok(FPassView {
+            shadows: pass.shadows.clone(),
+            cached_shadows,
+            shadow_valid: false,
+            shadow_materials,
             translucent,
             camera,
             textures,
@@ -263,12 +326,13 @@ impl FBasePass {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         code: &Arc<rhi::FRHIMaterialShader>,
+        depth_only: bool,
     ) -> Result<FMaterialPipeline, String> {
         let key = std::sync::Arc::downgrade(code);
         if let Some((_, pipeline)) = self
             .permutations
             .iter()
-            .find(|(owner, _)| owner.ptr_eq(&key))
+            .find(|(owner, pipeline)| owner.ptr_eq(&key) && pipeline.depth_only == depth_only)
         {
             return Ok(pipeline.clone());
         }
@@ -285,14 +349,20 @@ impl FBasePass {
             .map_err(|e| format!("Prepare material textures: {e}"))?;
         let shared = self.permutations.iter().find_map(|(owner, existing)| {
             let shader = owner.upgrade()?;
-            (shader.attachment == code.attachment
+            (existing.depth_only == depth_only
+                && shader.attachment == code.attachment
                 && shader.tangent_space == code.tangent_space
                 && shader.resources.len() == code.resources.len()
                 && shader.code == code.code)
                 .then(|| (existing.root.clone(), existing.state.clone()))
         });
         if let Some((root, state)) = shared {
-            let pipeline = FMaterialPipeline { heap, root, state };
+            let pipeline = FMaterialPipeline {
+                heap,
+                root,
+                state,
+                depth_only,
+            };
             self.permutations.push((key, pipeline.clone()));
             return Ok(pipeline);
         }
@@ -314,7 +384,10 @@ impl FBasePass {
                     pInputElementDescs: layout.as_ptr(),
                     NumElements: layout.len() as u32,
                 };
-                if code.attachment == 5 {
+                if depth_only {
+                    desc.NumRenderTargets = 0;
+                    desc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+                } else if code.attachment == 5 {
                     desc.RTVFormats[0] = FSceneTextures::FORMATS[FSceneTextures::SELECTION];
                 } else if code.attachment == 4 {
                     desc.RTVFormats[0] = FSceneTextures::FORMATS[FSceneTextures::TRANSLUCENCY];
@@ -343,7 +416,12 @@ impl FBasePass {
             },
         )
         .map_err(|e| format!("Create material PSO: {e}"))?;
-        let pipeline = FMaterialPipeline { heap, root, state };
+        let pipeline = FMaterialPipeline {
+            heap,
+            root,
+            state,
+            depth_only,
+        };
         self.permutations.push((key, pipeline.clone()));
         Ok(pipeline)
     }
@@ -406,7 +484,7 @@ impl FBasePass {
                     return Err("Material permutation requested on another attachment".into());
                 }
                 Some(
-                    self.material_pipeline(rhi, code)
+                    self.material_pipeline(rhi, code, false)
                         .map_err(|e| format!("Section {}: {e}", section.first))?,
                 )
             } else {
@@ -420,13 +498,31 @@ impl FBasePass {
                     ));
                 }
                 Some(
-                    self.material_pipeline(rhi, code)
+                    self.material_pipeline(rhi, code, false)
                         .map_err(|e| format!("Selection section {}: {e}", section.first))?,
                 )
             } else {
                 None
             };
+            let shadow = if let Some(code) = &section.shadow_depth {
+                if !matches!(pass.channel, EGBufferChannel::Deferred)
+                    || code.attachment != 5
+                    || section.translucent_distance.is_some()
+                {
+                    return Err(format!(
+                        "Invalid shadow depth material at {}",
+                        section.first
+                    ));
+                }
+                Some(
+                    self.material_pipeline(rhi, code, true)
+                        .map_err(|e| format!("Shadow section {}: {e}", section.first))?,
+                )
+            } else {
+                None
+            };
             sections.push(FSection {
+                shadow,
                 selection,
                 opaque: section.translucent_distance.is_none(),
                 spans: section.spans.clone(),
@@ -552,6 +648,34 @@ impl FBasePass {
             .map(|v| &v.textures)
     }
 
+    /// Report the number of local shadow views and the subset reused without rendering.
+    pub(super) fn shadow_stats(&self) -> (usize, usize) {
+        let Some(Some(view)) = self.views.first() else {
+            return (0, 0);
+        };
+        let faces = view.shadows.projections.len();
+        (
+            faces,
+            view.cached_shadows.iter().filter(|&&hit| hit).count(),
+        )
+    }
+
+    /// Render dirty shadow maps before binding the ordinary camera targets.
+    pub(super) fn render_shadow_depths(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+    ) -> Result<(), String> {
+        let Some(Some(view)) = self.views.first() else {
+            return Ok(());
+        };
+        if view.cached_shadows.iter().all(|&hit| hit) {
+            return Ok(());
+        }
+        let shared = self.shared.as_ref().ok_or("No shadow material bindings")?;
+        view.stream.bind(list);
+        Self::record_shadows(list, view, &shared.srv).map_err(|e| format!("Local shadows: {e}"))
+    }
+
     /// Submit opaque and masked sections under a common reversed-Z depth test.
     pub(super) fn record_deferred(&self, list: &ID3D12GraphicsCommandList) -> Result<(), String> {
         let view = self
@@ -582,6 +706,90 @@ impl FBasePass {
             }
         }
         Ok(())
+    }
+
+    /// Submit light-space draws independently of the primary camera's visible spans.
+    fn record_shadows(
+        list: &ID3D12GraphicsCommandList,
+        view: &FPassView,
+        white: &ID3D12DescriptorHeap,
+    ) -> Result<(), String> {
+        if view.shadows.projections.is_empty() {
+            return Ok(());
+        }
+        let atlas = view
+            .textures
+            .shadow
+            .as_ref()
+            .ok_or("No local shadow target")?;
+        atlas.begin(list);
+        for (face, &cached) in view.shadows.projections.iter().zip(&view.cached_shadows) {
+            if cached {
+                continue;
+            }
+            atlas
+                .viewport(list, face.rect)
+                .map_err(|e| format!("Light {} viewport: {e}", face.light))?;
+            let camera = Self::shadow_camera(face, &view.camera);
+            for command in &face.draws {
+                let section = view
+                    .sections
+                    .get(command.section)
+                    .ok_or("Missing caster section")?;
+                let pso = section.shadow.as_ref().ok_or("Missing caster pipeline")?;
+                let binding = pso.heap.as_ref().unwrap_or(white);
+                #[allow(unsafe_code)]
+                // SAFETY: Each projection retains its root signature, constants and material SRV table.
+                unsafe {
+                    list.SetGraphicsRootSignature(&pso.root);
+                    Self::constants(list, &face.transform, None);
+                    list.SetPipelineState(&pso.state);
+                    list.SetGraphicsRoot32BitConstants(2, 24, camera.as_ptr().cast(), 0);
+                    list.SetDescriptorHeaps(&[Some(binding.clone())]);
+                    list.SetGraphicsRootDescriptorTable(
+                        1,
+                        binding.GetGPUDescriptorHandleForHeapStart(),
+                    );
+                }
+                for span in &command.spans {
+                    if span.is_empty()
+                        || span.start < section.first
+                        || span.end > section.first + section.count
+                        || !span.start.is_multiple_of(3)
+                        || !span.end.is_multiple_of(3)
+                    {
+                        return Err(format!("Invalid shadow draw {span:?}"));
+                    }
+                    #[allow(unsafe_code)]
+                    // SAFETY: Each complete triangle span was checked against its validated index range.
+                    unsafe {
+                        list.DrawIndexedInstanced(span.end - span.start, 1, span.start, 0, 0)
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reconstruct world-space material inputs from an atlas-relative shadow sample.
+    fn shadow_camera(face: &rhi::FRHIProjectedShadow, primary: &[f32; 24]) -> [f32; 24] {
+        let mut camera = [0.; 24];
+        let [x, y, size] = face.rect.map(|n| n as f32);
+        let [right, up, forward] = face.axes;
+        camera[..3].copy_from_slice(&face.origin);
+        camera[3] = primary[3];
+        camera[4..7].copy_from_slice(&forward);
+        camera[7] = primary[7];
+        let scale = 2. / (size * face.scale);
+        for i in 0..3 {
+            let dx = right[i] * scale;
+            let dy = -up[i] * scale;
+            camera[8 + i] = dx;
+            camera[12 + i] = dy;
+            camera[20 + i] = forward[i] - (x + size * 0.5) * dx - (y + size * 0.5) * dy;
+        }
+        camera[19] = face.near.recip();
+        camera
     }
 
     /// Bind the graph-specific SRVs and draw a range from the shared geometry stream.

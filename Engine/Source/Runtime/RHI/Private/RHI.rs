@@ -120,6 +120,7 @@ pub struct FRHIMaterialShader {
 }
 
 pub struct FRHIGBufferSection {
+    pub shadow_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub selection_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub translucent_distance: Option<f32>,
     pub spans: Vec<std::ops::Range<u32>>,
@@ -135,7 +136,33 @@ pub struct FRHIIndexedGeometry {
     pub indices: Vec<u32>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct FRHIShadowDraw {
+    pub section: usize,
+    pub spans: Vec<std::ops::Range<u32>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FRHIProjectedShadow {
+    pub light: usize,
+    pub origin: [f32; 3],
+    pub axes: [[f32; 3]; 3],
+    pub scale: f32,
+    pub near: f32,
+    pub transform: [[f32; 4]; 4],
+    pub rect: [u32; 3],
+    pub draws: Vec<FRHIShadowDraw>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FRHIShadowAtlas {
+    pub animated: bool,
+    pub extent: [u32; 2],
+    pub projections: Vec<FRHIProjectedShadow>,
+}
+
 pub struct FRHIBasePass {
+    pub shadows: FRHIShadowAtlas,
     pub clock: [f32; 2],
     pub sv_position_to_translated_world: [[f32; 4]; 4],
     pub origin: [f32; 3],
@@ -216,6 +243,9 @@ pub struct FGPUTimings {
     pub slate_upload_bytes: usize,
     pub upload: std::time::Duration,
     pub base_pass: std::time::Duration,
+    pub shadow_depth: std::time::Duration,
+    pub shadow_faces: usize,
+    pub cached_shadow_faces: usize,
     pub probe_history: bool,
     pub probe_resolution: ERHIProbeResolution,
     pub visible_probes: usize,

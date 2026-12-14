@@ -192,5 +192,68 @@ fn indexed(
             stats.gbuffer_vertices, stats.raster_draws, gpu.geometry_upload_bytes, gpu.base_pass
         );
     }
+    local_shadows(renderer, size, world, view, slate)
+        .map_err(|e| format!("Local shadow cache: {e}"))
+}
+
+/// Measure six point-light faces alongside a moving spotlight without re-uploading geometry.
+fn local_shadows(
+    renderer: &mut FSceneRenderer,
+    size: (u32, u32),
+    mut world: UWorld,
+    mut view: FSceneView,
+    slate: &[u8],
+) -> Result<(), String> {
+    use ue_engine::local_light::ULocalLightComponent;
+    let partition = world
+        .partition
+        .as_mut()
+        .ok_or("Missing grid light partition")?;
+    for (owner, spot) in [false, true].into_iter().enumerate() {
+        let mut light = ULocalLightComponent::from_fields(owner, spot, &[])
+            .map_err(|e| format!("Grid light: {e}"))?;
+        light.intensity = 500.;
+        light.attenuation_radius = 128.;
+        partition.local_lights.push(light);
+        let mut pose = FTransform::identity();
+        pose.translation = [if spot { 16. } else { -16. }, -64., 0.];
+        pose.rotation = ue_core::transform::FQuat::from_rotator([0., 90., 0.]);
+        partition.transforms.push(pose);
+    }
+    for (frame, expected) in [0, 7, 6, 7].into_iter().enumerate() {
+        view.origin = [frame as f32, -128., 0.];
+        if frame == 2 {
+            let scene = world.partition.as_mut().ok_or("Lost grid partition")?;
+            scene.transforms[1].translation[0] += 4.;
+        }
+        let mut stats = FRenderTimings::default();
+        renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                &world,
+                size,
+                slate,
+                false,
+                &mut stats,
+            )
+            .map_err(|e| format!("Grid shadows frame {frame}: {e}"))?;
+        let gpu = renderer
+            .backend
+            .gpu_timings()
+            .ok_or("No local shadow profile")?;
+        if stats.shadow_faces != 7
+            || stats.shadow_triangles == 0
+            || gpu.shadow_faces != 7
+            || gpu.cached_shadow_faces != expected
+            || gpu.shadow_depth.is_zero() != (expected == 7)
+            || gpu.geometry_upload_bytes != 0
+        {
+            return Err(format!("Local shadow frame {frame}: {gpu:?}"));
+        }
+        eprintln!(
+            "Scene residency shadows frame={frame} cached={expected}/7 triangles={} depth={:?}",
+            stats.shadow_triangles, gpu.shadow_depth
+        );
+    }
     Ok(())
 }

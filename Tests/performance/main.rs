@@ -160,6 +160,7 @@ fn main() -> Result<(), String> {
             .gpu_timings()
             .ok_or("Missing GPU query results")?;
         let total = gpu.upload
+            + gpu.shadow_depth
             + gpu.base_pass
             + gpu.gather
             + gpu.filter
@@ -230,6 +231,11 @@ fn main() -> Result<(), String> {
         probe_samples[2],
         probe_samples.len()
     );
+    if !idle_gpu.shadow_depth.is_zero() || idle_gpu.shadow_faces != idle_gpu.cached_shadow_faces {
+        return Err(format!(
+            "Stationary view repeated local shadows: {idle_gpu:?}"
+        ));
+    }
     if !idle_gpu.reflections.is_zero() {
         return Err(format!(
             "Stationary view repeated reflection trace: {idle_gpu:?}"

@@ -408,6 +408,11 @@ impl FD3D12DynamicRHI {
                     list.SetPipelineState(&self.primary_pipeline);
                     list.SetComputeRootSignature(&self.root);
                     list.SetComputeRootShaderResourceView(0, scene.device.GetGPUVirtualAddress());
+                    if let Some(pass) = self.base_pass.as_ref() {
+                        pass.render_shadow_depths(&list)
+                            .map_err(|e| format!("Rasterize shadow depth: {e}"))?;
+                    }
+                    stamp();
                     let deferred = if let Some(pass) = self.base_pass.as_ref()
                         && let Some(textures) = pass.deferred()
                     {
@@ -572,6 +577,7 @@ impl FD3D12DynamicRHI {
             }
         }
         if primary.is_none() || reuse {
+            stamp();
             stamp();
             stamp();
             stamp();
@@ -746,9 +752,15 @@ impl FD3D12DynamicRHI {
                 && let Some(pass) = &self.base_pass
             {
                 times.geometry_upload_bytes = pass.upload_bytes();
+                let (faces, cached) = pass.shadow_stats();
+                times.shadow_faces = faces;
+                times.cached_shadow_faces = if reuse { faces } else { cached };
             }
             if !rasterized && (primary.is_none() || reuse) {
                 times.primary = std::time::Duration::ZERO;
+            }
+            if times.shadow_faces == times.cached_shadow_faces {
+                times.shadow_depth = std::time::Duration::ZERO;
             }
             times.probe_resolution = self.probe_resolution;
             times.probe_history =

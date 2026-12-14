@@ -1,5 +1,7 @@
 #[path = "MeshDrawCommands.rs"]
 mod mesh_draw_commands;
+#[path = "ShadowSetup.rs"]
+mod shadow_setup;
 #[path = "ConvexVolume.rs"]
 mod volume;
 use super::{FSceneView, UWorld, hit_proxy_rendering::FHitProxyMesh};
@@ -192,6 +194,7 @@ pub(super) fn opaque(
     processor: &mut super::mesh_pass::FMeshPassProcessor,
     timings: &mut super::FRenderTimings,
     primary: bool,
+    lights: &[crate::light_rendering::FLocalLightSceneProxy],
 ) -> Result<Option<rhi::FRHIBasePass>, String> {
     use super::mesh_pass::FMeshMaterialShader;
 
@@ -333,24 +336,53 @@ pub(super) fn opaque(
     } else {
         None
     };
+    let mut shadows = if deferred {
+        shadow_setup::setup(
+            lights,
+            cached.as_ref().map_or(view.origin, |stream| stream.origin),
+        )
+        .map_err(|e| format!("Local shadow projections: {e}"))?
+    } else {
+        rhi::FRHIShadowAtlas::default()
+    };
+    let volumes = shadow_setup::volumes(
+        &shadows,
+        cached.as_ref().map_or(view.origin, |stream| stream.origin),
+        lights,
+    );
     let mut ranges = Vec::new();
     for (index, (i, batch, primitive, mut material, tangent_space, visible)) in
         draws.into_iter().enumerate()
     {
-        let selection_depth = if deferred && visible && view.is_selected(i) {
+        let selected = deferred && visible && view.is_selected(i);
+        let caster = !shadows.projections.is_empty()
+            && material
+                .pixel_shader
+                .as_ref()
+                .is_some_and(|shader| shader.attachment == 3);
+        let depth = if selected || caster {
             let source = if view.surface_override.is_some() {
                 None
             } else {
                 batch.resource().and_then(|r| r.program.as_ref())
             };
+            if caster
+                && source.is_some_and(|p| {
+                    p.opacity_output.is_some() && p.instructions.iter().any(|op| op[0] == 29.)
+                })
+            {
+                shadows.animated = true;
+            }
             Some(
                 processor
                     .selection_depth(source)
-                    .map_err(|e| format!("Selection primitive {primitive}: {e}"))?,
+                    .map_err(|e| format!("Depth primitive {primitive}: {e}"))?,
             )
         } else {
             None
         };
+        let selection_depth = depth.clone().filter(|_| selected);
+        let shadow_depth = depth.filter(|_| caster);
         let translucent_distance = if material
             .pixel_shader
             .as_ref()
@@ -374,7 +406,18 @@ pub(super) fn opaque(
                 if translucent_distance.is_some() {
                     timings.translucent_triangles += count as usize / 3;
                 }
+                if caster {
+                    shadow_setup::casters(
+                        &mut shadows,
+                        &volumes,
+                        command,
+                        stream.origin,
+                        sections.len(),
+                        timings,
+                    );
+                }
                 sections.push(rhi::FRHIGBufferSection {
+                    shadow_depth,
                     selection_depth,
                     translucent_distance,
                     spans: command.visible(&volume, stream.origin, visible),
@@ -461,7 +504,18 @@ pub(super) fn opaque(
             if translucent_distance.is_some() {
                 timings.translucent_triangles += count as usize / 3;
             }
+            if caster {
+                shadow_setup::casters(
+                    &mut shadows,
+                    &volumes,
+                    &command,
+                    view.origin,
+                    sections.len(),
+                    timings,
+                );
+            }
             sections.push(rhi::FRHIGBufferSection {
+                shadow_depth,
                 selection_depth,
                 translucent_distance,
                 first,
@@ -515,7 +569,9 @@ pub(super) fn opaque(
         inverse[3][axis] = view.forward[axis] - cx * dx - cy * dy;
     }
     inverse[2][3] = transform[3][2].recip();
+    timings.shadow_faces += shadows.projections.len();
     Ok(Some(rhi::FRHIBasePass {
+        shadows,
         sv_position_to_translated_world: inverse,
         clock,
         origin: view.origin,

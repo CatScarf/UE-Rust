@@ -1,5 +1,6 @@
 #ifdef DEFERRED_SCREEN_PROBES
 #include "../HZB.usf"
+#include "../ShadowProjectionCommon.ush"
 #include "LumenScreenProbeTracing.usf"
 #endif
 
@@ -134,6 +135,13 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
         if(gain<=0 || !any(incident.energy>0))continue;
         uint group=bins.y+((k-lights)/2)*count+receiver;
         uint shadow=end+1+group*bins.z;
+#ifdef DEFERRED_SCREEN_PROBES
+        if(k>=localStart && Scene[k+3].w>1)
+        {
+            illumination+=gain*incident.energy*ProjectedShadowVisibility(k,p,n);
+            continue;
+        }
+#endif
         if(!LightBlocked(incident,p,n,begin,count,hit,shadow,0,bins.z))
             illumination+=gain*incident.energy;
     }

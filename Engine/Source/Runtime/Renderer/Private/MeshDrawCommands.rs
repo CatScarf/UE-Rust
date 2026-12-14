@@ -149,7 +149,7 @@ impl FMeshDrawCommandBuilder {
             count: indices.len() as u32,
             bounds: Vec::new(),
         };
-        if !cull || indices.len() <= BLOCK {
+        if !cull || indices.is_empty() {
             return command;
         }
         let mut cursor = start;

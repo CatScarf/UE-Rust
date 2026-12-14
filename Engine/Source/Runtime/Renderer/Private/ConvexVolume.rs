@@ -22,6 +22,7 @@ impl FPlane {
 
 pub(super) struct FConvexVolume {
     planes: [FPlane; 5],
+    far: Option<FPlane>,
     origin: Vector,
 }
 
@@ -36,6 +37,7 @@ impl FConvexVolume {
             }
         };
         Self {
+            far: None,
             planes: [
                 plane(0, 1.),
                 plane(0, -1.),
@@ -47,6 +49,16 @@ impl FConvexVolume {
         }
     }
 
+    /// Limit shadow casters to the forward distance where the light still contributes.
+    pub fn light_projection(matrix: [[f32; 4]; 4], origin: Vector, radius: f32) -> Self {
+        let mut volume = Self::from_projection(matrix, origin);
+        volume.far = Some(FPlane {
+            normal: std::array::from_fn(|i| -matrix[i][3]),
+            distance: radius - matrix[3][3],
+        });
+        volume
+    }
+
     /// Retain intersecting boxes so rasterization performs the final per-triangle clipping.
     pub fn intersects(&self, center: Vector, size: Vector) -> bool {
         let center = std::array::from_fn(|i| center[i] - self.origin[i]);
@@ -54,6 +66,7 @@ impl FConvexVolume {
         !self
             .planes
             .iter()
+            .chain(&self.far)
             .any(|plane| plane.outside(center, extent))
     }
 }

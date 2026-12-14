@@ -1,0 +1,61 @@
+Texture2D<float> LocalShadowDepth : register(t12);
+
+// Select the dominant projected axis in cube-face allocation order.
+uint PointShadowFace(float3 offset)
+{
+    float3 extent=abs(offset);
+    uint axis=extent.x>=extent.y && extent.x>=extent.z?0:(extent.y>=extent.z?1:2);
+    return axis*2+(offset[axis]<0?1:0);
+}
+
+// Project an opaque receiver into a hardware depth tile and integrate a tent PCF kernel.
+float ProjectedShadowVisibility(uint light,float3 position,float3 normal)
+{
+    float4 settings=Scene[light+3];
+    float3 offset=position-Scene[light].xyz;
+    uint address=(uint)settings.w;
+    if(settings.y==0)address+=5*PointShadowFace(offset);
+    float4 right=Scene[address];
+    float4 up=Scene[address+1];
+    float4 forward=Scene[address+2];
+    int2 corner=int2(Scene[address+3].xy);
+    float4 filterSettings=Scene[address+4];
+    float z=dot(offset,forward.xyz);
+    float nearZ=up.w;
+    if(z<=nearZ)return 1;
+    float2 projected=float2(dot(offset,right.xyz),-dot(offset,up.xyz))*right.w/z;
+    if(any(abs(projected)>1))return 1;
+    float width=forward.w;
+    float2 pixel=(projected*0.5+0.5)*width;
+    int2 center=int2(floor(pixel));
+    float3 plane=float3(dot(normal,right.xyz),-dot(normal,up.xyz),dot(normal,forward.xyz));
+    float numerator=dot(normal,offset);
+    float normalCosine=abs(numerator)*rsqrt(max(1e-10,dot(offset,offset)));
+    float slope=sqrt(saturate(1-normalCosine*normalCosine))/max(normalCosine,1e-5);
+    float bias=filterSettings.x*(1+min(1.0,slope*filterSettings.y));
+    float visible=0;
+    float sum=0;
+    [unroll] for(int y=-1;y<=1;y++)
+    {
+        [unroll] for(int x=-1;x<=1;x++)
+        {
+            int2 samplePixel=center+int2(x,y);
+            if(any(samplePixel<0)||any(samplePixel>=(int)width))continue;
+            float2 delta=samplePixel+0.5-pixel;
+            float2 tent=max(0,1.5-abs(delta));
+            float weight=tent.x*tent.y;
+            float stored=LocalShadowDepth.Load(int3(corner+samplePixel,0));
+            // Evaluate receiver depth on the sample ray to avoid a constant world-space offset.
+            float2 slope=((samplePixel+0.5)*(2.0/width)-1)/right.w;
+            float denominator=dot(plane,float3(slope,1));
+            float depth=abs(denominator)>1e-6 ? numerator/denominator : z;
+            if(depth<=nearZ)depth=z;
+            float receiver=nearZ/max(depth-bias,nearZ);
+            visible+=weight*(stored<=receiver*(1+16*1.192092896e-7)?1:0);
+            sum+=weight;
+        }
+    }
+    float coverage=sum>0?visible/sum:1;
+    float sharpened=saturate((coverage-0.5)*filterSettings.z+0.5);
+    return lerp(1,sharpened,filterSettings.w);
+}

@@ -72,6 +72,12 @@ impl FLightTemplate {
                 "bVisible" => child.visible = base.visible,
                 "bAffectsWorld" => child.affects_world = base.affects_world,
                 "CastShadows" => child.cast_shadows = base.cast_shadows,
+                "ShadowResolutionScale" => {
+                    child.shadow_resolution_scale = base.shadow_resolution_scale
+                }
+                "ShadowBias" => child.shadow_bias = base.shadow_bias,
+                "ShadowSlopeBias" => child.shadow_slope_bias = base.shadow_slope_bias,
+                "ShadowSharpen" => child.shadow_sharpen = base.shadow_sharpen,
                 "IndirectLightingIntensity" => {
                     child.indirect_lighting_intensity = base.indirect_lighting_intensity
                 }

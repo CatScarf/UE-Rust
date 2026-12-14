@@ -12,7 +12,7 @@ use slate::{ACCENT, FG, HEADER, MUTED, SCanvas};
 use slate_core::{Point, Rect};
 pub struct BrowserCommands<A> {
     pub select: fn(usize) -> A,
-    pub page: fn(usize) -> A,
+    pub scroll: A,
     pub shapes: fn(bool) -> A,
     pub search: [A; 2],
     pub navigate: fn(PathAction) -> A,
@@ -21,7 +21,7 @@ pub struct BrowserCommands<A> {
 
 pub enum BrowserWheel {
     Tree(PathAction),
-    Page(usize),
+    Scroll(i32),
 }
 pub struct SContentBrowser {
     pub bounds: Rect,
@@ -109,53 +109,51 @@ impl SContentBrowser {
 }
 
 impl SContentBrowser {
-    /// Interpret wheel input over the folder pane or the paged tile grid.
-    pub fn wheel(&self, p: Point, page: usize, total: usize, delta: i32) -> BrowserWheel {
-        let r = self.bounds;
-        if p.x < r.min.x + 215 {
+    /// Apply Slate wheel units to the visible grid independently of the source tree.
+    pub fn wheel(&self, p: Point, bar: slate::SScrollBar, delta: i32) -> BrowserWheel {
+        if p.x < self.bounds.min.x + 215 {
             return BrowserWheel::Tree(PathAction::Scroll(
                 delta,
-                ((r.height() - 124) / 23).max(1) as usize,
+                ((self.bounds.height() - 124) / 23).max(1) as usize,
             ));
         }
-        let capacity = self.capacity();
-        let last = total.saturating_sub(1) / capacity;
-        BrowserWheel::Page(
-            page.min(last)
-                .saturating_add_signed(delta as isize)
-                .min(last),
-        )
+        let step = (delta as f32 * slate::SScrollBar::WHEEL_STEP).round() as i32;
+        BrowserWheel::Scroll(bar.offset.saturating_add(step).clamp(0, bar.range))
     }
 
-    /// Exclude the source tree and toolbar from thumbnail magnification.
+    /// Exclude the path tree, toolbar and asset count from the tile viewport.
     pub fn asset_area(&self) -> Rect {
         let mut r = self.bounds;
         r.min.x += 225;
         r.min.y += 43;
+        r.max.y -= 26;
         r
     }
 
-    /// Count complete rows and columns with a fallback to one clipped tile.
-    pub fn capacity(&self) -> usize {
-        let (cols, rows) = self.grid();
-        cols * rows
+    /// Reserve the vertical track before measuring the number of tiles per line.
+    pub fn columns(&self) -> usize {
+        ((self.asset_area().width() - slate::SScrollBar::SLOT_WIDTH) / self.view.stride().0).max(1)
+            as usize
     }
 
-    /// Share the available tile area with the thumbnail zoom and wheel input handlers.
-    pub fn grid(&self) -> (usize, usize) {
-        let (width, height) = self.view.stride();
-        let r = self.asset_area();
-        (
-            (r.width() / width).max(1) as usize,
-            (r.height() / height).max(1) as usize,
-        )
-    }
-
-    /// Resolve a synchronized asset against the current tile capacity after docking or resizing.
-    pub fn synced_page(&self, filtered: &[usize], selected: Option<usize>, page: usize) -> usize {
-        selected
+    /// Reveal a synchronized item with the smallest movement that exposes its full row.
+    pub fn scrollbar(
+        &self,
+        filtered: &[usize],
+        synced: Option<usize>,
+        offset: i32,
+    ) -> slate::SScrollBar {
+        let area = self.asset_area();
+        let columns = self.columns();
+        let height = self.view.stride().1;
+        let extent = (filtered.len().div_ceil(columns) as i32).saturating_mul(height);
+        let requested = synced
             .and_then(|id| filtered.iter().position(|&i| i == id))
-            .map_or(page, |i| i / self.capacity())
+            .map_or(offset, |index| {
+                let top = (index / columns) as i32 * height;
+                offset.clamp(top - (area.height() - height).max(0), top)
+            });
+        slate::SScrollBar::vertical(area, extent, requested)
     }
 
     /// Reserve the measured dock command at the trailing edge of the drawer toolbar.
@@ -174,7 +172,7 @@ impl SContentBrowser {
         left
     }
 
-    /// Page through the indexed project or switch to the local shape palette.
+    /// Arrange the visible tile rows and share the path controls with the shape palette.
     pub fn project<A: Copy>(
         &self,
         ui: &mut SCanvas<A>,
@@ -183,7 +181,7 @@ impl SContentBrowser {
     ) {
         let BrowserCommands {
             select,
-            page,
+            scroll,
             shapes,
             search,
             navigate,
@@ -203,65 +201,37 @@ impl SContentBrowser {
                 slate::RECESSED,
             );
 
-            let (cols, rows) = self.grid();
+            let cols = self.columns();
             let (width, height) = self.view.stride();
-            let count = cols * rows;
             let end = Self::drawer_dock_button(ui, r, dock);
-            let pages = view.filtered.len().div_ceil(count).max(1);
-            let index = view.page.min(pages - 1);
-            let start = index * count;
-            let stop = (start + count).min(view.filtered.len());
-            if index > 0 {
-                ui.button(
-                    Rect::new(end - 156, y + 9, end - 124, y + 35),
-                    "◀",
-                    page(index - 1),
-                    false,
-                );
-            }
-            if index + 1 < pages {
-                ui.button(
-                    Rect::new(end - 40, y + 9, end - 8, y + 35),
-                    "▶",
-                    page(index + 1),
-                    false,
-                );
-            }
-            ui.draw.text(
-                end - 115,
-                y + 27,
-                format!("{} / {pages}", index + 1),
-                14,
-                FG,
-            );
+            let bar = self.scrollbar(view.filtered, view.synced, view.offset);
+            let start = (bar.offset / height) as usize * cols;
+            let inset = bar.offset % height;
+            let rows = (bar.track.height().max(0) + inset + height - 1) / height;
+            let stop = (start + rows as usize * cols).min(view.filtered.len());
             let field = (end - 510).max(left + 12);
             if field > left + 110 {
-                let trail_end = if field - left >= 340 {
-                    field - 127
-                } else {
-                    field - 5
-                };
                 view.paths
-                    .trail(ui, Rect::new(left + 12, y + 9, trail_end, y + 35), navigate);
-                if field - left >= 340 {
-                    ui.draw
-                        .text(field - 119, y + 27, view.count_text(), 13, MUTED);
-                }
+                    .trail(ui, Rect::new(left + 12, y + 9, field - 5, y + 35), navigate);
             }
             let box_left = if field > left + 110 { field } else { left + 12 };
             view.search.paint(
                 ui,
-                Rect::new(box_left, y + 9, end - 164, y + 35),
+                Rect::new(box_left, y + 9, end - 8, y + 35),
                 &view.paths.asset_hint(),
                 search[0],
                 search[1],
             );
+            let mut viewport = self.asset_area();
+            viewport.max.x = bar.track.min.x;
+            viewport.clip(r);
+            ui.draw.set_clip(viewport);
             if view.filtered.is_empty() {
                 ui.draw.text(left + 234, y + 69, "No matches", 14, MUTED);
             }
-            for (n, &i) in view.filtered[start..stop].iter().enumerate() {
+            for (n, &i) in view.filtered[start.min(stop)..stop].iter().enumerate() {
                 let x = left + 232 + (n % cols) as i32 * width;
-                let top = y + 43 + (n / cols) as i32 * height;
+                let top = viewport.min.y - inset + (n / cols) as i32 * height;
                 let dimension = self.view.dimension();
                 let tile = Rect::new(
                     x,
@@ -277,12 +247,14 @@ impl SContentBrowser {
                 }
                 .paint(ui, select(i));
             }
-            if r.height() >= rows as i32 * height + 61
-                && let Some(a) = view.selected.and_then(|i| view.assets.get(i))
-            {
-                ui.draw
-                    .text(left + 234, r.max.y - 12, &a.package_name, 13, MUTED);
-            }
+            ui.draw.set_clip(r);
+            bar.paint(ui, scroll);
+            ui.label(
+                Rect::new(viewport.min.x, viewport.max.y, r.max.x, r.max.y),
+                &view.count_text(),
+                slate_core::font::FSlateFontInfo::NORMAL,
+                FG,
+            );
         }
         if view.shapes {
             Self::drawer_dock_button(ui, r, dock);
@@ -302,7 +274,9 @@ impl SContentBrowser {
             !view.shapes && view.paths.prefix().is_empty(),
             false,
         );
-        ui.icon(left + 25, y + 84, slate::Icon::Box, FG);
+        let slot = Rect::new(left + 11, y + 73, left + 39, y + 96);
+        let tint = ui.icon_highlight(slot, slate::Icon::Box, FG);
+        ui.icon(left + 25, y + 84, slate::Icon::Box, tint);
         view.paths.search.paint(
             ui,
             Rect::new(left + 12, y + 44, left + 214, y + 70),

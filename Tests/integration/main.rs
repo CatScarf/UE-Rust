@@ -78,7 +78,7 @@ pub fn run() -> Result<(), String> {
     browser().map_err(|e| format!("Content Browser: {e}"))
 }
 
-/// Select a configured startup asset, page across the registry and switch to actor editing.
+/// Select a configured startup asset, scroll through the registry and switch to actor editing.
 fn browser() -> Result<(), String> {
     let mut editor = SLevelEditor::new("Headless".into());
     let mut registry = asset_registry::FAssetRegistry::default();
@@ -147,17 +147,26 @@ fn browser() -> Result<(), String> {
     assert!(editor.search_key(27));
     assert!(!editor.search_key(46));
     assert!(hit(&editor, 250, 900).map_err(|e| format!("Reset filter: {e}"))? == Action::Asset(0));
-    let grid = editor.paint(1920, 1080, Default::default());
-    let first_page = (0..editor.assets().len())
-        .take_while(|&i| grid.anchor(Action::Asset(i)).is_some())
-        .count();
-    assert!(first_page > 0 && first_page < editor.assets().len());
-    let next = hit(&editor, 1435, 825).map_err(|e| format!("Next page: {e}"))?;
-    assert!(next == Action::Page(1));
-    editor.execute(next);
-    let item = hit(&editor, 250, 900).map_err(|e| format!("Package: {e}"))?;
-    assert!(item == Action::Asset(first_page));
-    editor.execute(item);
+    let window = ue_core::FIntRect::new(0, 0, 1920, 1080);
+    let pointer = FIntPoint { x: 250, y: 900 };
+    for _ in 0..3 {
+        assert!(editor.zoom_content(window, pointer, 1., true));
+    }
+    let grid = editor.paint(1920, 1080, pointer);
+    let panel = level_editor::Panel::Content;
+    let track = grid
+        .anchor(Action::ScrollBar(panel))
+        .ok_or("Missing asset scroll track")?;
+    let grab = editor
+        .begin_panel_scroll(&grid, panel, track.min)
+        .ok_or("Missing asset thumb")?;
+    editor.drag_panel_scroll(&grid, track.max.y, grab);
+    let end = editor.paint(1920, 1080, pointer);
+    let last = end
+        .anchor(Action::Asset(11))
+        .ok_or("Last package not revealed")?;
+    assert!(end.at(last.min) == Some(Action::Asset(11)));
+    editor.execute(Action::Asset(11));
     editor.execute(Action::New);
     assert_eq!(editor.assets().len(), 12);
     let shapes = hit(&editor, 45, 890).map_err(|e| format!("Shapes: {e}"))?;

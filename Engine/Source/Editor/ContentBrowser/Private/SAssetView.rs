@@ -47,7 +47,7 @@ impl SAssetView {
         if self.size == 0 { 0 } else { 67 }
     }
 
-    /// Use the same row and column strides for layout, wheel paging and asset synchronization.
+    /// Use the same row and column strides for layout, wheel scrolling and asset synchronization.
     pub fn stride(self) -> (i32, i32) {
         let size = self.dimension();
         (size + 8, size + self.label_height() + 9)
@@ -66,7 +66,8 @@ pub struct FAssetView<'a> {
     pub project: &'a str,
     pub assets: &'a [asset_registry::FAssetData],
     pub selected: Option<usize>,
-    pub page: usize,
+    pub offset: i32,
+    pub synced: Option<usize>,
     pub shapes: bool,
 }
 

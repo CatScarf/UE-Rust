@@ -272,7 +272,8 @@ impl SPathView {
                     false,
                 );
             } else {
-                ui.icon(x + slot.width() / 2, y + slot.height() / 2, icon, MUTED);
+                let tint = ui.icon_highlight(slot, icon, MUTED);
+                ui.icon(x + slot.width() / 2, y + slot.height() / 2, icon, tint);
             }
             x += 31;
         }

@@ -288,6 +288,13 @@ impl SLevelEditor {
                 "Keep actors loaded outside active partition regions.",
                 "",
             ),
+            Icon::Box if matches!(tip.owner, Some(Action::Shapes(_))) => (
+                "ContentBrowser",
+                "BasicShapes",
+                "Basic Shapes",
+                "Choose a shape to place in the level.",
+                "",
+            ),
             Icon::History(_) | Icon::BrowserFolder(_) | Icon::TreeArrow(_)
                 if matches!(tip.owner, Some(Action::Path(_))) =>
             {
@@ -318,6 +325,12 @@ impl SLevelEditor {
                         tip.paint(ui, name, path);
                     }
                 }
+                return;
+            }
+            Icon::History(forward) => {
+                let label = if forward { "Forward" } else { "Back" };
+                let title = FText::by_key("ContentBrowser", label, label);
+                tip.paint(ui, title, "");
                 return;
             }
             Icon::Search => {

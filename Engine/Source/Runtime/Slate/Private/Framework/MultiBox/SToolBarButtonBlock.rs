@@ -134,15 +134,26 @@ impl<A: Copy> SCanvas<A> {
         self.draw.set_clip(clip);
         self.hit(r, action);
         let hover = clip.contains(self.pointer);
+        let center = r.min.y + r.height() / 2;
+        let x = if title.is_empty() && !menu {
+            r.min.x + r.width() / 2
+        } else {
+            r.min.x + 14
+        };
+        let mut slot = r;
+        if !title.is_empty() || menu {
+            slot.max.x = (2 * x - r.min.x).min(r.max.x);
+        }
+        let over_icon = hover && slot.contains(self.pointer);
         if active || hover {
+            let bounds = if over_icon && !active { slot } else { r };
             let fill = match (active, hover) {
                 (true, true) => Style::PRIMARY_HOVER,
                 (true, _) => Style::PRIMARY,
                 _ => Style::HOVER,
             };
-            self.draw.rounded(r, fill, 4);
+            self.draw.rounded(bounds, fill, 4);
         }
-        let center = r.min.y + r.height() / 2;
         let fg = if hover || active { 0xffffff } else { FG };
         let tint = match icon {
             Icon::Play | Icon::Add => Style::ACCENT_GREEN,
@@ -150,18 +161,12 @@ impl<A: Copy> SCanvas<A> {
             Icon::Map => 0xf2ac45,
             _ => fg,
         };
-        let x = if title.is_empty() && !menu {
-            r.min.x + r.width() / 2
-        } else {
-            r.min.x + 14
-        };
-        let tint = if title.is_empty() {
-            self.hover_icon(r, icon, tint);
-            tint
-        } else {
-            let slot = Rect::new(r.min.x, r.min.y, (2 * x - r.min.x).min(r.max.x), r.max.y);
-            self.icon_highlight(slot, icon, tint)
-        };
+        if over_icon {
+            if active && slot.width() < r.width() {
+                self.draw.rounded(slot, Style::PRIMARY, 4);
+            }
+            self.hover_icon(slot, icon, tint);
+        }
         self.icon(x, center, icon, tint);
         if !title.is_empty() {
             self.label(

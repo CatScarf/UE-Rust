@@ -186,7 +186,6 @@ pub enum Action {
     FrameSelection,
     BrowseLevel,
     Asset(usize),
-    Page(usize),
     Shapes(bool),
 }
 
@@ -210,7 +209,7 @@ struct EditingSession {
 #[derive(Default, Clone)]
 struct FContentBrowserState {
     view: content_browser::SAssetView,
-    page: usize,
+    offset: i32,
     synced_asset: Option<usize>,
     shapes: bool,
     paths: content_browser::SPathView,
@@ -973,6 +972,22 @@ impl SLevelEditor {
     /// Match the current panel contents to the track used in paint.
     fn scroll_track(&self, canvas: &Canvas, panel: Panel) -> Option<slate::SScrollBar> {
         let b = canvas.draw.bounds;
+        if panel == Panel::Content && self.project.is_some() && !self.browser.shapes {
+            let bounds = if self.status_bar.content_open {
+                self.status_bar.overlay(b, self.layout.maximized)?.content
+            } else {
+                self.panel_content(b.width(), b.height(), panel)?
+            };
+            let browser = content_browser::SContentBrowser {
+                bounds,
+                view: self.browser.view,
+            };
+            return Some(browser.scrollbar(
+                &self.browser.filtered,
+                self.browser.synced_asset,
+                self.browser.offset,
+            ));
+        }
         let r = self.panel_content(b.width(), b.height(), panel)?;
         match panel {
             Panel::Outliner => Some(self.outliner().scrollbar(r, canvas.transform)),
@@ -993,7 +1008,10 @@ impl SLevelEditor {
                     reveal: None,
                 }
             }
-            Panel::Content => {}
+            Panel::Content => {
+                self.browser.synced_asset = None;
+                self.browser.offset = offset;
+            }
         }
     }
 
@@ -1174,7 +1192,7 @@ impl SLevelEditor {
     /// Rebuild the result list only when the registry or query changes.
     fn refilter(&mut self) {
         self.browser.synced_asset = None;
-        self.browser.page = 0;
+        self.browser.offset = 0;
         self.browser.filtered = content_browser::FAssetView::filter(
             self.assets(),
             self.browser.search.text(),
@@ -1315,15 +1333,21 @@ impl SLevelEditor {
         if !browser.asset_area().contains(p) {
             return false;
         }
-        let old = browser.capacity();
-        let first = self
-            .browser
-            .page
-            .saturating_mul(old)
-            .min(self.browser.filtered.len().saturating_sub(1));
+        let bar = browser.scrollbar(
+            &self.browser.filtered,
+            self.browser.synced_asset,
+            self.browser.offset,
+        );
+        let height = browser.view.stride().1;
+        let first = (bar.offset / height) as usize * browser.columns();
         browser.view.zoom(steps, shift);
         self.browser.view = browser.view;
-        self.browser.page = first / browser.capacity();
+        let new_height = browser.view.stride().1;
+        let offset = (first / browser.columns()) as i32 * new_height
+            + bar.offset % height * new_height / height;
+        self.browser.offset = browser
+            .scrollbar(&self.browser.filtered, self.browser.synced_asset, offset)
+            .offset;
         true
     }
 
@@ -1337,14 +1361,19 @@ impl SLevelEditor {
         if self.project.is_none() {
             return;
         }
-        let page = browser.synced_page(
+        let bar = browser.scrollbar(
             &self.browser.filtered,
             self.browser.synced_asset,
-            self.browser.page,
+            self.browser.offset,
         );
-        match browser.wheel(p, page, self.browser.filtered.len(), delta) {
+        match browser.wheel(p, bar, delta) {
             BrowserWheel::Tree(action) => self.execute(Action::Path(action)),
-            BrowserWheel::Page(n) => self.execute(Action::Page(n)),
+            BrowserWheel::Scroll(offset)
+                if !self.browser.shapes && browser.asset_area().contains(p) =>
+            {
+                self.set_panel_offset(Panel::Content, offset)
+            }
+            BrowserWheel::Scroll(_) => {}
         }
     }
 
@@ -2004,7 +2033,7 @@ impl SLevelEditor {
                 | Action::Search
                 | Action::ClearSearch
                 | Action::Path(_)
-                | Action::Page(_)
+                | Action::ScrollBar(Panel::Content)
                 | Action::Shapes(_)
                 | Action::Menu(6)
                 | Action::ResizeDrawer
@@ -2229,10 +2258,6 @@ impl SLevelEditor {
                 self.reset_view();
             }
             Action::FrameSelection => self.focus_selection(false),
-            Action::Page(i) => {
-                self.browser.synced_asset = None;
-                self.browser.page = i;
-            }
             Action::Shapes(shapes) => {
                 if shapes {
                     self.restore();
@@ -3456,7 +3481,8 @@ impl SLevelEditor {
                 filtered: &state.filtered,
                 assets: self.assets(),
                 selected: state.synced_asset.or(self.asset),
-                page: browser.synced_page(&state.filtered, state.synced_asset, state.page),
+                offset: state.offset,
+                synced: state.synced_asset,
                 shapes: state.shapes,
             };
             browser.project(
@@ -3464,7 +3490,7 @@ impl SLevelEditor {
                 data,
                 content_browser::BrowserCommands {
                     select: Action::Asset,
-                    page: Action::Page,
+                    scroll: Action::ScrollBar(Panel::Content),
                     shapes: Action::Shapes,
                     search: [Action::Search, Action::ClearSearch],
                     navigate: Action::Path,

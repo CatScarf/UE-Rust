@@ -79,10 +79,38 @@ pub fn run() -> Result<(), String> {
     for _ in 0..3 {
         assert!(e.zoom_content(window, pointer, 1., true));
     }
-    let first_page = tiles(&e);
-    assert!(!first_page.is_empty() && first_page.len() < 12);
-    e.scroll_content(content, pointer, 1);
-    assert_eq!(tiles(&e), (first_page.len()..12).collect::<Vec<_>>());
+    let initial_tiles = tiles(&e);
+    assert!(!initial_tiles.is_empty() && initial_tiles.len() < 12);
+    e.scroll_content(content, pointer, 3);
+    let scrolled = e.paint(1920, 1080, pointer);
+    let tile = scrolled
+        .anchor(Action::Asset(0))
+        .ok_or("Missing clipped tile")?;
+    let track = scrolled
+        .anchor(Action::ScrollBar(Panel::Content))
+        .ok_or("Missing scroll track")?;
+    assert!(tile.height() < track.height());
+    let over = Point {
+        x: tile.min.x + 8,
+        y: tile.min.y + 4,
+    };
+    let hovered = e.paint(1920, 1080, over);
+    let tip = hovered
+        .icon_tip()
+        .ok_or("Missing visible thumbnail legend")?;
+    assert_eq!(tip.anchor.min.y, track.min.y);
+    assert!(hovered.at(over) == Some(Action::Asset(0)));
+    let above = Point {
+        y: tile.min.y - 1,
+        ..over
+    };
+    assert!(
+        e.paint(1920, 1080, above)
+            .icon_tip()
+            .is_none_or(|t| t.owner != Some(Action::Asset(0)))
+    );
+    e.scroll_content(content, pointer, 80);
+    assert_eq!(tiles(&e).last(), Some(&11));
     click(&mut e, 90, 936).map_err(|e| format!("Art folder: {e}"))?;
     assert_eq!(tiles(&e), [1, 2, 3, 4]);
     click(&mut e, 89, 982).map_err(|e| format!("Wood folder: {e}"))?;
@@ -92,7 +120,7 @@ pub fn run() -> Result<(), String> {
     click(&mut e, 56, 826).map_err(|e| format!("Forward: {e}"))?;
     assert_eq!(tiles(&e), [3, 4]);
     click(&mut e, 93, 826).map_err(|e| format!("Root breadcrumb: {e}"))?;
-    assert_eq!(tiles(&e), first_page);
+    assert_eq!(tiles(&e), initial_tiles);
     click(&mut e, 25, 826).map_err(|e| format!("Return to Wood: {e}"))?;
     click(&mut e, 92, 936).map_err(|e| format!("New branch: {e}"))?;
     assert!(hit(&e, 56, 826).is_none());

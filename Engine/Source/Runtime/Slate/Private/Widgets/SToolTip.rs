@@ -14,9 +14,8 @@ pub struct SToolTip<A> {
 
 impl<A: Copy> SCanvas<A> {
     /// Highlight the icon slot independently of any neighboring text or menu affordance.
-    pub fn icon_highlight(&mut self, mut slot: Rect, icon: Icon, base: Color) -> Color {
-        slot.clip(self.draw.clip);
-        if !slot.contains(self.pointer) {
+    pub fn icon_highlight(&mut self, slot: Rect, icon: Icon, base: Color) -> Color {
+        if !slot.contains(self.pointer) || !self.draw.clip.contains(self.pointer) {
             return base;
         }
         self.draw.rounded(slot, Style::HOVER, 4);

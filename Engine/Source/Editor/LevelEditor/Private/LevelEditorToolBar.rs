@@ -65,6 +65,21 @@ impl SLevelEditor {
     /// Resolve the legend from the control actually painted, including disabled and split buttons.
     pub(super) fn paint_icon_tip(&self, ui: &mut Canvas, tip: slate::SToolTip<Action>) {
         use content_browser::{BrowserAction as Cmd, BrowserMenu as Menu};
+        if let Some(Action::PreviewSound(index)) = tip.owner
+            && let Some(asset) = self.assets().get(index)
+        {
+            let (key, title) = if self.sound.playing() == Some(index) {
+                ("Thumbnail_StopSoundToolTip", "Stop selected sound")
+            } else {
+                ("Thumbnail_PlaySoundToolTip", "Play selected sound")
+            };
+            tip.paint(
+                ui,
+                FText::by_key("AssetTypeActions", key, title),
+                &asset.name,
+            );
+            return;
+        }
         if let Some(Action::Log(command)) = tip.owner {
             use status_bar::{ELogAction as Log, ELogMenu as Menu};
             let (key, title, info) = match command {

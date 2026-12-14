@@ -1,3 +1,5 @@
+#[path = "../../UnrealEd/Private/EditorAudio.rs"]
+mod audio;
 #[path = "LevelEditorContentBrowser.rs"]
 mod browser;
 #[path = "LevelEditor.rs"]
@@ -206,6 +208,7 @@ pub enum Action {
     FrameSelection,
     BrowseLevel,
     Asset(usize),
+    PreviewSound(usize),
     FolderTile(usize),
     Browser(BrowserAction),
     PropertyAsset(usize),
@@ -249,6 +252,7 @@ pub struct SLevelEditor {
     hierarchy: scene_outliner::FActorHierarchy,
     pub unit_stats: ue_engine::client::FStatUnitData,
     status_bar: status_bar::SStatusBar,
+    sound: audio::FPreviewAudioComponent,
     texture: Option<texture_editor::STextureEditorViewport>,
     skeleton: Option<skeleton_editor::FSkeletonEditor>,
     material: Option<material_editor::FMaterialInstanceEditor>,
@@ -336,6 +340,7 @@ impl SLevelEditor {
             hierarchy: Default::default(),
             unit_stats: Default::default(),
             status_bar: Default::default(),
+            sound: Default::default(),
             texture: None,
             skeleton: None,
             material: None,
@@ -605,6 +610,9 @@ impl SLevelEditor {
         self.camera_start = false;
         self.game_gets_mouse_control = false;
         self.layout.use_project_frame();
+        if let Err(e) = self.sound.stop() {
+            self.error = Some(format!("Close project audio: {e}"))
+        }
         self.mounts = None;
         self.default_surface = None;
         self.status_bar.content_open = false;
@@ -703,6 +711,17 @@ impl SLevelEditor {
         editor
             .mesh_preview(canvas.transform.rect(rect))
             .map_err(|e| format!("Level mesh viewport: {e}"))
+    }
+
+    /// Poll preview completion without closing the editor on a missing audio endpoint.
+    pub fn tick_audio(&mut self) -> bool {
+        match self.sound.tick() {
+            Ok(active) => active,
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        }
     }
 
     /// Access the active bone hierarchy for editor command routing and automation.
@@ -2384,6 +2403,7 @@ impl SLevelEditor {
                 | Action::DrawerSurface
                 | Action::Search
                 | Action::ClearSearch
+                | Action::PreviewSound(_)
                 | Action::FolderTile(_)
                 | Action::Browser(_)
                 | Action::Path(_)
@@ -2602,6 +2622,20 @@ impl SLevelEditor {
             Action::BrowseLevel => {
                 if let Err(e) = self.browse_level() {
                     self.error = Some(e);
+                }
+            }
+            Action::PreviewSound(i) => {
+                let Some(path) = self
+                    .assets()
+                    .get(i)
+                    .filter(|a| a.class == "SoundWave")
+                    .map(|a| a.path.clone())
+                else {
+                    self.error = Some(format!("Invalid sound asset {i}"));
+                    return;
+                };
+                if let Err(e) = self.sound.toggle(i, &path) {
+                    self.error = Some(format!("Preview sound: {e}"))
                 }
             }
             Action::FolderTile(i) => {
@@ -3937,6 +3971,7 @@ impl SLevelEditor {
                     }),
                 offset: state.offset,
                 synced: state.synced_asset,
+                playing: self.sound.playing(),
                 shapes: state.shapes,
             };
             browser.project(
@@ -3945,6 +3980,7 @@ impl SLevelEditor {
                 content_browser::BrowserCommands {
                     browser: Action::Browser,
                     select: Action::Asset,
+                    preview_sound: Action::PreviewSound,
                     folder: Action::FolderTile,
                     scroll: Action::ScrollBar(Panel::Content),
                     shapes: Action::Shapes,

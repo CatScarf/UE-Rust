@@ -18,6 +18,7 @@ use slate_core::{Point, Rect};
 pub struct BrowserCommands<A> {
     pub browser: fn(BrowserAction) -> A,
     pub select: fn(usize) -> A,
+    pub preview_sound: fn(usize) -> A,
     pub folder: fn(usize) -> A,
     pub scroll: A,
     pub shapes: fn(bool) -> A,
@@ -217,6 +218,7 @@ impl SContentBrowser {
         self.toolbar(ui, &view, &commands);
         let BrowserCommands {
             select,
+            preview_sound,
             folder,
             scroll,
             ..
@@ -259,7 +261,7 @@ impl SContentBrowser {
                     asset: &view.assets[i],
                     active,
                 }
-                .paint(ui, select(i)),
+                .paint(ui, select(i), preview_sound(i), view.playing == Some(i)),
                 FAssetViewItem::Folder(i) => {
                     if let Some((name, _)) = view.paths.destination(PathAction::Visit(i)) {
                         widgets::SAssetTileItem::paint_folder(

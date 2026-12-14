@@ -598,7 +598,8 @@ impl<'w> EditorWindow<'w> {
             Event::Paint => {
                 let moving = self.update_flight();
                 let now = std::time::Instant::now();
-                let pending = self.editor.tick_menu(now)
+                let pending = self.editor.tick_audio()
+                    | self.editor.tick_menu(now)
                     | self.editor.tick_drawer(now)
                     | self
                         .editor

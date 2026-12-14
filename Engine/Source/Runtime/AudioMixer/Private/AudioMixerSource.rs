@@ -108,9 +108,9 @@ impl FMixerSource {
     }
 
     /// Mix the voice into a caller-owned stereo block and report whether it remains live.
-    pub(super) fn mix(&mut self, output: &mut [[f32; 2]]) -> bool {
+    pub(super) fn mix(&mut self, output: &mut [[f32; 2]]) -> (bool, usize) {
         if self.paused {
-            return true;
+            return (true, output.len());
         }
         if self.wave.channels == 1 {
             self.render::<1>(output)
@@ -120,11 +120,11 @@ impl FMixerSource {
     }
 
     /// Preserve phase and gain interpolation across arbitrary device callback boundaries.
-    fn render<const N: usize>(&mut self, output: &mut [[f32; 2]]) -> bool {
+    fn render<const N: usize>(&mut self, output: &mut [[f32; 2]]) -> (bool, usize) {
         let source = self.wave.samples().as_chunks::<N>().0;
-        for frame in output {
+        for (index, frame) in output.iter_mut().enumerate() {
             let Some(input) = self.sampler.next(source, self.looping) else {
-                return false;
+                return (false, index);
             };
             if self.ramp > 0 {
                 for (v, target) in self.gain.iter_mut().zip(self.target) {
@@ -135,9 +135,12 @@ impl FMixerSource {
             frame[0] += input[0] * self.gain[0];
             frame[1] += input[N - 1] * self.gain[1];
             if self.stopping && self.ramp == 0 {
-                return false;
+                return (false, index + 1);
             }
         }
-        self.looping || self.sampler.position() < source.len()
+        (
+            self.looping || self.sampler.position() < source.len(),
+            output.len(),
+        )
     }
 }

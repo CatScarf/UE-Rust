@@ -16,6 +16,16 @@ impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
             (
+                "MediaAsset.AssetActions.Play.Large",
+                "Editor/Slate/Starship/Audio/PlayControlsPlay_16.svg",
+                40,
+            ),
+            (
+                "MediaAsset.AssetActions.Stop.Large",
+                "Editor/Slate/Starship/Audio/PlayControlsStop_16.svg",
+                40,
+            ),
+            (
                 "Animation.Pause",
                 "Editor/Slate/Sequencer/PlaybackControls/PlayControlsPause.svg",
                 20,

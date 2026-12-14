@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+audio-mixer-xaudio2 = { path = "../../Runtime/Windows/AudioMixerXAudio2" }
 rhi = { path = "../../Runtime/RHI" }
 skeleton-editor = { path = "../SkeletonEditor" }
 main-frame = { path = "../MainFrame" }

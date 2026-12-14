@@ -96,6 +96,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio-mixer-xaudio2"
+version = "0.1.0"
+dependencies = [
+ "audio-mixer",
+ "tracing",
+ "ue-engine",
+ "windows",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -384,6 +394,7 @@ name = "level-editor"
 version = "0.1.0"
 dependencies = [
  "asset-registry",
+ "audio-mixer-xaudio2",
  "content-browser",
  "editor-viewport",
  "game-project-generation",
@@ -1097,6 +1108,7 @@ dependencies = [
  "application-core",
  "asset-registry",
  "audio-mixer",
+ "audio-mixer-xaudio2",
  "blake3",
  "chaos",
  "core-uobject",

@@ -7,6 +7,7 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+audio-mixer-xaudio2 = { path = "../Engine/Source/Runtime/Windows/AudioMixerXAudio2" }
 audio-mixer = { path = "../Engine/Source/Runtime/AudioMixer" }
 niagara = { path = "../Engine/Plugins/FX/Niagara/Source/Niagara" }
 rig-vm = { path = "../Engine/Plugins/Runtime/RigVM/Source/RigVM" }

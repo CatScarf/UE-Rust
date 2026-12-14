@@ -80,6 +80,7 @@ pub struct FAssetView<'a> {
     pub selected: Option<FAssetViewItem>,
     pub offset: i32,
     pub synced: Option<usize>,
+    pub playing: Option<usize>,
     pub shapes: bool,
 }
 

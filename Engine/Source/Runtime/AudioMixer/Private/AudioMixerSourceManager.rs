@@ -113,9 +113,15 @@ impl FMixerSourceManager {
     }
 
     /// Accumulate active sources into the stereo bus and discard completed voices.
-    pub fn mix(&mut self, output: &mut [[f32; 2]]) {
+    pub fn mix(&mut self, output: &mut [[f32; 2]]) -> usize {
         output.fill([0.; 2]);
-        self.sources.retain(|_, voice| voice.mix(output));
+        let mut valid = 0;
+        self.sources.retain(|_, voice| {
+            let (keep, frames) = voice.mix(output);
+            valid = valid.max(frames);
+            keep
+        });
+        valid
     }
 
     /// Report the number of allocated voices including paused and releasing sources.

@@ -114,7 +114,7 @@ impl SAssetTileItem<'_> {
     }
 
     /// Draw a square preview with a separate name area and a common input region.
-    pub fn paint<A: Copy>(&self, ui: &mut SCanvas<A>, select: A) {
+    pub fn paint<A: Copy>(&self, ui: &mut SCanvas<A>, select: A, preview: A, playing: bool) {
         let saved = ui.draw.clip;
         let mut clip = self.tile;
         clip.clip(saved);
@@ -146,6 +146,9 @@ impl SAssetTileItem<'_> {
                 slate_core::FSlateDrawElement::Brush(slot, brush, 0xffffff),
             ));
         }
+        if self.asset.class == "SoundWave" && (playing || frame.contains(ui.pointer)) {
+            Self::sound_overlay(ui, slot, preview, playing);
+        }
         if let Some(color) = self.asset_color() {
             let mut stripe = frame;
             stripe.min.y = stripe.max.y - 3;
@@ -155,6 +158,31 @@ impl SAssetTileItem<'_> {
             self.paint_name(ui);
         }
         ui.draw.set_clip(saved);
+    }
+
+    /// Keep the centered sound button visible while the current source is playing.
+    fn sound_overlay<A: Copy>(ui: &mut SCanvas<A>, slot: Rect, action: A, playing: bool) {
+        let key = if playing {
+            "MediaAsset.AssetActions.Stop.Large"
+        } else {
+            "MediaAsset.AssetActions.Play.Large"
+        };
+        let Some(brush) = FAppStyle::brush(key) else {
+            return;
+        };
+        let side = brush.size.min(slot.width()).min(slot.height());
+        if side <= 0 {
+            return;
+        }
+        let left = slot.min.x + (slot.width() - side) / 2;
+        let top = slot.min.y + (slot.height() - side) / 2;
+        let button = Rect::new(left, top, left + side, top + side);
+        ui.hit(button, action);
+        let tint = ui.icon_highlight(button, slate::Icon::Asset(key), 0xffffff);
+        ui.draw.elements.push((
+            ui.draw.clip,
+            slate_core::FSlateDrawElement::Brush(button, brush, tint),
+        ));
     }
 
     /// Measure the actual font before wrapping the name and reserving the localized type line.

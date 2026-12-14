@@ -71,7 +71,7 @@ fn render(wave: Arc<USoundWave>) -> Result<(), String> {
     reference.mix(&mut full);
     let start = std::time::Instant::now();
     for chunk in blocks.chunks_mut(257) {
-        mixer.mix(chunk)
+        mixer.mix(chunk);
     }
     let elapsed = start.elapsed();
     if full != blocks || !blocks.iter().flatten().any(|v| v.abs() > 0.) {

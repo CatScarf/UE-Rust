@@ -189,21 +189,22 @@ fn fingerprint(
     Ok(key)
 }
 
-/// Compile and cache the external clear permutation without staging upstream files.
+/// Compile a mounted global permutation and cache its actual DXC dependencies.
 pub(super) fn compile(
     root: &Path,
     mount: &Path,
     dxc: &Path,
     base: &FShaderCompilerInput,
+    shader: &FGlobalShader,
 ) -> Result<(), String> {
     let mount = mount
         .canonicalize()
         .map_err(|e| format!("Invalid shader mount {}: {e}", mount.display()))?;
-    let shader = FGlobalShader::visibility_clear();
+
     let path =
         source_file(&mount, shader.source).map_err(|e| format!("Shader path failed: {e}"))?;
     let source = fs::read(&path).map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
-    let args = [
+    let mut args = vec![
         shader.source,
         "-T",
         shader.profile,
@@ -214,12 +215,22 @@ pub(super) fn compile(
         "-DCOMPILER_HLSL=1",
         "-DCOMPILER_DXC=1",
         "-DSM6_PROFILE=1",
-        "-DPIXELSHADER=1",
-        "-DPERMUTATION_OUTPUT_FORMAT=2",
     ];
+    let input = match shader.profile {
+        "vs_6_0" => {
+            args.push("-DVERTEXSHADER=1");
+            shader_compiler_common::minifier::standalone_entry(&source, shader.entry)
+                .map_err(|e| format!("Minify standalone vertex entry: {e}"))?
+        }
+        "ps_6_0" => {
+            args.extend(["-DPIXELSHADER=1", "-DPERMUTATION_OUTPUT_FORMAT=2"]);
+            source.as_slice()
+        }
+        other => return Err(format!("Unsupported mounted profile {other}")),
+    };
     let mut key = base.clone();
-    key.append(&source);
-    for arg in args {
+    key.append(input);
+    for arg in &args {
         key.append(arg.as_bytes());
     }
     let output = shader.output(root);
@@ -239,7 +250,7 @@ pub(super) fn compile(
             Err(error) => eprintln!("Invalidating stale shader dependencies: {error}"),
         }
     }
-    let (code, paths) = run(dxc, &mount, &source, &args)
+    let (code, paths) = run(dxc, &mount, input, &args)
         .map_err(|e| format!("{} compilation failed: {e}", shader.source))?;
     let names = paths.join("\n");
     let cache = fingerprint(key, &mount, &names).map_err(|e| format!("DXIL key failed: {e}"))?;
@@ -251,8 +262,9 @@ pub(super) fn compile(
         .save(&output)
         .map_err(|e| format!("DXIL cache failed: {e}"))?;
     eprintln!(
-        "Compiled {} ({} includes, {} bytes)",
+        "Compiled {}:{} ({} includes, {} bytes)",
         shader.source,
+        shader.entry,
         paths.len(),
         code.len()
     );

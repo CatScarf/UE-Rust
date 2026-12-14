@@ -27,6 +27,11 @@ impl FShaderMap {
             .map(|_| load(FGlobalShader::visibility_clear()))
             .transpose()
             .map_err(|e| format!("Visibility clear shader failed: {e}"))?;
+        let vs = if visibility_clear.is_some() {
+            FGlobalShader::wide_resolve_vertex()
+        } else {
+            vs
+        };
         Ok(Self {
             visibility_clear,
             vertex: load(vs).map_err(|e| format!("Vertex shader failed: {e}"))?,

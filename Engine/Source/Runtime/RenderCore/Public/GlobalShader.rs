@@ -39,6 +39,15 @@ impl FGlobalShader {
         ]
     }
 
+    /// Select the vertex-id triangle permutation from the mounted wide resolve pass.
+    pub fn wide_resolve_vertex() -> Self {
+        Self {
+            source: "/Engine/Private/WideCustomResolveShaders.usf",
+            entry: "WideCustomResolveVS",
+            profile: "vs_6_0",
+        }
+    }
+
     /// Request the floating-point permutation of the upstream visibility clear.
     pub fn visibility_clear() -> Self {
         Self {

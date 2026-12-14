@@ -1,3 +1,6 @@
+#[path = "ShaderMinifier.rs"]
+pub mod minifier;
+
 use std::{
     fs,
     path::{Path, PathBuf},

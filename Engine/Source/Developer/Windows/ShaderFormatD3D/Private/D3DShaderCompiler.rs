@@ -72,11 +72,20 @@ pub fn material_shader(root: &Path, code: &str) -> Result<Vec<u8>, String> {
 pub fn compile(root: &Path) -> Result<(), String> {
     let (dxc, compiler_key) =
         compiler_inputs().map_err(|e| format!("Global compiler inputs: {e}"))?;
-    if let Some(mount) = FGlobalShader::external_root() {
-        native::compile(root, &mount, &dxc, &compiler_key)
-            .map_err(|e| format!("External UE shader build failed: {e}"))?;
+    let external = FGlobalShader::external_root();
+    if let Some(mount) = &external {
+        for shader in [
+            FGlobalShader::wide_resolve_vertex(),
+            FGlobalShader::visibility_clear(),
+        ] {
+            native::compile(root, mount, &dxc, &compiler_key, &shader)
+                .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;
+        }
     }
     for shader in FGlobalShader::scene() {
+        if external.is_some() && shader.profile.starts_with("vs_") {
+            continue;
+        }
         let output = shader.output(root);
         compile_stage(root, &dxc, &compiler_key, shader, &output, None)
             .map_err(|e| format!("Compile global stage: {e}"))?;

@@ -1,0 +1,101 @@
+use std::ops::Range;
+
+/// Skip comments and literals so braces and entry names inside them never affect chunk boundaries.
+fn tokens(source: &str) -> Result<Vec<Range<usize>>, String> {
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        let first = bytes[i];
+        i += 1;
+        match first {
+            b'/' if bytes.get(i) == Some(&b'/') => {
+                i += bytes[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .unwrap_or(bytes.len() - i);
+            }
+            b'/' if bytes.get(i) == Some(&b'*') => {
+                i += 1;
+                i += source[i..]
+                    .find("*/")
+                    .ok_or_else(|| format!("Unterminated comment at byte {start}"))?
+                    + 2;
+            }
+            b'"' | b'\'' => loop {
+                let c = *bytes
+                    .get(i)
+                    .ok_or_else(|| format!("Unterminated literal at byte {start}"))?;
+                i += 1;
+                if c == first {
+                    break;
+                }
+                if c == b'\\' {
+                    i += 1;
+                }
+            },
+            c if c.is_ascii_whitespace() => {}
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                while bytes
+                    .get(i)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    i += 1;
+                }
+                out.push(start..i);
+            }
+            c if c.is_ascii() => out.push(start..i),
+            _ => {
+                i = start
+                    + source[start..]
+                        .chars()
+                        .next()
+                        .ok_or("Invalid source offset")?
+                        .len_utf8()
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Locate one complete function with no conditional code or attributes inside its declaration.
+pub fn standalone_entry<'a>(bytes: &'a [u8], entry: &str) -> Result<&'a [u8], String> {
+    let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode shader text: {e}"))?;
+    let spans = tokens(source).map_err(|e| format!("Tokenize {entry}: {e}"))?;
+    let words: Vec<_> = spans.iter().map(|r| &source[r.clone()]).collect();
+    let mut selected = None;
+    for (i, head) in words.windows(3).enumerate() {
+        if head[1] != entry
+            || head[2] != "("
+            || !matches!(head[0], "void" | "float" | "float2" | "float3" | "float4")
+        {
+            continue;
+        }
+        if i > 0 && words[i - 1] == "]" {
+            return Err(format!("Attributed entry {entry} requires preprocessing"));
+        }
+        let mut depth = 0usize;
+        for (j, word) in words.iter().enumerate().skip(i + 3) {
+            match *word {
+                "#" => return Err(format!("Directive in {entry} requires full preprocessing")),
+                ";" if depth == 0 => break,
+                "{" => depth += 1,
+                "}" => {
+                    depth = depth
+                        .checked_sub(1)
+                        .ok_or_else(|| format!("Unexpected closing brace in {entry}"))?;
+                    if depth == 0 {
+                        if selected.is_some() {
+                            return Err(format!("Ambiguous entry {entry}"));
+                        }
+                        selected = Some(&bytes[spans[i].start..spans[j].end]);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    selected.ok_or_else(|| format!("No complete standalone definition for {entry}"))
+}

@@ -132,9 +132,8 @@ impl FD3D12DynamicRHI {
         };
         #[allow(unsafe_code)]
         // SAFETY: The DXIL slice remains immutable through root-signature extraction.
-        let root: ID3D12RootSignature =
-            unsafe { device.CreateRootSignature(0, &shaders.vertex) }
-                .map_err(|e| format!("Root signature creation failed: {e}"))?;
+        let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, &shaders.pixel) }
+            .map_err(|e| format!("Root signature creation failed: {e}"))?;
         let pipeline = Self::pipeline(&device, &root, &shaders.vertex, &shaders.pixel)
             .map_err(|e| format!("Scene PSO failed: {e}"))?;
         let make_compute = |code: &[u8]| {

@@ -16,6 +16,7 @@ members = [
     "Engine/Source/Runtime/SlateRHIRenderer",
     "Engine/Source/Runtime/Engine",
     "Engine/Source/Runtime/RenderAssets",
+    "Engine/Source/Runtime/ImageCore",
     "Engine/Source/Runtime/MeshDescription",
     "Engine/Source/Runtime/GeometryCore",
     "Engine/Source/Runtime/Experimental/Chaos",

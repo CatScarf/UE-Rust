@@ -9,7 +9,7 @@ use ue_engine::{
 
 struct FSection {
     range: std::ops::Range<usize>,
-    color: Option<[f32; 3]>,
+    colors: Option<Vec<[f32; 3]>>,
 }
 
 struct FSurface {
@@ -159,8 +159,16 @@ impl FSurface {
         for section in &model.lod0.sections {
             let start = section.base_vertex;
             let range = start..start + section.vertices.len();
-            let color = colors.get(section.material_index).copied().flatten();
-            sections.push(FSection { range, color });
+            let cached = colors
+                .get(section.material_index)
+                .and_then(Option::as_ref)
+                .map(|material| material.sample(section.vertices.iter().map(|v| v.uvs[0])))
+                .transpose()
+                .map_err(|e| format!("Sample section {}: {e}", section.material_index))?;
+            sections.push(FSection {
+                range,
+                colors: cached,
+            });
             if section.disabled {
                 continue;
             }
@@ -204,7 +212,7 @@ impl FSurface {
             let slice = vertices
                 .get(section.range.clone())
                 .ok_or("Missing section vertices")?;
-            for v in slice {
+            for (index, v) in slice.iter().enumerate() {
                 let relative = transform
                     .position(v.position.map(f64::from))
                     .map(|n| n as f32);
@@ -222,7 +230,9 @@ impl FSurface {
                 let length = dot(normal, normal).sqrt().max(f32::EPSILON);
                 let [b, g, r, _] = v.color;
                 let base = section
-                    .color
+                    .colors
+                    .as_ref()
+                    .map(|values| values[index])
                     .unwrap_or_else(|| [r, g, b].map(|c| f32::from(c) / 255.));
                 let color = lighting.diffuse(normal.map(|n| n / length), base);
                 out.push(FSimpleElementVertex {

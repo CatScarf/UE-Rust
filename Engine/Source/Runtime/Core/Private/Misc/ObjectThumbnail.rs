@@ -1,9 +1,17 @@
 use super::archive::FArchive;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EThumbnailPayload {
+    Png,
+    Jpeg,
+    Bgra8,
+    Gray8,
+}
+
 pub struct FObjectThumbnail {
     pub width: usize,
     pub height: usize,
-    pub jpeg: bool,
+    pub encoding: EThumbnailPayload,
     pub swap_red_blue: bool,
     pub compressed: Vec<u8>,
 }
@@ -14,7 +22,7 @@ impl std::fmt::Debug for FObjectThumbnail {
         f.debug_struct("FObjectThumbnail")
             .field("width", &self.width)
             .field("height", &self.height)
-            .field("jpeg", &self.jpeg)
+            .field("encoding", &self.encoding)
             .field("bytes", &self.compressed.len())
             .finish()
     }
@@ -76,7 +84,11 @@ impl FObjectThumbnail {
         Ok(Some(Self {
             width,
             height,
-            jpeg: signed < 0,
+            encoding: if signed < 0 {
+                EThumbnailPayload::Jpeg
+            } else {
+                EThumbnailPayload::Png
+            },
             swap_red_blue: false,
             compressed,
         }))

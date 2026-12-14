@@ -339,7 +339,7 @@ pub struct FCharacterMeshAssets {
 
 pub type FSkeletalRenderModel = (
     crate::skeletal_mesh_model::FSkeletalMeshModel,
-    Vec<Option<[f32; 3]>>,
+    Vec<Option<crate::material_compiler::FMaterialVertexColors>>,
 );
 
 pub struct USkeletalMeshComponent<'a> {
@@ -405,13 +405,8 @@ impl<'a> USkeletalMeshComponent<'a> {
                 && let Some(file) =
                     resolve(path).map_err(|e: String| format!("Material location: {e}"))?
             {
-                match FMaterialGraph::load_mounted(&file, Some(path), resolve)
-                    .and_then(|graph| graph.surface)
-                {
-                    Ok(resource) if resource.program.is_none() => {
-                        color = Some(resource.inputs.base_color)
-                    }
-                    Ok(_) => tracing::debug!(path, "Dynamic surface uses imported vertex colors"),
+                match FMaterialGraph::vertex_colors(&file, path, resolve) {
+                    Ok(program) => color = Some(program),
                     Err(error) => {
                         tracing::warn!(path,%error,"Using imported skeletal mesh vertex colors")
                     }

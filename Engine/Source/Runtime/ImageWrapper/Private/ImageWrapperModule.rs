@@ -1,5 +1,5 @@
 use std::io::Cursor;
-use ue_core::thumbnail::FObjectThumbnail;
+use ue_core::thumbnail::{EThumbnailPayload, FObjectThumbnail};
 
 pub struct FImage {
     pub width: usize,
@@ -16,10 +16,26 @@ impl FImage {
                 input.width, input.height
             ));
         }
-        let mut pixels = if input.jpeg {
-            Self::jpeg(input).map_err(|e| format!("JPEG decode failed: {e}"))?
-        } else {
-            Self::png(input).map_err(|e| format!("PNG decode failed: {e}"))?
+        let count = input.width * input.height;
+        let mut pixels = match input.encoding {
+            EThumbnailPayload::Jpeg => {
+                Self::jpeg(input).map_err(|e| format!("JPEG decode failed: {e}"))?
+            }
+            EThumbnailPayload::Png => {
+                Self::png(input).map_err(|e| format!("PNG decode failed: {e}"))?
+            }
+            EThumbnailPayload::Bgra8 if input.compressed.len() == count * 4 => {
+                input.compressed.as_chunks::<4>().0.to_vec()
+            }
+            EThumbnailPayload::Gray8 if input.compressed.len() == count => {
+                input.compressed.iter().map(|&v| [v, v, v, 255]).collect()
+            }
+            kind => {
+                return Err(format!(
+                    "Invalid {kind:?} payload length {}",
+                    input.compressed.len()
+                ));
+            }
         };
         if pixels.len() != input.width * input.height {
             return Err("Unexpected decoded image size".into());

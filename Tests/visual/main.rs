@@ -825,7 +825,7 @@ fn sample_image() -> Result<slate_core::FObjectThumbnail, String> {
     let source = slate_core::FObjectThumbnail {
         width: 2,
         height: 1,
-        jpeg: false,
+        encoding: ue_core::thumbnail::EThumbnailPayload::Png,
         swap_red_blue: false,
         compressed,
     };
@@ -876,7 +876,7 @@ fn thumbnail() -> Result<(), String> {
         std::sync::Arc::new(slate_core::FObjectThumbnail {
             width: 4,
             height: 1,
-            jpeg: false,
+            encoding: ue_core::thumbnail::EThumbnailPayload::Png,
             swap_red_blue: false,
             compressed: mask,
         }),

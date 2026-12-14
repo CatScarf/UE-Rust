@@ -1,14 +1,26 @@
 use core_uobject::{editor_bulk::FEditorBulkData, package::FPackage, property::FPropertyTag};
 use ue_core::{archive::FArchive, thumbnail::FObjectThumbnail};
 
+use image_core::FImageCoreDelta;
+use ue_core::thumbnail::EThumbnailPayload;
+
 pub struct UTexture2D;
 
 impl UTexture2D {
-    /// Extract the original PNG source for a single editor texture, independently of its thumbnail.
-    pub fn source_png(bytes: &[u8]) -> Result<FObjectThumbnail, String> {
+    /// Load a source image without substituting the package browser thumbnail.
+    pub fn source(bytes: &[u8]) -> Result<FObjectThumbnail, String> {
         Self::source_with_gamma(bytes)
             .map(|(image, _)| image)
-            .map_err(|e| format!("PNG extraction failed: {e}"))
+            .map_err(|e| format!("Source image: {e}"))
+    }
+
+    /// Require original PNG storage for callers that need the encoded file.
+    pub fn source_png(bytes: &[u8]) -> Result<FObjectThumbnail, String> {
+        let source = Self::source(bytes).map_err(|e| format!("PNG extraction failed: {e}"))?;
+        if source.encoding != EThumbnailPayload::Png {
+            return Err("Texture source is not PNG".into());
+        }
+        Ok(source)
     }
 
     /// Retain the texture sampling color space separately from thumbnail display settings.
@@ -49,17 +61,36 @@ impl UTexture2D {
             setting("CompressionFormat").map_err(|e| format!("Texture compression failed: {e}"))?;
         let format = setting("Format").map_err(|e| format!("Texture format failed: {e}"))?;
         let swap_red_blue = compression == "TSCF_PNG" && format == "TSF_BGRA8";
-        let size = tags
-            .iter()
-            .find(|p| p.name == "ImportedSize")
-            .ok_or("Texture has no imported dimensions")?;
-        let mut ar = FArchive::new(size.data);
-        let width = ar
-            .count("width")
-            .map_err(|e| format!("Texture width failed: {e}"))?;
-        let height = ar
-            .count("height")
-            .map_err(|e| format!("Texture height failed: {e}"))?;
+        let count = |key: &str| -> Result<Option<usize>, String> {
+            properties
+                .iter()
+                .find(|p| p.name == key)
+                .map(|field| {
+                    FArchive::new(field.data)
+                        .count(key)
+                        .map_err(|e| format!("Source {key}: {e}"))
+                })
+                .transpose()
+        };
+        let width = count("SizeX").map_err(|e| format!("Width: {e}"))?;
+        let height = count("SizeY").map_err(|e| format!("Height: {e}"))?;
+        let (width, height) = match (width, height) {
+            (Some(w), Some(h)) => (w, h),
+            (None, None) => {
+                let size = tags
+                    .iter()
+                    .find(|p| p.name == "ImportedSize")
+                    .ok_or("Missing source dimensions")?;
+                let mut ar = FArchive::new(size.data);
+                (
+                    ar.count("width")
+                        .map_err(|e| format!("Imported width: {e}"))?,
+                    ar.count("height")
+                        .map_err(|e| format!("Imported height: {e}"))?,
+                )
+            }
+            _ => return Err("Incomplete texture source dimensions".into()),
+        };
         if !(1..=2048).contains(&width) || !(1..=2048).contains(&height) {
             return Err(format!("Unsupported sprite dimensions {width}x{height}"));
         }
@@ -71,12 +102,44 @@ impl UTexture2D {
                 sources.len()
             ));
         };
-        let compressed = source
+        let mut compressed = source
             .decompress(32 << 20)
             .map_err(|e| format!("Texture data failed: {e}"))?;
-        if !compressed.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err("Texture source is not PNG".into());
-        }
+        let encoding = match compression.as_str() {
+            "TSCF_PNG" if compressed.starts_with(b"\x89PNG\r\n\x1a\n") => EThumbnailPayload::Png,
+            "TSCF_JPEG" if compressed.starts_with(&[0xff, 0xd8]) => EThumbnailPayload::Jpeg,
+            "TSCF_UEDELTA" | "TSCF_None" => {
+                for key in ["NumSlices", "NumMips", "NumLayers"] {
+                    if count(key)
+                        .map_err(|e| format!("Layout: {e}"))?
+                        .is_some_and(|n| n != 1)
+                    {
+                        return Err(format!("Expected one texture source {key}"));
+                    }
+                }
+                let (encoding, channels) = match format.as_str() {
+                    "TSF_BGRA8" => (EThumbnailPayload::Bgra8, 4),
+                    "TSF_G8" => (EThumbnailPayload::Gray8, 1),
+                    _ => return Err(format!("Unsupported {compression} format {format}")),
+                };
+                if compressed.len() != width * height * channels {
+                    return Err(format!(
+                        "Invalid {format} source length {}",
+                        compressed.len()
+                    ));
+                }
+                if compression == "TSCF_UEDELTA" {
+                    FImageCoreDelta::decode(&mut compressed, width, height, channels)
+                        .map_err(|e| format!("Restore {format}: {e}"))?;
+                }
+                encoding
+            }
+            _ => {
+                return Err(format!(
+                    "Invalid or unsupported texture payload {compression}"
+                ));
+            }
+        };
         let srgb = match tags.iter().find(|p| p.name == "SRGB") {
             None => true,
             Some(p)
@@ -90,7 +153,7 @@ impl UTexture2D {
             FObjectThumbnail {
                 width,
                 height,
-                jpeg: false,
+                encoding,
                 swap_red_blue,
                 compressed,
             },

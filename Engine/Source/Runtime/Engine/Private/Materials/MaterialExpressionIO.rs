@@ -505,6 +505,8 @@ pub struct FMaterialGraph {
     pub surface: Result<FMaterialResource, String>,
 }
 
+type FMaterialChain<T> = (Vec<String>, Vec<UMaterialInstance>, Result<T, String>);
+
 impl FMaterialGraph {
     /// Follow local material parents with cycle checks while retaining overrides for unsupported graphs.
     pub fn load(
@@ -520,6 +522,44 @@ impl FMaterialGraph {
         root: Option<&str>,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
+        Self::load_chain(file, root, resolve, |bytes, package, instances, resolve| {
+            FMaterialResource::build(bytes, package, instances, resolve)
+        })
+        .map(|(layers, instances, surface)| Self {
+            layers,
+            instances,
+            surface,
+        })
+        .map_err(|e| format!("Load surface: {e}"))
+    }
+
+    /// Follow the same parent chain while compiling only UV-dependent base color.
+    pub fn vertex_colors(
+        file: &Path,
+        root: &str,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<crate::material_compiler::FMaterialVertexColors, String> {
+        let (_, _, result) = Self::load_chain(
+            file,
+            Some(root),
+            resolve,
+            |bytes, pkg, instances, resolve| {
+                crate::material_compiler::FMaterialCompiler::vertex_colors(
+                    bytes, pkg, instances, resolve,
+                )
+            },
+        )
+        .map_err(|e| format!("Vertex material {root}: {e}"))?;
+        result.map_err(|e| format!("Vertex color {root}: {e}"))
+    }
+
+    /// Walk and validate imported parents once before compiling the requested material attributes.
+    fn load_chain<T, R: Fn(&str) -> Result<Option<PathBuf>, String>>(
+        file: &Path,
+        root: Option<&str>,
+        resolve: R,
+        compile: impl FnOnce(&[u8], &FPackage, &[UMaterialInstance], &R) -> Result<T, String>,
+    ) -> Result<FMaterialChain<T>, String> {
         let mut path = file.to_owned();
         let mut layers = Vec::new();
         let mut instances = Vec::new();
@@ -562,13 +602,9 @@ impl FMaterialGraph {
                 .object(asset.class)
                 .map_err(|e| format!("Asset class failed: {e}"))?;
             if class == "Material" {
-                let surface = FMaterialResource::build(&bytes, &package, &instances, &resolve)
+                let surface = compile(&bytes, &package, &instances, &resolve)
                     .map_err(|e| format!("Graph {name} failed: {e}"));
-                return Ok(Self {
-                    layers,
-                    instances,
-                    surface,
-                });
+                return Ok((layers, instances, surface));
             }
             let instance = UMaterialInstance::read(&bytes, &package)
                 .map_err(|e| format!("Instance {name} failed: {e}"))?;
@@ -579,11 +615,11 @@ impl FMaterialGraph {
             instances.push(instance);
             let Some(next) = resolve(&parent).map_err(|e| format!("Material mount failed: {e}"))?
             else {
-                return Ok(Self {
+                return Ok((
                     layers,
                     instances,
-                    surface: Err(format!("Parent package unavailable: {parent}")),
-                });
+                    Err(format!("Parent package unavailable: {parent}")),
+                ));
             };
             path = next;
             expected = Some(parent);

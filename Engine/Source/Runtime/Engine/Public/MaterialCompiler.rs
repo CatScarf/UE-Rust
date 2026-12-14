@@ -4,6 +4,10 @@ use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 use ue_core::archive::FArchive;
 
+#[path = "../Private/Materials/MaterialUniformExpressions.rs"]
+mod uniform;
+pub use uniform::FMaterialVertexColors;
+
 type Guid = [u32; 4];
 type Resolve<'a> = dyn Fn(&str) -> Result<Option<PathBuf>, String> + 'a;
 type Register = usize;
@@ -277,14 +281,9 @@ pub struct FMaterialCompiler<'a> {
 }
 
 impl<'a> FMaterialCompiler<'a> {
-    /// Compile an already decoded material package, resolving only the required dependencies.
-    pub fn compile(
-        bytes: &[u8],
-        package: &FPackage,
-        instances: &'a [UMaterialInstance],
-        resolve: &'a Resolve<'a>,
-    ) -> Result<FMaterialProgram, String> {
-        let mut compiler = Self {
+    /// Share the material scope and parameter overrides between surface and attribute passes.
+    fn new(instances: &'a [UMaterialInstance], resolve: &'a Resolve<'a>) -> Self {
+        Self {
             program: FMaterialProgram {
                 roughness: 0.5,
                 specular: 0.5,
@@ -294,7 +293,51 @@ impl<'a> FMaterialCompiler<'a> {
             resolve,
             textures: BTreeMap::new(),
             remaining: 1024,
+        }
+    }
+
+    /// Compile only the graph reachable from BaseColor for immutable mesh coordinates.
+    pub fn vertex_colors(
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &'a [UMaterialInstance],
+        resolve: &'a Resolve<'a>,
+    ) -> Result<FMaterialVertexColors, String> {
+        let fields =
+            FMaterialInputs::fields(bytes, package).map_err(|e| format!("Surface roots: {e}"))?;
+        let field = fields
+            .iter()
+            .find(|f| f.name == "BaseColor")
+            .ok_or("No base color input")?;
+        let pin = Pin::read_versioned(field.data, true, package.summary.fortnite_main)
+            .map_err(|e| format!("Color input: {e}"))?;
+        let mut compiler = Self::new(instances, resolve);
+        let scope = Scope {
+            bytes,
+            package,
+            args: BTreeMap::new(),
         };
+        compiler.program.color = match pin.constant {
+            Some(Value::Vector([r, g, b, _])) => compiler.push(0, [r, g, b]),
+            _ => compiler.emit(&scope, pin, 0),
+        }
+        .map_err(|e| format!("Emit base color: {e}"))?;
+        let mut images = Vec::new();
+        let program = compiler
+            .finish(Some(&mut images))
+            .map_err(|e| format!("Link base color: {e}"))?;
+        FMaterialVertexColors::link(program, images)
+            .map_err(|e| format!("Bind vertex expressions: {e}"))
+    }
+
+    /// Compile an already decoded material package, resolving only the required dependencies.
+    pub fn compile(
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &'a [UMaterialInstance],
+        resolve: &'a Resolve<'a>,
+    ) -> Result<FMaterialProgram, String> {
+        let mut compiler = Self::new(instances, resolve);
         let fields = FMaterialInputs::fields(bytes, package)
             .map_err(|e| format!("Material roots failed: {e}"))?;
         let scope = Scope {
@@ -387,7 +430,7 @@ impl<'a> FMaterialCompiler<'a> {
         }
         compiler.program.color = color.ok_or("Missing base color")?;
         compiler
-            .finish()
+            .finish(None)
             .map_err(|e| format!("Finalize material graph: {e}"))
     }
 
@@ -432,7 +475,10 @@ impl<'a> FMaterialCompiler<'a> {
     }
 
     /// Keep only instructions reachable from material outputs and load live texture sources once.
-    fn finish(mut self) -> Result<FMaterialProgram, String> {
+    fn finish(
+        mut self,
+        mut images: Option<&mut Vec<uniform::FSourceTexture>>,
+    ) -> Result<FMaterialProgram, String> {
         let code = std::mem::take(&mut self.program.instructions);
         let mut live = vec![false; code.len()];
         live[self.program.color] = true;
@@ -454,6 +500,7 @@ impl<'a> FMaterialCompiler<'a> {
                 }
             }
         }
+        let mut image_indices = BTreeMap::new();
         let mut registers = vec![0; code.len()];
         let sources = std::mem::take(&mut self.textures);
         let paths: BTreeMap<_, _> = sources.into_iter().map(|(path, id)| (id, path)).collect();
@@ -474,10 +521,24 @@ impl<'a> FMaterialCompiler<'a> {
                 let path = paths
                     .get(&(row[3] as usize))
                     .ok_or("Missing material texture binding")?;
-                row[3] = self
-                    .texture(path)
-                    .map_err(|e| format!("Bind live texture {path}: {e}"))?
-                    as f32;
+                row[3] = if let Some(images) = images.as_deref_mut() {
+                    if let Some(&id) = image_indices.get(path) {
+                        id
+                    } else {
+                        let id = images.len();
+                        let bytes = self
+                            .load(path)
+                            .map_err(|e| format!("Vertex texture {path}: {e}"))?;
+                        let image = uniform::FSourceTexture::decode(path, &bytes)
+                            .map_err(|e| format!("Source {path}: {e}"))?;
+                        images.push(image);
+                        image_indices.insert(path, id);
+                        id
+                    }
+                } else {
+                    self.texture(path)
+                        .map_err(|e| format!("Bind live texture {path}: {e}"))?
+                } as f32;
             }
             self.program.instructions.push(row);
         }
@@ -766,7 +827,12 @@ impl<'a> FMaterialCompiler<'a> {
                 .is_some_and(|f| f.flags & 16 != 0)
         };
         let output = pin.output as usize;
-        if output != 0 && !matches!(kind, "MaterialFunctionCall" | "TextureSample") {
+        if output != 0
+            && !matches!(
+                kind,
+                "MaterialFunctionCall" | "TextureSample" | "TextureSampleParameter2D"
+            )
+        {
             return Err(format!("Unsupported {kind} output {output}"));
         }
         match kind {
@@ -928,9 +994,24 @@ impl<'a> FMaterialCompiler<'a> {
                 }
                 self.push(10, operands)
             }
-            "TextureSample" if output <= 4 => {
-                let path = Self::import(p, &tags, "Texture")
+            "TextureSample" | "TextureSampleParameter2D" if output <= 4 => {
+                let default = Self::import(p, &tags, "Texture")
                     .map_err(|e| format!("Sampler texture failed: {e}"))?;
+                let mut path = default;
+                if kind == "TextureSampleParameter2D"
+                    && let Some(field) = tags.iter().find(|f| f.name == "ParameterName")
+                {
+                    let name = p
+                        .names
+                        .resolve(&mut FArchive::new(field.data))
+                        .map_err(|e| format!("Texture parameter: {e}"))?;
+                    if name != "None"
+                        && let Some(value) =
+                            UMaterialInstance::texture_parameter(self.instances, &name)
+                    {
+                        path = value
+                    }
+                }
                 let linked = tags
                     .iter()
                     .find(|t| t.name == "Coordinates")

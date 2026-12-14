@@ -584,7 +584,7 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
                 image_wrapper::FImage::decode(t)
                     .map_err(|e| format!("{} thumbnail failed: {e}", asset.path.display()))?;
                 images += 1;
-                jpeg += usize::from(t.jpeg);
+                jpeg += usize::from(t.encoding == ue_core::thumbnail::EThumbnailPayload::Jpeg);
             }
         }
         for map in registry
@@ -730,7 +730,7 @@ fn properties(path: &Path) -> crate::Outcome<()> {
             .object(export.class)
             .map_err(|e| format!("Asset class failed: {e}"))?;
         if class == "Texture2D" {
-            match ue_engine::materials::texture::UTexture2D::source_png(&bytes) {
+            match ue_engine::materials::texture::UTexture2D::source(&bytes) {
                 Ok(source) => {
                     let image = image_wrapper::FImage::decode(&source)
                         .map_err(|e| format!("Texture preview failed: {e}"))?;

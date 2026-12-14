@@ -43,6 +43,24 @@ impl UMaterialInstance {
             .map(|p| &p.value)
     }
 
+    /// Resolve a non-null global texture override from the most derived instance first.
+    pub fn texture_parameter<'a>(instances: &'a [Self], name: &str) -> Option<&'a str> {
+        instances
+            .iter()
+            .flat_map(|instance| &instance.parameters)
+            .find_map(|parameter| {
+                let info = &parameter.info;
+                if info.association == "GlobalParameter"
+                    && info.index == -1
+                    && info.name.eq_ignore_ascii_case(name)
+                    && let FMaterialParameterValue::Texture(Some(path)) = &parameter.value
+                {
+                    return Some(path.as_str());
+                }
+                None
+            })
+    }
+
     /// Decode the exposed parameter overrides of an editor material instance.
     pub fn read(bytes: &[u8], package: &FPackage) -> Result<Self, String> {
         for export in &package.exports {

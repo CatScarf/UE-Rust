@@ -732,7 +732,7 @@ pub fn run() -> Result<(), String> {
         sprite: std::sync::Arc::new(ue_core::thumbnail::FObjectThumbnail {
             width: 128,
             height: 128,
-            jpeg: false,
+            encoding: ue_core::thumbnail::EThumbnailPayload::Png,
             swap_red_blue: false,
             compressed: Vec::new(),
         }),

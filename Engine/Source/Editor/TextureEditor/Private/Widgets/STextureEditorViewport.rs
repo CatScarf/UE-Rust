@@ -12,7 +12,7 @@ impl STextureEditorViewport {
     pub fn open(path: &Path, name: &str) -> Result<Self, String> {
         let data =
             std::fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-        let source = render_assets::texture::UTexture2D::source_png(&data)
+        let source = render_assets::texture::UTexture2D::source(&data)
             .map_err(|e| format!("Texture {name} source failed: {e}"))?;
         Ok(Self {
             name: name.into(),

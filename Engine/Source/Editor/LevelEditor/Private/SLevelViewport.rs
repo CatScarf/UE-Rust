@@ -419,7 +419,7 @@ impl super::SLevelEditor {
                         .ok_or("No editor texture mount")?;
                     let bytes = std::fs::read(&path)
                         .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-                    ue_engine::materials::texture::UTexture2D::source_png(&bytes)
+                    ue_engine::materials::texture::UTexture2D::source(&bytes)
                         .map(std::sync::Arc::new)
                         .map_err(|e| format!("Texture failed: {e}"))
                 };

@@ -123,6 +123,9 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
         }
         peak = peak.max(movement.position[2]);
     }
+    if template {
+        material(project).map_err(|e| format!("Movement material: {e}"))?;
+    }
     if template && !(jumping && landing && walking && changed) {
         return Err(format!(
             "Player animation jump={jumping} land={landing} walk={walking} motion={changed}"
@@ -142,5 +145,42 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     {
         return Err("Nonfinite character pose or velocity".into());
     }
+    Ok(())
+}
+
+/// Verify child material overrides, live texture pruning and wrapped mesh coordinates.
+fn material(project: &std::path::Path) -> Result<(), String> {
+    let content = project
+        .parent()
+        .ok_or("No template directory")?
+        .join("Content");
+    let path = "/Game/Characters/Mannequins/Materials/Manny/MI_Manny_02_New";
+    let resolve = |package: &str| -> Result<Option<std::path::PathBuf>, String> {
+        Ok(package
+            .strip_prefix("/Game/")
+            .map(|name| content.join(name).with_extension("uasset")))
+    };
+    let file = resolve(path)
+        .map_err(|e| format!("Template material: {e}"))?
+        .ok_or("No game mount")?;
+    let program = ue_engine::material_input::FMaterialGraph::vertex_colors(&file, path, resolve)
+        .map_err(|e| format!("Compile child tint: {e}"))?;
+    let textures: Vec<_> = program
+        .textures()
+        .filter_map(|s| s.rsplit('/').next())
+        .collect();
+    if textures.len() != 2
+        || !textures.contains(&"T_Manny_02_D")
+        || !textures.contains(&"T_Manny_02_MRA")
+    {
+        return Err(format!("Incorrect owner texture bindings: {textures:?}"));
+    }
+    let samples = program
+        .sample((0u16..65).map(|i| [f32::from(i) / 64. - 0.5, 0.5]))
+        .map_err(|e| format!("Manny colors: {e}"))?;
+    if samples[0] != samples[64] || samples.iter().all(|c| c == &samples[0]) {
+        return Err("Missing variation or incorrect wrap in Manny base color".into());
+    }
+    eprintln!("Movement material {textures:?} samples={}", samples.len());
     Ok(())
 }

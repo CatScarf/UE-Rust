@@ -299,6 +299,10 @@ name = "geometry-core"
 version = "0.1.0"
 
 [[package]]
+name = "image-core"
+version = "0.1.0"
+
+[[package]]
 name = "image-wrapper"
 version = "0.1.0"
 dependencies = [
@@ -565,6 +569,7 @@ name = "render-assets"
 version = "0.1.0"
 dependencies = [
  "core-uobject",
+ "image-core",
  "ue-core",
 ]
 

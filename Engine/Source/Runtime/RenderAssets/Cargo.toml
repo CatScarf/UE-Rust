@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+image-core = { path = "../ImageCore" }
 ue-core = { path = "../Core" }
 core-uobject = { path = "../CoreUObject" }
 

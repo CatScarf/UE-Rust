@@ -172,5 +172,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Renderer/Private/{HitProxyRendering,BasePassRendering}.cpp` | Matching Rust stems | HitProxyRendering and BasePassRendering | Builds scene draw lists for hardware HitProxy picking, wireframe and opaque GBuffer BasePass rendering. |
 | `Editor/UnrealEd/Private/DragTool_FrustumSelect.cpp` | Matching Rust stem | DragTool_FrustumSelect | Marquee-selects viewport actors using GPU-rasterized depth-tested HitProxy IDs. |
 | `Runtime/SlateRHIRenderer/Private/SlateRHIResourceManager.cpp` | Matching Rust stem | SlateRHIResourceManager | Manages GPU texture resources bound into retained Slate rendering and Texture Editor previews. |
+| `Runtime/CoreUObject/Private/UObject/{ScriptArray,PropertyStruct}.cpp` | Matching Rust stems | ScriptArray and PropertyStruct | Executes Kismet array operations, by-ref pins and reflected spatial struct (`FVector`/`FRotator`/`FTransform`) composition. |
+| `Runtime/Engine/Private/{KismetArrayLibrary,KismetMathLibrary,KismetSystemLibrary}.cpp` | Matching Rust stems | Kismet Blueprint libraries | Implements Blueprint standard array, spatial math/transform and latent system library nodes. |
+| `Runtime/Engine/{Private/LatentActionManager.cpp,Public/DelayAction.h}` | Matching Rust stems | FLatentActionManager and FDelayAction | Schedules and resumes Blueprint latent delay nodes across game ticks. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

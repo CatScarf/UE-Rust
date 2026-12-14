@@ -19,7 +19,7 @@ cargo ubt launch editor
 | | `ConfigCacheIni` (`.ini`) | 4.5% | INI hierarchy, editor startup, runtime default map and per-project editor settings persistence |
 | | UAT / Cook / Pak / IoStore / Zen | 0.6% | `Developer/Zen` (`ZenServerInterface`) off-thread local Zen service & data directory verification; UAT/Cook/Pak/IoStore pending |
 | Core Runtime & Native Assets | `Core` | 1.2% | Math, `BasicMathExpressionEvaluator`, `SHMath`, `CompactBinary`, archives, compressed buffers, OS culture, `FText` and `.locres` tables |
-| | `CoreUObject` | 1.8% | Package tables, `PackageName`, `UFunction`/`FField` exports, Kismet bytecode decoder & VM (`Script`/`ScriptCore`), property tags and bulk data |
+| | `CoreUObject` | 2.4% | Package tables, `PackageName`, `UFunction`/`FField` exports, Kismet VM (`Script`/`ScriptCore`/`ScriptArray`/`PropertyStruct`), property tags and bulk data |
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
@@ -42,11 +42,11 @@ cargo ubt launch editor
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.5% | D3D12 GPU-composited `STextureEditorViewport` channel preview (`D3D12TexturePreview`), compact material previews and per-pixel sphere shading |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.2% | Native World Partition actors, `PostProcessVolume` per-camera blending, `DirectionalLight`, `PointLight`/`SpotLight`, `SkyAtmosphere`, `ExponentialHeightFog` and `SkyLight` |
 | | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
-| | **Blueprint VM / Kismet** | 2.6% | Loads `UFunction`/`FField`, resolves Blueprint superclass inheritance & cross-package startup graphs, disassembles & executes persistent Kismet bytecode directly from UE 6 `.uasset` packages |
+| | **Blueprint VM / Kismet** | 4.2% | Executes UE 6 Kismet bytecode (`ScriptCore`/`ScriptArray`/`PropertyStruct`), `KismetArrayLibrary`, `KismetMathLibrary`, `KismetSystemLibrary`, `LatentActionManager` tick delays, spatial pins & inherited event graphs |
 | | **Verse** | 0.0% | Not started |
 | | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 3.3% | Live PIE (`PlayLevel`: Play/Pause/Step/Stop, `F8`, `Alt+S`, `Shift+F1`), shared raw-mouse `FSceneViewport`, `AWorldSettings` map mode/gravity, `ACharacter` step-up/held-jump/crouch & Chaos movement |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 0.9% | `Experimental/Chaos` crate (`GJK` capsule sweep, `TriangleMeshImplicitObject` BVH queries), `BodySetup`, `BoxElem` and `ConvexElem`; rigid-body dynamics pending |
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~1.22%** | 242 engine source files / 56,406 lines across Rust and HLSL, with hardware D3D12 GBuffer BasePass + reversed depth, indexed wireframe, HitProxy frustum select, all 6/6 Starship sub-panels, Blueprint VM and Chaos PIE/runtime |
+| **Total** | **UE-Rust Overall** | **~1.28%** | 249 engine source files / 58,118 lines across Rust and HLSL, with Blueprint VM arrays/structs/latents/Kismet math, hardware D3D12 GBuffer BasePass + reversed depth, all 6/6 Starship sub-panels and Chaos PIE/runtime |

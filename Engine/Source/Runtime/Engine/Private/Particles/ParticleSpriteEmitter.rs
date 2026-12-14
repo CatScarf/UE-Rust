@@ -25,6 +25,11 @@ pub(super) struct FSpriteEmitter {
     pub alpha: Scalar,
     pub size_scale: Vector,
     pub rotation_rate: Scalar,
+    pub rotation: Scalar,
+    pub location: Vector,
+    pub atlas: [u16; 2],
+    pub interpolate: bool,
+    pub sub_image: Option<Scalar>,
     pub acceleration: [f32; 3],
     pub inherit: Vector,
     pub speed_size: Option<([f32; 2], [f32; 2])>,
@@ -135,6 +140,11 @@ impl FSpriteEmitter {
             alpha: Scalar::constant([1.]),
             size_scale: Vector::constant([1.; 3]),
             rotation_rate: Scalar::constant([0.]),
+            rotation: Scalar::constant([0.]),
+            location: Vector::constant([0.; 3]),
+            atlas: [1; 2],
+            interpolate: false,
+            sub_image: None,
             acceleration: [0.; 3],
             inherit: Vector::constant([0.; 3]),
             sphere: None,
@@ -144,6 +154,23 @@ impl FSpriteEmitter {
         };
         for f in required {
             match f.name.as_str() {
+                "SubImages_Horizontal" | "SubImages_Vertical" => {
+                    let count = source.integer(f).map_err(|e| format!("SubUV grid: {e}"))?;
+                    if !(1..=4096).contains(&count) {
+                        return Err(format!("Invalid {} {count}", f.name));
+                    }
+                    result.atlas[usize::from(f.name == "SubImages_Vertical")] = count as u16;
+                }
+                "InterpolationMethod" => {
+                    let method = source
+                        .name(f)
+                        .map_err(|e| format!("SubUV interpolation: {e}"))?;
+                    result.interpolate = match method.rsplit("::").next() {
+                        Some("PSUVIM_Linear_Blend") => true,
+                        Some("PSUVIM_None" | "PSUVIM_Linear") => false,
+                        _ => return Err(format!("Unsupported SubUV interpolation {method}")),
+                    };
+                }
                 "ScreenAlignment" => {
                     result.velocity_aligned = source
                         .name(f)
@@ -256,6 +283,20 @@ impl FSpriteEmitter {
             "ParticleModuleAccelerationConstant" => {
                 self.acceleration =
                     vector(tags, "Acceleration").map_err(|e| format!("Acceleration: {e}"))?
+            }
+            "ParticleModuleSubUV" => {
+                self.sub_image = Some(
+                    input(source, tags, "SubImageIndex", [0.])
+                        .map_err(|e| format!("SubUV animation: {e}"))?,
+                );
+            }
+            "ParticleModuleLocation" => {
+                self.location = input(source, tags, "StartLocation", [0.; 3])
+                    .map_err(|e| format!("Initial location: {e}"))?;
+            }
+            "ParticleModuleRotation" => {
+                self.rotation = input(source, tags, "StartRotation", [0.])
+                    .map_err(|e| format!("Initial rotation: {e}"))?;
             }
             "ParticleModuleRotationRate" => {
                 self.rotation_rate = input(source, tags, "StartRotationRate", [0.])

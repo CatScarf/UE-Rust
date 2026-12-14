@@ -16,6 +16,30 @@ impl FQuat {
         Ok(q)
     }
 
+    /// Interpolate unit quaternions along the shorter arc with a stable near-parallel limit.
+    pub fn slerp(self, other: Self, alpha: f64) -> Self {
+        let dot = self.0.iter().zip(other.0).map(|(a, b)| a * b).sum::<f64>();
+        let cosine = dot.abs().min(1.);
+        let (a, b) = if cosine < 0.9999 {
+            let angle = cosine.acos();
+            let scale = angle.sin().recip();
+            (
+                ((1. - alpha) * angle).sin() * scale,
+                (alpha * angle).sin() * scale,
+            )
+        } else {
+            (1. - alpha, alpha)
+        };
+        let b = if dot < 0. { -b } else { b };
+        let q: [f64; 4] = array::from_fn(|i| self.0[i] * a + other.0[i] * b);
+        let norm = q.iter().map(|n| n * n).sum::<f64>().sqrt();
+        if norm > 1e-8 {
+            Self(q.map(|n| n / norm))
+        } else {
+            self
+        }
+    }
+
     /// Convert Unreal pitch, yaw and roll in degrees to a unit rotation.
     pub fn from_rotator([pitch, yaw, roll]: FVector) -> Self {
         let (s, c) = (yaw.to_radians() * 0.5).sin_cos();

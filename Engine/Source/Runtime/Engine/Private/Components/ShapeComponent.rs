@@ -11,6 +11,9 @@ pub struct FOverlapShape {
     pub actor: i32,
     pub pose: FTransform,
     pub extent: FVector,
+    pub(super) dynamic: bool,
+    pub(super) parent: i32,
+    pub(super) local: FTransform,
     capsule: bool,
     pub overlaps_pawn: bool,
     pub(super) begin: Vec<FScriptDelegate>,
@@ -106,10 +109,8 @@ impl FOverlapShape {
         let template = format!("{}_GEN_VARIABLE", item.name);
         for layer in layers {
             let package = &layer.package;
-            if let Some(source) = package
-                .exports
-                .iter()
-                .find(|e| e.name == template && package.object(e.class) == Ok(kind))
+            if let Some(source) = USphereComponent::shape_template(layer, kind, &item.name)
+                .map_err(|e| format!("Shape template: {e}"))?
             {
                 let fields = FPropertyTag::read(&layer.bytes, package, source)
                     .map_err(|e| format!("Read {template}: {e}"))?;
@@ -144,6 +145,12 @@ impl FOverlapShape {
         };
         let responses = shape.body.resolve(profiles, "OverlapAllDynamic");
         Ok(Self {
+            dynamic: !capsule
+                && shape.enabled
+                && responses.response("WorldDynamic") == ECollisionResponse::Overlap,
+            parent: ULevel::reference(&fields, "AttachParent")
+                .map_err(|e| format!("Shape parent: {e}"))?,
+            local: pose.relative_to(world),
             actor: item.outer,
             component,
             pose,

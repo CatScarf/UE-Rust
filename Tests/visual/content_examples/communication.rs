@@ -1,0 +1,149 @@
+use ue_engine::{UWorld, blueprint_generated_class::FLevelScriptBindings};
+
+pub const MAP: &str = "/Game/Maps/Blueprint/Blueprint_Communication";
+
+/// Resolve a material through its original component and source slot identities.
+fn material(world: &UWorld, component: i32) -> Result<String, String> {
+    for mesh in world
+        .geometry
+        .as_ref()
+        .ok_or("Missing material scene")?
+        .components
+        .iter()
+        .flatten()
+    {
+        if let Some(&index) = mesh.component_material_slots(component, 0).first() {
+            return mesh
+                .binding(index)
+                .and_then(|value| value.interface)
+                .ok_or_else(|| format!("Missing slot on {component}"));
+        }
+    }
+    Err(format!("No mesh component {component}"))
+}
+
+/// Drive native button events across direct references, dispatchers, interfaces and class queries.
+pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> {
+    let bytes = std::fs::read(content.join("Maps/Blueprint/Blueprint_Communication.umap"))
+        .map_err(|e| format!("Read dispatch map: {e}"))?;
+    let partition = world.partition.as_ref().ok_or("No communication world")?;
+    let initial = partition.local_lights.clone();
+    let mut lights = initial.clone();
+    let bindings = FLevelScriptBindings::for_interaction(content, &bytes, partition)
+        .map_err(|e| format!("Link actors: {e}"))?;
+    let mut runtime = bindings
+        .instantiate(&mut lights)
+        .map_err(|e| format!("Create actors: {e}"))?;
+    runtime
+        .begin_play()
+        .map_err(|e| format!("Startup delegates: {e}"))?;
+    let original_interface =
+        material(world, 535).map_err(|e| format!("Original interface: {e}"))?;
+    let start = material(world, 536).map_err(|e| format!("Original logo: {e}"))?;
+    let orientation = runtime
+        .component_transform(536)
+        .ok_or("No logo pose")?
+        .rotation;
+    for button in [29, 30, 31, 32, 34, 38, 37, 36] {
+        for event in ["ButtonEnabled", "ButtonDisabled"] {
+            let previous = runtime
+                .component_transform(536)
+                .ok_or("Missing pre-event logo")?
+                .rotation;
+            runtime
+                .process_event(button, event, &[])
+                .map_err(|e| format!("Button {button} {event}: {e}"))?;
+            for i in 0..7 {
+                runtime
+                    .tick_world(world, 0.1)
+                    .map_err(|e| format!("Button {button} {event} frame {i}: {e}"))?;
+            }
+            runtime
+                .publish(world)
+                .map_err(|e| format!("Button {button} scene: {e}"))?;
+            let enabled = event == "ButtonEnabled";
+            let intensity = |id| {
+                runtime
+                    .light(id)
+                    .map(|v| v.intensity)
+                    .ok_or_else(|| format!("Missing lamp {id}"))
+            };
+            match button {
+                34 => {
+                    let logo =
+                        material(world, 536).map_err(|e| format!("Logo after {event}: {e}"))?;
+                    let angle = runtime
+                        .component_transform(536)
+                        .ok_or("No animated logo")?
+                        .rotation;
+                    if enabled && (angle == orientation || !logo.ends_with("/M_UE_Logo_Doors"))
+                        || !enabled && (angle != previous || !logo.ends_with("/M_Metal"))
+                    {
+                        return Err(format!("Dispatcher {event}: {angle:?} {logo}"));
+                    }
+                }
+                38 => {
+                    if (intensity(364).map_err(|e| format!("Direct light: {e}"))? > 0.) != enabled {
+                        return Err(format!("Direct light {event}"));
+                    }
+                }
+                37 => {
+                    let pulse = (370..=375)
+                        .map(intensity)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| format!("Pulse group: {e}"))?;
+                    if pulse.iter().any(|&v| (v > 0.) != enabled)
+                        || enabled && pulse.windows(2).all(|p| p[0] == p[1])
+                    {
+                        return Err(format!("Pulse group {event}: {pulse:?}"));
+                    }
+                }
+                36 => {
+                    let logo = material(world, 535).map_err(|e| format!("Interface logo: {e}"))?;
+                    let suffix = if enabled {
+                        "/M_UE_Logo_Doors"
+                    } else {
+                        "/2DWaterfallMaterial_Inst"
+                    };
+                    if !logo.ends_with(suffix)
+                        || (intensity(362)? > 0.) != enabled
+                        || (intensity(369)? > 0.) != enabled
+                    {
+                        return Err(format!("Interface {event}: {logo}"));
+                    }
+                }
+                _ => {
+                    let (battery, bulb, lamp) =
+                        [(26, 63, 367), (28, 64, 368), (25, 61, 365), (27, 62, 366)]
+                            [(button - 29) as usize];
+                    let value = runtime.actor_property(battery, "Electricity value");
+                    let power = runtime.actor_property(bulb, "Electricity supplied");
+                    if enabled && (value.is_none() || power != value)
+                        || !enabled && !matches!(power, Some(core_uobject::frame::Value::Float(0.)))
+                        || (intensity(lamp)? > 0.) != enabled
+                    {
+                        return Err(format!(
+                            "Battery {battery} {event}: source={value:?} lamp={power:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    runtime
+        .reset_components(&initial)
+        .map_err(|e| format!("Reset communication: {e}"))?;
+    runtime
+        .publish(world)
+        .map_err(|e| format!("Restore communication: {e}"))?;
+    if material(world, 536).map_err(|e| format!("Restored logo: {e}"))? != start
+        || material(world, 535).map_err(|e| format!("Restored interface: {e}"))?
+            != original_interface
+    {
+        return Err("Stale logo override".into());
+    }
+    eprintln!(
+        "Communication 8 button cycles, 4 battery contacts, 6 pulsing lights, both material slots restored"
+    );
+    Ok(())
+}

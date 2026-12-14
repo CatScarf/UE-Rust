@@ -287,6 +287,8 @@ impl<'a> FPropertyTag<'a> {
                     | "InputAxisDelegateBinding"
                     | "InputActionDelegateBinding"
                     | "InputKeyDelegateBinding"
+                    | "BoxComponent"
+                    | "SphereComponent"
                     | "CapsuleComponent"
                     | "CharacterMovementComponent"
                     | "CameraComponent"

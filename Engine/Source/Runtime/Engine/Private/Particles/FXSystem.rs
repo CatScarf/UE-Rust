@@ -13,7 +13,7 @@ impl FFXSystem {
     pub(crate) fn preload(
         content: &std::path::Path,
         classes: &BTreeMap<i32, Vec<core_uobject::frame::FGeneratedClassData>>,
-    ) -> Result<BTreeMap<String, Arc<UParticleSystem>>, String> {
+    ) -> Result<super::FParticleTemplates, String> {
         let mut templates = BTreeMap::new();
         for class in classes.values().flatten() {
             for (i, item) in class.package.imports.iter().enumerate() {
@@ -32,8 +32,12 @@ impl FFXSystem {
                     continue;
                 }
                 let template = UParticleSystem::load(content, path)
-                    .map_err(|e| format!("Particle system for {}: {e}", class.package_name))?;
-                templates.insert(path.to_owned(), Arc::new(template));
+                    .map(Arc::new)
+                    .map_err(|e| format!("Particle system for {}: {e}", class.package_name));
+                if let Err(reason) = &template {
+                    tracing::warn!(%path,%reason,"Particle import unavailable for activation")
+                }
+                templates.insert(path.to_owned(), template);
             }
         }
         Ok(templates)
@@ -43,7 +47,7 @@ impl FFXSystem {
         &mut self,
         dt: f32,
         requests: &[FParticleSystemSpawn],
-        templates: &BTreeMap<String, Arc<UParticleSystem>>,
+        templates: &super::FParticleTemplates,
     ) -> Result<(), String> {
         if dt < 0. || !dt.is_finite() {
             return Err(format!("Invalid particle delta {dt}"));
@@ -58,7 +62,9 @@ impl FFXSystem {
         for request in requests {
             let template = templates
                 .get(&request.system)
-                .ok_or_else(|| format!("No loaded particle system {}", request.system))?;
+                .ok_or_else(|| format!("No loaded particle system {}", request.system))?
+                .as_ref()
+                .map_err(|e| format!("Activate {}: {e}", request.system))?;
             let mut component = UParticleSystemComponent::new(template.clone(), request.clone());
             component
                 .tick(0., &mut self.frame)

@@ -58,10 +58,11 @@ impl<'a> FStructData<'a> {
             if package.object(field.class) == Ok("Function") {
                 continue;
             }
-            properties.push(
-                FSerializedProperty::legacy(&mut source, package, field, dim)
-                    .map_err(|e| format!("Read {}: {e}", field.name))?,
-            );
+            let mut property = FSerializedProperty::legacy(&mut source, package, field, dim)
+                .map_err(|e| format!("Read {}: {e}", field.name))?;
+            Self::legacy_inner(bytes, package, slot as i32, &mut property, 0)
+                .map_err(|e| format!("Read elements of {}: {e}", field.name))?;
+            properties.push(property);
         }
         Ok(Self {
             ar,
@@ -70,6 +71,42 @@ impl<'a> FStructData<'a> {
             children,
             properties,
         })
+    }
+
+    /// Resolve array element descriptors serialized as nested property exports.
+    fn legacy_inner(
+        bytes: &[u8],
+        package: &FPackage,
+        owner: i32,
+        property: &mut FSerializedProperty,
+        depth: u8,
+    ) -> Result<(), String> {
+        if property.kind != "ArrayProperty" {
+            return Ok(());
+        }
+        if depth >= 32 {
+            return Err("Too many nested array properties".into());
+        }
+        let &index = property.references.first().ok_or("No array inner index")?;
+        let inner = usize::try_from(index)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| package.exports.get(i))
+            .filter(|f| f.outer == owner)
+            .ok_or_else(|| format!("Invalid inner field {index} on {owner}"))?;
+        let data = bytes
+            .get(inner.offset as usize..)
+            .and_then(|s| s.get(..inner.size as usize))
+            .ok_or("Inner field out of range")?;
+        let mut source = FArchive::new(data);
+        let (_, dim) = Self::legacy_header(&mut source, package)
+            .map_err(|e| format!("Array inner header: {e}"))?;
+        let mut item = FSerializedProperty::legacy(&mut source, package, inner, dim)
+            .map_err(|e| format!("Array element type: {e}"))?;
+        Self::legacy_inner(bytes, package, index, &mut item, depth + 1)
+            .map_err(|e| format!("Inner array: {e}"))?;
+        property.inner.push(item);
+        Ok(())
     }
 
     /// Consume the UObject tag stream, optional GUID, UField link and first derived word.

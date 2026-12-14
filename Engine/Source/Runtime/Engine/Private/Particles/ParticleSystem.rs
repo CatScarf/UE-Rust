@@ -21,6 +21,8 @@ mod system;
 pub use instances::{FMeshParticle, FParticleLight};
 use modules::UParticleEmitter;
 pub use system::FFXSystem;
+pub type FParticleTemplates =
+    std::collections::BTreeMap<String, Result<std::sync::Arc<UParticleSystem>, String>>;
 
 struct FParticlePackage<'a> {
     bytes: &'a [u8],

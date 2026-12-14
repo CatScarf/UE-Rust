@@ -44,6 +44,46 @@ impl UKismetMathLibrary {
     /// Handle arithmetic, split pins and spatial helpers before object-specific functions.
     pub(crate) fn invoke(name: &str, args: &mut [Value]) -> Option<Value> {
         match (name, &*args) {
+            (
+                "FInterpTo",
+                [
+                    Value::Float(a),
+                    Value::Float(b),
+                    Value::Float(dt),
+                    Value::Float(rate),
+                ],
+            ) => {
+                let delta = b - a;
+                return Some(Value::Float(if *rate <= 0. || delta * delta < 1e-8 {
+                    *b
+                } else {
+                    a + delta * (dt * rate).clamp(0., 1.)
+                }));
+            }
+            ("FClamp", [Value::Float(v), Value::Float(low), Value::Float(high)]) => {
+                return Some(Value::Float(if v < low {
+                    *low
+                } else if v > high {
+                    *high
+                } else {
+                    *v
+                }));
+            }
+            ("Greater_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
+                return Some(Value::Bool(a > b));
+            }
+            ("GreaterEqual_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Bool(a >= b));
+            }
+            ("Add_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
+                return Some(Value::Float(a + b));
+            }
+            ("Subtract_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
+                return Some(Value::Float(a - b));
+            }
+            ("GreaterEqual_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
+                return Some(Value::Bool(a >= b));
+            }
             ("Divide_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
                 if *b == 0. {
                     tracing::warn!("Divide_FloatFloat by zero");
@@ -219,6 +259,16 @@ impl UKismetMathLibrary {
     fn spatial(name: &str, args: &[Value]) -> Option<Value> {
         use Value::{Float, Rotator, Transform, Vector};
         Some(match (name, args) {
+            ("RLerp", [Rotator(a), Rotator(b), Float(t), Value::Bool(short)]) => {
+                let alpha = f64::from(*t);
+                Rotator(if *short {
+                    FQuat::from_rotator(*a)
+                        .slerp(FQuat::from_rotator(*b), alpha)
+                        .rotator()
+                } else {
+                    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * alpha)
+                })
+            }
             ("MakeRotator", [Float(roll), Float(pitch), Float(yaw)]) => {
                 Rotator([*pitch, *yaw, *roll].map(f64::from))
             }

@@ -123,6 +123,16 @@ impl FNiagaraRendererSprites {
         if depth <= 0. || w == 0. || h == 0. || p.color[3] <= 0. {
             return Ok(0.);
         }
+        let [columns, rows] = p.atlas.map(u32::from);
+        if columns == 0
+            || rows == 0
+            || !p.sub_image.is_finite()
+            || p.sub_image < 0.
+            || p.sub_image >= (columns * rows) as f32
+        {
+            return Err("Invalid particle atlas frame".into());
+        }
+        let frame_index = p.sub_image.floor() as u32;
         let (right, down) = Self::tangents(p, view, center);
         let color = p.color.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
         let first =
@@ -136,13 +146,16 @@ impl FNiagaraRendererSprites {
             let position = std::array::from_fn(|j| center[j] + right[j] * x + down[j] * y);
             frame.vertices.push(FSimpleElementVertex {
                 position,
-                uv,
+                uv: [
+                    (uv[0] + (frame_index % columns) as f32) / columns as f32,
+                    (uv[1] + (frame_index / columns) as f32) / rows as f32,
+                ],
                 color,
                 id: [0; 4],
             });
         }
         frame.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
-        Ok(view.focal * w.abs().max(h.abs()) / depth)
+        Ok(view.focal * (w.abs() * columns as f32).max(h.abs() * rows as f32) / depth)
     }
 
     /// Accumulate one indexed sprite section per material after the solid depth passes.

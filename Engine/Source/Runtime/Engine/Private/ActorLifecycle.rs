@@ -17,6 +17,8 @@ impl FLevelScriptBindings {
 impl FLevelScriptRuntime<'_> {
     /// Dispatch startup events only after every placed object and its component references are bound.
     pub fn begin_play(&mut self) -> Result<(), String> {
+        self.refresh_overlaps(false)
+            .map_err(|e| format!("Initial shape contacts: {e}"))?;
         let ids: Vec<_> = self
             .actors
             .iter()

@@ -7,7 +7,7 @@ impl FLevelScriptBindings {
     pub(super) fn particle_template(
         layers: &[FGeneratedClassData],
         name: &str,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<(String, bool)>, String> {
         for layer in layers.iter().rev() {
             let pkg = &layer.package;
             let vars = crate::instanced_static_mesh::construction_variables(&layer.bytes, pkg)
@@ -25,12 +25,9 @@ impl FLevelScriptBindings {
                 }
                 let tags = FPropertyTag::read(&layer.bytes, pkg, row)
                     .map_err(|e| format!("Particle template {name}: {e}"))?;
-                if tags
+                let enabled = !tags
                     .iter()
-                    .any(|t| t.name == "bAutoActivate" && t.flags & 16 == 0)
-                {
-                    return Ok(None);
-                }
+                    .any(|t| t.name == "bAutoActivate" && t.flags & 16 == 0);
                 if let Some(t) = tags.iter().find(|t| t.name == "Template") {
                     let id = t
                         .object_index()
@@ -40,7 +37,7 @@ impl FLevelScriptBindings {
                     }
                     return pkg
                         .imported_package(id)
-                        .map(|v| v.map(str::to_owned))
+                        .map(|v| v.map(|name| (name.to_owned(), enabled)))
                         .map_err(|e| format!("Particle package: {e}"));
                 }
             }
@@ -53,22 +50,47 @@ impl FLevelScriptRuntime<'_> {
     /// Update independent instances after all timeline callbacks have finished.
     pub(super) fn update_placed(&mut self, dt: f32) -> Result<(), String> {
         for (&id, (owner, path)) in self.placed {
-            let pose = self
+            let scene = &mut self
                 .actors
-                .get(owner)
-                .and_then(|a| a.data.scene.world(id))
+                .get_mut(owner)
+                .ok_or("No particle owner")?
+                .data
+                .scene;
+            let (active, reset) = scene
+                .activation
+                .get_mut(&id)
+                .ok_or("Unregistered particle component")?;
+            let active = *active;
+            if std::mem::take(reset) {
+                self.systems.remove(&id);
+            }
+            if !active && !self.systems.contains_key(&id) {
+                continue;
+            }
+            let pose = scene
+                .world(id)
                 .ok_or_else(|| format!("Missing effect component {owner}.{id}"))?;
             let template = self
                 .templates
                 .get(path)
-                .ok_or_else(|| format!("No particle asset {path}"))?;
+                .ok_or_else(|| format!("No particle asset {path}"))?
+                .as_ref()
+                .map_err(|e| format!("Placed system {path}: {e}"))?;
             let instance = self
                 .systems
                 .entry(id)
                 .or_insert_with(|| FPlacedParticleSystem::new(template.clone(), id as u32));
             instance
-                .tick(dt, pose)
+                .advance(dt, pose, active)
                 .map_err(|e| format!("Placed effect {path}: {e}"))?;
+            if !active
+                && instance
+                    .batches
+                    .iter()
+                    .all(|batch| batch.particles.is_empty())
+            {
+                self.systems.remove(&id);
+            }
         }
         Ok(())
     }

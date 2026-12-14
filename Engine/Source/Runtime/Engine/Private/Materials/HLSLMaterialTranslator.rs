@@ -164,6 +164,11 @@ impl FHLSLMaterialTranslator {
                 30 => format!("sin(r{a})"),
                 31 => format!("cos(r{a})"),
                 32 => format!("normalize(r{a})"),
+                // Screen Y increases downward, opposite the positive view-space Y axis.
+                36 => "ResolvedView.Origin".to_owned(),
+                35 => format!(
+                    "r{a}.x*normalize(ResolvedView.SVPositionToTranslatedWorld[0].xyz)-r{a}.y*normalize(ResolvedView.SVPositionToTranslatedWorld[1].xyz)+r{a}.z*ResolvedView.Forward"
+                ),
                 33 => format!("pow(max(r{a},0.0),r{b})"),
                 28 => format!("dot(r{a},r{b}).xxx"),
                 27 => format!("min(max(r{a},r{b}),r{t})"),

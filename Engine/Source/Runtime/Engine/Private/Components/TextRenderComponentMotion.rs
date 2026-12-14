@@ -120,7 +120,7 @@ impl FStaticMeshInstance {
             if !glyphs.triangles.is_empty() {
                 glyphs.materials.push(label.name.clone());
                 suffix
-                    .append(&label.name, &glyphs, &[], &[], &[label.relative], &[])
+                    .append((0, &label.name), &glyphs, &[], &[], &[label.relative], &[])
                     .map_err(|e| format!("Layout {}: {e}", label.name))?;
                 suffix.mesh.polygon_groups[start..].fill(label.group);
             }

@@ -136,6 +136,7 @@ pub(super) struct FActorMesh {
     pub slots: Vec<FStaticMaterial>,
     pub overrides: Vec<Option<String>>,
     pub custom_rows: Vec<Vec<f32>>,
+    pub component_slots: BTreeMap<(i32, usize), Vec<usize>>,
     pub dynamic_slots: Vec<Option<i32>>,
     pub dynamic_materials: Option<crate::level::FDynamicSlots>,
 }
@@ -144,7 +145,7 @@ impl FActorMesh {
     /// Allocate a distinct polygon group only when custom values differ within a component.
     fn allocate_groups(
         &mut self,
-        name: &str,
+        (export, name): (i32, &str),
         source: &FMeshDescription,
         slots: &[FStaticMaterial],
         overrides: &[Option<String>],
@@ -153,6 +154,14 @@ impl FActorMesh {
         let first = self.mesh.materials.len();
         for (i, group) in source.materials.iter().enumerate() {
             let slot = FStaticMaterial::slot_index(slots, group);
+            if export > 0
+                && let Some(index) = slot
+            {
+                self.component_slots
+                    .entry((export, index))
+                    .or_default()
+                    .push(first + i);
+            }
             let key = format!("{name}.{first}.{i}.{group}");
             let dynamic = slot.and_then(|index| {
                 self.dynamic_materials
@@ -178,7 +187,7 @@ impl FActorMesh {
     /// Preserve source triangle order while sharing groups across identical instance rows.
     pub(super) fn append(
         &mut self,
-        name: &str,
+        (export, name): (i32, &str),
         source: &FMeshDescription,
         slots: &[FStaticMaterial],
         overrides: &[Option<String>],
@@ -207,9 +216,9 @@ impl FActorMesh {
             }
             let row = &custom[index * width..(index + 1) * width];
             let key: Vec<_> = row.iter().map(|x| x.to_bits()).collect();
-            let first = *groups
-                .entry(key)
-                .or_insert_with(|| self.allocate_groups(name, source, slots, overrides, row));
+            let first = *groups.entry(key).or_insert_with(|| {
+                self.allocate_groups((export, name), source, slots, overrides, row)
+            });
             let base = self.mesh.positions.len();
             self.mesh.positions.extend(
                 source

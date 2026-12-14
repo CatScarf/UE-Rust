@@ -74,7 +74,14 @@ fn main() -> Result<(), String> {
     if let Some(path) = std::env::args_os().nth(1) {
         let project = std::path::Path::new(&path);
         if project.file_name().is_some_and(|name| {
-            name == "Blueprint_Overview.umap" || name == "Blueprint_Splines.umap"
+            matches!(
+                name.to_str(),
+                Some(
+                    "Blueprint_Overview.umap"
+                        | "Blueprint_Splines.umap"
+                        | "Blueprint_Communication.umap"
+                )
+            )
         }) {
             return content_examples::focused(project).map_err(|e| format!("Example map: {e}"));
         }

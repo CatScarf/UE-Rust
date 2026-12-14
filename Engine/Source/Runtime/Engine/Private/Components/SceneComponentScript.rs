@@ -6,6 +6,7 @@ use ue_core::transform::{FQuat, FTransform};
 #[derive(Clone)]
 pub(super) struct FSceneComponentBindings {
     pub slot: usize,
+    pub(super) materials: crate::mesh::script_material::FScriptMaterialOverrides,
     attached_lights: BTreeMap<usize, (i32, FTransform)>,
     labels: BTreeMap<i32, String>,
     text: BTreeMap<String, String>,
@@ -16,6 +17,7 @@ pub(super) struct FSceneComponentBindings {
     parents: BTreeMap<i32, i32>,
     initial: BTreeMap<i32, FTransform>,
     effects: BTreeMap<i32, (FTransform, FTransform)>,
+    pub(super) activation: BTreeMap<i32, (bool, bool)>,
     overrides: BTreeMap<i32, FTransform>,
 }
 
@@ -49,6 +51,7 @@ impl FSceneComponentBindings {
         }
         Ok(Self {
             slot,
+            materials: Default::default(),
             attached_lights: Default::default(),
             labels: Default::default(),
             text: Default::default(),
@@ -57,6 +60,7 @@ impl FSceneComponentBindings {
             parents: Default::default(),
             initial,
             effects: Default::default(),
+            activation: Default::default(),
             splines,
             overrides: BTreeMap::new(),
         })
@@ -235,6 +239,7 @@ impl FSceneComponentBindings {
         self.parent = self.base;
 
         self.overrides.clear();
+        self.materials.clear();
         self.splines.reset();
         for (initial, current) in self.effects.values_mut() {
             *current = *initial
@@ -243,10 +248,12 @@ impl FSceneComponentBindings {
     }
     /// Send one combined pose per actor to the renderer and physics scene.
     pub(super) fn publish(&self, scene: &mut crate::mesh::FStaticMeshScene) -> Result<(), String> {
-        if self.initial.is_empty() && self.labels.is_empty() {
+        if self.initial.is_empty() && self.labels.is_empty() && self.materials.is_empty() {
             return Ok(());
         }
         if let Some(mesh) = scene.components.get_mut(self.slot).and_then(Option::as_mut) {
+            mesh.publish_materials(&self.materials)
+                .map_err(|e| format!("Scene materials {}: {e}", self.slot))?;
             if !self.labels.is_empty() {
                 mesh.update_text(self.parent, &self.text)
                     .map_err(|e| format!("Actor {} labels: {e}", self.slot))?;
@@ -279,6 +286,26 @@ impl FSceneComponentBindings {
                     .map_err(|e| format!("Set component text: {e}")),
                 _ => Err(format!("Unsupported text method {name} {args:?}")),
             });
+        }
+        if let Some(state) = self.activation.get_mut(&id) {
+            match (name, &*args) {
+                ("SetActive", [Value::Bool(active), Value::Bool(reset)]) => {
+                    state.0 = *active;
+                    state.1 |= *active && *reset;
+                    return Some(Ok(Value::Void));
+                }
+                ("Activate", [Value::Bool(reset)]) => {
+                    state.0 = true;
+                    state.1 |= *reset;
+                    return Some(Ok(Value::Void));
+                }
+                ("Deactivate", []) => {
+                    state.0 = false;
+                    return Some(Ok(Value::Void));
+                }
+                ("IsActive", []) => return Some(Ok(Value::Bool(state.0))),
+                _ => {}
+            }
         }
         if let Some(&(_, pose)) = self.effects.get(&id) {
             return Some(self.call(id, pose, name, args));
@@ -341,7 +368,7 @@ impl FSceneComponentBindings {
             }
             (
                 "K2_SetRelativeLocation" | "K2_SetWorldLocation",
-                [Vector(v), sweep, hit, Bool(_)],
+                [Vector(v), sweep, hit] | [Vector(v), sweep, hit, Bool(_)],
             ) => {
                 Self::unswept(sweep, hit).map_err(|e| format!("Location: {e}"))?;
                 pose.translation = if name == "K2_SetWorldLocation" {
@@ -352,7 +379,7 @@ impl FSceneComponentBindings {
             }
             (
                 "K2_AddRelativeLocation" | "K2_AddWorldOffset" | "K2_AddLocalOffset",
-                [Vector(v), sweep, hit, Bool(_)],
+                [Vector(v), sweep, hit] | [Vector(v), sweep, hit, Bool(_)],
             ) => {
                 Self::unswept(sweep, hit).map_err(|e| format!("Offset: {e}"))?;
                 let delta = match name {
@@ -367,7 +394,7 @@ impl FSceneComponentBindings {
             }
             (
                 "K2_SetRelativeRotation" | "K2_SetWorldRotation",
-                [Rotator(r), sweep, hit, Bool(_)],
+                [Rotator(r), sweep, hit] | [Rotator(r), sweep, hit, Bool(_)],
             ) => {
                 Self::unswept(sweep, hit).map_err(|e| format!("Rotation: {e}"))?;
                 let rotation = FQuat::from_rotator(*r);

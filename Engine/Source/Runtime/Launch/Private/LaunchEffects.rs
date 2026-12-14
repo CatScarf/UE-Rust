@@ -147,6 +147,8 @@ impl FNiagaraWorldManager {
                     size: p.size,
                     rotation: p.rotation,
                     velocity_aligned: batch.velocity_aligned,
+                    atlas: p.atlas,
+                    sub_image: p.sub_image,
                 }));
             }
         }

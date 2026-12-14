@@ -175,7 +175,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=33) || f32::from(op) != row[0] {
+            if !matches!(op,0..=14|21..=33|35|36) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -781,7 +781,7 @@ impl<'a> FMaterialCompiler<'a> {
     /// Count register operands separately from swizzles, texture IDs and literals.
     fn arity(op: f32) -> usize {
         match op as u8 {
-            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 => 1,
+            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 => 1,
             4..=7 | 28 | 33 => 2,
             10 | 26 | 27 | 34 => 3,
             _ => 0,
@@ -1808,6 +1808,31 @@ impl<'a> FMaterialCompiler<'a> {
             "ParticleColor" if self.particle && output <= 4 => self
                 .particle_channel(output)
                 .map_err(|e| format!("Particle color: {e}")),
+            // Non-particle vertex factories initialize white particle tint and zero velocity.
+            "ParticleColor" if !self.particle && output <= 4 => self.push(0, [1.; 3]),
+            "ParticlePositionWS" if !self.particle => self.push(36, [0.; 3]),
+            "ParticleSpeed" if !self.particle => self.push(0, [0.; 3]),
+            "Transform" if !self.spatial => {
+                let space = |key: &str, default: &str| -> Result<String, String> {
+                    tags.iter()
+                        .find(|field| field.name == key)
+                        .map(|field| p.names.resolve(&mut FArchive::new(field.data)))
+                        .transpose()
+                        .map(|name| name.unwrap_or_else(|| default.to_owned()))
+                        .map_err(|e| format!("Transform {key}: {e}"))
+                };
+                let source = space("TransformSourceType", "TRANSFORMSOURCE_Tangent")
+                    .map_err(|e| format!("Vector source: {e}"))?;
+                let target = space("TransformType", "TRANSFORM_World")
+                    .map_err(|e| format!("Vector target: {e}"))?;
+                let vector = input(self, "Input").map_err(|e| format!("Transform input: {e}"))?;
+                match (source.as_str(), target.as_str()) {
+                    ("TRANSFORMSOURCE_View", "TRANSFORM_World") => {
+                        self.push(35, [vector as f32, 0., 0.])
+                    }
+                    _ => Err(format!("Unsupported transform {source} to {target}")),
+                }
+            }
             "VertexColor" if output <= 4 && self.font.is_some() => {
                 let (_, _, value) = self.font.as_ref().ok_or("Missing text tint")?;
                 let [r, g, b, _] = *value;

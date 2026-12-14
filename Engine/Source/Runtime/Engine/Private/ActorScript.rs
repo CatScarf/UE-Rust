@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
     pub delta_seconds: f32,
+    pub random: &'a mut u32,
+    pub overlaps: &'a super::overlaps::FComponentOverlaps,
     pub next_component: &'a mut i32,
     pub input: &'a mut super::actor_input::FActorInputStack,
     pub view_mode: &'a mut Option<crate::EViewModeIndex>,
@@ -15,6 +17,7 @@ pub(super) struct FActorReceiver<'a, 'b> {
     pub classes: &'a BTreeMap<i32, Vec<FScriptClass<'b>>>,
     pub lights: &'a BTreeMap<i32, usize>,
     pub components: &'a mut [ULocalLightComponent],
+    pub script_materials: &'a mut crate::mesh::script_material::FScriptMaterials,
     pub materials: &'a BTreeMap<i32, String>,
     pub parameters: &'a mut BTreeMap<i32, BTreeMap<String, Value>>,
     pub stack: Vec<(i32, usize)>,
@@ -243,6 +246,8 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         ("K2_SetActorTransform", &[2]),
         ("K2_AddActorLocalRotation", &[2]),
         ("BreakRotator", &[1, 2, 3]),
+        ("GetOverlappingActors", &[0]),
+        ("GetAllActorsOfClass", &[2]),
         ("Array_Get", &[2]),
         ("BreakColor", &[1, 2, 3, 4]),
         ("BreakVector", &[1, 2, 3]),
@@ -296,6 +301,62 @@ impl ScriptObject for FActorReceiver<'_, '_> {
     fn redirects_virtual(&self, name: &str) -> bool {
         self.layer(self.id, name)
             .is_some_and(|layer| self.stack.last() != Some(&(self.id, layer)))
+    }
+
+    /// Maintain unique object and method pairs on the actual delegate owner.
+    fn mutate_delegate(
+        &mut self,
+        owner: &Value,
+        field: &str,
+        operation: core_uobject::frame::EDelegateOperation,
+        callback: Option<&Value>,
+    ) -> Result<(), String> {
+        use core_uobject::frame::EDelegateOperation;
+        let resolve = |v: &Value| match v {
+            Value::SelfObject => Ok(self.id),
+            Value::Object(id) if self.actors.contains_key(id) => Ok(*id),
+            _ => Err(format!("Invalid script delegate object {v:?}")),
+        };
+        let id = resolve(owner).map_err(|e| format!("Publisher: {e}"))?;
+        if operation == EDelegateOperation::Clear {
+            self.actors
+                .get_mut(&id)
+                .ok_or("Missing publisher")?
+                .data
+                .delegates
+                .remove(field);
+            return Ok(());
+        }
+        let Some(Value::Struct(kind, pins)) = callback else {
+            return Err("Missing script delegate".into());
+        };
+        let [target, Value::Name(method)] = pins.as_slice() else {
+            return Err(format!("Malformed {kind}"));
+        };
+        let target = resolve(target).map_err(|e| format!("Listener: {e}"))?;
+        if kind != "ScriptDelegate" || self.layer(target, method).is_none() {
+            return Err(format!("Unbound delegate {target}.{method}"));
+        }
+        let list = self
+            .actors
+            .get_mut(&id)
+            .ok_or("Lost publisher")?
+            .data
+            .delegates
+            .entry(field.into())
+            .or_default();
+        let matches = |entry: &crate::timeline::FScriptDelegate| {
+            entry.target == target && entry.method.eq_ignore_ascii_case(method)
+        };
+        if operation == EDelegateOperation::Remove {
+            list.retain(|entry| !matches(entry))
+        } else if !list.iter().any(matches) {
+            list.push(crate::timeline::FScriptDelegate {
+                target,
+                method: method.clone(),
+            })
+        }
+        Ok(())
     }
 
     /// Snapshot the invocation list so callbacks can safely update actor state.
@@ -487,6 +548,44 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             ("MakeLiteralText" | "Conv_StringToText", [Value::String(text)]) => {
                 Ok(Value::String(text.clone()))
             }
+            ("GetAllActorsOfClass", [_, Value::Object(class), out]) => {
+                let package = self
+                    .active_package()
+                    .ok_or("Missing gameplay class context")?;
+                let kind = package
+                    .object(*class)
+                    .map_err(|e| format!("Actor query class: {e}"))?;
+                let source = package
+                    .imported_package(*class)
+                    .map_err(|e| format!("Actor query package: {e}"))?;
+                let mut ordered = Vec::new();
+                for (&id, actor) in self.actors.iter() {
+                    let layers = self
+                        .sources
+                        .get(&actor.data.class)
+                        .ok_or("Unlinked query actor")?;
+                    if layers.iter().any(|layer| {
+                        layer.package.object(layer.owner) == Ok(kind)
+                            && source.is_none_or(|path| path == layer.package_name)
+                    }) {
+                        ordered.push((actor.data.scene.slot, id));
+                    }
+                }
+                ordered.sort_unstable();
+                let mut array = core_uobject::frame::FScriptArray::empty("ObjectProperty");
+                for (i, (_, id)) in ordered.into_iter().enumerate() {
+                    array
+                        .insert(i, Value::Object(id))
+                        .map_err(|e| format!("Actor query result {i}: {e}"))?;
+                }
+                *out = Value::Array(array);
+                Ok(Value::Void)
+            }
+            ("RandomFloatInRange", [Value::Float(low), Value::Float(high)]) => {
+                *self.random = self.random.wrapping_mul(196314165).wrapping_add(907633515);
+                let fraction = (*self.random >> 9) as f32 / 8388608.;
+                Ok(Value::Float(*low + (*high - *low) * fraction))
+            }
             ("GetPlayerPawn" | "GetPlayerCharacter", [_, Value::Int(index)]) => {
                 if *index != 0 {
                     return Ok(Value::Object(0));
@@ -565,6 +664,35 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                     Value::Float(self.delta_seconds)
                 },
             ),
+            ("SetActorRelativeScale3D" | "SetActorScale3D", [Value::Vector(scale)])
+                if scale.iter().all(|x| x.is_finite()) =>
+            {
+                self.actors
+                    .get_mut(&self.id)
+                    .ok_or("No scale target")?
+                    .data
+                    .scene
+                    .parent
+                    .scale = *scale;
+                Ok(Value::Void)
+            }
+            ("IsValid", [value]) => Ok(Value::Bool(match value {
+                Value::Object(index) if *index < 0 => self
+                    .active_package()
+                    .is_some_and(|pkg| pkg.object(*index).is_ok()),
+                Value::Object(index) => {
+                    *index > 0
+                        && (self.actors.contains_key(index)
+                            || self.lights.contains_key(index)
+                            || self.materials.contains_key(index)
+                            || self.actors.values().any(|actor| {
+                                actor.data.scene.world(*index).is_some()
+                                    || actor.data.timelines.contains_key(index)
+                            }))
+                }
+                Value::SelfObject | Value::ExternalObject(..) => true,
+                _ => false,
+            })),
             ("GetVelocity", []) => {
                 let actor = self.actors.get(&self.id).ok_or("Missing velocity target")?;
                 Ok(Value::Vector(
@@ -725,6 +853,34 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         let Value::Object(id) = *target else {
             return Err(format!("Unknown {name} target {target:?}"));
         };
+        if let ("GetOverlappingActors", [output, Value::Object(filter)]) = (name, &mut *args) {
+            let mut values = core_uobject::frame::FScriptArray::empty("ObjectProperty");
+            let class = if *filter == 0 {
+                None
+            } else {
+                Some(
+                    self.active_package()
+                        .ok_or("No actor filter context")?
+                        .object(*filter)
+                        .map_err(|e| format!("Overlap filter: {e}"))?,
+                )
+            };
+            for other in self.overlaps.actors(id) {
+                let value = Value::Object(other);
+                if let Some(class) = class
+                    && !self
+                        .is_a(&value, class)
+                        .map_err(|e| format!("Filter overlap: {e}"))?
+                {
+                    continue;
+                }
+                values
+                    .insert(values.values().len(), value)
+                    .map_err(|e| format!("Append overlap: {e}"))?;
+            }
+            *output = Value::Array(values);
+            return Ok(Value::Void);
+        }
         if self.actors.contains_key(&id) {
             if self.layer(id, name).is_none()
                 && matches!(
@@ -745,6 +901,38 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             return self
                 .dispatch(id, name, args)
                 .map_err(|e| format!("Call actor: {e}"));
+        }
+        if let ("SetMaterial", [Value::Int(index), Value::Object(material)]) = (name, &*args) {
+            let index = usize::try_from(*index).map_err(|e| format!("Material slot: {e}"))?;
+            let binding = if *material == 0 {
+                None
+            } else {
+                let package = self
+                    .active_package()
+                    .ok_or("Missing material import context")?;
+                let path = package
+                    .imported_package(*material)
+                    .map_err(|e| format!("Material package: {e}"))?
+                    .ok_or("Null material package")?
+                    .to_owned();
+                Some(
+                    self.script_materials
+                        .resolve(&path)
+                        .map_err(|e| format!("SetMaterial {id}: {e}"))?,
+                )
+            };
+            let scene = &mut self
+                .actors
+                .get_mut(&self.id)
+                .ok_or("Missing mesh owner")?
+                .data
+                .scene;
+            if let Some(value) = binding {
+                scene.materials.insert((id, index), value);
+            } else {
+                scene.materials.remove(&(id, index));
+            }
+            return Ok(Value::Void);
         }
         if let Some(result) = self
             .actors

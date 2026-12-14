@@ -45,7 +45,8 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 pub struct FLevelScriptBindings {
     placed: BTreeMap<i32, (i32, String)>,
     shapes: Vec<FOverlapShape>,
-    templates: BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
+    templates: crate::particle_system::FParticleTemplates,
+    content: std::path::PathBuf,
     profiles: Option<crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FGeneratedClassData>>,
     actors: BTreeMap<i32, FActorBinding>,
@@ -79,6 +80,8 @@ pub struct FLevelScriptRuntime<'a> {
     placed: &'a BTreeMap<i32, (i32, String)>,
     systems: BTreeMap<i32, crate::particle_system::FPlacedParticleSystem>,
     frame: u64,
+    random: u32,
+    overlaps: overlaps::FComponentOverlaps,
     delta_seconds: f32,
     next_component: i32,
     shapes: &'a [FOverlapShape],
@@ -86,10 +89,11 @@ pub struct FLevelScriptRuntime<'a> {
     ticks: Vec<i32>,
     input: actor_input::FActorInputStack,
     view_mode: Option<crate::EViewModeIndex>,
-    templates: &'a BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
+    templates: &'a crate::particle_system::FParticleTemplates,
     fx: crate::particle_system::FFXSystem,
     sources: &'a BTreeMap<i32, Vec<FGeneratedClassData>>,
     particles: particles::FParticleSystemSpawns,
+    script_materials: crate::mesh::script_material::FScriptMaterials,
     profiles: Option<&'a crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FScriptClass<'a>>>,
     initial_actors: &'a BTreeMap<i32, FActorBinding>,
@@ -267,6 +271,7 @@ impl FLevelScriptBindings {
         let profiles = crate::collision_profile::UCollisionProfile::load(Some(content))
             .map_err(|e| format!("Level collision: {e}"))?;
         let mut linked = self;
+        linked.content = content.to_owned();
 
         while let Some(id) = pending.pop() {
             if linked.actors.contains_key(&id) {
@@ -362,6 +367,22 @@ impl FLevelScriptBindings {
                 else {
                     continue;
                 };
+                if let Value::Array(items) = &value {
+                    for entry in items.values() {
+                        if let Value::Object(target) = entry
+                            && owners.contains_key(target)
+                        {
+                            let candidate = ULevel::export(&map, *target)
+                                .map_err(|e| format!("Actor array {}: {e}", field.name))?;
+                            if map
+                                .object(candidate.class)
+                                .is_ok_and(|kind| kind.ends_with("_C"))
+                            {
+                                pending.push(*target)
+                            }
+                        }
+                    }
+                }
                 if let Value::Object(target) = value
                     && target > 0
                 {
@@ -407,10 +428,15 @@ impl FLevelScriptBindings {
                             .get(slot)
                             .ok_or("Missing trigger transform")?;
                         let layers = linked.classes.get(&class).ok_or("Missing trigger class")?;
-                        let shape =
+                        let mut shape =
                             FOverlapShape::load(bytes, &map, layers, target, transform, &profiles)
                                 .map_err(|e| format!("Bind shape {target}: {e}"))?;
-                        linked.shapes.push(shape);
+                        if let Some(anchor) = instance.scene.world(shape.parent) {
+                            shape.local = shape.pose.relative_to(anchor);
+                        }
+                        if !linked.shapes.iter().any(|old| old.component == target) {
+                            linked.shapes.push(shape);
+                        }
                     } else if item.outer == id && kind == "ParticleSystemComponent" {
                         let fields = FPropertyTag::read(bytes, &map, item)
                             .map_err(|e| format!("Particle fields {}: {e}", item.name))?;
@@ -435,12 +461,14 @@ impl FLevelScriptBindings {
                         };
                         instance.scene.bind_effect(target, pose);
                         let layers = linked.classes.get(&class).ok_or("Missing emitter class")?;
-                        if !fields
-                            .iter()
-                            .any(|t| t.name == "bAutoActivate" && t.flags & 16 == 0)
-                            && let Some(template) = Self::particle_template(layers, &field.name)
-                                .map_err(|e| format!("Effect {}: {e}", item.name))?
+                        if let Some((template, auto)) = Self::particle_template(layers, &field.name)
+                            .map_err(|e| format!("Effect {}: {e}", item.name))?
                         {
+                            let active = fields
+                                .iter()
+                                .find(|t| t.name == "bAutoActivate")
+                                .map_or(auto, |t| t.flags & 16 != 0);
+                            instance.scene.activation.insert(target, (active, false));
                             linked.placed.insert(target, (id, template));
                         }
                     } else if item.outer == id && kind == "TimelineComponent" {
@@ -731,6 +759,8 @@ impl FLevelScriptBindings {
             .collect();
         Ok(FLevelScriptRuntime {
             frame: 0,
+            random: 0,
+            overlaps: Default::default(),
             delta_seconds: 0.,
             next_component: i32::MAX,
             shapes: &self.shapes,
@@ -744,6 +774,8 @@ impl FLevelScriptBindings {
             fx: Default::default(),
             sources: &self.classes,
             particles: Default::default(),
+            script_materials: crate::mesh::script_material::FScriptMaterials::open(&self.content)
+                .map_err(|e| format!("Level material cache: {e}"))?,
             profiles: self.profiles.as_ref(),
             actors,
             initial_actors: &self.actors,
@@ -790,6 +822,8 @@ impl FLevelScriptRuntime<'_> {
         args: &mut [Value],
     ) -> Result<Value, String> {
         let mut receiver = actor_script::FActorReceiver {
+            random: &mut self.random,
+            overlaps: &self.overlaps,
             delta_seconds: self.delta_seconds,
             next_component: &mut self.next_component,
             sources: self.sources,
@@ -802,6 +836,7 @@ impl FLevelScriptRuntime<'_> {
             lights: self.lights,
             components: self.components,
             materials: self.materials,
+            script_materials: &mut self.script_materials,
             parameters: &mut self.parameters,
             stack: Vec::new(),
         };
@@ -837,6 +872,8 @@ impl FLevelScriptRuntime<'_> {
                 .update_lights(self.components)
                 .map_err(|e| format!("Move attached lights: {e}"))?;
         }
+        self.refresh_overlaps(true)
+            .map_err(|e| format!("Moving triggers: {e}"))?;
         self.update_placed(seconds)
             .map_err(|e| format!("Placed particle systems: {e}"))?;
         self.fx
@@ -878,6 +915,8 @@ impl FLevelScriptRuntime<'_> {
         self.systems.clear();
         self.view_mode = None;
         self.touching.clear();
+        self.random = 0;
+        self.overlaps = Default::default();
         self.particles.frame.clear();
         self.particles.attached.clear();
         for (&id, actor) in &mut self.actors {

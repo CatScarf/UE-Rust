@@ -182,6 +182,8 @@ impl FNiagaraSpriteBurst {
             size: [range(self.size, size) * self.scale.sample(t); 2],
             rotation: range(self.rotation, angle),
             velocity_aligned: false,
+            atlas: [1; 2],
+            sub_image: 0.,
         })
     }
 }

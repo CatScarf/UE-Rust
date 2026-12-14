@@ -12,6 +12,8 @@ pub struct FParticle {
     pub size: [f32; 2],
     pub rotation: f32,
     pub velocity_aligned: bool,
+    pub atlas: [u16; 2],
+    pub sub_image: f32,
 }
 
 pub(crate) struct FRandom {
@@ -126,6 +128,8 @@ impl UNiagaraStatelessEmitter {
             size,
             color: lookup(&self.colors, age / lifetime),
             velocity_aligned: self.velocity_aligned,
+            atlas: [1; 2],
+            sub_image: 0.,
             rotation: self.spin.sample(r.sample(self.initialize, 4))[0],
         })
     }

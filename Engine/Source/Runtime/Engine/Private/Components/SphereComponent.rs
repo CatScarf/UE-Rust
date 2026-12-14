@@ -65,6 +65,38 @@ impl FComponentPose {
 }
 
 impl USphereComponent {
+    /// Resolve generated component names and older construction node variable references.
+    pub(crate) fn shape_template<'a>(
+        layer: &'a FGeneratedClassData,
+        kind: &str,
+        name: &str,
+    ) -> Result<Option<&'a core_uobject::resource::FObjectExport>, String> {
+        let package = &layer.package;
+        let template = format!("{name}_GEN_VARIABLE");
+        if let Some(export) = package
+            .exports
+            .iter()
+            .find(|e| e.name == template && package.object(e.class) == Ok(kind))
+        {
+            return Ok(Some(export));
+        }
+        if package.summary.property_version() >= 1010 {
+            return Ok(None);
+        }
+        let nodes = crate::instanced_static_mesh::construction_variables(&layer.bytes, package)
+            .map_err(|e| format!("Legacy shape nodes: {e}"))?;
+        for (index, variable) in nodes {
+            if variable == name {
+                let item =
+                    ULevel::export(package, index).map_err(|e| format!("Template {index}: {e}"))?;
+                if package.object(item.class) == Ok(kind) {
+                    return Ok(Some(item));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Bind a sphere from an SCS template chain and the placed component export.
     pub(crate) fn load(
         bytes: &[u8],
@@ -89,10 +121,8 @@ impl USphereComponent {
         let template = format!("{}_GEN_VARIABLE", item.name);
         for layer in layers {
             let package = &layer.package;
-            if let Some(export) = package
-                .exports
-                .iter()
-                .find(|e| e.name == template && package.object(e.class) == Ok("SphereComponent"))
+            if let Some(export) = Self::shape_template(layer, "SphereComponent", &item.name)
+                .map_err(|e| format!("Sphere template: {e}"))?
             {
                 let tags = FPropertyTag::read(&layer.bytes, package, export)
                     .map_err(|e| format!("Template {template}: {e}"))?;

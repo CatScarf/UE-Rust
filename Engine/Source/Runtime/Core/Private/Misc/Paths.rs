@@ -35,9 +35,22 @@ impl FPaths {
     /// Resolve an engine content file under an explicit mount or a sibling template installation.
     pub fn engine_asset(content: &Path, package: &str) -> Result<Option<PathBuf>, String> {
         let (folder, relative) = if let Some(path) = package.strip_prefix("/Engine/") {
-            ("Content", path)
-        } else if let Some(path) = package.strip_prefix("/Niagara/") {
-            ("Plugins/FX/Niagara/Content", path)
+            (PathBuf::from("Content"), path)
+        } else if let Some((plugin, path)) =
+            package.strip_prefix('/').and_then(|p| p.split_once('/'))
+        {
+            if !plugin.is_empty()
+                && plugin
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                (
+                    PathBuf::from("Plugins/FX").join(plugin).join("Content"),
+                    path,
+                )
+            } else {
+                return Err(format!("Invalid plugin package {package}"));
+            }
         } else {
             return Ok(None);
         };

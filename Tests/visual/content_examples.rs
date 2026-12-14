@@ -3,12 +3,14 @@ use ue_engine::{FSceneView, UWorld};
 
 mod blueprint;
 mod camera;
+mod communication;
 mod overview;
 mod splines;
 
 /// Load the requested example directly for isolated event playback.
 pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let path = match map.file_name().and_then(|s| s.to_str()) {
+        Some("Blueprint_Communication.umap") => communication::MAP,
         Some("Blueprint_Overview.umap") => overview::MAP,
         Some("Blueprint_Splines.umap") => splines::MAP,
         _ => return Err(format!("Unknown example {}", map.display())),
@@ -31,7 +33,9 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let (mut world, settings) =
         ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(path))
             .map_err(|e| format!("Open {path}: {e}"))?;
-    if path == overview::MAP {
+    if path == communication::MAP {
+        communication::run(content, &mut world).map_err(|e| format!("Communication: {e}"))?
+    } else if path == overview::MAP {
         overview::run(content, &mut world).map_err(|e| format!("Overview events: {e}"))?
     } else {
         splines::run(content, &mut world).map_err(|e| format!("Spline components: {e}"))?
@@ -328,7 +332,7 @@ pub fn run(project: &Path) -> Result<(), String> {
         overview::MAP,
         splines::MAP,
         "/Game/Maps/Material/Material_Instances",
-        "/Game/Maps/Blueprint/Blueprint_Communication",
+        communication::MAP,
     ] {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
@@ -341,7 +345,9 @@ pub fn run(project: &Path) -> Result<(), String> {
                 .map_err(|e| format!("Overview scripts: {e}"))?;
         }
         check_bindings(&level, path).map_err(|e| format!("Map bindings: {e}"))?;
-        if path.ends_with("/Blueprint_Communication") {
+        if path == communication::MAP {
+            communication::run(&folder.join("Content"), &mut level)
+                .map_err(|e| format!("Communication examples: {e}"))?;
             deformation(&mut level).map_err(|e| format!("Material replacement on {path}: {e}"))?;
         }
         let asset = editor

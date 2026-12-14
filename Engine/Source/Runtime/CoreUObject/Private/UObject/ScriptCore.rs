@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 #[path = "PropertyStruct.rs"]
 mod property_struct;
 
+#[path = "ScriptDelegate.rs"]
+mod delegates;
+pub use delegates::EDelegateOperation;
+
 #[path = "ScriptArray.rs"]
 mod arrays;
 pub use arrays::FScriptArray;
@@ -59,6 +63,17 @@ pub trait ScriptObject {
     /// Ask the live receiver whether a virtual function belongs to another class layer.
     fn redirects_virtual(&self, _name: &str) -> bool {
         false
+    }
+
+    /// Modify an instance multicast property without exposing its storage to bytecode.
+    fn mutate_delegate(
+        &mut self,
+        _owner: &Value,
+        field: &str,
+        _op: EDelegateOperation,
+        _callback: Option<&Value>,
+    ) -> Result<(), String> {
+        Err(format!("Cannot modify multicast property {field}"))
     }
 
     /// Broadcast a named instance delegate after evaluating the signature's arguments.
@@ -147,7 +162,23 @@ impl<'p> FFrame<'p> {
         args: &[Value],
     ) -> Result<Self, String> {
         let mut locals = BTreeMap::new();
-        let mut inputs = args.iter();
+        // Early component overlap signatures start at OtherActor and omit the sender.
+        let legacy_overlap = package.summary.ue4 < 500
+            && function.name.contains("Component")
+            && function.name.contains("OverlapSignature")
+            && function
+                .properties
+                .iter()
+                .find(|p| p.is_parameter())
+                .is_some_and(|p| p.name == "OtherActor")
+            && args.len()
+                == function
+                    .properties
+                    .iter()
+                    .filter(|p| p.is_parameter())
+                    .count()
+                    + 1;
+        let mut inputs = args[usize::from(legacy_overlap)..].iter();
         let mut array_defaults = BTreeMap::new();
         for p in &function.properties {
             if p.kind == "ArrayProperty" {
@@ -161,6 +192,16 @@ impl<'p> FFrame<'p> {
                 let value = inputs
                     .next()
                     .ok_or_else(|| format!("Missing parameter {}", p.name))?;
+                if p.kind == "FloatProperty"
+                    && package.summary.ue5 < 1004
+                    && let Value::Double(n) = value
+                {
+                    if !(*n as f32).is_finite() {
+                        return Err(format!("Float conversion out of range for {}", p.name));
+                    }
+                    locals.insert(p.name.clone(), Value::Float(*n as f32));
+                    continue;
+                }
                 if p.flags & 0x08000100 == 0x100 && *value == Value::Void {
                     continue;
                 }
@@ -490,6 +531,9 @@ impl<'p> FFrame<'p> {
                 }
                 Ok(Value::struct_value(kind, fields))
             }
+            (0x5c | 0x5d | 0x62, _) => self
+                .mutate_delegate(e, object)
+                .map_err(|e| format!("Multicast assignment: {e}")),
             (0x61, [Operand::Name(name), Expr(destination), Expr(receiver)]) => {
                 let target = self
                     .eval(receiver, object)
@@ -608,8 +652,10 @@ impl<'p> FFrame<'p> {
                     .eval(src, object)
                     .map_err(|e| format!("Cast source: {e}"))?;
                 match (*kind, v) {
-                    (1 | 2, Value::Object(i)) => Ok(Value::Bool(i != 0)),
-                    (1 | 2, Value::SelfObject | Value::ExternalObject(..)) => Ok(Value::Bool(true)),
+                    (1 | 2 | 0x47, Value::Object(i)) => Ok(Value::Bool(i != 0)),
+                    (1 | 2 | 0x47, Value::SelfObject | Value::ExternalObject(..)) => {
+                        Ok(Value::Bool(true))
+                    }
                     (3, Value::Double(n)) => Ok(Value::Float(n as f32)),
                     (4, Value::Float(n)) => Ok(Value::Double(n.into())),
                     (k, v) => Err(format!("Unsupported cast {k} from {v:?}")),
@@ -666,7 +712,14 @@ impl<'p> FFrame<'p> {
                 let mut members = Vec::new();
                 let mut destinations = Vec::new();
                 let mut args = Vec::new();
+                let legacy_array = self.package.summary.property_version() == 425
+                    && name.starts_with("Array_")
+                    && matches!(params.get(1),Some(Expr(arg)) if matches!((arg.token,arg.operands.as_slice()),(0x20,[Operand::Object(index)]) if *index>0 && self.package.exports.get(*index as usize-1).is_some_and(|p|self.package.object(p.class)==Ok("ArrayProperty"))));
                 for (i, p) in params.iter().enumerate() {
+                    if legacy_array && i == 1 {
+                        continue;
+                    }
+                    let i = i - usize::from(legacy_array && i > 1);
                     let Expr(arg) = p else {
                         return Err(format!("Invalid argument {i} of {name}"));
                     };

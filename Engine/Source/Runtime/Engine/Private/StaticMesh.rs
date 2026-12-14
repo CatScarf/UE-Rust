@@ -13,6 +13,8 @@ mod material_instance;
 mod motion;
 #[path = "StaticMeshSceneProxy.rs"]
 mod scene_proxy;
+#[path = "Components/MeshComponentScript.rs"]
+pub(crate) mod script_material;
 #[path = "StaticMeshRender.rs"]
 mod sections;
 #[path = "StaticMeshSourceData.rs"]
@@ -219,6 +221,7 @@ pub struct FStaticMeshInstance {
     normals: Vec<Triangle>,
     labels: Vec<text_motion::FTextSection>,
     motion: Option<Box<motion::FComponentMotion>>,
+    component_materials: script_material::FComponentMaterialState,
     spline_sources: BTreeMap<i32, spline_motion::FSplineMeshSource>,
     reference_pose: Option<(FTransform, Vec<Triangle>)>,
     pub(crate) tree: geometry_core::TMeshAABBTree3,
@@ -521,6 +524,7 @@ impl FStaticMeshInstance {
             faces,
             labels,
             motion: None,
+            component_materials: Default::default(),
             spline_sources: Default::default(),
             reference_pose: None,
             collision: None,
@@ -589,6 +593,7 @@ impl FStaticMeshInstance {
             faces,
             labels: Vec::new(),
             motion: None,
+            component_materials: Default::default(),
             spline_sources: Default::default(),
             reference_pose: None,
             collision: None,
@@ -725,6 +730,7 @@ impl FStaticMeshScene {
             };
             let combined;
             let mut collision = FStaticMeshCollision::default();
+            let mut component_slots = BTreeMap::new();
             let mut spline_sources = BTreeMap::new();
             let mut custom_rows = Vec::new();
             let labels = world
@@ -772,7 +778,7 @@ impl FStaticMeshScene {
                             .map_err(|e| format!("Root collision {}: {e}", a.label))?;
                         merged
                             .append(
-                                &component.root.name,
+                                (component.export, &component.root.name),
                                 mesh,
                                 slots,
                                 &component.overrides,
@@ -826,7 +832,7 @@ impl FStaticMeshScene {
                             .map_err(|e| format!("Collision {}.{}: {e}", a.label, child.name))?;
                         merged
                             .append(
-                                &child.name,
+                                (child.export, &child.name),
                                 mesh,
                                 slots,
                                 &bindings,
@@ -853,7 +859,7 @@ impl FStaticMeshScene {
                                 };
                                 merged
                                     .append(
-                                        &label.name,
+                                        (0, &label.name),
                                         &batch.mesh,
                                         &[slot],
                                         &[],
@@ -877,6 +883,7 @@ impl FStaticMeshScene {
                 if merged.mesh.triangles.is_empty() && text_sections.is_empty() {
                     continue;
                 }
+                component_slots = merged.component_slots;
                 dynamic_slots = merged.dynamic_slots;
                 custom_rows = merged.custom_rows;
                 combined = Geometry::Source(merged.mesh, merged.slots, Default::default());
@@ -972,6 +979,14 @@ impl FStaticMeshScene {
                         .refit(*transform)
                         .map_err(|e| format!("Collision pose {}: {e}", a.label))?;
                     instance.collision = Some(Box::new(collision));
+                    if component_slots.is_empty()
+                        && let Some(component) = &root
+                    {
+                        for index in 0..slots.len() {
+                            component_slots.insert((component.export, index), vec![index]);
+                        }
+                    }
+                    instance.component_materials.slots = component_slots;
                     instance.spline_sources = spline_sources;
                     for section in &mut instance.sections {
                         section.dynamic_material = section

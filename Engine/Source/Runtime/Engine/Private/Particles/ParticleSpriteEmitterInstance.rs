@@ -12,6 +12,8 @@ pub struct FSpriteParticle {
     pub age: f32,
     pub lifetime: f32,
     pub rotation: f32,
+    pub atlas: [u16; 2],
+    pub sub_image: f32,
     pub light: Option<FParticleLight>,
 }
 
@@ -31,6 +33,7 @@ struct FSpawn {
     velocity: [f32; 3],
     size: [f32; 3],
     spin: f32,
+    rotation: f32,
 }
 
 #[derive(Default)]
@@ -50,6 +53,8 @@ pub struct FPlacedParticleSystem {
 }
 
 struct FStep {
+    emitting: bool,
+    transform: FTransform,
     start: f64,
     end: f64,
     from: [f32; 3],
@@ -62,11 +67,21 @@ impl FSpawn {
     fn evaluate(&self, e: &FSpriteEmitter, step: &FStep) -> FSpriteParticle {
         let age = (step.end - self.time) as f32;
         let t = (age / self.lifetime).clamp(0., 1.);
-        let position = std::array::from_fn(|i| {
-            let base = self.origin[i] + if e.local { step.to[i] } else { 0. };
-            base + age * (self.velocity[i] + 0.5 * e.acceleration[i] * age)
+        let mut position = std::array::from_fn(|i| {
+            self.origin[i] + age * (self.velocity[i] + 0.5 * e.acceleration[i] * age)
         });
-        let velocity = std::array::from_fn(|i| self.velocity[i] + age * e.acceleration[i]);
+        let mut velocity = std::array::from_fn(|i| self.velocity[i] + age * e.acceleration[i]);
+        if e.local {
+            position = step
+                .transform
+                .position(position.map(f64::from))
+                .map(|x| x as f32);
+            velocity = step
+                .transform
+                .rotation
+                .rotate(velocity.map(f64::from))
+                .map(|x| x as f32);
+        }
         let scale = e.size_scale.sample(t);
         let mut size = std::array::from_fn(|i| self.size[i] * scale[i]);
         if !e.velocity_aligned && !e.ribbon {
@@ -105,7 +120,13 @@ impl FSpawn {
             velocity,
             size,
             color,
-            rotation: self.spin * age * 360.,
+            rotation: (self.rotation + self.spin * age) * 360.,
+            atlas: e.atlas,
+            sub_image: e.sub_image.as_ref().map_or(0., |curve| {
+                let count = u32::from(e.atlas[0]) * u32::from(e.atlas[1]);
+                let frame = curve.sample(t)[0].clamp(0., (count - 1) as f32);
+                if e.interpolate { frame } else { frame.floor() }
+            }),
             light,
         }
     }
@@ -127,6 +148,8 @@ impl FEmitterInstance {
             return Err(format!("Invalid particle lifetime {lifetime}"));
         }
         let size = e.size.spawn(phase, &mut random);
+        let [rotation] = e.rotation.spawn(phase, &mut random);
+        let offset = e.location.spawn(phase, &mut random);
         let [spin] = e.rotation_rate.spawn(phase, &mut random);
         let factor = e.inherit.spawn(phase, &mut random);
         let f = if step.end > step.start {
@@ -139,6 +162,17 @@ impl FEmitterInstance {
         } else {
             std::array::from_fn(|i| step.from[i] + f * (step.to[i] - step.from[i]))
         };
+        let offset = if e.local {
+            offset
+        } else {
+            step.transform
+                .rotation
+                .rotate(offset.map(f64::from))
+                .map(|x| x as f32)
+        };
+        for (value, delta) in origin.iter_mut().zip(offset) {
+            *value += delta
+        }
         let mut velocity = std::array::from_fn(|i| step.velocity[i] * factor[i]);
         if let Some(sphere) = &e.sphere {
             let v: [f32; 3] =
@@ -172,6 +206,7 @@ impl FEmitterInstance {
             velocity,
             size,
             spin,
+            rotation,
         });
         Ok(())
     }
@@ -187,14 +222,14 @@ impl FEmitterInstance {
         if (step.end - step.start) / duration > 4096. {
             return Err("Excessive emitter loop count".into());
         }
-        if e.initial && self.serial == 0 {
+        if step.emitting && e.initial && self.serial == 0 {
             self.spawn(e, step, step.start)
                 .map_err(|err| format!("Initial ribbon point: {err}"))?
         }
         for cycle in
             (step.start / duration).floor() as usize..=(step.end / duration).floor() as usize
         {
-            if e.loops != 0 && cycle >= e.loops {
+            if !step.emitting || (e.loops != 0 && cycle >= e.loops) {
                 break;
             }
             let start = cycle as f64 * duration;
@@ -270,6 +305,17 @@ impl FPlacedParticleSystem {
 
     /// Simulate after component movement so velocity inheritance sees the current frame.
     pub fn tick(&mut self, delta: f32, pose: FTransform) -> Result<(), String> {
+        self.advance(delta, pose, true)
+            .map_err(|e| format!("Simulate active emitters: {e}"))
+    }
+
+    /// Let deactivated emitters finish their living particles without spawning more.
+    pub(crate) fn advance(
+        &mut self,
+        delta: f32,
+        pose: FTransform,
+        emitting: bool,
+    ) -> Result<(), String> {
         if !delta.is_finite() || delta < 0. {
             return Err(format!("Invalid effect delta {delta}"));
         }
@@ -281,6 +327,8 @@ impl FPlacedParticleSystem {
             [0.; 3]
         };
         let step = FStep {
+            emitting,
+            transform: pose,
             start: self.clock,
             end: self.clock + f64::from(delta),
             from,

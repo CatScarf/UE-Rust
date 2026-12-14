@@ -182,5 +182,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/D3D12RHI/Private/D3D12MeshPreview.cpp` | Matching Rust stem | D3D12MeshPreview | Renders depth-tested skinned skeletal mesh previews and bone weight overlays through D3D12. |
 | `Editor/SkeletonEditor/Private/{SkeletalMeshPreview,SBlendSpaceGridWidget}.cpp` | Matching Rust stems | Persona skinned & BlendSpace widgets | Drives interactive Persona mesh previews, timeline scrubbing and 1D/2D BlendSpace sampling grids. |
 | `Runtime/Engine/Private/Animation/{BlendSpace,BlendSpace1D,BlendSpaceData,AnimSync,AimOffsetBlendSpace}.cpp` | Matching Rust stems | BlendSpace, AimOffset & AnimSync | Evaluates triangulated 2D/1D BlendSpaces, marker sync groups and mesh-space Aim Offsets. |
+| `Editor/EditorWidgets/Private/STransportControl.cpp` | Matching Rust stem under `Editor/EditorWidgets` | Dedicated EditorWidgets crate | Renders animation playback transport controls with icons, tooltips and sync marker seeking. |
+| `Editor/{Persona/Private/SAnimNotifyPanel,SkeletonEditor/Private/{AnimBlueprintPreview,SkeletonEditorCommands}}.cpp` | Matching Rust stems | Persona notify & AnimBP preview | Displays sync marker/notify tracks and previews baked Animation Blueprint state machines. |
+| `Runtime/Engine/Private/Animation/{AnimBlueprintGeneratedClass,AnimInstance,AnimInstanceProxy,AnimNode_StateMachine,ExposedValueHandler}.cpp` | Matching Rust stems | Animation Blueprint runtime | Loads baked AnimBP state machines and evaluates compiled `FExposedValueHandler` property access driven by Blueprint events. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

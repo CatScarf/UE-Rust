@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "Engine/Plugins/Runtime/RigVM/Source/RigVM",
     "Engine/Plugins/EnhancedInput/Source/EnhancedInput",
     "Engine/Source/Programs/UnrealBuildTool",
     "Engine/Source/Programs/UnrealBuildTool/Modes",

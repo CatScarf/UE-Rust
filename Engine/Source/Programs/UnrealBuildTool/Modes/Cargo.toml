@@ -18,6 +18,7 @@ path = "ModeRunner.rs"
 test = false
 
 [dependencies]
+rig-vm = { path = "../../../../Plugins/Runtime/RigVM/Source/RigVM" }
 enhanced-input = { path = "../../../../Plugins/EnhancedInput/Source/EnhancedInput" }
 game-project-generation = { path = "../../../Editor/GameProjectGeneration" }
 image-wrapper = { path = "../../../Runtime/ImageWrapper" }

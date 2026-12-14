@@ -8,6 +8,7 @@ mod latent;
 mod light;
 mod movie_scene;
 mod reference_skeleton;
+mod rig_vm;
 mod script_array;
 mod script_math;
 
@@ -234,6 +235,7 @@ fn stacked_geometry() {
 
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
+    rig_vm::run().map_err(|e| format!("RigVM flow: {e}"))?;
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
     reference_skeleton::run().map_err(|e| format!("Reference hierarchy: {e}"))?;
@@ -836,6 +838,7 @@ fn registry() {
         ue4: 522,
         ue5: 1018,
         fortnite_main: None,
+        custom_versions: Vec::new(),
         name: "/Game/Test".into(),
         flags: 0,
         flags_offset: 0,

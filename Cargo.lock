@@ -620,6 +620,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rig-vm"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "ue-core",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -977,6 +985,7 @@ dependencies = [
  "game-project-generation",
  "image-wrapper",
  "png 0.18.1",
+ "rig-vm",
  "serde_json",
  "shader-format-d3d",
  "ue-core",
@@ -1043,6 +1052,7 @@ dependencies = [
  "render-core",
  "renderer",
  "rhi",
+ "rig-vm",
  "shader-compiler-common",
  "shader-format-d3d",
  "skeleton-editor",

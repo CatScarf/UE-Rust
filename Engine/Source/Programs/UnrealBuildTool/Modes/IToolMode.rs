@@ -22,6 +22,7 @@ cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
 cargo ubt inspect PROJECT.uproject --play-input KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PROJECT.uproject --keys CONTEXT KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PACKAGE --bytecode FUNCTION
+cargo ubt inspect PACKAGE --rigvm
 cargo ubt inspect PACKAGE --keys CONTEXT KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PACKAGE --input ACTION EVENT VALUE [ACTION EVENT VALUE ...]
 cargo ubt inspect PACKAGE --invoke FUNCTION [ARGS...]
@@ -100,7 +101,7 @@ impl Mode {
             [
                 "inspect",
                 _,
-                "--properties" | "--payloads" | "--material" | "--blueprint",
+                "--properties" | "--payloads" | "--material" | "--blueprint" | "--rigvm",
             ]
             | ["inspect", _, "--play-input", _, _, ..]
             | ["inspect", _, "--input" | "--keys", _, _, _, ..]

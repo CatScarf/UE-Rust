@@ -244,6 +244,7 @@ pub fn graph() {
             ue4: 522,
             ue5: 1018,
             fortnite_main: Some(171),
+            custom_versions: Vec::new(),
             name: "/Game/Test".into(),
             flags: 0,
             flags_offset: 0,

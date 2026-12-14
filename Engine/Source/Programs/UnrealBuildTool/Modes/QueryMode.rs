@@ -397,6 +397,15 @@ fn input(path: &Path, sequence: &[String], mode: &str) -> crate::Outcome<()> {
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
+    if args.get(1).is_some_and(|s| s == "--rigvm") {
+        let bytes = std::fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+        let package = core_uobject::package::FPackage::read(&bytes)
+            .map_err(|e| format!("Rig package: {e}"))?;
+        let vm = rig_vm::URigVM::load(&bytes, &package)
+            .map_err(|e| format!("Link {}: {e}", path.display()))?;
+        eprintln!("{}", vm.disassemble());
+        return Ok(());
+    }
     if args.get(1).is_some_and(|s| s == "--bytecode") {
         return blueprint(path, args.get(2).map(String::as_str))
             .map_err(|e| format!("Bytecode {}: {e}", path.display()));

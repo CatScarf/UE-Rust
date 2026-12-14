@@ -35,6 +35,7 @@ pub struct FPackageFileSummary {
     pub ue4: i32,
     pub ue5: i32,
     pub fortnite_main: Option<i32>,
+    pub custom_versions: Vec<([u32; 4], i32)>,
     pub name: String,
     pub flags: u32,
     pub flags_offset: usize,
@@ -48,6 +49,13 @@ pub struct FPackageFileSummary {
 }
 
 impl FPackageFileSummary {
+    /// Resolve a plugin serialization version without imposing plugin dependencies on CoreUObject.
+    pub fn custom_version(&self, id: [u32; 4]) -> Option<i32> {
+        self.custom_versions
+            .iter()
+            .find_map(|&(guid, value)| (guid == id).then_some(value))
+    }
+
     /// Skip native version records and locate the embedded asset registry in this header.
     fn registry(ar: &mut FArchive<'_>, ue5: i32, flags: u32) -> Result<usize, String> {
         let hierarchy = 8 * usize::from(ue5 >= 1018);
@@ -127,6 +135,7 @@ impl FPackageFileSummary {
             .count("custom versions")
             .map_err(|e| format!("Version map failed: {e}"))?;
         let mut fortnite_main = None;
+        let mut custom_versions = Vec::new();
         for i in 0..custom {
             let guid = ar
                 .guid()
@@ -134,6 +143,7 @@ impl FPackageFileSummary {
             let version = ar
                 .i32("version")
                 .map_err(|e| format!("Custom version {i} failed: {e}"))?;
+            custom_versions.push((guid, version));
             if guid == [0x601d1886, 0xac644f84, 0xaa16d3de, 0x0deac7d6]
                 && fortnite_main.replace(version).is_some()
             {
@@ -196,6 +206,7 @@ impl FPackageFileSummary {
             ue4,
             ue5,
             fortnite_main,
+            custom_versions,
             name,
             flags,
             flags_offset,

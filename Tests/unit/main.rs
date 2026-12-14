@@ -4,6 +4,7 @@ mod compact_binary;
 mod compression;
 mod culling;
 mod enhanced_input;
+mod latent;
 mod light;
 mod script_array;
 
@@ -231,6 +232,7 @@ fn stacked_geometry() {
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
+    latent::run().map_err(|e| format!("Latent actions: {e}"))?;
     enhanced_input::run().map_err(|e| format!("Enhanced input: {e}"))?;
     let parse = |args: &str| {
         Mode::parse(

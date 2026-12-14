@@ -3,7 +3,7 @@ use core_uobject::frame::{ScriptObject, Value};
 mod context;
 #[path = "EnhancedInputSubsystems.rs"]
 mod subsystems;
-pub use subsystems::UEnhancedInputLocalPlayerSubsystem;
+pub use subsystems::{FPlayerControllerScript, UEnhancedInputLocalPlayerSubsystem};
 #[path = "InputModifiers.rs"]
 mod modifiers;
 #[path = "EnhancedPlayerInput.rs"]

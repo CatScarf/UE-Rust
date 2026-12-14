@@ -1,6 +1,6 @@
 use crate::{ETriggerEvent, FInputActionInstance, UEnhancedInputLibrary};
 use core_uobject::{
-    frame::{FPersistentUberGraphFrame, FScriptClass, ScriptObject, Value},
+    frame::{FScriptClass, ScriptObject, Value},
     package::FPackage,
     property::FPropertyTag,
 };
@@ -119,10 +119,21 @@ impl UEnhancedInputActionDelegateBinding {
 pub struct UEnhancedInputComponent<'a> {
     class: FScriptClass<'a>,
     delegates: &'a [FBlueprintEnhancedInputActionBinding],
-    frame: FPersistentUberGraphFrame,
+    frame: ue_engine::latent::FLatentScriptFrame,
 }
 
 impl UEnhancedInputComponent<'_> {
+    /// Resume deferred pawn events even on frames without input.
+    pub fn tick_latent(
+        &mut self,
+        receiver: &mut impl ScriptObject,
+        delta: f32,
+    ) -> Result<usize, String> {
+        self.frame
+            .tick(&self.class, &mut UEnhancedInputLibrary(receiver), delta)
+            .map_err(|e| format!("Pawn continuation: {e}"))
+    }
+
     /// Invoke matching dynamic delegates in serialized order with the original source action.
     pub fn dispatch(
         &mut self,
@@ -143,12 +154,12 @@ impl UEnhancedInputComponent<'_> {
                 Value::Float(instance.triggered),
                 Value::Object(delegate.input_action),
             ];
-            self.class
+            self.frame
                 .process_event(
+                    &self.class,
                     &delegate.function_name_to_bind,
                     &args,
                     &mut UEnhancedInputLibrary(receiver),
-                    &mut self.frame,
                 )
                 .map_err(|e| {
                     format!(

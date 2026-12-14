@@ -8,17 +8,24 @@ use std::{collections::BTreeMap, path::Path};
 pub struct UEnhancedInputLocalPlayerSubsystem<'a> {
     package: &'a FPackage,
     properties: BTreeMap<String, Value>,
-    pending: BTreeMap<i32, (String, i32)>,
+    dirty: bool,
     contexts: Vec<(String, i32)>,
     local: bool,
 }
 
-impl UEnhancedInputLocalPlayerSubsystem<'_> {
-    /// Resolve BeginPlay in the class chain while retaining all child property overrides.
-    pub fn startup_hierarchy(
-        content: &Path,
-        layers: &[core_uobject::frame::FGeneratedClassData],
-    ) -> Result<UInputMappingContext, String> {
+pub struct FPlayerControllerScript<'a> {
+    class: FScriptClass<'a>,
+    frame: ue_engine::latent::FLatentScriptFrame,
+    controller: UEnhancedInputLocalPlayerSubsystem<'a>,
+    content: &'a Path,
+}
+
+impl<'a> FPlayerControllerScript<'a> {
+    /// Retain the most-derived controller graph and its inherited defaults for play.
+    pub fn bind(
+        content: &'a Path,
+        layers: &'a [core_uobject::frame::FGeneratedClassData],
+    ) -> Result<Self, String> {
         let source =
             core_uobject::frame::FGeneratedClassData::event_owner(layers, "ReceiveBeginPlay")
                 .map_err(|e| format!("Controller event: {e}"))?;
@@ -37,10 +44,86 @@ impl UEnhancedInputLocalPlayerSubsystem<'_> {
             source.owner,
             properties,
         )
-        .map_err(|e| format!("Inherited controller startup: {e}"))
+        .map_err(|e| format!("Inherited BeginPlay: {e}"))
     }
 
-    /// Execute the local controller's startup graph and resume its next-frame latent actions.
+    /// Execute BeginPlay while retaining deferred actions in the owning script instance.
+    fn begin_play(
+        content: &'a Path,
+        bytes: &'a [u8],
+        package: &'a FPackage,
+        owner: i32,
+        properties: BTreeMap<String, Value>,
+    ) -> Result<Self, String> {
+        let class = FScriptClass::load(package, bytes, owner)
+            .map_err(|e| format!("Controller linkage: {e}"))?;
+        let mut controller = UEnhancedInputLocalPlayerSubsystem {
+            package,
+            properties,
+            dirty: true,
+            contexts: Vec::new(),
+            local: true,
+        };
+        let mut frame = ue_engine::latent::FLatentScriptFrame::default();
+        frame
+            .process_event(&class, "ReceiveBeginPlay", &[], &mut controller)
+            .map_err(|e| format!("Controller BeginPlay: {e}"))?;
+        Ok(Self {
+            class,
+            frame,
+            controller,
+            content,
+        })
+    }
+
+    /// Publish a new mapping table only after the graph changes the active contexts.
+    pub fn take_mappings(&mut self) -> Result<Option<UInputMappingContext>, String> {
+        if !self.controller.dirty {
+            return Ok(None);
+        }
+        let mappings = self
+            .controller
+            .rebuild_control_mappings(self.content)
+            .map_err(|e| format!("Local mappings: {e}"))?;
+        self.controller.dirty = false;
+        Ok(Some(mappings))
+    }
+
+    /// Run controller continuations before physical input is consumed this frame.
+    pub fn tick(&mut self, delta: f32) -> Result<Option<UInputMappingContext>, String> {
+        self.frame
+            .tick(&self.class, &mut self.controller, delta)
+            .map_err(|e| format!("Controller continuation: {e}"))?;
+        self.take_mappings()
+            .map_err(|e| format!("Refresh input contexts: {e}"))
+    }
+
+    /// Produce the first frame snapshot for noninteractive package inspection.
+    fn snapshot(mut self) -> Result<UInputMappingContext, String> {
+        let context = self
+            .tick(0.)
+            .map_err(|e| format!("Initial controller tick: {e}"))?
+            .ok_or("No initial mapping table")?;
+        if self.frame.pending_count() != 0 {
+            return Err("Input inspection requires additional simulation frames".into());
+        }
+        Ok(context)
+    }
+}
+
+impl UEnhancedInputLocalPlayerSubsystem<'_> {
+    /// Inspect the first frame of an inherited controller.
+    pub fn startup_hierarchy(
+        content: &Path,
+        layers: &[core_uobject::frame::FGeneratedClassData],
+    ) -> Result<UInputMappingContext, String> {
+        FPlayerControllerScript::bind(content, layers)
+            .map_err(|e| format!("Bind controller: {e}"))?
+            .snapshot()
+            .map_err(|e| format!("Controller snapshot: {e}"))
+    }
+
+    /// Inspect the first frame of a standalone controller package.
     pub fn startup(
         content: &Path,
         bytes: &[u8],
@@ -50,42 +133,24 @@ impl UEnhancedInputLocalPlayerSubsystem<'_> {
         let properties = package
             .class_defaults(bytes, owner)
             .map_err(|e| format!("Controller defaults: {e}"))?;
-        Self::begin_play(content, bytes, package, owner, properties)
-            .map_err(|e| format!("Controller startup: {e}"))
+        FPlayerControllerScript::begin_play(content, bytes, package, owner, properties)
+            .map_err(|e| format!("Controller startup: {e}"))?
+            .snapshot()
+            .map_err(|e| format!("Controller mappings: {e}"))
     }
 
-    /// Run the selected event and resume latent input mapping setup in its original package.
-    fn begin_play(
-        content: &Path,
-        bytes: &[u8],
-        package: &FPackage,
-        owner: i32,
-        properties: BTreeMap<String, Value>,
-    ) -> Result<UInputMappingContext, String> {
-        let class = FScriptClass::load(package, bytes, owner)
-            .map_err(|e| format!("Controller linkage: {e}"))?;
-        let mut controller = UEnhancedInputLocalPlayerSubsystem {
-            package,
-            properties,
-            pending: BTreeMap::new(),
-            contexts: Vec::new(),
-            local: true,
-        };
-        let mut frame = Default::default();
-        class
-            .process_event("ReceiveBeginPlay", &[], &mut controller, &mut frame)
-            .map_err(|e| format!("Controller BeginPlay: {e}"))?;
-        for (_, (method, link)) in std::mem::take(&mut controller.pending) {
-            class
-                .process_event(&method, &[Value::Int(link)], &mut controller, &mut frame)
-                .map_err(|e| format!("Resume {method} at {link}: {e}"))?;
+    /// Resolve a context loaded by the current graph or inherited from another package.
+    fn context_path(&self, value: &Value) -> Result<Option<String>, String> {
+        match value {
+            Value::Object(0) => Ok(None),
+            Value::Object(id) => self
+                .package
+                .imported_package(*id)
+                .map(|path| path.map(str::to_owned))
+                .map_err(|e| format!("Context import {id}: {e}")),
+            Value::ExternalObject(path, _) => Ok(Some(path.clone())),
+            _ => Err(format!("Invalid mapping context {value:?}")),
         }
-        if !controller.pending.is_empty() {
-            return Err("Controller startup requires additional latent frames".into());
-        }
-        controller
-            .rebuild_control_mappings(content)
-            .map_err(|e| format!("Local player mappings: {e}"))
     }
 
     /// Merge active contexts in priority order and share action state across contexts.
@@ -163,19 +228,53 @@ impl ScriptObject for UEnhancedInputLocalPlayerSubsystem<'_> {
                 "AddMappingContext",
                 [context, Value::Int(priority), Value::Struct(kind, _)],
             ) if kind == "ModifyContextOptions" => {
-                let path = match context {
-                    Value::Object(0) => return Ok(Value::Void),
-                    Value::Object(id) => self
-                        .package
-                        .imported_package(*id)
-                        .map_err(|e| format!("Context import {id}: {e}"))?
-                        .ok_or("Null input context")?,
-                    Value::ExternalObject(path, _) => path.as_str(),
-                    _ => return Err(format!("Invalid mapping context {context:?}")),
+                let Some(path) = self
+                    .context_path(context)
+                    .map_err(|e| format!("Add mapping: {e}"))?
+                else {
+                    return Ok(Value::Void);
                 };
-                self.contexts.retain(|(p, _)| !p.eq_ignore_ascii_case(path));
-                self.contexts.push((path.to_owned(), *priority));
+                if let Some((_, current)) = self
+                    .contexts
+                    .iter_mut()
+                    .find(|(p, _)| p.eq_ignore_ascii_case(&path))
+                {
+                    self.dirty |= *current != *priority;
+                    *current = *priority;
+                } else {
+                    self.contexts.push((path, *priority));
+                    self.dirty = true;
+                }
                 Ok(Value::Void)
+            }
+            (Value::Subsystem(_), "RemoveMappingContext", [context, Value::Struct(kind, _)])
+                if kind == "ModifyContextOptions" =>
+            {
+                if let Some(path) = self
+                    .context_path(context)
+                    .map_err(|e| format!("Remove mapping: {e}"))?
+                {
+                    let before = self.contexts.len();
+                    self.contexts
+                        .retain(|(p, _)| !p.eq_ignore_ascii_case(&path));
+                    self.dirty |= before != self.contexts.len();
+                }
+                Ok(Value::Void)
+            }
+            (Value::Subsystem(_), "ClearAllMappings", []) => {
+                self.dirty |= !self.contexts.is_empty();
+                self.contexts.clear();
+                Ok(Value::Void)
+            }
+            (Value::Subsystem(_), "HasMappingContext", [context]) => {
+                let path = self
+                    .context_path(context)
+                    .map_err(|e| format!("Check mapping: {e}"))?;
+                Ok(Value::Bool(path.is_some_and(|p| {
+                    self.contexts
+                        .iter()
+                        .any(|(s, _)| s.eq_ignore_ascii_case(&p))
+                })))
             }
             (Value::SelfObject, _, _) => self
                 .invoke(name, args)
@@ -214,23 +313,7 @@ impl ScriptObject for UEnhancedInputLocalPlayerSubsystem<'_> {
                     Value::Object(0)
                 })
             }
-            ("DelayUntilNextFrame", [Value::SelfObject, Value::Struct(kind, fields)])
-                if kind == "LatentActionInfo" =>
-            {
-                let [
-                    Value::Int(link),
-                    Value::Int(uuid),
-                    Value::Name(method),
-                    Value::SelfObject,
-                ] = fields.as_slice()
-                else {
-                    return Err(format!("Invalid latent info {fields:?}"));
-                };
-                self.pending
-                    .entry(*uuid)
-                    .or_insert_with(|| (method.clone(), *link));
-                Ok(Value::Void)
-            }
+
             _ => Err(format!("Unknown controller call {name} {args:?}")),
         }
     }

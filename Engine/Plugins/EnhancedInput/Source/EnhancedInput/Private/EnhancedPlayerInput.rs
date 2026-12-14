@@ -14,6 +14,9 @@ pub struct UEnhancedPlayerInput {
     context: UInputMappingContext,
     keys: Vec<[f64; 3]>,
     states: Vec<ActionState>,
+    held: std::collections::BTreeMap<String, [f64; 3]>,
+    mouse: [f64; 2],
+    wheel: f64,
 }
 
 impl UEnhancedPlayerInput {
@@ -23,12 +26,46 @@ impl UEnhancedPlayerInput {
             keys: vec![[0.; 3]; context.mappings.len()],
             states: vec![ActionState::default(); context.actions.len()],
             context,
+            held: Default::default(),
+            mouse: [0.; 2],
+            wheel: 0.,
         }
+    }
+
+    /// Transfer held input and surviving action clocks across a context rebuild.
+    pub fn rebuild_control_mappings(&mut self, context: UInputMappingContext) {
+        let mut rebuilt = Self::new(context);
+        for (action, state) in rebuilt.context.actions.iter().zip(&mut rebuilt.states) {
+            if let Some(i) = self
+                .context
+                .actions
+                .iter()
+                .position(|a| a.package == action.package && a.name == action.name)
+            {
+                *state = std::mem::take(&mut self.states[i]);
+            }
+        }
+        rebuilt.held = std::mem::take(&mut self.held);
+        for (mapping, key) in rebuilt.context.mappings.iter().zip(&mut rebuilt.keys) {
+            if let Some(value) = rebuilt.held.get(&mapping.key.to_ascii_lowercase()) {
+                *key = *value
+            }
+        }
+        if self.mouse != [0.; 2] {
+            rebuilt.mouse_delta("Mouse2D", [self.mouse[0], self.mouse[1], 0.]);
+        }
+        if self.wheel != 0. {
+            rebuilt.input_key("MouseWheelAxis", [self.wheel, 0., 0.]);
+        }
+        *self = rebuilt;
     }
 
     /// Release held keys when the owning game viewport loses focus.
     pub fn flush_pressed_keys(&mut self) {
         self.keys.fill([0.; 3]);
+        self.held.clear();
+        self.mouse = [0.; 2];
+        self.wheel = 0.;
     }
 
     /// Accumulate raw mouse axes and their paired vector until the next input tick.
@@ -38,6 +75,8 @@ impl UEnhancedPlayerInput {
             "MouseY" => (0., value[0]),
             _ => (value[0], value[1]),
         };
+        self.mouse[0] += x;
+        self.mouse[1] += y;
         let mut mapped = false;
         for (mapping, v) in self.context.mappings.iter().zip(&mut self.keys) {
             match mapping.key.as_str() {
@@ -61,6 +100,13 @@ impl UEnhancedPlayerInput {
             .find(|axis| axis.eq_ignore_ascii_case(key))
         {
             return self.mouse_delta(axis, value);
+        }
+        if key.eq_ignore_ascii_case("MouseWheelAxis") {
+            self.wheel += value[0];
+        } else if value == [0.; 3] {
+            self.held.remove(&key.to_ascii_lowercase());
+        } else {
+            self.held.insert(key.to_ascii_lowercase(), value);
         }
         let mut mapped = false;
         for (mapping, v) in self.context.mappings.iter().zip(&mut self.keys) {
@@ -89,9 +135,13 @@ impl UEnhancedPlayerInput {
         component: &mut UEnhancedInputComponent<'_>,
         receiver: &mut impl ScriptObject,
     ) -> Result<usize, String> {
+        let resumed = component
+            .tick_latent(receiver, dt)
+            .map_err(|e| format!("Deferred action tick: {e}"))?;
         self.evaluate(dt, |action, instance| {
             component.dispatch(receiver, action, instance)
         })
+        .map(|count| count + resumed)
         .map_err(|e| format!("Dispatch inputs: {e}"))
     }
 
@@ -105,6 +155,8 @@ impl UEnhancedPlayerInput {
             return Err(format!("Invalid input delta {dt}"));
         }
         use crate::{ETriggerState as State, UInputTrigger};
+        self.mouse = [0.; 2];
+        self.wheel = 0.;
         for state in &mut self.states {
             state.value = [0.; 3];
             state.current = State::None

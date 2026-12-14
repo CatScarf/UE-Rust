@@ -27,7 +27,21 @@ pub fn run() -> Result<(), String> {
             triggers: vec![],
         });
     }
-    let mut player = input::UEnhancedPlayerInput::new(context);
+    let mut player = input::UEnhancedPlayerInput::new(Default::default());
+    assert!(!player.input_key("W", [1., 0., 0.]));
+    player.rebuild_control_mappings(context);
+    let mut held = false;
+    player
+        .evaluate(0., |_, event| {
+            held |= event.event == Triggered && event.value == [0., 1., 0.];
+            Ok(1)
+        })
+        .map_err(|e| format!("Delayed key mapping: {e}"))?;
+    assert!(held);
+    player.input_key("W", [0.; 3]);
+    player
+        .evaluate(0., |_, _| Ok(0))
+        .map_err(|e| format!("Release rebound key: {e}"))?;
     let mut events = Vec::new();
     for (key, value) in [("W", 1.), ("A", 1.), ("W", 0.), ("A", 0.)] {
         assert!(player.input_key(key, [value, 0., 0.]));

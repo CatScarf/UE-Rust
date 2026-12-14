@@ -1,7 +1,7 @@
 use core_uobject::package::FPackage;
 use enhanced_input::{
-    UEnhancedInputActionDelegateBinding, UEnhancedInputComponent,
-    UEnhancedInputLocalPlayerSubsystem, UEnhancedPlayerInput,
+    FPlayerControllerScript, UEnhancedInputActionDelegateBinding, UEnhancedInputComponent,
+    UEnhancedPlayerInput,
 };
 use std::path::Path;
 use ue_engine::{
@@ -17,7 +17,8 @@ struct FInputClass {
 
 pub struct FPlayerAssets {
     classes: Vec<FInputClass>,
-    player: UEnhancedPlayerInput,
+    controllers: Vec<core_uobject::frame::FGeneratedClassData>,
+    content: std::path::PathBuf,
     movement: UCharacterMovementComponent,
     rotation: [f64; 3],
     defaults: ACharacter,
@@ -26,7 +27,8 @@ pub struct FPlayerAssets {
 pub struct FLocalPlayer<'a> {
     components: Vec<UEnhancedInputComponent<'a>>,
     callbacks: usize,
-    input: &'a mut UEnhancedPlayerInput,
+    controller: FPlayerControllerScript<'a>,
+    input: UEnhancedPlayerInput,
     movement: &'a mut UCharacterMovementComponent,
     rotation: [f64; 3],
     character: ACharacter,
@@ -93,8 +95,7 @@ impl FPlayerAssets {
             .player_controller_class
             .hierarchy(content)
             .map_err(|e| format!("Controller classes: {e}"))?;
-        let context = UEnhancedInputLocalPlayerSubsystem::startup_hierarchy(content, &controllers)
-            .map_err(|e| format!("Controller BeginPlay: {e}"))?;
+
         let layers = game
             .default_pawn_class
             .hierarchy(content)
@@ -132,10 +133,11 @@ impl FPlayerAssets {
         }
         movement.position = position;
         defaults.can_ever_crouch = movement.can_crouch;
-        tracing::info!(class=%game.default_pawn_class.name, mappings=context.mappings.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
+        tracing::info!(class=%game.default_pawn_class.name, controller_layers=controllers.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
         Ok(Self {
             classes,
-            player: UEnhancedPlayerInput::new(context),
+            controllers,
+            content: content.to_owned(),
             movement,
             rotation,
             defaults,
@@ -155,10 +157,17 @@ impl FPlayerAssets {
         }
         let mut character = self.defaults.clone();
         character.pawn.local_player = true;
+        let mut controller = FPlayerControllerScript::bind(&self.content, &self.controllers)
+            .map_err(|e| format!("Possess controller: {e}"))?;
+        let context = controller
+            .take_mappings()
+            .map_err(|e| format!("Bind initial mappings: {e}"))?
+            .ok_or("Missing initial mappings")?;
         Ok(FLocalPlayer {
             components,
             callbacks: 0,
-            input: &mut self.player,
+            controller,
+            input: UEnhancedPlayerInput::new(context),
             movement: &mut self.movement,
             rotation: self.rotation,
             character,
@@ -251,21 +260,36 @@ impl FLocalPlayer<'_> {
 
     /// Run one game frame using the supplied simulation time.
     pub fn tick_delta(&mut self, world: &UWorld, dt: f64) -> Result<FLevelViewportInfo, String> {
+        let delta = dt as f32;
+        if let Some(mappings) = self
+            .controller
+            .tick(delta)
+            .map_err(|e| format!("Local controller tick: {e}"))?
+        {
+            self.input.rebuild_control_mappings(mappings);
+        }
         let (s, c) = self.rotation[1].to_radians().sin_cos();
         self.character.pawn.forward = [c, s, 0.];
         self.character.pawn.right = [-s, c, 0.];
-        self.callbacks = self
-            .input
-            .evaluate(dt as f32, |action, instance| {
-                let mut count = 0;
-                for component in &mut self.components {
-                    count += component
-                        .dispatch(&mut self.character, action, instance)
-                        .map_err(|e| format!("Dispatch pawn action {action}: {e}"))?;
-                }
-                Ok(count)
-            })
-            .map_err(|e| format!("Player tick: {e}"))?;
+        let mut resumed = 0;
+        for component in &mut self.components {
+            resumed += component
+                .tick_latent(&mut self.character, delta)
+                .map_err(|e| format!("Possessed pawn tick: {e}"))?;
+        }
+        self.callbacks = resumed
+            + self
+                .input
+                .evaluate(dt as f32, |action, instance| {
+                    let mut count = 0;
+                    for component in &mut self.components {
+                        count += component
+                            .dispatch(&mut self.character, action, instance)
+                            .map_err(|e| format!("Dispatch pawn action {action}: {e}"))?;
+                    }
+                    Ok(count)
+                })
+                .map_err(|e| format!("Player tick: {e}"))?;
         let delta = std::mem::take(&mut self.character.pawn.rotation_input);
         self.rotation[0] = (self.rotation[0] + f64::from(delta[0])).clamp(-89.9, 89.9);
         self.rotation[1] = (self.rotation[1] + f64::from(delta[1])).rem_euclid(360.);

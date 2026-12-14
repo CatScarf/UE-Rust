@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+ue-engine = { path = "../../../../Source/Runtime/Engine" }
 ue-core = { path = "../../../../Source/Runtime/Core" }
 core-uobject = { path = "../../../../Source/Runtime/CoreUObject" }
 

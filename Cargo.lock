@@ -226,6 +226,7 @@ version = "0.1.0"
 dependencies = [
  "core-uobject",
  "ue-core",
+ "ue-engine",
 ]
 
 [[package]]

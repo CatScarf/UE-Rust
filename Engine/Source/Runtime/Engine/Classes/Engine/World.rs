@@ -14,6 +14,8 @@ pub mod client;
 mod kismet_array;
 #[path = "../../Private/KismetMathLibrary.rs"]
 mod kismet_math;
+#[path = "../../Private/LatentActionManager.rs"]
+pub mod latent;
 #[path = "../../Private/Slate/SceneViewport.rs"]
 mod scene_viewport;
 pub use scene_viewport::{FCameraInput, FSceneViewport};

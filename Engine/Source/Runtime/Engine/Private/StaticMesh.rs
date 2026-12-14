@@ -29,14 +29,15 @@ pub enum EMeshView {
 
 enum Geometry {
     Collision(UBodySetup),
-    Source(FMeshDescription, Vec<FStaticMaterial>),
+    Source(FMeshDescription, Vec<FStaticMaterial>, UBodySetup),
 }
 
 impl Geometry {
     /// Decode the single local source model supported by the mesh inspector.
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
+        let body = UBodySetup::read(bytes, package).map_err(|e| format!("Source body: {e}"))?;
         load_source_model(bytes, package)
-            .map(|(mesh, slots)| Self::Source(mesh, slots))
+            .map(|(mesh, slots)| Self::Source(mesh, slots, body))
             .map_err(|e| format!("Static mesh source: {e}"))
     }
 }
@@ -202,6 +203,7 @@ pub struct FStaticMeshInstance {
     normals: Vec<Triangle>,
     reference_pose: Option<(FTransform, Vec<Triangle>)>,
     pub(crate) tree: geometry_core::TMeshAABBTree3,
+    pub(crate) collision: Option<Box<crate::static_mesh_collision::FStaticMeshCollision>>,
 }
 
 impl FStaticMeshInstance {
@@ -394,6 +396,10 @@ impl FStaticMeshInstance {
             None,
         )
         .map_err(|e| format!("Reproject vertex offsets for {}: {e}", self.package))?;
+        if let Some(body) = &mut self.collision {
+            body.refit(next)
+                .map_err(|e| format!("Refit collision: {e}"))?
+        }
         self.center = center;
         self.size = size;
         self.displaced = displaced;
@@ -465,6 +471,7 @@ impl FStaticMeshInstance {
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             reference_pose: None,
+            collision: None,
             root: None,
             material: None,
             static_materials: Vec::new(),
@@ -528,6 +535,7 @@ impl FStaticMeshInstance {
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             reference_pose: None,
+            collision: None,
             root: None,
             material: None,
             static_materials: Vec::new(),
@@ -617,6 +625,19 @@ impl FStaticMeshScene {
         default_surface: Option<&str>,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
+        use crate::static_mesh_collision::{FComponentShape, FStaticMeshCollision};
+        let content = world
+            .source
+            .first()
+            .and_then(|&id| assets.get(id))
+            .and_then(|asset| {
+                asset.path.ancestors().find(|dir| {
+                    dir.file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("Content"))
+                })
+            });
+        let profiles = crate::collision_profile::UCollisionProfile::load(content)
+            .map_err(|e| format!("Scene collision profiles: {e}"))?;
         let mut cache = BTreeMap::new();
         let mut materials = BTreeMap::new();
         let mut components = Vec::new();
@@ -647,6 +668,7 @@ impl FStaticMeshScene {
                 None
             };
             let combined;
+            let mut collision = FStaticMeshCollision::default();
             let mut custom_rows = Vec::new();
             let labels = world
                 .persistent_level
@@ -674,7 +696,22 @@ impl FStaticMeshScene {
                         &resolve,
                     )
                     .map_err(|e| format!("Root {}: {e}", a.label))?;
-                    if let Some(Some(Geometry::Source(mesh, slots))) = cache.get(&component.mesh) {
+                    if let Some(Some(Geometry::Source(mesh, slots, setup))) =
+                        cache.get(&component.mesh)
+                    {
+                        collision
+                            .append(
+                                merged.mesh.triangles.len(),
+                                FComponentShape {
+                                    export: component.export,
+                                    instanced: false,
+                                    responses: component.body.resolve(&profiles, "BlockAll"),
+                                    setup,
+                                    transforms: &[FTransform::identity()],
+                                    triangles: mesh.triangles.len(),
+                                },
+                            )
+                            .map_err(|e| format!("Root collision {}: {e}", a.label))?;
                         merged
                             .append(
                                 &component.root.name,
@@ -688,7 +725,7 @@ impl FStaticMeshScene {
                     }
                 }
                 for child in children {
-                    let (path, bindings) = match templates.resolve(child, &resolve) {
+                    let (path, bindings, body) = match templates.resolve(child, &resolve) {
                         Ok(Some(value)) => value,
                         Ok(None) => continue,
                         Err(error) => {
@@ -698,7 +735,20 @@ impl FStaticMeshScene {
                     };
                     Self::cache_geometry(mode, &path, &mut cache, &mut unresolved, &resolve)
                         .map_err(|e| format!("Child {}: {e}", child.name))?;
-                    if let Some(Some(Geometry::Source(mesh, slots))) = cache.get(&path) {
+                    if let Some(Some(Geometry::Source(mesh, slots, setup))) = cache.get(&path) {
+                        collision
+                            .append(
+                                merged.mesh.triangles.len(),
+                                FComponentShape {
+                                    export: child.export,
+                                    instanced: child.instanced,
+                                    responses: body.resolve(&profiles, "BlockAll"),
+                                    setup,
+                                    transforms: &child.instances,
+                                    triangles: mesh.triangles.len(),
+                                },
+                            )
+                            .map_err(|e| format!("Collision {}.{}: {e}", a.label, child.name))?;
                         merged
                             .append(
                                 &child.name,
@@ -747,7 +797,7 @@ impl FStaticMeshScene {
                 }
                 dynamic_slots = merged.dynamic_slots;
                 custom_rows = merged.custom_rows;
-                combined = Geometry::Source(merged.mesh, merged.slots);
+                combined = Geometry::Source(merged.mesh, merged.slots, Default::default());
                 (a.label.clone(), &combined, merged.overrides)
             } else if let Some(component) = &root {
                 Self::cache_geometry(mode, &component.mesh, &mut cache, &mut unresolved, &resolve)
@@ -758,6 +808,21 @@ impl FStaticMeshScene {
                 else {
                     continue;
                 };
+                if let Geometry::Source(mesh, _, setup) = model {
+                    collision
+                        .append(
+                            0,
+                            FComponentShape {
+                                export: component.export,
+                                instanced: false,
+                                responses: component.body.resolve(&profiles, "BlockAll"),
+                                setup,
+                                transforms: &[FTransform::identity()],
+                                triangles: mesh.triangles.len(),
+                            },
+                        )
+                        .map_err(|e| format!("Actor collision {}: {e}", a.label))?;
+                }
                 if let Some(slots) = dynamic.and_then(|items| items.get(&component.root.name)) {
                     dynamic_slots = (0..component.overrides.len())
                         .map(|index| slots.get(&index).copied())
@@ -773,7 +838,7 @@ impl FStaticMeshScene {
             let transform = world.transforms.get(i).ok_or("Missing actor transform")?;
             components[i] = match model {
                 Geometry::Collision(body) => FStaticMeshInstance::build(name, body, *transform),
-                Geometry::Source(mesh, slots) => {
+                Geometry::Source(mesh, slots, _) => {
                     let mut instance = FStaticMeshInstance::source(name, mesh, *transform)
                         .map_err(|e| format!("Source transform failed: {e}"))?;
                     instance
@@ -820,6 +885,10 @@ impl FStaticMeshScene {
                             },
                         )
                         .map_err(|e| format!("Bind sections for {}: {e}", a.label))?;
+                    collision
+                        .refit(*transform)
+                        .map_err(|e| format!("Collision pose {}: {e}", a.label))?;
+                    instance.collision = Some(Box::new(collision));
                     for section in &mut instance.sections {
                         section.dynamic_material = section
                             .material_index

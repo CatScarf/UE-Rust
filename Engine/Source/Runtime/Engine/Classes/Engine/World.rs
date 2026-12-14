@@ -87,8 +87,12 @@ mod types;
 pub use types::{ESceneTextureId, EViewModeIndex};
 #[path = "../../Private/PhysicsEngine/BodySetup.rs"]
 pub mod body;
+#[path = "../../Private/PhysicsEngine/BodyInstance.rs"]
+pub mod body_instance;
 #[path = "../PhysicsEngine/BoxElem.rs"]
 pub mod box_elem;
+#[path = "../../Private/Collision/CollisionProfile.rs"]
+pub mod collision_profile;
 #[path = "../../Private/Components/StaticMeshComponent.rs"]
 pub mod component;
 #[path = "../PhysicsEngine/ConvexElem.rs"]
@@ -142,8 +146,12 @@ pub mod input_settings;
 pub mod pawn;
 #[path = "../../Private/UserInterface/PlayerInput.rs"]
 pub mod player_input;
+#[path = "../../Private/Collision/SceneQuery.rs"]
+pub mod scene_query;
 #[path = "../../Private/Components/SphereComponent.rs"]
 pub mod sphere_component;
+#[path = "../../Private/Collision/StaticMeshCollision.rs"]
+mod static_mesh_collision;
 #[path = "../../Private/Timeline.rs"]
 pub mod timeline;
 #[path = "../../Private/TimerManager.rs"]

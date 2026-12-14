@@ -1,0 +1,205 @@
+use crate::{
+    body::UBodySetup, collision_profile::FCollisionResponseContainer, mesh::Triangle,
+    sphere_component::ECollisionResponse,
+};
+use geometry_core::TMeshAABBTree3;
+use ue_core::transform::FTransform;
+
+#[derive(Clone, Copy)]
+pub(crate) struct FShapeHit {
+    pub component: i32,
+    pub item: i32,
+    pub face: i32,
+    pub hit: chaos::FHit,
+}
+
+struct FShapeSpan {
+    first: usize,
+    end: usize,
+    component: i32,
+    instance: i32,
+    responses: std::sync::Arc<FCollisionResponseContainer>,
+    complex: bool,
+    simple: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct FStaticMeshCollision {
+    source: Vec<FShapeSpan>,
+    simple: Vec<FShapeSpan>,
+    local: Vec<[[f64; 3]; 3]>,
+    faces: Vec<Triangle>,
+    tree: TMeshAABBTree3,
+}
+
+pub(crate) struct FComponentShape<'a> {
+    pub export: i32,
+    pub instanced: bool,
+    pub responses: FCollisionResponseContainer,
+    pub setup: &'a UBodySetup,
+    pub transforms: &'a [FTransform],
+    pub triangles: usize,
+}
+
+impl FShapeSpan {
+    /// Convert a packed triangle number back to a placed instance and local face.
+    fn contact(&self, index: usize, hit: chaos::FHit, report_face: bool) -> FShapeHit {
+        FShapeHit {
+            component: self.component,
+            item: self.instance,
+            face: if report_face {
+                (index - self.first) as i32
+            } else {
+                -1
+            },
+            hit,
+        }
+    }
+
+    /// Discard disabled channels and shapes excluded by the mesh trace policy.
+    fn accepts(&self, channel: &str, complex: bool) -> bool {
+        (if complex { self.complex } else { self.simple })
+            && self.responses.response(channel) == ECollisionResponse::Block
+    }
+}
+
+impl FStaticMeshCollision {
+    /// Keep per-instance face ranges alongside the renderer's merged geometry.
+    pub fn append(&mut self, mut first: usize, shape: FComponentShape<'_>) -> Result<(), String> {
+        let responses = std::sync::Arc::new(shape.responses);
+        for (i, &transform) in shape.transforms.iter().enumerate() {
+            if transform.scale.iter().any(|v| v.abs() < 1e-8) {
+                continue;
+            }
+            let instance = if shape.instanced {
+                i32::try_from(i).map_err(|e| format!("Instance index: {e}"))?
+            } else {
+                -1
+            };
+            let end = first
+                .checked_add(shape.triangles)
+                .ok_or("Shape triangle overflow")?;
+            self.source.push(FShapeSpan {
+                first,
+                end,
+                component: shape.export,
+                instance,
+                responses: responses.clone(),
+                complex: !shape.setup.use_simple_as_complex,
+                simple: shape.setup.use_complex_as_simple,
+            });
+            first = end;
+            if shape.setup.use_complex_as_simple {
+                continue;
+            }
+            let start = self.local.len();
+            for hull in &shape.setup.hulls {
+                for tri in &hull.indices {
+                    let mut face = [[0.; 3]; 3];
+                    for (dst, &src) in face.iter_mut().zip(tri) {
+                        *dst = transform
+                            .position(*hull.vertices.get(src).ok_or("Unknown convex vertex")?);
+                    }
+                    self.local.push(face);
+                }
+            }
+            if self.local.len() > start {
+                self.simple.push(FShapeSpan {
+                    first: start,
+                    end: self.local.len(),
+                    component: shape.export,
+                    instance,
+                    responses: responses.clone(),
+                    complex: shape.setup.use_simple_as_complex,
+                    simple: true,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Refit the simple shape hierarchy from its actor-local points after editor movement.
+    pub fn refit(&mut self, pose: FTransform) -> Result<(), String> {
+        let mut faces = Vec::with_capacity(self.local.len());
+        for tri in &self.local {
+            let face = tri.map(|p| pose.position(p).map(|value| value as f32));
+            if !face.iter().flatten().all(|v| v.is_finite()) {
+                return Err("Invalid collision transform".into());
+            }
+            faces.push(face);
+        }
+        self.tree = TMeshAABBTree3::build(&faces);
+        self.faces = faces;
+        Ok(())
+    }
+
+    /// Locate the component covering a face while leaving text and editor overlays unbound.
+    fn span(spans: &[FShapeSpan], index: usize) -> Option<&FShapeSpan> {
+        let slot = spans.partition_point(|s| s.end <= index);
+        spans.get(slot).filter(|s| s.first <= index)
+    }
+
+    /// Query the closest eligible face across simple and complex representations.
+    pub fn raycast(
+        &self,
+        render: chaos::FTriangleMeshImplicitObject<'_>,
+        ray: &super::scene_query::FPhysicsRay,
+        limit: f64,
+    ) -> Option<FShapeHit> {
+        let simple = chaos::FTriangleMeshImplicitObject {
+            tree: &self.tree,
+            faces: &self.faces,
+        };
+        let mut best = None;
+        let mut distance = limit;
+        for (mesh, spans, report) in [
+            (simple, &self.simple, false),
+            (render, &self.source, ray.complex),
+        ] {
+            if spans.is_empty() {
+                continue;
+            }
+            let accept = |index| {
+                Self::span(spans, index).is_some_and(|s| s.accepts(ray.channel, ray.complex))
+            };
+            if let Some((index, hit)) =
+                mesh.raycast_filtered(ray.start, ray.direction, distance, accept)
+                && let Some(shape) = Self::span(spans, index)
+            {
+                distance = hit.distance;
+                best = Some(shape.contact(index, hit, report));
+            }
+        }
+        best
+    }
+
+    /// Test the pawn capsule against only primitives configured to block its channel.
+    pub fn sweep(
+        &self,
+        render: chaos::FTriangleMeshImplicitObject<'_>,
+        query: &super::scene_query::FPhysicsSweep<'_>,
+        limit: f64,
+    ) -> Option<chaos::FHit> {
+        let simple = chaos::FTriangleMeshImplicitObject {
+            tree: &self.tree,
+            faces: &self.faces,
+        };
+        let mut best = None;
+        let mut distance = limit;
+        for (mesh, spans) in [(simple, &self.simple), (render, &self.source)] {
+            if spans.is_empty() {
+                continue;
+            }
+            let accept =
+                |index| Self::span(spans, index).is_some_and(|s| s.accepts(query.channel, false));
+            if let Some(hit) =
+                mesh.sweep_filtered(query.capsule, query.origin, query.dir, distance, accept)
+                && best.is_none_or(|old| hit.precedes(old, query.dir))
+            {
+                distance = hit.distance;
+                best = Some(hit);
+            }
+        }
+        best
+    }
+}

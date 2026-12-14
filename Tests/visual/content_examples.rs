@@ -50,8 +50,6 @@ pub fn run(project: &Path) -> Result<(), String> {
             .ok_or("No welcome partition")?,
     )
     .map_err(|e| format!("Welcome Blueprint: {e}"))?;
-    player::run(project, &mut editor.world, &scripts)
-        .map_err(|e| format!("Welcome Player: {e}"))?;
     let assets = editor.assets();
     if let Some(level) = editor
         .world
@@ -159,6 +157,7 @@ pub fn run(project: &Path) -> Result<(), String> {
     }
     let (mut game, settings) =
         ue_launch::load_world(project, None).map_err(|e| format!("Launch welcome: {e}"))?;
+    player::run(project, &mut game, &scripts).map_err(|e| format!("Welcome Player: {e}"))?;
     let scene = game.geometry.as_ref().ok_or("No welcome geometry")?;
     let preview = editor.world.geometry.as_ref().ok_or("No editor geometry")?;
     if game.actors.len() != editor.world.actors.len() || scene.triangles() != preview.triangles() {

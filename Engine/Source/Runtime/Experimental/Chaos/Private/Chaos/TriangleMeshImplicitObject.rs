@@ -1,5 +1,9 @@
+#[path = "ConvexBuilder.rs"]
+pub mod convex_builder;
 #[path = "../../Public/Chaos/GJK.rs"]
 mod gjk;
+#[path = "TriangleMeshRaycast.rs"]
+mod raycast;
 
 use geometry_core::TMeshAABBTree3;
 
@@ -47,6 +51,18 @@ impl FTriangleMeshImplicitObject<'_> {
         direction: [f64; 3],
         length: f64,
     ) -> Option<FHit> {
+        self.sweep_filtered(capsule, origin, direction, length, |_| true)
+    }
+
+    /// Reject faces belonging to non-blocking components before the narrow phase.
+    pub fn sweep_filtered(
+        &self,
+        capsule: FCapsule,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        length: f64,
+        accept: impl Fn(usize) -> bool,
+    ) -> Option<FHit> {
         if !(capsule.radius > 0.
             && capsule.half_height >= capsule.radius
             && length >= 0.
@@ -71,7 +87,8 @@ impl FTriangleMeshImplicitObject<'_> {
             ],
             length as f32,
             |id| {
-                if let Some(face) = self.faces.get(id)
+                if accept(id)
+                    && let Some(face) = self.faces.get(id)
                     && let Some(hit) =
                         gjk::raycast(capsule, origin, dir, limit, face.map(|v| v.map(f64::from)))
                     && nearest.is_none_or(|old: FHit| hit.precedes(old, dir))

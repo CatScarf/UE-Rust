@@ -8,6 +8,7 @@ pub(super) struct FPlayerReceiver<'a, 'b> {
     pub state: &'a mut FPlayerScriptState<'b>,
     pub character: &'a mut ACharacter,
     pub movement: &'a mut UCharacterMovementComponent,
+    pub world: &'a ue_engine::UWorld,
     pub camera: FVector,
     pub scaled: bool,
 }
@@ -47,7 +48,7 @@ impl FPlayerReceiver<'_, '_> {
             Value::Vector(start),
             Value::Vector(end),
             Value::Int(channel),
-            _,
+            Value::Bool(complex),
             Value::Array(ignored),
             _,
             out,
@@ -56,17 +57,13 @@ impl FPlayerReceiver<'_, '_> {
         else {
             return Err(format!("Invalid trace {args:?}"));
         };
-        let name = match *channel {
-            0 => "Visibility",
-            1 => "Camera",
-            other => return Err(format!("Unmapped trace channel {other}")),
-        };
         let result = self
             .state
             .level
-            .line_trace_filtered(*start, *end, name, |id| {
+            .trace_world(self.world, *start, *end, *channel, *complex, |id| {
                 !ignored.values().contains(&Value::Object(id))
-            });
+            })
+            .map_err(|e| format!("World trace {channel}: {e}"))?;
         *out = result.map_or_else(
             || Value::Struct("HitResult".into(), FHitResult::pins(None)),
             |hit| hit.value(),

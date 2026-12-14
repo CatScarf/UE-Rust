@@ -22,13 +22,16 @@ impl FKConvexElem {
                 .ok_or_else(|| format!("Missing {key}"))
         };
         let vertices = field("VertexData").map_err(|e| format!("Invalid convex hull: {e}"))?;
-        let indices = field("IndexData").map_err(|e| format!("Invalid convex hull: {e}"))?;
+        let indices = fields
+            .iter()
+            .find(|v| v.name == "IndexData")
+            .map_or(&[0; 4][..], |v| v.data);
         let mut pts = FArchive::new(vertices.data);
-        let mut idx = FArchive::new(indices.data);
+        let mut idx = FArchive::new(indices);
         let n = pts
             .count("vertices")
             .map_err(|e| format!("Vertex header failed: {e}"))?;
-        if version < 1012 {
+        if (500..1012).contains(&version) {
             let (inner, _) = FPropertyTag::legacy(&mut pts, names, version)
                 .map_err(|e| format!("Point type failed: {e}"))?
                 .ok_or("Missing vertex array inner type")?;
@@ -40,23 +43,27 @@ impl FKConvexElem {
             .count("indices")
             .map_err(|e| format!("Index header failed: {e}"))?;
         if n < 3
-            || m == 0
             || !m.is_multiple_of(3)
-            || n * 24 + pts.position != vertices.data.len()
-            || m * 4 + 4 != indices.data.len()
+            || n * (if version < 1004 { 12 } else { 24 }) + pts.position != vertices.data.len()
+            || m * 4 + 4 != indices.len()
         {
             return Err(format!(
                 "Invalid convex data: {n} points in {} bytes, {m} indices in {} bytes",
                 vertices.data.len(),
-                indices.data.len()
+                indices.len()
             ));
         }
         let mut points = Vec::with_capacity(n);
         for i in 0..n {
-            points.push(
-                pts.doubles()
-                    .map_err(|e| format!("Vertex {i} failed: {e}"))?,
-            );
+            let point = if version < 1004 {
+                let raw = pts.take(12).map_err(|e| format!("Convex point {i}: {e}"))?;
+                crate::materials::FMaterialParameterValue::components::<3>(raw)
+                    .map_err(|e| format!("Hull point {i}: {e}"))?
+                    .map(f64::from)
+            } else {
+                pts.doubles().map_err(|e| format!("Vertex {i}: {e}"))?
+            };
+            points.push(point);
         }
         if let Some(transform) = fields.iter().find(|f| f.name == "Transform") {
             let t = Self::transform(transform, names, version)
@@ -64,6 +71,14 @@ impl FKConvexElem {
             for point in &mut points {
                 *point = t.position(*point);
             }
+        }
+        if m == 0 {
+            let indices = chaos::convex_builder::build(&points)
+                .map_err(|e| format!("Unindexed convex: {e}"))?;
+            return Ok(Self {
+                vertices: points,
+                indices,
+            });
         }
         let mut faces = Vec::with_capacity(m / 3);
         for i in 0..m / 3 {
@@ -91,7 +106,18 @@ impl FKConvexElem {
         version: i32,
     ) -> Result<FTransform, String> {
         let mut ar = FArchive::new(field.data);
-        if field.flags & 8 != 0 {
+        if field.data.len() == 40 {
+            let data = crate::materials::FMaterialParameterValue::components::<10>(field.data)
+                .map_err(|e| format!("Legacy hull transform: {e}"))?
+                .map(f64::from);
+            let [x, y, z, w, a, b, c, u, v, s] = data;
+            return Ok(FTransform {
+                rotation: FQuat([x, y, z, w]),
+                translation: [a, b, c],
+                scale: [u, v, s],
+            });
+        }
+        if field.flags & 8 != 0 || field.data.len() == 80 {
             return FTransform::read(&mut ar)
                 .map_err(|e| format!("Native shape transform failed: {e}"));
         }
@@ -102,24 +128,22 @@ impl FKConvexElem {
         };
         let fields = FPropertyTag::fields(&mut ar, names, version)
             .map_err(|e| format!("Transform fields failed: {e}"))?;
-        for f in fields {
-            let mut data = FArchive::new(f.data);
-            match f.name.as_str() {
-                "Rotation" => {
-                    value.rotation =
-                        FQuat::read(&mut data).map_err(|e| format!("Shape rotation failed: {e}"))?
-                }
-                "Translation" => {
-                    value.translation = data
-                        .doubles()
-                        .map_err(|e| format!("Translation failed: {e}"))?
-                }
-                "Scale3D" => {
-                    value.scale = data.doubles().map_err(|e| format!("Scale failed: {e}"))?
-                }
-                _ => return Err(format!("Unknown transform field {}", f.name)),
-            }
+        if let Some(rotation) = fields.iter().find(|f| f.name == "Rotation") {
+            value.rotation = if rotation.data.len() == 16 {
+                FQuat(
+                    crate::materials::FMaterialParameterValue::components::<4>(rotation.data)
+                        .map_err(|e| format!("Legacy hull rotation: {e}"))?
+                        .map(f64::from),
+                )
+            } else {
+                FQuat::read(&mut FArchive::new(rotation.data))
+                    .map_err(|e| format!("Hull rotation: {e}"))?
+            };
         }
+        value.translation = crate::level::ULevel::vector(&fields, "Translation", [0.; 3])
+            .map_err(|e| format!("Hull translation: {e}"))?;
+        value.scale = crate::level::ULevel::vector(&fields, "Scale3D", [1.; 3])
+            .map_err(|e| format!("Hull scale: {e}"))?;
         Ok(value)
     }
 }

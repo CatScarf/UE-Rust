@@ -127,6 +127,7 @@ fn detour() -> Result<(), String> {
                 }
                 .hull(),
             ],
+            ..Default::default()
         };
         world.spawn_box(
             "Obstacle",

@@ -18,6 +18,7 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
+    profiles: Option<crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FGeneratedClassData>>,
     actors: BTreeMap<i32, FActorBinding>,
     spheres: BTreeMap<i32, USphereComponent>,
@@ -41,6 +42,7 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    profiles: Option<&'a crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FScriptClass<'a>>>,
     actors: BTreeMap<i32, FScriptActor>,
     spheres: &'a BTreeMap<i32, USphereComponent>,
@@ -150,6 +152,8 @@ impl FLevelScriptBindings {
             .enumerate()
             .map(|(i, id)| (id, i))
             .collect();
+        let profiles = crate::collision_profile::UCollisionProfile::load(Some(content))
+            .map_err(|e| format!("Level collision: {e}"))?;
         let mut linked = Self::default();
 
         while let Some(id) = pending.pop() {
@@ -225,9 +229,10 @@ impl FLevelScriptBindings {
                             .get(slot)
                             .ok_or("Missing sphere actor pose")?;
                         let layers = linked.classes.get(&class).ok_or("Missing shape class")?;
-                        let sphere =
-                            USphereComponent::load(bytes, &map, layers, target, slot, transform)
-                                .map_err(|e| format!("Sphere {}: {e}", item.name))?;
+                        let sphere = USphereComponent::load(
+                            bytes, &map, layers, target, slot, transform, &profiles,
+                        )
+                        .map_err(|e| format!("Sphere {}: {e}", item.name))?;
                         linked.spheres.insert(target, sphere);
                     } else if item.outer == id && kind == "TimelineComponent" {
                         let tags = FPropertyTag::read(bytes, &map, item)
@@ -262,6 +267,7 @@ impl FLevelScriptBindings {
             }
             linked.actors.insert(id, instance);
         }
+        linked.profiles = Some(profiles);
         Ok(linked)
     }
 
@@ -412,6 +418,7 @@ impl FLevelScriptBindings {
             })
             .collect();
         Ok(FLevelScriptRuntime {
+            profiles: self.profiles.as_ref(),
             actors,
             classes,
             spheres: &self.spheres,

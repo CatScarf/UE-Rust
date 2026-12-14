@@ -142,6 +142,7 @@ fn stairs() -> Result<(), String> {
                 }
                 .hull(),
             ],
+            ..Default::default()
         };
         world.spawn_box(
             "Step",

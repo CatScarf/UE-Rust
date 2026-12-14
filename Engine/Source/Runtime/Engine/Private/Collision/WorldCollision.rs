@@ -8,21 +8,44 @@ impl UWorld {
         capsule: chaos::FCapsule,
         origin: FVector,
         dir: FVector,
-        mut length: f64,
+        length: f64,
     ) -> Option<chaos::FHit> {
+        self.sweep_channel(capsule, origin, dir, length, "Pawn")
+    }
+
+    /// Apply channel filtering before choosing the earliest blocking time of impact.
+    pub(crate) fn sweep_channel(
+        &self,
+        capsule: chaos::FCapsule,
+        origin: FVector,
+        dir: FVector,
+        mut length: f64,
+        channel: &str,
+    ) -> Option<chaos::FHit> {
+        let query = crate::scene_query::FPhysicsSweep {
+            capsule,
+            origin,
+            dir,
+            channel,
+        };
         let geometry = self.geometry.as_ref()?;
 
         let mut nearest = None;
         for (actor, shape) in self.actors.iter().zip(&geometry.components) {
             let Some(shape) = shape else { continue };
-            if !actor.visible {
+            if shape.collision.is_none() && !actor.visible {
                 continue;
             }
             let mesh = chaos::FTriangleMeshImplicitObject {
                 tree: &shape.tree,
                 faces: &shape.faces,
             };
-            if let Some(hit) = mesh.sweep_geom(capsule, origin, dir, length)
+            let contact = if let Some(body) = &shape.collision {
+                body.sweep(mesh, &query, length)
+            } else {
+                mesh.sweep_geom(capsule, origin, dir, length)
+            };
+            if let Some(hit) = contact
                 && nearest.is_none_or(|old| hit.precedes(old, dir))
             {
                 length = hit.distance;
@@ -55,10 +78,13 @@ impl control_rig::IRigWorld for UWorld {
             radius,
             half_height: radius,
         };
-        Ok(self.sweep_capsule(capsule, start, dir, length).map(|hit| {
-            let point =
-                std::array::from_fn(|i| start[i] + dir[i] * hit.distance - hit.normal[i] * radius);
-            (point, hit.impact_normal)
-        }))
+        Ok(self
+            .sweep_channel(capsule, start, dir, length, "Visibility")
+            .map(|hit| {
+                let point = std::array::from_fn(|i| {
+                    start[i] + dir[i] * hit.distance - hit.normal[i] * radius
+                });
+                (point, hit.impact_normal)
+            }))
     }
 }

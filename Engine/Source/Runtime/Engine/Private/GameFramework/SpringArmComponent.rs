@@ -190,7 +190,7 @@ impl USpringArmComponent {
             radius: self.probe_size,
             half_height: self.probe_size,
         };
-        match world.sweep_capsule(sphere, self.arm_origin, direction, length) {
+        match world.sweep_channel(sphere, self.arm_origin, direction, length, "Camera") {
             Some(hit) => std::array::from_fn(|i| self.arm_origin[i] + direction[i] * hit.distance),
             None => end,
         }

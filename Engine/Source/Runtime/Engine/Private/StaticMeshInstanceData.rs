@@ -10,7 +10,11 @@ pub(super) struct FComponentTemplates {
     classes: BTreeMap<String, Result<FTemplates, String>>,
 }
 
-type FResolvedMesh = (String, Vec<Option<String>>);
+type FResolvedMesh = (
+    String,
+    Vec<Option<String>>,
+    crate::body_instance::FBodyInstance,
+);
 impl FComponentTemplates {
     /// Apply text component archetypes from the generated class up to its native parent.
     pub(super) fn text(
@@ -56,9 +60,7 @@ impl FComponentTemplates {
         resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Option<FResolvedMesh>, String> {
         let mut template = None;
-        if let Some(class) = &component.blueprint
-            && (component.mesh.is_none() || component.overrides.is_none())
-        {
+        if let Some(class) = &component.blueprint {
             let mut visited = std::collections::BTreeSet::new();
             let mut class = class.clone();
             loop {
@@ -113,7 +115,11 @@ impl FComponentTemplates {
             .or_else(|| template.as_ref().map(|t| &t.overrides))
             .cloned()
             .unwrap_or_default();
-        Ok(Some((path.clone(), overrides)))
+        let mut body = component.body.clone();
+        if let Some(template) = &template {
+            body.inherit(&template.body)
+        }
+        Ok(Some((path.clone(), overrides, body)))
     }
 }
 

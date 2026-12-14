@@ -279,6 +279,7 @@ impl FPlayerInputSession<'_> {
     /// Run startup, input, timer and timeline callbacks against the possessed pawn.
     pub fn tick(
         &mut self,
+        world: &UWorld,
         character: &mut ACharacter,
         movement: &mut UCharacterMovementComponent,
         dt: f32,
@@ -291,6 +292,7 @@ impl FPlayerInputSession<'_> {
             .process_input(dt, self.state.fov)
             .map_err(|e| format!("Legacy axes: {e}"))?;
         let mut receiver = script::FPlayerReceiver {
+            world,
             state: &mut self.state,
             character,
             movement,

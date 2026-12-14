@@ -5,6 +5,8 @@ use ue_core::archive::FArchive;
 #[derive(Debug, Default)]
 pub struct UBodySetup {
     pub hulls: Vec<FKConvexElem>,
+    pub use_complex_as_simple: bool,
+    pub use_simple_as_complex: bool,
 }
 
 impl UBodySetup {
@@ -21,12 +23,21 @@ impl UBodySetup {
             }
             let fields = FPropertyTag::read(bytes, package, export)
                 .map_err(|e| format!("Body properties failed: {e}"))?;
+            if let Some(flag) = fields.iter().find(|tag| tag.name == "CollisionTraceFlag") {
+                let mode = package
+                    .names
+                    .resolve(&mut FArchive::new(flag.data))
+                    .map_err(|e| format!("Trace policy: {e}"))?;
+                result.use_complex_as_simple = mode.ends_with("CTF_UseComplexAsSimple");
+                result.use_simple_as_complex = mode.ends_with("CTF_UseSimpleAsComplex");
+            }
             let Some(agg) = fields.iter().find(|p| p.name == "AggGeom") else {
                 continue;
             };
             let mut ar = FArchive::new(agg.data);
-            let parts = FPropertyTag::fields(&mut ar, &package.names, package.summary.ue5)
-                .map_err(|e| format!("Aggregate geometry failed: {e}"))?;
+            let parts =
+                FPropertyTag::fields(&mut ar, &package.names, package.summary.property_version())
+                    .map_err(|e| format!("Aggregate geometry failed: {e}"))?;
             for part in &parts {
                 let kind = match part.name.as_str() {
                     "ConvexElems" => "KConvexElem",
@@ -36,7 +47,7 @@ impl UBodySetup {
                 if part.types.first().map(String::as_str) != Some("ArrayProperty") {
                     return Err(format!("Expected array for {kind}"));
                 }
-                if package.summary.ue5 >= 1012
+                if package.summary.property_version() >= 1012
                     && part.types.get(2).map(String::as_str) != Some(kind)
                 {
                     return Err(format!("Expected {kind} elements"));
@@ -45,11 +56,14 @@ impl UBodySetup {
                 let count = data
                     .count("collision shapes")
                     .map_err(|e| format!("Hull count failed: {e}"))?;
-                if package.summary.ue5 < 1012 {
-                    let (inner, _) =
-                        FPropertyTag::legacy(&mut data, &package.names, package.summary.ue5)
-                            .map_err(|e| format!("Hull type failed: {e}"))?
-                            .ok_or("Missing shape inner type")?;
+                if (500..1012).contains(&package.summary.property_version()) {
+                    let (inner, _) = FPropertyTag::legacy(
+                        &mut data,
+                        &package.names,
+                        package.summary.property_version(),
+                    )
+                    .map_err(|e| format!("Hull type failed: {e}"))?
+                    .ok_or("Missing shape inner type")?;
                     if inner.types.get(1).map(String::as_str) != Some(kind) {
                         return Err("Unsupported shape array".into());
                     }
@@ -59,11 +73,15 @@ impl UBodySetup {
                         crate::box_elem::FKBoxElem::read(
                             &mut data,
                             &package.names,
-                            package.summary.ue5,
+                            package.summary.property_version(),
                         )
                         .map(|b| b.hull())
                     } else {
-                        FKConvexElem::read(&mut data, &package.names, package.summary.ue5)
+                        FKConvexElem::read(
+                            &mut data,
+                            &package.names,
+                            package.summary.property_version(),
+                        )
                     };
                     result
                         .hulls

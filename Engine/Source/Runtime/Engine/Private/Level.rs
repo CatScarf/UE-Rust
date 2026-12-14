@@ -261,7 +261,7 @@ impl ULevel {
     }
 
     /// Decode a large-world coordinate triplet or use the native component default.
-    fn vector(
+    pub(crate) fn vector(
         fields: &[FPropertyTag<'_>],
         name: &str,
         default: [f64; 3],
@@ -405,11 +405,12 @@ impl ULevel {
             .map_err(|e| format!("Component class: {e}"))?
         {
             "StaticMeshComponent" => {
-                if let Some(mesh) = crate::component::UStaticMeshComponent::from_fields(
+                if let Some(mut mesh) = crate::component::UStaticMeshComponent::from_fields(
                     bytes, package, &root.name, fields,
                 )
                 .map_err(|e| format!("Static mesh: {e}"))?
                 {
+                    mesh.export = component.index;
                     self.meshes.insert(i, mesh);
                 }
             }

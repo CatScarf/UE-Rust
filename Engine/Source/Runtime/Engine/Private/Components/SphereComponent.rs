@@ -1,10 +1,11 @@
+use crate::{
+    body_instance::FBodyInstance,
+    collision_profile::{FCollisionResponseContainer, UCollisionProfile},
+};
 use crate::{level::ULevel, pawn::controller::FHitResult};
 use core_uobject::{frame::FGeneratedClassData, package::FPackage, property::FPropertyTag};
-use std::collections::{BTreeMap, BTreeSet};
-use ue_core::{
-    archive::FArchive,
-    transform::{FTransform, FVector},
-};
+use std::collections::BTreeSet;
+use ue_core::transform::{FTransform, FVector};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ECollisionResponse {
@@ -20,9 +21,7 @@ pub struct USphereComponent {
     pub component: i32,
     pub center: FVector,
     pub radius: f64,
-    query: bool,
-    default_response: ECollisionResponse,
-    channels: BTreeMap<String, ECollisionResponse>,
+    responses: FCollisionResponseContainer,
 }
 
 struct FComponentPose {
@@ -65,24 +64,6 @@ impl FComponentPose {
     }
 }
 
-/// Read name-backed collision enums and channel names.
-fn name(package: &FPackage, field: &FPropertyTag<'_>) -> Result<String, String> {
-    package
-        .names
-        .resolve(&mut FArchive::new(field.data))
-        .map_err(|e| format!("Collision {}: {e}", field.name))
-}
-
-/// Resolve channels through the nested BodyInstance response container.
-fn fields<'a>(package: &FPackage, tag: &FPropertyTag<'a>) -> Result<Vec<FPropertyTag<'a>>, String> {
-    FPropertyTag::fields(
-        &mut FArchive::new(tag.data),
-        &package.names,
-        package.summary.property_version(),
-    )
-    .map_err(|e| format!("Decode {}: {e}", tag.name))
-}
-
 impl USphereComponent {
     /// Bind a sphere from an SCS template chain and the placed component export.
     pub(crate) fn load(
@@ -92,6 +73,7 @@ impl USphereComponent {
         component: i32,
         owner: usize,
         world: FTransform,
+        profiles: &UCollisionProfile,
     ) -> Result<Self, String> {
         let item = ULevel::export(map, component).map_err(|e| format!("Sphere export: {e}"))?;
         let mut sphere = Self {
@@ -100,10 +82,9 @@ impl USphereComponent {
             component,
             center: world.translation,
             radius: 32.,
-            query: true,
-            default_response: ECollisionResponse::Overlap,
-            channels: BTreeMap::new(),
+            responses: FCollisionResponseContainer::new(ECollisionResponse::Overlap),
         };
+        let mut body = FBodyInstance::default();
         let mut pose = FComponentPose::new();
         let template = format!("{}_GEN_VARIABLE", item.name);
         for layer in layers {
@@ -116,14 +97,14 @@ impl USphereComponent {
                 let tags = FPropertyTag::read(&layer.bytes, package, export)
                     .map_err(|e| format!("Template {template}: {e}"))?;
                 sphere
-                    .apply(package, &tags, &mut pose)
+                    .apply(package, &tags, &mut pose, &mut body)
                     .map_err(|e| format!("Apply {template}: {e}"))?;
             }
         }
         let tags = FPropertyTag::read(bytes, map, item)
             .map_err(|e| format!("Instance {}: {e}", item.name))?;
         sphere
-            .apply(map, &tags, &mut pose)
+            .apply(map, &tags, &mut pose, &mut body)
             .map_err(|e| format!("Apply {}: {e}", item.name))?;
         let actor = ULevel::export(map, item.outer).map_err(|e| format!("Sphere owner: {e}"))?;
         let actor_tags =
@@ -136,6 +117,7 @@ impl USphereComponent {
             Self::world_pose(bytes, map, item.outer, root, world, pose)
                 .map_err(|e| format!("Sphere placement: {e}"))?
         };
+        sphere.responses = body.resolve(profiles, "OverlapAllDynamic");
         sphere.center = transform.translation;
         sphere.radius *= transform
             .scale
@@ -191,6 +173,7 @@ impl USphereComponent {
         package: &FPackage,
         tags: &[FPropertyTag<'_>],
         pose: &mut FComponentPose,
+        body: &mut FBodyInstance,
     ) -> Result<(), String> {
         pose.apply(tags).map_err(|e| format!("Sphere pose: {e}"))?;
         for field in tags {
@@ -204,8 +187,8 @@ impl USphereComponent {
                     )
                     .into()
                 }
-                "BodyInstance" => self
-                    .body(package, field)
+                "BodyInstance" => body
+                    .apply(package, field)
                     .map_err(|e| format!("Sphere body: {e}"))?,
                 _ => {}
             }
@@ -213,89 +196,9 @@ impl USphereComponent {
         Ok(())
     }
 
-    /// Apply collision query flags and sparse channel responses.
-    fn body(&mut self, package: &FPackage, body: &FPropertyTag<'_>) -> Result<(), String> {
-        let tags = fields(package, body).map_err(|e| format!("Body properties: {e}"))?;
-        for field in &tags {
-            match field.name.as_str() {
-                "CollisionProfileName" => {
-                    let profile = name(package, field).map_err(|e| format!("Profile: {e}"))?;
-                    self.default_response = match profile.as_str() {
-                        "NoCollision" => ECollisionResponse::Ignore,
-                        "BlockAll" | "BlockAllDynamic" | "Custom" => ECollisionResponse::Block,
-                        "OverlapAll" | "OverlapAllDynamic" | "Trigger" => {
-                            ECollisionResponse::Overlap
-                        }
-                        _ => return Err(format!("Unresolved collision profile {profile}")),
-                    };
-                    self.channels.clear();
-                }
-                "CollisionEnabled" => {
-                    let mode = name(package, field).map_err(|e| format!("Collision mode: {e}"))?;
-                    self.query = !matches!(
-                        mode.rsplit("::").next(),
-                        Some("NoCollision" | "PhysicsOnly" | "ProbeOnly")
-                    );
-                }
-                _ => {}
-            }
-        }
-        if let Some(responses) = tags.iter().find(|t| t.name == "CollisionResponses") {
-            self.responses(package, responses)
-                .map_err(|e| format!("Body channels: {e}"))?;
-        }
-        Ok(())
-    }
-
-    /// Read FResponseChannel entries keyed by their project trace channel names.
-    fn responses(
-        &mut self,
-        package: &FPackage,
-        container: &FPropertyTag<'_>,
-    ) -> Result<(), String> {
-        let entries =
-            fields(package, container).map_err(|e| format!("Collision responses: {e}"))?;
-        for array in entries.iter().filter(|f| f.name == "ResponseArray") {
-            let rows = array
-                .structures(
-                    &package.names,
-                    package.summary.property_version(),
-                    "ResponseChannel",
-                )
-                .map_err(|e| format!("Response entries: {e}"))?;
-            for row in rows {
-                let channel = row
-                    .iter()
-                    .find(|t| t.name == "Channel")
-                    .ok_or("Missing response channel")?;
-                let channel = name(package, channel).map_err(|e| format!("Trace channel: {e}"))?;
-                let response = if let Some(field) = row.iter().find(|t| t.name == "Response") {
-                    let mode =
-                        name(package, field).map_err(|e| format!("Response {channel}: {e}"))?;
-                    match mode.as_str() {
-                        "ECR_Block" => ECollisionResponse::Block,
-                        "ECR_Overlap" => ECollisionResponse::Overlap,
-                        "ECR_Ignore" => ECollisionResponse::Ignore,
-                        _ => return Err(format!("Invalid collision response {mode}")),
-                    }
-                } else {
-                    ECollisionResponse::Block
-                };
-                self.channels.insert(channel, response);
-            }
-        }
-        Ok(())
-    }
-
-    /// Return the effective response after collision mode filtering.
+    /// Return the effective response after archetype and project overrides.
     pub fn response(&self, channel: &str) -> ECollisionResponse {
-        if !self.query {
-            return ECollisionResponse::Ignore;
-        }
-        self.channels
-            .get(channel)
-            .copied()
-            .unwrap_or(self.default_response)
+        self.responses.response(channel)
     }
 
     /// Intersect a finite world-space segment with this scaled primitive.

@@ -22,33 +22,24 @@ impl FKBoxElem {
             rotation: FQuat([0., 0., 0., 1.]),
             dimensions: [1.; 3],
         };
+        value.center = crate::level::ULevel::vector(&fields, "Center", [0.; 3])
+            .map_err(|e| format!("Box center: {e}"))?;
+        value.rotation = FQuat::from_rotator(
+            crate::level::ULevel::vector(&fields, "Rotation", [0.; 3])
+                .map_err(|e| format!("Box rotation: {e}"))?,
+        );
         for field in fields {
-            let mut data = FArchive::new(field.data);
-            match field.name.as_str() {
-                "Center" => {
-                    value.center = data
-                        .doubles()
-                        .map_err(|e| format!("Box center failed: {e}"))?
+            if matches!(field.name.as_str(), "X" | "Y" | "Z") {
+                let axis = (field.name.as_bytes()[0] - b'X') as usize;
+                let bytes = field
+                    .data
+                    .try_into()
+                    .map_err(|e| format!("Invalid box dimension {}: {e}", field.name))?;
+                let length = f32::from_le_bytes(bytes);
+                if !length.is_finite() || length < 0. {
+                    return Err(format!("Invalid box dimension {length}"));
                 }
-                "Rotation" => {
-                    value.rotation = FQuat::from_rotator(
-                        data.doubles()
-                            .map_err(|e| format!("Box rotation failed: {e}"))?,
-                    )
-                }
-                "X" | "Y" | "Z" => {
-                    let axis = (field.name.as_bytes()[0] - b'X') as usize;
-                    let bytes = field
-                        .data
-                        .try_into()
-                        .map_err(|e| format!("Invalid box dimension {}: {e}", field.name))?;
-                    let length = f32::from_le_bytes(bytes);
-                    if !length.is_finite() || length < 0. {
-                        return Err(format!("Invalid box dimension {length}"));
-                    }
-                    value.dimensions[axis] = length.into();
-                }
-                _ => {}
+                value.dimensions[axis] = length.into();
             }
         }
         if value.dimensions.iter().filter(|&&d| d > 0.).count() < 2 {

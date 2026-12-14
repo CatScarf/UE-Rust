@@ -16,6 +16,31 @@ pub fn run(
         cam_position: [x as f32 - 150., y as f32, z as f32 - 70.],
         cam_rotation: [0.; 3],
     };
+    let start = pose.cam_position.map(f64::from);
+    let end = [start[0], start[1], start[2] - 1000.];
+    for complex in [false, true] {
+        let ray = ue_engine::scene_query::FPhysicsRay::segment(start, end, "Visibility", complex)
+            .ok_or("Invalid ground trace")?;
+        let hit = world
+            .line_trace_single_by_channel(&ray, |_| true)
+            .ok_or_else(|| format!("No floor under button complex={complex}"))?;
+        if hit.actor <= 0 || hit.component <= 0 || hit.result.normal[2] <= 0. {
+            return Err(format!(
+                "Invalid floor actor {} body {}",
+                hit.actor, hit.component
+            ));
+        }
+        if world
+            .line_trace_single_by_channel(&ray, |id| id != hit.actor)
+            .is_some_and(|other| other.actor == hit.actor || other.result.depth < hit.result.depth)
+        {
+            return Err("Ignored actor blocked the ground trace".into());
+        }
+        eprintln!(
+            "Welcome Player ground complex={complex} actor={} component={} item={} face={} distance={}",
+            hit.actor, hit.component, hit.item, hit.face, hit.result.depth
+        );
+    }
     let mut assets = ue_launch::FPlayerAssets::from_project_at(project, world, Some(pose))
         .map_err(|e| format!("Player assets: {e}"))?;
     let mut player = assets.bind().map_err(|e| format!("Possess: {e}"))?;

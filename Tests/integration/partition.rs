@@ -1152,6 +1152,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     };
     let body = UBodySetup {
         hulls: vec![shape.hull()],
+        ..Default::default()
     };
     let transform = editor
         .world

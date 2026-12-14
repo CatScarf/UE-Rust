@@ -614,7 +614,7 @@ impl FLocalPlayer<'_> {
             FPlayerRouting::Legacy(p) => {
                 p.controller.location = self.movement.position;
                 self.callbacks = p
-                    .tick(&mut self.character, self.movement, delta)
+                    .tick(world, &mut self.character, self.movement, delta)
                     .map_err(|e| format!("Player graph: {e}"))?;
             }
         }

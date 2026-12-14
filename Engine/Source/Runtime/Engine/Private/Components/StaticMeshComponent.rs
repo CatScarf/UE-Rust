@@ -6,6 +6,8 @@ use ue_core::archive::FArchive;
 pub struct UStaticMeshComponent {
     pub root: crate::scene_component::USceneComponent,
     pub mesh: String,
+    pub(crate) export: i32,
+    pub(crate) body: crate::body_instance::FBodyInstance,
     pub overrides: Vec<Option<String>>,
 }
 
@@ -101,6 +103,9 @@ impl UStaticMeshComponent {
             )
             .map_err(|e| format!("Read actor root {root}: {e}"))?,
             mesh: name.to_owned(),
+            export: 0,
+            body: crate::body_instance::FBodyInstance::read(package, props)
+                .map_err(|e| format!("Root body: {e}"))?,
             overrides,
         }))
     }

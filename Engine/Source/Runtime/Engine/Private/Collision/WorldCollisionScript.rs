@@ -9,17 +9,59 @@ pub struct FScriptTraceHit {
     pub component: i32,
     pub result: FHitResult,
     pub initial_overlap: bool,
+    pub item: i32,
+    pub face: i32,
 }
 
 impl FScriptTraceHit {
     /// Marshal the native hit into the reflected interface parameter.
     pub fn value(self) -> Value {
-        self.result
-            .placed(self.actor, self.component, self.initial_overlap)
+        let mut result = self
+            .result
+            .placed(self.actor, self.component, self.initial_overlap);
+        if let Value::Struct(_, fields) = &mut result {
+            fields[13] = Value::Int(self.item);
+            fields[15] = Value::Int(self.face);
+        }
+        result
     }
 }
 
 impl FLevelScriptRuntime<'_> {
+    /// Merge Blueprint shape hits with the active world's mesh query using segment time.
+    pub fn trace_world(
+        &self,
+        world: &crate::UWorld,
+        start: FVector,
+        end: FVector,
+        channel: i32,
+        complex: bool,
+        accept: impl Fn(i32) -> bool,
+    ) -> Result<Option<FScriptTraceHit>, String> {
+        let name = self
+            .profiles
+            .and_then(|p| p.trace_channel(channel))
+            .ok_or_else(|| format!("Unknown trace channel {channel}"))?;
+        let sphere = self.line_trace_filtered(start, end, name, &accept);
+        let Some(ray) = crate::scene_query::FPhysicsRay::segment(start, end, name, complex) else {
+            return Ok(sphere);
+        };
+        let mesh = world.line_trace_single_by_channel(&ray, accept);
+        if let Some(hit) = mesh
+            && sphere.is_none_or(|other| hit.result.time < other.result.time)
+        {
+            return Ok(Some(FScriptTraceHit {
+                actor: hit.actor,
+                component: hit.component,
+                initial_overlap: false,
+                item: hit.item,
+                face: hit.face,
+                result: hit.result,
+            }));
+        }
+        Ok(sphere)
+    }
+
     /// Pick the closest blocking primitive among the linked script components.
     pub fn line_trace_single(
         &self,
@@ -50,6 +92,8 @@ impl FLevelScriptRuntime<'_> {
                     component: sphere.component,
                     result,
                     initial_overlap,
+                    item: -1,
+                    face: -1,
                 })
             })
             .min_by(|a, b| a.result.time.total_cmp(&b.result.time))

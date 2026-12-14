@@ -8,6 +8,9 @@ use ue_core::{
 
 pub struct FLevelMeshComponent {
     pub name: String,
+    pub(crate) export: i32,
+    pub(crate) instanced: bool,
+    pub(crate) body: crate::body_instance::FBodyInstance,
     pub blueprint: Option<String>,
     pub mesh: Option<String>,
     pub overrides: Option<Vec<Option<String>>>,
@@ -95,6 +98,10 @@ impl FLevelMeshComponent {
         }
         Ok(Some(Self {
             name: item.name.clone(),
+            export: index,
+            instanced: class == "InstancedStaticMeshComponent",
+            body: crate::body_instance::FBodyInstance::read(package, &fields)
+                .map_err(|e| format!("Mesh collision: {e}"))?,
             blueprint,
             mesh,
             overrides,

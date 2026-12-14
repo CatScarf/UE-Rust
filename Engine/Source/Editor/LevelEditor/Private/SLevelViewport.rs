@@ -163,6 +163,7 @@ impl Camera {
             }
         }
         view.grid = self.flags.grid;
+        view.editor = true;
         view.fog = self.flags.fog;
         view.grid_transform = self.alignment.offset();
         view.grid_size = self.widget.increments[0];
@@ -284,6 +285,7 @@ impl Camera {
             || world.geometry.is_some() && self.widget.mode != super::EWidgetMode::Select)
             && let Some(index) = view.selected
             && let Some(actor) = world.actors.get(index)
+            && !view.hidden(world, index)
             && (actor.visible
                 || world
                     .partition
@@ -447,7 +449,9 @@ impl super::SLevelEditor {
             return;
         };
         for light in &p.local_lights {
-            if self.selected != Some(light.owner) && !self.selection.earlier.contains(&light.owner)
+            if view.hidden(&self.world, light.owner)
+                || self.selected != Some(light.owner)
+                    && !self.selection.earlier.contains(&light.owner)
             {
                 continue;
             }
@@ -470,8 +474,9 @@ impl super::SLevelEditor {
         let selected = ue_core::color::FLinearColor([0.828, 0.364, 0.003, 1.]);
         let color = u32::from_le_bytes(selected.to_bgra()) & 0xffffff;
         for capsule in &partition.capsules {
-            if self.selected != Some(capsule.owner)
-                && !self.selection.earlier.contains(&capsule.owner)
+            if view.hidden(&self.world, capsule.owner)
+                || self.selected != Some(capsule.owner)
+                    && !self.selection.earlier.contains(&capsule.owner)
             {
                 continue;
             }

@@ -83,15 +83,33 @@ impl FSceneRenderer {
         data.push(view.right, view.center[0]);
         data.push(view.up, view.center[1]);
         data.push(view.forward, view.mode as i32 as f32);
-        let visible = world.actors.iter().enumerate().filter(|(_, a)| a.visible);
+        let visible = world
+            .actors
+            .iter()
+            .enumerate()
+            .filter(|(i, a)| a.visible && !view.hidden(world, *i));
         let count = visible.clone().count();
         let preview = view.material_preview;
         let lights = world
             .partition
             .as_ref()
             .map_or(&[][..], |p| p.lights.as_slice());
+        let filtered;
+        let lights = if lights.iter().any(|l| view.hidden(world, l.owner)) {
+            filtered = lights
+                .iter()
+                .filter(|l| !view.hidden(world, l.owner))
+                .cloned()
+                .collect::<Vec<_>>();
+            filtered.as_slice()
+        } else {
+            lights
+        };
         let atmosphere = world.partition.as_ref().and_then(|p| {
-            let sky = p.atmospheres.iter().find(|s| s.visible && s.main_pass)?;
+            let sky = p
+                .atmospheres
+                .iter()
+                .find(|s| s.visible && s.main_pass && !view.hidden(world, s.owner))?;
             let sun = lights
                 .iter()
                 .filter(|l| {
@@ -106,18 +124,16 @@ impl FSceneRenderer {
         let sky_rows =
             usize::from(atmosphere.is_some()) * (2 + 2 * FSkyAtmosphereSceneProxy::SAMPLES);
         let fog = world.partition.as_ref().filter(|_| view.fog).and_then(|p| {
-            let layer = p
-                .fogs
-                .iter()
-                .find(|f| f.visible && f.density > 0. && f.opacity > 0.)?;
+            let layer = p.fogs.iter().find(|f| {
+                f.visible && !view.hidden(world, f.owner) && f.density > 0. && f.opacity > 0.
+            })?;
             Some((layer, p.transforms.get(layer.owner)?.translation[2] as f32))
         });
         let fog_rows = usize::from(fog.is_some()) * 3;
         let sky_light = world.partition.as_ref().and_then(|p| {
-            let light = p
-                .sky_lights
-                .iter()
-                .find(|l| l.captured_scene && l.visible && l.affects_world)?;
+            let light = p.sky_lights.iter().find(|l| {
+                l.captured_scene && !view.hidden(world, l.owner) && l.visible && l.affects_world
+            })?;
             Some((light, p.transforms.get(light.owner)?.translation[2] as f32))
         });
         let sh_rows = usize::from(
@@ -500,15 +516,15 @@ impl FSceneRenderer {
                 ue_engine::EViewModeIndex::Lit | ue_engine::EViewModeIndex::LightingOnly
             )
             && world.partition.as_ref().is_some_and(|p| {
-                p.sky_lights
-                    .iter()
-                    .any(|s| s.visible && s.affects_world && s.captured_scene)
-                    || p.lights.iter().any(|l| {
-                        l.visible
-                            && l.affects_world
-                            && l.intensity > 0.
-                            && l.indirect_lighting_intensity > 0.
-                    })
+                p.sky_lights.iter().any(|s| {
+                    s.visible && !view.hidden(world, s.owner) && s.affects_world && s.captured_scene
+                }) || p.lights.iter().any(|l| {
+                    l.visible
+                        && !view.hidden(world, l.owner)
+                        && l.affects_world
+                        && l.intensity > 0.
+                        && l.indirect_lighting_intensity > 0.
+                })
             });
         let submit = std::time::Instant::now();
         let result = self

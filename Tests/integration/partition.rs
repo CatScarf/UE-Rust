@@ -1758,9 +1758,17 @@ fn folders() -> Result<(), String> {
     assert!(editor.double_click_outliner(body));
     assert!(hit(&editor, 120, 2) == Some(Action::Select(0)));
     let visibility = hit(&editor, 16, 0).ok_or("Missing folder eye")?;
+    let dirty = editor.unsaved_packages();
     editor.execute(visibility);
-    assert!(!editor.world.actors[0].visible);
+    assert_eq!(editor.world.editor_visibility(0), Some(false));
+    assert!(editor.world.actors[0].visible);
+    editor.execute(Action::Undo);
+    assert_eq!(editor.world.editor_visibility(0), Some(true));
+    editor.execute(Action::Redo);
+    assert_eq!(editor.world.editor_visibility(0), Some(false));
     editor.execute(visibility);
+    assert_eq!(editor.unsaved_packages(), dirty);
+    assert_eq!(editor.world.editor_visibility(0), Some(true));
     assert!(editor.world.actors[0].visible);
     editor.click_expander(open, true, false);
     editor.execute(open);

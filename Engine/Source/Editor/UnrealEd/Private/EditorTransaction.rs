@@ -9,6 +9,7 @@ type Labels = std::collections::BTreeMap<usize, String>;
 mod folders;
 
 enum FTransaction {
+    EditorVisibility(std::collections::BTreeMap<usize, bool>),
     Folder(folders::FolderEdit),
     Rename(Labels),
     Transform(Poses),
@@ -85,7 +86,24 @@ impl UTransBuffer {
         if !poses.is_empty() {
             self.record(FTransaction::Transform(poses));
         }
-        world.modified = self.cursor != 0;
+        world.modified = self.unsaved_packages() != 0;
+    }
+
+    /// Record one reversible editor-only visibility edit across the affected rows.
+    pub fn set_editor_visibility(&mut self, world: &mut UWorld, actors: Vec<usize>, visible: bool) {
+        let mut states: std::collections::BTreeMap<_, _> = actors
+            .into_iter()
+            .filter(|&i| world.editor_visibility(i) == Some(!visible))
+            .map(|i| (i, visible))
+            .collect();
+        if states.is_empty() {
+            return;
+        }
+        self.end(world);
+        for (&i, state) in &mut states {
+            world.exchange_visibility(i, state);
+        }
+        self.record(FTransaction::EditorVisibility(states));
     }
 
     /// Save the previous slot only if the bookmark actually changes.
@@ -199,6 +217,7 @@ impl UTransBuffer {
         };
         Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
         let affected = match change {
+            FTransaction::EditorVisibility(_) => Some(Vec::new()),
             FTransaction::Folder(edit) => {
                 if redo {
                     *self.dirty_folders.entry(edit.guid).or_default() += 1;
@@ -225,7 +244,7 @@ impl UTransBuffer {
             self.map_edits -= 1;
         }
         self.cursor = index + usize::from(redo);
-        world.modified = self.cursor != 0;
+        world.modified = self.unsaved_packages() != 0;
         Ok(())
     }
 
@@ -237,7 +256,7 @@ impl UTransBuffer {
                 Self::release(&mut self.dirty_actors, i);
             }
             self.pending.clear();
-            world.modified = self.cursor != 0;
+            world.modified = self.unsaved_packages() != 0;
         }
         Ok(())
     }
@@ -245,6 +264,11 @@ impl UTransBuffer {
     /// Swap the saved state with its live counterpart, including derived bounds.
     fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
         match change {
+            FTransaction::EditorVisibility(states) => {
+                for (&i, state) in states {
+                    world.exchange_visibility(i, state);
+                }
+            }
             FTransaction::Folder(edit) => edit
                 .exchange(world)
                 .map_err(|e| format!("Restore folder: {e}"))?,

@@ -1871,7 +1871,15 @@ impl SLevelEditor {
                 self.scroll.reveal = None;
             }
             Action::BranchVisibility(item) => {
-                self.hierarchy.toggle_visibility(item, &mut self.world)
+                let members = match item {
+                    Item::Actor(i) => vec![i],
+                    _ => self.hierarchy.descendants(item),
+                };
+                let show = !members
+                    .iter()
+                    .any(|&i| self.world.editor_visibility(i) == Some(true));
+                self.transactions
+                    .set_editor_visibility(&mut self.world, members, show);
             }
             Action::Collapse => self.collapsed = !self.collapsed,
             Action::ExpandHierarchy(expanded) => {
@@ -2043,7 +2051,8 @@ impl SLevelEditor {
             Action::Remove => {
                 if let Some(i) = self.selected.take() {
                     self.locked_details.clear();
-                    self.world.actors.remove(i);
+                    self.world.remove_actor(i);
+                    self.transactions = Default::default();
                     self.selection = Default::default();
                     self.scroll.reveal = None;
                 }
@@ -3235,7 +3244,7 @@ impl SLevelEditor {
                 Some(Panel::Outliner) => self.outliner().paint(
                     &mut ui,
                     r,
-                    [Action::Select, Action::Toggle],
+                    [Action::Select, |i| Action::BranchVisibility(Item::Actor(i))],
                     Action::ScrollBar(Panel::Outliner),
                     scene_outliner::FOutlinerActions {
                         create_folder: Action::CreateFolder,

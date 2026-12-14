@@ -196,19 +196,6 @@ impl FActorHierarchy {
         rows
     }
 
-    /// Apply one consistent visibility change to every drawable descendant.
-    pub fn toggle_visibility(&self, item: Item, world: &mut UWorld) {
-        let members: Vec<_> = self
-            .descendants(item)
-            .into_iter()
-            .filter(|&i| world.visibility(i).is_some())
-            .collect();
-        let show = !members.iter().any(|&i| world.visibility(i) == Some(true));
-        for i in members {
-            world.set_visibility(i, show);
-        }
-    }
-
     /// Apply expansion to every parent, including branches hidden under closed ancestors.
     pub fn set_expanded(&mut self, expanded: bool) {
         self.collapsed.clear();

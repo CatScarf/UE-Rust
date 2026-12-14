@@ -11,6 +11,7 @@ pub struct FMaterialPreview {
 
 #[derive(Clone)]
 pub struct FSceneView {
+    pub editor: bool,
     pub screen_percentage: u32,
     pub resolution_fraction: Option<f32>,
     pub post_process: crate::FPostProcessSettings,
@@ -39,6 +40,11 @@ pub struct FSceneView {
 }
 
 impl FSceneView {
+    /// Exclude temporary hides only from editor cameras and their hit tests.
+    pub fn hidden(&self, world: &UWorld, index: usize) -> bool {
+        self.editor && world.editor_visibility(index) == Some(false)
+    }
+
     /// Compute the primary extent without changing editor hit coordinates.
     pub fn primary_extent(&self) -> [u32; 2] {
         let percent = if self.mesh_edges || self.mode == crate::EViewModeIndex::VisualizeBuffer {
@@ -69,6 +75,7 @@ impl FSceneView {
             (rect.min.y + rect.max.y) as f32 * 0.5 + 55.,
         ];
         Self {
+            editor: false,
             screen_percentage: 100,
             resolution_fraction: None,
             post_process: Default::default(),
@@ -326,7 +333,7 @@ impl FSceneView {
             .actors
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.visible)
+            .filter(|(i, a)| a.visible && !self.hidden(world, *i))
             .filter_map(|(i, a)| Self::distance(origin, a, ray).map(|t| (i, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
@@ -367,7 +374,8 @@ impl FSceneView {
         let mut limit = f32::INFINITY;
         for (i, component) in scene.components.iter().enumerate() {
             let Some(shape) = component else { continue };
-            if !world.actors.get(i).is_some_and(|actor| actor.visible)
+            if self.hidden(world, i)
+                || !world.actors.get(i).is_some_and(|actor| actor.visible)
                 || (ignore_selected && self.is_selected(i))
             {
                 continue;

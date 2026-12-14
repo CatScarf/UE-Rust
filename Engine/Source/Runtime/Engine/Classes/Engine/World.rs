@@ -80,6 +80,7 @@ pub struct UWorld {
     pub modified: bool,
     pub actors: Vec<AActor>,
     serial: usize,
+    hidden_editor: std::collections::BTreeSet<usize>,
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
     pub map_name: Option<String>,
@@ -195,6 +196,30 @@ impl UWorld {
                 break;
             }
         }
+    }
+
+    /// Read transient Outliner state independently of component rendering flags.
+    pub fn editor_visibility(&self, index: usize) -> Option<bool> {
+        self.actors
+            .get(index)
+            .map(|_| !self.hidden_editor.contains(&index))
+    }
+
+    /// Swap transient editor visibility without changing serialized actor data.
+    pub fn exchange_visibility(&mut self, index: usize, visible: &mut bool) {
+        *visible = if *visible {
+            !self.hidden_editor.remove(&index)
+        } else {
+            self.hidden_editor.insert(index)
+        };
+    }
+
+    /// Keep transient visibility aligned when deleting an actor from a loose scene.
+    pub fn remove_actor(&mut self, index: usize) {
+        self.actors.remove(index);
+        let tail = self.hidden_editor.split_off(&index);
+        self.hidden_editor
+            .extend(tail.into_iter().filter(|&i| i != index).map(|i| i - 1));
     }
 
     /// Read component visibility without treating environment actors as solid bounds.

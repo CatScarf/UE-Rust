@@ -67,6 +67,9 @@ impl UBillboardComponent {
 
     /// Project a camera-facing sprite and reject pivots hidden behind the nearest visible surface.
     pub fn project(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, FIntRect)> {
+        if view.hidden(world, self.owner) {
+            return None;
+        }
         let pivot = world
             .partition
             .as_ref()?

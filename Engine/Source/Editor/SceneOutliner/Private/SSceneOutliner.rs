@@ -81,7 +81,7 @@ impl SSceneOutliner<'_> {
                 };
                 let actor = &self.world.actors[i];
                 let label = format!("{} {}", actor.label, self.kind(i)).to_lowercase();
-                (self.world.visibility(i) != Some(false)
+                (self.world.editor_visibility(i) != Some(false)
                     && (!self.selected_only || self.is_selected(i))
                     && (!self.drawable_only || self.world.has_bounds(i))
                     && query.split_whitespace().all(|term| label.contains(term)))
@@ -497,7 +497,7 @@ impl SSceneOutliner<'_> {
                     (
                         actor.label.as_str(),
                         kind,
-                        self.world.visibility(i).map(|v| (v, toggle(i))),
+                        self.world.editor_visibility(i).map(|v| (v, toggle(i))),
                     )
                 }
                 Item::Folder(guid) => {
@@ -522,7 +522,7 @@ impl SSceneOutliner<'_> {
                         .hierarchy
                         .descendants(entry.item)
                         .into_iter()
-                        .filter_map(|i| self.world.visibility(i))
+                        .filter_map(|i| self.world.editor_visibility(i))
                         .peekable();
                     let visible = actors
                         .peek()

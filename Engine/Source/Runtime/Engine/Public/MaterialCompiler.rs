@@ -301,6 +301,63 @@ impl<'a> FMaterialCompiler<'a> {
         }
     }
 
+    /// Compile the scalar opacity mask and retain the material's native clipping threshold.
+    pub fn opacity_mask(
+        bytes: &[u8],
+        package: &FPackage,
+        resolve: &'a Resolve<'a>,
+    ) -> Result<Option<(FMaterialVertexColors, f32)>, String> {
+        let asset = package
+            .exports
+            .iter()
+            .find(|e| e.asset)
+            .ok_or("Missing material")?;
+        let tags =
+            Tag::read(bytes, package, asset).map_err(|e| format!("Material settings: {e}"))?;
+        let Some(mode) = tags.iter().find(|t| t.name == "BlendMode") else {
+            return Ok(None);
+        };
+        let mode = package
+            .names
+            .resolve(&mut ue_core::archive::FArchive::new(mode.data))
+            .map_err(|e| format!("Blend mode: {e}"))?;
+        if !mode.ends_with("BLEND_Masked") {
+            return Err(format!("Unsupported mesh blend mode {mode}"));
+        }
+        let clip = if let Some(t) = tags.iter().find(|t| t.name == "OpacityMaskClipValue") {
+            f32::from_le_bytes(
+                t.data
+                    .try_into()
+                    .map_err(|e| format!("Opacity threshold: {e}"))?,
+            )
+        } else {
+            0.3333
+        };
+        let fields =
+            FMaterialInputs::fields(bytes, package).map_err(|e| format!("Mask fields: {e}"))?;
+        let field = Self::field(&fields, "OpacityMask").map_err(|e| format!("Mask root: {e}"))?;
+        let pin = Pin::read_versioned(field.data, false, package.summary.fortnite_main)
+            .map_err(|e| format!("Mask input: {e}"))?;
+        let mut compiler = Self::new(&[], resolve);
+        let scope = Scope {
+            bytes,
+            package,
+            args: BTreeMap::new(),
+        };
+        compiler.program.color = match pin.constant {
+            Some(Value::Scalar(value)) => compiler.push(0, [value; 3]),
+            _ => compiler.emit(&scope, pin, 0),
+        }
+        .map_err(|e| format!("Compile mask: {e}"))?;
+        let mut images = Vec::new();
+        let program = compiler
+            .finish(Some(&mut images))
+            .map_err(|e| format!("Resolve mask: {e}"))?;
+        let mask =
+            FMaterialVertexColors::link(program, images).map_err(|e| format!("Bind mask: {e}"))?;
+        Ok(Some((mask, clip)))
+    }
+
     /// Compile only the graph reachable from BaseColor for immutable mesh coordinates.
     pub fn vertex_colors(
         bytes: &[u8],
@@ -963,6 +1020,29 @@ impl<'a> FMaterialCompiler<'a> {
             "PixelDepth" => self.push(13, [0.; 3]),
             "WorldPosition" => self.push(1, [0.; 3]),
             "VertexNormalWS" => self.push(2, [0.; 3]),
+            "AppendVector" => {
+                let x = input(self, "A").map_err(|e| format!("Append first component: {e}"))?;
+                let y = input(self, "B").map_err(|e| format!("Append second component: {e}"))?;
+                let left = self
+                    .push(3, [x as f32, 0., 0.])
+                    .map_err(|e| format!("First scalar: {e}"))?;
+                let right = self
+                    .push(3, [y as f32, 0., 0.])
+                    .map_err(|e| format!("Second scalar: {e}"))?;
+                let axis = self
+                    .push(0, [1., 0., 0.])
+                    .map_err(|e| format!("U basis: {e}"))?;
+                let a = self
+                    .push(6, [left as f32, axis as f32, 0.])
+                    .map_err(|e| format!("U component: {e}"))?;
+                let axis = self
+                    .push(0, [0., 1., 0.])
+                    .map_err(|e| format!("V basis: {e}"))?;
+                let b = self
+                    .push(6, [right as f32, axis as f32, 0.])
+                    .map_err(|e| format!("V component: {e}"))?;
+                self.push(4, [a as f32, b as f32, 0.])
+            }
             "ComponentMask" => {
                 let a = input(self, "Input").map_err(|e| format!("Mask failed: {e}"))?;
                 let channels: Vec<_> = ["R", "G", "B"]

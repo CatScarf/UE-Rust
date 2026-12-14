@@ -1,3 +1,5 @@
+#[path = "LaunchEffects.rs"]
+mod effects;
 #[path = "LaunchEngineLoop.rs"]
 mod engine_loop;
 pub use ai_module as navigation;
@@ -42,6 +44,8 @@ pub struct FLocalPlayer<'a> {
     components: Vec<UEnhancedInputComponent<'a>>,
     callbacks: usize,
     pub path: navigation::UPathFollowingComponent,
+    pub effects: effects::FNiagaraWorldManager,
+    particles: niagara::FNiagaraRendererMeshes,
     cursor: Option<ue_core::FIntPoint>,
     projection: Option<ue_engine::FSceneView>,
     controller: FPlayerControllerScript<'a>,
@@ -230,6 +234,8 @@ impl FPlayerAssets {
             components,
             callbacks: 0,
             path: Default::default(),
+            effects: Default::default(),
+            particles: Default::default(),
             cursor: None,
             projection: None,
             controller,
@@ -294,7 +300,11 @@ impl FLocalPlayer<'_> {
 
         let proxy = self.proxy.as_mut().ok_or("Missing character scene proxy")?;
         proxy
-            .draw(animation, world, view, self.near_clip)
+            .draw_with_geometry(animation, world, view, self.near_clip, |frame| {
+                self.particles
+                    .append(self.content, view.origin, self.effects.particles(), frame)
+                    .map_err(|e| format!("Draw effects: {e}"))
+            })
             .map_err(|e| format!("Draw local character: {e}"))
     }
 
@@ -484,6 +494,9 @@ impl FLocalPlayer<'_> {
         }
         self.path
             .tick(world, &mut self.character.pawn, self.movement, dt);
+        self.effects
+            .tick(self.content, &self.controller.player().systems, dt)
+            .map_err(|e| format!("Player effects: {e}"))?;
         self.movement.tick_component(world, &mut self.character, dt);
         if let Some(animation) = &mut self.animation {
             animation

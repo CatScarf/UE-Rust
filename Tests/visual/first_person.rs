@@ -75,6 +75,13 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
                 player.keyboard(87, true)
             }
         }
+        if player.show_cursor() && i == 43 {
+            player.keyboard(1, false)
+        }
+        if player.show_cursor() && i == 76 {
+            player.pointer(ue_core::FIntPoint { x: 210, y: 180 });
+            player.keyboard(1, true)
+        }
         if player.spring_arm().is_none() && i < 30 {
             player.mouse(0, -16)
         }
@@ -86,7 +93,7 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
             projection.perspective(pose, player.camera_zoom());
             player.set_view(&projection);
         }
-        if !matches!(i, 35 | 74 | 90) {
+        if !(matches!(i, 35 | 74 | 90) || i == 44 && player.show_cursor()) {
             continue;
         }
         if player.spring_arm().is_none() && pose.cam_rotation[0].to_radians().sin() >= 0. {
@@ -103,6 +110,48 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
             .draw_character(&world, &view)
             .map_err(|e| format!("Deform pawn: {e}"))?
             .ok_or("Owner mesh outside player view")?;
+        let coverage = if player.show_cursor() && i == 44 {
+            let last = mesh.sections.last().ok_or("Missing burst")?;
+            let texture = last.texture.as_ref().ok_or("Untextured burst")?;
+            let clip = last.opacity_mask.ok_or("Missing burst coverage mask")?;
+            let pixels = texture.levels.first().ok_or("Missing coverage mip")?;
+            let alpha = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|c| f32::from(c[3]) / 255. >= clip)
+                .count();
+            if alpha == 0 || alpha == pixels.len() / 4 {
+                return Err(format!("Degenerate coverage {alpha}"));
+            }
+            eprintln!(
+                "Niagara masked triangles={} extent={:?} opaque={alpha}",
+                last.count / 3,
+                texture.extent
+            );
+            let hidden = std::mem::take(&mut player.effects);
+            let plain = player
+                .draw_character(&world, &view)
+                .map_err(|e| format!("Character pass: {e}"))?;
+            player.effects = hidden;
+            let plain = capture(&mut renderer, &world, &view, ui, plain)
+                .map_err(|e| format!("Without effects: {e}"))?;
+            let mut opaque = player
+                .draw_character(&world, &view)
+                .map_err(|e| format!("Full coverage: {e}"))?
+                .ok_or("No emitter")?;
+            let sections =
+                std::sync::Arc::get_mut(&mut opaque.sections).ok_or("Shared test sections")?;
+            sections
+                .last_mut()
+                .ok_or("No particle section")?
+                .opacity_mask = None;
+            let opaque = capture(&mut renderer, &world, &view, ui, Some(opaque))
+                .map_err(|e| format!("Opaque effect: {e}"))?;
+            Some((plain, opaque))
+        } else {
+            None
+        };
         let geometry = (mesh.vertices.len(), mesh.indices.len() / 3);
         let mut expanded = view.clone();
         expanded.focal *= 0.125;
@@ -122,6 +171,23 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
             .map_err(|e| format!("Map pass: {e}"))?;
         let frame = capture(&mut renderer, &world, &view, ui, Some(mesh))
             .map_err(|e| format!("Player pass: {e}"))?;
+        if let Some((plain, opaque)) = coverage {
+            let changed = silhouette(&plain, &frame)
+                .into_iter()
+                .filter(|v| *v)
+                .count();
+            if changed == 0 {
+                return Err("Invisible particle draw".into());
+            }
+            let total = silhouette(&plain, &opaque)
+                .into_iter()
+                .filter(|v| *v)
+                .count();
+            if changed >= total {
+                return Err(format!("Mask did not reduce coverage {changed}/{total}"));
+            }
+            eprintln!("Niagara visible pixels={changed} unmasked={total}");
+        }
         let expected = capture(&mut renderer, &world, &view, ui, Some(reference))
             .map_err(|e| format!("Conservative pass: {e}"))?;
         let difference = expected

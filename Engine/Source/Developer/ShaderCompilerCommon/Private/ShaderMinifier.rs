@@ -251,3 +251,112 @@ impl<'a> FShaderDefinitions<'a> {
         selected.ok_or_else(|| format!("No complete standalone definition for {entry}"))
     }
 }
+
+/// Append a declaration group bounded by two independent top-level symbols.
+fn group(out: &mut Vec<u8>, source: &str, start: &str, end: &str) -> Result<(), String> {
+    let first = source
+        .find(start)
+        .ok_or_else(|| format!("No declaration {start}"))?;
+    let block = &source[first..];
+    let stop = block
+        .find(end)
+        .ok_or_else(|| format!("Missing boundary {end} after {start}"))?;
+    out.extend_from_slice(&block.as_bytes()[..stop]);
+    out.push(b'\n');
+    Ok(())
+}
+
+/// Retain the original masked entry and reachable SDR, HDR and color conversion definitions.
+pub fn masked_element(
+    source: &[u8],
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<u8>, String> {
+    let source = std::str::from_utf8(source).map_err(|e| format!("Masked shader text: {e}"))?;
+    let mut out = Vec::new();
+    let common = read("/Engine/Private/Common.ush").map_err(|e| format!("Color output: {e}"))?;
+    let output = common
+        .lines()
+        .find(|s| s.trim_start().starts_with("#define RETURN_COLOR("))
+        .ok_or("Missing output macro")?;
+    out.extend_from_slice(output.as_bytes());
+    out.push(b'\n');
+    let aces =
+        read("/Engine/Private/ACES/ACESCommon.ush").map_err(|e| format!("ACES constants: {e}"))?;
+    group(
+        &mut out,
+        &aces,
+        "#define WhiteStandard",
+        "static const float3x3 D60_2_D65_CAT",
+    )
+    .map_err(|e| format!("Color transforms: {e}"))?;
+    let tone =
+        read("/Engine/Private/TonemapCommon.ush").map_err(|e| format!("Output gamut: {e}"))?;
+    for line in tone
+        .lines()
+        .filter(|l| l.starts_with("#define TONEMAPPER_GAMUT_"))
+    {
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+    group(
+        &mut out,
+        &tone,
+        "WhiteStandard GetWhiteStandard(",
+        "float3x3 RGBtoXYZMatrix(",
+    )
+    .map_err(|e| format!("Gamut tables: {e}"))?;
+    group(
+        &mut out,
+        &tone,
+        "float3x3 sRGBToOutputGamutMatrix(",
+        "static const int UE_ACES_EOTF",
+    )
+    .map_err(|e| format!("Gamut conversion: {e}"))?;
+    let gamma = read("/Engine/Private/GammaCorrectionCommon.ush")
+        .map_err(|e| format!("Gamma functions: {e}"))?;
+    let start = gamma
+        .find("half3 LinearToSrgbBranchless(")
+        .ok_or("Missing sRGB conversion")?;
+    let end = gamma[start..]
+        .find("half3 ApplyGammaCorrection(")
+        .ok_or("Missing gamma correction")?
+        + start;
+    let close = gamma[end..].find('}').ok_or("Unclosed gamma function")? + end;
+    out.extend_from_slice(&gamma.as_bytes()[start..=close]);
+    out.push(b'\n');
+    for line in gamma
+        .lines()
+        .filter(|s| s.starts_with("static const float UE_"))
+    {
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+    for entry in ["LinearToST2084Normalized", "LinearToST2084"] {
+        out.extend_from_slice(
+            standalone_entry(gamma.as_bytes(), entry)
+                .map_err(|e| format!("PQ conversion {entry}: {e}"))?,
+        );
+        out.push(b'\n');
+    }
+    let color =
+        read("/Engine/Private/ColorUtils.ush").map_err(|e| format!("Color channels: {e}"))?;
+    group(
+        &mut out,
+        &color,
+        "void ReplicateChannel(",
+        "float3 YuvToRgb(",
+    )
+    .map_err(|e| format!("Replication: {e}"))?;
+    for (first, last) in [
+        (
+            "Texture2D InTexture;",
+            "float3 SimpleElementFrameBufferBlendOp(",
+        ),
+        ("float4 SimpleElementEncodeFor32BPPHDR(", "void Main("),
+        ("half Gamma;", "void GammaMain("),
+        ("float ClipRef;", "float SmoothWidth;"),
+    ] {
+        group(&mut out, source, first, last).map_err(|e| format!("Masked stage: {e}"))?;
+    }
+    Ok(out)
+}

@@ -124,6 +124,7 @@ pub struct FRHIMeshTexture {
 
 /// A contiguous range of triangle indices and its optional base color texture.
 pub struct FRHIMeshSection {
+    pub opacity_mask: Option<f32>,
     pub first: u32,
     pub count: u32,
     pub texture: Option<std::sync::Arc<FRHIMeshTexture>>,
@@ -135,6 +136,14 @@ pub struct FRHIMeshDepth {
     pub vertices: std::sync::Arc<[FSimpleElementVertex]>,
     pub indices: std::sync::Arc<[u32]>,
     pub transform: [[f32; 4]; 4],
+}
+
+/// Mutable geometry shared by scene proxies before freezing the frame for submission.
+#[derive(Default)]
+pub struct FRHIMeshBatch {
+    pub vertices: Vec<FSimpleElementVertex>,
+    pub indices: Vec<u32>,
+    pub sections: Vec<FRHIMeshSection>,
 }
 
 /// A posed indexed surface with its own projection and unobscured window regions.

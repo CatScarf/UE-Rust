@@ -49,12 +49,7 @@ pub(super) struct FSectionVisibility {
     projected: Vec<FProjectedVertex>,
 }
 
-#[derive(Default)]
-pub(super) struct FVisibleMesh {
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u32>,
-    pub sections: Vec<FRHIMeshSection>,
-}
+pub(super) use rhi::FRHIMeshBatch as FVisibleMesh;
 
 impl FSectionVisibility {
     /// Cache clip codes and spatial opacity once per section vertex.
@@ -122,6 +117,7 @@ impl FSectionVisibility {
         }
         if start < mesh.indices.len() {
             mesh.sections.push(FRHIMeshSection {
+                opacity_mask: None,
                 first: u32::try_from(start).map_err(|e| format!("Visible section offset: {e}"))?,
                 count: u32::try_from(mesh.indices.len() - start)
                     .map_err(|e| format!("Visible section count: {e}"))?,

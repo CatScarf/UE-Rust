@@ -43,6 +43,7 @@ struct FResidentSection {
 pub(super) struct FMeshPreview {
     root: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
+    masked: Option<ID3D12PipelineState>,
     depth_only: ID3D12PipelineState,
     occluders: Option<FSimpleElementBuffers>,
     white: Option<(FD3D12Texture, ID3D12DescriptorHeap)>,
@@ -56,11 +57,16 @@ pub(super) struct FMeshPreview {
 
 impl FMeshPreview {
     /// Bind native SimpleElement stages with a writable reversed depth attachment.
-    pub(super) fn new(device: &ID3D12Device, vertex: &[u8], pixel: &[u8]) -> Result<Self, String> {
+    pub(super) fn new(
+        device: &ID3D12Device,
+        vertex: &[u8],
+        pixel: &[u8],
+        masked: Option<&[u8]>,
+    ) -> Result<Self, String> {
         let root = FSimpleElementBuffers::sampled_signature(device, true, true)
             .map_err(|e| format!("Mesh signature: {e}"))?;
         let elements = FSimpleElementBuffers::layout();
-        let create = |mask| {
+        let create = |mask, pixel: &[u8]| {
             FD3D12DynamicRHI::graphics_pipeline(device, &root, vertex, pixel, |desc| {
                 desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
                     pInputElementDescs: elements.as_ptr(),
@@ -74,11 +80,15 @@ impl FMeshPreview {
                 desc.BlendState.RenderTarget[0].RenderTargetWriteMask = mask;
             })
         };
-        let depth_only = create(0).map_err(|e| format!("Mesh depth pipeline: {e}"))?;
-        let pipeline = create(7).map_err(|e| format!("Mesh preview pipeline: {e}"))?;
+        let depth_only = create(0, pixel).map_err(|e| format!("Mesh depth pipeline: {e}"))?;
+        let pipeline = create(7, pixel).map_err(|e| format!("Mesh preview pipeline: {e}"))?;
         Ok(Self {
-            root,
+            root: root.clone(),
             pipeline,
+            masked: masked
+                .map(|ps| create(7, ps))
+                .transpose()
+                .map_err(|e| format!("Masked element PSO: {e}"))?,
             depth_only,
             occluders: None,
             white: None,
@@ -174,6 +184,12 @@ impl FMeshPreview {
                 .any(|n| !n.is_finite())
         {
             return Err("Invalid skeletal preview geometry".into());
+        }
+        if frame.sections.iter().any(|s| {
+            s.opacity_mask
+                .is_some_and(|v| !v.is_finite() || self.masked.is_none())
+        }) {
+            return Err("Missing masked shader or invalid clip reference".into());
         }
         Self::validate_sections(&frame).map_err(|e| format!("Mesh sections: {e}"))?;
         let replacement = if self.frame.as_ref().is_some_and(|old| {
@@ -332,6 +348,18 @@ impl FMeshPreview {
                         1,
                         heap.GetGPUDescriptorHandleForHeapStart(),
                     );
+                    if let (Some(reference), Some(masked)) = (section.opacity_mask, &self.masked) {
+                        let mut constants = [0_f32; 20];
+                        constants[7] = 1.;
+                        constants[8] = 1.;
+                        constants[9] = 1.;
+                        constants[13] = reference;
+                        list.SetPipelineState(masked);
+                        list.SetGraphicsRoot32BitConstants(2, 20, constants.as_ptr().cast(), 0);
+                    } else {
+                        list.SetPipelineState(&self.pipeline);
+                        list.SetGraphicsRoot32BitConstants(2, 20, weights.as_ptr().cast(), 0);
+                    }
                     mesh.draw_section(list, section.first, section.count)
                 }
             }

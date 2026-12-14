@@ -249,6 +249,16 @@ pub(super) fn compile(
             shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
                 .map_err(|e| format!("Prepare simple element vertex shader: {e}"))?
         }
+        "ps_6_0" if shader.source == FGlobalShader::simple_element_masked().source => {
+            args.push("-DPIXELSHADER=1");
+            linked = shader_compiler_common::minifier::masked_element(&source, |name| {
+                let path =
+                    source_file(&mount, name).map_err(|e| format!("Resolve shader {name}: {e}"))?;
+                fs::read_to_string(&path).map_err(|e| format!("Shader {}: {e}", path.display()))
+            })
+            .map_err(|e| format!("Masked element dependencies: {e}"))?;
+            linked.as_slice()
+        }
         "ps_6_0"
             if shader.source == FGlobalShader::simple_element_hit_proxy().source
                 || shader.source == FGlobalShader::simple_element_color_mask().source =>

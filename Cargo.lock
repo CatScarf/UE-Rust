@@ -32,6 +32,7 @@ dependencies = [
  "d3d12-rhi",
  "enhanced-input",
  "input-core",
+ "niagara",
  "render-core",
  "renderer",
  "slate-core",
@@ -475,6 +476,16 @@ dependencies = [
 name = "navigation-system"
 version = "0.1.0"
 dependencies = [
+ "ue-core",
+ "ue-engine",
+]
+
+[[package]]
+name = "niagara"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "rhi",
  "ue-core",
  "ue-engine",
 ]

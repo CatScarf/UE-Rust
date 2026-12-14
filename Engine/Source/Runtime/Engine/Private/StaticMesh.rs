@@ -24,23 +24,33 @@ enum Geometry {
 impl Geometry {
     /// Decode the single local source model supported by the mesh inspector.
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
-        let buffers = core_uobject::editor_bulk::FEditorBulkData::local_payloads(bytes, package)
-            .map_err(|e| format!("Source lookup failed: {e}"))?;
-        let [buffer] = buffers.as_slice() else {
-            return Err(format!(
-                "Expected one source payload, got {}",
-                buffers.len()
-            ));
-        };
-        let raw = buffer
-            .decompress(256 << 20)
-            .map_err(|e| format!("Source decompression failed: {e}"))?;
-        let slots = FStaticMaterial::read(bytes, package)
-            .map_err(|e| format!("Material bindings failed: {e}"))?;
-        FMeshDescription::read(&raw, package.summary.fortnite_main)
-            .map(|mesh| Self::Source(mesh, slots))
-            .map_err(|e| format!("MeshDescription failed: {e}"))
+        load_source_model(bytes, package)
+            .map(|(mesh, slots)| Self::Source(mesh, slots))
+            .map_err(|e| format!("Static mesh source: {e}"))
     }
+}
+
+/// Decode local editor bulk data and its associated static material slots.
+pub fn load_source_model(
+    bytes: &[u8],
+    package: &core_uobject::package::FPackage,
+) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
+    let buffers = core_uobject::editor_bulk::FEditorBulkData::local_payloads(bytes, package)
+        .map_err(|e| format!("Source lookup failed: {e}"))?;
+    let [buffer] = buffers.as_slice() else {
+        return Err(format!(
+            "Expected one source payload, got {}",
+            buffers.len()
+        ));
+    };
+    let raw = buffer
+        .decompress(256 << 20)
+        .map_err(|e| format!("Source decompression failed: {e}"))?;
+    let slots = FStaticMaterial::read(bytes, package)
+        .map_err(|e| format!("Material bindings failed: {e}"))?;
+    FMeshDescription::read(&raw, package.summary.fortnite_main)
+        .map(|mesh| (mesh, slots))
+        .map_err(|e| format!("MeshDescription failed: {e}"))
 }
 
 /// Indexed positions shared by solid identification and wireframe passes.

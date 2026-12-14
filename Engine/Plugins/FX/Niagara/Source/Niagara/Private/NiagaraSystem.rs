@@ -1,0 +1,138 @@
+use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
+use ue_core::archive::FArchive;
+
+#[path = "NiagaraEmitter.rs"]
+mod emitter;
+#[path = "NiagaraRendererMeshes.rs"]
+mod meshes;
+#[path = "NiagaraParameterStore.rs"]
+mod parameters;
+pub use meshes::FNiagaraRendererMeshes;
+#[path = "NiagaraSystemInstance.rs"]
+mod instance;
+pub use emitter::{FMeshRenderer, FVersionedNiagaraEmitterData};
+pub use instance::{FMeshParticle, FNiagaraSystemInstance};
+
+pub struct UNiagaraSystem {
+    pub emitters: Vec<FVersionedNiagaraEmitterData>,
+}
+
+/// Resolve a mandatory serialized field.
+fn field<'f, 'a>(fields: &'f [Tag<'a>], key: &str) -> Result<&'f Tag<'a>, String> {
+    fields
+        .iter()
+        .find(|t| t.name == key)
+        .ok_or_else(|| format!("Missing Niagara field {key}"))
+}
+
+/// Decode one nested struct using the package's property tag version.
+fn nested<'a>(pkg: &FPackage, fields: &[Tag<'a>], key: &str) -> Result<Vec<Tag<'a>>, String> {
+    let t = field(fields, key).map_err(|e| format!("Struct: {e}"))?;
+    Tag::fields(&mut FArchive::new(t.data), &pkg.names, pkg.summary.ue5)
+        .map_err(|e| format!("Struct {key}: {e}"))
+}
+
+/// Decode a typed array of tagged editor structs.
+fn rows<'a>(
+    pkg: &FPackage,
+    fields: &[Tag<'a>],
+    key: &str,
+    ty: &str,
+) -> Result<Vec<Vec<Tag<'a>>>, String> {
+    field(fields, key)
+        .map_err(|e| format!("Array: {e}"))?
+        .structures(&pkg.names, pkg.summary.ue5, ty)
+        .map_err(|e| format!("Array {key}: {e}"))
+}
+
+/// Read a reflected object reference.
+fn reference(fields: &[Tag<'_>], key: &str) -> Result<i32, String> {
+    field(fields, key)
+        .map_err(|e| format!("Reference: {e}"))?
+        .object_index()
+        .map_err(|e| format!("Reference {key}: {e}"))
+}
+
+/// Read a package-scoped name including its serialized instance suffix.
+fn name(pkg: &FPackage, fields: &[Tag<'_>], key: &str) -> Result<String, String> {
+    let t = field(fields, key).map_err(|e| format!("Name: {e}"))?;
+    pkg.names
+        .resolve(&mut FArchive::new(t.data))
+        .map_err(|e| format!("Name {key}: {e}"))
+}
+
+/// Read the four words of a Niagara asset version identifier.
+fn guid(fields: &[Tag<'_>], key: &str) -> Result<[u32; 4], String> {
+    let t = field(fields, key).map_err(|e| format!("Version: {e}"))?;
+    FArchive::new(t.data)
+        .guid()
+        .map_err(|e| format!("Version {key}: {e}"))
+}
+
+struct FSystemAsset<'a> {
+    bytes: &'a [u8],
+    package: FPackage,
+}
+
+impl<'a> FSystemAsset<'a> {
+    /// Follow a positive object index after checking its native class.
+    fn export(&self, id: i32, ty: &str) -> Result<Vec<Tag<'a>>, String> {
+        let row = usize::try_from(id)
+            .ok()
+            .and_then(|v| v.checked_sub(1))
+            .and_then(|i| self.package.exports.get(i))
+            .ok_or_else(|| format!("Invalid {ty} export {id}"))?;
+        let class = self
+            .package
+            .object(row.class)
+            .map_err(|e| format!("Export {id} class: {e}"))?;
+        if class != ty {
+            return Err(format!("Expected {ty}, got {class}"));
+        }
+        Tag::read(self.bytes, &self.package, row).map_err(|e| format!("{ty} {}: {e}", row.name))
+    }
+}
+
+impl UNiagaraSystem {
+    /// Load enabled standard emitter instances from an uncooked UE package.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let package = FPackage::read(bytes).map_err(|e| format!("Niagara package: {e}"))?;
+        let asset = FSystemAsset { bytes, package };
+        let pkg = &asset.package;
+        let i = pkg
+            .exports
+            .iter()
+            .position(|e| e.asset && pkg.object(e.class) == Ok("NiagaraSystem"))
+            .ok_or("No Niagara system asset")?;
+        let fields = asset
+            .export(
+                i32::try_from(i + 1).map_err(|e| format!("Asset index: {e}"))?,
+                "NiagaraSystem",
+            )
+            .map_err(|e| format!("Load system: {e}"))?;
+        let mut emitters = Vec::new();
+        for h in rows(pkg, &fields, "EmitterHandles", "NiagaraEmitterHandle")
+            .map_err(|e| format!("System handles: {e}"))?
+        {
+            if field(&h, "bIsEnabled")
+                .map_err(|e| format!("Emitter state: {e}"))?
+                .flags
+                & 16
+                == 0
+            {
+                continue;
+            }
+            let mode = name(pkg, &h, "EmitterMode").map_err(|e| format!("Emitter mode: {e}"))?;
+            if !mode.ends_with("::Standard") {
+                return Err(format!("Unsupported mode {mode}"));
+            }
+            let label = name(pkg, &h, "Name").map_err(|e| format!("Emitter label: {e}"))?;
+            emitters.push(
+                asset
+                    .emitter(&h, &label)
+                    .map_err(|e| format!("Emitter {label}: {e}"))?,
+            );
+        }
+        Ok(Self { emitters })
+    }
+}

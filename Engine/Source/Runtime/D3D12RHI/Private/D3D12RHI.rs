@@ -191,7 +191,14 @@ impl FD3D12DynamicRHI {
             .color_mask
             .as_deref()
             .zip(shaders.hit_proxy.as_ref())
-            .map(|(pixel, stages)| mesh_preview::FMeshPreview::new(&device, &stages[0], pixel))
+            .map(|(pixel, stages)| {
+                mesh_preview::FMeshPreview::new(
+                    &device,
+                    &stages[0],
+                    pixel,
+                    shaders.masked.as_deref(),
+                )
+            })
             .transpose()
             .map_err(|e| format!("Skeletal preview pipeline: {e}"))?;
         let preview = shaders

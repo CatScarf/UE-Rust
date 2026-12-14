@@ -205,6 +205,45 @@ impl FMaterialVertexColors {
         self.images.iter().map(|image| image.package.as_str())
     }
 
+    /// Bake periodic mesh UV expressions and coverage using a shared texel-center grid.
+    pub fn mesh_texture(&self, mask: Option<&Self>) -> Result<super::FMaterialTexture, String> {
+        let mut width = 1;
+        let mut height = 1;
+        for image in self
+            .images
+            .iter()
+            .chain(mask.into_iter().flat_map(|m| m.images.iter()))
+        {
+            width = width.max(image.width);
+            height = height.max(image.height);
+        }
+        let count = width
+            .checked_mul(height)
+            .filter(|n| *n <= 1 << 26)
+            .ok_or("Mesh texture dimensions overflow")?;
+        let mut pixels = Vec::with_capacity(count);
+        for y in 0..height {
+            let coords = (0..width).map(|x| {
+                [
+                    (x as f32 + 0.5) / width as f32,
+                    (y as f32 + 0.5) / height as f32,
+                ]
+            });
+            let rgb = self
+                .sample(coords.clone())
+                .map_err(|e| format!("Color row {y}: {e}"))?;
+            let coverage = mask
+                .map(|m| m.sample(coords))
+                .transpose()
+                .map_err(|e| format!("Mask row {y}: {e}"))?;
+            for (i, [r, g, b]) in rgb.into_iter().enumerate() {
+                let a = coverage.as_ref().map_or(1., |row| row[i][0]);
+                pixels.push(ue_core::color::FLinearColor([r, g, b, a]).to_bgra());
+            }
+        }
+        Self::compress(width, height, &pixels).map_err(|e| format!("Mesh color mip chain: {e}"))
+    }
+
     /// Resolve aligned, periodic UV inputs into a hardware texture at source resolution.
     pub fn base_color_texture(&self) -> Result<Option<super::FMaterialTexture>, String> {
         let Some(first) = self.images.first() else {
@@ -249,11 +288,22 @@ impl FMaterialVertexColors {
             Ok::<_, String>(())
         })
         .map_err(|e| format!("Evaluate color texture: {e}"))?;
+        Self::compress(width, height, &pixels)
+            .map(Some)
+            .map_err(|e| format!("Aligned mips: {e}"))
+    }
+
+    /// Generate all RGBA levels from the evaluated BGRA material grid.
+    fn compress(
+        width: usize,
+        height: usize,
+        pixels: &[[u8; 4]],
+    ) -> Result<super::FMaterialTexture, String> {
         let mut mips = Vec::new();
         texture_compressor::FTextureCompressorModule::generate_mip_chain(
             width,
             height,
-            &pixels,
+            pixels,
             true,
             |_, _, level| {
                 let mut bytes = Vec::with_capacity(level.len() * 4);
@@ -264,11 +314,11 @@ impl FMaterialVertexColors {
             },
         )
         .map_err(|e| format!("Material color mips: {e}"))?;
-        Ok(Some(super::FMaterialTexture {
+        Ok(super::FMaterialTexture {
             extent: [width as u32, height as u32],
             srgb: true,
             mips,
-        }))
+        })
     }
 
     /// Sample a disjoint span of source texel centers into the compressor's BGRA layout.

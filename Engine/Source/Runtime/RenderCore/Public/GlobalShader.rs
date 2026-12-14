@@ -132,6 +132,25 @@ impl FGlobalShader {
         }
     }
 
+    /// Compile masked SimpleElement draws with one forward color attachment.
+    pub fn simple_element_masked() -> Self {
+        Self {
+            source: "/Engine/Private/SimpleElementPixelShader.usf",
+            entry: "GammaMaskedMain",
+            profile: "ps_6_0",
+            defines: &[
+                "-DFEATURE_LEVEL=6",
+                "-DFEATURE_LEVEL_SM4=4",
+                "-DFEATURE_LEVEL_ES3_1=3",
+                "-DFORWARD_SHADING=1",
+                "-DMaterialFloat4=float4",
+                "-DBRANCH=[branch]",
+                "-DUSE_709=0",
+                "-Zpr",
+            ],
+        }
+    }
+
     /// Copy bounded two-dimensional regions between typed SRV and UAV textures.
     pub fn copy_texture_2d() -> Self {
         Self {

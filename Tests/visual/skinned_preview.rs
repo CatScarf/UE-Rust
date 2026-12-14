@@ -37,6 +37,7 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
         .map(|(i, value)| {
             let pixel = [value, value, value, 255];
             rhi::FRHIMeshSection {
+                opacity_mask: None,
                 first: [0, 3, 6][i],
                 count: if i == 2 { 6 } else { 3 },
                 texture: Some(std::sync::Arc::new(rhi::FRHIMeshTexture {
@@ -67,6 +68,7 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
                 sections[..2]
                     .iter()
                     .map(|s| rhi::FRHIMeshSection {
+                        opacity_mask: s.opacity_mask,
                         first: s.first,
                         count: s.count,
                         texture: s.texture.clone(),

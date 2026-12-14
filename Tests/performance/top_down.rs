@@ -15,6 +15,8 @@ pub fn run(world: &UWorld, player: &mut FLocalPlayer<'_>) -> Result<(), String> 
     let mut view = FSceneView::orbit(bounds, 0., 0., 1.);
     let mut clicks = 0;
     let mut held = 0;
+    let mut live_frames = 0;
+    let mut age = None;
     let mut start = player.movement_state().0.position;
     let mut goal = None;
     let mut elapsed = std::time::Duration::ZERO;
@@ -52,6 +54,25 @@ pub fn run(world: &UWorld, player: &mut FLocalPlayer<'_>) -> Result<(), String> 
                 return Err("Click and effect locations diverged".into());
             }
         }
+        for particle in player.effects.particles() {
+            if particle.count != 1
+                || Some(particle.transform.translation) != goal
+                || age.is_some_and(|old| old >= particle.normalized_age)
+            {
+                return Err(format!(
+                    "Invalid burst {} at {:?}",
+                    particle.mesh, particle.transform.translation
+                ));
+            }
+            if live_frames == 0 {
+                eprintln!(
+                    "TopDown Niagara mesh={} count={}",
+                    particle.mesh, particle.count
+                )
+            }
+            live_frames += 1;
+            age = Some(particle.normalized_age);
+        }
         let (movement, _, calls) = player.movement_state();
         if frame == 99 {
             let target = goal.ok_or("No click destination")?;
@@ -72,6 +93,10 @@ pub fn run(world: &UWorld, player: &mut FLocalPlayer<'_>) -> Result<(), String> 
         "TopDown clicks={clicks} held={held} tick={:?}",
         elapsed / 180
     );
+    eprintln!("TopDown live frames={live_frames}");
+    if live_frames != 42 || player.effects.component_count() != 0 {
+        return Err(format!("Burst lifetime {live_frames} frames"));
+    }
     if clicks != 1 || held == 0 {
         return Err("Short click or sustained follow failed".into());
     }

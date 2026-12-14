@@ -361,8 +361,21 @@ impl FSkeletalMeshSceneProxy {
         view: &FSceneView,
         near: f32,
     ) -> Result<Option<FRHIMeshPreview>, String> {
+        self.draw_with_geometry(animation, world, view, near, |_| Ok(()))
+            .map_err(|e| format!("Pose draw: {e}"))
+    }
+
+    /// Gather attached renderers before converting the shared stream into immutable RHI buffers.
+    pub fn draw_with_geometry(
+        &mut self,
+        animation: &FCharacterAnimation<'_>,
+        world: &UWorld,
+        view: &FSceneView,
+        near: f32,
+        extra: impl FnOnce(&mut rhi::FRHIMeshBatch) -> Result<(), String>,
+    ) -> Result<Option<FRHIMeshPreview>, String> {
         let r = view.rect;
-        if self.surfaces.is_empty() || view.parallel || r.width() <= 0 || r.height() <= 0 {
+        if view.parallel || r.width() <= 0 || r.height() <= 0 {
             return Ok(None);
         }
         if near <= 0. || !near.is_finite() {
@@ -386,6 +399,7 @@ impl FSkeletalMeshSceneProxy {
                 .append(mesh, view, lens, &lighting, &frustum, &mut draw)
                 .map_err(|e| format!("Pose stream: {e}"))?;
         }
+        extra(&mut draw).map_err(|e| format!("Attached geometry: {e}"))?;
         if draw.indices.is_empty() {
             return Ok(None);
         }

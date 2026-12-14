@@ -28,6 +28,7 @@ members = [
     "Engine/Source/Developer/ToolWidgets",
     "Engine/Source/Editor/MaterialEditor",
     "Engine/Source/Editor/TextureEditor",
+    "Engine/Source/Editor/EditorWidgets",
     "Engine/Source/Editor/Persona",
     "Engine/Source/Editor/SkeletonEditor",
     "Engine/Source/Editor/UnrealEd",

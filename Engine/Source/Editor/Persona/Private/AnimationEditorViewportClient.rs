@@ -1,3 +1,6 @@
+#[path = "SAnimNotifyPanel.rs"]
+mod notify;
+pub use notify::SAnimNotifyPanel;
 use slate_core::{Point, Rect, style::FStyleColors as Style};
 use ue_core::transform::FTransform;
 use ue_engine::reference_skeleton::FReferenceSkeleton;

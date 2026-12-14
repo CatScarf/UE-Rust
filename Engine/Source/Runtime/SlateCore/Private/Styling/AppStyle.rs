@@ -16,6 +16,78 @@ impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
             (
+                "Animation.Pause",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsPause.svg",
+                20,
+            ),
+            (
+                "Animation.Forward",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsPlayForward.svg",
+                20,
+            ),
+            (
+                "Animation.Backward",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsPlayReverse.svg",
+                20,
+            ),
+            (
+                "Animation.Backward_Step",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsToPrevious.svg",
+                20,
+            ),
+            (
+                "Animation.Forward_Step",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsToNext.svg",
+                20,
+            ),
+            (
+                "Animation.Backward_End",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsToFront.svg",
+                20,
+            ),
+            (
+                "Animation.Forward_End",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsToEnd.svg",
+                20,
+            ),
+            (
+                "Animation.Loop.Enabled",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsLooping.svg",
+                20,
+            ),
+            (
+                "Animation.Loop.Disabled",
+                "Editor/Slate/Sequencer/PlaybackControls/PlayControlsNoLooping.svg",
+                20,
+            ),
+            (
+                "Icons.ArrowLeft",
+                "Slate/Starship/Common/arrow-left.svg",
+                16,
+            ),
+            (
+                "Icons.ArrowRight",
+                "Slate/Starship/Common/arrow-right.svg",
+                16,
+            ),
+            ("Icons.ArrowUp", "Slate/Starship/Common/arrow-up.svg", 16),
+            (
+                "Icons.ArrowDown",
+                "Slate/Starship/Common/arrow-down.svg",
+                16,
+            ),
+            ("Icons.Minus", "Slate/Starship/Common/minus.svg", 16),
+            (
+                "Sequencer.KeyDiamond",
+                "Editor/Slate/Sequencer/KeyDiamond.png",
+                12,
+            ),
+            (
+                "SkeletonTree.Bone",
+                "Editor/Slate/Starship/Animation/Bone.svg",
+                16,
+            ),
+            (
                 "StatusBar.DrawerShadow",
                 "Slate/Starship/StatusBar/drawer-shadow-bottom.png",
                 64,

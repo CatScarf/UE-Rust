@@ -1,5 +1,8 @@
 use core_uobject::package::FPackage;
+use editor_widgets::{EPlaybackMode, STransportControl};
 use persona::FAnimationViewportClient;
+#[path = "SkeletonEditorCommands.rs"]
+mod commands;
 use slate::{SCanvas, SScrollBar};
 use slate_core::{FText, Rect, font::FSlateFontInfo as Font, layout::FMargin};
 use std::path::{Path, PathBuf};
@@ -24,8 +27,11 @@ pub enum EPersonaAction {
     Branch(usize),
     Pose(i32),
     Play,
+    Reverse,
+    Loop,
     Scrub(u8),
     Timeline,
+    Marker(usize),
     BlendInput,
     Surface,
     ToggleMesh,
@@ -96,7 +102,8 @@ impl FPreviewAnimation {
 struct FSequencePreview {
     instance: FPreviewAnimation,
     frame: f64,
-    playing: bool,
+    mode: EPlaybackMode,
+    looping: bool,
     last: Option<std::time::Instant>,
     dirty: bool,
 }
@@ -104,7 +111,7 @@ struct FSequencePreview {
 impl FSequencePreview {
     /// Pause at a source frame and schedule evaluation only when the sample changes.
     fn seek(&mut self, frame: f64) {
-        self.playing = false;
+        self.mode = EPlaybackMode::Stopped;
         self.last = None;
         self.dirty |= self.frame != frame;
         self.frame = frame;
@@ -129,6 +136,8 @@ struct FRegions {
     controls: Rect,
     view: Rect,
     pose: Rect,
+    transport: Rect,
+    markers: Rect,
     tree: Rect,
     grid: Rect,
     selection: Rect,
@@ -137,18 +146,32 @@ struct FRegions {
 
 impl FRegions {
     /// Partition the allotted Details area into a preview, hierarchy and transform inspector.
-    fn arrange(r: Rect, blend: bool) -> Self {
+    fn arrange(r: Rect, blend: bool, sequence: Option<&FSequencePreview>) -> Self {
         let row = |y: i32, h: i32| Rect::new(r.min.x, y, r.max.x, (y + h).min(r.max.y));
         let title = row(r.min.y, 24);
         let controls = row(title.max.y, 24);
         let bottom = (r.max.y - 4 * 22).max(controls.max.y);
-        let space = (bottom - controls.max.y - 24).max(0);
+        let height = if sequence.is_some() {
+            STransportControl::desired_height()
+        } else {
+            0
+        };
+        let remaining = (bottom - controls.max.y - 24 - height).max(0);
+        let tracks = match sequence.map(|s| &s.instance) {
+            Some(FPreviewAnimation::Clip(clip)) => {
+                persona::SAnimNotifyPanel::height(&clip.sequence, remaining / 2)
+            }
+            _ => 0,
+        };
+        let space = remaining - tracks;
         let view = row(controls.max.y, (space / 2).min(r.width().max(0)));
         let pose = row(view.max.y, 24);
+        let markers = row(pose.max.y, tracks);
+        let transport = row(markers.max.y, height);
         let grid = row(
-            pose.max.y,
+            transport.max.y,
             if blend {
-                (bottom - pose.max.y).max(0) / 2
+                (bottom - transport.max.y).max(0) / 2
             } else {
                 0
             },
@@ -161,6 +184,8 @@ impl FRegions {
             controls,
             view,
             pose,
+            transport,
+            markers,
             grid,
             tree,
             selection,
@@ -285,7 +310,8 @@ impl FSkeletonEditor {
                 sequence = Some(FSequencePreview {
                     instance: FPreviewAnimation::Blend(Box::new(instance)),
                     frame: 0.,
-                    playing: false,
+                    mode: EPlaybackMode::Stopped,
+                    looping: true,
                     last: None,
                     dirty: false,
                 });
@@ -319,7 +345,8 @@ impl FSkeletonEditor {
                 sequence = Some(FSequencePreview {
                     instance: FPreviewAnimation::Clip(Box::new(instance)),
                     frame: 0.,
-                    playing: false,
+                    mode: EPlaybackMode::Stopped,
+                    looping: true,
                     last: None,
                     dirty: false,
                 });
@@ -473,10 +500,28 @@ impl FSkeletonEditor {
                 }
             }
             EPersonaAction::Branch(i) => self.tree.toggle(i),
-            EPersonaAction::Play => {
+            EPersonaAction::Play | EPersonaAction::Reverse => {
                 if let Some(s) = &mut self.sequence {
-                    s.playing = !s.playing;
-                    s.last = None
+                    s.play(if action == EPersonaAction::Reverse {
+                        EPlaybackMode::PlayingReverse
+                    } else {
+                        EPlaybackMode::PlayingForward
+                    });
+                }
+            }
+            EPersonaAction::Marker(index) => {
+                if let Some(s) = &mut self.sequence
+                    && let FPreviewAnimation::Clip(clip) = &s.instance
+                    && let Some(marker) = clip.sequence.marker_data.markers.get(index)
+                {
+                    let frame =
+                        marker.time / clip.sequence.length * clip.sequence.last_frame as f64;
+                    s.seek(frame)
+                }
+            }
+            EPersonaAction::Loop => {
+                if let Some(s) = &mut self.sequence {
+                    s.looping = !s.looping
                 }
             }
             EPersonaAction::Scrub(percent) => {
@@ -489,8 +534,7 @@ impl FSkeletonEditor {
             }
             EPersonaAction::Pose(n) => {
                 if let Some(s) = &mut self.sequence {
-                    let count = (s.instance.last_frame() + 1) as f64;
-                    s.seek((s.frame.round() + f64::from(n)).rem_euclid(count));
+                    s.step(n);
                     return;
                 }
                 self.pose =
@@ -508,15 +552,11 @@ impl FSkeletonEditor {
         let Some(s) = &mut self.sequence else {
             return Ok(false);
         };
-        let active = s.playing && focused;
+        let active = s.mode != EPlaybackMode::Stopped && focused;
         if active {
             if let Some(previous) = s.last.replace(now) {
                 let delta = now.saturating_duration_since(previous).as_secs_f64();
-                let end = s.instance.last_frame() as f64;
-                if delta > 0. && end > 0. {
-                    s.frame = (s.frame + s.instance.advance(delta)).rem_euclid(end);
-                    s.dirty = true;
-                }
+                s.advance(delta);
             }
         } else {
             s.last = None
@@ -540,7 +580,7 @@ impl FSkeletonEditor {
             }
             s.dirty = false;
         }
-        Ok(active)
+        Ok(active && s.mode != EPlaybackMode::Stopped)
     }
 
     /// Relinquish selection tracking when the hierarchy is scrolled manually.
@@ -565,7 +605,7 @@ impl FSkeletonEditor {
             return;
         };
         let input = SBlendSpaceGridWidget::input(blend, rect, point);
-        match blend.set_input(input, !sequence.playing) {
+        match blend.set_input(input, sequence.mode == EPlaybackMode::Stopped) {
             Ok(()) => sequence.dirty = true,
             Err(error) => tracing::warn!(%error,"Invalid animation blend input"),
         }
@@ -574,7 +614,7 @@ impl FSkeletonEditor {
     /// Supply identical scroll geometry to painting and event routing.
     pub fn scrollbar(&self, r: Rect, offset: i32) -> SScrollBar {
         self.tree.scrollbar(
-            FRegions::arrange(r, self.blend_space().is_some()).tree,
+            FRegions::arrange(r, self.blend_space().is_some(), self.sequence.as_ref()).tree,
             offset,
         )
     }
@@ -610,7 +650,7 @@ impl FSkeletonEditor {
         let mut clip = r;
         clip.clip(saved);
         ui.draw.set_clip(clip);
-        let layout = FRegions::arrange(r, self.blend_space().is_some());
+        let layout = FRegions::arrange(r, self.blend_space().is_some(), self.sequence.as_ref());
         ui.draw.fill(r, slate::PANEL);
         let title = FText::by_key(
             "SkeletonTreeSummoner",
@@ -627,26 +667,12 @@ impl FSkeletonEditor {
             Font::NORMAL,
             slate::FG,
         );
-        let controls = [
-            ("←", EPersonaAction::Orbit(-15, 0)),
-            ("→", EPersonaAction::Orbit(15, 0)),
-            ("↑", EPersonaAction::Orbit(0, 15)),
-            ("↓", EPersonaAction::Orbit(0, -15)),
-            ("−", EPersonaAction::Zoom(-1)),
-            ("+", EPersonaAction::Zoom(1)),
-            ("↺", EPersonaAction::Reset),
-            ("◇", EPersonaAction::ToggleMesh),
-        ];
-        let controls = &controls[..controls.len() - usize::from(self.mesh.is_none())];
-        for (i, (label, op)) in controls.iter().enumerate() {
-            let x = |n: usize| r.min.x + r.width() * n as i32 / controls.len() as i32;
-            ui.button(
-                Rect::new(x(i), layout.controls.min.y, x(i + 1), layout.controls.max.y),
-                label,
-                action(*op),
-                *op == EPersonaAction::ToggleMesh && self.mesh.as_ref().is_some_and(|m| m.enabled),
-            );
-        }
+        commands::viewport(
+            ui,
+            layout.controls,
+            self.mesh.as_ref().map(|m| m.enabled),
+            action,
+        );
         let pose = &self.poses[self.pose];
         if self.mesh.as_ref().is_some_and(|m| m.enabled) {
             ui.draw.fill(layout.view, slate::RECESSED);
@@ -662,40 +688,24 @@ impl FSkeletonEditor {
             );
         }
         let row = layout.pose;
-        let mut label = row;
-        if self.poses.len() > 1 || self.sequence.is_some() {
-            let width = row.height().min(row.width() / 3);
-            label.min.x += width;
-            label.max.x -= width;
-            ui.button(
-                Rect::new(row.min.x, row.min.y, label.min.x, row.max.y),
-                "<",
-                action(EPersonaAction::Pose(-1)),
-                false,
-            );
-            ui.button(
-                Rect::new(label.max.x, row.min.y, row.max.x, row.max.y),
-                ">",
-                action(EPersonaAction::Pose(1)),
-                false,
-            );
-        }
+        let label = if self.poses.len() > 1 && self.sequence.is_none() {
+            commands::poses(ui, row, action)
+        } else {
+            row
+        };
         if let Some(s) = &self.sequence {
-            let play = Rect::new(
-                label.min.x,
-                label.min.y,
-                (label.min.x + row.height()).min(label.max.x),
-                label.max.y,
-            );
-            ui.button(
-                play,
-                if s.playing { "Ⅱ" } else { "▶" },
-                action(EPersonaAction::Play),
-                s.playing,
-            );
-            label.min.x = play.max.x;
+            s.transport(ui, layout.transport, action);
             let track = Rect::new(label.min.x, label.max.y - 4, label.max.x, label.max.y);
             let fraction = s.frame / (s.instance.last_frame().max(1) as f64);
+            if let FPreviewAnimation::Clip(clip) = &s.instance {
+                persona::SAnimNotifyPanel::paint(
+                    ui,
+                    layout.markers,
+                    &clip.sequence,
+                    fraction,
+                    |i| action(EPersonaAction::Marker(i)),
+                );
+            }
             let end = track.min.x + (fraction * f64::from(track.width())).round() as i32;
             ui.draw.fill(track, slate::RECESSED);
             ui.draw.fill(

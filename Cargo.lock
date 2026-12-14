@@ -221,6 +221,14 @@ name = "editor-viewport"
 version = "0.1.0"
 
 [[package]]
+name = "editor-widgets"
+version = "0.1.0"
+dependencies = [
+ "slate",
+ "slate-core",
+]
+
+[[package]]
 name = "enhanced-input"
 version = "0.1.0"
 dependencies = [
@@ -729,6 +737,7 @@ name = "skeleton-editor"
 version = "0.1.0"
 dependencies = [
  "core-uobject",
+ "editor-widgets",
  "persona",
  "rhi",
  "slate",

@@ -4,6 +4,7 @@ use slate_core::{Color, Rect, style::FStyleColors as Style};
 #[derive(Clone, Copy)]
 pub enum Icon {
     AppIcon,
+    Named(&'static str),
     Layout,
     History(bool),
     BrowserFolder(bool),
@@ -215,7 +216,7 @@ impl<A: Copy> SCanvas<A> {
             Icon::AddCircle => "Icons.PlusCircle",
             Icon::BrowserFolder(true) => "ContentBrowser.AssetTreeFolderOpen",
             Icon::BrowserFolder(false) => "ContentBrowser.AssetTreeFolderClosed",
-            Icon::Class(key) | Icon::Asset(key) => key,
+            Icon::Named(key) | Icon::Class(key) | Icon::Asset(key) => key,
             Icon::Check => "CheckBox.Checked",
             Icon::UnhideTabWell => "Docking.UnhideTabwellButton",
             Icon::Viewports => "LevelEditor.Tabs.Viewports",

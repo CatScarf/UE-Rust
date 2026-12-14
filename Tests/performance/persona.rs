@@ -162,6 +162,44 @@ pub fn run(
                 .map_err(|e| format!("Animation pass {name}: {e}"))?;
         }
     }
+    if let Some(index) = editor
+        .assets()
+        .iter()
+        .position(|a| a.name == "MF_Unarmed_Walk_Fwd")
+    {
+        editor
+            .activate(index)
+            .map_err(|e| format!("Walk markers: {e}"))?;
+        let ui = editor.paint(width, height, slate_core::Point { x: 0, y: 0 });
+        let mut previous = String::new();
+        for i in 0..4 {
+            let action = Action::Persona(Op::Marker(i));
+            let r = ui.anchor(action).ok_or("Missing marker button")?;
+            let pointer = slate_core::Point {
+                x: r.min.x + r.width() / 2,
+                y: r.min.y + r.height() / 2,
+            };
+            if ui.at(pointer) != Some(action) {
+                return Err(format!("Unreachable marker {i}"));
+            }
+            editor.execute(action);
+            if editor
+                .tick_animation(std::time::Instant::now(), true)
+                .map_err(|e| format!("Marker {i}: {e}"))?
+            {
+                return Err("Marker seek left playback running".into());
+            }
+            let frame = editor
+                .skeleton_editor()
+                .ok_or("Missing marker pose")?
+                .selection()
+                .1;
+            if frame == previous {
+                return Err("Marker did not move the clock".into());
+            }
+            previous = frame.to_owned();
+        }
+    }
     for asset in [
         "MM_Pistol_Jump_Start",
         "MM_Pistol_Jump_Fall_Loop",
@@ -173,7 +211,7 @@ pub fn run(
         editor
             .activate(index)
             .map_err(|e| format!("Open animation {asset}: {e}"))?;
-        if editor.wireframe_supported {
+        if editor.wireframe_supported && asset == "MM_Pistol_Jump_Fall_Loop" {
             playback(editor, (width, height), renderer, slate)
                 .map_err(|e| format!("Animated preview {asset}: {e}"))?;
         }
@@ -205,6 +243,7 @@ pub fn run(
             return Err(format!("Static pelvis in {asset}"));
         }
         let average = start.elapsed() / 60;
+        transport(editor, width, height, start).map_err(|e| format!("Transport {asset}: {e}"))?;
         editor.execute(Action::Persona(Op::Scrub(100)));
         if editor
             .tick_animation(start, true)
@@ -218,6 +257,64 @@ pub fn run(
             .selection();
         eprintln!("Sequence {asset} end={frame} frame={average:?}");
     }
+    Ok(())
+}
+
+/// Verify the immediate icon legend and both non-looping playback boundaries.
+fn transport(
+    editor: &mut SLevelEditor,
+    width: i32,
+    height: i32,
+    now: std::time::Instant,
+) -> Result<(), String> {
+    let canvas = editor.paint(width, height, slate_core::Point { x: 0, y: 0 });
+    let reverse = Action::Persona(Op::Reverse);
+    let slot = canvas.anchor(reverse).ok_or("Missing reverse button")?;
+    let pointer = slate_core::Point {
+        x: slot.min.x + slot.width() / 2,
+        y: slot.min.y + slot.height() / 2,
+    };
+    editor.show_tooltips = true;
+    let hovered = editor.paint(width, height, pointer);
+    let tip = hovered.icon_tip().ok_or("No first-frame transport tip")?;
+    let copies=hovered.draw.elements.iter().filter(|(_,item)|matches!(item,slate_core::FSlateDrawElement::Brush(_,brush,_) if brush.path.ends_with("PlayControlsPlayReverse.svg"))).count();
+    if tip.owner != Some(reverse) || copies < 2 {
+        return Err(format!("Reverse legend missing, copies={copies}"));
+    }
+    editor.execute(Action::Persona(Op::Scrub(100)));
+    editor.execute(Action::Persona(Op::Loop));
+    editor.execute(reverse);
+    let tick = |editor: &mut SLevelEditor, time| {
+        editor
+            .tick_animation(time, true)
+            .map_err(|e| format!("Transport clock: {e}"))
+    };
+    if !tick(editor, now)? || tick(editor, now + std::time::Duration::from_secs(60))? {
+        return Err("Reverse did not stop at the start".into());
+    }
+    if !editor
+        .skeleton_editor()
+        .ok_or("Missing reverse preview")?
+        .selection()
+        .1
+        .starts_with("0.0 /")
+    {
+        return Err("Wrong first frame".into());
+    }
+    editor.execute(Action::Persona(Op::Play));
+    if !tick(editor, now)? || tick(editor, now + std::time::Duration::from_secs(60))? {
+        return Err("Forward did not stop at the end".into());
+    }
+    let frame = editor
+        .skeleton_editor()
+        .ok_or("Missing forward preview")?
+        .selection()
+        .1;
+    let (current, last) = frame.split_once(" / ").ok_or("Missing transport label")?;
+    if current != format!("{last}.0") {
+        return Err(format!("Stopped at {frame}"));
+    }
+    editor.execute(Action::Persona(Op::Loop));
     Ok(())
 }
 

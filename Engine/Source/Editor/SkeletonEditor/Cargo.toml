@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+editor-widgets = { path = "../EditorWidgets" }
 rhi = { path = "../../Runtime/RHI" }
 tracing = "0.1"
 persona = { path = "../Persona" }

@@ -53,6 +53,52 @@ impl<A: Copy> SCanvas<A> {
         color
     }
 
+    /// Keep the hit area accessible while limiting hover feedback to the centered icon slot.
+    pub fn legend_button(
+        &mut self,
+        rect: Rect,
+        brush: &'static str,
+        action: A,
+        active: bool,
+        caption: impl FnOnce() -> String,
+    ) {
+        let Some(image) = slate_core::app_style::FAppStyle::brush(brush) else {
+            return;
+        };
+        let mut clip = rect;
+        clip.clip(self.draw.clip);
+        if clip.width() <= 0 || clip.height() <= 0 {
+            return;
+        }
+        self.hit(rect, action);
+        let icon = Icon::Named(brush);
+        let x = rect.min.x + rect.width() / 2;
+        let y = rect.min.y + rect.height() / 2;
+        let side = rect.width().min(rect.height()).min(image.size + 4);
+        let left = x - side / 2;
+        let top = y - side / 2;
+        let slot = Rect::new(left, top, left + side, top + side);
+        let hover = clip.contains(self.pointer);
+        if hover || active {
+            let tint = match (active, hover) {
+                (true, true) => Style::PRIMARY_HOVER,
+                (true, false) => Style::PRIMARY,
+                _ => Style::HOVER,
+            };
+            self.draw.rounded(slot, tint, 4);
+        }
+        let tint = if hover || active {
+            0xffffff
+        } else {
+            Style::FOREGROUND
+        };
+        if hover {
+            self.hover_icon(rect, icon, tint);
+            self.icon_caption = Some(caption());
+        }
+        self.brush(x, y, icon, tint, Some(image.size.min(side)));
+    }
+
     /// Center a named widget brush inside its interactive slot.
     pub fn captioned_icon(&mut self, slot: Rect, icon: Icon, tint: Color, caption: &str) {
         let color = self.captioned_highlight(slot, icon, tint, caption);

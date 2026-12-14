@@ -32,6 +32,16 @@ impl FShaderParameters {
         self.data.extend_from_slice(other.bytes());
     }
 
+    /// Append material float4 rows without converting the packed texels through arithmetic.
+    pub fn append_vectors(&mut self, rows: &[[f32; 4]]) {
+        let offset = self.data.len();
+        self.data.resize(offset + std::mem::size_of_val(rows), 0);
+        let (dest, _) = self.data[offset..].as_chunks_mut::<4>();
+        for (bytes, word) in dest.iter_mut().zip(rows.as_flattened()) {
+            *bytes = word.to_le_bytes();
+        }
+    }
+
     /// Rewind the upload after the previous submission releases the byte slice.
     pub fn reset(&mut self) {
         self.data.clear();

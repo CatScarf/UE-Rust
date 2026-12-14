@@ -49,6 +49,76 @@ impl FExpressionInput {
         Ok(input)
     }
 
+    /// Select property-tag serialization from packages predating native expression inputs.
+    pub(crate) fn tagged(package: &FPackage) -> bool {
+        const CORE: [u32; 4] = [0x375ec13c, 0x06e448fb, 0xb50084f0, 0x262a717e];
+        package.summary.ue5 == 0 && package.summary.custom_version(CORE).unwrap_or(0) < 1
+    }
+
+    /// Read either an untyped graph connection or a typed color or scalar material input.
+    pub(crate) fn from_package(
+        package: &FPackage,
+        data: &[u8],
+        color: Option<bool>,
+    ) -> Result<Self, String> {
+        if !Self::tagged(package) {
+            return match color {
+                Some(rgb) => Self::read_versioned(data, rgb, package.summary.fortnite_main),
+                None => Self::link(data),
+            }
+            .map_err(|e| format!("Native material link: {e}"));
+        }
+        let mut ar = FArchive::new(data);
+        let fields = FPropertyTag::fields(&mut ar, &package.names, package.summary.ue4)
+            .map_err(|e| format!("Tagged material link: {e}"))?;
+        if ar.position != data.len() {
+            return Err("Trailing expression properties".into());
+        }
+        let field = |name: &str| fields.iter().find(|tag| tag.name == name);
+        let number = |key: &str| -> Result<i32, String> {
+            let Some(tag) = field(key) else {
+                return Ok(0);
+            };
+            let raw = tag
+                .data
+                .try_into()
+                .map_err(|e| format!("Expression field {key}: {e}"))?;
+            Ok(i32::from_le_bytes(raw))
+        };
+        let expression = number("Expression").map_err(|e| format!("Object reference: {e}"))?;
+        let output = number("OutputIndex").map_err(|e| format!("Output pin: {e}"))?;
+        let mut mask = [0; 5];
+        for (component, key) in mask
+            .iter_mut()
+            .zip(["Mask", "MaskR", "MaskG", "MaskB", "MaskA"])
+        {
+            *component = number(key).map_err(|e| format!("Expression channel: {e}"))?;
+        }
+        let constant = if field("UseConstant").is_some_and(|f| f.flags & 16 != 0) {
+            let raw = field("Constant").map(|tag| tag.data);
+            let value = match (color, raw) {
+                (Some(true), Some(&[b, g, r, a])) => {
+                    Value::Vector([r, g, b, a].map(|n| f32::from(n) / 255.))
+                }
+                (Some(true), None) => Value::Vector([0.; 4]),
+                (Some(false), Some(bytes)) => Value::Scalar(
+                    Value::components::<1>(bytes).map_err(|e| format!("Scalar constant: {e}"))?[0],
+                ),
+                (Some(false), None) => Value::Scalar(0.),
+                _ => return Err("Invalid tagged material constant".into()),
+            };
+            Some(value)
+        } else {
+            None
+        };
+        Ok(Self {
+            expression,
+            output,
+            mask,
+            constant,
+        })
+    }
+
     /// Decode an expression pin without a typed material constant.
     pub fn link(data: &[u8]) -> Result<Self, String> {
         let mut ar = FArchive::new(data);
@@ -163,7 +233,7 @@ impl FExpressionInput {
                 "Input"
             };
             let target = get(key).map_err(|e| format!("Route input failed: {e}"))?;
-            pin = Self::link(target.data)
+            pin = Self::from_package(package, target.data, None)
                 .map_err(|e| format!("Invalid {}.{key}: {e}", export.name))?;
             if pin.expression == 0 {
                 return Err(format!("Disconnected {}.{key}", export.name));
@@ -185,7 +255,7 @@ impl FExpressionInput {
         if self.expression == 0 {
             return Ok(None);
         }
-        if self.output != 0 || self.expression < 0 {
+        if !(0..=4).contains(&self.output) || self.expression < 0 {
             return Err(format!(
                 "Unsupported expression {} output {}",
                 self.expression, self.output
@@ -203,7 +273,16 @@ impl FExpressionInput {
             "MaterialExpressionVectorParameter" => true,
             _ => return Err(format!("Unsupported material node {class}")),
         };
-        if self.mask[0] != 0 && !(vector && self.mask[1..] == [1, 1, 1, 0]) {
+        let channel = match (vector, self.output) {
+            (true, 1..=4) => Some(self.output as usize - 1),
+            (false, 1..) => return Err("Invalid scalar parameter output".into()),
+            _ => None,
+        };
+        let select = |value: Value| match (value, channel) {
+            (Value::Vector(rgba), Some(index)) => Value::Scalar(rgba[index]),
+            (value, _) => value,
+        };
+        if channel.is_none() && self.mask[0] != 0 && !(vector && self.mask[1..] == [1, 1, 1, 0]) {
             return Err(format!("Unsupported material swizzle {:?}", self.mask));
         }
         let fields = FPropertyTag::read(bytes, package, export)
@@ -217,7 +296,7 @@ impl FExpressionInput {
             .resolve(&mut FArchive::new(prop.data))
             .map_err(|e| format!("Parameter lookup failed: {e}"))?;
         if let Some(value) = UMaterialInstance::resolve(instances, &name, vector) {
-            return Ok(Some(value.clone()));
+            return Ok(Some(select(value.clone())));
         }
         let default = fields.iter().find(|f| f.name == "DefaultValue");
         let value = match (vector, default) {
@@ -231,7 +310,7 @@ impl FExpressionInput {
             (true, None) => Value::Vector([0.; 4]),
             (false, None) => Value::Scalar(0.),
         };
-        Ok(Some(value))
+        Ok(Some(select(value)))
     }
 }
 
@@ -315,12 +394,8 @@ impl FMaterialInputs {
                 }
                 continue;
             }
-            let input = FExpressionInput::read_versioned(
-                f.data,
-                kind == "BaseColor",
-                package.summary.fortnite_main,
-            )
-            .map_err(|e| format!("{kind} input failed: {e}"))?;
+            let input = FExpressionInput::from_package(package, f.data, Some(kind == "BaseColor"))
+                .map_err(|e| format!("{kind} input failed: {e}"))?;
             let Some(value) = input
                 .routed(bytes, package, instances)
                 .map_err(|e| format!("{kind} routing failed: {e}"))?
@@ -398,7 +473,7 @@ impl FMaterialResource {
                         .iter()
                         .find(|f| f.name == pin)
                         .ok_or_else(|| format!("Missing sky addition pin {pin}"))?;
-                    let link = FExpressionInput::link(field.data)
+                    let link = FExpressionInput::from_package(package, field.data, None)
                         .map_err(|e| format!("Invalid sky pin {pin}: {e}"))?;
                     let term = Self::sky_terms(bytes, package, link, false)
                         .map_err(|e| format!("Sky addition {pin} failed: {e}"))?;
@@ -425,9 +500,8 @@ impl FMaterialResource {
             .iter()
             .find(|f| f.name == "EmissiveColor")
             .ok_or("Missing sky emissive input")?;
-        let link =
-            FExpressionInput::read_versioned(emissive.data, true, package.summary.fortnite_main)
-                .map_err(|e| format!("Invalid sky emissive input: {e}"))?;
+        let link = FExpressionInput::from_package(package, emissive.data, Some(true))
+            .map_err(|e| format!("Invalid sky emissive input: {e}"))?;
         let sky_terms = Self::sky_terms(bytes, package, link, true)
             .map_err(|e| format!("Invalid sky graph: {e}"))?;
         fields.retain(|f| {
@@ -458,6 +532,18 @@ impl FMaterialResource {
         instances: &[UMaterialInstance],
         resolve: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
+        Self::build_instance(bytes, package, instances, resolve, &[])
+            .map_err(|e| format!("Build surface: {e}"))
+    }
+
+    /// Select uniform or programmable evaluation with a section's instance constants.
+    fn build_instance(
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &[UMaterialInstance],
+        resolve: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
+        custom: &[f32],
+    ) -> Result<Self, String> {
         let asset = package
             .exports
             .iter()
@@ -479,8 +565,8 @@ impl FMaterialResource {
                 program: None,
             }),
             Err(uniform_error) => {
-                let program = crate::material_compiler::FMaterialCompiler::compile(
-                    bytes, package, instances, resolve,
+                let program = crate::material_compiler::FMaterialCompiler::compile_instance(
+                    bytes, package, instances, resolve, custom,
                 )
                 .map_err(|e| format!("{uniform_error}. Pixel evaluation failed: {e}"))?;
                 let inputs = FMaterialInputs {
@@ -522,8 +608,19 @@ impl FMaterialGraph {
         root: Option<&str>,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
+        Self::load_instance(file, &[], root, resolve)
+            .map_err(|e| format!("Load mounted surface: {e}"))
+    }
+
+    /// Resolve parent parameters before binding per-instance scalar and color channels.
+    pub(crate) fn load_instance(
+        file: &Path,
+        custom: &[f32],
+        root: Option<&str>,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<Self, String> {
         Self::load_chain(file, root, resolve, |bytes, package, instances, resolve| {
-            FMaterialResource::build(bytes, package, instances, resolve)
+            FMaterialResource::build_instance(bytes, package, instances, resolve, custom)
         })
         .map(|(layers, instances, surface)| Self {
             layers,

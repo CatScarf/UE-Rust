@@ -10,7 +10,7 @@ pub struct FImage {
 impl FImage {
     /// Decode a bounded thumbnail into straight-alpha BGRA samples.
     pub fn decode(input: &FObjectThumbnail) -> Result<Self, String> {
-        if !(1..=2048).contains(&input.width) || !(1..=2048).contains(&input.height) {
+        if !(1..=4096).contains(&input.width) || !(1..=4096).contains(&input.height) {
             return Err(format!(
                 "Unsupported thumbnail dimensions {}x{}",
                 input.width, input.height

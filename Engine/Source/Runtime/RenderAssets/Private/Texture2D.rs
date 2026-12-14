@@ -23,6 +23,28 @@ impl UTexture2D {
         Ok(source)
     }
 
+    /// Convert linear half-float source channels to the normalized material upload format.
+    fn convert_half_rgba(bytes: &mut Vec<u8>) {
+        let count = bytes.len() / 8;
+        for pixel in 0..count {
+            let channel = |c: usize| {
+                let offset = 8 * pixel + 2 * c;
+                let bits = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+                match bits {
+                    0..=0x03ff | 0x7c01..=0xffff => 0,
+                    0x3c00..=0x7c00 => 255,
+                    _ => {
+                        let value = f32::from_bits((u32::from(bits) << 13) + (112 << 23));
+                        (value * 255.).round() as u8
+                    }
+                }
+            };
+            let bgra = [channel(2), channel(1), channel(0), channel(3)];
+            bytes[4 * pixel..4 * pixel + 4].copy_from_slice(&bgra);
+        }
+        bytes.truncate(count * 4);
+    }
+
     /// Retain the texture sampling color space separately from thumbnail display settings.
     pub fn source_with_gamma(bytes: &[u8]) -> Result<(FObjectThumbnail, bool), String> {
         let package = FPackage::read(bytes).map_err(|e| format!("Texture package failed: {e}"))?;
@@ -57,8 +79,11 @@ impl UTexture2D {
                 .resolve(&mut FArchive::new(tag.data))
                 .map_err(|e| format!("Source {key} failed: {e}"))
         };
-        let compression =
-            setting("CompressionFormat").map_err(|e| format!("Texture compression failed: {e}"))?;
+        let compression = if properties.iter().any(|p| p.name == "CompressionFormat") {
+            setting("CompressionFormat").map_err(|e| format!("Texture compression failed: {e}"))?
+        } else {
+            String::from("TSCF_None")
+        };
         let format = setting("Format").map_err(|e| format!("Texture format failed: {e}"))?;
         let swap_red_blue = compression == "TSCF_PNG" && format == "TSF_BGRA8";
         let count = |key: &str| -> Result<Option<usize>, String> {
@@ -91,8 +116,8 @@ impl UTexture2D {
             }
             _ => return Err("Incomplete texture source dimensions".into()),
         };
-        if !(1..=2048).contains(&width) || !(1..=2048).contains(&height) {
-            return Err(format!("Unsupported sprite dimensions {width}x{height}"));
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            return Err(format!("Unsupported texture dimensions {width}x{height}"));
         }
         let sources = FEditorBulkData::local_payloads(bytes, &package)
             .map_err(|e| format!("Texture source failed: {e}"))?;
@@ -103,7 +128,7 @@ impl UTexture2D {
             ));
         };
         let mut compressed = source
-            .decompress(32 << 20)
+            .decompress(128 << 20)
             .map_err(|e| format!("Texture data failed: {e}"))?;
         let encoding = match compression.as_str() {
             "TSCF_PNG" if compressed.starts_with(b"\x89PNG\r\n\x1a\n") => EThumbnailPayload::Png,
@@ -119,6 +144,7 @@ impl UTexture2D {
                 }
                 let (encoding, channels) = match format.as_str() {
                     "TSF_BGRA8" => (EThumbnailPayload::Bgra8, 4),
+                    "TSF_RGBA16F" if compression == "TSCF_None" => (EThumbnailPayload::Bgra8, 8),
                     "TSF_G8" => (EThumbnailPayload::Gray8, 1),
                     _ => return Err(format!("Unsupported {compression} format {format}")),
                 };
@@ -127,6 +153,9 @@ impl UTexture2D {
                         "Invalid {format} source length {}",
                         compressed.len()
                     ));
+                }
+                if format == "TSF_RGBA16F" {
+                    Self::convert_half_rgba(&mut compressed);
                 }
                 if compression == "TSCF_UEDELTA" {
                     FImageCoreDelta::decode(&mut compressed, width, height, channels)

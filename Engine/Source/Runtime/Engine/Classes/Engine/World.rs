@@ -147,6 +147,11 @@ pub struct UWorld {
 }
 
 impl UWorld {
+    /// Return the perspective slot of the serialized level viewport array.
+    pub fn perspective_view(&self) -> Option<FLevelViewportInfo> {
+        self.editor_views.get(3).copied().flatten()
+    }
+
     /// Blend registered volumes in world order before applying view-specific overrides.
     pub fn post_process_settings(
         &self,

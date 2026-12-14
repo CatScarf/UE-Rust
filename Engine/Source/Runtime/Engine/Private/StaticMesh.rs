@@ -608,6 +608,7 @@ impl FStaticMeshScene {
                 None
             };
             let combined;
+            let mut custom_rows = Vec::new();
             let (name, model, overrides) = if let Some(children) = attached {
                 let mut merged = instance_data::FActorMesh::default();
                 if let Some(component) = &root {
@@ -627,6 +628,7 @@ impl FStaticMeshScene {
                                 slots,
                                 &component.overrides,
                                 &[FTransform::identity()],
+                                &[],
                             )
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
                     }
@@ -644,13 +646,21 @@ impl FStaticMeshScene {
                         .map_err(|e| format!("Child {}: {e}", child.name))?;
                     if let Some(Some(Geometry::Source(mesh, slots))) = cache.get(&path) {
                         merged
-                            .append(&child.name, mesh, slots, &bindings, &child.instances)
+                            .append(
+                                &child.name,
+                                mesh,
+                                slots,
+                                &bindings,
+                                &child.instances,
+                                &child.custom_data,
+                            )
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
                     }
                 }
                 if merged.mesh.triangles.is_empty() {
                     continue;
                 }
+                custom_rows = merged.custom_rows;
                 combined = Geometry::Source(merged.mesh, merged.slots);
                 (a.label.clone(), &combined, merged.overrides)
             } else if let Some(component) = &root {
@@ -676,23 +686,35 @@ impl FStaticMeshScene {
                     let mut instance = FStaticMeshInstance::source(name, mesh, *transform)
                         .map_err(|e| format!("Source transform failed: {e}"))?;
                     instance
-                        .bind_sections(slots, &overrides, default_surface, |material| {
-                            materials
-                                .entry(material.to_owned())
-                                .or_insert_with(|| {
-                                    let path = resolve(material)
-                                        .map_err(|e| format!("Material lookup failed: {e}"))?
-                                        .ok_or_else(|| format!("Missing material {material}"))?;
-                                    let graph = FMaterialGraph::load_mounted(
-                                        &path,
-                                        Some(material),
-                                        &resolve,
-                                    )
-                                    .map_err(|e| format!("{material} failed: {e}"))?;
-                                    graph.surface
-                                })
-                                .clone()
-                        })
+                        .bind_instance_sections(
+                            slots,
+                            &overrides,
+                            default_surface,
+                            &custom_rows,
+                            |material, custom| {
+                                materials
+                                    .entry((
+                                        material.to_owned(),
+                                        custom.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                                    ))
+                                    .or_insert_with(|| {
+                                        let path = resolve(material)
+                                            .map_err(|e| format!("Material lookup failed: {e}"))?
+                                            .ok_or_else(|| {
+                                                format!("Missing material {material}")
+                                            })?;
+                                        let graph = FMaterialGraph::load_instance(
+                                            &path,
+                                            custom,
+                                            Some(material),
+                                            &resolve,
+                                        )
+                                        .map_err(|e| format!("{material} failed: {e}"))?;
+                                        graph.surface
+                                    })
+                                    .clone()
+                            },
+                        )
                         .map_err(|e| format!("Bind sections for {}: {e}", a.label))?;
                     Ok(Some(instance))
                 }

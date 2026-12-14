@@ -185,8 +185,13 @@ pub(super) fn tangent(
     let texture = program
         .append_texture(1, 1, &[[128, 255, 128, 255]], false)
         .map_err(|e| format!("Import normal map: {e}"))?;
-    program.instructions = vec![[12., 1., 1., 0.], [14., 0., 0., texture as f32]];
-    program.normal_output = Some(1);
+    program.instructions = vec![
+        [1., 0., 0., 0.],
+        [13., 0., 0., 0.],
+        [7., 0., 1., 0.],
+        [14., 2., 0., texture as f32],
+    ];
+    program.normal_output = Some(3);
     program.world_space_normal = false;
     let program = std::sync::Arc::new(program);
     for (sign, mirror, blue) in [(1., 1., 255u8), (-1., 1., 0), (1., -1., 255)] {

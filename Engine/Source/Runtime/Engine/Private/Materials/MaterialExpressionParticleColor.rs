@@ -119,7 +119,7 @@ impl FParticleSpriteMaterial {
             Ok(value)
         };
         let input = |this: &mut Self, name: &str| -> Result<usize, String> {
-            let link = FMaterialCompiler::pin(&fields, name)
+            let link = FMaterialCompiler::pin(p, &fields, name)
                 .map_err(|e| format!("Read {kind}.{name}: {e}"))?;
             this.compile(bytes, p, link, depth + 1)
                 .map_err(|e| format!("Compile {kind}.{name}: {e}"))

@@ -67,7 +67,7 @@ impl FSimpleElementBuffers {
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
                 Anonymous: D3D12_ROOT_PARAMETER_0 {
                     Constants: D3D12_ROOT_CONSTANTS {
-                        Num32BitValues: 20,
+                        Num32BitValues: 24,
                         ..Default::default()
                     },
                 },

@@ -995,9 +995,9 @@ impl SLevelEditor {
             ..Default::default()
         };
         if projection == ELevelViewportType::Perspective
-            && let Some(Some(pose)) = self.world.editor_views.get(3)
+            && let Some(pose) = self.world.perspective_view()
         {
-            self.camera.pose = Some(*pose);
+            self.camera.pose = Some(pose);
         } else if self.world.partition.is_some() || projection != ELevelViewportType::Perspective {
             self.camera.tilt = 0.66;
             self.camera.frame = self.world.frame(None);

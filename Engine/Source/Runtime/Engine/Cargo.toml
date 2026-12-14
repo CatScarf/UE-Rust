@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+blake3 = { version = "1", features = ["pure"] }
 control-rig = { path = "../../../Plugins/Animation/ControlRig/Source/ControlRig" }
 movie-scene = { path = "../MovieScene" }
 application-core = { path = "../ApplicationCore" }

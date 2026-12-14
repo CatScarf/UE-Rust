@@ -45,7 +45,7 @@ struct FSection {
 }
 
 struct FPassView {
-    camera: [f32; 8],
+    camera: [f32; 24],
     textures: FSceneTextures,
     stream: std::sync::Arc<FVertexStream>,
     sections: Vec<FSection>,
@@ -256,8 +256,11 @@ impl FBasePass {
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
         let [x, y, z] = pass.origin;
         let [a, b, c] = pass.forward;
+        let mut camera = [0.; 24];
+        camera[..8].copy_from_slice(&[x, y, z, 0., a, b, c, 0.]);
+        camera[8..].copy_from_slice(pass.sv_position_to_translated_world.as_flattened());
         Ok(FPassView {
-            camera: [x, y, z, 0., a, b, c, 0.],
+            camera,
             textures,
             stream,
             sections,
@@ -435,7 +438,7 @@ impl FBasePass {
                     list.SetGraphicsRootSignature(&pso.root);
                     Self::constants(list, &view.transform, None);
                     list.SetPipelineState(&pso.state);
-                    list.SetGraphicsRoot32BitConstants(2, 8, view.camera.as_ptr().cast(), 0);
+                    list.SetGraphicsRoot32BitConstants(2, 24, view.camera.as_ptr().cast(), 0);
                 } else {
                     list.SetGraphicsRootSignature(&self.geometry_root);
                     Self::constants(list, &view.transform, None);

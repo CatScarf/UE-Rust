@@ -29,7 +29,7 @@ fn link(mount: &Path, expressions: &str, textures: usize) -> Result<Vec<u8>, Str
     }
     source.extend_from_slice(
         br#"
-struct FMaterialView { float3 Origin; float3 Forward; };
+struct FMaterialView { float3 Origin; float3 Forward; row_major float4x4 SVPositionToTranslatedWorld; };
 cbuffer ViewParameters : register(b0) { FMaterialView View; };
 static FMaterialView ResolvedView;
 FMaterialView ResolveView(){return View;}
@@ -41,6 +41,16 @@ FMaterialView ResolveView(){return View;}
             .conditional("StereoSetupPS", &["FStereoPSInput"])
             .map_err(|e| format!("Link view setup: {e}"))?,
     );
+    if expressions.contains("SvPositionToResolvedTranslatedWorld") {
+        source.push(b'\n');
+        FShaderDefinitions::parse(&common)
+            .map_err(|e| format!("Parse world position: {e}"))?
+            .append(
+                &mut source,
+                &[("SvPositionToResolvedTranslatedWorld", &["float4"])],
+            )
+            .map_err(|e| format!("Link world position: {e}"))?;
+    }
     let sampling = read("TextureSampleFunctions").map_err(|e| format!("Texture functions: {e}"))?;
     let define = std::str::from_utf8(&common)
         .map_err(|e| format!("Decode Common: {e}"))?

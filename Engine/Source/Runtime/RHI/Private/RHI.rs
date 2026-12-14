@@ -90,7 +90,7 @@ impl EGBufferChannel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ERHITextureComponent {
     Red,
     Green,
@@ -120,6 +120,7 @@ pub struct FRHIGBufferSection {
 }
 
 pub struct FRHIBasePass {
+    pub sv_position_to_translated_world: [[f32; 4]; 4],
     pub origin: [f32; 3],
     pub forward: [f32; 3],
     pub sections: Vec<FRHIGBufferSection>,

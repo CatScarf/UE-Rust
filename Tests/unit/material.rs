@@ -40,7 +40,13 @@ pub fn parameters() {
     assert_eq!(mip.textures[0], [2., 2., 1., 1.]);
     assert_eq!(mip.textures[2], [1., 1., 1., 0.]);
     assert_eq!(mip.textures[3][0].to_le_bytes(), [188, 0, 188, 128]);
+    let retained = mip.textures.clone();
     assert_eq!(mip.append_texture(1, 4, &texels, false), Ok(4));
+    assert_eq!(retained.len(), 4);
+    let mut data = render_core::FShaderParameters::default();
+    data.append_vectors(&retained);
+    assert_eq!(&data.bytes()[16..20], &texels[0]);
+    assert_eq!(&data.bytes()[20..24], &texels[1]);
     assert_eq!(mip.textures[6], [1., 2., 0., 1.]);
     assert_eq!(mip.textures[9][0].to_le_bytes(), [128, 0, 128, 128]);
     assert!(mip.append_texture(2, 3, &texels, false).is_err());
@@ -512,6 +518,19 @@ pub fn graph() {
     assert!(code.contains("MaterialExpression(7,Scene[base+3]"));
     assert!(code.contains("coords,r0,r1,zero)"));
     assert!(code.contains("return r2[0]"));
+    let mut long = ue_engine::material_compiler::FMaterialProgram::default();
+    long.instructions.push([1., 0., 0., 0.]);
+    for i in 0..96 {
+        long.instructions.push([8., i as f32, 0., 0.]);
+    }
+    long.color = 96;
+    long.roughness_output = Some(0);
+    let Ok(layout) = long.registers() else {
+        panic!("Linear graph ran out of registers");
+    };
+    assert_eq!(layout.outputs(&long), 1 | (1 << 6));
+    let op = layout.instruction(96, long.instructions[96]);
+    assert_eq!(op, [520., 1., 0., 0.]);
     let mut variant = ue_engine::material_compiler::FMaterialProgram {
         instructions: program.instructions.clone(),
         color: 2,

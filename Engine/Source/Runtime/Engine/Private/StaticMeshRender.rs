@@ -98,6 +98,19 @@ impl FStaticMeshInstance {
         default_surface: Option<&str>,
         mut load: impl FnMut(&str) -> Result<FMaterialResource, String>,
     ) -> Result<(), String> {
+        self.bind_instance_sections(slots, overrides, default_surface, &[], |path, _| load(path))
+            .map_err(|e| format!("Bind material sections: {e}"))
+    }
+
+    /// Specialize each section against the custom data of its source instance group.
+    pub(super) fn bind_instance_sections(
+        &mut self,
+        slots: &[FStaticMaterial],
+        overrides: &[Option<String>],
+        default_surface: Option<&str>,
+        custom: &[Vec<f32>],
+        mut load: impl FnMut(&str, &[f32]) -> Result<FMaterialResource, String>,
+    ) -> Result<(), String> {
         let mut resolved = slots.to_vec();
         for (slot, replacement) in resolved.iter_mut().zip(overrides) {
             if let Some(path) = replacement {
@@ -120,7 +133,11 @@ impl FStaticMeshInstance {
                 .and_then(|i| resolved[i].interface.as_deref())
                 .or(default_surface);
             let surface = material.map(|path| {
-                load(path).map_err(|e| format!("Section {polygon_group} material {path}: {e}"))
+                load(
+                    path,
+                    custom.get(polygon_group).map_or(&[][..], Vec::as_slice),
+                )
+                .map_err(|e| format!("Section {polygon_group} material {path}: {e}"))
             });
             sections.push(FStaticMeshSection {
                 polygon_group,
@@ -151,7 +168,18 @@ impl FStaticMeshInstance {
         let Some(first) = sections.first() else {
             return;
         };
-        let shared = sections.iter().all(|s| s.material == first.material);
+        let program = |s: &FStaticMeshSection| {
+            s.surface
+                .as_ref()?
+                .as_ref()
+                .ok()?
+                .program
+                .as_ref()
+                .map(std::sync::Arc::as_ptr)
+        };
+        let shared = sections
+            .iter()
+            .all(|s| s.material == first.material && program(s) == program(first));
         if shared {
             self.material = first.material.clone();
             self.surface = first.surface.clone();

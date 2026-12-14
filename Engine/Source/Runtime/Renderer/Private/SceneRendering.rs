@@ -4,6 +4,8 @@ mod base_pass;
 mod mesh_pass;
 #[path = "SkeletalMeshRendering.rs"]
 mod skeletal_mesh;
+#[path = "Streaming/TextureStreamingManager.rs"]
+mod texture_streaming;
 pub use rhi::FRHIMeshPreview;
 pub use skeletal_mesh::FSkeletalMeshSceneProxy;
 #[path = "HitProxyRendering.rs"]
@@ -28,6 +30,9 @@ pub struct FRenderTimings {
     pub scene: std::time::Duration,
     pub submission: std::time::Duration,
     pub scene_bytes: usize,
+    pub resident_textures: usize,
+    pub shared_textures: usize,
+    pub evicted_mips: usize,
     pub reused_culling: usize,
     pub rejected_tiles: usize,
 }
@@ -242,7 +247,7 @@ impl FSceneRenderer {
         let mut ordered = Vec::new();
         let preview_start = if let Some(program) = view.preview_program.as_deref() {
             let start = offset;
-            offset += 1 + program.instructions.len() + program.textures.len();
+            offset += 1 + program.instructions.len();
             if offset > 16_777_216 {
                 return Err("Preview exceeds shader addressing".into());
             }
@@ -349,7 +354,7 @@ impl FSceneRenderer {
                 let key = std::ptr::from_ref(program);
                 if let std::collections::btree_map::Entry::Vacant(slot) = programs.entry(key) {
                     let start = offset;
-                    offset += 1 + program.instructions.len() + program.textures.len();
+                    offset += 1 + program.instructions.len();
                     if offset > 16_777_216 {
                         return Err("Material upload exceeds shader addressing".into());
                     }
@@ -358,6 +363,19 @@ impl FSceneRenderer {
                 }
             }
         }
+        let mesh_rows = draws
+            .iter()
+            .filter_map(|(_, _, batch)| batch.map(|b| b.layout().0))
+            .sum();
+        let texture_base = offset;
+        let pool =
+            texture_streaming::FTextureStreamingManager::prepare(&ordered, offset, mesh_rows)
+                .map_err(|e| format!("Plan resident texture levels: {e}"))?;
+        offset = pool.end();
+        let (unique, shared, evicted) = pool.stats();
+        timings.resident_textures += unique;
+        timings.shared_textures += shared;
+        timings.evicted_mips += evicted;
         for &(i, actor, batch) in &draws {
             data.push(actor.location, f32::from(view.is_selected(i)));
             data.push(actor.size.map(|v| v * 0.5), 0.);
@@ -395,9 +413,10 @@ impl FSceneRenderer {
         bins.upload(data);
         for (start, program) in ordered {
             let count = program.instructions.len();
-            let outputs = program
-                .output_indices()
-                .ok_or("Invalid material output registers")?;
+            let layout = program
+                .registers()
+                .map_err(|e| format!("Scene material at {start}: {e}"))?;
+            let outputs = layout.outputs(program);
             let compiled = if let Some(shader) = material {
                 FMaterialShader::translate(program)
                     .map_err(|e| format!("Match scene material: {e}"))?
@@ -406,17 +425,13 @@ impl FSceneRenderer {
                 false
             };
             data.push(
-                [count as f32, outputs as f32, (start + 1 + count) as f32],
-                (u32::from(compiled)
-                    | (program.normal_output.map_or(0, |r| r as u32 + 1) << 1)
-                    | (u32::from(program.world_space_normal) << 8)
-                    | (program.specular_output.map_or(0, |r| r as u32 + 1) << 9))
-                    as f32,
+                [count as f32, outputs as f32, texture_base as f32],
+                layout.flags(program, compiled) as f32,
             );
-            for &[a, b, c, d] in program.instructions.iter().chain(&program.textures) {
-                data.push([a, b, c], d);
-            }
+            pool.upload_code(data, program, &layout)
+                .map_err(|e| format!("Program at {start}: {e}"))?;
         }
+        pool.upload(data);
         for (_, _, batch) in draws {
             if let Some(section) = batch {
                 data.append_rows(section.geometry());
@@ -467,6 +482,9 @@ impl FSceneRenderer {
         timings.culled_primitives = 0;
         timings.reused_culling = 0;
         timings.rejected_tiles = 0;
+        timings.resident_textures = 0;
+        timings.shared_textures = 0;
+        timings.evicted_mips = 0;
         self.states
             .resize_with(views.len(), FSceneViewState::default);
         let Some((view, others)) = views.split_first() else {

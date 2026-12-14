@@ -17,7 +17,7 @@ impl FHLSLMaterialTranslator {
     pub fn gbuffer(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
         let shader = FMaterialShader::translate(program)
             .map_err(|e| format!("Validate material graph: {e}"))?;
-        let mut live = [false; 64];
+        let mut live = vec![false; program.instructions.len()];
         let outputs = [
             ("Metallic", program.metallic_output, program.metallic),
             ("Specular", program.specular_output, program.specular),
@@ -62,19 +62,25 @@ impl FHLSLMaterialTranslator {
             if ![x, y, z].iter().all(|v| v.is_finite()) {
                 return Err(format!("Invalid expression {i}"));
             }
-            // Tangent frames and translated positions share the second interpolator.
-            if result.tangent_space && matches!(op, 1 | 13) {
-                return Ok(None);
-            }
+            let position = if result.tangent_space {
+                "SvPositionToResolvedTranslatedWorld(In.SvPosition)"
+            } else {
+                "Parameters.Position.xyz"
+            };
             let expression = match op {
                 0 => format!("float3({x:?},{y:?},{z:?})"),
-                1 => "Parameters.Position.xyz + ResolvedView.Origin".to_owned(),
+                1 => format!("{position} + ResolvedView.Origin"),
                 2 => "normalize(DecodeNormal(Parameters.Normal.xyz))".to_owned(),
                 3 => format!("float3(r{a}[{b}],r{a}[{t}],r{a}[{b}])"),
                 4 => format!("r{a}+r{b}"),
                 5 => format!("r{a}-r{b}"),
                 6 => format!("r{a}*r{b}"),
                 7 => format!("r{a}/(max(abs(r{b}),1e-8)*(2*step(0,r{b})-1))"),
+                21..=25 => {
+                    let intrinsic =
+                        ["ceil", "floor", "frac", "round", "trunc"][usize::from(op - 21)];
+                    format!("{intrinsic}(r{a})")
+                }
                 8 => format!("abs(r{a})"),
                 9 => format!("saturate(r{a})"),
                 10 => format!("lerp(r{a},r{b},r{t})"),
@@ -105,7 +111,7 @@ impl FHLSLMaterialTranslator {
                     result.uses_uv = true;
                     format!("float3(Parameters.UV*float2({x:?},{y:?}),0)")
                 }
-                13 => "dot(Parameters.Position.xyz,ResolvedView.Forward).xxx".to_owned(),
+                13 => format!("dot({position},ResolvedView.Forward).xxx"),
                 _ => return Ok(None),
             };
             result

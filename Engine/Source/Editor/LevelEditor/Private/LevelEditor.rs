@@ -689,7 +689,7 @@ impl SLevelEditor {
                     camera.pose = None;
                 } else {
                     camera.mode = ue_engine::EViewModeIndex::Lit;
-                    camera.pose = self.world.editor_views.get(3).copied().flatten();
+                    camera.pose = self.world.perspective_view();
                 }
             }
         }

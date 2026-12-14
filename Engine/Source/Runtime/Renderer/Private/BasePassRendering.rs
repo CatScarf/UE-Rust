@@ -265,7 +265,22 @@ pub(super) fn opaque(
     if vertices.is_empty() {
         return Ok(None);
     }
+    if !view.focal.is_finite() || view.focal <= 0. {
+        return Err("Invalid perspective focal length".into());
+    }
+    let cx = view.center[0] - r.min.x as f32;
+    let cy = view.center[1] - r.min.y as f32;
+    let mut inverse = [[0.; 4]; 4];
+    for axis in 0..3 {
+        let dx = view.right[axis] / view.focal;
+        let dy = -view.up[axis] / view.focal;
+        inverse[0][axis] = dx;
+        inverse[1][axis] = dy;
+        inverse[3][axis] = view.forward[axis] - cx * dx - cy * dy;
+    }
+    inverse[2][3] = transform[3][2].recip();
     Ok(Some(rhi::FRHIBasePass {
+        sv_position_to_translated_world: inverse,
         origin: view.origin,
         forward: view.forward,
         sections,

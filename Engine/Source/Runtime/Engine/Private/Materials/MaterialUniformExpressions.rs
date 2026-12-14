@@ -90,12 +90,24 @@ impl FSourceTexture {
     }
 }
 
+/// Match shader quantization for uniform folding and sampled vertex colors.
+pub(super) fn quantize(op: u8, value: Color) -> Color {
+    value.map(|v| match op {
+        21 => v.ceil(),
+        22 => v.floor(),
+        23 => v - v.floor(),
+        24 => v.round_ties_even(),
+        _ => v.trunc(),
+    })
+}
+
 #[derive(Clone)]
 pub(super) enum FExpression {
     Constant(Color),
     TexCoord([f32; 2]),
     Mask(usize, [usize; 3]),
     Arithmetic(u8, usize, usize),
+    Quantize(u8, usize),
     Absolute(usize),
     Saturate(usize),
     Lerp(usize, usize, usize),
@@ -125,6 +137,7 @@ impl FExpression {
             0 => Self::Constant([x, y, z]),
             3 if a < cursor && b < 3 && c < 3 => Self::Mask(a, [b, c, b]),
             4..=7 if a < cursor && b < cursor => Self::Arithmetic(index, a, b),
+            21..=25 if a < cursor => Self::Quantize(index, a),
             8 if a < cursor => Self::Absolute(a),
             9 if a < cursor => Self::Saturate(a),
             10 if a < cursor && b < cursor && c < cursor => Self::Lerp(a, b, c),
@@ -157,6 +170,7 @@ impl FExpression {
                     _ => x / if y < 0. { y.min(-1e-8) } else { y.max(1e-8) },
                 }
             }),
+            Self::Quantize(op, a) => quantize(op, r[a]),
             Self::Absolute(a) => r[a].map(f32::abs),
             Self::Saturate(a) => r[a].map(|x| x.clamp(0., 1.)),
             Self::Lerp(a, b, t) => std::array::from_fn(|i| r[a][i] + r[t][i] * (r[b][i] - r[a][i])),

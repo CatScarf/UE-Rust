@@ -85,22 +85,24 @@ pub(super) struct FActorMesh {
     pub mesh: FMeshDescription,
     pub slots: Vec<FStaticMaterial>,
     pub overrides: Vec<Option<String>>,
+    pub custom_rows: Vec<Vec<f32>>,
 }
 
 impl FActorMesh {
-    /// Merge the actor's component sections without allocating an actor or BVH for each instance.
-    pub(super) fn append(
+    /// Allocate a distinct polygon group only when custom values differ within a component.
+    fn allocate_groups(
         &mut self,
         name: &str,
         source: &FMeshDescription,
         slots: &[FStaticMaterial],
         overrides: &[Option<String>],
-        instances: &[FTransform],
-    ) -> Result<(), String> {
+        custom: &[f32],
+    ) -> usize {
         let first = self.mesh.materials.len();
         for (i, group) in source.materials.iter().enumerate() {
             let slot = FStaticMaterial::slot_index(slots, group);
-            let key = format!("{name}.{i}.{group}");
+            let key = format!("{name}.{first}.{i}.{group}");
+            self.custom_rows.push(custom.to_vec());
             self.mesh.materials.push(key.clone());
             self.slots.push(FStaticMaterial {
                 name: slot.map_or_else(|| group.clone(), |j| slots[j].name.clone()),
@@ -110,6 +112,27 @@ impl FActorMesh {
             self.overrides
                 .push(slot.and_then(|j| overrides.get(j).cloned().flatten()));
         }
+        first
+    }
+
+    /// Preserve source triangle order while sharing groups across identical instance rows.
+    pub(super) fn append(
+        &mut self,
+        name: &str,
+        source: &FMeshDescription,
+        slots: &[FStaticMaterial],
+        overrides: &[Option<String>],
+        instances: &[FTransform],
+        custom: &[f32],
+    ) -> Result<(), String> {
+        if instances.is_empty() {
+            return Err("Empty component instance list".into());
+        }
+        if !custom.len().is_multiple_of(instances.len()) || custom.iter().any(|v| !v.is_finite()) {
+            return Err(format!("Invalid custom float stream for {name}"));
+        }
+        let width = custom.len() / instances.len();
+        let mut groups = BTreeMap::new();
         let faces = instances
             .len()
             .checked_mul(source.triangles.len())
@@ -118,10 +141,15 @@ impl FActorMesh {
             .triangles
             .try_reserve(faces)
             .map_err(|e| format!("Reserve {faces} faces: {e}"))?;
-        for &pose in instances {
+        for (index, &pose) in instances.iter().enumerate() {
             if pose.scale.iter().any(|v| v.abs() < 1e-8) {
                 continue;
             }
+            let row = &custom[index * width..(index + 1) * width];
+            let key: Vec<_> = row.iter().map(|x| x.to_bits()).collect();
+            let first = *groups
+                .entry(key)
+                .or_insert_with(|| self.allocate_groups(name, source, slots, overrides, row));
             let base = self.mesh.positions.len();
             self.mesh.positions.extend(
                 source

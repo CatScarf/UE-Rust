@@ -208,7 +208,11 @@ impl FMeshMaterialShader {
 
     /// Translate complex material outputs into a mounted pixel-shader permutation.
     #[cfg(windows)]
-    fn translated(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
+    fn translated(
+        program: &FMaterialProgram,
+        attachment: usize,
+        cache: &mut FMaterialTextureCache,
+    ) -> Result<Option<Self>, String> {
         use ue_engine::material_compiler::FHLSLMaterialTranslator;
         if render_core::global::FGlobalShader::external_root().is_none() {
             return Ok(None);
@@ -232,22 +236,20 @@ impl FMeshMaterialShader {
         }
         let mut resources = Vec::with_capacity(graph.textures.len());
         for texture in graph.textures {
-            let image = program
-                .texture_resource(texture)
-                .map_err(|e| format!("Material input {texture}: {e}"))?;
-            resources.push(Arc::new(FRHIGBufferTexture {
-                image: rhi::FRHIMeshTexture {
-                    extent: image.extent,
-                    levels: image.mips,
-                },
-                srgb: image.srgb,
-                components: [
-                    Component::Red,
-                    Component::Green,
-                    Component::Blue,
-                    Component::Alpha,
-                ],
-            }));
+            resources.push(
+                cache
+                    .resolve(
+                        program,
+                        texture,
+                        [
+                            Component::Red,
+                            Component::Green,
+                            Component::Blue,
+                            Component::Alpha,
+                        ],
+                    )
+                    .map_err(|e| format!("Material input {texture}: {e}"))?,
+            );
         }
         let code = shader_format_d3d::gbuffer_shader(&graph.expressions, resources.len())
             .map_err(|e| format!("Compile raster material: {e}"))?;
@@ -261,10 +263,14 @@ impl FMeshMaterialShader {
     }
 
     /// Extract each resident mip chain once and retain the native linear or sRGB interpretation.
-    fn build(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
+    fn build(
+        program: &FMaterialProgram,
+        attachment: usize,
+        cache: &mut FMaterialTextureCache,
+    ) -> Result<Option<Self>, String> {
         let Some((inputs, bindings)) = Self::lower(program, attachment) else {
             #[cfg(windows)]
-            return Self::translated(program, attachment)
+            return Self::translated(program, attachment, cache)
                 .map_err(|e| format!("GBuffer permutation: {e}"));
             #[cfg(not(windows))]
             return Ok(None);
@@ -272,21 +278,57 @@ impl FMeshMaterialShader {
         let mut shader = Self::uniform(inputs);
         for (i, slot) in bindings.into_iter().enumerate() {
             let Some(sample) = slot else { continue };
-            let image = program
-                .texture_resource(sample.texture)
-                .map_err(|e| format!("GBuffer attachment {i}: {e}"))?;
             let [r, g, b] = sample.components;
             shader.coordinates[i] = Some(sample.uv);
-            shader.textures[i] = Some(Arc::new(FRHIGBufferTexture {
-                image: rhi::FRHIMeshTexture {
-                    extent: image.extent,
-                    levels: image.mips,
-                },
-                srgb: image.srgb,
-                components: [r, g, b, Component::One],
-            }));
+            shader.textures[i] = Some(
+                cache
+                    .resolve(program, sample.texture, [r, g, b, Component::One])
+                    .map_err(|e| format!("GBuffer attachment {i}: {e}"))?,
+            );
         }
         Ok(Some(shader))
+    }
+}
+
+type TextureKey = ([u8; 32], [Component; 4]);
+
+#[derive(Default)]
+struct FMaterialTextureCache {
+    resources: std::collections::BTreeMap<TextureKey, Weak<FRHIGBufferTexture>>,
+}
+
+impl FMaterialTextureCache {
+    /// Reuse the complete hardware mip chain across instances with identical SRV mappings.
+    fn resolve(
+        &mut self,
+        program: &FMaterialProgram,
+        index: usize,
+        components: [Component; 4],
+    ) -> Result<Arc<FRHIGBufferTexture>, String> {
+        let key = program
+            .texture_source_id(index)
+            .map(|digest| (digest, components));
+        if let Some(binding) = key
+            .and_then(|id| self.resources.get(&id))
+            .and_then(Weak::upgrade)
+        {
+            return Ok(binding);
+        }
+        let image = program
+            .texture_resource(index)
+            .map_err(|e| format!("Decode texture {index}: {e}"))?;
+        let binding = Arc::new(FRHIGBufferTexture {
+            image: rhi::FRHIMeshTexture {
+                extent: image.extent,
+                levels: image.mips,
+            },
+            srgb: image.srgb,
+            components,
+        });
+        if let Some(id) = key {
+            self.resources.insert(id, Arc::downgrade(&binding));
+        }
+        Ok(binding)
     }
 }
 
@@ -297,6 +339,7 @@ struct FMaterialEntry {
 
 #[derive(Default)]
 pub(super) struct FMeshPassProcessor {
+    textures: FMaterialTextureCache,
     #[cfg(windows)]
     smooth: Option<Arc<rhi::FRHIMaterialShader>>,
     materials: std::collections::BTreeMap<(usize, usize), FMaterialEntry>,
@@ -332,7 +375,10 @@ impl FMeshPassProcessor {
     /// Release cached mappings when the owning material is unloaded or replaced.
     pub fn begin(&mut self) {
         self.materials
-            .retain(|_, entry| entry.program.strong_count() > 0)
+            .retain(|_, entry| entry.program.strong_count() > 0);
+        self.textures
+            .resources
+            .retain(|_, resource| resource.strong_count() != 0);
     }
 
     /// Share a compiled binding between all static meshes referencing the same material program.
@@ -346,7 +392,7 @@ impl FMeshPassProcessor {
         if let Some(entry) = self.materials.get(&key) {
             return Ok(entry.shader.clone());
         }
-        let shader = FMeshMaterialShader::build(program, attachment)
+        let shader = FMeshMaterialShader::build(program, attachment, &mut self.textures)
             .map_err(|e| format!("Build material binding: {e}"))?;
         self.materials.insert(
             key,

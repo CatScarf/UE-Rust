@@ -151,7 +151,9 @@ impl FObjectExport {
             let name = map
                 .resolve(ar)
                 .map_err(|e| format!("Export {i} name: {e}"))?;
-            ar.take(4).map_err(|e| format!("Export {i} flags: {e}"))?;
+            let flags = ar
+                .i32("object flags")
+                .map_err(|e| format!("Export {i} flags: {e}"))?;
             let locator = |input: &mut FArchive<'_>| {
                 if s.ue4 >= 511 {
                     Self::location(input)
@@ -167,11 +169,16 @@ impl FObjectExport {
             let extra = 16 * usize::from(s.ue5 < 1005) + 4 * usize::from(s.ue5 >= 1006);
             ar.take(16 + 4 * usize::from(s.ue4 >= 365) + extra)
                 .map_err(|e| format!("Export {i} editor flags: {e}"))?;
-            let asset = s.ue4 >= 485
-                && ar
-                    .i32("asset")
+            let asset = if s.ue4 >= 485 {
+                ar.i32("asset")
                     .map_err(|e| format!("Export {i} asset marker: {e}"))?
-                    != 0;
+                    != 0
+            } else {
+                const PUBLIC: i32 = 1;
+                const CLASS_DEFAULT: i32 = 0x10;
+                const TRANSIENT: i32 = 0x40;
+                outer == 0 && flags & (PUBLIC | CLASS_DEFAULT | TRANSIENT) == PUBLIC
+            };
             ar.take(20 * usize::from(s.ue4 >= 507) + 4 * usize::from(s.ue5 >= 1003))
                 .map_err(|e| format!("Export {i} dependencies: {e}"))?;
             let script = if s.ue5 >= 1010 && s.flags & 0x2000 == 0 {

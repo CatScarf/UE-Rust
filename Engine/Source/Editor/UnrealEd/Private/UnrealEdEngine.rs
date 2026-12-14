@@ -87,6 +87,7 @@ enum Navigation {
 struct EditorWindow {
     zen: zen::FServiceInstanceManager,
     navigation: Option<Navigation>,
+    middle_tab: Option<Action>,
     movement: Option<std::time::Instant>,
     renderer: FSlateRHIRenderer,
     editor: SLevelEditor,
@@ -252,6 +253,7 @@ impl EditorWindow {
             pointer,
             dragging: false,
             navigation: None,
+            middle_tab: None,
             movement: None,
             captured: false,
             scroll_grab: None,
@@ -389,6 +391,7 @@ impl EditorWindow {
                 || matches!(event, Event::Blur | Event::Key(27 | 122)))
         {
             self.editor.cancel_dock();
+            self.middle_tab = None;
             self.end_navigation();
             self.captured = false;
             self.anchor = None;
@@ -457,14 +460,34 @@ impl EditorWindow {
                     Navigation::Pan
                 };
                 self.pointer = transform.local(Point { x, y });
-                if down && !self.captured {
-                    let b = self.canvas.draw.bounds;
-                    if matches!(event, Event::RightButton(..))
-                        && self.canvas.at(self.pointer) == Some(Action::ViewportTab(true))
-                    {
-                        self.editor
-                            .open_menu(30, self.canvas.anchor_at(self.pointer));
+                let middle = matches!(event, Event::MiddleButton(..));
+                let tab = self.editor.tab_close_target(self.canvas.at(self.pointer));
+                if !down
+                    && middle
+                    && let Some(pressed) = self.middle_tab.take()
+                {
+                    self.captured = false;
+                    window
+                        .release_capture()
+                        .map_err(|e| format!("Release tab capture: {e}"))?;
+                    if tab == Some(pressed) {
+                        self.editor.execute(pressed);
                     }
+                } else if down
+                    && !self.captured
+                    && let Some(close) = tab
+                {
+                    if middle {
+                        window
+                            .capture()
+                            .map_err(|e| format!("Capture middle tab press: {e}"))?;
+                        self.captured = true;
+                        self.middle_tab = Some(close);
+                    } else {
+                        self.editor.tab_context(close, self.pointer);
+                    }
+                } else if down && !self.captured {
+                    let b = self.canvas.draw.bounds;
                     let in_view = if self.editor.preview && !self.editor.immersive() {
                         b.contains(self.pointer)
                     } else {
@@ -488,7 +511,8 @@ impl EditorWindow {
                         .map_err(|e| format!("Camera release failed: {e}"))?;
                 }
             }
-            Event::Button(..) | Event::DoubleClick(..) if self.navigation.is_some() => {}
+            Event::Button(..) | Event::DoubleClick(..)
+                if self.navigation.is_some() || self.middle_tab.is_some() => {}
             Event::Button(true, x, y, modifiers) | Event::DoubleClick(x, y, modifiers) => {
                 let physical = Point { x, y };
                 let Point { x, y } = transform.local(physical);

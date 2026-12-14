@@ -5,6 +5,7 @@ use slate_core::{Rect, font::FSlateFontInfo, style::FStyleColors as Style};
 #[derive(Clone, Copy)]
 pub enum EUserInterfaceActionType {
     Button,
+    DisabledButton,
     ToggleButton(bool),
     DisabledToggle(bool),
     RadioButton(bool),
@@ -91,6 +92,7 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
         let mid = rect.min.y + rect.height() / 2;
         match self.kind {
             EUserInterfaceActionType::Button
+            | EUserInterfaceActionType::DisabledButton
             | EUserInterfaceActionType::Numeric(_)
             | EUserInterfaceActionType::Integer(_)
             | EUserInterfaceActionType::Heading
@@ -163,7 +165,7 @@ impl<A: Copy + PartialEq> SMenuEntryBlock<A> {
             ui.button(input, &number, self.command, false);
             return;
         }
-        let disabled = matches!(self.kind, EUserInterfaceActionType::DisabledToggle(_));
+        let disabled = matches!(self.kind, Kind::DisabledToggle(_) | Kind::DisabledButton);
         let open = self.submenu.is_some()
             && self.submenu == ui.menu_child
             && !ui.draw.clip.contains(ui.pointer);

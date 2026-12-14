@@ -78,13 +78,18 @@ impl<T: SDockTab> SDockingTabStack<T> {
 
     /// Retain the previous slot when closing or reopening a panel.
     pub(crate) fn show(&mut self, tab: T, show: bool) {
-        if let Some((_, visible)) = self.tabs.iter_mut().find(|(t, _)| *t == tab) {
-            *visible = show;
-            if show {
-                self.active = Some(tab);
-            } else if self.active == Some(tab) {
-                self.active = self.tabs.iter().find(|(_, v)| *v).map(|&(t, _)| t);
-            }
+        let Some(index) = self.tabs.iter().position(|(t, _)| *t == tab) else {
+            return;
+        };
+        self.tabs[index].1 = show;
+        if show {
+            self.active = Some(tab);
+        } else if self.active == Some(tab) {
+            self.active = self.tabs[index + 1..]
+                .iter()
+                .chain(self.tabs[..index].iter().rev())
+                .find(|(_, open)| *open)
+                .map(|&(t, _)| t);
         }
     }
 

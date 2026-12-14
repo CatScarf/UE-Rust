@@ -205,6 +205,7 @@ pub struct SLevelEditor {
     layout_dirty: bool,
     menu: Option<usize>,
     menu_origin: Option<Rect>,
+    context_panel: Option<Panel>,
     submenu: Option<usize>,
     pub tooltip: Option<slate::SToolTip<Action>>,
     menu_focus: Option<Action>,
@@ -278,6 +279,7 @@ impl SLevelEditor {
             layout_dirty: false,
             menu: None,
             menu_origin: None,
+            context_panel: None,
             submenu: None,
             tooltip: None,
             menu_focus: None,
@@ -1458,6 +1460,29 @@ impl SLevelEditor {
         config
             .save_settings(path)
             .map_err(|e| format!("Save scale lock: {e}"))
+    }
+
+    /// Resolve both the header and its close control to the same captured tab.
+    pub fn tab_close_target(&self, hit: Option<Action>) -> Option<Action> {
+        if self.menu.is_some() {
+            return None;
+        }
+        match hit {
+            Some(Action::Tab(panel) | Action::Close(panel)) => Some(Action::Close(panel)),
+            Some(Action::ViewportTab(_)) => Some(Action::ViewportTab(false)),
+            _ => None,
+        }
+    }
+
+    /// Summon a tab menu at the pointer without activating a background sibling.
+    pub fn tab_context(&mut self, close: Action, point: Point) {
+        self.context_panel = match close {
+            Action::Close(panel) => Some(panel),
+            Action::ViewportTab(false) => None,
+            _ => return,
+        };
+        self.menu = None;
+        self.open_menu(30, Some(Rect::new(point.x, point.y, point.x, point.y)));
     }
 
     /// Retain the invoking widget while the pointer moves into the popup.

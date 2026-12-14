@@ -1263,13 +1263,39 @@ impl SLevelEditor {
             return;
         }
         if n == 30 {
-            let entries = vec![SMenuEntryBlock {
-                label: FText::localized("DockTabStack", "CollapseTabWell", "Hide Tabs").to_owned(),
-                kind: Entry::Button,
-                command: Action::HideViewportTabs(true),
+            let label = |key, text| FText::localized("DockTabStack", key, text);
+            let entry = |key, text, command: Option<Action>| SMenuEntryBlock {
+                label: label(key, text).to_owned(),
+                kind: if command.is_some() {
+                    Entry::Button
+                } else {
+                    Entry::DisabledButton
+                },
+                command: command.unwrap_or(Action::Dismiss),
                 submenu: None,
-            }];
-            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
+            };
+            let close = self
+                .context_panel
+                .map_or(Action::ViewportTab(false), Action::Close);
+            let mut entries = Vec::new();
+            let heading = if self.context_panel.is_none() {
+                entries.push(entry(
+                    "CollapseTabWell",
+                    "Hide Tabs",
+                    Some(Action::HideViewportTabs(true)),
+                ));
+                label("TabOptionsHeading", "Options")
+            } else {
+                ""
+            };
+            // Directional close commands apply to document and major tabs only.
+            entries.extend([
+                entry("CloseTab", "Close", Some(close)),
+                entry("CloseTabsToTheLeft", "Close Tabs to the Left", None),
+                entry("CloseTabsToTheRight", "Close Tabs to the Right", None),
+                entry("CloseOtherTabs", "Close Other Tabs", None),
+            ]);
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[(heading, entries)]);
             return;
         }
         if n == 29 {

@@ -97,6 +97,11 @@ pub fn run() -> Result<(), String> {
     )
     .map_err(|e| format!("Close control: {e}"))?;
     assert!(close == Action::Close(Panel::Content));
+    assert!(e.tab_close_target(Some(Action::Tab(Panel::Content))) == Some(close));
+    e.tab_context(close, first);
+    let menu = e.paint(CLIENT.width(), CLIENT.height(), first);
+    let item = menu.anchor(close).ok_or("Missing context close command")?;
+    assert!(item.width() > control.width());
     e.execute(close);
     assert_eq!(e.panel(1920, 1080, Panel::Details), Some(panel));
     e.execute(Action::Drawer);

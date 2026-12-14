@@ -25,6 +25,34 @@ impl FWindowsWindow {
         Ok((point.x, point.y))
     }
 
+    /// Measure physical mouse travel and return the pointer to a fixed client position.
+    pub fn relative_pointer(&self, x: i32, y: i32) -> Result<(i32, i32), String> {
+        let mut anchor = POINT { x, y };
+        let mut cursor = POINT::default();
+        #[allow(unsafe_code)]
+        // SAFETY: Both points are writable and the focused client owns pointer capture.
+        unsafe {
+            Gdi::ClientToScreen(self.handle, &mut anchor)
+                .ok()
+                .map_err(|e| format!("Locate game viewport: {e}"))?;
+            GetCursorPos(&mut cursor).map_err(|e| format!("Read game cursor: {e}"))?;
+            if cursor.x != anchor.x || cursor.y != anchor.y {
+                SetCursorPos(anchor.x, anchor.y)
+                    .map_err(|e| format!("Recenter game cursor: {e}"))?;
+            }
+        }
+        Ok((cursor.x - anchor.x, cursor.y - anchor.y))
+    }
+
+    /// Balance one thread-local cursor visibility change for a captured game viewport.
+    pub fn show_cursor(&self, visible: bool) {
+        #[allow(unsafe_code)]
+        // SAFETY: Only the calling GUI thread's display count changes.
+        unsafe {
+            ShowCursor(visible);
+        }
+    }
+
     /// Query the desktop session of the calling application.
     pub fn is_remote_session(&self) -> bool {
         #[allow(unsafe_code)]
@@ -378,6 +406,13 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 super::ModalPaint::set_sizing(hwnd, false);
                 PostQuitMessage(0);
                 LRESULT(0)
+            }
+            WM_KILLFOCUS => {
+                // Sent focus messages bypass GetMessage and must be queued for the editor.
+                if let Err(error) = PostMessageW(hwnd, super::FOCUS_LOST, WPARAM(0), LPARAM(0)) {
+                    tracing::error!(%error,"Queue keyboard focus loss failed");
+                }
+                DefWindowProcW(hwnd, msg, w, l)
             }
             WM_SETFOCUS => {
                 if let Err(error) = (FWindowsWindow { handle: hwnd }).invalidate() {

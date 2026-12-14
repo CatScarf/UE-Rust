@@ -145,6 +145,9 @@ impl FLocalPlayer<'_> {
         let mut ascii = [0; 4];
         let key = match code {
             0x41..=0x5a => char::from(code as u8).encode_utf8(&mut ascii),
+            1 => "LeftMouseButton",
+            2 => "RightMouseButton",
+            4 => "MiddleMouseButton",
             32 => "SpaceBar",
             37 => "Left",
             38 => "Up",

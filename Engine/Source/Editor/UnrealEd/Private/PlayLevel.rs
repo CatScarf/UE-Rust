@@ -6,13 +6,42 @@ struct FPlaySession<'a> {
     player: FLocalPlayer<'a>,
     drag: Option<Point>,
     pan: bool,
+    game_focus: bool,
     frame_delta: f64,
     last: Option<std::time::Instant>,
 }
 
 impl FPlaySession<'_> {
+    /// Give the game an unbounded relative pointer until focus changes or Shift+F1.
+    fn focus_game(&mut self, editor: &EditorWindow, window: &FWindowsWindow) -> Result<(), String> {
+        if self.game_focus || !window.focused() {
+            return Ok(());
+        }
+        let bounds = editor.canvas.draw.bounds;
+        let rect = editor.editor.view(bounds.width(), bounds.height()).rect;
+        let scale = editor.canvas.transform.scale();
+        let center = Point {
+            x: ((rect.min.x + rect.max.x) as f32 * 0.5 * scale).round() as i32,
+            y: ((rect.min.y + rect.max.y) as f32 * 0.5 * scale).round() as i32,
+        };
+        window
+            .capture()
+            .map_err(|e| format!("Capture game pointer: {e}"))?;
+        self.drag = Some(center);
+        window
+            .relative_pointer(center.x, center.y)
+            .map_err(|e| format!("Initialize relative input: {e}"))?;
+        window.show_cursor(false);
+        self.game_focus = true;
+        Ok(())
+    }
+
     /// Release any pointer grab before returning input to Slate.
     fn release(&mut self, window: &FWindowsWindow) -> Result<(), String> {
+        if std::mem::take(&mut self.game_focus) {
+            window.show_cursor(true);
+            self.player.blur();
+        }
         if self.drag.take().is_some() && window.has_capture() {
             window
                 .release_capture()
@@ -108,10 +137,8 @@ impl FPlaySession<'_> {
                 && editor.editor.play_state == State::Playing
                 && !editor.editor.simulating
             {
-                window
-                    .capture()
-                    .map_err(|e| format!("Capture game pointer: {e}"))?;
-                self.drag = Some(point);
+                self.focus_game(editor, window)
+                    .map_err(|e| format!("Enter game viewport: {e}"))?;
             }
         }
         Ok(())
@@ -125,7 +152,28 @@ impl FPlaySession<'_> {
         options: &mut Options,
         event: Event,
     ) -> Result<bool, String> {
+        if self.game_focus && (!window.has_capture() || !window.focused()) {
+            self.release(window)
+                .map_err(|e| format!("Lost game capture: {e}"))?;
+        }
         match event {
+            Event::ShiftKey(0x70) => {
+                self.release(window)
+                    .map_err(|e| format!("Return pointer to Slate: {e}"))?;
+                editor.editor.stop_flight();
+            }
+            Event::Button(down, ..) if self.game_focus => self.player.keyboard(1, down),
+            Event::RightButton(down, ..) if self.game_focus => self.player.keyboard(2, down),
+            Event::MiddleButton(down, ..) if self.game_focus => self.player.keyboard(4, down),
+            Event::DoubleClick(..) if self.game_focus => self.player.keyboard(1, true),
+            Event::Pointer(..) if self.game_focus => {
+                if let Some(anchor) = self.drag {
+                    let (dx, dy) = window
+                        .relative_pointer(anchor.x, anchor.y)
+                        .map_err(|e| format!("Relative mouse input: {e}"))?;
+                    self.player.mouse(dx, dy);
+                }
+            }
             Event::Paint => {
                 return self
                     .paint(editor, window, options)
@@ -187,8 +235,10 @@ impl FPlaySession<'_> {
                     .event(window, options, event)
                     .map_err(|e| format!("Play window: {e}"));
             }
-            Event::Key(key) | Event::ControlKey(key) => self.player.keyboard(key, true),
-            Event::KeyUp(key) => self.player.keyboard(key, false),
+            Event::Key(key) | Event::ControlKey(key) if self.game_focus => {
+                self.player.keyboard(key, true)
+            }
+            Event::KeyUp(key) if self.game_focus => self.player.keyboard(key, false),
             Event::Button(true, x, y, _) | Event::DoubleClick(x, y, _) => self
                 .click(editor, window, Point { x, y })
                 .map_err(|e| format!("PIE click: {e}"))?,
@@ -214,8 +264,6 @@ impl FPlaySession<'_> {
                             editor.pointer.y - previous.y,
                             self.pan,
                         );
-                    } else {
-                        self.player.mouse(x - last.x, y - last.y);
                     }
                     self.drag = Some(Point { x, y });
                 }
@@ -248,6 +296,7 @@ impl EditorWindow {
             player,
             drag: None,
             pan: false,
+            game_focus: false,
             frame_delta: 0.,
             last: None,
         };
@@ -257,7 +306,13 @@ impl EditorWindow {
         app.window
             .invalidate()
             .map_err(|e| format!("Start PIE: {e}"))?;
+        let mut grab = self.editor.game_gets_mouse_control && !self.editor.simulating;
         let result = app.run(|event| {
+            if matches!(event, Event::Paint) && std::mem::take(&mut grab) {
+                session
+                    .focus_game(self, &app.window)
+                    .map_err(|e| format!("Initial game focus: {e}"))?;
+            }
             drain(self);
             session.event(self, &app.window, options, event)
         });

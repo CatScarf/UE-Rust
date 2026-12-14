@@ -244,6 +244,7 @@ pub struct SLevelEditor {
     pub simulating: bool,
     simulate_last: bool,
     camera_start: bool,
+    pub game_gets_mouse_control: bool,
     saved_editor_camera: Option<Box<Camera>>,
     pub play_camera: Option<ue_engine::FLevelViewportInfo>,
     pub project_file: Option<std::path::PathBuf>,
@@ -325,6 +326,7 @@ impl SLevelEditor {
             simulating: false,
             simulate_last: false,
             camera_start: false,
+            game_gets_mouse_control: false,
             saved_editor_camera: None,
             play_camera: None,
             project_file: None,
@@ -466,6 +468,9 @@ impl SLevelEditor {
             {
                 self.camera_start = *value == "PlayLocation_CurrentCameraLocation";
             }
+            if let Some(enabled) = file.get_bool(Self::PLAY_SETTINGS, "GameGetsMouseControl") {
+                self.game_gets_mouse_control = enabled;
+            }
         }
         self.project_file = Some(path.to_owned());
         self.settings = Some(settings);
@@ -528,6 +533,7 @@ impl SLevelEditor {
         self.project_file = None;
         self.simulate_last = false;
         self.camera_start = false;
+        self.game_gets_mouse_control = false;
         self.layout.use_project_frame();
         self.mounts = None;
         self.default_surface = None;

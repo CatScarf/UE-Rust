@@ -38,10 +38,12 @@ pub enum Event {
     ControlKey(usize),
     AltKey(usize),
     ShiftNavigation(usize),
+    ShiftKey(usize),
     ToggleDrawer,
     Blur,
 }
 
+const FOCUS_LOST: u32 = WM_APP + 1;
 use std::cell::Cell;
 use windows::Win32::Foundation::HWND;
 
@@ -252,6 +254,14 @@ impl FWindowsApplication {
                     shift = msg.message == WM_KEYDOWN;
                     None
                 }
+                WM_KEYDOWN
+                    if shift
+                        && !control
+                        && msg.wParam.0 == 0x70
+                        && msg.lParam.0 & (1 << 30) == 0 =>
+                {
+                    Some(Event::ShiftKey(msg.wParam.0))
+                }
                 WM_KEYDOWN if shift && !control && matches!(msg.wParam.0, 35..=37 | 39) => {
                     Some(Event::ShiftNavigation(msg.wParam.0))
                 }
@@ -267,7 +277,7 @@ impl FWindowsApplication {
                 }
                 WM_KEYDOWN if msg.lParam.0 & (1 << 30) == 0 => Some(Event::Key(msg.wParam.0)),
                 WM_KEYUP => Some(Event::KeyUp(msg.wParam.0)),
-                WM_KILLFOCUS => {
+                FOCUS_LOST => {
                     control = false;
                     shift = false;
                     Some(Event::Blur)

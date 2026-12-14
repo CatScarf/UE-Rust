@@ -176,6 +176,8 @@ pub fn run(app: &FWindowsApplication) -> Result<(), String> {
         (win::WM_KEYDOWN, 50, 1),
         (win::WM_KEYUP, 50, 0xc0000001),
         (win::WM_KEYDOWN, 16, 1),
+        (win::WM_KEYDOWN, 0x70, 1),
+        (win::WM_KEYUP, 0x70, 0xc0000001),
         (win::WM_KEYDOWN, 37, 1),
         (win::WM_KEYUP, 37, 0xc0000001),
         (win::WM_KEYUP, 16, 0xc0000001),
@@ -197,6 +199,7 @@ pub fn run(app: &FWindowsApplication) -> Result<(), String> {
             Event::MiddleButton(down, -3, 42) => events.push(if down { 5 } else { 6 }),
             Event::ControlKey(50) => events.push(7),
             Event::Key(50) => events.push(8),
+            Event::ShiftKey(0x70) => events.push(11),
             Event::ShiftNavigation(37) => events.push(9),
             Event::Key(37) => events.push(10),
             Event::Key(0x87) => return Ok(false),
@@ -205,7 +208,7 @@ pub fn run(app: &FWindowsApplication) -> Result<(), String> {
         Ok(true)
     })
     .map_err(|e| format!("Navigation dispatch failed: {e}"))?;
-    if events != [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
+    if events != [1, 2, 3, 4, 5, 6, 7, 8, 11, 9, 10] {
         return Err(format!("Unexpected native navigation events {events:?}"));
     }
     Ok(())

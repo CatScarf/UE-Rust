@@ -110,6 +110,8 @@ pub mod character_movement;
 pub mod game_mode_base;
 #[path = "../../Private/Pawn.rs"]
 pub mod pawn;
+#[path = "../../Private/Collision/WorldCollision.rs"]
+mod world_collision;
 pub use actor::AActor;
 
 #[derive(Default)]

@@ -159,6 +159,27 @@ impl<'a> FCSPose<'a> {
         Ok(())
     }
 
+    /// Apply the rig to global transforms, restoring local keys and derived virtual bones afterwards.
+    pub(crate) fn solve_rig(
+        &mut self,
+        rig: &mut control_rig::UControlRig,
+        world: &crate::UWorld,
+        component: FTransform,
+        dt: f32,
+    ) -> Result<(), String> {
+        let count = self.reference.raw_count();
+        rig.evaluate(&mut self.component[..count], component, world, dt)
+            .map_err(|e| format!("Forward pose: {e}"))?;
+        for (i, bone) in self.reference.bones()[..count].iter().enumerate() {
+            let transform = self.component[i];
+            self.local[i] = bone.parent_index.map_or(transform, |parent| {
+                transform.relative_to(self.component[parent])
+            })
+        }
+        self.update_virtual_bones();
+        Ok(())
+    }
+
     /// Accumulate local translations, rotations and scales in parent order.
     pub fn update_component_space(&mut self) {
         for (i, bone) in self

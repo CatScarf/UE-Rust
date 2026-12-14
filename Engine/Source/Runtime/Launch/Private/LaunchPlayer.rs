@@ -390,6 +390,7 @@ impl FLocalPlayer<'_> {
                 .tick(
                     self.movement.animation_snapshot(&self.character),
                     self.movement.position,
+                    world,
                     dt,
                 )
                 .map_err(|e| format!("Animate possessed character: {e}"))?;

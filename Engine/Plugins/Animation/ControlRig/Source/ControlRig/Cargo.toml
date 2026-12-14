@@ -1,0 +1,21 @@
+[package]
+name = "control-rig"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/ControlRig.rs"
+test = false
+doctest = false
+
+[dependencies]
+ue-core = { path = "../../../../../Source/Runtime/Core" }
+rig-vm = { path = "../../../../Runtime/RigVM/Source/RigVM" }
+pbik = { path = "../../../../Experimental/FullBodyIK/Source/PBIK" }
+core-uobject = { path = "../../../../../Source/Runtime/CoreUObject" }
+
+[lints]
+workspace = true

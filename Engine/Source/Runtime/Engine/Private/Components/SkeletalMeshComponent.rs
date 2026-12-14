@@ -448,7 +448,13 @@ impl<'a> USkeletalMeshComponent<'a> {
     }
 }
 
+struct FControlStage {
+    inputs: Vec<(String, String)>,
+    rig: control_rig::UControlRig,
+}
+
 pub struct FCharacterAnimation<'a> {
+    controls: Vec<FControlStage>,
     script: UAnimInstance<'a>,
     proxy: FAnimInstanceProxy,
     root: usize,
@@ -473,6 +479,21 @@ impl FCharacterMeshAssets {
         let script = UAnimInstance::initialize_character(&self.bytes, &self.pkg, &data, input)
             .map_err(|e| format!("Initialize body: {e}"))?;
         let reference = &self.skeleton.reference_skeleton;
+        let mut controls = Vec::new();
+        for node in data.control_rigs().map_err(|e| format!("Rig stack: {e}"))? {
+            let rig = read(content, &node.package, |bytes, pkg| {
+                let bones = reference.bones()[..reference.raw_count()]
+                    .iter()
+                    .map(|b| (b.name.as_str(), b.parent_index));
+                control_rig::UControlRig::bind(bytes, pkg, bones)
+                    .map_err(|e| format!("Control rig binding: {e}"))
+            })
+            .map_err(|e| format!("Body rig {}: {e}", node.package))?;
+            controls.push(FControlStage {
+                inputs: node.inputs.clone(),
+                rig,
+            });
+        }
         let proxy = FAnimInstanceProxy::bind(
             data,
             reference,
@@ -493,6 +514,7 @@ impl FCharacterMeshAssets {
             .map(|(template, mesh, node)| (USkeletalMeshComponent::new(template, mesh), node))
             .collect();
         Ok(FCharacterAnimation {
+            controls,
             script,
             proxy,
             root,
@@ -510,6 +532,7 @@ impl FCharacterAnimation<'_> {
         &mut self,
         input: FAnimMovementSnapshot,
         position: [f64; 3],
+        world: &crate::UWorld,
         dt: f64,
     ) -> Result<(), String> {
         self.script
@@ -518,21 +541,42 @@ impl FCharacterAnimation<'_> {
         self.proxy
             .evaluate_machine(self.root, &mut self.pose)
             .map_err(|e| format!("Body state pose: {e}"))?;
-        self.link
-            .transfer(&self.pose, &mut self.body.pose)
-            .map_err(|e| format!("Refresh body: {e}"))?;
+
         let actor = FTransform {
             rotation: FQuat::from_rotator(input.rotation),
             translation: position,
             scale: [1.; 3],
         };
         self.body.world = actor.child(self.body.template.relative, [false; 3]);
+        for stage in &mut self.controls {
+            for (source, destination) in &stage.inputs {
+                let Some(core_uobject::frame::Value::Bool(value)) = self.script.property(source)
+                else {
+                    return Err(format!("Missing exposed rig input {source}"));
+                };
+                stage
+                    .rig
+                    .set_bool(destination, *value)
+                    .map_err(|e| format!("Update {destination}: {e}"))?;
+            }
+            self.pose
+                .solve_rig(&mut stage.rig, world, self.body.world, dt as f32)
+                .map_err(|e| format!("Character control graph: {e}"))?;
+        }
+        self.link
+            .transfer(&self.pose, &mut self.body.pose)
+            .map_err(|e| format!("Refresh body: {e}"))?;
         for (child, node) in &mut self.attached {
             node.evaluate(&self.body.pose, &mut child.pose)
                 .map_err(|e| format!("Copy to {}: {e}", child.template.name))?;
             child.world = self.body.world.child(child.template.relative, [false; 3]);
         }
         Ok(())
+    }
+
+    /// Report the completed forward solve for each active rig on this character.
+    pub fn rig_stats(&self) -> impl Iterator<Item = control_rig::FControlRigStats> + '_ {
+        self.controls.iter().map(|stage| stage.rig.diagnostics)
     }
 
     /// Inspect all skeletal components in update order, including hidden source meshes.

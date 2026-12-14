@@ -161,6 +161,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "control-rig"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "pbik",
+ "rig-vm",
+ "ue-core",
+]
+
+[[package]]
 name = "core-uobject"
 version = "0.1.0"
 dependencies = [
@@ -485,6 +495,14 @@ version = "0.1.0"
 dependencies = [
  "slate",
  "slate-core",
+]
+
+[[package]]
+name = "pbik"
+version = "0.1.0"
+dependencies = [
+ "rig-vm",
+ "ue-core",
 ]
 
 [[package]]
@@ -1009,6 +1027,7 @@ dependencies = [
  "application-core",
  "asset-registry",
  "chaos",
+ "control-rig",
  "core-uobject",
  "core-uobject-macros",
  "geometry-core",

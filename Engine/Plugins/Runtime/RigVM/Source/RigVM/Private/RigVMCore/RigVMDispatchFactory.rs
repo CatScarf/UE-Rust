@@ -4,16 +4,12 @@ use super::{EUnary, FRigVMHost, FRigVMMemory, FRigVMOperand as Arg, FRigVMValue 
 /// Supply plugin-specific units without coupling the VM to a world or skeleton.
 pub trait FRigVMUnitRegistry {
     /// Resolve a native unit and update its output handles.
-    fn dispatch(
-        &mut self,
-        name: &str,
-        arguments: &[Arg],
-        memory: &mut FRigVMMemory<'_>,
-    ) -> Result<()>;
+    fn dispatch(&mut self, name: &str, arguments: &[Arg], memory: &mut FRigVMMemory) -> Result<()>;
 }
 
 pub struct FRigVMDispatch<'a, 'vm, T> {
-    pub memory: &'a mut FRigVMMemory<'vm>,
+    pub memory: &'a mut FRigVMMemory,
+    pub functions: &'vm [String],
     pub units: &'a mut T,
 }
 
@@ -116,8 +112,6 @@ impl<T: FRigVMUnitRegistry> FRigVMHost for FRigVMDispatch<'_, '_, T> {
     /// Dispatch built-in control flow and vector operations before consulting the owning plugin.
     fn execute(&mut self, function: usize, args: &[Arg]) -> Result<()> {
         let name = self
-            .memory
-            .vm
             .functions
             .get(function)
             .ok_or_else(|| format!("Missing callable {function}"))?

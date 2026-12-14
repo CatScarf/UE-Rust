@@ -1,3 +1,5 @@
+#[path = "../RigVMFunctions/Simulation/RigVMFunction_AlphaInterp.rs"]
+pub mod alpha;
 #[path = "RigVMByteCode.rs"]
 mod bytecode;
 #[path = "RigVMExecuteContext.rs"]

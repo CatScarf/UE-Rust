@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+control-rig = { path = "../../../Plugins/Animation/ControlRig/Source/ControlRig" }
 movie-scene = { path = "../MovieScene" }
 application-core = { path = "../ApplicationCore" }
 tracing = "0.1"

@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "Engine/Plugins/Experimental/FullBodyIK/Source/PBIK",
+    "Engine/Plugins/Animation/ControlRig/Source/ControlRig",
     "Engine/Plugins/Runtime/RigVM/Source/RigVM",
     "Engine/Plugins/EnhancedInput/Source/EnhancedInput",
     "Engine/Source/Programs/UnrealBuildTool",

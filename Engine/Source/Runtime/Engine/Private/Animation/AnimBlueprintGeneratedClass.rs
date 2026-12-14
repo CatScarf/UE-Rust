@@ -206,6 +206,7 @@ pub struct UAnimBlueprintGeneratedClass {
     pub(crate) owner: i32,
     package: String,
     node_names: Vec<String>,
+    controls: Vec<(usize, control_rig::FAnimNodeControlRig)>,
     pub name: String,
     pub skeleton: String,
     pub nodes: Vec<FAnimGraphNode>,
@@ -213,6 +214,27 @@ pub struct UAnimBlueprintGeneratedClass {
 }
 
 impl UAnimBlueprintGeneratedClass {
+    /// Gather enabled control rig stages on the active output path in pose evaluation order.
+    pub(crate) fn control_rigs(&self) -> Result<Vec<&control_rig::FAnimNodeControlRig>, String> {
+        let mut link = self
+            .nodes
+            .iter()
+            .position(|n| matches!(n,FAnimGraphNode::Link{kind,..} if kind=="AnimNode_Root"))
+            .ok_or("Missing pose output")?;
+        let mut stages = Vec::new();
+        for _ in 0..self.nodes.len() {
+            let Some(FAnimGraphNode::Link { input, .. }) = self.nodes.get(link) else {
+                stages.reverse();
+                return Ok(stages);
+            };
+            if let Some((_, rig)) = self.controls.iter().find(|(i, _)| *i == link) {
+                stages.push(rig)
+            }
+            link = *input;
+        }
+        Err("Cyclic rig pose path".into())
+    }
+
     /// Follow the root pose chain to its driving state machine before slot and rig processing.
     pub fn source_machine(&self) -> Result<usize, String> {
         let mut link = self
@@ -271,6 +293,7 @@ impl UAnimBlueprintGeneratedClass {
             FPropertyTag::read(bytes, pkg, cdo).map_err(|e| format!("Animation defaults: {e}"))?;
         let mut nodes = Vec::new();
         let mut node_names = Vec::new();
+        let mut controls = Vec::new();
         for tag in defaults {
             let Some(kind) = tag.types.get(1).filter(|k| k.starts_with("AnimNode_")) else {
                 continue;
@@ -278,6 +301,12 @@ impl UAnimBlueprintGeneratedClass {
             let fields =
                 FPropertyTag::fields(&mut FArchive::new(tag.data), &pkg.names, pkg.summary.ue5)
                     .map_err(|e| format!("Node {}: {e}", tag.name))?;
+            if kind == "AnimNode_ControlRig"
+                && let Some(rig) = control_rig::FAnimNodeControlRig::read(&fields, pkg)
+                    .map_err(|e| format!("Node {}: {e}", tag.name))?
+            {
+                controls.push((nodes.len(), rig));
+            }
             node_names.push(tag.name.clone());
             nodes.push(
                 FAnimGraphNode::read(kind, &FFields { pkg, tags: &fields })
@@ -308,6 +337,7 @@ impl UAnimBlueprintGeneratedClass {
         Ok(Self {
             name: blueprint.name.clone(),
             node_names,
+            controls,
             owner: id,
             package: pkg.summary.name.clone(),
             skeleton,

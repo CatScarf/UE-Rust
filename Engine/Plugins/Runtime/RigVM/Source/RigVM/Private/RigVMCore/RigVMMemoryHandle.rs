@@ -164,16 +164,16 @@ impl FRigVMValue {
     }
 }
 
-pub struct FRigVMMemory<'a> {
+pub struct FRigVMMemory {
     pub external: Vec<FRigVMValue>,
     literal: Vec<FRigVMValue>,
     work: Vec<FRigVMValue>,
-    pub(super) vm: &'a URigVM<'a>,
+    paths: [Vec<String>; 4],
 }
 
-impl<'a> FRigVMMemory<'a> {
+impl FRigVMMemory {
     /// Build instance-local writable registers from the VM's serialized defaults.
-    pub fn new(vm: &'a URigVM<'a>, pkg: &FPackage, external: Vec<FRigVMValue>) -> Result<Self> {
+    pub fn new(vm: &URigVM<'_>, pkg: &FPackage, external: Vec<FRigVMValue>) -> Result<Self> {
         let decode = |bank: &Storage<'_>| {
             bank.registers
                 .iter()
@@ -189,26 +189,32 @@ impl<'a> FRigVMMemory<'a> {
         };
         Ok(Self {
             external,
-            vm,
+            paths: [
+                &vm.work.paths,
+                &vm.literal.paths,
+                &vm.external_paths,
+                &vm.debug.paths,
+            ]
+            .map(|bank| bank.iter().map(|p| p.segment.clone()).collect()),
             literal: decode(&vm.literal).map_err(|e| format!("Literals: {e}"))?,
             work: decode(&vm.work).map_err(|e| format!("Work: {e}"))?,
         })
     }
 
     /// Select the path table belonging to the operand's own memory bank.
-    fn path(&self, arg: Arg) -> Result<Option<&'a str>> {
+    fn path(paths: &[Vec<String>; 4], arg: Arg) -> Result<Option<&str>> {
         let Some(index) = arg.path else {
             return Ok(None);
         };
         let paths = match arg.memory {
-            Bank::Work => &self.vm.work.paths,
-            Bank::Literal => &self.vm.literal.paths,
-            Bank::External => &self.vm.external_paths,
-            Bank::Debug => &self.vm.debug.paths,
+            Bank::Work => &paths[0],
+            Bank::Literal => &paths[1],
+            Bank::External => &paths[2],
+            Bank::Debug => &paths[3],
         };
         paths
             .get(usize::from(index))
-            .map(|p| Some(p.segment.as_str()))
+            .map(|p| Some(p.as_str()))
             .ok_or_else(|| format!("Missing path {arg:?}"))
     }
 
@@ -223,7 +229,7 @@ impl<'a> FRigVMMemory<'a> {
         let mut value = bank
             .get(usize::from(arg.index))
             .ok_or_else(|| format!("Missing {arg:?}"))?;
-        if let Some(path) = self.path(arg).map_err(|e| format!("Read path: {e}"))? {
+        if let Some(path) = Self::path(&self.paths, arg).map_err(|e| format!("Read path: {e}"))? {
             for field in path.split('.') {
                 value = value
                     .member(field)
@@ -235,7 +241,7 @@ impl<'a> FRigVMMemory<'a> {
 
     /// Write only mutable work or host-owned external storage.
     pub fn set(&mut self, arg: Arg, value: FRigVMValue) -> Result<()> {
-        let path = self.path(arg).map_err(|e| format!("Write path: {e}"))?;
+        let path = Self::path(&self.paths, arg).map_err(|e| format!("Write path: {e}"))?;
         let bank = match arg.memory {
             Bank::Work => &mut self.work,
             Bank::External => &mut self.external,

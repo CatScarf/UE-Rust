@@ -266,31 +266,17 @@ impl UCharacterMovementComponent {
         world: &UWorld,
         origin: [f64; 3],
         dir: [f64; 3],
-        mut length: f64,
+        length: f64,
     ) -> Option<chaos::FHit> {
-        let geometry = world.geometry.as_ref()?;
-        let capsule = chaos::FCapsule {
-            radius: self.radius,
-            half_height: self.half_height,
-        };
-        let mut nearest = None;
-        for (actor, shape) in world.actors.iter().zip(&geometry.components) {
-            let Some(shape) = shape else { continue };
-            if !actor.visible {
-                continue;
-            }
-            let mesh = chaos::FTriangleMeshImplicitObject {
-                tree: &shape.tree,
-                faces: &shape.faces,
-            };
-            if let Some(hit) = mesh.sweep_geom(capsule, origin, dir, length)
-                && nearest.is_none_or(|old| hit.precedes(old, dir))
-            {
-                length = hit.distance;
-                nearest = Some(hit);
-            }
-        }
-        nearest
+        world.sweep_capsule(
+            chaos::FCapsule {
+                radius: self.radius,
+                half_height: self.half_height,
+            },
+            origin,
+            dir,
+            length,
+        )
     }
 
     const FLOOR_MIN: f64 = 1.9;

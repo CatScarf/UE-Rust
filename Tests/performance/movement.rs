@@ -89,6 +89,22 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
         callbacks += dispatched;
         if template {
             let animation = player.animation().ok_or("Missing character animation")?;
+            let rig = animation
+                .rig_stats()
+                .next()
+                .ok_or("Missing locomotion rig")?;
+            if rig.solves != 1
+                || rig.adjustments != 3
+                || rig.traces != if character.falling { 0 } else { 2 }
+            {
+                return Err(format!(
+                    "Rig at {i}, falling={}: {rig:?}",
+                    character.falling
+                ));
+            }
+            if matches!(i, 35 | 90 | 150) {
+                eprintln!("Movement rig {i} {rig:?}")
+            }
             let state = animation.state().ok_or("No active character state")?;
             jumping |= state == "Jump" && character.falling;
             landing |= jumping && state == "Land" && !character.falling;

@@ -23,10 +23,10 @@ cargo ubt launch editor
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
-| Platform, Input & Windowing | `ApplicationCore` | 4.8% | Native borderless resizable Win32 window (`WS_THICKFRAME`/`WM_NCCALCSIZE`/`WM_NCHITTEST` & live sizing repaint), DPI handling, double-click, capture, keyboard, UTF-16 input and Unicode clipboard |
+| Platform, Input & Windowing | `ApplicationCore` | 5.2% | Borderless resizable Win32 window, `WindowsMessageInputDevice` raw mouse packets (`WM_INPUT`), DPI, double-click, capture, UTF-16 input and Unicode clipboard |
 | | `InputCore` / `EnhancedInput` | 3.5% | `Engine/Plugins/EnhancedInput` crate: native `InputMappingContext`, `InputModifiers`, `InputTriggers`, `EnhancedPlayerInput`, `EnhancedInputSubsystems` and Blueprint delegate dispatch |
-| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 1.9% | High-performance `D3D12Adapter` selection, `D3D12Texture` offscreen targets, dirty-page `D3D12Buffer` uploads (~2us), `D3D12Query` GPU timestamps and DXGI flip chain |
-| | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.4% | DXC virtual includes, `ShaderMinifier`, mounted UE 6 wide resolve VS & ClearPS, material-graph DXC permutations and BLAKE3 cache |
+| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 2.1% | High-performance `D3D12Adapter`, `D3D12Texture`, `D3D12UAV` compute clear dispatch, dirty-page `D3D12Buffer` uploads (~2us), `D3D12Query` timestamps and DXGI flip chain |
+| | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.6% | DXC virtual includes, `ShaderMinifier`, mounted UE 6 wide resolve VS, ClearPS & structured UAV clear CS, material-graph DXC permutations and BLAKE3 cache |
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 2.0% | `SceneViewState` cached masks/sky/SH, angle-biased self-shadows, retained GPU mesh uploads, frustum shadow-caster culling, D3D12 compute scaling, `stat unit` HUD and exposure-first ACES |
@@ -44,9 +44,9 @@ cargo ubt launch editor
 | | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
 | | **Blueprint VM / Kismet** | 2.2% | Loads native `UFunction`/`FField` exports, disassembles & executes persistent Kismet event graphs, `BeginPlay` and latent `AddMappingContext` calls directly from UE 6 `.uasset` packages |
 | | **Verse** | 0.0% | Not started |
-| | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 2.4% | Live Play In Editor (`PlayLevel`: Play/Pause/Step/Stop, `F8` Eject, `Alt+S` Simulate), `AGameModeBase` defaults, `APawn`, `ACharacter`, Chaos-swept `UCharacterMovementComponent` and `PlayerStart` spawning |
+| | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 2.8% | Live PIE (`PlayLevel`: Play/Pause/Step/Stop, `F8`, `Alt+S`, `Shift+F1`, spawn preferences), shared `FSceneViewport` with raw mouse capture, `AGameModeBase`, `ACharacter` and Chaos-swept movement |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 0.9% | `Experimental/Chaos` crate (`GJK` capsule sweep, `TriangleMeshImplicitObject` BVH queries), `BodySetup`, `BoxElem` and `ConvexElem`; rigid-body dynamics pending |
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.80%** | 201 engine source files / 41,641 lines across Rust and HLSL, with live PIE/Simulate (`F8`/`Alt+S`), Chaos GJK capsule sweeps, Blueprint VM + `EnhancedInput`, borderless resizable Win32 Slate UI and RTX 2080 ~14.8ms D3D12 |
+| **Total** | **UE-Rust Overall** | **~0.83%** | 204 engine source files / 42,603 lines across Rust and HLSL, with shared `FSceneViewport` raw-mouse PIE/runtime, Chaos GJK sweeps, Blueprint VM + `EnhancedInput`, mounted UE 6 UAV compute shaders and borderless resizable Slate UI |

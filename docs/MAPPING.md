@@ -143,5 +143,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Launch/Private/LaunchPlayer.cpp` | Matching Rust stem | LaunchPlayer | Connects live Win32 keyboard/mouse events through EnhancedInput and Blueprint VM to the `UnrealGame` D3D12 viewport. |
 | `Runtime/Experimental/Chaos/{Public/Chaos/GJK.h,Private/Chaos/TriangleMeshImplicitObject.cpp}` | Matching Rust stems under `Runtime/Experimental/Chaos/` | Dedicated Chaos physics crate | Implements GJK capsule sweeps against triangle-mesh BVH hierarchies used by `CharacterMovementComponent`. |
 | `Editor/UnrealEd/Private/PlayLevel.cpp` | Matching Rust stem | PlayLevel (PIE/SIE) | Runs Play In Editor, Pause, single-frame Step, Stop, `F8` Eject/Possess and `Alt+S` Simulate in active viewports. |
+| `Runtime/Engine/Private/Slate/SceneViewport.cpp` | Matching Rust stem | FSceneViewport | Shares viewport mouse capture, `Shift+F1` focus release and enhanced mouse input between PIE and `UnrealGame`. |
+| `Runtime/ApplicationCore/Private/Windows/WindowsMessageInputDevice.cpp` | Matching Rust stem | FWindowsMessageInputDevice | Registers and decodes Win32 Raw Input (`WM_INPUT`) high-precision relative mouse packets. |
+| `Runtime/D3D12RHI/Private/D3D12UAV.cpp` | Matching Rust stem | FD3D12UnorderedAccessView | Dispatches mounted upstream UE 6 structured UAV clear compute shaders on D3D12. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

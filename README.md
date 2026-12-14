@@ -27,7 +27,7 @@ cargo ubt launch editor
 | | `InputCore` / `EnhancedInput` | 3.5% | `Engine/Plugins/EnhancedInput` crate: native `InputMappingContext`, `InputModifiers`, `InputTriggers`, `EnhancedPlayerInput`, `EnhancedInputSubsystems` and Blueprint delegate dispatch |
 | RHI & Shader Foundation | `RHI` + `D3D12RHI` | 2.1% | High-performance `D3D12Adapter`, `D3D12Texture`, `D3D12UAV` compute clear dispatch, dirty-page `D3D12Buffer` uploads (~2us), `D3D12Query` timestamps and DXGI flip chain |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.6% | DXC virtual includes, `ShaderMinifier`, mounted UE 6 wide resolve VS, ClearPS & structured UAV clear CS, material-graph DXC permutations and BLAKE3 cache |
-| | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
+| | `RenderCore` | 0.8% | Permutation-keyed global shader map (`FGlobalShader`), external ClearPS/UAV clears, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 2.0% | `SceneViewState` cached masks/sky/SH, angle-biased self-shadows, retained GPU mesh uploads, frustum shadow-caster culling, D3D12 compute scaling, `stat unit` HUD and exposure-first ACES |
 | | Static/Skeletal Render Geometry & Textures | 0.9% | Native mesh positions, interpolated vertex normals, UV0 gradients, `TextureCompressor` linear mip chains, indexed material slots and Kraken RLE/Huffman decoding |
@@ -38,9 +38,9 @@ cargo ubt launch editor
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 9.9% | `SlateCachedElementData` retained invalidation (~0.3ms repaint), collapsible dock wells & tab context menus, `FCompositeFont`, `FAppStyle` SVGs, nine-slice brushes, `SExpanderArrow`, `SPopUpErrorText` and `SSpinBox` |
 | | `LevelEditor` + `UnrealEd` | 10.6% | Play In Editor (`PlayLevel`: Play/Pause/Step/Stop, `F8` Eject/Possess, `Alt+S` Simulate), synchronized maximize chrome, transactional `EditorActorFolders`, 1/2/3/4-pane viewports, Undo/Redo and `stat unit` |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 9.0% | Transactional actor folders with validated inline rename & `SExpanderArrow` recursive toggles, `F2` rename, `SDetailNameArea` pinning, `SSpinBox` math transforms, `STreeView`, `SHeaderRow` and Content Browser sync |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 9.5% | Batch eye-drag & shortcut transient visibility, transactional folders & `SExpanderArrow`, photometric light Details spin boxes (`LocalLightComponent`), `SDetailNameArea` pinning, `F2` rename and Content Browser sync |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
-| World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
+| World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.0% | Native World Partition actors, `DirectionalLight`, `PointLight`/`SpotLight` (`LocalLightComponent`, `LightUnitConversion`, `PrimitiveDrawingUtils`), `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
 | | **Blueprint VM / Kismet** | 2.2% | Loads native `UFunction`/`FField` exports, disassembles & executes persistent Kismet event graphs, `BeginPlay` and latent `AddMappingContext` calls directly from UE 6 `.uasset` packages |
 | | **Verse** | 0.0% | Not started |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.83%** | 204 engine source files / 42,603 lines across Rust and HLSL, with shared `FSceneViewport` raw-mouse PIE/runtime, Chaos GJK sweeps, Blueprint VM + `EnhancedInput`, mounted UE 6 UAV compute shaders and borderless resizable Slate UI |
+| **Total** | **UE-Rust Overall** | **~0.85%** | 207 engine source files / 43,576 lines across Rust and HLSL, with photometric Point/Spot lights, Outliner visibility & folders, raw-mouse PIE/runtime, Chaos GJK sweeps, Blueprint VM + `EnhancedInput` and permutation-keyed UE 6 shaders |

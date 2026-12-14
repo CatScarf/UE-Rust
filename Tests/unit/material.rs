@@ -387,6 +387,34 @@ pub fn graph() {
         [[1., 0., 0., 0.], [0., 2., 2., 2.], [7., 0., 1., 0.],]
     );
     assert_eq!(program.color, 2);
+    use ue_engine::material_compiler::FMaterialShader;
+    let Ok(shader) = FMaterialShader::translate(&program) else {
+        panic!("Valid material rejected")
+    };
+    let code = shader.source();
+    assert!(code.contains("MaterialExpression(7,Scene[base+3]"));
+    assert!(code.contains("coords,r0,r1,zero)"));
+    assert!(code.contains("return r2[0]"));
+    let mut variant = ue_engine::material_compiler::FMaterialProgram {
+        instructions: program.instructions.clone(),
+        color: 2,
+        ..Default::default()
+    };
+    variant.instructions[1][1] = 4.;
+    assert!(FMaterialShader::translate(&variant).is_ok_and(|s| s == shader));
+    variant.instructions[2][1] = 1.;
+    assert!(FMaterialShader::translate(&variant).is_ok_and(|s| s != shader));
+    variant.instructions[2][1] = 2.;
+    assert!(FMaterialShader::translate(&variant).is_err());
+    variant.instructions[2] = [3., 0., 2., 1.];
+    assert!(
+        FMaterialShader::translate(&variant).is_ok_and(|s| s.source().contains("float4(0,0,2,1)"))
+    );
+    variant.instructions[2][2] = 3.;
+    assert!(FMaterialShader::translate(&variant).is_err());
+    variant.instructions[2][2] = 1.;
+    variant.instructions[2][1] = 0.5;
+    assert!(FMaterialShader::translate(&variant).is_err());
     assert!(program.textures.is_empty());
     package.imports[6].name = "MaterialExpressionConstant".into();
     let source = &mut package.exports[5];

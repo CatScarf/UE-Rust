@@ -22,6 +22,79 @@ pub struct FMaterialProgram {
     pub color: Register,
 }
 
+/// Identify shader code independently of uniform values and texture bindings.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FMaterialShader {
+    expressions: Vec<(u8, [usize; 3])>,
+    color: usize,
+}
+
+impl FMaterialShader {
+    /// Validate the instruction graph and preserve only its register dependencies.
+    pub fn translate(program: &FMaterialProgram) -> Result<Self, String> {
+        if program.instructions.len() > 64 || program.color >= program.instructions.len() {
+            return Err("Invalid material output register".into());
+        }
+        let mut expressions = Vec::new();
+        for (index, row) in program.instructions.iter().enumerate() {
+            let op = row[0] as u8;
+            if op > 12 || f32::from(op) != row[0] {
+                return Err(format!("Invalid operation at expression {index}"));
+            }
+            let mut inputs = [0; 3];
+            for i in 0..FMaterialCompiler::arity(row[0]) {
+                let register = row[i + 1] as usize;
+                if register >= index || register as f32 != row[i + 1] {
+                    return Err(format!("Invalid operand {i} at expression {index}"));
+                }
+                inputs[i] = register;
+            }
+            // Swizzles and texture output pins are structural channel selections.
+            if op == 3 || op == 11 {
+                let limit = if op == 3 { 2 } else { 4 };
+                for slot in 1..=if op == 3 { 2 } else { 1 } {
+                    let channel = row[slot + 1] as usize;
+                    if channel > limit || channel as f32 != row[slot + 1] {
+                        return Err(format!("Invalid channel at expression {index}"));
+                    }
+                    inputs[slot] = channel;
+                }
+            }
+            expressions.push((op, inputs));
+        }
+        Ok(Self {
+            expressions,
+            color: program.color,
+        })
+    }
+
+    /// Emit named HLSL expressions so DXC can eliminate unused channels and derivatives.
+    pub fn source(&self) -> String {
+        let mut code = String::from(
+            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords)\n{\n    float3x3 zero=0;\n",
+        );
+        for (i, &(op, inputs)) in self.expressions.iter().enumerate() {
+            let mut args = String::new();
+            for (slot, input) in inputs.into_iter().enumerate() {
+                if slot < FMaterialCompiler::arity(f32::from(op)) {
+                    args.push_str(&format!(",r{input}"));
+                } else {
+                    args.push_str(",zero");
+                }
+            }
+            let row = i + 1;
+            let params = match op {
+                3 => format!("float4(0,0,{},{})", inputs[1], inputs[2]),
+                11 => format!("float4(0,0,{},Scene[base+{row}].w)", inputs[1]),
+                _ => format!("Scene[base+{row}]"),
+            };
+            code.push_str(&format!("    float3x3 r{i}=MaterialExpression({op},{params},textures,position,normal,dx,dy,coords{args});\n"));
+        }
+        code.push_str(&format!("    return r{}[0];\n}}\n", self.color));
+        code
+    }
+}
+
 impl FMaterialProgram {
     /// Append tightly packed mip levels with a dimensions and gamma header per level.
     pub fn append_texture(

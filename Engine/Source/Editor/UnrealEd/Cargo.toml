@@ -12,6 +12,7 @@ path = "Private/UnrealEdEngine.rs"
 test = false
 
 [dependencies]
+shader-format-d3d = { path = "../../Developer/Windows/ShaderFormatD3D" }
 zen = { path = "../../Developer/Zen" }
 ue-engine = { path = "../../Runtime/Engine" }
 renderer = { path = "../../Runtime/Renderer" }

@@ -8,7 +8,7 @@ pub mod sky_atmosphere;
 use render_core::{FShaderParameters, vertex::FVertexFactory};
 use rhi::{FDynamicRHI, FRHIFrame};
 use sky_atmosphere::FSkyAtmosphereSceneProxy;
-use ue_engine::{FSceneView, UWorld};
+use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 
 #[derive(Default)]
 pub struct FRenderTimings {
@@ -22,6 +22,7 @@ pub struct FSceneRenderer {
     pub backend: Box<dyn FDynamicRHI>,
     states: Vec<FSceneViewState>,
     upload: FShaderParameters,
+    material: Option<FMaterialShader>,
 }
 impl FSceneRenderer {
     /// Retain independent visibility history for each viewport in a family.
@@ -30,12 +31,20 @@ impl FSceneRenderer {
             backend,
             states: Vec::new(),
             upload: Default::default(),
+            material: None,
         }
+    }
+
+    /// Pair the renderer with the material permutation built into the primary pipeline.
+    pub fn with_material(mut self, material: Option<FMaterialShader>) -> Self {
+        self.material = material;
+        self
     }
 
     /// Pack camera vectors and visible primitives into the shader's row layout.
     fn parameters(
         data: &mut FShaderParameters,
+        material: Option<&FMaterialShader>,
         state: &mut FSceneViewState,
         timings: &mut FRenderTimings,
         view: &FSceneView,
@@ -329,13 +338,20 @@ impl FSceneRenderer {
             if count > 64 || program.color >= count {
                 return Err("Invalid material register count".into());
             }
+            let compiled = if let Some(shader) = material {
+                FMaterialShader::translate(program)
+                    .map_err(|e| format!("Match scene material: {e}"))?
+                    == *shader
+            } else {
+                false
+            };
             data.push(
                 [
                     count as f32,
                     program.color as f32,
                     (start + 1 + count) as f32,
                 ],
-                0.,
+                f32::from(compiled),
             );
             for &[a, b, c, d] in program.instructions.iter().chain(&program.textures) {
                 data.push([a, b, c], d);
@@ -426,6 +442,7 @@ impl FSceneRenderer {
         self.upload.reset();
         Self::parameters(
             &mut self.upload,
+            self.material.as_ref(),
             &mut self.states[0],
             timings,
             view,
@@ -437,8 +454,16 @@ impl FSceneRenderer {
         for (other, state) in others.iter().zip(&mut self.states[1..]) {
             let r = other.rect;
             let scene_offset = self.upload.bytes().len();
-            Self::parameters(&mut self.upload, state, timings, other, world, size)
-                .map_err(|e| format!("Prepare secondary scene at {r:?}: {e}"))?;
+            Self::parameters(
+                &mut self.upload,
+                self.material.as_ref(),
+                state,
+                timings,
+                other,
+                world,
+                size,
+            )
+            .map_err(|e| format!("Prepare secondary scene at {r:?}: {e}"))?;
             additional_views.push(rhi::FRHIView {
                 scissor: [r.min.x, r.min.y, r.max.x, r.max.y],
                 scene_offset,

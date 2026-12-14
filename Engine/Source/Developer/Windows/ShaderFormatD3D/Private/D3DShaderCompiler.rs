@@ -31,8 +31,8 @@ fn compiler() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("DXC missing under {}", base.display()))
 }
 
-/// Compile global shader permutations with embedded D3D12 root signatures.
-pub fn compile(root: &Path) -> Result<(), String> {
+/// Bind the compiler and runtime libraries to each shader cache entry.
+fn compiler_inputs() -> Result<(PathBuf, FShaderCompilerInput), String> {
     let dxc = compiler().map_err(|e| format!("Failed to locate DXC: {e}"))?;
     let mut compiler_key = FShaderCompilerInput::default();
     compiler_key
@@ -46,66 +46,118 @@ pub fn compile(root: &Path) -> Result<(), String> {
                 .map_err(|e| format!("DXC library fingerprint failed: {e}"))?;
         }
     }
+    Ok((dxc, compiler_key))
+}
+
+/// Compile a scene compute permutation without replacing the global shader map.
+pub fn material_shader(root: &Path, code: &str) -> Result<Vec<u8>, String> {
+    let (dxc, key) = compiler_inputs().map_err(|e| format!("Material compiler inputs: {e}"))?;
+    let [_, _, _, _, shader] = FGlobalShader::scene();
+    let mut identity = FShaderCompilerInput::default();
+    identity.append(code.as_bytes());
+    let digest = identity.signature(&[]);
+    let folder = root
+        .join("Intermediate/Shaders/D3D12/Materials")
+        .join(format!(
+            "{:032x}",
+            u128::from_le_bytes(std::array::from_fn(|i| digest[i]))
+        ));
+    let output = folder.join("MainCS.dxil");
+    compile_stage(root, &dxc, &key, shader, &output, Some(code))
+        .map_err(|e| format!("Compile material permutation: {e}"))?;
+    fs::read(&output).map_err(|e| format!("Read {}: {e}", output.display()))
+}
+
+/// Compile global shader permutations with embedded D3D12 root signatures.
+pub fn compile(root: &Path) -> Result<(), String> {
+    let (dxc, compiler_key) =
+        compiler_inputs().map_err(|e| format!("Global compiler inputs: {e}"))?;
     if let Some(mount) = FGlobalShader::external_root() {
         native::compile(root, &mount, &dxc, &compiler_key)
             .map_err(|e| format!("External UE shader build failed: {e}"))?;
     }
     for shader in FGlobalShader::scene() {
-        let source = resolve(root, shader.source)
-            .map_err(|e| format!("Failed to resolve scene pass: {e}"))?;
-        let common = resolve(root, "/Engine/Private/RayTracing/RayTracingCommon.ush")
-            .map_err(|e| format!("Invalid common include: {e}"))?;
-        let material = resolve(root, "/Engine/Private/MaterialTemplate.ush")
-            .map_err(|e| format!("Material include failed: {e}"))?;
-        let selection = resolve(root, "/Engine/Private/PostProcessSelectionOutline.usf")
-            .map_err(|e| format!("Selection shader failed: {e}"))?;
-        let filter = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeFiltering.usf")
-            .map_err(|e| format!("Probe filter include failed: {e}"))?;
-        let probes = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeGather.usf")
-            .map_err(|e| format!("Screen probe include failed: {e}"))?;
-        let tonemap = resolve(root, "/Engine/Private/TonemapCommon.ush")
-            .map_err(|e| format!("Tone mapping include failed: {e}"))?;
-        let brdf = resolve(root, "/Engine/Private/BRDF.ush")
-            .map_err(|e| format!("BRDF include failed: {e}"))?;
         let output = shader.output(root);
-        let args = [
-            "-WX",
-            "-Ges",
-            "-T",
-            shader.profile,
-            "-E",
-            shader.entry,
-            "-Fo",
-        ];
-        let mut key = compiler_key.clone();
-        for arg in args {
-            key.append(arg.as_bytes());
-        }
-        for input in [
-            &source, &common, &material, &brdf, &selection, &tonemap, &probes, &filter,
-        ] {
-            key.file(input)
-                .map_err(|e| format!("Failed to fingerprint {}: {e}", shader.entry))?;
-        }
-        if key
-            .matches(&output)
-            .map_err(|e| format!("Failed to check {}: {e}", shader.entry))?
-        {
-            continue;
-        }
-        fs::create_dir_all(output.parent().ok_or("Invalid shader directory")?)
-            .map_err(|e| format!("Shader output directory failed: {e}"))?;
-        let status = Command::new(&dxc)
-            .args(args)
-            .arg(&output)
-            .arg(&source)
-            .status()
-            .map_err(|e| format!("Failed to start {}: {e}", dxc.display()))?;
-        if !status.success() {
-            return Err(format!("DXC failed for {} with {status}", shader.entry));
-        }
-        key.save(&output)
-            .map_err(|e| format!("Shader cache write failed for {}: {e}", shader.entry))?;
+        compile_stage(root, &dxc, &compiler_key, shader, &output, None)
+            .map_err(|e| format!("Compile global stage: {e}"))?;
     }
+    Ok(())
+}
+
+/// Resolve dependencies and compile one DXIL entry with optional generated material code.
+fn compile_stage(
+    root: &Path,
+    dxc: &Path,
+    compiler_key: &FShaderCompilerInput,
+    shader: FGlobalShader,
+    output: &Path,
+    material_code: Option<&str>,
+) -> Result<(), String> {
+    let source =
+        resolve(root, shader.source).map_err(|e| format!("Failed to resolve scene pass: {e}"))?;
+    let common = resolve(root, "/Engine/Private/RayTracing/RayTracingCommon.ush")
+        .map_err(|e| format!("Invalid common include: {e}"))?;
+    let material = resolve(root, "/Engine/Private/MaterialTemplate.ush")
+        .map_err(|e| format!("Material include failed: {e}"))?;
+    let selection = resolve(root, "/Engine/Private/PostProcessSelectionOutline.usf")
+        .map_err(|e| format!("Selection shader failed: {e}"))?;
+    let filter = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeFiltering.usf")
+        .map_err(|e| format!("Probe filter include failed: {e}"))?;
+    let probes = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeGather.usf")
+        .map_err(|e| format!("Screen probe include failed: {e}"))?;
+    let tonemap = resolve(root, "/Engine/Private/TonemapCommon.ush")
+        .map_err(|e| format!("Tone mapping include failed: {e}"))?;
+    let brdf = resolve(root, "/Engine/Private/BRDF.ush")
+        .map_err(|e| format!("BRDF include failed: {e}"))?;
+
+    let args = [
+        "-WX",
+        "-Ges",
+        "-T",
+        shader.profile,
+        "-E",
+        shader.entry,
+        "-Fo",
+    ];
+    let mut key = compiler_key.clone();
+    for arg in args {
+        key.append(arg.as_bytes());
+    }
+    for input in [
+        &source, &common, &material, &brdf, &selection, &tonemap, &probes, &filter,
+    ] {
+        key.file(input)
+            .map_err(|e| format!("Failed to fingerprint {}: {e}", shader.entry))?;
+    }
+    if let Some(code) = material_code {
+        key.append(b"COMPILED_MATERIAL");
+        key.append(code.as_bytes());
+    }
+    if key
+        .matches(output)
+        .map_err(|e| format!("Failed to check {}: {e}", shader.entry))?
+    {
+        return Ok(());
+    }
+    fs::create_dir_all(output.parent().ok_or("Invalid shader directory")?)
+        .map_err(|e| format!("Shader output directory failed: {e}"))?;
+    let mut command = Command::new(dxc);
+    if let Some(code) = material_code {
+        let dir = output.parent().ok_or("Missing material output directory")?;
+        fs::write(dir.join("GeneratedMaterial.ush"), code)
+            .map_err(|e| format!("Write material code: {e}"))?;
+        command.args(["-D", "COMPILED_MATERIAL=1", "-I"]).arg(dir);
+    }
+    let status = command
+        .args(args)
+        .arg(output)
+        .arg(&source)
+        .status()
+        .map_err(|e| format!("Failed to start {}: {e}", dxc.display()))?;
+    if !status.success() {
+        return Err(format!("DXC failed for {} with {status}", shader.entry));
+    }
+    key.save(output)
+        .map_err(|e| format!("Shader cache write failed for {}: {e}", shader.entry))?;
     Ok(())
 }

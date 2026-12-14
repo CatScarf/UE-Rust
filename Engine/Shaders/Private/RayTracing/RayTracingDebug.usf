@@ -47,64 +47,79 @@ float4 SampleSourceGrad(uint base,float2 uv,float2 dx,float2 dy)
     return lerp(low,SampleSource(NextSourceMip(base),uv),frac(lod));
 }
 
+// Share the derivative rules between translated expressions and dynamic material previews.
+float3x3 MaterialExpression(uint op,float4 code,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,float3x3 a,float3x3 b,float3x3 t)
+{
+    uint3 args=(uint3)code.yzw;
+    float3x3 result=0;
+    result[0]=code.yzw;
+    if(op==1)result=float3x3(position,dx,dy);
+    else if(op==2)result[0]=normal;
+    else if(op==12)
+    {
+        [unroll] for(uint d=0;d<3;d++)result[d]=float3(coords[d]*code.yz,0);
+    }
+    else if(op>=3)
+    {
+        if(op==3)
+        {
+            [unroll] for(uint row=0;row<3;row++)
+                result[row]=float3(a[row][args.y],a[row][args.z],a[row][args.y]);
+        }
+        else if(op==4)result=a+b;
+        else if(op==5)result=a-b;
+        else if(op==6 || op==7)
+        {
+            float3 d=max(abs(b[0]),1e-8)*(2*step(0,b[0])-1);
+            result[0]=op==6 ? a[0]*b[0] : a[0]/d;
+            [unroll] for(uint j=1;j<3;j++)
+                result[j]=op==6 ? a[j]*b[0]+a[0]*b[j] : (a[j]-result[0]*b[j])/d;
+        }
+        else if(op==8 || op==9)
+        {
+            result[0]=op==8 ? abs(a[0]) : saturate(a[0]);
+            float3 slope=op==8 ? sign(a[0]) : step(0,a[0])*step(a[0],1);
+            result[1]=a[1]*slope;
+            result[2]=a[2]*slope;
+        }
+        else if(op==10)
+        {
+            result[0]=lerp(a[0],b[0],t[0]);
+            [unroll] for(uint k=1;k<3;k++)
+                result[k]=lerp(a[k],b[k],t[0])+(b[0]-a[0])*t[k];
+        }
+        else if(op==11)
+        {
+            float4 rgba=SampleSourceGrad(textures+args.z,a[0].xy,a[1].xy,a[2].xy);
+            result[0]=args.y==0 ? rgba.rgb : rgba[max(1u,args.y)-1].xxx;
+        }
+    }
+    return result;
+}
+
+#ifdef COMPILED_MATERIAL
+#include "GeneratedMaterial.ush"
+#endif
+
 // Propagate position derivatives through material arithmetic before sampling textures.
 float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords)
 {
     uint3 header=(uint3)Scene[base].xyz;
+#ifdef COMPILED_MATERIAL
+    [branch] if(Scene[base].w!=0)
+        return CompiledMaterial(base,header.z,position,normal,dx,dy,coords);
+#endif
     float3x3 values[64];
     [loop] for(uint i=0;i<header.x;i++)
     {
         float4 code=Scene[base+1+i];
         uint op=(uint)code.x;
         uint3 args=(uint3)code.yzw;
-        float3x3 result=0;
-        result[0]=code.yzw;
-        if(op==1)result=float3x3(position,dx,dy);
-        else if(op==2)result[0]=normal;
-        else if(op==12)
-        {
-            [unroll] for(uint d=0;d<3;d++)result[d]=float3(coords[d]*code.yz,0);
-        }
-        else if(op>=3)
-        {
-            float3x3 a=values[args.x];
-            if(op==3)
-            {
-                [unroll] for(uint row=0;row<3;row++)
-                    result[row]=float3(a[row][args.y],a[row][args.z],a[row][args.y]);
-            }
-            else if(op==4)result=a+values[args.y];
-            else if(op==5)result=a-values[args.y];
-            else if(op==6 || op==7)
-            {
-                float3x3 b=values[args.y];
-                float3 d=max(abs(b[0]),1e-8)*(2*step(0,b[0])-1);
-                result[0]=op==6 ? a[0]*b[0] : a[0]/d;
-                [unroll] for(uint j=1;j<3;j++)
-                    result[j]=op==6 ? a[j]*b[0]+a[0]*b[j] : (a[j]-result[0]*b[j])/d;
-            }
-            else if(op==8 || op==9)
-            {
-                result[0]=op==8 ? abs(a[0]) : saturate(a[0]);
-                float3 slope=op==8 ? sign(a[0]) : step(0,a[0])*step(a[0],1);
-                result[1]=a[1]*slope;
-                result[2]=a[2]*slope;
-            }
-            else if(op==10)
-            {
-                float3x3 b=values[args.y];
-                float3x3 t=values[args.z];
-                result[0]=lerp(a[0],b[0],t[0]);
-                [unroll] for(uint k=1;k<3;k++)
-                    result[k]=lerp(a[k],b[k],t[0])+(b[0]-a[0])*t[k];
-            }
-            else if(op==11)
-            {
-                float4 rgba=SampleSourceGrad(header.z+args.z,a[0].xy,a[1].xy,a[2].xy);
-                result[0]=args.y==0 ? rgba.rgb : rgba[max(1u,args.y)-1].xxx;
-            }
-        }
-        values[i]=result;
+        float3x3 a=0,b=0,t=0;
+        if(op>=3 && op<=11)a=values[args.x];
+        if((op>=4 && op<=7) || op==10)b=values[args.y];
+        if(op==10)t=values[args.z];
+        values[i]=MaterialExpression(op,code,header.z,position,normal,dx,dy,coords,a,b,t);
     }
     return values[header.y][0];
 }

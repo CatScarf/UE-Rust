@@ -197,19 +197,56 @@ impl EditorWindow {
         Ok(())
     }
 
+    /// Compile the most widely used material graph for the initial scene.
+    fn compile_material(
+        root: &std::path::Path,
+        world: &ue_engine::UWorld,
+        shaders: &mut render_core::shader::FShaderMap,
+    ) -> Result<Option<ue_engine::material_compiler::FMaterialShader>, String> {
+        let Some(scene) = &world.geometry else {
+            return Ok(None);
+        };
+        let mut usage = std::collections::BTreeMap::new();
+        for p in scene
+            .components
+            .iter()
+            .flatten()
+            .filter_map(|c| c.resource()?.program.as_deref())
+        {
+            let shader = ue_engine::material_compiler::FMaterialShader::translate(p)
+                .map_err(|e| format!("Translate scene material: {e}"))?;
+            *usage.entry(shader).or_insert(0usize) += 1;
+        }
+        let Some((shader, instances)) = usage.into_iter().max_by_key(|(_, count)| *count) else {
+            return Ok(None);
+        };
+        shaders.compute = shader_format_d3d::material_shader(root, &shader.source())
+            .map_err(|e| format!("Generate material shader: {e}"))?;
+        tracing::info!(instances, "Compiled primary material");
+        Ok(Some(shader))
+    }
+
     /// Bind the compiled global shaders to the native viewport.
     fn open(window: &FWindowsWindow, options: &Options) -> Result<Self, String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        let shaders = render_core::shader::FShaderMap::load(&root)
+        let mut shaders = render_core::shader::FShaderMap::load(&root)
             .map_err(|e| format!("Missing shader map: {e}"))?;
-        let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
-            .map_err(|e| format!("Native D3D12 failed: {e}"))?;
+
         let mut zen = zen::FServiceInstanceManager::new(options.project.clone());
         if let Some(Err(error)) = zen.update() {
             tracing::warn!(%error,"Zen probe unavailable");
         }
         let editor = Self::load_level(window, options)
             .map_err(|e| format!("Initialize editor session: {e}"))?;
+        let material = match Self::compile_material(&root, &editor.world, &mut shaders) {
+            Ok(shader) => shader,
+            Err(error) => {
+                tracing::warn!(%error,"Using dynamic material evaluation");
+                None
+            }
+        };
+        let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
+            .map_err(|e| format!("Native D3D12 failed: {e}"))?;
         let pointer = Point { x: -1, y: -1 };
         let (w, h) = window
             .size()
@@ -235,7 +272,7 @@ impl EditorWindow {
             slider: None,
             axis: None,
             anchor: None,
-            scene: renderer::FSceneRenderer::new(Box::new(backend)),
+            scene: renderer::FSceneRenderer::new(Box::new(backend)).with_material(material),
         })
     }
 

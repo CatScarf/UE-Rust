@@ -29,6 +29,39 @@ impl AActor {
         actor_class: &str,
         component_class: &str,
     ) -> Result<Vec<FPropertyTag<'a>>, String> {
+        let tags = Self::actor_fields(package, bytes, guid, actor_class)
+            .map_err(|e| format!("Resolve {actor_class} root owner: {e}"))?;
+        let root = tags
+            .iter()
+            .find(|p| p.name == "RootComponent")
+            .ok_or("Missing actor root")?
+            .object_index()
+            .map_err(|e| format!("Actor root failed: {e}"))?;
+        if root <= 0 {
+            return Err(format!("Expected local actor root, got {root}"));
+        }
+        let component = package
+            .exports
+            .get(root as usize - 1)
+            .ok_or("Missing actor component")?;
+        if package
+            .object(component.class)
+            .map_err(|e| format!("Actor type failed: {e}"))?
+            != component_class
+        {
+            return Err("Unexpected actor root class".into());
+        }
+        FPropertyTag::read(bytes, package, component)
+            .map_err(|e| format!("{component_class} tags failed: {e}"))
+    }
+
+    /// Select an external actor export by native class and persistent identifier.
+    pub(crate) fn actor_fields<'a>(
+        package: &FPackage,
+        bytes: &'a [u8],
+        guid: [u32; 4],
+        actor_class: &str,
+    ) -> Result<Vec<FPropertyTag<'a>>, String> {
         for export in &package.exports {
             if package
                 .object(export.class)
@@ -49,28 +82,7 @@ impl AActor {
             {
                 continue;
             }
-            let root = tags
-                .iter()
-                .find(|p| p.name == "RootComponent")
-                .ok_or("Missing actor root")?
-                .object_index()
-                .map_err(|e| format!("Actor root failed: {e}"))?;
-            if root <= 0 {
-                return Err(format!("Expected local actor root, got {root}"));
-            }
-            let component = package
-                .exports
-                .get(root as usize - 1)
-                .ok_or("Missing actor component")?;
-            if package
-                .object(component.class)
-                .map_err(|e| format!("Actor type failed: {e}"))?
-                != component_class
-            {
-                return Err("Unexpected actor root class".into());
-            }
-            return FPropertyTag::read(bytes, package, component)
-                .map_err(|e| format!("{component_class} tags failed: {e}"));
+            return Ok(tags);
         }
         Err(format!("Missing {actor_class} {guid:x?}"))
     }

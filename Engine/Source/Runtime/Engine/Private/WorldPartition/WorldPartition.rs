@@ -12,6 +12,7 @@ use ue_core::transform::FTransform;
 pub struct UWorldPartition {
     pub actors: Vec<FWorldPartitionActorDesc>,
     pub folders: BTreeMap<Guid, crate::actor_folder::UActorFolder>,
+    pub post_process_volumes: Vec<crate::post_process_volume::APostProcessVolume>,
     pub sky_lights: Vec<crate::sky_light::USkyLightComponent>,
     pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,
     pub atmospheres: Vec<crate::sky_atmosphere::USkyAtmosphereComponent>,
@@ -72,6 +73,7 @@ impl UWorldPartition {
                     | "SkyAtmosphere"
                     | "ExponentialHeightFog"
                     | "PlayerStart"
+                    | "PostProcessVolume"
             )
         }) {
             let path = &assets[result.source[i]].path;
@@ -82,6 +84,16 @@ impl UWorldPartition {
                     crate::local_light::ULocalLightComponent::read(&bytes, a.guid, i, &a.class)
                         .map_err(|e| format!("Local light {}: {e}", a.label))?,
                 );
+                continue;
+            }
+            if a.class == "PostProcessVolume" {
+                let volume = crate::post_process_volume::APostProcessVolume::read(
+                    &bytes,
+                    a,
+                    result.transforms[i],
+                )
+                .map_err(|e| format!("Post process volume {}: {e}", a.label))?;
+                result.post_process_volumes.push(volume);
                 continue;
             }
             if a.class == "PlayerStart" {
@@ -122,6 +134,9 @@ impl UWorldPartition {
                 .map_err(|e| format!("Light {} failed: {e}", a.label))?,
             );
         }
+        result
+            .post_process_volumes
+            .sort_by(crate::post_process_volume::APostProcessVolume::compare);
         Ok(result)
     }
 

@@ -2704,12 +2704,14 @@ impl SLevelEditor {
                 ue_engine::FSceneView::orbit(self.active_pane(width, height).1, 0., 0., 1.);
             view.perspective(pose, 1.);
             view.grid = false;
-            view.post_process = self.post_process;
+            view.post_process = self
+                .world
+                .post_process_settings(view.origin, self.post_process);
             return view;
         }
         if self.preview && !self.immersive() {
             let mut view = self.camera.view(Rect::new(0, 0, width, height), None);
-            view.post_process = self.view_settings(&self.camera);
+            view.post_process = self.view_settings(&self.camera, view.origin);
             return view;
         }
         let mut scene = self
@@ -2722,7 +2724,7 @@ impl SLevelEditor {
         }
         scene.grid_interval = self.grids.interval();
         scene.grid_power_of_two = self.grids.power_of_two;
-        scene.post_process = self.view_settings(&self.camera);
+        scene.post_process = self.view_settings(&self.camera, scene.origin);
         if let Some(editor) = &self.material
             && let Some(panel) = self.panel_content(width, height, Panel::Details)
         {
@@ -3519,8 +3521,8 @@ impl SLevelEditor {
     }
 
     /// Apply the viewport EV100 override with the default lens attenuation.
-    fn view_settings(&self, camera: &Camera) -> ue_engine::FPostProcessSettings {
-        let mut settings = self.post_process;
+    fn view_settings(&self, camera: &Camera, origin: [f32; 3]) -> ue_engine::FPostProcessSettings {
+        let mut settings = self.world.post_process_settings(origin, self.post_process);
         if !camera.flags.vignette {
             settings.vignette_intensity = 0.;
         }

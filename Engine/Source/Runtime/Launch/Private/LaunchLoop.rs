@@ -75,7 +75,6 @@ pub fn run(
                     let mut list = FSlateWindowElementList::new(w as i32, h as i32);
                     list.viewport(list.bounds);
                     let mut view = FSceneView::orbit(list.bounds, yaw, pitch, zoom);
-                    view.post_process = settings;
                     view.grid = false;
                     if let Some(local) = &mut player {
                         let pose = local
@@ -85,6 +84,7 @@ pub fn run(
                     } else {
                         view.frame(center, extent);
                     }
+                    view.post_process = world.post_process_settings(view.origin, settings);
                     let ui = slate
                         .draw(&list)
                         .map_err(|e| format!("Runtime viewport failed: {e}"))?;

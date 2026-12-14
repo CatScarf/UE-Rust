@@ -1,0 +1,258 @@
+use crate::{FPostProcessSettings, partition::FWorldPartitionActorDesc};
+use core_uobject::{package::FPackage, property::FPropertyTag};
+use ue_core::{
+    archive::FArchive,
+    transform::{FQuat, FTransform},
+};
+
+#[derive(Debug)]
+pub struct APostProcessVolume {
+    pub enabled: bool,
+    pub unbound: bool,
+    pub priority: f32,
+    pub blend_weight: f32,
+    pub blend_radius: f32,
+    pub guid: [u32; 4],
+    pub bounds: Option<FVolumeBounds>,
+    pub overrides: FPostProcessOverrides,
+}
+
+#[derive(Debug)]
+pub struct FVolumeBounds {
+    pub center: [f64; 3],
+    pub orientation: FQuat,
+    pub extent: [f64; 3],
+    pub size: f64,
+}
+
+impl FVolumeBounds {
+    /// Measure distance to the oriented partition box in world units.
+    pub fn distance(&self, point: [f32; 3]) -> f32 {
+        let [x, y, z, w] = self.orientation.0;
+        let local = FQuat([-x, -y, -z, w]).rotate(std::array::from_fn(|i| {
+            f64::from(point[i]) - self.center[i]
+        }));
+        local
+            .into_iter()
+            .zip(self.extent)
+            .map(|(x, r)| (x.abs() - r).max(0.).powi(2))
+            .sum::<f64>()
+            .sqrt() as f32
+    }
+}
+
+impl Default for APostProcessVolume {
+    /// Initialize the native brush volume defaults.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            unbound: false,
+            priority: 0.,
+            blend_weight: 1.,
+            blend_radius: 100.,
+            guid: [0; 4],
+            bounds: None,
+            overrides: Default::default(),
+        }
+    }
+}
+
+impl APostProcessVolume {
+    /// Resolve the brush owner's tagged settings and spatial descriptor.
+    pub(crate) fn read(
+        bytes: &[u8],
+        desc: &FWorldPartitionActorDesc,
+        transform: FTransform,
+    ) -> Result<Self, String> {
+        let package = FPackage::read(bytes).map_err(|e| format!("Read volume package: {e}"))?;
+        let tags = crate::AActor::actor_fields(&package, bytes, desc.guid, "PostProcessVolume")
+            .map_err(|e| format!("Read brush owner: {e}"))?;
+        let bounds = desc.runtime.as_ref().or(desc.editor.as_ref()).map(|b| {
+            let (center, dimensions) = b.world_box(transform);
+            FVolumeBounds {
+                center,
+                orientation: transform.rotation.compose(b.rotation),
+                extent: std::array::from_fn(|i| (b.extents[i] * transform.scale[i]).abs()),
+                size: dimensions.into_iter().product(),
+            }
+        });
+        let mut volume = Self {
+            bounds,
+            guid: desc.guid,
+            ..Self::default()
+        };
+        for tag in &tags {
+            match tag.name.as_str() {
+                "Priority" => volume.priority = scalar(tag)?,
+                "BlendWeight" => volume.blend_weight = scalar(tag)?,
+                "BlendRadius" => volume.blend_radius = scalar(tag)?,
+                "bEnabled" => volume.enabled = flag(tag)?,
+                "bUnbound" => volume.unbound = flag(tag)?,
+                "VolumeGuid" => {
+                    volume.guid = FArchive::new(tag.data)
+                        .guid()
+                        .map_err(|e| format!("Read volume sort GUID: {e}"))?
+                }
+                "Settings" => {
+                    let fields = FPropertyTag::fields(
+                        &mut FArchive::new(tag.data),
+                        &package.names,
+                        package.summary.ue5,
+                    )
+                    .map_err(|e| format!("Read post process settings: {e}"))?;
+                    volume.overrides = FPostProcessOverrides::read(&package, &fields)
+                        .map_err(|e| format!("Read volume overrides: {e}"))?;
+                }
+                _ => {}
+            }
+        }
+        Ok(volume)
+    }
+
+    /// Apply broad regions before smaller regions at equal priority.
+    pub fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        let size = |v: &Self| {
+            if v.unbound {
+                f64::MAX
+            } else {
+                v.bounds.as_ref().map_or(0., |b| b.size)
+            }
+        };
+        self.priority
+            .partial_cmp(&other.priority)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| other.unbound.cmp(&self.unbound))
+            .then_with(|| size(other).total_cmp(&size(self)))
+            .then_with(|| self.guid.cmp(&other.guid))
+    }
+
+    /// Attenuate enabled overrides outside the brush by the authored falloff radius.
+    pub fn apply(&self, origin: [f32; 3], settings: &mut FPostProcessSettings) {
+        if !self.enabled {
+            return;
+        }
+        let mut weight = self.blend_weight.clamp(0., 1.);
+        if !self.unbound {
+            let Some(bounds) = &self.bounds else { return };
+            let distance = bounds.distance(origin);
+            if distance > self.blend_radius {
+                return;
+            }
+            if self.blend_radius >= 1. {
+                weight *= 1. - distance / self.blend_radius;
+            }
+        }
+        if weight > 0. {
+            self.overrides.blend(settings, weight);
+        }
+    }
+}
+
+/// Validate a packed bool tag before consuming its value bit.
+fn flag(tag: &FPropertyTag<'_>) -> Result<bool, String> {
+    if tag.types.first().is_some_and(|t| t == "BoolProperty") && tag.data.is_empty() {
+        Ok(tag.flags & 16 != 0)
+    } else {
+        Err(format!("Invalid volume flag {}", tag.name))
+    }
+}
+
+/// Reject non-finite scalar properties before sorting or blending.
+fn scalar(tag: &FPropertyTag<'_>) -> Result<f32, String> {
+    let value = f32::from_le_bytes(
+        tag.data
+            .try_into()
+            .map_err(|_| format!("Invalid volume scalar width for {}", tag.name))?,
+    );
+    if tag.types.first().is_none_or(|t| t != "FloatProperty") || !value.is_finite() {
+        return Err(format!("Invalid volume scalar {}", tag.name));
+    }
+    Ok(value)
+}
+
+#[derive(Default, Debug)]
+pub struct FPostProcessOverrides {
+    pub lumen_gi: Option<bool>,
+    pub film_slope: Option<f32>,
+    pub film_toe: Option<f32>,
+    pub film_shoulder: Option<f32>,
+    pub film_black_clip: Option<f32>,
+    pub film_white_clip: Option<f32>,
+    pub auto_exposure_bias: Option<f32>,
+    pub vignette_intensity: Option<f32>,
+    pub blue_correction: Option<f32>,
+    pub expand_gamut: Option<f32>,
+}
+
+impl FPostProcessOverrides {
+    /// Preserve enabled overrides even when the serialized value equals the struct default.
+    fn read(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
+        let mut values = Self::default();
+        let defaults = FPostProcessSettings::default();
+        for tag in fields {
+            let Some(key) = tag.name.strip_prefix("bOverride_") else {
+                continue;
+            };
+            if !flag(tag).map_err(|e| format!("Read override {key}: {e}"))? {
+                continue;
+            }
+            let value = fields.iter().find(|p| p.name == key);
+            if key == "DynamicGlobalIlluminationMethod" {
+                values.lumen_gi = Some(if let Some(field) = value {
+                    let name = package
+                        .names
+                        .resolve(&mut FArchive::new(field.data))
+                        .map_err(|e| format!("Read GI method: {e}"))?;
+                    name.rsplit("::").next() == Some("Lumen")
+                } else {
+                    defaults.lumen_gi
+                });
+                continue;
+            }
+            let (dest, default) = match key {
+                "FilmSlope" => (&mut values.film_slope, defaults.film_slope),
+                "FilmToe" => (&mut values.film_toe, defaults.film_toe),
+                "FilmShoulder" => (&mut values.film_shoulder, defaults.film_shoulder),
+                "FilmBlackClip" => (&mut values.film_black_clip, defaults.film_black_clip),
+                "FilmWhiteClip" => (&mut values.film_white_clip, defaults.film_white_clip),
+                "AutoExposureBias" => (&mut values.auto_exposure_bias, defaults.auto_exposure_bias),
+                "VignetteIntensity" => {
+                    (&mut values.vignette_intensity, defaults.vignette_intensity)
+                }
+                "BlueCorrection" => (&mut values.blue_correction, defaults.blue_correction),
+                "ExpandGamut" => (&mut values.expand_gamut, defaults.expand_gamut),
+                _ => continue,
+            };
+            *dest = Some(
+                value
+                    .map(scalar)
+                    .transpose()
+                    .map_err(|e| format!("Read override {key}: {e}"))?
+                    .unwrap_or(default),
+            );
+        }
+        Ok(values)
+    }
+
+    /// Interpolate numeric overrides and replace discrete choices at positive weight.
+    fn blend(&self, settings: &mut FPostProcessSettings, weight: f32) {
+        if let Some(lumen) = self.lumen_gi {
+            settings.lumen_gi = lumen;
+        }
+        for (target, source) in [
+            (&mut settings.film_slope, self.film_slope),
+            (&mut settings.film_toe, self.film_toe),
+            (&mut settings.film_shoulder, self.film_shoulder),
+            (&mut settings.film_black_clip, self.film_black_clip),
+            (&mut settings.film_white_clip, self.film_white_clip),
+            (&mut settings.auto_exposure_bias, self.auto_exposure_bias),
+            (&mut settings.vignette_intensity, self.vignette_intensity),
+            (&mut settings.blue_correction, self.blue_correction),
+            (&mut settings.expand_gamut, self.expand_gamut),
+        ] {
+            if let Some(value) = source {
+                *target += (value - *target) * weight;
+            }
+        }
+    }
+}

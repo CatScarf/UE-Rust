@@ -55,6 +55,8 @@ pub mod convex;
 pub mod mesh;
 #[path = "../../Private/WorldPartition/WorldPartition.rs"]
 pub mod partition;
+#[path = "../../Private/PostProcessVolume.rs"]
+pub mod post_process_volume;
 #[path = "../../Private/Scene.rs"]
 mod scene;
 #[path = "../../Public/ShowFlags.rs"]
@@ -94,6 +96,20 @@ pub struct UWorld {
 }
 
 impl UWorld {
+    /// Blend registered volumes in world order before applying view-specific overrides.
+    pub fn post_process_settings(
+        &self,
+        origin: [f32; 3],
+        mut settings: FPostProcessSettings,
+    ) -> FPostProcessSettings {
+        if let Some(partition) = &self.partition {
+            for volume in &partition.post_process_volumes {
+                volume.apply(origin, &mut settings);
+            }
+        }
+        settings
+    }
+
     /// Materialize editor bounds from external actor descriptors without deserializing mesh payloads.
     pub fn bounds(
         assets: &[asset_registry::FAssetData],

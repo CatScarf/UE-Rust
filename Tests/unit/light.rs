@@ -13,6 +13,29 @@ pub fn film() {
         panic!("Valid exposure rejected")
     };
     assert!(settings.lumen_gi);
+    use ue_engine::post_process_volume::{
+        APostProcessVolume, FPostProcessOverrides, FVolumeBounds,
+    };
+    let mut volume = APostProcessVolume {
+        bounds: Some(FVolumeBounds {
+            center: [0.; 3],
+            orientation: FQuat([0., 0., 0., 1.]),
+            extent: [10.; 3],
+            size: 8000.,
+        }),
+        overrides: FPostProcessOverrides {
+            auto_exposure_bias: Some(2.),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut view = settings;
+    volume.apply([60., 0., 0.], &mut view);
+    assert_eq!(view.auto_exposure_bias, 1.);
+    volume.unbound = true;
+    volume.apply([600., 0., 0.], &mut view);
+    assert_eq!(view.auto_exposure_bias, 2.);
+    assert_eq!(view.film_slope, settings.film_slope);
     assert!((settings.film_curve(0.18) - 0.18).abs() < 0.0001);
     let table = settings.film_table();
     assert!(table.as_flattened().windows(2).all(|w| w[0] <= w[1]));

@@ -345,7 +345,7 @@ impl SLevelEditor {
                 }
                 view.grid_interval = self.grids.interval();
                 view.grid_power_of_two = self.grids.power_of_two;
-                view.post_process = self.view_settings(camera);
+                view.post_process = self.view_settings(camera, view.origin);
                 views.push(view);
             }
             views.sort_by_key(|v| v.parallel);

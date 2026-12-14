@@ -14,8 +14,68 @@ pub struct FScriptDelegate {
 }
 
 #[derive(Clone, Debug)]
-struct FTimelineFloatTrack {
-    curve: UCurveFloat,
+enum FTimelineCurve {
+    Float(UCurveFloat),
+    Vector([Option<UCurveFloat>; 3]),
+    LinearColor([Option<UCurveFloat>; 4]),
+}
+
+impl FTimelineCurve {
+    /// Link the native curve subobject using its generated class export.
+    fn load(class: &FGeneratedClassData, name: &str, kind: &str) -> Result<Self, String> {
+        match kind {
+            "FloatCurve" | "CurveFloat" => UCurveFloat::load(class, name).map(Self::Float),
+            "VectorCurve" | "CurveVector" => {
+                UCurveFloat::channels(class, name, "CurveVector").map(Self::Vector)
+            }
+            "LinearColorCurve" | "CurveLinearColor" => {
+                UCurveFloat::channels(class, name, "CurveLinearColor").map(Self::LinearColor)
+            }
+            _ => Err(format!("Unknown timeline curve type {kind}")),
+        }
+        .map_err(|e| format!("Load {kind} {name}: {e}"))
+    }
+
+    /// Use the last authored key among all populated channels.
+    fn end(&self) -> f32 {
+        let channels: &[Option<UCurveFloat>] = match self {
+            Self::Float(curve) => return curve.end(),
+            Self::Vector(c) => c,
+            Self::LinearColor(c) => c,
+        };
+        channels
+            .iter()
+            .flatten()
+            .map(UCurveFloat::end)
+            .fold(0., f32::max)
+    }
+
+    /// Write native property values before firing update delegates.
+    fn sample(&self, time: f32) -> Value {
+        let channel = |c: &Option<UCurveFloat>| c.as_ref().map_or(0., |curve| curve.eval(time));
+        match self {
+            Self::Float(curve) => Value::Float(curve.eval(time)),
+            Self::Vector(c) => Value::Vector(std::array::from_fn(|i| f64::from(channel(&c[i])))),
+            Self::LinearColor(c) => Value::Struct(
+                "LinearColor".into(),
+                c.iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        Value::Float(if i == 3 && v.is_none() {
+                            1.
+                        } else {
+                            channel(v)
+                        })
+                    })
+                    .collect(),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FTimelinePropertyTrack {
+    curve: FTimelineCurve,
     property: Option<String>,
     delegate: Option<FScriptDelegate>,
 }
@@ -30,7 +90,7 @@ pub struct FTimeline {
     looping: bool,
     owner: i32,
     direction: Option<String>,
-    floats: Vec<FTimelineFloatTrack>,
+    tracks: Vec<FTimelinePropertyTrack>,
     events: Vec<FTimelineEvent>,
     update: Option<FScriptDelegate>,
     finished: Option<FScriptDelegate>,
@@ -132,7 +192,7 @@ impl FScriptDelegate {
     }
 }
 
-impl FTimelineFloatTrack {
+impl FTimelinePropertyTrack {
     /// Link an imported track curve through its generated class package.
     fn read(
         map: &FPackage,
@@ -144,7 +204,7 @@ impl FTimelineFloatTrack {
         let mut curve = None;
         for field in row {
             match field.name.as_str() {
-                "FloatCurve" => {
+                "FloatCurve" | "VectorCurve" | "LinearColorCurve" => {
                     let index = field
                         .object_index()
                         .map_err(|e| format!("Curve object: {e}"))?;
@@ -172,17 +232,17 @@ impl FTimelineFloatTrack {
                         .find(|class| map.object(outer) == Ok(class.package_name.as_str()))
                         .ok_or_else(|| format!("External timeline curve {name}"))?;
                     curve = Some(
-                        UCurveFloat::load(class, name)
-                            .map_err(|e| format!("Load float track {name}: {e}"))?,
+                        FTimelineCurve::load(class, name, &field.name)
+                            .map_err(|e| format!("Load timeline track {name}: {e}"))?,
                     );
                 }
-                "FloatPropertyName" => {
+                "FloatPropertyName" | "VectorPropertyName" | "LinearColorPropertyName" => {
                     property =
-                        field_name(map, field).map_err(|e| format!("Float destination: {e}"))?
+                        field_name(map, field).map_err(|e| format!("Track destination: {e}"))?
                 }
                 "InterpFunc" => {
                     delegate = FScriptDelegate::read(map, field)
-                        .map_err(|e| format!("Float binding: {e}"))?
+                        .map_err(|e| format!("Track binding: {e}"))?
                 }
                 _ => {}
             }
@@ -190,7 +250,7 @@ impl FTimelineFloatTrack {
         Ok(Self {
             property,
             delegate,
-            curve: curve.ok_or("Missing float track curve")?,
+            curve: curve.ok_or("Missing property track curve")?,
         })
     }
 }
@@ -211,7 +271,7 @@ impl FTimeline {
             looping: false,
             owner: class.owner,
             direction: None,
-            floats: Vec::new(),
+            tracks: Vec::new(),
             events: Vec::new(),
             update: None,
             finished: None,
@@ -245,30 +305,31 @@ impl FTimeline {
                         timeline.finished = callback
                     }
                 }
-                "FloatTracks" => {
+                "FloatTracks" | "VectorTracks" | "LinearColorTracks" => {
+                    let (row_type, key) = match field.name.as_str() {
+                        "VectorTracks" => ("TTVectorTrack", "CurveVector"),
+                        "LinearColorTracks" => ("TTLinearColorTrack", "CurveLinearColor"),
+                        _ => ("TTFloatTrack", "CurveFloat"),
+                    };
                     for row in field
-                        .structures(
-                            &package.names,
-                            package.summary.property_version(),
-                            "TTFloatTrack",
-                        )
-                        .map_err(|e| format!("Template floats: {e}"))?
+                        .structures(&package.names, package.summary.property_version(), row_type)
+                        .map_err(|e| format!("Template tracks: {e}"))?
                     {
                         let curve = row
                             .iter()
-                            .find(|t| t.name == "CurveFloat")
+                            .find(|t| t.name == key)
                             .ok_or("No timeline curve")?
                             .object_index()
                             .map_err(|e| format!("Track curve: {e}"))?;
                         let property = row
                             .iter()
                             .find(|t| t.name == "PropertyName")
-                            .ok_or("Missing float destination")?;
+                            .ok_or("Missing track destination")?;
                         let name = package
                             .object(curve)
                             .map_err(|e| format!("Curve name: {e}"))?;
-                        timeline.floats.push(FTimelineFloatTrack {
-                            curve: UCurveFloat::load(class, name)
+                        timeline.tracks.push(FTimelinePropertyTrack {
+                            curve: FTimelineCurve::load(class, name, key)
                                 .map_err(|e| format!("Timeline {name}: {e}"))?,
                             property: field_name(package, property)
                                 .map_err(|e| format!("Timeline output: {e}"))?,
@@ -304,7 +365,7 @@ impl FTimeline {
             looping: false,
             owner,
             direction: None,
-            floats: Vec::new(),
+            tracks: Vec::new(),
             events: Vec::new(),
             update: None,
             finished: None,
@@ -347,13 +408,18 @@ impl FTimeline {
                     timeline.finished =
                         FScriptDelegate::read(map, tag).map_err(|e| format!("Finish: {e}"))?
                 }
-                "InterpFloats" => {
+                "InterpFloats" | "InterpVectors" | "InterpLinearColors" => {
+                    let kind = match tag.name.as_str() {
+                        "InterpVectors" => "TimelineVectorTrack",
+                        "InterpLinearColors" => "TimelineLinearColorTrack",
+                        _ => "TimelineFloatTrack",
+                    };
                     for row in tag
-                        .structures(&map.names, version, "TimelineFloatTrack")
-                        .map_err(|e| format!("Float tracks: {e}"))?
+                        .structures(&map.names, version, kind)
+                        .map_err(|e| format!("Timeline tracks: {e}"))?
                     {
-                        timeline.floats.push(
-                            FTimelineFloatTrack::read(map, &row, classes)
+                        timeline.tracks.push(
+                            FTimelinePropertyTrack::read(map, &row, classes)
                                 .map_err(|e| format!("Timeline track: {e}"))?,
                         );
                     }
@@ -370,15 +436,13 @@ impl FTimeline {
                         }
                     }
                 }
-                "InterpVectors" | "InterpLinearColors" if !tag.data.starts_with(&[0; 4]) => {
-                    return Err(format!("Unsupported timeline track {}", tag.name));
-                }
+
                 _ => {}
             }
         }
         if last_key {
             timeline.length = timeline
-                .floats
+                .tracks
                 .iter()
                 .map(|t| t.curve.end())
                 .chain(timeline.events.iter().map(|event| event.time))
@@ -462,8 +526,8 @@ impl FTimeline {
             self.playing = self.looping;
         }
         self.position = next;
-        for track in &self.floats {
-            let sample = Value::Float(track.curve.eval(next));
+        for track in &self.tracks {
+            let sample = track.curve.sample(next);
             if let Some(binding) = &track.delegate {
                 calls.push((binding.clone(), vec![sample.clone()]))
             }

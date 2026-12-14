@@ -17,7 +17,7 @@ impl FActorTickFunction {
         for layer in layers {
             let package = &layer.package;
             let version = package.summary.property_version();
-            if version < 1004 && version != 425 {
+            if version < 1002 && version != 425 {
                 continue;
             }
             let cdo = package

@@ -76,6 +76,8 @@ pub struct FLevelScriptRuntime<'a> {
     placed: &'a BTreeMap<i32, (i32, String)>,
     systems: BTreeMap<i32, crate::particle_system::FPlacedParticleSystem>,
     frame: u64,
+    delta_seconds: f32,
+    next_component: i32,
     shapes: &'a [FOverlapShape],
     touching: std::collections::BTreeSet<(i32, u64)>,
     ticks: Vec<i32>,
@@ -426,6 +428,13 @@ impl FLevelScriptBindings {
                                 l.owner == slot && l.component_name.as_deref() == Some(&item.name)
                             })
                             .ok_or_else(|| format!("Missing light {}.{}", actor.name, item.name))?;
+                        let fields = FPropertyTag::read(bytes, &map, item)
+                            .map_err(|e| format!("Light hierarchy: {e}"))?;
+                        let parent = ULevel::reference(&fields, "AttachParent")
+                            .map_err(|e| format!("Light attachment: {e}"))?;
+                        instance
+                            .scene
+                            .bind_light(index, parent, lights[index].relative);
                         linked.lights.insert(target, index);
                     } else if kind == "MaterialInstanceDynamic" {
                         linked.materials.insert(target, item.name.clone());
@@ -450,7 +459,7 @@ impl FLevelScriptBindings {
     fn defaults(layers: &[FGeneratedClassData]) -> Result<BTreeMap<String, Value>, String> {
         let mut fields = BTreeMap::new();
         for layer in layers {
-            if layer.package.summary.ue5 < 1004
+            if layer.package.summary.ue5 < 1002
                 && !matches!(layer.package.summary.property_version(), 425 | 498)
             {
                 continue;
@@ -504,6 +513,27 @@ impl FLevelScriptBindings {
     /// Decode instance overrides while preserving map package indices for object contexts.
     fn value(map: &FPackage, tag: &FPropertyTag<'_>) -> Result<Option<Value>, String> {
         let result = match tag.types.first().map(String::as_str) {
+            Some("ArrayProperty") if tag.types.get(1).is_some_and(|s| s == "ObjectProperty") => {
+                let mut input = ue_core::archive::FArchive::new(tag.data);
+                let n = input
+                    .count("component list")
+                    .map_err(|e| format!("Object count: {e}"))?;
+                if n != tag.data.len().saturating_sub(4) / 4 || !tag.data.len().is_multiple_of(4) {
+                    return Err("Invalid object array payload".into());
+                }
+                let mut array = core_uobject::frame::FScriptArray::empty("ObjectProperty");
+                for i in 0..n {
+                    let id = input
+                        .i32("object reference")
+                        .map_err(|e| format!("Element {i}: {e}"))?;
+                    map.object(id)
+                        .map_err(|e| format!("Object array entry {i}: {e}"))?;
+                    array
+                        .insert(i, Value::Object(id))
+                        .map_err(|e| format!("Array element {i}: {e}"))?;
+                }
+                Value::Array(array)
+            }
             Some("ObjectProperty") => {
                 let id = tag
                     .object_index()
@@ -571,7 +601,7 @@ impl FLevelScriptBindings {
         let mut result = Vec::new();
         for layer in layers {
             let package = &layer.package;
-            if package.summary.ue5 < 1004
+            if package.summary.ue5 < 1002
                 && !matches!(package.summary.property_version(), 425 | 498)
             {
                 continue;
@@ -656,6 +686,8 @@ impl FLevelScriptBindings {
             .collect();
         Ok(FLevelScriptRuntime {
             frame: 0,
+            delta_seconds: 0.,
+            next_component: i32::MAX,
             shapes: &self.shapes,
             touching: Default::default(),
             ticks,
@@ -712,6 +744,8 @@ impl FLevelScriptRuntime<'_> {
         args: &mut [Value],
     ) -> Result<Value, String> {
         let mut receiver = actor_script::FActorReceiver {
+            delta_seconds: self.delta_seconds,
+            next_component: &mut self.next_component,
             sources: self.sources,
             particles: &mut self.particles,
             input: &mut self.input,
@@ -735,6 +769,7 @@ impl FLevelScriptRuntime<'_> {
         if !seconds.is_finite() || seconds < 0. {
             return Err(format!("Invalid timeline delta {seconds}"));
         }
+        self.delta_seconds = seconds;
         self.particles.frame.clear();
         self.particles.attached.clear();
         self.tick_actors(seconds)
@@ -750,6 +785,13 @@ impl FLevelScriptRuntime<'_> {
         for (delegate, args) in pending {
             self.process_event(delegate.target, &delegate.method, &args)
                 .map_err(|e| format!("Timeline callback: {e}"))?;
+        }
+        for actor in self.actors.values() {
+            actor
+                .data
+                .scene
+                .update_lights(self.components)
+                .map_err(|e| format!("Move attached lights: {e}"))?;
         }
         self.update_placed(seconds)
             .map_err(|e| format!("Placed particle systems: {e}"))?;
@@ -841,6 +883,7 @@ impl FLevelScriptRuntime<'_> {
         for &index in self.lights.values() {
             let light = &self.components[index];
             let live = &mut partition.local_lights[index];
+            live.relative = light.relative;
             live.intensity = light.intensity;
             live.color = light.color;
             live.attenuation_radius = light.attenuation_radius;

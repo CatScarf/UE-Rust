@@ -21,9 +21,52 @@ impl UKismetMathLibrary {
         ("Array_Get", &[2]),
     ];
 
+    /// Interpolate through the shortest wrapped angle on each rotator axis.
+    fn r_interp_to(current: [f64; 3], target: [f64; 3], dt: f32, rate: f32) -> [f64; 3] {
+        if dt == 0. || current == target {
+            return current;
+        }
+        if rate <= 0. {
+            return target;
+        }
+        let normalize = |angle: f64| {
+            let v = angle.rem_euclid(360.);
+            if v > 180. { v - 360. } else { v }
+        };
+        let delta: [f64; 3] = std::array::from_fn(|i| normalize(target[i] - current[i]));
+        if delta.iter().all(|d| d.abs() <= 1e-4) {
+            return target;
+        }
+        let alpha = f64::from((dt * rate).clamp(0., 1.));
+        std::array::from_fn(|i| normalize(current[i] + delta[i] * alpha))
+    }
+
     /// Handle arithmetic, split pins and spatial helpers before object-specific functions.
     pub(crate) fn invoke(name: &str, args: &mut [Value]) -> Option<Value> {
         match (name, &*args) {
+            ("Divide_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
+                if *b == 0. {
+                    tracing::warn!("Divide_FloatFloat by zero");
+                    return Some(Value::Float(0.));
+                }
+                return Some(Value::Float(a / b));
+            }
+            ("Multiply_IntFloat", [Value::Int(i), Value::Float(x)]) => {
+                return Some(Value::Float(*i as f32 * x));
+            }
+            (
+                "RInterpTo",
+                [
+                    Value::Rotator(current),
+                    Value::Rotator(target),
+                    Value::Float(dt),
+                    Value::Float(rate),
+                ],
+            ) => {
+                return Some(Value::Rotator(Self::r_interp_to(
+                    *current, *target, *dt, *rate,
+                )));
+            }
             ("BooleanAND", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a && *b)),
             ("BooleanOR", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a || *b)),
             ("Subtract_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {

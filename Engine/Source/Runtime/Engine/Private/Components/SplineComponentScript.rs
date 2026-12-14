@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default, Clone)]
 pub(super) struct FSplineBindings {
+    runtime: BTreeMap<i32, USplineComponent>,
     curves: BTreeMap<i32, Arc<USplineComponent>>,
     meshes: BTreeMap<i32, USplineMeshComponent>,
     pending: BTreeMap<i32, USplineMeshComponent>,
@@ -16,6 +17,68 @@ impl FSplineBindings {
         self.curves.insert(id, component);
     }
 
+    /// Register a default spline independently of the map's serialized export indices.
+    pub fn create(&mut self, id: i32, pose: ue_core::transform::FTransform) -> Result<(), String> {
+        let curve = USplineComponent::from_points(pose, &[[0.; 3], [100., 0., 0.]])
+            .map_err(|e| format!("Default spline: {e}"))?;
+        self.runtime.insert(id, curve);
+        Ok(())
+    }
+
+    /// Convert script positions to local knots before replacing or mutating the curve.
+    fn runtime_call(
+        component: &mut USplineComponent,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let local = |v: [f64; 3], space: i32| match space {
+            0 => Ok(v),
+            1 => Ok(component.transform.inverse_position(v)),
+            _ => Err(format!("Invalid spline space {space}")),
+        };
+        match (name, args) {
+            ("SetSplinePoints", [Value::Array(points), Value::Int(space), Value::Bool(true)]) => {
+                let values = points
+                    .values()
+                    .iter()
+                    .map(|v| {
+                        let Value::Vector(p) = v else {
+                            return Err(format!("Invalid control point {v:?}"));
+                        };
+                        local(*p, *space)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("Spline positions: {e}"))?;
+                *component = USplineComponent::from_points(component.transform, &values)
+                    .map_err(|e| format!("SetSplinePoints: {e}"))?;
+            }
+            (
+                "SetLocationAtSplinePoint",
+                [
+                    Value::Int(index),
+                    Value::Vector(v),
+                    Value::Int(space),
+                    Value::Bool(update),
+                ],
+            ) => {
+                let index =
+                    usize::try_from(*index).map_err(|e| format!("Spline point index: {e}"))?;
+                let p = local(*v, *space).map_err(|e| format!("Point coordinates: {e}"))?;
+                component
+                    .move_point(index, p, *update)
+                    .map_err(|e| format!("Control point: {e}"))?
+            }
+            ("UpdateSpline", []) => component
+                .rebuild()
+                .map_err(|e| format!("Commit spline: {e}"))?,
+            _ => {
+                return Self::query(component, name, args)
+                    .map_err(|e| format!("Runtime spline: {e}"));
+            }
+        }
+        Ok(Value::Void)
+    }
+
     /// Retain initial component parameters for scripts that update only one channel.
     pub fn bind_mesh(&mut self, id: i32, mesh: &USplineMeshComponent) {
         self.meshes.insert(id, mesh.clone());
@@ -25,10 +88,14 @@ impl FSplineBindings {
     pub fn reset(&mut self) {
         self.published.clear();
         self.pending.clear();
+        self.runtime.clear();
     }
 
     /// Dispatch curve queries and stage spline mesh writes until a requested update.
     pub fn invoke(&mut self, id: i32, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+        if let Some(component) = self.runtime.get_mut(&id) {
+            return Some(Self::runtime_call(component, name, args));
+        }
         if let Some(spline) = self.curves.get(&id) {
             return Some(Self::query(spline, name, args));
         }

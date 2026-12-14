@@ -36,7 +36,8 @@ impl ULevel {
         source: usize,
         assets: &[asset_registry::FAssetData],
     ) -> Result<UWorldPartition, String> {
-        let mut light_templates = crate::light_component::FLightTemplates::default();
+        let mut templates = crate::light_component::FComponentArchetypes::default();
+        let mut poses = BTreeMap::new();
         let package = FPackage::read(bytes).map_err(|e| format!("Read map package: {e}"))?;
         let (row, world) = package
             .exports
@@ -125,24 +126,6 @@ impl ULevel {
             let kind = package
                 .object(item.class)
                 .map_err(|e| format!("Owned component {}: {e}", item.name))?;
-            if matches!(kind, "PointLightComponent" | "SpotLightComponent") {
-                let root = components[owner].index;
-                if root != (j + 1) as i32 {
-                    let attachment = crate::light_component::FLightAttachment {
-                        owner,
-                        root,
-                        actor: result.transforms[owner],
-                    };
-                    match light_templates.component(bytes, &package, item, attachment, assets) {
-                        Ok(light) => result.local_lights.push(light),
-                        Err(e) => persistent.component_errors.push(format!(
-                            "{}.{}: Local light: {e}",
-                            result.actors[owner].label, item.name
-                        )),
-                    }
-                }
-                continue;
-            }
             if kind == "TextRenderComponent" {
                 let root = components[owner].index;
                 match crate::text_render::UTextRenderComponent::read(
@@ -193,10 +176,52 @@ impl ULevel {
                 }
                 continue;
             }
-            if !matches!(
+            let spatial = matches!(
                 kind,
-                "StaticMeshComponent" | "InstancedStaticMeshComponent" | "SplineMeshComponent"
-            ) {
+                "PointLightComponent"
+                    | "SpotLightComponent"
+                    | "StaticMeshComponent"
+                    | "InstancedStaticMeshComponent"
+                    | "SplineMeshComponent"
+            );
+            if !spatial {
+                continue;
+            }
+            let owner_class = Self::export(&package, item.outer)
+                .map_err(|e| format!("Component owner: {e}"))?
+                .class;
+            let defaults = match poses.entry(owner_class) {
+                std::collections::btree_map::Entry::Occupied(row) => row.into_mut(),
+                std::collections::btree_map::Entry::Vacant(row) => {
+                    let value = match templates.poses(&package, owner_class, assets) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            persistent.component_errors.push(format!(
+                                "{} template transforms: {e}",
+                                result.actors[owner].label
+                            ));
+                            Default::default()
+                        }
+                    };
+                    row.insert(value)
+                }
+            };
+            if matches!(kind, "PointLightComponent" | "SpotLightComponent") {
+                let root = components[owner].index;
+                if root != (j + 1) as i32 {
+                    let attachment = crate::light_component::FLightAttachment {
+                        owner,
+                        root,
+                        actor: result.transforms[owner],
+                    };
+                    match templates.component(bytes, &package, item, attachment, defaults, assets) {
+                        Ok(light) => result.local_lights.push(light),
+                        Err(e) => persistent.component_errors.push(format!(
+                            "{}.{}: Local light: {e}",
+                            result.actors[owner].label, item.name
+                        )),
+                    }
+                }
                 continue;
             }
             let root = components[owner].index;
@@ -215,6 +240,7 @@ impl ULevel {
                 id,
                 root,
                 result.transforms[owner],
+                defaults,
             ) {
                 Ok(Some(component)) => persistent
                     .attached

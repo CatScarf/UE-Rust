@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
+    pub delta_seconds: f32,
+    pub next_component: &'a mut i32,
     pub input: &'a mut super::actor_input::FActorInputStack,
     pub view_mode: &'a mut Option<crate::EViewModeIndex>,
     pub sources: &'a BTreeMap<i32, Vec<core_uobject::frame::FGeneratedClassData>>,
@@ -19,6 +21,67 @@ pub(super) struct FActorReceiver<'a, 'b> {
 }
 
 impl FActorReceiver<'_, '_> {
+    /// Locate the package responsible for native argument layouts and component templates.
+    fn active_package(&self) -> Option<&core_uobject::package::FPackage> {
+        let &(id, index) = self.stack.last()?;
+        Some(
+            &self
+                .sources
+                .get(&self.actors.get(&id)?.data.class)?
+                .get(index)?
+                .package,
+        )
+    }
+
+    /// Instantiate a spline from the generated class's component template at BeginPlay.
+    fn add_component(&mut self, args: &[Value]) -> Result<Value, String> {
+        let [
+            Value::Name(name),
+            Value::Bool(manual),
+            Value::Transform(local),
+            Value::SelfObject,
+            Value::Bool(false),
+        ] = args
+        else {
+            return Err(format!("Unsupported AddComponent {args:?}"));
+        };
+        let package = self
+            .active_package()
+            .ok_or("Missing active generated class")?;
+        let template = package
+            .exports
+            .iter()
+            .find(|e| &e.name == name)
+            .ok_or_else(|| format!("Missing component {name}"))?;
+        let class = package
+            .object(template.class)
+            .map_err(|e| format!("Template type: {e}"))?;
+        if class != "SplineComponent" {
+            return Err(format!("Unsupported template {class}"));
+        }
+        let actor = self
+            .actors
+            .get_mut(&self.id)
+            .ok_or("Missing spline owner")?;
+        let pose = if *manual {
+            **local
+        } else {
+            actor.data.scene.parent.child(**local, [false; 3])
+        };
+        let id = *self.next_component;
+        *self.next_component = id
+            .checked_sub(1)
+            .filter(|next| *next > 0)
+            .ok_or("Component handles exhausted")?;
+        actor
+            .data
+            .scene
+            .splines
+            .create(id, pose)
+            .map_err(|e| format!("Register {name}: {e}"))?;
+        Ok(Value::Object(id))
+    }
+
     /// Switch the receiver for a cross-package call and restore it on both exits.
     pub(super) fn dispatch(
         &mut self,
@@ -139,6 +202,7 @@ impl FActorReceiver<'_, '_> {
 
 impl ScriptObject for FActorReceiver<'_, '_> {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
+        ("Array_Get", &[2]),
         ("BreakColor", &[1, 2, 3, 4]),
         ("BreakVector", &[1, 2, 3]),
         ("BreakVector2D", &[1, 2]),
@@ -262,6 +326,20 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .map_err(|e| format!("Actor {} delay: {e}", self.id))?
                 .ok_or_else(|| format!("Invalid {name} arguments {args:?}"));
         }
+        if name == "AddComponent" {
+            return self
+                .add_component(args)
+                .map_err(|e| format!("Construct component: {e}"));
+        }
+        if name == "BreakVector"
+            && self.active_package().is_some_and(|p| p.summary.ue5 < 1004)
+            && let [Value::Vector(v), x, y, z] = args
+        {
+            *x = Value::Float(v[0] as f32);
+            *y = Value::Float(v[1] as f32);
+            *z = Value::Float(v[2] as f32);
+            return Ok(Value::Void);
+        }
         if name.starts_with("Array_") {
             return crate::kismet_array::UKismetArrayLibrary::invoke(name, args)
                 .map_err(|e| format!("Actor array operation: {e}"));
@@ -335,6 +413,16 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                     .set_enabled(self.id, actor.data.input.priority, name == "EnableInput");
                 Ok(Value::Void)
             }
+            ("GetWorldDeltaSeconds", [_]) => Ok(Value::Float(self.delta_seconds)),
+            ("K2_GetActorLocation", []) => Ok(Value::Vector(
+                self.actors
+                    .get(&self.id)
+                    .ok_or("Missing location owner")?
+                    .data
+                    .scene
+                    .parent
+                    .translation,
+            )),
             ("GetTransform" | "GetActorTransform", []) => Ok(Value::Transform(Box::new(
                 self.actors
                     .get(&self.id)

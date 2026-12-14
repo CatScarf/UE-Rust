@@ -339,6 +339,7 @@ impl<'a> Reader<'a, '_> {
             }
             0x20 => (&[O], None),
             0x21 | 0x4b => (&[N], None),
+            0x22 | 0x23 if self.package.summary.ue5 < 1004 => (&[B(12)], None),
             0x22 | 0x23 => (&[B(24)], None),
             0x24 | 0x2c => (&[B(1)], None),
             0x29 if self.package.summary.property_version() == 498 => (&[E, E, E], None),
@@ -361,6 +362,7 @@ impl<'a> Reader<'a, '_> {
                 }
                 return Ok(ops);
             }
+            0x2b if self.package.summary.ue5 < 1004 => (&[B(40)], None),
             0x2b => (&[B(80)], None),
             0x2f => (&[O, B(4)], Some(0x30)),
             0x31 => (&[E], Some(0x32)),

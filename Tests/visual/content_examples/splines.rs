@@ -60,8 +60,90 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
         }
         eprintln!("Spline component={id} triangles={}", faces.len());
     }
+    lanterns(content, world).map_err(|e| format!("Lantern actor: {e}"))?;
     let (view, effects) = trace(content, world).map_err(|e| format!("Spline effects: {e}"))?;
     animate(content, world, &view, &effects).map_err(|e| format!("Animated spline: {e}"))
+}
+
+/// Execute the original lantern graph through construction, vector updates and component writes.
+fn lanterns(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> {
+    let bytes = std::fs::read(content.join("Maps/Blueprint/Blueprint_Splines.umap"))
+        .map_err(|e| format!("Read lantern map: {e}"))?;
+    let partition = world.partition.as_ref().ok_or("Missing lantern world")?;
+    let initial = partition.local_lights.clone();
+    let mut lights = initial.clone();
+    let bindings = ue_engine::blueprint_generated_class::FLevelScriptBindings::link(
+        content, &bytes, partition, 41,
+    )
+    .map_err(|e| format!("Link moving spline: {e}"))?;
+    let mut level = bindings
+        .instantiate(&mut lights)
+        .map_err(|e| format!("Instantiate lanterns: {e}"))?;
+    level
+        .begin_play()
+        .map_err(|e| format!("Activate moving spline: {e}"))?;
+    let mut first = None::<Vec<[f64; 3]>>;
+    for i in 0..=12 {
+        level
+            .tick(0.25)
+            .map_err(|e| format!("Lantern frame {i}: {e}"))?;
+        level
+            .publish(world)
+            .map_err(|e| format!("Publish lanterns: {e}"))?;
+        let positions = (266..=269)
+            .map(|id| {
+                level
+                    .component_transform(id)
+                    .map(|pose| pose.translation)
+                    .ok_or_else(|| format!("Missing lantern {id}"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Lanterns: {e}"))?;
+        if positions.windows(2).any(|p| (p[1][0] - p[0][0]).abs() < 1.) {
+            return Err(format!("Collapsed spline: {positions:?}"));
+        }
+        for j in 0..4 {
+            let pose = level
+                .component_transform(266 + j)
+                .ok_or("Missing lantern pose")?;
+            let light = level.light(204 + j).ok_or("Missing attached light")?;
+            let owner = world.partition.as_ref().ok_or("No light owner")?.transforms[light.owner];
+            let position = light.world_transform(owner).translation;
+            let offset = pose.inverse_position(position);
+            if offset
+                .iter()
+                .zip([0., 0., -40.])
+                .any(|(a, b)| (a - b).abs() > 0.001)
+            {
+                return Err(format!("Lantern {j} light offset {offset:?}"));
+            }
+        }
+        if i == 4 {
+            first = Some(positions.clone())
+        }
+        if i == 12 {
+            let start = first.as_ref().ok_or("No first lantern frame")?;
+            if start
+                .iter()
+                .zip(&positions)
+                .any(|(a, b)| a == b || b.iter().any(|x| !x.is_finite()))
+            {
+                return Err(format!("Lanterns stationary: {positions:?}"));
+            }
+            eprintln!(
+                "Spline lanterns: {} moving meshes with attached lights across {} frames",
+                positions.len(),
+                i + 1
+            );
+        }
+    }
+    level
+        .reset_components(&initial)
+        .map_err(|e| format!("Reset moving spline: {e}"))?;
+    level
+        .publish(world)
+        .map_err(|e| format!("Restore lanterns: {e}"))?;
+    Ok(())
 }
 
 /// Check the moving Cascade origin, fractional emission, ribbon history and light lifetime.

@@ -131,6 +131,16 @@ impl UCurveFloat {
             .iter()
             .find(|t| t.name == "FloatCurve")
             .ok_or("Missing FloatCurve")?;
+        Self::rich(class, name, curve).map_err(|e| format!("Float curve {name}: {e}"))
+    }
+
+    /// Decode a rich curve shared by scalar, vector and color timeline assets.
+    fn rich(
+        class: &FGeneratedClassData,
+        name: &str,
+        curve: &FPropertyTag<'_>,
+    ) -> Result<Self, String> {
+        let package = &class.package;
         let fields = FPropertyTag::fields(
             &mut FArchive::new(curve.data),
             &package.names,
@@ -170,6 +180,36 @@ impl UCurveFloat {
             keys.push(key);
         }
         Ok(Self { keys })
+    }
+
+    /// Preserve serialized channel indices, including omitted channels on sparse vector curves.
+    pub(crate) fn channels<const N: usize>(
+        class: &FGeneratedClassData,
+        name: &str,
+        kind: &str,
+    ) -> Result<[Option<Self>; N], String> {
+        let pkg = &class.package;
+        let row = pkg
+            .exports
+            .iter()
+            .find(|e| e.name == name && pkg.object(e.class) == Ok(kind))
+            .ok_or_else(|| format!("Missing {kind} {name}"))?;
+        let tags = FPropertyTag::read(&class.bytes, pkg, row)
+            .map_err(|e| format!("Curve channels {name}: {e}"))?;
+        let mut channels = std::array::from_fn(|_| None);
+        for tag in tags.iter().filter(|t| t.name == "FloatCurves") {
+            let slot = channels
+                .get_mut(tag.index)
+                .ok_or_else(|| format!("Invalid {kind} channel {}", tag.index))?;
+            if slot.is_some() {
+                return Err(format!("Duplicate {kind} channel {}", tag.index));
+            }
+            *slot = Some(
+                Self::rich(class, name, tag)
+                    .map_err(|e| format!("{kind} channel {}: {e}", tag.index))?,
+            );
+        }
+        Ok(channels)
     }
 
     /// Return the last key time for timelines using last-key playback length.

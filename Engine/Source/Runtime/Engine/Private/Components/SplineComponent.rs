@@ -11,6 +11,7 @@ enum EInterpCurveMode {
     Cubic,
 }
 
+#[derive(Clone)]
 struct FInterpCurvePoint<const N: usize> {
     key: f64,
     value: [f64; N],
@@ -19,11 +20,13 @@ struct FInterpCurvePoint<const N: usize> {
     mode: EInterpCurveMode,
 }
 
+#[derive(Clone)]
 struct FInterpCurve<const N: usize> {
     points: Vec<FInterpCurvePoint<N>>,
     loop_offset: Option<f64>,
 }
 
+#[derive(Clone)]
 pub struct FSplineCurves {
     position: FInterpCurve<3>,
     rotation: FInterpCurve<4>,
@@ -31,6 +34,7 @@ pub struct FSplineCurves {
     reparam: FInterpCurve<1>,
 }
 
+#[derive(Clone)]
 pub struct USplineComponent {
     pub curves: FSplineCurves,
     pub transform: FTransform,
@@ -335,7 +339,160 @@ impl FSplineCurves {
     }
 }
 
+impl<const N: usize> FInterpCurvePoint<N> {
+    /// Build an indexed knot with zero tangents before automatic tangent generation.
+    fn indexed(index: usize, value: [f64; N], mode: EInterpCurveMode) -> Self {
+        Self {
+            key: index as f64,
+            value,
+            mode,
+            arrive: [0.; N],
+            leave: [0.; N],
+        }
+    }
+}
+
+impl<const N: usize> FInterpCurve<N> {
+    /// Initialize the synchronized default tracks on a runtime-created open spline.
+    fn repeated(count: usize, value: [f64; N]) -> Self {
+        Self {
+            points: (0..count)
+                .map(|i| FInterpCurvePoint::indexed(i, value, EInterpCurveMode::Linear))
+                .collect(),
+            loop_offset: None,
+        }
+    }
+}
+
+impl FSplineCurves {
+    /// Integrate the scaled Hermite derivative using fifth-order Gauss-Legendre quadrature.
+    fn arc(&self, i: usize, fraction: f64, scale: FVector) -> f64 {
+        let a = &self.position.points[i];
+        let b = &self.position.points[i + 1];
+        let speed = |t: f64| {
+            let (_, d) = hermite(a.value, a.leave, b.value, b.arrive, t);
+            d.iter()
+                .zip(scale)
+                .map(|(x, s)| (x * s).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        };
+        let half = fraction * 0.5;
+        let pair = |offset: f64| speed(half * (1. - offset)) + speed(half * (1. + offset));
+        half * (speed(half) * (128. / 225.)
+            + pair(0.5384693101056831) * 0.4786286704993665
+            + pair(0.906179845938664) * 0.2369268850561891)
+    }
+
+    /// Recompute open auto tangents and the distance table after a scripted point edit.
+    fn refresh(&mut self, scale: FVector, steps: usize) -> Result<(), String> {
+        let count = self.position.points.len();
+        if count < 2 || steps == 0 || self.position.loop_offset.is_some() {
+            return Err("Expected an open curve with at least two points".into());
+        }
+        for i in 0..count {
+            let prev = &self.position.points[i.saturating_sub(1)];
+            let next = &self.position.points[(i + 1).min(count - 1)];
+            let tangent =
+                std::array::from_fn(|j| (next.value[j] - prev.value[j]) / (next.key - prev.key));
+            let point = &mut self.position.points[i];
+            point.arrive = tangent;
+            point.leave = tangent;
+        }
+        let mut table = std::mem::take(&mut self.reparam.points);
+        table.clear();
+        let mut distance = 0.;
+        for i in 0..count - 1 {
+            for j in 0..steps {
+                let t = j as f64 / steps as f64;
+                let key = if j == 0 {
+                    distance
+                } else {
+                    distance + self.arc(i, t, scale)
+                };
+                table.push(FInterpCurvePoint {
+                    key,
+                    value: [i as f64 + t],
+                    arrive: [0.],
+                    leave: [0.],
+                    mode: EInterpCurveMode::Linear,
+                });
+            }
+            distance += self.arc(i, 1., scale);
+        }
+        if !distance.is_finite() {
+            return Err("Nonfinite spline length".into());
+        }
+        table.push(FInterpCurvePoint {
+            key: distance,
+            value: [(count - 1) as f64],
+            arrive: [0.],
+            leave: [0.],
+            mode: EInterpCurveMode::Linear,
+        });
+        self.reparam.points = table;
+        Ok(())
+    }
+}
+
 impl USplineComponent {
+    /// Construct a new open component using the native default position, rotation and scale tracks.
+    pub(crate) fn from_points(transform: FTransform, points: &[FVector]) -> Result<Self, String> {
+        if !(2..=65536).contains(&points.len())
+            || !points.as_flattened().iter().all(|x| x.is_finite())
+        {
+            return Err("Invalid spline control points".into());
+        }
+        let position = FInterpCurve {
+            points: points
+                .iter()
+                .enumerate()
+                .map(|(i, p)| FInterpCurvePoint::indexed(i, *p, EInterpCurveMode::Cubic))
+                .collect(),
+            loop_offset: None,
+        };
+        let mut curves = FSplineCurves {
+            position,
+            rotation: FInterpCurve::repeated(points.len(), [0., 0., 0., 1.]),
+            scale: FInterpCurve::repeated(points.len(), [1.; 3]),
+            reparam: FInterpCurve::repeated(0, [0.]),
+        };
+        curves
+            .refresh(transform.scale, 10)
+            .map_err(|e| format!("Initialize curve: {e}"))?;
+        Ok(Self { transform, curves })
+    }
+
+    /// Change one runtime knot, optionally deferring distance table reconstruction.
+    pub(crate) fn move_point(
+        &mut self,
+        index: usize,
+        local: FVector,
+        update: bool,
+    ) -> Result<(), String> {
+        if !local.iter().all(|v| v.is_finite()) {
+            return Err("Invalid spline location".into());
+        }
+        self.curves
+            .position
+            .points
+            .get_mut(index)
+            .ok_or_else(|| format!("No spline knot {index}"))?
+            .value = local;
+        if update {
+            self.rebuild()
+                .map_err(|e| format!("Move knot {index}: {e}"))?
+        }
+        Ok(())
+    }
+
+    /// Synchronize automatic tangents and the lookup table for a runtime spline.
+    pub(crate) fn rebuild(&mut self) -> Result<(), String> {
+        self.curves
+            .refresh(self.transform.scale, 10)
+            .map_err(|e| format!("Update spline: {e}"))
+    }
+
     /// Evaluate the spline at a distance in either component or world space.
     pub fn transform_at_distance(&self, distance: f64, world: bool) -> Result<FTransform, String> {
         if !distance.is_finite() {

@@ -27,6 +27,7 @@ impl FLevelMeshComponent {
         index: i32,
         root: i32,
         actor: FTransform,
+        poses: &crate::light_component::FTemplatePoses,
     ) -> Result<Option<Self>, String> {
         let item = ULevel::export(package, index).map_err(|e| format!("Mesh export: {e}"))?;
         let fields =
@@ -45,7 +46,10 @@ impl FLevelMeshComponent {
         let relative = if index == root {
             FTransform::identity()
         } else {
-            Self::attachment(bytes, package, item, root, actor, &fields)
+            let pose =
+                crate::light_component::FTemplatePose::resolve(&fields, poses.get(&item.name))
+                    .map_err(|e| format!("Placed mesh {}: {e}", item.name))?;
+            Self::attachment_with_pose(bytes, package, item, root, actor, &fields, (pose, poses))
                 .map_err(|e| format!("Component attachment: {e}"))?
         };
         let (instances, custom_data) = if class == "InstancedStaticMeshComponent" {
@@ -129,8 +133,16 @@ impl FLevelMeshComponent {
         fields: &[FPropertyTag<'_>],
     ) -> Result<FTransform, String> {
         let pose = ULevel::transform(fields).map_err(|e| format!("Relative pose: {e}"))?;
-        Self::attachment_with_pose(bytes, package, item, root, actor, fields, pose)
-            .map_err(|e| format!("Mesh parent chain: {e}"))
+        Self::attachment_with_pose(
+            bytes,
+            package,
+            item,
+            root,
+            actor,
+            fields,
+            (pose, &Default::default()),
+        )
+        .map_err(|e| format!("Mesh parent chain: {e}"))
     }
 
     /// Walk parent attachments starting with a pose resolved from a component template.
@@ -141,7 +153,7 @@ impl FLevelMeshComponent {
         root: i32,
         actor: FTransform,
         fields: &[FPropertyTag<'_>],
-        pose: (FTransform, [bool; 3]),
+        (pose, poses): crate::light_component::FAttachmentPose<'_>,
     ) -> Result<FTransform, String> {
         let mut chain = vec![pose];
         let mut parent =
@@ -158,7 +170,10 @@ impl FLevelMeshComponent {
             }
             let tags = FPropertyTag::read(bytes, package, export)
                 .map_err(|e| format!("Parent fields: {e}"))?;
-            chain.push(ULevel::transform(&tags).map_err(|e| format!("Parent pose: {e}"))?);
+            chain.push(
+                crate::light_component::FTemplatePose::resolve(&tags, poses.get(&export.name))
+                    .map_err(|e| format!("Parent pose: {e}"))?,
+            );
             parent =
                 ULevel::reference(&tags, "AttachParent").map_err(|e| format!("Ancestor: {e}"))?;
         }

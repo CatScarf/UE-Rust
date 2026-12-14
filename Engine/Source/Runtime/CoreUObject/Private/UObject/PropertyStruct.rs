@@ -7,6 +7,19 @@ use ue_core::{
 impl Value {
     /// Decode the native math literals from the serialized VM instruction stream.
     pub(super) fn spatial_literal(token: u8, bytes: &[u8]) -> Result<Self, String> {
+        if matches!((token, bytes.len()), (0x22 | 0x23, 12) | (0x2b, 40)) {
+            let mut expanded = [0u8; 80];
+            for (word, out) in bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expanded.as_chunks_mut::<8>().0)
+            {
+                *out = f64::from(f32::from_le_bytes(*word)).to_le_bytes();
+            }
+            return Self::spatial_literal(token, &expanded[..bytes.len() * 2])
+                .map_err(|e| format!("Single precision literal: {e}"));
+        }
         let mut ar = FArchive::new(bytes);
         match token {
             0x22 => ar

@@ -286,7 +286,7 @@ impl<'a> UFunction<'a> {
         package: &FPackage,
         export: &FObjectExport,
     ) -> Result<Self, String> {
-        if (package.summary.ue5 < 1004 && !matches!(package.summary.property_version(), 425 | 498))
+        if (package.summary.ue5 < 1002 && !matches!(package.summary.property_version(), 425 | 498))
             || package.summary.flags & 0x8000_2200 != 0
         {
             return Err("Expected versioned UE editor script data".into());

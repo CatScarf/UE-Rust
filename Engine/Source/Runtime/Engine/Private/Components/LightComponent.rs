@@ -12,15 +12,81 @@ pub(crate) struct FLightAttachment {
 }
 
 #[derive(Default)]
-pub(crate) struct FLightTemplates {
-    classes: BTreeMap<String, Result<FLightClass, String>>,
+pub(crate) struct FComponentArchetypes {
+    classes: BTreeMap<String, Result<FComponentClass, String>>,
 }
 
 #[derive(Default)]
-struct FLightClass {
+struct FComponentClass {
     components: BTreeMap<String, FLightTemplate>,
+    transforms: BTreeMap<String, FTemplatePose>,
     parent: Option<String>,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct FTemplatePose {
+    pose: FTransform,
+    absolute: [bool; 3],
+    present: [bool; 6],
+}
+
+impl FTemplatePose {
+    /// Preserve explicit defaults independently of absent transform fields.
+    fn read(tags: &[FPropertyTag<'_>]) -> Result<Self, String> {
+        let (pose, absolute) =
+            ULevel::transform(tags).map_err(|e| format!("Component pose: {e}"))?;
+        let present = [
+            "RelativeLocation",
+            "RelativeRotation",
+            "RelativeScale3D",
+            "bAbsoluteLocation",
+            "bAbsoluteRotation",
+            "bAbsoluteScale",
+        ]
+        .map(|key| tags.iter().any(|t| t.name == key));
+        Ok(Self {
+            pose,
+            absolute,
+            present,
+        })
+    }
+
+    /// Fill only properties absent from the more-derived component.
+    fn inherit(&mut self, base: &Self) {
+        if !self.present[0] {
+            self.pose.translation = base.pose.translation
+        }
+        if !self.present[1] {
+            self.pose.rotation = base.pose.rotation
+        }
+        if !self.present[2] {
+            self.pose.scale = base.pose.scale
+        }
+        for i in 0..3 {
+            if !self.present[3 + i] {
+                self.absolute[i] = base.absolute[i]
+            }
+        }
+        for (set, inherited) in self.present.iter_mut().zip(base.present) {
+            *set |= inherited
+        }
+    }
+
+    /// Merge placed component overrides after collecting the class hierarchy.
+    pub(crate) fn resolve(
+        tags: &[FPropertyTag<'_>],
+        base: Option<&Self>,
+    ) -> Result<(FTransform, [bool; 3]), String> {
+        let mut local = Self::read(tags).map_err(|e| format!("Instance pose: {e}"))?;
+        if let Some(base) = base {
+            local.inherit(base)
+        }
+        Ok((local.pose, local.absolute))
+    }
+}
+
+pub(crate) type FAttachmentPose<'a> = ((FTransform, [bool; 3]), &'a FTemplatePoses);
+pub(crate) type FTemplatePoses = BTreeMap<String, FTemplatePose>;
 
 struct FLightTemplate {
     defaults: ULocalLightComponent,
@@ -95,7 +161,7 @@ impl FLightTemplate {
     }
 }
 
-impl FLightClass {
+impl FComponentClass {
     /// Index native point and spot templates and their generated class parent.
     fn read(asset: &asset_registry::FAssetData) -> Result<Self, String> {
         let bytes = std::fs::read(&asset.path)
@@ -120,6 +186,28 @@ impl FLightClass {
                     .map_err(|e| format!("Light superclass: {e}"))?
                     .map(str::to_owned);
             }
+            if matches!(
+                kind,
+                "StaticMeshComponent"
+                    | "InstancedStaticMeshComponent"
+                    | "SplineMeshComponent"
+                    | "SplineComponent"
+                    | "SceneComponent"
+            ) {
+                let id = (row + 1) as i32;
+                if let Some(name) = variables
+                    .get(&id)
+                    .map(String::as_str)
+                    .or_else(|| item.name.strip_suffix("_GEN_VARIABLE"))
+                {
+                    let tags = FPropertyTag::read(&bytes, &package, item)
+                        .map_err(|e| format!("Scene template {name}: {e}"))?;
+                    let pose =
+                        FTemplatePose::read(&tags).map_err(|e| format!("Defaults {name}: {e}"))?;
+                    class.transforms.insert(name.to_owned(), pose);
+                }
+                continue;
+            }
             if !matches!(kind, "PointLightComponent" | "SpotLightComponent") {
                 continue;
             }
@@ -140,7 +228,47 @@ impl FLightClass {
     }
 }
 
-impl FLightTemplates {
+impl FComponentArchetypes {
+    /// Gather sparse construction-script transforms once per generated class.
+    pub(crate) fn poses(
+        &mut self,
+        package: &FPackage,
+        class: i32,
+        assets: &[asset_registry::FAssetData],
+    ) -> Result<FTemplatePoses, String> {
+        let mut poses = FTemplatePoses::new();
+        if class >= 0 || !package.object(class).is_ok_and(|s| s.ends_with("_C")) {
+            return Ok(poses);
+        }
+        let mut current = package
+            .imported_package(class)
+            .map_err(|e| format!("Actor class package: {e}"))?
+            .map(str::to_owned);
+        let mut visited = BTreeSet::new();
+        while let Some(path) = current {
+            if !visited.insert(path.clone()) {
+                return Err(format!("Circular component template parent {path}"));
+            }
+            let Some(asset) = assets.iter().find(|a| a.package_name == path) else {
+                break;
+            };
+            let defaults = self
+                .classes
+                .entry(path)
+                .or_insert_with(|| FComponentClass::read(asset))
+                .as_ref()
+                .map_err(|e| format!("Component class: {e}"))?;
+            for (name, pose) in &defaults.transforms {
+                poses
+                    .entry(name.clone())
+                    .and_modify(|p| p.inherit(pose))
+                    .or_insert(*pose);
+            }
+            current = defaults.parent.clone();
+        }
+        Ok(poses)
+    }
+
     /// Bind Blueprint-created lights to the saved scene hierarchy.
     pub(crate) fn component(
         &mut self,
@@ -148,6 +276,7 @@ impl FLightTemplates {
         package: &FPackage,
         item: &FObjectExport,
         attachment: FLightAttachment,
+        poses: &FTemplatePoses,
         assets: &[asset_registry::FAssetData],
     ) -> Result<ULocalLightComponent, String> {
         let fields = FPropertyTag::read(bytes, package, item)
@@ -179,7 +308,7 @@ impl FLightTemplates {
                 let table = self
                     .classes
                     .entry(name)
-                    .or_insert_with(|| FLightClass::read(asset))
+                    .or_insert_with(|| FComponentClass::read(asset))
                     .as_ref()
                     .map_err(|e| format!("Light defaults: {e}"))?;
                 if let Some(template) = table.components.get(&item.name) {
@@ -196,7 +325,7 @@ impl FLightTemplates {
             attachment.root,
             attachment.actor,
             &fields,
-            instance.pose,
+            (instance.pose, poses),
         )
         .map_err(|e| format!("Light parent: {e}"))?;
         light.component_name = Some(item.name.clone());

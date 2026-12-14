@@ -6,6 +6,7 @@ use ue_core::transform::{FQuat, FTransform};
 #[derive(Clone)]
 pub(super) struct FSceneComponentBindings {
     pub slot: usize,
+    attached_lights: BTreeMap<usize, (i32, FTransform)>,
     labels: BTreeMap<i32, String>,
     text: BTreeMap<String, String>,
     pub(super) parent: FTransform,
@@ -45,6 +46,7 @@ impl FSceneComponentBindings {
         }
         Ok(Self {
             slot,
+            attached_lights: Default::default(),
             labels: Default::default(),
             text: Default::default(),
             parent,
@@ -70,6 +72,30 @@ impl FSceneComponentBindings {
             .ok_or_else(|| format!("Missing text component {id}"))?;
         if self.text.get(label).map(String::as_str) != Some(value) {
             self.text.insert(label.clone(), value.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Keep the light offset in the parent mesh frame for scripted movement.
+    pub(super) fn bind_light(&mut self, slot: usize, parent: i32, pose: FTransform) {
+        if let Some(initial) = self.initial.get(&parent) {
+            self.attached_lights
+                .insert(slot, (parent, pose.relative_to(*initial)));
+        }
+    }
+
+    /// Compose the local light pose after all component writes for the frame.
+    pub(super) fn update_lights(
+        &self,
+        lights: &mut [crate::local_light::ULocalLightComponent],
+    ) -> Result<(), String> {
+        for (&index, &(parent, local)) in &self.attached_lights {
+            if let Some(pose) = self.overrides.get(&parent) {
+                let light = lights
+                    .get_mut(index)
+                    .ok_or_else(|| format!("Unbound light {index}"))?;
+                light.relative = pose.child(local, [false; 3]);
+            }
         }
         Ok(())
     }

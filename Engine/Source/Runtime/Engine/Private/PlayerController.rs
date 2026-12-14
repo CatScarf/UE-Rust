@@ -19,7 +19,7 @@ pub struct FHitResult {
 }
 
 impl FHitResult {
-    pub(crate) const OUTPUTS: &'static [usize] = &[
+    pub const OUTPUTS: &'static [usize] = &[
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
     ];
 
@@ -33,7 +33,7 @@ impl FHitResult {
     }
 
     /// Materialize the Blueprint-visible fields in BreakHitResult order.
-    fn pins(hit: Option<Self>) -> Vec<Value> {
+    pub fn pins(hit: Option<Self>) -> Vec<Value> {
         use Value::{Bool, Float, Int, Object, Vector};
         let point = Vector(hit.map_or([0.; 3], |h| h.location));
         let normal = Vector(hit.map_or([0.; 3], |h| h.normal));

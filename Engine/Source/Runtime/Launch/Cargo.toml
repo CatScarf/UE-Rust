@@ -18,6 +18,7 @@ path = "Private/Launch.rs"
 test = false
 
 [dependencies]
+umg = { path = "../UMG" }
 niagara = { path = "../../../Plugins/FX/Niagara/Source/Niagara" }
 ai-module = { path = "../AIModule" }
 input-core = { path = "../InputCore" }

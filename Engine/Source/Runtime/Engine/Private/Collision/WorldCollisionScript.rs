@@ -27,9 +27,22 @@ impl FLevelScriptRuntime<'_> {
         end: FVector,
         channel: &str,
     ) -> Option<FScriptTraceHit> {
+        self.line_trace_filtered(start, end, channel, |_| true)
+    }
+
+    /// Exclude ignored actors before selecting the nearest blocking hit.
+    pub fn line_trace_filtered(
+        &self,
+        start: FVector,
+        end: FVector,
+        channel: &str,
+        accept: impl Fn(i32) -> bool,
+    ) -> Option<FScriptTraceHit> {
         self.spheres
             .values()
-            .filter(|sphere| sphere.response(channel) == ECollisionResponse::Block)
+            .filter(|sphere| {
+                accept(sphere.actor) && sphere.response(channel) == ECollisionResponse::Block
+            })
             .filter_map(|sphere| {
                 let (result, initial_overlap) = sphere.trace(start, end)?;
                 Some(FScriptTraceHit {

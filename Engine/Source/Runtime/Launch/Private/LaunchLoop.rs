@@ -6,7 +6,7 @@ use ue_engine::{FSceneView, UWorld};
 
 /// Present a possessed pawn or an orbiting spectator in the runtime viewport.
 pub fn run(
-    world: UWorld,
+    mut world: UWorld,
     mut options: Options,
     settings: ue_engine::FPostProcessSettings,
     mut player: Option<crate::player::FLocalPlayer<'_>>,
@@ -86,6 +86,9 @@ pub fn run(
                         let pose = local
                             .tick(&world)
                             .map_err(|e| format!("Game player: {e}"))?;
+                        local
+                            .publish(&mut world)
+                            .map_err(|e| format!("Game publication: {e}"))?;
                         view.perspective(pose, local.camera_zoom());
                         local.set_view(&view);
                     } else {

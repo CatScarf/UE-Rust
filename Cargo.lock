@@ -42,6 +42,7 @@ dependencies = [
  "ue-core",
  "ue-engine",
  "ue-projects",
+ "umg",
 ]
 
 [[package]]
@@ -1152,6 +1153,14 @@ dependencies = [
  "ue-projects",
  "windows",
  "zen",
+]
+
+[[package]]
+name = "umg"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "ue-core",
 ]
 
 [[package]]

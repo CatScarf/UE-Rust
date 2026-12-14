@@ -188,6 +188,14 @@ impl FPackage {
         for field in data.properties {
             let value = match field.kind.as_str() {
                 "BoolProperty" => Value::Bool(false),
+                "ArrayProperty" => Value::Array(crate::frame::FScriptArray::empty(
+                    field
+                        .inner
+                        .first()
+                        .ok_or("Missing array type")?
+                        .kind
+                        .as_str(),
+                )),
                 "ObjectProperty" | "ClassProperty" => Value::Object(0),
                 "IntProperty" => Value::Int(0),
                 "FloatProperty" => Value::Float(0.),

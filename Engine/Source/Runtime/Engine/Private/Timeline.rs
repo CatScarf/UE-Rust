@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use ue_core::archive::FArchive;
 
 #[derive(Clone, Debug)]
-pub(crate) struct FScriptDelegate {
+pub struct FScriptDelegate {
     pub target: i32,
     pub method: String,
 }
@@ -165,6 +165,94 @@ impl FTimelineFloatTrack {
 }
 
 impl FTimeline {
+    /// Instantiate an authored timeline on a newly spawned Blueprint object.
+    pub fn template(
+        class: &FGeneratedClassData,
+        fields: &[FPropertyTag<'_>],
+    ) -> Result<(String, Self), String> {
+        let package = &class.package;
+        let mut timeline = Self {
+            length: 5.,
+            rate: 1.,
+            position: 0.,
+            reverse: false,
+            playing: false,
+            looping: false,
+            owner: class.owner,
+            direction: None,
+            floats: Vec::new(),
+            update: None,
+            finished: None,
+        };
+        let mut variable = None;
+        for field in fields {
+            match field.name.as_str() {
+                "VariableName" => {
+                    variable =
+                        field_name(package, field).map_err(|e| format!("Template variable: {e}"))?
+                }
+                "TimelineLength" => {
+                    timeline.length = scalar(field).map_err(|e| format!("Playback length: {e}"))?
+                }
+                "bLoop" => timeline.looping = field.flags & 16 != 0,
+                "bAutoPlay" => timeline.playing = field.flags & 16 != 0,
+                "DirectionPropertyName" => {
+                    timeline.direction = field_name(package, field)
+                        .map_err(|e| format!("Template direction: {e}"))?
+                }
+                "UpdateFunctionName" | "FinishedFunctionName" => {
+                    let callback = field_name(package, field)
+                        .map_err(|e| format!("Template callback: {e}"))?
+                        .map(|method| FScriptDelegate {
+                            target: class.owner,
+                            method,
+                        });
+                    if field.name == "UpdateFunctionName" {
+                        timeline.update = callback
+                    } else {
+                        timeline.finished = callback
+                    }
+                }
+                "FloatTracks" => {
+                    for row in field
+                        .structures(
+                            &package.names,
+                            package.summary.property_version(),
+                            "TTFloatTrack",
+                        )
+                        .map_err(|e| format!("Template floats: {e}"))?
+                    {
+                        let curve = row
+                            .iter()
+                            .find(|t| t.name == "CurveFloat")
+                            .ok_or("No timeline curve")?
+                            .object_index()
+                            .map_err(|e| format!("Track curve: {e}"))?;
+                        let property = row
+                            .iter()
+                            .find(|t| t.name == "PropertyName")
+                            .ok_or("Missing float destination")?;
+                        let name = package
+                            .object(curve)
+                            .map_err(|e| format!("Curve name: {e}"))?;
+                        timeline.floats.push(FTimelineFloatTrack {
+                            curve: UCurveFloat::load(class, name)
+                                .map_err(|e| format!("Timeline {name}: {e}"))?,
+                            property: field_name(package, property)
+                                .map_err(|e| format!("Timeline output: {e}"))?,
+                            delegate: None,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if timeline.length < 0. {
+            return Err("Invalid timeline length".into());
+        }
+        Ok((variable.ok_or("Unnamed timeline")?, timeline))
+    }
+
     /// Restore an instance's tracks and multicast targets from TheTimeline.
     pub(crate) fn read(
         map: &FPackage,
@@ -255,7 +343,7 @@ impl FTimeline {
     }
 
     /// Dispatch UTimelineComponent playback and query functions.
-    pub(crate) fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+    pub fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
             ("Play" | "PlayFromStart" | "Reverse" | "ReverseFromEnd", []) => {
                 self.reverse = name.starts_with("Reverse");
@@ -282,7 +370,7 @@ impl FTimeline {
     }
 
     /// Advance once and queue post-update before completion, including the last sample.
-    pub(crate) fn tick(
+    pub fn tick(
         &mut self,
         dt: f32,
         fields: &mut BTreeMap<String, Value>,

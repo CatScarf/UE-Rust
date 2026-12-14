@@ -2,6 +2,7 @@ use std::path::Path;
 use ue_engine::{FSceneView, UWorld};
 
 mod blueprint;
+mod player;
 
 const WELCOME: &str = "/Game/Maps/ExampleProjectWelcome";
 
@@ -48,6 +49,8 @@ pub fn run(project: &Path) -> Result<(), String> {
             .ok_or("No welcome partition")?,
     )
     .map_err(|e| format!("Welcome Blueprint: {e}"))?;
+    player::run(project, &mut editor.world, &scripts)
+        .map_err(|e| format!("Welcome Player: {e}"))?;
     let assets = editor.assets();
     if let Some(level) = editor
         .world

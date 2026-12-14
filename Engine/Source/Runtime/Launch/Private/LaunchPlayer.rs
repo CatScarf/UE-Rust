@@ -21,6 +21,17 @@ use ue_engine::{
     character_movement::UCharacterMovementComponent, game_mode_base::AGameModeBase,
 };
 
+#[path = "LaunchPlayerInput.rs"]
+mod legacy;
+
+enum FPlayerRouting<'a> {
+    Enhanced {
+        controller: Box<FPlayerControllerScript<'a>>,
+        input: Box<UEnhancedPlayerInput>,
+    },
+    Legacy(Box<legacy::FPlayerInputSession<'a>>),
+}
+
 struct FInputClass {
     bytes: Vec<u8>,
     package: FPackage,
@@ -28,6 +39,7 @@ struct FInputClass {
 }
 
 pub struct FPlayerAssets {
+    legacy: Option<legacy::FPlayerInputAssets>,
     classes: Vec<FInputClass>,
     controllers: Vec<core_uobject::frame::FGeneratedClassData>,
     content: std::path::PathBuf,
@@ -49,8 +61,7 @@ pub struct FLocalPlayer<'a> {
     sprites: niagara::FNiagaraRendererSprites,
     cursor: Option<ue_core::FIntPoint>,
     projection: Option<ue_engine::FSceneView>,
-    controller: FPlayerControllerScript<'a>,
-    input: UEnhancedPlayerInput,
+    routing: FPlayerRouting<'a>,
     movement: &'a mut UCharacterMovementComponent,
     rotation: [f64; 3],
     character: ACharacter,
@@ -146,11 +157,12 @@ impl FPlayerAssets {
         let mut meshes = FCharacterMeshDefaults::default();
         let mut spring_arm = None;
         let mut classes = Vec::new();
+        let mut classic = Vec::new();
         for core_uobject::frame::FGeneratedClassData {
             bytes,
             package,
             owner,
-            ..
+            package_name,
         } in layers
         {
             if let Some(arm) = USpringArmComponent::from_character(&bytes, &package, owner)
@@ -177,8 +189,34 @@ impl FPlayerAssets {
                     package,
                     binding,
                 });
+            } else {
+                classic.push(core_uobject::frame::FGeneratedClassData {
+                    bytes,
+                    package,
+                    owner,
+                    package_name,
+                });
             }
         }
+        let legacy = if classes.is_empty()
+            && classic.iter().any(|c| {
+                c.package.exports.iter().any(|e| {
+                    e.outer == c.owner
+                        && matches!(
+                            c.package.object(e.class),
+                            Ok("InputAxisDelegateBinding"
+                                | "InputKeyDelegateBinding"
+                                | "InputActionDelegateBinding")
+                        )
+                })
+            }) {
+            Some(
+                legacy::FPlayerInputAssets::load(content, world, classic)
+                    .map_err(|e| format!("Player input: {e}"))?,
+            )
+        } else {
+            None
+        };
         movement.position = position;
         defaults.yaw = rotation[1];
         let meshes = meshes
@@ -187,6 +225,7 @@ impl FPlayerAssets {
         defaults.can_ever_crouch = movement.can_crouch;
         tracing::info!(class=%game.default_pawn_class.name, controller_layers=controllers.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
         Ok(Self {
+            legacy,
             classes,
             controllers,
             content: content.to_owned(),
@@ -213,12 +252,24 @@ impl FPlayerAssets {
         }
         let mut character = self.defaults.clone();
         character.pawn.local_player = true;
-        let mut controller = FPlayerControllerScript::bind(&self.content, &self.controllers)
-            .map_err(|e| format!("Possess controller: {e}"))?;
-        let context = controller
-            .take_mappings()
-            .map_err(|e| format!("Bind initial mappings: {e}"))?
-            .ok_or("Missing initial mappings")?;
+        let routing = if let Some(assets) = &mut self.legacy {
+            FPlayerRouting::Legacy(Box::new(
+                assets
+                    .bind()
+                    .map_err(|e| format!("Legacy possession: {e}"))?,
+            ))
+        } else {
+            let mut controller = FPlayerControllerScript::bind(&self.content, &self.controllers)
+                .map_err(|e| format!("Possess controller: {e}"))?;
+            let context = controller
+                .take_mappings()
+                .map_err(|e| format!("Bind initial mappings: {e}"))?
+                .ok_or("Missing initial mappings")?;
+            FPlayerRouting::Enhanced {
+                controller: Box::new(controller),
+                input: Box::new(UEnhancedPlayerInput::new(context)),
+            }
+        };
         let animation = self
             .meshes
             .as_ref()
@@ -240,8 +291,7 @@ impl FPlayerAssets {
             sprites: Default::default(),
             cursor: None,
             projection: None,
-            controller,
-            input: UEnhancedPlayerInput::new(context),
+            routing,
             movement: &mut self.movement,
             rotation: self.rotation,
             character,
@@ -263,6 +313,9 @@ impl FLocalPlayer<'_> {
 
     /// Apply the possessed camera's horizontal field of view to the final physical viewport.
     pub fn camera_zoom(&self) -> f32 {
+        if let FPlayerRouting::Legacy(session) = &self.routing {
+            return (session.fov().to_radians() * 0.5).tan().recip();
+        }
         self.spring_arm
             .as_ref()
             .map(|arm| &arm.camera)
@@ -325,7 +378,7 @@ impl FLocalPlayer<'_> {
 
     /// Determine whether gameplay needs an absolute cursor instead of relative capture.
     pub fn show_cursor(&self) -> bool {
-        self.controller.show_cursor()
+        matches!(&self.routing,FPlayerRouting::Enhanced{controller,..} if controller.show_cursor())
     }
 
     /// Keep the rendered projection for hit tests on the next input frame.
@@ -342,7 +395,44 @@ impl FLocalPlayer<'_> {
 
     /// Inspect navigation and effect requests issued by the last controller update.
     pub fn controller_state(&mut self) -> &ue_engine::pawn::APlayerController {
-        self.controller.player()
+        match &mut self.routing {
+            FPlayerRouting::Enhanced { controller, .. } => controller.player(),
+            FPlayerRouting::Legacy(p) => &p.controller,
+        }
+    }
+
+    /// Synchronize game instance changes before drawing the view.
+    pub fn publish(&self, world: &mut UWorld) -> Result<(), String> {
+        if let FPlayerRouting::Legacy(p) = &self.routing {
+            p.publish(world).map_err(|e| format!("Player scene: {e}"))?
+        }
+        Ok(())
+    }
+
+    /// Return the editor scene to its pre-play component state.
+    pub fn restore(&mut self, world: &mut UWorld) -> Result<(), String> {
+        if let FPlayerRouting::Legacy(p) = &mut self.routing {
+            p.restore(world).map_err(|e| format!("End play: {e}"))?
+        }
+        Ok(())
+    }
+
+    /// Query text from an attached player widget.
+    pub fn widget_text(&self, name: &str) -> Option<&str> {
+        match &self.routing {
+            FPlayerRouting::Legacy(p) => p.text(name),
+            _ => None,
+        }
+    }
+
+    /// Accumulate vertical wheel input in the active input stack.
+    fn wheel(&mut self, steps: f32) {
+        match &mut self.routing {
+            FPlayerRouting::Enhanced { input, .. } => {
+                input.input_key("MouseWheelAxis", [steps.into(), 0., 0.]);
+            }
+            FPlayerRouting::Legacy(p) => p.input.input_axis("MouseWheelAxis", steps),
+        }
     }
 
     /// Dispatch mouse buttons and transient axes through the active game viewport.
@@ -377,8 +467,7 @@ impl FLocalPlayer<'_> {
                 self.mouse(x, y);
                 mouse.buttons(|key, down| self.keyboard(key, down));
                 if mouse.wheel != 0. {
-                    self.input
-                        .input_key("MouseWheelAxis", [f64::from(mouse.wheel), 0., 0.]);
+                    self.wheel(mouse.wheel);
                 }
             }
             Event::Button(down, ..) => self.keyboard(1, down),
@@ -394,8 +483,7 @@ impl FLocalPlayer<'_> {
                 }
             }
             Event::Wheel(steps, ..) => {
-                self.input
-                    .input_key("MouseWheelAxis", [f64::from(steps), 0., 0.]);
+                self.wheel(steps);
             }
             _ => return Ok(false),
         }
@@ -407,20 +495,31 @@ impl FLocalPlayer<'_> {
         let Some(key) = input_core::FInputKeyManager::key_from_codes(code) else {
             return;
         };
-        self.input
-            .input_key(key, [f64::from(u8::from(down)), 0., 0.]);
+        match &mut self.routing {
+            FPlayerRouting::Enhanced { input, .. } => {
+                input.input_key(key, [f64::from(u8::from(down)), 0., 0.]);
+            }
+            FPlayerRouting::Legacy(p) => p.input.input_key(key, down),
+        }
     }
 
     /// Feed relative cursor movement in the engine's positive-up mouse axis convention.
     pub fn mouse(&mut self, dx: i32, dy: i32) {
-        self.input
-            .input_key("Mouse2D", [f64::from(dx), -f64::from(dy), 0.]);
+        match &mut self.routing {
+            FPlayerRouting::Enhanced { input, .. } => {
+                input.input_key("Mouse2D", [f64::from(dx), -f64::from(dy), 0.]);
+            }
+            FPlayerRouting::Legacy(p) => p.input.mouse_delta(dx as f32, -(dy as f32)),
+        }
     }
 
     /// Drop stale input and elapsed time when the game window loses focus.
     pub fn blur(&mut self) {
         self.cursor = None;
-        self.input.flush_pressed_keys();
+        match &mut self.routing {
+            FPlayerRouting::Enhanced { input, .. } => input.flush_pressed_keys(),
+            FPlayerRouting::Legacy(p) => p.input.flush_pressed_keys(),
+        }
         self.last = None;
     }
 
@@ -438,47 +537,70 @@ impl FLocalPlayer<'_> {
     /// Run one game frame using the supplied simulation time.
     pub fn tick_delta(&mut self, world: &UWorld, dt: f64) -> Result<FLevelViewportInfo, String> {
         let delta = dt as f32;
-        let native = self.controller.player();
-        native.location = self.movement.position;
-        native.systems.clear();
-        native.cursor_hit = self
-            .cursor
-            .zip(self.projection.as_ref())
-            .and_then(|(point, view)| view.cursor_hit(world, point, 100000.));
-        if let Some(mappings) = self
-            .controller
-            .tick(delta)
-            .map_err(|e| format!("Local controller tick: {e}"))?
-        {
-            self.input.rebuild_control_mappings(mappings);
-        }
         self.character.pawn.control_rotation = self.rotation;
         let (s, c) = self.character.yaw.to_radians().sin_cos();
         self.character.pawn.forward = [c, s, 0.];
         self.character.pawn.right = [-s, c, 0.];
-        let mut resumed = 0;
-        for component in &mut self.components {
-            resumed += component
-                .tick_latent(&mut self.character, delta)
-                .map_err(|e| format!("Possessed pawn tick: {e}"))?;
-        }
-        self.callbacks = resumed
-            + self
-                .input
-                .evaluate(dt as f32, |action, instance| {
-                    let native = self.controller.player();
-                    std::mem::swap(&mut native.pawn, &mut self.character.pawn);
-                    let result = self.controller.dispatch(action, instance);
-                    std::mem::swap(&mut self.controller.player().pawn, &mut self.character.pawn);
-                    let mut count = result.map_err(|e| format!("Input {action}: {e}"))?;
-                    for component in &mut self.components {
-                        count += component
-                            .dispatch(&mut self.character, action, instance)
-                            .map_err(|e| format!("Dispatch pawn action {action}: {e}"))?;
+        match &mut self.routing {
+            FPlayerRouting::Enhanced { controller, input } => {
+                let native = controller.player();
+                native.location = self.movement.position;
+                native.systems.clear();
+                native.cursor_hit = self
+                    .cursor
+                    .zip(self.projection.as_ref())
+                    .and_then(|(point, view)| view.cursor_hit(world, point, 100000.));
+                if let Some(mappings) = controller
+                    .tick(delta)
+                    .map_err(|e| format!("Local controller tick: {e}"))?
+                {
+                    input.rebuild_control_mappings(mappings);
+                }
+                let mut resumed = 0;
+                for component in &mut self.components {
+                    resumed += component
+                        .tick_latent(&mut self.character, delta)
+                        .map_err(|e| format!("Possessed pawn tick: {e}"))?;
+                }
+                self.callbacks = resumed
+                    + input
+                        .evaluate(dt as f32, |action, instance| {
+                            let native = controller.player();
+                            std::mem::swap(&mut native.pawn, &mut self.character.pawn);
+                            let result = controller.dispatch(action, instance);
+                            std::mem::swap(&mut controller.player().pawn, &mut self.character.pawn);
+                            let mut count = result.map_err(|e| format!("Input {action}: {e}"))?;
+                            for component in &mut self.components {
+                                count += component
+                                    .dispatch(&mut self.character, action, instance)
+                                    .map_err(|e| format!("Dispatch pawn action {action}: {e}"))?;
+                            }
+                            Ok(count)
+                        })
+                        .map_err(|e| format!("Player tick: {e}"))?;
+                use ue_engine::pawn::controller::ENavigationRequest;
+                for command in controller.player().requests.drain(..) {
+                    match command {
+                        ENavigationRequest::Stop => self.path.abort(),
+                        ENavigationRequest::MoveTo(goal) => self
+                            .path
+                            .request(goal)
+                            .map_err(|e| format!("Player path: {e}"))?,
                     }
-                    Ok(count)
-                })
-                .map_err(|e| format!("Player tick: {e}"))?;
+                }
+                self.path
+                    .tick(world, &mut self.character.pawn, self.movement, dt);
+                self.effects
+                    .tick(self.content, &controller.player().systems, dt)
+                    .map_err(|e| format!("Player effects: {e}"))?;
+            }
+            FPlayerRouting::Legacy(p) => {
+                p.controller.location = self.movement.position;
+                self.callbacks = p
+                    .tick(&mut self.character, self.movement, delta)
+                    .map_err(|e| format!("Player graph: {e}"))?;
+            }
+        }
         let delta = std::mem::take(&mut self.character.pawn.rotation_input);
         self.rotation = self
             .camera_manager
@@ -487,21 +609,6 @@ impl FLocalPlayer<'_> {
         if self.character.use_controller_rotation_yaw {
             self.character.yaw = self.rotation[1]
         }
-        use ue_engine::pawn::controller::ENavigationRequest;
-        for command in self.controller.player().requests.drain(..) {
-            match command {
-                ENavigationRequest::Stop => self.path.abort(),
-                ENavigationRequest::MoveTo(goal) => self
-                    .path
-                    .request(goal)
-                    .map_err(|e| format!("Player path: {e}"))?,
-            }
-        }
-        self.path
-            .tick(world, &mut self.character.pawn, self.movement, dt);
-        self.effects
-            .tick(self.content, &self.controller.player().systems, dt)
-            .map_err(|e| format!("Player effects: {e}"))?;
         self.movement.tick_component(world, &mut self.character, dt);
         if let Some(animation) = &mut self.animation {
             animation
@@ -531,6 +638,14 @@ impl FLocalPlayer<'_> {
                         .map_err(|e| format!("Local view: {e}"));
                 }
             }
+        }
+        if let FPlayerRouting::Legacy(p) = &self.routing
+            && let Some(origin) = p.origin(self.movement.position, self.character.yaw)
+        {
+            return Ok(FLevelViewportInfo {
+                cam_position: origin.map(|v| v as f32),
+                cam_rotation: self.rotation.map(|v| v as f32),
+            });
         }
         let mut location = self.movement.position;
         location[2] += self

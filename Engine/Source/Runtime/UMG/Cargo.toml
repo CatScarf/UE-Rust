@@ -1,0 +1,19 @@
+[package]
+name = "umg"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/UserWidget.rs"
+test = false
+doctest = false
+
+[dependencies]
+core-uobject = { path = "../CoreUObject" }
+ue-core = { path = "../Core" }
+
+[lints]
+workspace = true

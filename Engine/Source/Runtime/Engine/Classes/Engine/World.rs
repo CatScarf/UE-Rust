@@ -132,12 +132,22 @@ pub mod character_movement;
 pub mod curve_float;
 #[path = "../../Private/GameModeBase.rs"]
 pub mod game_mode_base;
+#[path = "../../Private/Components/InputComponent.rs"]
+pub mod input_component;
+#[path = "../../Private/InputDelegateBinding.rs"]
+pub mod input_delegate_binding;
+#[path = "../../Private/InputSettings.rs"]
+pub mod input_settings;
 #[path = "../../Private/Pawn.rs"]
 pub mod pawn;
+#[path = "../../Private/UserInterface/PlayerInput.rs"]
+pub mod player_input;
 #[path = "../../Private/Components/SphereComponent.rs"]
 pub mod sphere_component;
 #[path = "../../Private/Timeline.rs"]
 pub mod timeline;
+#[path = "../../Private/TimerManager.rs"]
+pub mod timer_manager;
 #[path = "../../Private/Collision/WorldCollision.rs"]
 mod world_collision;
 pub use actor::AActor;

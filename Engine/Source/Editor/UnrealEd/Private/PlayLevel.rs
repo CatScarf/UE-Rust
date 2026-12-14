@@ -67,6 +67,9 @@ impl FPlaySession<'_, '_> {
                 .player
                 .tick_delta(&editor.editor.world, advance)
                 .map_err(|e| format!("PIE advance: {e}"))?;
+            self.player
+                .publish(&mut editor.editor.world)
+                .map_err(|e| format!("PIE scene: {e}"))?;
             let first = editor.editor.play_camera.is_none();
             editor.editor.play_camera = Some(pose);
             if self.player.show_cursor() {
@@ -330,6 +333,10 @@ impl EditorWindow<'_> {
         });
         self.end_navigation()
             .map_err(|e| format!("Leave simulation: {e}"))?;
+        session
+            .player
+            .restore(&mut self.editor.world)
+            .map_err(|e| format!("Restore PIE scene: {e}"))?;
         session.release().map_err(|e| format!("Stop PIE: {e}"))?;
         result.map_err(|e| format!("Play session: {e}"))?;
         Ok(self.editor.play_state == State::Idle)

@@ -1,0 +1,190 @@
+use crate::{
+    input_delegate_binding::EInputEvent,
+    input_settings::{FInputChord, UInputSettings},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+struct FMouseSample {
+    last: f32,
+    idle: f32,
+}
+
+impl FMouseSample {
+    /// Reconstruct short gaps and smooth consecutive high-frequency samples.
+    fn update(&mut self, mut delta: f32, dt: f32, interval: f32, count: u32) -> f32 {
+        if delta == 0. {
+            self.idle += dt;
+            if self.idle < interval {
+                return self.last * dt / interval;
+            }
+            self.last = 0.;
+            return 0.;
+        }
+        self.idle = 0.;
+        let mut samples = count.max(1) as f32;
+        if self.last != 0. {
+            if dt < interval * (samples + 1.) {
+                delta *= dt / (interval * samples)
+            } else {
+                samples = (dt / interval).floor().max(1.)
+            }
+        }
+        self.last = delta / samples;
+        delta
+    }
+}
+
+pub struct UPlayerInput {
+    pub settings: UInputSettings,
+    held: BTreeSet<String>,
+    edges: Vec<(FInputChord, EInputEvent)>,
+    axes: BTreeMap<String, f32>,
+    mouse: [f32; 2],
+    history: [FMouseSample; 2],
+    samples: u32,
+    total_time: f32,
+    total_samples: u64,
+    values: BTreeMap<String, f32>,
+}
+
+impl UPlayerInput {
+    /// Initialize the sampling estimator independently for each local player.
+    pub fn new(settings: UInputSettings) -> Self {
+        Self {
+            settings,
+            held: BTreeSet::new(),
+            edges: Vec::new(),
+            axes: BTreeMap::new(),
+            mouse: [0.; 2],
+            history: Default::default(),
+            samples: 0,
+            total_time: 0.0083,
+            total_samples: 1,
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// Record the modifier state at the time of the event rather than at dispatch.
+    pub fn input_key(&mut self, key: &str, down: bool) {
+        let edge = if down {
+            if self.held.insert(key.to_owned()) {
+                EInputEvent::Pressed
+            } else {
+                EInputEvent::Repeat
+            }
+        } else if self.held.remove(key) {
+            EInputEvent::Released
+        } else {
+            return;
+        };
+        let held = |left: &str, right: &str| self.held.contains(left) || self.held.contains(right);
+        self.edges.push((
+            FInputChord {
+                key: key.into(),
+                shift: held("LeftShift", "RightShift"),
+                ctrl: held("LeftControl", "RightControl"),
+                alt: held("LeftAlt", "RightAlt"),
+                cmd: held("LeftCommand", "RightCommand"),
+            },
+            edge,
+        ))
+    }
+
+    /// Accumulate all relative packets delivered before the next input tick.
+    pub fn mouse_delta(&mut self, x: f32, y: f32) {
+        self.mouse[0] += x;
+        self.mouse[1] += y;
+        self.samples = self.samples.saturating_add(1);
+    }
+
+    /// Store a persistent analog axis until its next hardware sample.
+    pub fn input_axis(&mut self, key: &str, value: f32) {
+        self.axes.insert(key.into(), value);
+    }
+
+    /// Drop outstanding presses and transient packets on loss of focus.
+    pub fn flush_pressed_keys(&mut self) {
+        self.edges.clear();
+        self.held.clear();
+        self.axes.clear();
+        self.mouse = [0.; 2];
+        self.samples = 0;
+        self.clear_smoothing();
+        self.values.clear();
+    }
+
+    /// Reset the native mouse estimator after pauses and slow frames.
+    fn clear_smoothing(&mut self) {
+        self.history = Default::default();
+        self.total_time = 0.0083;
+        self.total_samples = 1;
+    }
+
+    /// Resolve an analog sample against configured axis properties.
+    fn massage(&self, key: &str, value: f32) -> f32 {
+        self.settings
+            .properties
+            .get(key)
+            .map_or(value, |properties| properties.massage(value))
+    }
+
+    /// Evaluate axis sums once per frame, including zero-valued releases.
+    pub fn process_input(&mut self, dt: f32, fov: f32) -> Result<(), String> {
+        if !dt.is_finite() || dt < 0. || !fov.is_finite() || fov <= 0. {
+            return Err(format!("Invalid input timing {dt} or FOV {fov}"));
+        }
+        let smooth = self.settings.smooth_mouse && dt < 0.25;
+        if !smooth {
+            self.clear_smoothing()
+        }
+        let count = std::mem::take(&mut self.samples);
+        let mouse = std::mem::take(&mut self.mouse);
+        let interval = self.total_time / self.total_samples as f32;
+        for (index, key) in ["MouseX", "MouseY"].into_iter().enumerate() {
+            let mut value = self.massage(key, mouse[index]);
+            if let Some(scale) = self.settings.fov_scale {
+                value *= scale * fov
+            }
+            if smooth {
+                value = self.history[index].update(value, dt, interval, count)
+            }
+            self.axes.insert(key.into(), value);
+        }
+        if smooth && count > 0 && mouse[0] != 0. && dt > 0. {
+            self.total_samples += u64::from(count);
+            self.total_time += dt;
+        }
+        for (axis, mappings) in &self.settings.axes {
+            let mut value = 0.;
+            for (key, scale) in mappings {
+                let sample = match self.axes.get(key) {
+                    Some(raw) if matches!(key.as_str(), "MouseX" | "MouseY") => *raw,
+                    Some(raw) => self.massage(key, *raw),
+                    None => f32::from(u8::from(self.held.contains(key))),
+                };
+                value += sample * scale;
+            }
+            if !value.is_finite() {
+                return Err(format!("Invalid axis {axis}"));
+            }
+            if let Some(previous) = self.values.get_mut(axis) {
+                *previous = value
+            } else {
+                self.values.insert(axis.clone(), value);
+            }
+        }
+        self.axes.remove("MouseWheelAxis");
+        Ok(())
+    }
+
+    /// Return the current mapped value, including zero for unmapped axes.
+    pub fn axis(&self, name: &str) -> f32 {
+        self.values.get(name).copied().unwrap_or(0.)
+    }
+
+    /// Consume queued edges in hardware delivery order.
+    pub(crate) fn take_events(&mut self) -> Vec<(FInputChord, EInputEvent)> {
+        std::mem::take(&mut self.edges)
+    }
+}

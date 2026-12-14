@@ -263,6 +263,7 @@ impl<'a> FPropertyTag<'a> {
     /// Identify export classes with a verified leading tag stream before script offsets.
     pub fn legacy_export(class: &str) -> bool {
         class.starts_with("MaterialExpression")
+            || class.ends_with("_C")
             || matches!(
                 class,
                 "Material"

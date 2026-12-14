@@ -78,6 +78,16 @@ pub trait ScriptObject {
         ))
     }
 
+    /// Assign a reflected member on a component or another script object.
+    fn set_property_on(&mut self, target: &Value, name: &str, value: Value) -> Result<(), String> {
+        if target == &Value::SelfObject {
+            return self
+                .set_property(&[name], value)
+                .map_err(|e| format!("Self field {name}: {e}"));
+        }
+        Err(format!("No writable field {name} on {target:?}"))
+    }
+
     /// Read a reflected field on an explicit object context.
     fn property_on(&self, target: &Value, name: &str) -> Result<Value, String> {
         if *target == Value::SelfObject {
@@ -168,7 +178,7 @@ impl<'p> FFrame<'p> {
                             "ObjectProperty",
                             Value::Object(_) | Value::ExternalObject(..) | Value::SelfObject
                         )
-                        | ("StrProperty", Value::String(_))
+                        | ("StrProperty" | "TextProperty", Value::String(_))
                         | (
                             "StructProperty",
                             Value::Vector(_)
@@ -372,6 +382,22 @@ impl<'p> FFrame<'p> {
             }
             (0x0f, [Property(_), Expr(dst), Expr(src)])
             | (0x0f | 0x14 | 0x5f | 0x60, [Expr(dst), Expr(src)]) => {
+                if let (0x19 | 0x1a, [Expr(target), Bytes(_), Property(_), Expr(member)]) =
+                    (dst.token, dst.operands.as_slice())
+                    && let (0x01, [Property(field)]) = (member.token, member.operands.as_slice())
+                {
+                    let key = field.path.first().ok_or("Missing context field")?;
+                    let receiver = self
+                        .eval(target, object)
+                        .map_err(|e| format!("Write receiver {key}: {e}"))?;
+                    let value = self
+                        .eval(src, object)
+                        .map_err(|e| format!("Write source {key}: {e}"))?;
+                    object
+                        .set_property_on(&receiver, key, value)
+                        .map_err(|e| format!("Set context field {key}: {e}"))?;
+                    return Ok(Value::Void);
+                }
                 if let Some(path) = Self::instance_destination(dst)
                     .map_err(|e| format!("Instance assignment: {e}"))?
                 {
@@ -464,6 +490,23 @@ impl<'p> FFrame<'p> {
                 }
                 Ok(Value::struct_value(kind, fields))
             }
+            (0x61, [Operand::Name(name), Expr(destination), Expr(receiver)]) => {
+                let target = self
+                    .eval(receiver, object)
+                    .map_err(|e| format!("Delegate target: {e}"))?;
+                let addr = self
+                    .address(destination, object)
+                    .map_err(|e| format!("Delegate destination: {e}"))?;
+                self.store_at(
+                    addr,
+                    Value::Struct(
+                        "ScriptDelegate".into(),
+                        vec![target, Value::Name(name.clone())],
+                    ),
+                )
+                .map_err(|e| format!("Bind {name}: {e}"))?;
+                Ok(Value::Void)
+            }
             (0x51, [Expr(value)]) => self
                 .eval(value, object)
                 .map_err(|e| format!("Interface context: {e}")),
@@ -500,18 +543,32 @@ impl<'p> FFrame<'p> {
                     .map_err(|e| format!("Context method: {e}"))?
                     .ok_or("Expected context call")?;
                 let mut args = Vec::new();
-                for arg in body.operands.iter().skip(1) {
+                let mut outputs = Vec::new();
+                for (slot, arg) in body.operands.iter().skip(1).enumerate() {
                     let Expr(param) = arg else {
                         return Err(format!("Invalid {name} argument"));
                     };
+                    if object.output_slots(name).contains(&slot) {
+                        let address = self
+                            .address(param, object)
+                            .map_err(|e| format!("Context output {name}: {e}"))?;
+                        outputs.push((slot, address));
+                        args.push(Value::Void);
+                        continue;
+                    }
                     args.push(
                         self.eval(param, object)
                             .map_err(|e| format!("Context argument {name}: {e}"))?,
                     );
                 }
-                object
+                let result = object
                     .invoke_on(&receiver, name, &mut args)
-                    .map_err(|e| format!("Receiver of {name}: {e}"))
+                    .map_err(|e| format!("Receiver of {name}: {e}"))?;
+                for (slot, addr) in outputs {
+                    self.store_at(addr, std::mem::replace(&mut args[slot], Value::Void))
+                        .map_err(|e| format!("Context output {name} pin {slot}: {e}"))?;
+                }
+                Ok(result)
             }
             (0x17, []) => Ok(Value::SelfObject),
             (0x1d | 0x5b, [Bytes(b)]) => Ok(Value::Int(i32::from_le_bytes(
@@ -529,7 +586,7 @@ impl<'p> FFrame<'p> {
             (0x37, [Bytes(b)]) => Ok(Value::Double(f64::from_le_bytes(
                 (*b).try_into().map_err(|e| format!("Double: {e}"))?,
             ))),
-            (0x2e, [Operand::Object(index), Expr(src)]) => {
+            (0x2e | 0x52, [Operand::Object(index), Expr(src)]) => {
                 let class = self
                     .package
                     .object(*index)
@@ -551,8 +608,8 @@ impl<'p> FFrame<'p> {
                     .eval(src, object)
                     .map_err(|e| format!("Cast source: {e}"))?;
                 match (*kind, v) {
-                    (1, Value::Object(i)) => Ok(Value::Bool(i != 0)),
-                    (1, Value::SelfObject | Value::ExternalObject(..)) => Ok(Value::Bool(true)),
+                    (1 | 2, Value::Object(i)) => Ok(Value::Bool(i != 0)),
+                    (1 | 2, Value::SelfObject | Value::ExternalObject(..)) => Ok(Value::Bool(true)),
                     (3, Value::Double(n)) => Ok(Value::Float(n as f32)),
                     (4, Value::Float(n)) => Ok(Value::Double(n.into())),
                     (k, v) => Err(format!("Unsupported cast {k} from {v:?}")),

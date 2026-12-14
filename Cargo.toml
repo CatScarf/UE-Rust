@@ -2,6 +2,7 @@
 members = [
     "Engine/Plugins/FX/Niagara/Source/Niagara",
     "Engine/Source/Runtime/AIModule",
+    "Engine/Source/Runtime/UMG",
     "Engine/Source/Runtime/AudioMixer",
     "Engine/Source/Runtime/Windows/AudioMixerXAudio2",
     "Engine/Source/Runtime/SignalProcessing",

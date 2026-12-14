@@ -27,6 +27,8 @@ pub struct FLevelScriptBindings {
 
 #[derive(Clone)]
 struct FActorBinding {
+    interfaces: Vec<String>,
+    tags: Vec<String>,
     class: i32,
     delegates: BTreeMap<String, Vec<crate::timeline::FScriptDelegate>>,
     fields: BTreeMap<String, Value>,
@@ -81,6 +83,40 @@ impl FLevelScriptBindings {
             .ok_or_else(|| format!("Missing linked class {index}"))
     }
 
+    /// Gather generated actors that own interface collision primitives in a persistent level.
+    pub fn for_interaction(
+        content: &Path,
+        bytes: &[u8],
+        partition: &crate::partition::UWorldPartition,
+    ) -> Result<Self, String> {
+        let map = FPackage::read(bytes).map_err(|e| format!("Interaction map: {e}"))?;
+        let level = partition
+            .persistent_level
+            .as_ref()
+            .ok_or("No persistent level")?;
+        let owners: std::collections::BTreeSet<_> = map
+            .exports
+            .iter()
+            .filter(|e| map.object(e.class) == Ok("SphereComponent"))
+            .map(|e| e.outer)
+            .collect();
+        let mut roots = Vec::new();
+        for &id in &level.actor_exports {
+            if !owners.contains(&id) {
+                continue;
+            }
+            let export = ULevel::export(&map, id).map_err(|e| format!("Trace actor: {e}"))?;
+            let kind = map
+                .object(export.class)
+                .map_err(|e| format!("Trace class: {e}"))?;
+            if export.class < 0 && kind.ends_with("_C") {
+                roots.push(id)
+            }
+        }
+        Self::link_roots(content, bytes, partition, map, roots)
+            .map_err(|e| format!("Interaction bindings: {e}"))
+    }
+
     /// Bind a selected level actor and the other placed actors referenced by its object fields.
     pub fn link(
         content: &Path,
@@ -88,12 +124,25 @@ impl FLevelScriptBindings {
         partition: &crate::partition::UWorldPartition,
         root: i32,
     ) -> Result<Self, String> {
+        let map = FPackage::read(bytes).map_err(|e| format!("Level package: {e}"))?;
+        Self::link_roots(content, bytes, partition, map, vec![root])
+            .map_err(|e| format!("Link actor: {e}"))
+    }
+
+    /// Link all roots against a single package and generated class cache.
+    fn link_roots(
+        content: &Path,
+        bytes: &[u8],
+        partition: &crate::partition::UWorldPartition,
+        map: FPackage,
+        mut pending: Vec<i32>,
+    ) -> Result<Self, String> {
         let level = partition
             .persistent_level
             .as_ref()
             .ok_or("Missing persistent script level")?;
         let lights = &partition.local_lights;
-        let map = FPackage::read(bytes).map_err(|e| format!("Read level script map: {e}"))?;
+
         let owners: BTreeMap<_, _> = level
             .actor_exports
             .iter()
@@ -102,7 +151,7 @@ impl FLevelScriptBindings {
             .map(|(i, id)| (id, i))
             .collect();
         let mut linked = Self::default();
-        let mut pending = vec![root];
+
         while let Some(id) = pending.pop() {
             if linked.actors.contains_key(&id) {
                 continue;
@@ -116,6 +165,9 @@ impl FLevelScriptBindings {
                 .class(content, &map, class)
                 .map_err(|e| format!("Bind {}: {e}", actor.name))?;
             let mut instance = FActorBinding {
+                tags: Vec::new(),
+                interfaces: Self::interfaces(layers)
+                    .map_err(|e| format!("Actor interfaces: {e}"))?,
                 class,
                 fields: Self::defaults(layers)
                     .map_err(|e| format!("Defaults {}: {e}", actor.name))?,
@@ -125,6 +177,19 @@ impl FLevelScriptBindings {
             for field in FPropertyTag::read(bytes, &map, actor)
                 .map_err(|e| format!("Actor {} fields: {e}", actor.name))?
             {
+                if field.name == "Tags" && field.types.get(1).is_some_and(|s| s == "NameProperty") {
+                    let mut ar = ue_core::archive::FArchive::new(field.data);
+                    let count = ar
+                        .count("tags")
+                        .map_err(|e| format!("Actor tag count: {e}"))?;
+                    for slot in 0..count {
+                        instance.tags.push(
+                            map.names
+                                .resolve(&mut ar)
+                                .map_err(|e| format!("Actor tag {slot}: {e}"))?,
+                        )
+                    }
+                }
                 if field.types.first().is_some_and(|kind| {
                     matches!(
                         kind.as_str(),
@@ -272,6 +337,45 @@ impl FLevelScriptBindings {
         Ok(Some(result))
     }
 
+    /// Recover implemented Blueprint interfaces from inherited class descriptions.
+    fn interfaces(layers: &[FGeneratedClassData]) -> Result<Vec<String>, String> {
+        let mut result = Vec::new();
+        for layer in layers {
+            let package = &layer.package;
+            if package.summary.ue5 < 1010 {
+                continue;
+            }
+            for export in package
+                .exports
+                .iter()
+                .filter(|e| package.object(e.class) == Ok("Blueprint"))
+            {
+                let tags = FPropertyTag::read(&layer.bytes, package, export)
+                    .map_err(|e| format!("Interface metadata: {e}"))?;
+                if let Some(entries) = tags.iter().find(|t| t.name == "ImplementedInterfaces") {
+                    for row in entries
+                        .structures(
+                            &package.names,
+                            package.summary.property_version(),
+                            "BPInterfaceDescription",
+                        )
+                        .map_err(|e| format!("Interface list: {e}"))?
+                    {
+                        let id = ULevel::reference(&row, "Interface")
+                            .map_err(|e| format!("Interface class: {e}"))?;
+                        result.push(
+                            package
+                                .object(id)
+                                .map_err(|e| format!("Interface {id}: {e}"))?
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
     /// Expose linked primitives for scene queries and collision visualization.
     pub fn spheres(&self) -> impl Iterator<Item = &USphereComponent> {
         self.spheres.values()
@@ -320,6 +424,24 @@ impl FLevelScriptBindings {
 }
 
 impl FLevelScriptRuntime<'_> {
+    /// Look up a gameplay tag on the placed actor.
+    pub fn actor_has_tag(&self, id: i32, name: &str) -> bool {
+        self.actors
+            .get(&id)
+            .is_some_and(|a| a.data.tags.iter().any(|t| t.eq_ignore_ascii_case(name)))
+    }
+
+    /// Test interface identity against the actor's complete inherited class list.
+    pub fn implements_interface(&self, id: i32, name: &str) -> bool {
+        self.actors.get(&id).is_some_and(|actor| {
+            actor
+                .data
+                .interfaces
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(name))
+        })
+    }
+
     /// Dispatch a synchronous event, retaining one persistent graph frame per placed actor.
     pub fn process_event(&mut self, id: i32, name: &str, args: &[Value]) -> Result<Value, String> {
         self.process_event_mut(id, name, &mut args.to_vec())
@@ -368,6 +490,20 @@ impl FLevelScriptRuntime<'_> {
         Ok(())
     }
 
+    /// Clear dynamic parameter overrides and recover the lights captured before BeginPlay.
+    pub fn reset_components(&mut self, initial: &[ULocalLightComponent]) -> Result<(), String> {
+        if initial.len() != self.components.len() {
+            return Err("Changed level light count".into());
+        }
+        for &index in self.lights.values() {
+            self.components[index].clone_from(&initial[index])
+        }
+        for overrides in self.parameters.values_mut() {
+            overrides.clear()
+        }
+        Ok(())
+    }
+
     /// Commit scripted light and material state to the matching render world.
     pub fn publish(
         &self,
@@ -377,7 +513,6 @@ impl FLevelScriptRuntime<'_> {
             .partition
             .as_mut()
             .ok_or("No active world partition")?;
-        let scene = world.geometry.as_mut().ok_or("No active mesh scene")?;
         for &index in self.lights.values() {
             let light = self.components.get(index).ok_or("Missing script light")?;
             let live = partition
@@ -388,9 +523,13 @@ impl FLevelScriptRuntime<'_> {
                 return Err(format!("World changed for component {index}"));
             }
         }
-        let updates = self
-            .update_materials(scene)
-            .map_err(|e| format!("Publish material bindings: {e}"))?;
+        let updates = world
+            .geometry
+            .as_mut()
+            .map(|scene| self.update_materials(scene))
+            .transpose()
+            .map_err(|e| format!("Publish material bindings: {e}"))?
+            .unwrap_or_default();
         for &index in self.lights.values() {
             let light = &self.components[index];
             let live = &mut partition.local_lights[index];

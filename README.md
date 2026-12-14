@@ -38,7 +38,7 @@ cargo ubt launch editor
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 10.8% | Resizable `SWidgetDrawer` (Content/Output Log drawers), Starship `SNumericEntryBox`, localized dock/status/toolbar legends, region-bounded `SlateCachedElementData`, `FCompositeFont` and `FAppStyle` SVGs |
 | | `LevelEditor` + `UnrealEd` | 10.6% | Play In Editor (`PlayLevel`: Play/Pause/Step/Stop, `F8` Eject/Possess, `Alt+S` Simulate), synchronized maximize chrome, transactional `EditorActorFolders`, 1/2/3/4-pane viewports, Undo/Redo and `stat unit` |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 10.5% | Resizable Content Drawer with independent browser state & navigation legends, localized Details/Outliner actor classes & light intensity editing, `SNumericEntryBox`, transactional folders and `SDetailNameArea` pinning |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 11.2% | Continuous-scroll `AssetViewWidgets` with folder tiles, mouse-wheel tile scaling & instant legends, resizable Content Drawer, localized Details/Outliner & light intensity editing, `SNumericEntryBox` and `SDetailNameArea` |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.2% | Native World Partition actors, `PostProcessVolume` per-camera blending, `DirectionalLight`, `PointLight`/`SpotLight`, `SkyAtmosphere`, `ExponentialHeightFog` and `SkyLight` |
 | | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.95%** | 213 engine source files / 46,606 lines across Rust and HLSL, with `SWidgetDrawer` Content/Log drawers, localized Details/Outliner/dock legends, UE 6 DefaultLit/BRDF/Gamma DXC compilation, Blueprint VM and Chaos PIE/runtime |
+| **Total** | **UE-Rust Overall** | **~0.97%** | 214 engine source files / 47,196 lines across Rust and HLSL, with continuous-scroll Content Browser folder/asset tiles, `SWidgetDrawer` drawers, localized Details/Outliner legends, UE 6 DefaultLit/BRDF/Gamma DXC, Blueprint VM and Chaos PIE/runtime |

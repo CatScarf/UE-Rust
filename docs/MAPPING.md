@@ -154,5 +154,6 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Private/PostProcessVolume.cpp` | Matching Rust stem | APostProcessVolume | Loads World Partition post-process volumes and blends exposure/film settings per camera position. |
 | `Runtime/Slate/Public/Widgets/Input/SNumericEntryBox.h` | Matching Rust stem | SNumericEntryBox | Renders Starship colored-axis numeric entry fields with integrated `SSpinBox` editing in Details panels. |
 | `Developer/ToolWidgets/Private/SWidgetDrawer.cpp` | Matching Rust stem under `Developer/ToolWidgets` | SWidgetDrawer | Hosts resizable slide-out Content Browser and Output Log drawers anchored to the editor status bar. |
+| `Editor/ContentBrowser/Private/AssetViewWidgets.cpp` | Matching Rust stem | AssetViewWidgets | Renders native Content Browser folder and asset thumbnail tiles with type color bars and legends. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

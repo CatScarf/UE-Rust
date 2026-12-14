@@ -94,13 +94,10 @@ pub fn standalone_body<'a>(bytes: &'a [u8], headers: &[&str]) -> Result<&'a [u8]
 
 /// Locate one complete function with no conditional code or attributes inside its declaration.
 pub fn standalone_entry<'a>(bytes: &'a [u8], entry: &str) -> Result<&'a [u8], String> {
-    definition(bytes, entry, None).map_err(|e| format!("Entry {entry}: {e}"))
-}
-
-/// Match a concrete scalar or vector overload without rewriting the selected source.
-pub fn overload<'a>(bytes: &'a [u8], entry: &str, parameters: &[&str]) -> Result<&'a [u8], String> {
-    definition(bytes, entry, Some(parameters))
-        .map_err(|e| format!("Overload {entry}({}): {e}", parameters.join(", ")))
+    FShaderDefinitions::parse(bytes)
+        .map_err(|e| format!("Parse {entry}: {e}"))?
+        .definition(entry, None)
+        .map_err(|e| format!("Entry {entry}: {e}"))
 }
 
 /// Match simple named input parameters and reject richer signatures.
@@ -121,59 +118,93 @@ fn matches_parameters(words: &[&str], parameters: &[&str]) -> bool {
     words.get(cursor) == Some(&")")
 }
 
-/// Find a unique function body after filtering overloads by the requested parameter types.
-fn definition<'a>(
+pub struct FShaderDefinitions<'a> {
     bytes: &'a [u8],
-    entry: &str,
-    parameters: Option<&[&str]>,
-) -> Result<&'a [u8], String> {
-    let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode shader text: {e}"))?;
-    let spans = tokens(source).map_err(|e| format!("Tokenize {entry}: {e}"))?;
-    let words: Vec<_> = spans.iter().map(|r| &source[r.clone()]).collect();
-    let mut selected = None;
-    for (i, head) in words.windows(3).enumerate() {
-        if head[1] != entry
-            || head[2] != "("
-            || !matches!(
-                head[0],
-                "void"
-                    | "float"
-                    | "float2"
-                    | "float3"
-                    | "float4"
-                    | "half"
-                    | "half2"
-                    | "half3"
-                    | "half4"
-            )
-            || parameters.is_some_and(|p| !matches_parameters(&words[i + 3..], p))
-        {
-            continue;
+    spans: Vec<Range<usize>>,
+    words: Vec<&'a str>,
+}
+
+impl<'a> FShaderDefinitions<'a> {
+    /// Tokenize each mounted header once across all requested overloads.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, String> {
+        let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode shader text: {e}"))?;
+        let spans = tokens(source).map_err(|e| format!("Tokenize header: {e}"))?;
+        let words = spans.iter().map(|r| &source[r.clone()]).collect();
+        Ok(Self {
+            bytes,
+            spans,
+            words,
+        })
+    }
+
+    /// Append selected definitions in dependency order, preserving their original bytes.
+    pub fn append(
+        &self,
+        output: &mut Vec<u8>,
+        functions: &[(&str, &[&str])],
+    ) -> Result<(), String> {
+        for &(entry, parameters) in functions {
+            let body = self
+                .definition(entry, Some(parameters))
+                .map_err(|e| format!("Overload {entry}({}): {e}", parameters.join(", ")))?;
+            output.push(b'\n');
+            output.extend_from_slice(body);
         }
-        if i > 0 && words[i - 1] == "]" {
-            return Err(format!("Attributed entry {entry} requires preprocessing"));
-        }
-        let mut depth = 0usize;
-        for (j, word) in words.iter().enumerate().skip(i + 3) {
-            match *word {
-                "#" => return Err(format!("Directive in {entry} requires full preprocessing")),
-                ";" if depth == 0 => break,
-                "{" => depth += 1,
-                "}" => {
-                    depth = depth
-                        .checked_sub(1)
-                        .ok_or_else(|| format!("Unexpected closing brace in {entry}"))?;
-                    if depth == 0 {
-                        if selected.is_some() {
-                            return Err(format!("Ambiguous entry {entry}"));
+        Ok(())
+    }
+
+    /// Find a unique function body after filtering overloads by the requested parameter types.
+    fn definition(&self, entry: &str, parameters: Option<&[&str]>) -> Result<&'a [u8], String> {
+        let Self {
+            bytes,
+            spans,
+            words,
+        } = self;
+        let mut selected = None;
+        for (i, head) in words.windows(3).enumerate() {
+            if head[1] != entry
+                || head[2] != "("
+                || !matches!(
+                    head[0],
+                    "void"
+                        | "float"
+                        | "float2"
+                        | "float3"
+                        | "float4"
+                        | "half"
+                        | "half2"
+                        | "half3"
+                        | "half4"
+                )
+                || parameters.is_some_and(|p| !matches_parameters(&words[i + 3..], p))
+            {
+                continue;
+            }
+            if i > 0 && words[i - 1] == "]" {
+                return Err(format!("Attributed entry {entry} requires preprocessing"));
+            }
+            let mut depth = 0usize;
+            for (j, word) in words.iter().enumerate().skip(i + 3) {
+                match *word {
+                    "#" => return Err(format!("Directive in {entry} requires full preprocessing")),
+                    ";" if depth == 0 => break,
+                    "{" => depth += 1,
+                    "}" => {
+                        depth = depth
+                            .checked_sub(1)
+                            .ok_or_else(|| format!("Unexpected closing brace in {entry}"))?;
+                        if depth == 0 {
+                            if selected.is_some() {
+                                return Err(format!("Ambiguous entry {entry}"));
+                            }
+                            selected = Some(&bytes[spans[i].start..spans[j].end]);
+                            break;
                         }
-                        selected = Some(&bytes[spans[i].start..spans[j].end]);
-                        break;
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
+        selected.ok_or_else(|| format!("No complete standalone definition for {entry}"))
     }
-    selected.ok_or_else(|| format!("No complete standalone definition for {entry}"))
 }

@@ -5,7 +5,6 @@ use shader_compiler_common::{FShaderCompilerInput, resolve};
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 /// Resolve DXC from an explicit override or an installed Windows SDK.
@@ -133,22 +132,36 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
     };
     let mut bytes = read("/Engine/Private/GammaCorrectionCommon.ush")
         .map_err(|e| format!("Load display functions: {e}"))?;
-    let common =
-        read("/Engine/Private/Common.ush").map_err(|e| format!("Load math functions: {e}"))?;
-    let brdf = read("/Engine/Private/BRDF.ush").map_err(|e| format!("Load BRDF: {e}"))?;
-    for (source, name, types) in [
-        (&common, "Pow4", &["float"][..]),
-        (&common, "Pow5", &["float"][..]),
-        (&brdf, "D_GGX", &["float", "float"][..]),
-        (&brdf, "Vis_SmithJoint", &["float", "float", "float"][..]),
-        (&brdf, "F_Schlick", &["float3", "float"][..]),
-        (&brdf, "EnvBRDFApproxLazarov", &["half", "half"][..]),
-        (&brdf, "EnvBRDFApprox", &["half3", "half", "half"][..]),
+    use shader_compiler_common::minifier::FShaderDefinitions;
+    for (path, functions) in [
+        (
+            "/Engine/Private/Common.ush",
+            &[("Pow4", &["float"][..]), ("Pow5", &["float"][..])][..],
+        ),
+        (
+            "/Engine/Private/ShadingCommon.ush",
+            &[
+                ("DielectricSpecularToF0", &["half"][..]),
+                ("ComputeF0", &["half", "half3", "half"][..]),
+            ][..],
+        ),
+        (
+            "/Engine/Private/BRDF.ush",
+            &[
+                ("Diffuse_Lambert", &["half3"][..]),
+                ("D_GGX", &["float", "float"][..]),
+                ("Vis_SmithJointApprox", &["float", "float", "float"][..]),
+                ("F_Schlick", &["float3", "float"][..]),
+                ("EnvBRDFApproxLazarov", &["half", "half"][..]),
+                ("EnvBRDFApprox", &["half3", "half", "half"][..]),
+            ][..],
+        ),
     ] {
-        let definition = shader_compiler_common::minifier::overload(source, name, types)
-            .map_err(|e| format!("Select lighting function {name}: {e}"))?;
-        bytes.push(b'\n');
-        bytes.extend_from_slice(definition);
+        let header = read(path).map_err(|e| format!("Load {path}: {e}"))?;
+        FShaderDefinitions::parse(&header)
+            .map_err(|e| format!("Parse {path}: {e}"))?
+            .append(&mut bytes, functions)
+            .map_err(|e| format!("Link {path}: {e}"))?;
     }
     bytes.push(b'\n');
     Ok(bytes)
@@ -194,6 +207,7 @@ fn compile_stage(
     }
     args.extend(["-WX", "-Ges", "-T", shader.profile, "-E", shader.entry]);
     let mut key = compiler_key.clone();
+    key.append(b"scene-virtual-includes-v1");
     if let Some(bytes) = library {
         key.append(bytes);
     }
@@ -221,47 +235,28 @@ fn compile_stage(
     }
     fs::create_dir_all(output.parent().ok_or("Invalid shader directory")?)
         .map_err(|e| format!("Shader output directory failed: {e}"))?;
+    let mut generated = Vec::new();
+    let mut input = String::new();
     if let Some(library) = library {
-        let input = format!(
-            "#include \"/Engine/Generated/Lighting.ush\"\n#include \"{}\"\n",
-            shader.source
-        );
-        let local = root
-            .join("Engine/Shaders")
-            .canonicalize()
-            .map_err(|e| format!("Resolve local shader directory: {e}"))?;
-        let mut generated = vec![("/Engine/Generated/Lighting.ush".into(), library.to_vec())];
-        args.extend_from_slice(shader.defines);
-        if let Some(code) = material_code {
-            args.push("-DCOMPILED_MATERIAL=1");
-            generated.push((
-                "/Engine/Private/RayTracing/GeneratedMaterial.ush".into(),
-                code.as_bytes().to_vec(),
-            ));
-        }
-        let (bytes, _) = native::run(dxc, &local, input.as_bytes(), &args, generated)
-            .map_err(|e| format!("Compile mounted lighting {}: {e}", shader.entry))?;
-        fs::write(output, bytes).map_err(|e| format!("Write scene DXIL: {e}"))?;
-    } else {
-        let mut command = Command::new(dxc);
-        if let Some(code) = material_code {
-            let dir = output.parent().ok_or("Missing material output directory")?;
-            fs::write(dir.join("GeneratedMaterial.ush"), code)
-                .map_err(|e| format!("Write material code: {e}"))?;
-            command.args(["-D", "COMPILED_MATERIAL=1", "-I"]).arg(dir);
-        }
-        let status = command
-            .args(shader.defines)
-            .args(args)
-            .arg("-Fo")
-            .arg(output)
-            .arg(&source)
-            .status()
-            .map_err(|e| format!("Failed to start {}: {e}", dxc.display()))?;
-        if !status.success() {
-            return Err(format!("DXC failed for {} with {status}", shader.entry));
-        }
+        input.push_str("#include \"/Engine/Generated/Lighting.ush\"\n");
+        generated.push(("/Engine/Generated/Lighting.ush".into(), library.to_vec()));
     }
+    input.push_str(&format!("#include \"{}\"\n", shader.source));
+    let local = root
+        .join("Engine/Shaders")
+        .canonicalize()
+        .map_err(|e| format!("Resolve scene shader directory: {e}"))?;
+    args.extend_from_slice(shader.defines);
+    if let Some(code) = material_code {
+        args.push("-DCOMPILED_MATERIAL=1");
+        generated.push((
+            "/Engine/Private/RayTracing/GeneratedMaterial.ush".into(),
+            code.as_bytes().to_vec(),
+        ));
+    }
+    let (bytes, _) = native::run(dxc, &local, input.as_bytes(), &args, generated)
+        .map_err(|e| format!("Compile scene {}: {e}", shader.entry))?;
+    fs::write(output, bytes).map_err(|e| format!("Write scene DXIL: {e}"))?;
     key.save(output)
         .map_err(|e| format!("Shader cache write failed for {}: {e}", shader.entry))?;
     Ok(())

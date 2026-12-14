@@ -347,6 +347,18 @@ pub fn run() -> Result<(), String> {
     check("shader mount", || {
         let mount = std::path::Path::new("Shaders");
         let path = |name| shader_compiler_common::mounted(mount, name);
+        let source = b"half scale(half v){return v;} float scale(float v){return v;}";
+        let Ok(definitions) = shader_compiler_common::minifier::FShaderDefinitions::parse(source)
+        else {
+            panic!("Shader overload parse failed")
+        };
+        let mut linked = Vec::new();
+        assert!(
+            definitions
+                .append(&mut linked, &[("scale", &["half"])])
+                .is_ok()
+        );
+        assert_eq!(linked, b"\nhalf scale(half v){return v;}");
         assert_eq!(
             path("/Engine/Public/Platform.ush"),
             Ok(mount.join("Public/Platform.ush"))

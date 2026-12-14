@@ -23,7 +23,11 @@ float VisibilitySmith(float nv, float nl, float roughness)
 // Convert the material's dielectric control to normal-incidence reflectance.
 float3 MaterialF0(float3 base,float metal,float specular)
 {
+#if UE_EXTERNAL_BRDF
+    return ComputeF0(specular,base,metal);
+#else
     return lerp(0.08*saturate(specular),base,metal);
+#endif
 }
 
 // Evaluate a dielectric or metallic surface under a distant light.
@@ -40,12 +44,13 @@ float3 DirectSurface(float3 n,float3 v,float3 light,float3 baseColor,float rough
     if(nl<=0) return 0;
     float a2=Pow4(r);
     float3 fresnel=F_Schlick(f0,saturate(dot(v,h)));
-    float3 specular=fresnel*D_GGX(a2,nh)*Vis_SmithJoint(a2,nv,nl);
+    float3 specular=fresnel*D_GGX(a2,nh)*Vis_SmithJointApprox(a2,saturate(abs(dot(n,v))+1e-5),nl);
+    float3 diffuse=Diffuse_Lambert((1-metal)*baseColor);
 #else
     float3 fresnel=lerp(f0,saturate(50*f0.g),pow(1-saturate(dot(v,h)),5.0));
     float3 specular=fresnel*DistributionGGX(nh,r)*VisibilitySmith(nv,nl,r);
-#endif
     float3 diffuse=(1-metal)*baseColor*(1-fresnel)/3.14159265;
+#endif
     return (specular+diffuse)*nl;
 }
 

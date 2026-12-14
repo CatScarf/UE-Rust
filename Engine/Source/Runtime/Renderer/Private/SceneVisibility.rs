@@ -117,7 +117,7 @@ impl FSectionVisibility {
         }
         if start < mesh.indices.len() {
             mesh.sections.push(FRHIMeshSection {
-                opacity_mask: None,
+                blend: rhi::ERHIMeshBlend::Opaque,
                 first: u32::try_from(start).map_err(|e| format!("Visible section offset: {e}"))?,
                 count: u32::try_from(mesh.indices.len() - start)
                     .map_err(|e| format!("Visible section count: {e}"))?,

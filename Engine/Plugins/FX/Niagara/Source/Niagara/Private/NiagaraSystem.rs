@@ -8,6 +8,9 @@ mod stateless;
 pub use stateless::{FParticle, UNiagaraStatelessEmitter};
 #[path = "NiagaraRendererMeshes.rs"]
 mod meshes;
+#[path = "NiagaraRendererSprites.rs"]
+mod sprites;
+pub use sprites::FNiagaraRendererSprites;
 #[path = "NiagaraParameterStore.rs"]
 mod parameters;
 pub use meshes::FNiagaraRendererMeshes;

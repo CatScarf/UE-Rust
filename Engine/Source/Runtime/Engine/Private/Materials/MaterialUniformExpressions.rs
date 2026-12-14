@@ -294,7 +294,7 @@ impl FMaterialVertexColors {
     }
 
     /// Generate all RGBA levels from the evaluated BGRA material grid.
-    fn compress(
+    pub(super) fn compress(
         width: usize,
         height: usize,
         pixels: &[[u8; 4]],

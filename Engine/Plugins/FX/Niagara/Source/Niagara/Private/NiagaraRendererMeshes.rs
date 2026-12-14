@@ -136,7 +136,9 @@ impl FNiagaraRendererMeshes {
                 first,
                 count: count as u32,
                 texture: Some(mesh.texture.clone()),
-                opacity_mask: mesh.clip,
+                blend: mesh
+                    .clip
+                    .map_or(rhi::ERHIMeshBlend::Opaque, rhi::ERHIMeshBlend::Masked),
             });
         }
         Ok(())

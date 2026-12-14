@@ -9,8 +9,9 @@ use ue_engine::pawn::controller::FSystemSpawnRequest;
 #[derive(Default)]
 pub struct FNiagaraWorldManager {
     systems: BTreeMap<String, Arc<UNiagaraSystem>>,
-    instances: Vec<FNiagaraSystemInstance>,
-    pub sprites: Vec<niagara::FParticle>,
+    instances: Vec<(u32, FNiagaraSystemInstance)>,
+    next_seed: u32,
+    pub sprites: BTreeMap<String, Vec<niagara::FParticle>>,
 }
 
 impl FNiagaraWorldManager {
@@ -38,7 +39,8 @@ impl FNiagaraWorldManager {
         requests: &[FSystemSpawnRequest],
         delta: f64,
     ) -> Result<(), String> {
-        self.instances.retain_mut(|instance| instance.tick(delta));
+        self.instances
+            .retain_mut(|(_, instance)| instance.tick(delta));
         for request in requests {
             let system = self
                 .system(content, &request.system)
@@ -48,17 +50,23 @@ impl FNiagaraWorldManager {
                 rotation: FQuat::from_rotator(request.rotation),
                 scale: request.scale,
             };
-            self.instances.push(FNiagaraSystemInstance::new(
-                system,
-                transform,
-                request.auto_activate,
-                request.auto_destroy,
+            self.next_seed = self.next_seed.wrapping_add(1);
+            self.instances.push((
+                self.next_seed,
+                FNiagaraSystemInstance::new(
+                    system,
+                    transform,
+                    request.auto_activate,
+                    request.auto_destroy,
+                ),
             ));
         }
-        self.sprites.clear();
-        for instance in &self.instances {
+        for batch in self.sprites.values_mut() {
+            batch.clear()
+        }
+        for (seed, instance) in &self.instances {
             instance
-                .sprites(0, delta as f32, &mut self.sprites)
+                .sprites(*seed, delta as f32, &mut self.sprites)
                 .map_err(|e| format!("Evaluate sprites: {e}"))?;
         }
         Ok(())
@@ -68,7 +76,7 @@ impl FNiagaraWorldManager {
     pub fn particles(&self) -> impl Iterator<Item = niagara::FMeshParticle<'_>> {
         self.instances
             .iter()
-            .flat_map(FNiagaraSystemInstance::particles)
+            .flat_map(|(_, instance)| instance.particles())
     }
 
     /// Inspect the retained component count independently of the live particle count.

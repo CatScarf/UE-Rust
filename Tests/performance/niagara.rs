@@ -52,7 +52,8 @@ pub fn run(engine: &Path) -> Result<(), String> {
                 ));
             }
             if particles.iter().any(|p| {
-                p.age >= p.lifetime
+                p.velocity_aligned != (name == "DirectionalBurstLightweight")
+                    || p.age >= p.lifetime
                     || p.position
                         .iter()
                         .chain(&p.velocity)

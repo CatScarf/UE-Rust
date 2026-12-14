@@ -34,7 +34,11 @@ impl FPaths {
 
     /// Resolve an engine content file under an explicit mount or a sibling template installation.
     pub fn engine_asset(content: &Path, package: &str) -> Result<Option<PathBuf>, String> {
-        let Some(relative) = package.strip_prefix("/Engine/") else {
+        let (folder, relative) = if let Some(path) = package.strip_prefix("/Engine/") {
+            ("Content", path)
+        } else if let Some(path) = package.strip_prefix("/Niagara/") {
+            ("Plugins/FX/Niagara/Content", path)
+        } else {
             return Ok(None);
         };
         if !relative.split('/').all(|s| {
@@ -58,7 +62,7 @@ impl FPaths {
         } else {
             return Ok(None);
         };
-        let file = root.join("Content").join(relative).with_extension("uasset");
+        let file = root.join(folder).join(relative).with_extension("uasset");
         file.try_exists()
             .map(|found| found.then_some(file))
             .map_err(|e| format!("Engine content lookup failed for {package}: {e}"))

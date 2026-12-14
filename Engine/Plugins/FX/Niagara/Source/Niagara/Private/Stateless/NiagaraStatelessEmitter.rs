@@ -19,6 +19,7 @@ struct SpeedSize {
 
 pub struct UNiagaraStatelessEmitter {
     pub material: String,
+    velocity_aligned: bool,
     spawn: data::FSpawnInfo,
     lifetime: Range<1>,
     size: Range<2>,
@@ -39,7 +40,7 @@ pub struct UNiagaraStatelessEmitter {
 
 impl FSystemAsset<'_> {
     /// Resolve the sprite renderer's material package from the active stateless emitter.
-    fn sprite_material(&self, tags: &[Tag<'_>]) -> Result<String, String> {
+    fn sprite_material(&self, tags: &[Tag<'_>]) -> Result<(String, bool), String> {
         let tag = crate::field(tags, "RendererProperties")
             .map_err(|e| format!("Sprite renderers: {e}"))?;
         let mut ar = FArchive::new(tag.data);
@@ -58,11 +59,24 @@ impl FSystemAsset<'_> {
             .map_err(|e| format!("Sprite properties: {e}"))?;
         let material =
             crate::reference(&renderer, "Material").map_err(|e| format!("Sprite material: {e}"))?;
-        self.package
+        let aligned = if renderer.iter().any(|f| f.name == "Alignment") {
+            let mode = crate::name(&self.package, &renderer, "Alignment")
+                .map_err(|e| format!("Read sprite alignment: {e}"))?;
+            match mode.rsplit("::").next() {
+                Some("Automatic" | "Unaligned") => false,
+                Some("VelocityAligned") => true,
+                _ => return Err(format!("Unsupported sprite alignment {mode}")),
+            }
+        } else {
+            false
+        };
+        let path = self
+            .package
             .imported_package(material)
             .map_err(|e| format!("Sprite import: {e}"))?
             .map(str::to_owned)
-            .ok_or("Missing sprite material".into())
+            .ok_or("Missing sprite material")?;
+        Ok((path, aligned))
     }
 
     /// Compile active modules in serialized order, including disabled slots in the seed offsets.
@@ -72,10 +86,12 @@ impl FSystemAsset<'_> {
         let fields = self
             .export(id, "NiagaraStatelessEmitter")
             .map_err(|e| format!("Stateless data: {e}"))?;
+        let (material, velocity_aligned) = self
+            .sprite_material(&fields)
+            .map_err(|e| format!("Renderer: {e}"))?;
         let mut emitter = UNiagaraStatelessEmitter {
-            material: self
-                .sprite_material(&fields)
-                .map_err(|e| format!("Renderer: {e}"))?,
+            material,
+            velocity_aligned,
             spawn: self
                 .spawn_info(&fields)
                 .map_err(|e| format!("Spawn: {e}"))?,

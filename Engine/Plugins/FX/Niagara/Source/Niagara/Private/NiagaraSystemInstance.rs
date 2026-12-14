@@ -63,17 +63,23 @@ impl FNiagaraSystemInstance {
         &self,
         seed: u32,
         delta: f32,
-        out: &mut Vec<crate::FParticle>,
+        out: &mut std::collections::BTreeMap<String, Vec<crate::FParticle>>,
     ) -> Result<(), String> {
         if self.active {
             for (i, emitter) in self.system.stateless.iter().enumerate() {
+                if !out.contains_key(&emitter.material) {
+                    out.insert(emitter.material.clone(), Vec::new());
+                }
+                let particles = out
+                    .get_mut(&emitter.material)
+                    .ok_or("Missing emitter output")?;
                 emitter
                     .simulate(
                         seed.wrapping_add(i as u32),
                         self.transform,
                         self.age as f32,
                         delta,
-                        out,
+                        particles,
                     )
                     .map_err(|e| format!("Sprite emitter {i}: {e}"))?;
             }

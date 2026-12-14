@@ -1,5 +1,5 @@
 use super::{simple::FSimpleElementBuffers, *};
-use rhi::FRHIMeshPreview;
+use rhi::{ERHIMeshBlend, FRHIMeshPreview};
 use std::sync::Arc;
 
 struct FPreviewDepth {
@@ -44,6 +44,7 @@ pub(super) struct FMeshPreview {
     root: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
     masked: Option<ID3D12PipelineState>,
+    additive: Option<ID3D12PipelineState>,
     depth_only: ID3D12PipelineState,
     occluders: Option<FSimpleElementBuffers>,
     white: Option<(FD3D12Texture, ID3D12DescriptorHeap)>,
@@ -66,7 +67,7 @@ impl FMeshPreview {
         let root = FSimpleElementBuffers::sampled_signature(device, true, true)
             .map_err(|e| format!("Mesh signature: {e}"))?;
         let elements = FSimpleElementBuffers::layout();
-        let create = |mask, pixel: &[u8]| {
+        let create = |mask, pixel: &[u8], additive: bool| {
             FD3D12DynamicRHI::graphics_pipeline(device, &root, vertex, pixel, |desc| {
                 desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
                     pInputElementDescs: elements.as_ptr(),
@@ -77,16 +78,33 @@ impl FMeshPreview {
                 desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
                 desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
                 desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-                desc.BlendState.RenderTarget[0].RenderTargetWriteMask = mask;
+                let target = &mut desc.BlendState.RenderTarget[0];
+                target.RenderTargetWriteMask = mask;
+                if additive {
+                    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+                    target.BlendEnable = TRUE;
+                    target.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+                    target.DestBlend = D3D12_BLEND_ONE;
+                    target.BlendOp = D3D12_BLEND_OP_ADD;
+                    target.SrcBlendAlpha = D3D12_BLEND_ZERO;
+                    target.DestBlendAlpha = D3D12_BLEND_ONE;
+                    target.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+                }
             })
         };
-        let depth_only = create(0, pixel).map_err(|e| format!("Mesh depth pipeline: {e}"))?;
-        let pipeline = create(7, pixel).map_err(|e| format!("Mesh preview pipeline: {e}"))?;
+        let depth_only =
+            create(0, pixel, false).map_err(|e| format!("Mesh depth pipeline: {e}"))?;
+        let pipeline =
+            create(7, pixel, false).map_err(|e| format!("Mesh preview pipeline: {e}"))?;
         Ok(Self {
             root: root.clone(),
             pipeline,
+            additive: masked
+                .map(|ps| create(7, ps, true))
+                .transpose()
+                .map_err(|e| format!("Additive sprite PSO: {e}"))?,
             masked: masked
-                .map(|ps| create(7, ps))
+                .map(|ps| create(7, ps, false))
                 .transpose()
                 .map_err(|e| format!("Masked element PSO: {e}"))?,
             depth_only,
@@ -185,11 +203,12 @@ impl FMeshPreview {
         {
             return Err("Invalid skeletal preview geometry".into());
         }
-        if frame.sections.iter().any(|s| {
-            s.opacity_mask
-                .is_some_and(|v| !v.is_finite() || self.masked.is_none())
+        if frame.sections.iter().any(|s| match s.blend {
+            ERHIMeshBlend::Opaque => false,
+            ERHIMeshBlend::Masked(v) => !v.is_finite() || self.masked.is_none(),
+            ERHIMeshBlend::Additive => self.additive.is_none(),
         }) {
-            return Err("Missing masked shader or invalid clip reference".into());
+            return Err("Missing element shader or invalid clip reference".into());
         }
         Self::validate_sections(&frame).map_err(|e| format!("Mesh sections: {e}"))?;
         let replacement = if self.frame.as_ref().is_some_and(|old| {
@@ -348,10 +367,17 @@ impl FMeshPreview {
                         1,
                         heap.GetGPUDescriptorHandleForHeapStart(),
                     );
-                    if let (Some(reference), Some(masked)) = (section.opacity_mask, &self.masked) {
+                    let state = match section.blend {
+                        ERHIMeshBlend::Opaque => None,
+                        ERHIMeshBlend::Masked(clip) => {
+                            self.masked.as_ref().map(|ps| (ps, clip, 1.))
+                        }
+                        ERHIMeshBlend::Additive => self.additive.as_ref().map(|ps| (ps, 0., 0.)),
+                    };
+                    if let Some((masked, reference, opaque)) = state {
                         let mut constants = [0_f32; 20];
                         constants[7] = 1.;
-                        constants[8] = 1.;
+                        constants[8] = opaque;
                         constants[9] = 1.;
                         constants[13] = reference;
                         list.SetPipelineState(masked);

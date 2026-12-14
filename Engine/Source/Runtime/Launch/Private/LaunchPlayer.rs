@@ -46,6 +46,7 @@ pub struct FLocalPlayer<'a> {
     pub path: navigation::UPathFollowingComponent,
     pub effects: effects::FNiagaraWorldManager,
     particles: niagara::FNiagaraRendererMeshes,
+    sprites: niagara::FNiagaraRendererSprites,
     cursor: Option<ue_core::FIntPoint>,
     projection: Option<ue_engine::FSceneView>,
     controller: FPlayerControllerScript<'a>,
@@ -236,6 +237,7 @@ impl FPlayerAssets {
             path: Default::default(),
             effects: Default::default(),
             particles: Default::default(),
+            sprites: Default::default(),
             cursor: None,
             projection: None,
             controller,
@@ -303,7 +305,10 @@ impl FLocalPlayer<'_> {
             .draw_with_geometry(animation, world, view, self.near_clip, |frame| {
                 self.particles
                     .append(self.content, view.origin, self.effects.particles(), frame)
-                    .map_err(|e| format!("Draw effects: {e}"))
+                    .map_err(|e| format!("Draw effects: {e}"))?;
+                self.sprites
+                    .append(self.content, view, &self.effects.sprites, frame)
+                    .map_err(|e| format!("Draw sprite effects: {e}"))
             })
             .map_err(|e| format!("Draw local character: {e}"))
     }

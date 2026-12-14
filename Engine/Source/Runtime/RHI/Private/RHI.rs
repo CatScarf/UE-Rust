@@ -122,9 +122,16 @@ pub struct FRHIMeshTexture {
     pub levels: Vec<Vec<u8>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ERHIMeshBlend {
+    Opaque,
+    Masked(f32),
+    Additive,
+}
+
 /// A contiguous range of triangle indices and its optional base color texture.
 pub struct FRHIMeshSection {
-    pub opacity_mask: Option<f32>,
+    pub blend: ERHIMeshBlend,
     pub first: u32,
     pub count: u32,
     pub texture: Option<std::sync::Arc<FRHIMeshTexture>>,

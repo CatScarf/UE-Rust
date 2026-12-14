@@ -1,0 +1,164 @@
+use crate::FParticle;
+use core_uobject::package::FPackage;
+use rhi::{ERHIMeshBlend, FRHIMeshBatch, FRHIMeshSection, FRHIMeshTexture, FSimpleElementVertex};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+use ue_core::paths::FContentMounts;
+use ue_engine::{FSceneView, material_compiler::FParticleSpriteMaterial};
+
+struct FSpriteResource {
+    material: FParticleSpriteMaterial,
+    texture: Arc<FRHIMeshTexture>,
+}
+
+impl FSpriteResource {
+    /// Resolve the renderer's material import through the same mounts used for system assets.
+    fn load(content: &Path, name: &str, side: usize) -> Result<Self, String> {
+        let mounts = FContentMounts::read(content).map_err(|e| format!("Sprite mounts: {e}"))?;
+        let path = mounts
+            .resolve(name)
+            .map_err(|e| format!("Resolve sprite: {e}"))?
+            .ok_or_else(|| format!("Missing sprite material {name}"))?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+        let package =
+            FPackage::read(&bytes).map_err(|e| format!("Read sprite package {name}: {e}"))?;
+        let material = FParticleSpriteMaterial::read(&bytes, &package)
+            .map_err(|e| format!("Compile {name}: {e}"))?;
+        let texture =
+            Self::texture(&material, side).map_err(|e| format!("Bake sprite {name}: {e}"))?;
+        Ok(Self { material, texture })
+    }
+
+    /// Share the complete mip chain across all components using this material.
+    fn texture(
+        material: &FParticleSpriteMaterial,
+        side: usize,
+    ) -> Result<Arc<FRHIMeshTexture>, String> {
+        let image = material
+            .bake(side)
+            .map_err(|e| format!("Evaluate sprite: {e}"))?;
+        Ok(Arc::new(FRHIMeshTexture {
+            extent: image.extent,
+            levels: image.mips,
+        }))
+    }
+}
+
+#[derive(Default)]
+pub struct FNiagaraRendererSprites {
+    resources: BTreeMap<String, FSpriteResource>,
+}
+
+impl FNiagaraRendererSprites {
+    /// Grow the resident material grid only when a larger projected sprite requires it.
+    fn resource(
+        &mut self,
+        content: &Path,
+        name: &str,
+        extent: f32,
+    ) -> Result<Arc<FRHIMeshTexture>, String> {
+        let side = (extent.ceil().clamp(4., 2048.) as usize).next_power_of_two();
+        if let Some(resource) = self.resources.get_mut(name) {
+            if side > resource.texture.extent[0] as usize {
+                resource.texture = FSpriteResource::texture(&resource.material, side)
+                    .map_err(|e| format!("Resize sprite {name}: {e}"))?;
+            }
+            return Ok(resource.texture.clone());
+        }
+        let resource = FSpriteResource::load(content, name, side)
+            .map_err(|e| format!("Load sprite renderer: {e}"))?;
+        let texture = resource.texture.clone();
+        self.resources.insert(name.into(), resource);
+        Ok(texture)
+    }
+
+    /// Derive sprite tangents from the renderer's alignment and the particle's view direction.
+    fn tangents(p: &FParticle, view: &FSceneView, center: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+        if p.velocity_aligned {
+            let unit = |v: [f32; 3]| {
+                let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+                (length > f32::EPSILON).then(|| v.map(|x| x / length))
+            };
+            if let Some(direction) = unit(p.velocity) {
+                let axis = std::array::from_fn(|i| {
+                    let j = (i + 1) % 3;
+                    let k = (i + 2) % 3;
+                    center[k] * direction[j] - center[j] * direction[k]
+                });
+                if let Some(right) = unit(axis) {
+                    return (right, direction.map(|v| -v));
+                }
+            }
+        }
+        let (sin, cos) = p.rotation.to_radians().sin_cos();
+        let right = std::array::from_fn(|i| view.right[i] * cos - view.up[i] * sin);
+        let down = std::array::from_fn(|i| -view.right[i] * sin - view.up[i] * cos);
+        (right, down)
+    }
+
+    /// Expand the centered quad into two triangles with a shared diagonal.
+    fn quad(p: &FParticle, view: &FSceneView, frame: &mut FRHIMeshBatch) -> Result<f32, String> {
+        let center: [f32; 3] = std::array::from_fn(|j| p.position[j] - view.origin[j]);
+        let depth = center
+            .iter()
+            .zip(view.forward)
+            .map(|(a, b)| a * b)
+            .sum::<f32>();
+        let [w, h] = p.size;
+        if depth <= 0. || w == 0. || h == 0. || p.color[3] <= 0. {
+            return Ok(0.);
+        }
+        let (right, down) = Self::tangents(p, view, center);
+        let color = p.color.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+        let first =
+            u32::try_from(frame.vertices.len()).map_err(|e| format!("Sprite vertex index: {e}"))?;
+        if first > u32::MAX - 4 {
+            return Err("Sprite vertex overflow".into());
+        }
+        for uv in [[0., 0.], [1., 0.], [1., 1.], [0., 1.]] {
+            let x = (uv[0] - 0.5) * w;
+            let y = (uv[1] - 0.5) * h;
+            let position = std::array::from_fn(|j| center[j] + right[j] * x + down[j] * y);
+            frame.vertices.push(FSimpleElementVertex {
+                position,
+                uv,
+                color,
+                id: [0; 4],
+            });
+        }
+        frame.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+        Ok(view.focal * w.abs().max(h.abs()) / depth)
+    }
+
+    /// Accumulate one indexed additive section per material after the solid depth passes.
+    pub fn append(
+        &mut self,
+        content: &Path,
+        view: &FSceneView,
+        batches: &BTreeMap<String, Vec<FParticle>>,
+        frame: &mut FRHIMeshBatch,
+    ) -> Result<(), String> {
+        for (name, batch) in batches {
+            let start = frame.indices.len();
+            let mut extent = 0_f32;
+            for particle in batch {
+                let size = Self::quad(particle, view, frame)
+                    .map_err(|e| format!("Expand particle {}: {e}", particle.id))?;
+                extent = extent.max(size);
+            }
+            if frame.indices.len() == start {
+                continue;
+            }
+            let texture = self
+                .resource(content, name, extent)
+                .map_err(|e| format!("Resolve particle material: {e}"))?;
+            frame.sections.push(FRHIMeshSection {
+                first: u32::try_from(start).map_err(|e| format!("Sprite start: {e}"))?,
+                count: u32::try_from(frame.indices.len() - start)
+                    .map_err(|e| format!("Sprite count: {e}"))?,
+                texture: Some(texture),
+                blend: ERHIMeshBlend::Additive,
+            });
+        }
+        Ok(())
+    }
+}

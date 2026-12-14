@@ -4,8 +4,11 @@ use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 use ue_core::archive::FArchive;
 
+#[path = "../Private/Materials/MaterialExpressionParticleColor.rs"]
+mod particle;
 #[path = "../Private/Materials/MaterialExpressions.rs"]
 mod spatial;
+pub use particle::FParticleSpriteMaterial;
 #[path = "../Private/Materials/MaterialUniformExpressions.rs"]
 mod uniform;
 pub use spatial::FFirstPersonMaterial;

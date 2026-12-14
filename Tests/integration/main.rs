@@ -107,7 +107,27 @@ pub fn run() -> Result<(), String> {
     assert!(!matches!(closed.at(point), Some(Action::Spawn(_))));
     editor.execute(Action::Menu(0));
     let menu = editor.paint(960, 600, point);
-    assert!(menu.at(FIntPoint { x: 61, y: 37 }) == Some(Action::New));
+    let new_level = menu
+        .anchor(Action::New)
+        .ok_or("Missing New Level menu command")?;
+    assert!(menu.at(new_level.min) == Some(Action::New));
+    let search = menu
+        .anchor(Action::MenuSearch)
+        .ok_or("Missing file menu filter")?;
+    editor.execute(menu.at(search.min).ok_or("File menu search hit failed")?);
+    for ch in "ctrl+n".chars() {
+        editor.character(ch);
+    }
+    let filtered = editor.paint(960, 600, point);
+    assert!(filtered.anchor(Action::New).is_some());
+    assert!(filtered.anchor(Action::SubMenu(43)).is_none());
+    assert!(editor.menu_key(&filtered, 27));
+    assert!(
+        editor
+            .paint(960, 600, point)
+            .anchor(Action::MenuSearch)
+            .is_some()
+    );
     editor.execute(Action::Preview);
     assert!(editor.preview);
     let full = editor.paint(960, 600, point);

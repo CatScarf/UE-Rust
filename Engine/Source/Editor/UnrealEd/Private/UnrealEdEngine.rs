@@ -1003,6 +1003,17 @@ impl<'w> EditorWindow<'w> {
                         Action::ShowSelectedHierarchy
                     });
             }
+            Event::ControlKey(key @ 78..=80) if !self.captured && !self.editor.search_key(key) => {
+                match key {
+                    78 => self.editor.execute(Action::New),
+                    79 => self
+                        .editor
+                        .execute(Action::Menu(SLevelEditor::LEVEL_PICKER)),
+                    _ => self
+                        .editor
+                        .execute(Action::Menu(SLevelEditor::ASSET_PICKER)),
+                }
+            }
             Event::ControlKey(_) => {}
             Event::Key(_) | Event::ToggleDrawer if self.axis.is_some() => {}
             Event::ToggleDrawer => {
@@ -1029,7 +1040,17 @@ impl<'w> EditorWindow<'w> {
                 }
             }
             Event::KeyUp(_) => {}
-            Event::Key(key) if self.editor.menu_key(&self.canvas, key) => {}
+            Event::Key(key) if self.editor.menu_key(&self.canvas, key) => {
+                if self.editor.exit_requested {
+                    return Ok(false);
+                }
+                if let Some(path) = self.editor.home.request.take()
+                    && let Err(e) = self.switch_project(window, path)
+                {
+                    tracing::warn!(reason=%e,"Project switch failed");
+                    self.editor.home.error = Some(e);
+                }
+            }
             Event::Key(key)
                 if !(key == 120 && options.on_f9.is_some()) && self.editor.search_key(key) => {}
             Event::Key(27) if self.editor.preview => self.editor.execute(Action::Preview),
@@ -1072,6 +1093,15 @@ impl<'w> EditorWindow<'w> {
                 if !self.captured && !self.editor.preview && !self.editor.home.active =>
             {
                 self.editor.execute(Action::OutputLog)
+            }
+            Event::AltKey(key @ (51 | 52 | 54 | 57)) if !self.captured => {
+                use ue_engine::EViewModeIndex as View;
+                self.editor.execute(match key {
+                    51 => Action::ViewMode(View::Unlit),
+                    52 => Action::ViewMode(View::Lit),
+                    54 => Action::ViewMode(View::LightingOnly),
+                    _ => Action::MeshEdges,
+                });
             }
             Event::AltKey(83) if !self.captured => self.editor.execute(Action::Simulate),
             Event::AltKey(80) if !self.captured => self.editor.execute(self.editor.repeat_play()),

@@ -1807,54 +1807,19 @@ impl SLevelEditor {
         }
     }
 
-    /// Share view mode selection between the parent menu and its buffer list.
-    fn view_menu(&self, ui: &mut Canvas, origin: slate::SMenuAnchor, buffers: bool) {
-        let mode = self.camera.mode;
-        let mut entries = Vec::new();
-        if buffers {
-            for channel in ue_engine::ESceneTextureId::CHANNELS {
-                entries.push(SMenuEntryBlock {
-                    label: channel.caption().to_owned(),
-                    command: Action::VisualizeBuffer(channel),
-                    kind: Entry::RadioButton(
-                        mode == Mode::VisualizeBuffer && channel == self.camera.buffer,
-                    ),
-                    submenu: None,
-                });
-            }
-        } else {
-            for view in [
-                Mode::Lit,
-                Mode::Unlit,
-                Mode::LightingOnly,
-                Mode::VisualizeBuffer,
-            ] {
-                let submenu = (view == Mode::VisualizeBuffer).then_some(Action::SubMenu(26));
-                entries.push(SMenuEntryBlock {
-                    label: view.caption().to_owned(),
-                    command: submenu.unwrap_or(Action::ViewMode(view)),
-                    kind: Entry::RadioButton(view == mode),
-                    submenu,
-                });
-            }
-            entries.push(SMenuEntryBlock {
-                label: FText::localized(
-                    "UICommands.EditorViewportCommands",
-                    "ToggleInGameExposure",
-                    "Game Settings",
-                )
-                .to_owned(),
-                command: Action::GameExposure,
-                kind: Entry::ToggleButton(!self.camera.fixed_exposure),
+    /// Route the native buffer channels to the active camera.
+    fn buffer_menu(&self, ui: &mut Canvas, origin: slate::SMenuAnchor) {
+        let entries = ue_engine::ESceneTextureId::CHANNELS
+            .into_iter()
+            .map(|channel| SMenuEntryBlock {
+                label: channel.caption().to_owned(),
+                command: Action::VisualizeBuffer(channel),
+                kind: Entry::RadioButton(
+                    self.camera.mode == Mode::VisualizeBuffer && channel == self.camera.buffer,
+                ),
                 submenu: None,
-            });
-            entries.push(SMenuEntryBlock {
-                label: "EV100".to_owned(),
-                command: Action::ExposureStep(0),
-                kind: Entry::Numeric(self.camera.ev100),
-                submenu: None,
-            });
-        }
+            })
+            .collect();
         SMenuEntryBlock::popup(ui, origin, Action::Dismiss, &[("", entries)]);
     }
 
@@ -2061,12 +2026,21 @@ impl SLevelEditor {
         let anchor = if nested {
             ui.anchor(Action::SubMenu(n))
         } else {
-            self.menu_origin.or_else(|| ui.anchor(Action::Menu(n)))
+            self.menu_origin.or_else(|| {
+                ui.anchor(Action::Menu(
+                    if matches!(n, Self::LEVEL_PICKER | Self::ASSET_PICKER) {
+                        0
+                    } else {
+                        n
+                    },
+                ))
+            })
         };
         let Some(origin) = anchor else {
             return;
         };
-        let left = |width: i32| origin.min.x.min((ui.draw.bounds.width() - width).max(0));
+        let available = ui.draw.bounds.width();
+        let left = |width: i32| origin.min.x.min((available - width).max(0));
         let top = origin.max.y;
         let anchor = slate::SMenuAnchor {
             rect: origin,
@@ -2076,6 +2050,9 @@ impl SLevelEditor {
                 slate::EMenuPlacement::BelowAnchor
             },
         };
+        if self.command_popup(ui, anchor, n) {
+            return;
+        }
         if n == Self::BADGE_MENU {
             let Some(project) = self.project_name() else {
                 return;
@@ -2435,8 +2412,8 @@ impl SLevelEditor {
             SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", entries)]);
             return;
         }
-        if n == 10 || n == 26 {
-            self.view_menu(ui, anchor, n == 26);
+        if n == 26 {
+            self.buffer_menu(ui, anchor);
             return;
         }
         if n == 32 {
@@ -2678,7 +2655,6 @@ impl SLevelEditor {
         }
         let (x, y) = (left(205), top);
         let items: &[(&str, Action)] = match n {
-            0 => &[("New Level", Action::New), ("Exit", Action::Exit)],
             1 if self.session.is_some() => &[
                 ("Undo    Ctrl+Z", Action::Undo),
                 ("Redo    Ctrl+Y", Action::Redo),
@@ -2759,8 +2735,6 @@ impl SLevelEditor {
         let mut add = |i: usize, label: &str, cmd| {
             let label = match cmd {
                 Action::Tab(tab) => slate::SDockTab::label(tab).1,
-                Action::New => FText::localized("NewLevelDialog", "WindowHeader", "New Level"),
-                Action::Exit => FText::localized("FMainFrameModule", "Exit", "Exit"),
                 Action::Duplicate => {
                     FText::localized("UICommands.GenericCommands", "Duplicate", "Duplicate")
                 }

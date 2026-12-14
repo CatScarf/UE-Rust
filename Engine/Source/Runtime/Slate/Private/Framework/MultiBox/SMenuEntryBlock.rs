@@ -1,4 +1,7 @@
+#[path = "SMenuBuilder.rs"]
+mod builder;
 use crate::{Icon, SCanvas};
+pub use builder::{FMenuBuilder, FMenuSearch};
 use slate_core::layout::{Align, FMargin, SHorizontalBox, SVerticalBox, Slot};
 use slate_core::{Rect, font::FSlateFontInfo, style::FStyleColors as Style};
 

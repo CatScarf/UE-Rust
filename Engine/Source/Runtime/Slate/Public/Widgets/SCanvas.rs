@@ -15,6 +15,7 @@ pub use tooltip::SToolTip;
 #[path = "../../Private/Framework/MultiBox/SMenuEntryBlock.rs"]
 mod menu_entry;
 pub use menu_anchor::{EMenuPlacement, SMenuAnchor};
+pub use menu_entry::{FMenuBuilder, FMenuSearch};
 #[path = "../../Private/Framework/MultiBox/SMultiBoxWidget.rs"]
 mod multibox;
 pub use menu_entry::{EUserInterfaceActionType, SMenuEntryBlock};

@@ -10,6 +10,8 @@ pub use property_editor::{EDetailAction, EDetailCategory, EDetailMenu, EProperty
 pub use scene_outliner::EOutlinerColumn;
 #[path = "../../UnrealEd/Private/Subsystems/GridAlignmentSubsystem.rs"]
 mod grid_alignment;
+#[path = "LevelEditorMenu.rs"]
+mod level_menu;
 #[path = "LevelEditorToolBar.rs"]
 mod toolbar;
 #[path = "../../UnrealEd/Private/EditorTransaction.rs"]
@@ -165,6 +167,10 @@ pub enum Action {
     Orbit,
     Projection(ELevelViewportType),
     Menu(usize),
+    MenuSearch,
+    ClearMenuSearch,
+    FavoriteLevel(usize),
+    ProjectDirectory,
     SubMenu(usize),
     Dismiss,
     Exit,
@@ -273,6 +279,10 @@ pub struct SLevelEditor {
     submenu: Option<usize>,
     pub show_tooltips: bool,
     menu_focus: Option<Action>,
+    menu_search: slate::SSearchBox,
+    menu_start: usize,
+    favorite_levels: std::collections::BTreeSet<String>,
+    pub exit_requested: bool,
     menu_hover: Option<(Option<Action>, Action)>,
     menu_opened: Vec<(usize, Instant)>,
     menu_pending: Option<(Instant, Option<usize>)>,
@@ -355,6 +365,10 @@ impl SLevelEditor {
             submenu: None,
             show_tooltips: true,
             menu_focus: None,
+            menu_search: Default::default(),
+            menu_start: 0,
+            favorite_levels: Default::default(),
+            exit_requested: false,
             menu_hover: None,
             menu_opened: Vec::new(),
             menu_pending: None,
@@ -550,6 +564,7 @@ impl SLevelEditor {
     ) {
         self.restore();
         self.home = Default::default();
+        self.favorite_levels.clear();
         self.settings = None;
         self.grids = Default::default();
         self.grids.apply(&mut self.camera.widget);
@@ -1517,6 +1532,13 @@ impl SLevelEditor {
 
     /// Send text input to the focused field.
     pub fn character(&mut self, ch: char) {
+        if self.searchable_menu() && !ch.is_control() {
+            self.menu_search.focused = true;
+            if self.menu_search.insert(ch) {
+                self.menu_query_changed();
+            }
+            return;
+        }
         if self.browser.config.input.insert(ch) {
             return;
         }
@@ -1554,6 +1576,7 @@ impl SLevelEditor {
     /// Route selection shortcuts exclusively to the active editable field.
     pub fn select_text(&mut self, key: usize) {
         let fields = [
+            &mut self.menu_search,
             &mut self.name_edit.input,
             &mut self.numeric.input,
             &mut self.status_bar.log.input,
@@ -1614,7 +1637,11 @@ impl SLevelEditor {
 
     /// Rebuild the matching field's results after a local edit.
     fn edit_text(&mut self, edit: impl FnOnce(&mut slate::SSearchBox) -> bool) -> bool {
-        if self.status_bar.log.search.focused {
+        if self.menu_search.focused && self.searchable_menu() {
+            if edit(&mut self.menu_search) {
+                self.menu_query_changed();
+            }
+        } else if self.status_bar.log.search.focused {
             if edit(&mut self.status_bar.log.search) {
                 self.status_bar.log.filter_changed();
             }
@@ -1785,6 +1812,7 @@ impl SLevelEditor {
 
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
+        self.menu_search.commit();
         self.browser.config.input.commit();
         self.name_edit.selected = false;
         self.finish_rename(true);
@@ -2015,7 +2043,22 @@ impl SLevelEditor {
             return false;
         }
         match key {
+            27 if self.searchable_menu() && self.submenu.is_some() => {
+                self.summon(None, Instant::now());
+                self.menu_focus = None;
+            }
+            27 if self.searchable_menu() && !self.menu_search.text().is_empty() => {
+                self.menu_search.clear();
+                self.menu_query_changed();
+            }
             27 => self.execute(Action::Dismiss),
+            8 | 46 | 35 | 36 | 37 | 39 if self.searchable_menu() => {
+                self.menu_search.focused = true;
+                if self.menu_search.key(key) {
+                    self.menu_query_changed();
+                }
+            }
+            32 if self.searchable_menu() && self.menu_focus.is_none() => {}
             38 | 40 => {
                 self.menu_pending = None;
                 self.menu_hover = None;
@@ -2025,10 +2068,21 @@ impl SLevelEditor {
                 }
             }
             13 | 32 => {
-                if let Some(command) = self.menu_focus {
+                let selected = self.menu_focus.or_else(|| {
+                    if self.searchable_menu() && !self.menu_search.text().is_empty() {
+                        ui.next_menu_command(self.submenu.map(Action::SubMenu), None, false)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(command) = selected {
+                    if command == Action::Exit {
+                        self.exit_requested = true;
+                    }
                     self.execute(command);
                 }
             }
+            48..=90 | 186..=222 if self.searchable_menu() => {}
             _ => return false,
         }
         true
@@ -2050,6 +2104,7 @@ impl SLevelEditor {
     /// Keep an edit transaction alive when clicking the same field again.
     pub fn editing(&self, action: Action) -> bool {
         match action {
+            Action::MenuSearch => self.menu_search.focused,
             Action::Log(ELogAction::Search) => self.status_bar.log.search.focused,
             Action::LogConsole | Action::Console => self.status_bar.log.input.focused,
             Action::Browser(BrowserAction::Edit) => self.browser.config.input.focused,
@@ -2077,6 +2132,7 @@ impl SLevelEditor {
             Action::ActorName | Action::OutlinerName if self.editing(action) => {
                 &mut self.name_edit.input
             }
+            Action::MenuSearch => &mut self.menu_search,
             Action::Log(ELogAction::Search) => &mut self.status_bar.log.search,
             Action::LogConsole | Action::Console => &mut self.status_bar.log.input,
             Action::Browser(BrowserAction::Edit) => &mut self.browser.config.input,
@@ -2314,8 +2370,38 @@ impl SLevelEditor {
                 self.menu_origin = anchor;
                 self.summon(Some(n), Instant::now());
             }
+            Action::ProjectDirectory => {
+                if let Some(path) = self.project_file.as_ref().and_then(|p| p.parent())
+                    && let Err(e) = std::process::Command::new("explorer.exe").arg(path).spawn()
+                {
+                    self.error = Some(format!("Open project directory: {e}"));
+                }
+            }
+            Action::FavoriteLevel(index) => {
+                if let Some(asset) = self.registry.assets.get(index)
+                    && asset.class == "World"
+                    && !self.favorite_levels.remove(&asset.package_name)
+                {
+                    self.favorite_levels.insert(asset.package_name.clone());
+                }
+            }
+            Action::MenuSearch | Action::ClearMenuSearch => {
+                self.menu = open;
+                self.menu_origin = anchor;
+                self.menu_search.focused = true;
+                if action == Action::ClearMenuSearch {
+                    self.menu_search.clear();
+                    self.menu_query_changed();
+                }
+            }
             Action::Menu(n) => {
                 self.menu = Some(n).filter(|v| Some(*v) != open);
+                self.menu_search = Default::default();
+                self.menu_start = 0;
+                if matches!(n, Self::LEVEL_PICKER | Self::ASSET_PICKER) {
+                    self.menu_origin = anchor;
+                    self.menu_search.focused = true;
+                }
                 self.actor_menu_start = self.selected.unwrap_or_default().saturating_sub(3);
             }
             Action::Select(i) => self.select_actor(Some(i)),
@@ -3980,6 +4066,20 @@ impl SLevelEditor {
 
     /// Consume wheel input over the active popup or output drawer before viewport navigation.
     pub fn scroll_log(&mut self, bounds: Rect, p: Point, rows: i32) -> bool {
+        if self.searchable_menu() {
+            let cap = if matches!(self.menu, Some(Self::LEVEL_PICKER | Self::ASSET_PICKER)) {
+                self.assets().len()
+            } else {
+                32
+            };
+            self.menu_start = self
+                .menu_start
+                .saturating_add_signed(rows as isize)
+                .min(cap.saturating_sub(1));
+            self.menu_focus = None;
+            self.submenu = None;
+            return true;
+        }
         if self.menu == Some(5) {
             let (start, len) = self.actor_menu(bounds.height());
             self.actor_menu_start = start

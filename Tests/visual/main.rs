@@ -2,6 +2,40 @@ mod navigation;
 mod reference;
 use ubt::visual;
 
+/// Compare partial repaints with full execution after moving and removing overlapping elements.
+fn retained_window() -> Result<(), String> {
+    use slate_core::{FSlateWindowElementList, Rect};
+    let mut retained = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let mut full = slate_rhi_renderer::FSlateRHIRenderer::default();
+    for (width, x) in [
+        (96, Some(5)),
+        (96, Some(5)),
+        (96, Some(28)),
+        (96, None),
+        (64, Some(3)),
+    ] {
+        let mut list = FSlateWindowElementList::new(width, 48);
+        list.fill(list.bounds, 0x293344);
+        if let Some(x) = x {
+            list.rounded(Rect::new(x, 5, x + 40, 29), 0x112233, 6);
+        }
+        list.set_clip(Rect::new(12, 8, 50, 36));
+        list.rounded(Rect::new(8, 10, 52, 33), 0xabcdef, 5);
+        let expected = full
+            .draw(&list)
+            .map_err(|e| format!("Draw complete surface: {e}"))?;
+        let actual = retained
+            .draw_window(list)
+            .map_err(|e| format!("Draw retained surface: {e}"))?;
+        if actual != expected {
+            return Err(format!(
+                "Stale Slate pixels at width {width}, position {x:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Check exact per-pixel counting at both frame boundaries.
 fn main() -> Result<(), String> {
     if let Some(path) = std::env::var_os("UE_REFERENCE_CAPTURE") {
@@ -12,6 +46,7 @@ fn main() -> Result<(), String> {
         external_clear().map_err(|e| format!("Upstream visibility clear: {e}"))?;
     }
     scale_preference().map_err(|e| format!("Project scale preference: {e}"))?;
+    retained_window().map_err(|e| format!("Retained window: {e}"))?;
     slate_resources().map_err(|e| format!("Slate resources: {e}"))?;
     tooltip().map_err(|e| format!("Tooltip composition: {e}"))?;
     cjk().map_err(|e| format!("CJK glyphs failed: {e}"))?;

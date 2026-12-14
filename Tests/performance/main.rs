@@ -65,13 +65,7 @@ fn main() -> Result<(), String> {
     editor.configure_resolution(&mut view, transform.scale());
     view.center = view.center.map(|x| x * transform.scale());
     view.focal *= transform.scale();
-    let mut canvas =
-        editor.paint_scaled(width, height, slate_core::Point { x: -1, y: -1 }, transform);
-    let draw = transform.physical(&mut canvas.draw, w, h);
     let mut slate = slate_rhi_renderer::FSlateRHIRenderer::default();
-    let ui = slate
-        .draw(&draw)
-        .map_err(|e| format!("Prepare Slate surface: {e}"))?;
     let mut shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Load shader map: {e}"))?;
     let material = FSceneRenderer::primary_material(&editor.world)
@@ -96,6 +90,16 @@ fn main() -> Result<(), String> {
     let mut samples = [Duration::ZERO; 5];
     for i in 0..=samples.len() {
         view.origin = std::array::from_fn(|axis| origin[axis] + view.right[axis] * i as f32);
+        let paint = std::time::Instant::now();
+        let mut canvas =
+            editor.paint_scaled(width, height, slate_core::Point { x: -1, y: -1 }, transform);
+        let draw = transform.physical(&mut canvas.draw, w, h);
+        let raster = std::time::Instant::now();
+        let ui = slate
+            .draw_window(draw)
+            .map_err(|e| format!("Paint Slate frame {i}: {e}"))?;
+        let raster_time = raster.elapsed();
+        let paint_time = paint.elapsed();
         let mut timings = FRenderTimings::default();
         renderer
             .render_timed(
@@ -123,7 +127,10 @@ fn main() -> Result<(), String> {
                 return Err(format!("Unexpected camera-only frame {i}: {gpu:?}"));
             }
             samples[i - 1] = total;
-            eprintln!("frame={i} scene={:?} gpu={gpu:?}", timings.scene);
+            eprintln!(
+                "frame={i} slate={paint_time:?} raster={raster_time:?} scene={:?} gpu={gpu:?}",
+                timings.scene
+            );
         }
     }
     samples.sort_unstable();

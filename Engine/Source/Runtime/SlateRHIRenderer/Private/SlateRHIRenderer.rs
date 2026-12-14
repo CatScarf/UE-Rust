@@ -26,6 +26,7 @@ struct BrushKey {
 pub struct FSlateRHIRenderer {
     brushes: HashMap<BrushKey, Vec<[u8; 4]>>,
     pixels: Vec<u8>,
+    cached: slate_core::FSlateCachedElementData,
     images: Vec<CachedImage>,
     stride: usize,
     clip: Rect,
@@ -33,12 +34,38 @@ pub struct FSlateRHIRenderer {
 }
 
 impl FSlateRHIRenderer {
-    /// Rasterize elements in painter order into a tightly packed BGRA image.
+    /// Consume a physical window list and repaint the damaged area in original painter order.
+    pub fn draw_window(&mut self, list: FSlateWindowElementList) -> Result<&[u8], String> {
+        let damage = self.cached.invalidated(&list);
+        if let Some(rect) = damage {
+            self.cached.clear();
+            self.repaint(&list, rect)
+                .map_err(|e| format!("Repaint Slate window: {e}"))?;
+        }
+        self.cached.store(list);
+        Ok(&self.pixels)
+    }
+
+    /// Render a borrowed list without retaining any commands.
     pub fn draw(&mut self, list: &FSlateWindowElementList) -> Result<&[u8], String> {
+        self.cached.clear();
+        self.repaint(list, list.bounds)
+            .map_err(|e| format!("Paint Slate surface: {e}"))?;
+        Ok(&self.pixels)
+    }
+
+    /// Reconstruct the affected pixels from transparent black using all intersecting layers.
+    fn repaint(&mut self, list: &FSlateWindowElementList, damage: Rect) -> Result<(), String> {
         self.stride = list.bounds.width() as usize * 4;
         self.pixels
             .resize(self.stride * list.bounds.height() as usize, 0);
-        self.pixels.fill(0);
+        if damage == list.bounds {
+            self.pixels.fill(0);
+        } else {
+            for row in self.overlay_rows(damage) {
+                self.pixels[row].fill(0);
+            }
+        }
         for image in &mut self.images {
             image.visible = false;
         }
@@ -52,6 +79,19 @@ impl FSlateRHIRenderer {
                 }
             }
             self.clip = *clip;
+            self.clip.clip(damage);
+            if damage != list.bounds
+                && let Draw::Image(_, source, _) | Draw::Sprite(_, source) = element
+                && let Some(image) = self
+                    .images
+                    .iter_mut()
+                    .find(|i| Arc::ptr_eq(&i.source, source))
+            {
+                image.visible = true;
+            }
+            if self.clip.width() <= 0 || self.clip.height() <= 0 {
+                continue;
+            }
             match element {
                 Draw::Image(r, source, channel) => self
                     .image(*r, source, Some(*channel))
@@ -89,7 +129,7 @@ impl FSlateRHIRenderer {
             }
         }
         self.images.retain(|image| image.visible);
-        Ok(&self.pixels)
+        Ok(())
     }
 
     /// Limit transient window compositing to its visible premultiplied BGRA scanlines.

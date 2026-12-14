@@ -295,7 +295,7 @@ impl EditorWindow {
         let draw = transform.physical(&mut self.canvas.draw, w, h);
         let ui = self
             .renderer
-            .draw(&draw)
+            .draw_window(draw)
             .map_err(|e| format!("Slate draw failed: {e}"))?;
         let slate_time = start.elapsed();
         let mut views = self.editor.views(width, height);

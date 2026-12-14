@@ -47,6 +47,11 @@ impl EImageChannel {
     }
 }
 
+#[path = "SlateCachedElementData.rs"]
+mod cached;
+pub use cached::FSlateCachedElementData;
+
+#[derive(PartialEq)]
 pub struct FSlateGradientElement {
     pub vertical_stops: bool,
     colors: Vec<ue_core::color::FLinearColor>,

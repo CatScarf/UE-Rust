@@ -140,6 +140,38 @@ impl FPlayerAssets {
 }
 
 impl FLocalPlayer<'_> {
+    /// Dispatch mouse buttons and transient axes through the active game viewport.
+    pub fn viewport_input(
+        &mut self,
+        viewport: &ue_engine::FSceneViewport<'_>,
+        event: &application_core::Event,
+    ) -> Result<bool, String> {
+        use application_core::Event;
+        if !viewport.captured() {
+            return Ok(false);
+        }
+        match *event {
+            Event::Button(down, ..) => self.keyboard(1, down),
+            Event::RightButton(down, ..) => self.keyboard(2, down),
+            Event::MiddleButton(down, ..) => self.keyboard(4, down),
+            Event::DoubleClick(..) => self.keyboard(1, true),
+            Event::Pointer(..) => {
+                if let Some((x, y)) = viewport
+                    .pointer_delta()
+                    .map_err(|e| format!("Player pointer: {e}"))?
+                {
+                    self.mouse(x, y);
+                }
+            }
+            Event::Wheel(steps, ..) => {
+                self.input
+                    .input_key("MouseWheelAxis", [f64::from(steps), 0., 0.]);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Translate printable Win32 virtual keys and navigation keys into engine key names.
     pub fn keyboard(&mut self, code: usize, down: bool) {
         let mut ascii = [0; 4];

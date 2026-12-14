@@ -13,6 +13,8 @@ doctest = false
 
 
 [dependencies]
+application-core = { path = "../ApplicationCore" }
+tracing = "0.1"
 chaos = { path = "../Experimental/Chaos" }
 render-core = { path = "../RenderCore" }
 texture-compressor = { path = "../../Developer/TextureCompressor" }

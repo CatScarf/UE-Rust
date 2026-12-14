@@ -65,7 +65,11 @@ impl UEnhancedPlayerInput {
         let mut mapped = false;
         for (mapping, v) in self.context.mappings.iter().zip(&mut self.keys) {
             if mapping.key.eq_ignore_ascii_case(key) {
-                *v = value;
+                if key.eq_ignore_ascii_case("MouseWheelAxis") {
+                    v[0] += value[0];
+                } else {
+                    *v = value;
+                }
                 mapped = true;
             }
         }

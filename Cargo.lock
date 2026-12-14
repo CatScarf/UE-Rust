@@ -937,6 +937,7 @@ dependencies = [
 name = "ue-engine"
 version = "0.1.0"
 dependencies = [
+ "application-core",
  "asset-registry",
  "chaos",
  "core-uobject",
@@ -947,6 +948,7 @@ dependencies = [
  "render-assets",
  "render-core",
  "texture-compressor",
+ "tracing",
  "ue-core",
 ]
 

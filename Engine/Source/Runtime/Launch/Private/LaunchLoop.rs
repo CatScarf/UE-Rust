@@ -24,91 +24,125 @@ pub fn run(
     let (center, extent) = world.frame(None).ok_or("No visible actors")?;
     let (mut yaw, mut pitch, mut zoom) = (0.62_f32, 0.63_f32, 1_f32);
     let mut drag = None;
-    app.run(|event| {
-        match event {
-            Event::Paint => {
-                let (w, h) = window
-                    .size()
-                    .map_err(|e| format!("Runtime size failed: {e}"))?;
-                if w == 0 || h == 0 {
+    let mut viewport = ue_engine::FSceneViewport::new(window);
+    let mut capture_on_activate = true;
+    let result = app
+        .run(|event| {
+            if let Some(local) = &mut player {
+                if viewport.lost_focus() || matches!(event, Event::Blur) {
+                    capture_on_activate = matches!(event, Event::Blur) || !window.focused();
+                    local.blur();
+                    viewport
+                        .on_focus_lost()
+                        .map_err(|e| format!("Runtime focus: {e}"))?;
+                }
+                if !viewport.captured()
+                    && !options.exit_after_frame
+                    && window.focused()
+                    && ((capture_on_activate && matches!(event, Event::Paint))
+                        || matches!(
+                            event,
+                            Event::Button(true, ..)
+                                | Event::RightButton(true, ..)
+                                | Event::MiddleButton(true, ..)
+                        ))
+                {
+                    let (w, h) = window
+                        .size()
+                        .map_err(|e| format!("Runtime capture extent: {e}"))?;
+                    if w > 0 && h > 0 {
+                        capture_on_activate = false;
+                        viewport
+                            .acquire_focus_and_capture((w / 2) as i32, (h / 2) as i32)
+                            .map_err(|e| format!("Runtime pointer: {e}"))?;
+                    }
+                }
+                if local
+                    .viewport_input(&viewport, &event)
+                    .map_err(|e| format!("Runtime player input: {e}"))?
+                {
                     return Ok(true);
                 }
-                let mut list = FSlateWindowElementList::new(w as i32, h as i32);
-                list.viewport(list.bounds);
-                let mut view = FSceneView::orbit(list.bounds, yaw, pitch, zoom);
-                view.post_process = settings;
-                view.grid = false;
-                if let Some(local) = &mut player {
-                    let pose = local
-                        .tick(&world)
-                        .map_err(|e| format!("Game player: {e}"))?;
-                    view.perspective(pose, 1.);
-                } else {
-                    view.frame(center, extent);
-                }
-                let ui = slate
-                    .draw(&list)
-                    .map_err(|e| format!("Runtime viewport failed: {e}"))?;
-                let frame = scene
-                    .render(&view, &world, (w, h), ui, options.capture.is_some())
-                    .map_err(|e| format!("Game render failed: {e}"))?;
-                if let Some(path) = options.capture.take() {
-                    slate
-                        .capture(&path, &frame.ok_or("Missing runtime readback")?)
-                        .map_err(|e| format!("Game capture failed: {e}"))?;
-                    tracing::info!(?path, w, h, dpi = window.dpi(), "Saved game viewport");
-                }
-                if player.is_some() && window.focused() && !options.exit_after_frame {
-                    window
-                        .invalidate()
-                        .map_err(|e| format!("Schedule next player frame: {e}"))?;
-                }
-                return Ok(!options.exit_after_frame);
             }
-            Event::Button(true, x, y, _) | Event::DoubleClick(x, y, _) => {
-                window
-                    .capture()
-                    .map_err(|e| format!("Game pointer capture failed: {e}"))?;
-                drag = Some((x, y));
-            }
-            Event::Button(false, ..) | Event::Blur => {
-                if matches!(event, Event::Blur)
-                    && let Some(local) = &mut player
-                {
-                    local.blur()
-                }
-                drag = None;
-                if window.has_capture() {
-                    window
-                        .release_capture()
-                        .map_err(|e| format!("Game capture release failed: {e}"))?;
-                }
-            }
-            Event::Pointer(x, y) if window.has_capture() => {
-                if let Some((a, b)) = drag.replace((x, y)) {
+            match event {
+                Event::Paint => {
+                    let (w, h) = window
+                        .size()
+                        .map_err(|e| format!("Runtime size failed: {e}"))?;
+                    if w == 0 || h == 0 {
+                        return Ok(true);
+                    }
+                    let mut list = FSlateWindowElementList::new(w as i32, h as i32);
+                    list.viewport(list.bounds);
+                    let mut view = FSceneView::orbit(list.bounds, yaw, pitch, zoom);
+                    view.post_process = settings;
+                    view.grid = false;
                     if let Some(local) = &mut player {
-                        local.mouse(x - a, y - b)
+                        let pose = local
+                            .tick(&world)
+                            .map_err(|e| format!("Game player: {e}"))?;
+                        view.perspective(pose, 1.);
                     } else {
+                        view.frame(center, extent);
+                    }
+                    let ui = slate
+                        .draw(&list)
+                        .map_err(|e| format!("Runtime viewport failed: {e}"))?;
+                    let frame = scene
+                        .render(&view, &world, (w, h), ui, options.capture.is_some())
+                        .map_err(|e| format!("Game render failed: {e}"))?;
+                    if let Some(path) = options.capture.take() {
+                        slate
+                            .capture(&path, &frame.ok_or("Missing runtime readback")?)
+                            .map_err(|e| format!("Game capture failed: {e}"))?;
+                        tracing::info!(?path, w, h, dpi = window.dpi(), "Saved game viewport");
+                    }
+                    if player.is_some() && window.focused() && !options.exit_after_frame {
+                        window
+                            .invalidate()
+                            .map_err(|e| format!("Schedule next player frame: {e}"))?;
+                    }
+                    return Ok(!options.exit_after_frame);
+                }
+                Event::Button(true, x, y, _) | Event::DoubleClick(x, y, _) if player.is_none() => {
+                    window
+                        .capture()
+                        .map_err(|e| format!("Game pointer capture failed: {e}"))?;
+                    drag = Some((x, y));
+                }
+                Event::Button(false, ..) | Event::Blur if player.is_none() => {
+                    drag = None;
+                    if window.has_capture() {
+                        window
+                            .release_capture()
+                            .map_err(|e| format!("Game capture release failed: {e}"))?;
+                    }
+                }
+                Event::Pointer(x, y) if player.is_none() && window.has_capture() => {
+                    if let Some((a, b)) = drag.replace((x, y)) {
                         yaw += (x - a) as f32 * 0.008;
                         pitch = (pitch + (y - b) as f32 * 0.008).clamp(-1.54, 1.54);
                     }
                 }
-            }
-            Event::Wheel(n, ..) => zoom = (zoom * 1.12_f32.powf(n)).clamp(0.1, 20.),
-            Event::Key(27) => return Ok(false),
-            Event::Key(key) | Event::ControlKey(key) => {
-                if let Some(local) = &mut player {
-                    local.keyboard(key, true)
+                Event::Wheel(n, ..) => zoom = (zoom * 1.12_f32.powf(n)).clamp(0.1, 20.),
+                Event::Key(27) => return Ok(false),
+                Event::Key(key) | Event::ControlKey(key) => {
+                    if let Some(local) = &mut player {
+                        local.keyboard(key, true)
+                    }
                 }
-            }
-            Event::KeyUp(key) => {
-                if let Some(local) = &mut player {
-                    local.keyboard(key, false)
+                Event::KeyUp(key) => {
+                    if let Some(local) = &mut player {
+                        local.keyboard(key, false)
+                    }
                 }
+                _ => {}
             }
-            _ => {}
-        }
-        Ok(true)
-    })
-    .map_err(|e| format!("Game window stopped: {e}"))
+            Ok(true)
+        })
+        .map_err(|e| format!("Game window stopped: {e}"));
+    viewport
+        .on_focus_lost()
+        .map_err(|e| format!("Close game viewport: {e}"))?;
+    result
 }

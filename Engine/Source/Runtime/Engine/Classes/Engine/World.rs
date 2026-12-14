@@ -10,6 +10,9 @@ mod bookmark;
 pub mod capsule;
 #[path = "../../Private/UnrealClient.rs"]
 pub mod client;
+#[path = "../../Private/Slate/SceneViewport.rs"]
+mod scene_viewport;
+pub use scene_viewport::FSceneViewport;
 #[path = "../../Private/LegacyScreenPercentageDriver.rs"]
 pub mod screen_percentage;
 pub use bookmark::UBookMark;

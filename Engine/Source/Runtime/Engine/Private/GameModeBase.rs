@@ -81,25 +81,67 @@ pub struct AGameModeBase {
 }
 
 impl AGameModeBase {
-    /// Load the configured client game mode and resolve its serialized class defaults.
-    pub fn load(content: &Path, config: &FConfigFile) -> Result<Self, String> {
+    /// Resolve the world override, configured map prefix or global client mode in priority order.
+    pub fn class_for_map(
+        config: &FConfigFile,
+        world: &crate::UWorld,
+    ) -> Result<FGameClass, String> {
+        if let Some(class) = &world.settings.default_game_mode {
+            return Ok(class.clone());
+        }
+        const SECTION: &str = "/Script/EngineSettings.GameMapsSettings";
+        if let Some(map) = world.map_name.as_deref() {
+            let name = map
+                .strip_prefix("UEDPIE_")
+                .and_then(|s| s.split_once('_'))
+                .filter(|(id, _)| id.parse::<u32>().is_ok())
+                .map_or(map, |(_, name)| name);
+            for entry in config.repeated(SECTION, "GameModeMapPrefixes") {
+                let member = |key: &str| {
+                    entry
+                        .trim_matches(['(', ')'])
+                        .split(',')
+                        .filter_map(|s| s.split_once('='))
+                        .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+                        .map(|(_, v)| v.trim().trim_matches('"'))
+                };
+                if let Some(prefix) = member("Name")
+                    && !prefix.is_empty()
+                    && name
+                        .get(..prefix.len())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+                    && let Some(path) = member("GameMode").filter(|s| !s.is_empty() && *s != "None")
+                {
+                    return FGameClass::parse(path)
+                        .map_err(|e| format!("Map prefix {prefix}: {e}"));
+                }
+            }
+        }
         let path = config
-            .values(
-                "/Script/EngineSettings.GameMapsSettings",
-                "GlobalDefaultGameMode",
-            )
+            .values(SECTION, "GlobalDefaultGameMode")
             .last()
             .copied()
             .ok_or("No GlobalDefaultGameMode configured")?;
-        let class = FGameClass::parse(path).map_err(|e| format!("Game mode {path}: {e}"))?;
-        let file = class
-            .file(content)
-            .map_err(|e| format!("Game mode path: {e}"))?;
-        let bytes = std::fs::read(&file).map_err(|e| format!("Read {}: {e}", file.display()))?;
-        let package = FPackage::read(&bytes).map_err(|e| format!("Game mode tables: {e}"))?;
-        let owner = class
-            .index(&package)
-            .map_err(|e| format!("Game mode export: {e}"))?;
+        FGameClass::parse(path).map_err(|e| format!("Game mode {path}: {e}"))
+    }
+
+    /// Resolve the project-wide class for tools without a loaded map.
+    pub fn load(content: &Path, config: &FConfigFile) -> Result<Self, String> {
+        Self::for_world(content, config, &crate::UWorld::default())
+            .map_err(|e| format!("Project game mode: {e}"))
+    }
+
+    /// Load the selected generated class and its controller and pawn defaults.
+    pub fn for_world(
+        content: &Path,
+        config: &FConfigFile,
+        world: &crate::UWorld,
+    ) -> Result<Self, String> {
+        let class =
+            Self::class_for_map(config, world).map_err(|e| format!("Choose game class: {e}"))?;
+        let (bytes, package, owner) = class
+            .load(content)
+            .map_err(|e| format!("Game mode {}: {e}", class.name))?;
         let default = format!("Default__{}", class.name);
         let export = package
             .exports

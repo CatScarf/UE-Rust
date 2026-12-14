@@ -12,46 +12,33 @@ impl UBookMark {
 
     /// Read indexed camera references from the persistent level's world settings.
     pub fn read(bytes: &[u8]) -> Result<[Option<Self>; Self::MAPPED], String> {
-        let package = FPackage::read(bytes).map_err(|e| format!("Bookmark package failed: {e}"))?;
+        let mut world = crate::UWorld::default();
+        world
+            .load_world_settings(bytes, true)
+            .map_err(|e| format!("Bookmark settings: {e}"))?;
+        Ok(world.bookmarks)
+    }
+
+    /// Resolve bookmark slots from the already loaded world settings.
+    pub(crate) fn from_settings(
+        bytes: &[u8],
+        package: &FPackage,
+        settings: &[FPropertyTag<'_>],
+    ) -> Result<[Option<Self>; Self::MAPPED], String> {
         let mut slots = [None; Self::MAPPED];
-        for level in package
-            .exports
-            .iter()
-            .filter(|e| e.name == "PersistentLevel")
-        {
-            if package
-                .object(level.class)
-                .map_err(|e| format!("Level class failed: {e}"))?
-                != "Level"
-            {
-                continue;
-            }
-            let fields = FPropertyTag::read(bytes, &package, level)
-                .map_err(|e| format!("Level settings link failed: {e}"))?;
-            let Some(settings) = fields.iter().find(|f| f.name == "WorldSettings") else {
-                continue;
-            };
-            let index = settings
-                .object_index()
-                .map_err(|e| format!("Settings index failed: {e}"))?;
-            let settings = Self::local_fields(bytes, &package, index, "WorldSettings")
-                .map_err(|e| format!("World settings failed: {e}"))?;
-            let Some(array) = settings.iter().find(|f| f.name == "BookmarkArray") else {
-                continue;
-            };
+        if let Some(array) = settings.iter().find(|f| f.name == "BookmarkArray") {
             let links = Self::links(array).map_err(|e| format!("Bookmark array failed: {e}"))?;
             for (slot, id) in links.into_iter().enumerate() {
                 if id == 0 {
                     continue;
                 }
-                let fields = Self::local_fields(bytes, &package, id, "BookMark")
+                let fields = Self::local_fields(bytes, package, id, "BookMark")
                     .map_err(|e| format!("Bookmark {slot} export failed: {e}"))?;
                 slots[slot] = Some(
                     Self::from_fields(&fields)
                         .map_err(|e| format!("Bookmark {slot} data failed: {e}"))?,
                 );
             }
-            break;
         }
         Ok(slots)
     }
@@ -80,7 +67,7 @@ impl UBookMark {
     }
 
     /// Resolve a local object with a verified export class.
-    fn local_fields<'a>(
+    pub(crate) fn local_fields<'a>(
         bytes: &'a [u8],
         package: &FPackage,
         id: i32,

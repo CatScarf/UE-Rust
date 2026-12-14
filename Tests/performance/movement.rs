@@ -22,7 +22,7 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
         return Ok(());
     };
     let content = root.join("Content");
-    let game = match AGameModeBase::load(&content, &config) {
+    let game = match AGameModeBase::for_world(&content, &config, world) {
         Ok(game) => game,
         Err(e) => {
             eprintln!("Skipping character benchmark: {e}");
@@ -55,6 +55,10 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let mut movement = UCharacterMovementComponent::load(&bytes, &package, owner)
         .map_err(|e| format!("Movement settings: {e}"))?;
     character.can_ever_crouch = movement.can_crouch;
+    movement.gravity_z = world
+        .settings
+        .gravity_z(&config)
+        .map_err(|e| format!("Benchmark gravity: {e}"))?;
     movement.position = partition.transforms[start.owner].translation;
     let begin = std::time::Instant::now();
     let mut landings = 0;

@@ -16,6 +16,9 @@ pub use scene_viewport::{FCameraInput, FSceneViewport};
 #[path = "../../Private/LegacyScreenPercentageDriver.rs"]
 pub mod screen_percentage;
 pub use bookmark::UBookMark;
+#[path = "../GameFramework/WorldSettings.rs"]
+mod world_settings;
+pub use world_settings::AWorldSettings;
 #[path = "../../Private/Components/DirectionalLightComponent.rs"]
 pub mod directional_light;
 #[path = "../../Private/Components/ExponentialHeightFogComponent.rs"]
@@ -83,6 +86,7 @@ pub struct UWorld {
     hidden_editor: std::collections::BTreeSet<usize>,
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
+    pub settings: AWorldSettings,
     pub map_name: Option<String>,
     pub map_package: Option<String>,
     pub editor_views: Vec<Option<FLevelViewportInfo>>,

@@ -90,6 +90,10 @@ fn load(
     let mut world = UWorld::bounds(&registry.assets, level)
         .map_err(|e| format!("Map load failed: {e}"))?
         .ok_or("World Partition descriptors required")?;
+    let map_bytes = std::fs::read(&level.path).map_err(|e| format!("Read map {package}: {e}"))?;
+    world
+        .load_world_settings(&map_bytes, false)
+        .map_err(|e| format!("Runtime world settings: {e}"))?;
     world
         .set_runtime_bounds(true)
         .map_err(|e| format!("Runtime bounds failed: {e}"))?;
@@ -139,23 +143,14 @@ fn main() -> Result<(), String> {
         None => (UWorld::basic(), Default::default()),
     };
     let mut assets = if !options.spectator
-        && let Some(root) = options.project.as_ref().and_then(|p| p.parent())
+        && let Some(project) = &options.project
     {
-        let content = root.join("Content");
-        let config = FConfigFile::optional(&root.join("Config/DefaultEngine.ini"))
-            .map_err(|e| format!("Player settings: {e}"))?;
-        if let Some(config) = config {
-            match ue_engine::game_mode_base::AGameModeBase::load(&content, &config)
-                .and_then(|game| player::FPlayerAssets::load(&content, &game, &world))
-            {
-                Ok(assets) => Some(assets),
-                Err(error) => {
-                    tracing::warn!(%error,"No supported local player, opening spectator view");
-                    None
-                }
+        match player::FPlayerAssets::from_project(project, &world) {
+            Ok(assets) => Some(assets),
+            Err(error) => {
+                tracing::warn!(%error,"No supported local player, opening spectator view");
+                None
             }
-        } else {
-            None
         }
     } else {
         None

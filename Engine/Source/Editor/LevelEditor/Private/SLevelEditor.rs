@@ -633,9 +633,8 @@ impl SLevelEditor {
         if self.mounts.is_some() {
             let bytes = std::fs::read(&asset.path)
                 .map_err(|e| format!("Failed to read {}: {e}", asset.path.display()))?;
-            match ue_engine::UBookMark::read(&bytes) {
-                Ok(slots) => world.bookmarks = slots,
-                Err(e) => tracing::warn!(reason=%e,"Cannot load world bookmarks"),
+            if let Err(e) = world.load_world_settings(&bytes, true) {
+                tracing::warn!(reason=%e,"Cannot load map settings");
             }
             match ue_engine::FLevelViewportInfo::read(&bytes) {
                 Ok(views) => world.editor_views = views,

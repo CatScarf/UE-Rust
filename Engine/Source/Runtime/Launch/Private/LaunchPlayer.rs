@@ -45,8 +45,15 @@ impl FPlayerAssets {
         let content = root.join("Content");
         let config = ue_core::config::FConfigFile::read(&root.join("Config/DefaultEngine.ini"))
             .map_err(|e| format!("Game configuration: {e}"))?;
-        let game = AGameModeBase::load(&content, &config).map_err(|e| format!("Game mode: {e}"))?;
-        Self::spawn(&content, &game, world, start).map_err(|e| format!("Player startup: {e}"))
+        let game = AGameModeBase::for_world(&content, &config, world)
+            .map_err(|e| format!("Game mode: {e}"))?;
+        let mut assets = Self::spawn(&content, &game, world, start)
+            .map_err(|e| format!("Player startup: {e}"))?;
+        assets.movement.gravity_z = world
+            .settings
+            .gravity_z(&config)
+            .map_err(|e| format!("Player gravity: {e}"))?;
+        Ok(assets)
     }
     /// Load the selected Blueprint classes and choose an available world partition player start.
     pub fn load(content: &Path, game: &AGameModeBase, world: &UWorld) -> Result<Self, String> {

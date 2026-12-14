@@ -406,6 +406,7 @@ fn grid_settings() -> Result<(), String> {
 
 /// Check hierarchy composition, failed references and editor state restoration.
 pub fn run() -> Result<(), String> {
+    map_defaults().map_err(|e| format!("Map defaults: {e}"))?;
     grid_settings().map_err(|e| format!("Snap grids: {e}"))?;
     sort_outliner().map_err(|e| format!("Outliner ordering: {e}"))?;
     folders().map_err(|e| format!("Folder tree failed: {e}"))?;
@@ -952,6 +953,32 @@ fn check_detail_scroll(editor: &mut SLevelEditor) -> Result<(), String> {
     );
     editor.drag_panel_scroll(&canvas, 0, grab);
     assert_eq!(header(editor), Some(first));
+    Ok(())
+}
+
+/// Resolve a PIE map prefix before the global fallback and honor explicit world overrides.
+fn map_defaults() -> Result<(), String> {
+    use ue_engine::game_mode_base::{AGameModeBase, FGameClass};
+    let config = ue_core::config::FConfigFile::parse(
+        br#"[/Script/EngineSettings.GameMapsSettings]
+GlobalDefaultGameMode=/Game/Base.Base_C
++GameModeMapPrefixes=(Name="Demo_",GameMode="/Game/Demo.Demo_C")
+[/Script/Engine.PhysicsSettings]
+DefaultGravityZ=-500
+"#,
+    )
+    .map_err(|e| format!("Test map settings: {e}"))?;
+    let mut world = ue_engine::UWorld::default();
+    let mode = |w: &ue_engine::UWorld| AGameModeBase::class_for_map(&config, w).map(|c| c.name);
+    assert_eq!(mode(&world), Ok("Base_C".into()));
+    world.map_name = Some("UEDPIE_2_Demo_Tower".into());
+    assert_eq!(mode(&world), Ok("Demo_C".into()));
+    assert_eq!(world.settings.gravity_z(&config), Ok(-500.));
+    world.settings.default_game_mode =
+        Some(FGameClass::parse("/Game/Map.Map_C").map_err(|e| format!("Test class: {e}"))?);
+    world.settings.global_gravity_z = Some(0.);
+    assert_eq!(mode(&world), Ok("Map_C".into()));
+    assert_eq!(world.settings.gravity_z(&config), Ok(0.));
     Ok(())
 }
 

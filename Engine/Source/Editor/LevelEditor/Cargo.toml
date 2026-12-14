@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+skeleton-editor = { path = "../SkeletonEditor" }
 main-frame = { path = "../MainFrame" }
 editor-viewport = { path = "../EditorViewport" }
 texture-editor = { path = "../TextureEditor" }

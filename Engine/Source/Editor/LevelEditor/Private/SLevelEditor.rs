@@ -85,6 +85,7 @@ pub enum Action {
     CompleteCommand(&'static str),
     ClearLog,
     Texture(slate_core::EImageChannel),
+    Persona(skeleton_editor::EPersonaAction),
     Material(material_editor::MaterialAction),
     Path(content_browser::PathAction),
     Search,
@@ -248,6 +249,7 @@ pub struct SLevelEditor {
     pub unit_stats: ue_engine::client::FStatUnitData,
     status_bar: status_bar::SStatusBar,
     texture: Option<texture_editor::STextureEditorViewport>,
+    skeleton: Option<skeleton_editor::FSkeletonEditor>,
     material: Option<material_editor::FMaterialInstanceEditor>,
     session: Option<EditingSession>,
     detail_offset: i32,
@@ -334,6 +336,7 @@ impl SLevelEditor {
             unit_stats: Default::default(),
             status_bar: Default::default(),
             texture: None,
+            skeleton: None,
             material: None,
             session: None,
             numeric: Default::default(),
@@ -586,6 +589,7 @@ impl SLevelEditor {
         });
         self.material = None;
         self.texture = None;
+        self.skeleton = None;
         self.status_bar.compiler_available = std::env::var_os("PATH").is_some_and(|paths| {
             std::env::split_paths(&paths).any(|dir| {
                 dir.join(format!("rustc{}", std::env::consts::EXE_SUFFIX))
@@ -629,6 +633,11 @@ impl SLevelEditor {
         }
     }
 
+    /// Access the active bone hierarchy for editor command routing and automation.
+    pub fn skeleton_editor(&self) -> Option<&skeleton_editor::FSkeletonEditor> {
+        self.skeleton.as_ref()
+    }
+
     /// Resolve texture sources and material parents on asset activation outside the paint pass.
     pub fn activate(&mut self, index: usize) -> Result<(), String> {
         self.detail_offset = 0;
@@ -636,6 +645,21 @@ impl SLevelEditor {
             .assets()
             .get(index)
             .ok_or_else(|| format!("Unknown package index {index}"))?;
+        let skeleton = if matches!(asset.class.as_str(), "Skeleton" | "SkeletalMesh") {
+            Some(
+                skeleton_editor::FSkeletonEditor::open(&asset.path, &asset.class, |package| {
+                    let Some(mounts) = &self.mounts else {
+                        return Ok(None);
+                    };
+                    mounts
+                        .resolve(package)
+                        .map_err(|e| format!("Skeleton path {package}: {e}"))
+                })
+                .map_err(|e| format!("Preview {}: {e}", asset.name))?,
+            )
+        } else {
+            None
+        };
         let texture = if asset.class == "Texture2D" {
             match texture_editor::STextureEditorViewport::open(&asset.path, &asset.name) {
                 Ok(v) => Some(v),
@@ -668,6 +692,7 @@ impl SLevelEditor {
         self.locked_details.clear();
         self.material = preview;
         self.texture = texture;
+        self.skeleton = skeleton;
         self.asset = Some(index);
         self.selected = None;
         self.selection = Default::default();
@@ -723,6 +748,7 @@ impl SLevelEditor {
         self.selection = Default::default();
         self.material = None;
         self.texture = None;
+        self.skeleton = None;
         self.asset = Some(index);
         self.scroll = Default::default();
         self.grids.apply(&mut self.camera.widget);
@@ -777,6 +803,7 @@ impl SLevelEditor {
             self.asset = None;
             self.material = None;
             self.texture = None;
+            self.skeleton = None;
         }
     }
 
@@ -1059,6 +1086,10 @@ impl SLevelEditor {
         let r = self.panel_content(b.width(), b.height(), panel)?;
         match panel {
             Panel::Outliner => Some(self.outliner().scrollbar(r, canvas.transform)),
+            Panel::Details if self.skeleton.is_some() => self
+                .skeleton
+                .as_ref()
+                .map(|e| e.scrollbar(r, self.detail_offset)),
             Panel::Details if self.material.is_none() && self.texture.is_none() => {
                 Some(self.details(canvas.transform).scrollbar(r))
             }
@@ -1070,7 +1101,12 @@ impl SLevelEditor {
     fn set_panel_offset(&mut self, panel: Panel, offset: i32) {
         match panel {
             Panel::OutputLog => {}
-            Panel::Details => self.detail_offset = offset,
+            Panel::Details => {
+                if let Some(editor) = &mut self.skeleton {
+                    editor.manual_scroll()
+                }
+                self.detail_offset = offset
+            }
             Panel::Outliner => {
                 self.scroll = scene_outliner::FOutlinerScroll {
                     offset,
@@ -1150,6 +1186,7 @@ impl SLevelEditor {
         self.asset = None;
         self.material = None;
         self.texture = None;
+        self.skeleton = None;
         self.detail_search.focused = false;
         self.selected = actor.filter(|&i| i < self.world.actors.len());
         if let Some(i) = self.selected {
@@ -2460,6 +2497,11 @@ impl SLevelEditor {
                 self.actor_menu_start = self.selected.unwrap_or_default().saturating_sub(3);
             }
             Action::Select(i) => self.select_actor(Some(i)),
+            Action::Persona(action) => {
+                if let Some(skeleton) = &mut self.skeleton {
+                    skeleton.execute(action)
+                }
+            }
             Action::Texture(channel) => {
                 if let Some(editor) = &mut self.texture {
                     editor.channel = channel;
@@ -2948,6 +2990,7 @@ impl SLevelEditor {
         self.asset = None;
         self.material = None;
         self.texture = None;
+        self.skeleton = None;
         let (name, size) = match kind {
             1 => ("Column", [60., 60., 220.]),
             2 => ("Platform", [240., 160., 24.]),
@@ -3929,6 +3972,17 @@ impl SLevelEditor {
                     },
                     [Action::Branch, Action::BranchVisibility],
                 ),
+                Some(Panel::Details) if self.skeleton.is_some() => {
+                    if let Some(editor) = &self.skeleton {
+                        editor.paint(
+                            &mut ui,
+                            r,
+                            self.detail_offset,
+                            Action::Persona,
+                            Action::ScrollBar(Panel::Details),
+                        );
+                    }
+                }
                 Some(Panel::Details) if self.texture.is_some() => {
                     if let Some(editor) = &self.texture {
                         editor.paint(&mut ui, r, Action::Texture);

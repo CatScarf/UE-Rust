@@ -1,0 +1,23 @@
+[package]
+name = "skeleton-editor"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/SkeletonEditor.rs"
+test = false
+doctest = false
+
+[dependencies]
+persona = { path = "../Persona" }
+core-uobject = { path = "../../Runtime/CoreUObject" }
+slate-core = { path = "../../Runtime/SlateCore" }
+slate = { path = "../../Runtime/Slate" }
+ue-core = { path = "../../Runtime/Core" }
+ue-engine = { path = "../../Runtime/Engine" }
+
+[lints]
+workspace = true

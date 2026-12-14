@@ -1,5 +1,6 @@
 mod animation;
 mod movement;
+mod persona;
 mod wireframe;
 use renderer::{FRenderTimings, FSceneRenderer};
 use std::{path::PathBuf, time::Duration};
@@ -203,5 +204,8 @@ fn main() -> Result<(), String> {
         "GPU median={median:?} range={:?}..{:?} wireframe_cpu_gpu={wire:?}",
         samples[0], samples[4]
     );
+    if project.is_some() {
+        persona::run(&mut editor, width, height).map_err(|e| format!("Persona preview: {e}"))?
+    }
     compare_reference(median).map_err(|e| format!("Performance comparison: {e}"))
 }

@@ -20,7 +20,7 @@ pub struct UEnhancedInputActionDelegateBinding {
 }
 
 /// Resolve a serialized field name or an enum value with its optional namespace.
-fn name(package: &FPackage, tag: &FPropertyTag<'_>) -> Result<String, String> {
+pub(crate) fn name(package: &FPackage, tag: &FPropertyTag<'_>) -> Result<String, String> {
     if tag.data.len() != 8 {
         return Err(format!("Invalid name size for {}", tag.name));
     }

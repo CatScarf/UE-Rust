@@ -955,6 +955,7 @@ dependencies = [
  "blake3",
  "core-uobject",
  "d3d12-rhi",
+ "enhanced-input",
  "game-project-generation",
  "geometry-core",
  "level-editor",

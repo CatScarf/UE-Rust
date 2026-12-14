@@ -1,0 +1,141 @@
+use crate::{ETriggerEvent, FInputActionInstance, UEnhancedInputComponent, UInputMappingContext};
+use core_uobject::frame::ScriptObject;
+
+#[derive(Default, Clone)]
+struct ActionState {
+    value: [f64; 3],
+    previous: crate::ETriggerState,
+    current: crate::ETriggerState,
+    triggered: f32,
+    elapsed: f32,
+}
+
+pub struct UEnhancedPlayerInput {
+    context: UInputMappingContext,
+    keys: Vec<[f64; 3]>,
+    states: Vec<ActionState>,
+}
+
+impl UEnhancedPlayerInput {
+    /// Allocate persistent key and action state once per context.
+    pub fn new(context: UInputMappingContext) -> Self {
+        Self {
+            keys: vec![[0.; 3]; context.mappings.len()],
+            states: vec![ActionState::default(); context.actions.len()],
+            context,
+        }
+    }
+
+    /// Update every mapping bound to this physical key.
+    pub fn input_key(&mut self, key: &str, value: [f64; 3]) -> bool {
+        let mut mapped = false;
+        for (mapping, v) in self.context.mappings.iter_mut().zip(&mut self.keys) {
+            if mapping.key.eq_ignore_ascii_case(key) {
+                *v = value;
+                mapped = true;
+            }
+        }
+        mapped
+    }
+
+    /// Merge held keys, evaluate action modifiers and fire trigger transitions.
+    pub fn tick(
+        &mut self,
+        dt: f32,
+        component: &mut UEnhancedInputComponent<'_>,
+        receiver: &mut impl ScriptObject,
+    ) -> Result<usize, String> {
+        self.evaluate(dt, |action, instance| {
+            component.dispatch(receiver, action, instance)
+        })
+        .map_err(|e| format!("Dispatch inputs: {e}"))
+    }
+
+    /// Advance the persistent input state for one frame and emit ordered action events.
+    pub fn evaluate(
+        &mut self,
+        dt: f32,
+        mut dispatch: impl FnMut(&str, FInputActionInstance) -> Result<usize, String>,
+    ) -> Result<usize, String> {
+        if !dt.is_finite() || dt < 0. {
+            return Err(format!("Invalid input delta {dt}"));
+        }
+        use crate::{ETriggerState as State, UInputTrigger};
+        for state in &mut self.states {
+            state.value = [0.; 3];
+            state.current = State::None
+        }
+        for (mapping, key) in self.context.mappings.iter_mut().zip(&self.keys) {
+            let action = &self.context.actions[mapping.action];
+            let mut value = *key;
+            value[action.dimensions.max(1)..].fill(0.);
+            for modifier in &mapping.modifiers {
+                value = modifier.modify_raw(value, action.dimensions)
+            }
+            let state = &mut self.states[mapping.action];
+            let fallback = if value.iter().any(|v| *v != 0.) {
+                State::Triggered
+            } else {
+                State::None
+            };
+            state.current = state.current.max(UInputTrigger::evaluate(
+                &mut mapping.triggers,
+                value,
+                fallback,
+            ));
+            for (dst, src) in state.value.iter_mut().zip(value) {
+                if action.cumulative {
+                    *dst += src
+                } else if src.abs() >= dst.abs() {
+                    *dst = src
+                }
+            }
+        }
+        let mut count = 0;
+        for (action, state) in self.context.actions.iter_mut().zip(&mut self.states) {
+            for modifier in &action.modifiers {
+                state.value = modifier.modify_raw(state.value, action.dimensions)
+            }
+            let current = UInputTrigger::evaluate(&mut action.triggers, state.value, state.current);
+            let previous = std::mem::replace(&mut state.previous, current);
+            let event = match (previous, current) {
+                (State::None, State::None) => continue,
+                (State::Ongoing, State::None) => ETriggerEvent::Canceled,
+                (State::Triggered, State::None) => ETriggerEvent::Completed,
+                (State::None, State::Ongoing) => ETriggerEvent::Started,
+                (_, State::Ongoing) => ETriggerEvent::Ongoing,
+                (_, State::Triggered) => ETriggerEvent::Triggered,
+            };
+            if current != State::None {
+                state.elapsed += dt
+            }
+            if current == State::Triggered {
+                state.triggered += dt
+            }
+            let value = state.value;
+            let mut send = |event| {
+                dispatch(
+                    &action.name,
+                    FInputActionInstance {
+                        event,
+                        value,
+                        elapsed: state.elapsed,
+                        triggered: state.triggered,
+                    },
+                )
+            };
+            if current == State::Triggered && previous == State::None {
+                count += send(ETriggerEvent::Started)
+                    .map_err(|e| format!("Start {}: {e}", action.name))?;
+            }
+            count += send(event).map_err(|e| format!("Evaluate {}: {e}", action.name))?;
+            if current == State::None {
+                state.elapsed = 0.
+            }
+            if current != State::Triggered {
+                state.triggered = 0.
+            }
+        }
+        Ok(count)
+    }
+}

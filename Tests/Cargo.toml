@@ -7,6 +7,7 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+enhanced-input = { path = "../Engine/Plugins/EnhancedInput/Source/EnhancedInput" }
 zen = { path = "../Engine/Source/Developer/Zen" }
 geometry-core = { path = "../Engine/Source/Runtime/GeometryCore" }
 oodle-data-compression = { path = "../Engine/Source/Runtime/OodleDataCompression" }

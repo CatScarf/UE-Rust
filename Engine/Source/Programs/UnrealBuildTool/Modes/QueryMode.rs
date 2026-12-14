@@ -211,8 +211,23 @@ fn invoke(path: &Path, method: &str, params: &[String]) -> crate::Outcome<()> {
     Ok(())
 }
 
-/// Dispatch an action sequence through one Blueprint's actual serialized binding table.
-fn input(path: &Path, sequence: &[String]) -> crate::Outcome<()> {
+/// Parse a finite scalar or comma-separated input vector.
+fn input_value(action: &str, raw: &str) -> crate::Outcome<[f64; 3]> {
+    let mut value = [0f64; 3];
+    for (i, s) in raw.split(',').enumerate() {
+        let n = s
+            .parse::<f64>()
+            .map_err(|e| format!("Input {action}: {e}"))?;
+        if !n.is_finite() || i >= 3 {
+            return Err(format!("Invalid action value {raw}"));
+        }
+        value[i] = n;
+    }
+    Ok(value)
+}
+
+/// Dispatch serialized delegates from action events or physical key changes.
+fn input(path: &Path, sequence: &[String], mapped: bool) -> crate::Outcome<()> {
     use enhanced_input::{FInputActionInstance, UEnhancedInputActionDelegateBinding};
     let bytes = std::fs::read(path).map_err(|e| format!("Read input package: {e}"))?;
     let package =
@@ -230,6 +245,54 @@ fn input(path: &Path, sequence: &[String]) -> crate::Outcome<()> {
         .map_err(|e| format!("Bind input: {e}"))?;
     let mut character = ue_engine::character::ACharacter::default();
     character.pawn.local_player = true;
+    if mapped {
+        let (file, keys) = sequence
+            .split_first()
+            .ok_or_else(|| "Missing mapping context".to_owned())?;
+        let (pairs, rest) = keys.as_chunks::<2>();
+        if !rest.is_empty() || pairs.is_empty() {
+            return Err("Expected KEY VALUE pairs".into());
+        }
+        let context = enhanced_input::UInputMappingContext::load(Path::new(file))
+            .map_err(|e| format!("Context {file}: {e}"))?;
+        eprintln!(
+            "{} mappings, {} actions",
+            context.mappings.len(),
+            context.actions.len()
+        );
+        let mut player = enhanced_input::UEnhancedPlayerInput::new(context);
+        for [key, raw] in pairs {
+            character.pawn.consume_movement_input_vector();
+            character.pawn.rotation_input = [0.; 3];
+            if !player.input_key(
+                key,
+                input_value(key, raw).map_err(|e| format!("Key {key}: {e}"))?,
+            ) {
+                return Err(format!("Unmapped key {key}"));
+            }
+            let count = player
+                .tick(0., &mut component, &mut character)
+                .map_err(|e| format!("Process {key}: {e}"))?;
+            eprintln!(
+                "{key}={raw} callbacks={count} movement={:?} rotation={:?} pressed_jump={}",
+                character.pawn.control_input_vector,
+                character.pawn.rotation_input,
+                character.pressed_jump
+            );
+        }
+        character.pawn.consume_movement_input_vector();
+        character.pawn.rotation_input = [0.; 3];
+        let count = player
+            .tick(0., &mut component, &mut character)
+            .map_err(|e| format!("Final frame: {e}"))?;
+        eprintln!(
+            "Next frame callbacks={count} movement={:?} rotation={:?} pressed_jump={}",
+            character.pawn.control_input_vector,
+            character.pawn.rotation_input,
+            character.pressed_jump
+        );
+        return Ok(());
+    }
     let (events, rest) = sequence.as_chunks::<3>();
     if !rest.is_empty() || events.is_empty() {
         return Err("Expected ACTION EVENT VALUE triples".into());
@@ -238,16 +301,7 @@ fn input(path: &Path, sequence: &[String]) -> crate::Outcome<()> {
         let event = trigger
             .parse()
             .map_err(|e| format!("Trigger for {action}: {e}"))?;
-        let mut value = [0f64; 3];
-        for (i, s) in raw.split(',').enumerate() {
-            let n = s
-                .parse::<f64>()
-                .map_err(|e| format!("Input {action}: {e}"))?;
-            if !n.is_finite() || i >= 3 {
-                return Err(format!("Invalid action value {raw}"));
-            }
-            value[i] = n;
-        }
+        let value = input_value(action, raw).map_err(|e| format!("Action: {e}"))?;
         let state = FInputActionInstance {
             event,
             value,
@@ -276,8 +330,8 @@ fn input(path: &Path, sequence: &[String]) -> crate::Outcome<()> {
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
-    if args.get(1).is_some_and(|s| s == "--input") {
-        return input(path, &args[2..])
+    if let Some(mode @ ("--input" | "--keys")) = args.get(1).map(String::as_str) {
+        return input(path, &args[2..], mode == "--keys")
             .map_err(|e| format!("Input package {}: {e}", path.display()));
     }
     if args.get(1).is_some_and(|s| s == "--invoke") {

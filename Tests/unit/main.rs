@@ -2,6 +2,7 @@ mod collision;
 mod compact_binary;
 mod compression;
 mod culling;
+mod enhanced_input;
 mod light;
 
 /// Cover native resolution budgets, aspect ratios and layered user preferences.
@@ -227,6 +228,7 @@ fn stacked_geometry() {
 
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
+    enhanced_input::run().map_err(|e| format!("Enhanced input: {e}"))?;
     let parse = |args: &str| {
         Mode::parse(
             &args

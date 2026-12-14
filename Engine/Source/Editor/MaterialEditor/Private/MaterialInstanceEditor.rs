@@ -14,6 +14,7 @@ pub enum MaterialAction {
     Exposure(i32),
     Roughness(i32),
     Metallic(i32),
+    Specular(i32),
     Meshes,
     Reset,
     Parameters(bool),
@@ -84,6 +85,11 @@ impl FMaterialInstanceEditor {
             MaterialAction::Roughness(delta) => {
                 if let Some(inputs) = &mut self.inputs {
                     inputs.roughness = (inputs.roughness + delta as f32 * 0.05).clamp(0., 1.);
+                }
+            }
+            MaterialAction::Specular(delta) => {
+                if let Some(inputs) = &mut self.inputs {
+                    inputs.specular = (inputs.specular + delta as f32 * 0.05).clamp(0., 1.);
                 }
             }
             MaterialAction::Metallic(delta) => {
@@ -235,6 +241,12 @@ impl FMaterialInstanceEditor {
                     format!("{:.3}", p.metallic),
                     MaterialAction::Metallic(-1),
                     MaterialAction::Metallic(1),
+                ),
+                (
+                    "Specular",
+                    format!("{:.3}", p.specular),
+                    MaterialAction::Specular(-1),
+                    MaterialAction::Specular(1),
                 ),
             ] {
                 ui.draw.text(x + 14, top + 17, title, 13, FG);

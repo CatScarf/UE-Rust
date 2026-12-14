@@ -1142,7 +1142,7 @@ impl SLevelEditor {
         self.filtered_expansion = Default::default();
     }
 
-    const BUFFERS: [(&str, ue_engine::ESceneTextureId); 4] = [
+    const BUFFERS: [(&str, ue_engine::ESceneTextureId); 5] = [
         (
             "r.BufferVisualizationTarget BaseColor",
             ue_engine::ESceneTextureId::BaseColor,
@@ -1150,6 +1150,10 @@ impl SLevelEditor {
         (
             "r.BufferVisualizationTarget Metallic",
             ue_engine::ESceneTextureId::Metallic,
+        ),
+        (
+            "r.BufferVisualizationTarget Specular",
+            ue_engine::ESceneTextureId::Specular,
         ),
         (
             "r.BufferVisualizationTarget Roughness",

@@ -11,10 +11,11 @@ impl SMaterialEditorViewport {
     /// Fit the preview below the tab and keep space for the adjustment controls.
     pub fn bounds(panel: Rect) -> Option<Rect> {
         let compact = panel.height() < 490;
+        let controls = 5 * 26;
         let height = if compact {
-            panel.height() - 276
+            panel.height() - 172 - controls
         } else {
-            (panel.height() - 363).min(275)
+            (panel.height() - 259 - controls).min(275)
         };
         let top = panel.min.y + if compact { 98 } else { 68 };
         if height < 90 || panel.width() < 230 {

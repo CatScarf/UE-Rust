@@ -240,10 +240,11 @@ pub struct FMaterialInputs {
     pub base_color: [f32; 3],
     pub roughness: f32,
     pub metallic: f32,
+    pub specular: f32,
 }
 
 impl FMaterialInputs {
-    /// Evaluate a directly connected opaque color, metallic and roughness source graph.
+    /// Evaluate a directly connected opaque color, metallic, specular and roughness source graph.
     pub fn evaluate(
         bytes: &[u8],
         package: &FPackage,
@@ -253,6 +254,7 @@ impl FMaterialInputs {
             base_color: [0.; 3],
             roughness: 0.5,
             metallic: 0.,
+            specular: 0.5,
         };
         let fields = Self::fields(bytes, package).map_err(|e| format!("Graph data failed: {e}"))?;
         Self::evaluate_fields(bytes, package, instances, fields, &mut output)
@@ -307,7 +309,7 @@ impl FMaterialInputs {
         let mut connected = false;
         for f in fields {
             let kind = f.name.as_str();
-            if !matches!(kind, "BaseColor" | "Roughness" | "Metallic") {
+            if !matches!(kind, "BaseColor" | "Roughness" | "Metallic" | "Specular") {
                 if f.types.get(1).is_some_and(|s| s.ends_with("MaterialInput")) {
                     return Err(format!("Unsupported graph input {kind}"));
                 }
@@ -334,6 +336,7 @@ impl FMaterialInputs {
                 }
                 ("Roughness", Value::Scalar(n)) => output.roughness = n,
                 ("Metallic", Value::Scalar(n)) => output.metallic = n,
+                ("Specular", Value::Scalar(n)) => output.specular = n,
                 _ => return Err(format!("Incompatible value at {kind}")),
             }
         }
@@ -427,11 +430,17 @@ impl FMaterialResource {
                 .map_err(|e| format!("Invalid sky emissive input: {e}"))?;
         let sky_terms = Self::sky_terms(bytes, package, link, true)
             .map_err(|e| format!("Invalid sky graph: {e}"))?;
-        fields.retain(|f| matches!(f.name.as_str(), "BaseColor" | "Roughness" | "Metallic"));
+        fields.retain(|f| {
+            matches!(
+                f.name.as_str(),
+                "BaseColor" | "Roughness" | "Metallic" | "Specular"
+            )
+        });
         let mut inputs = FMaterialInputs {
             base_color: [0.; 3],
             roughness: 0.5,
             metallic: 0.,
+            specular: 0.5,
         };
         FMaterialInputs::evaluate_fields(bytes, package, instances, fields, &mut inputs)
             .map_err(|e| format!("Sky surface failed: {e}"))?;
@@ -478,6 +487,7 @@ impl FMaterialResource {
                     base_color: [0.; 3],
                     roughness: program.roughness,
                     metallic: program.metallic,
+                    specular: program.specular,
                 };
                 Ok(Self {
                     inputs,

@@ -4,6 +4,7 @@ use ue_core::internationalization::FText;
 #[repr(u32)]
 pub enum ESceneTextureId {
     BaseColor = 5,
+    Specular = 6,
     Metallic = 7,
     #[default]
     WorldNormal = 8,
@@ -11,9 +12,10 @@ pub enum ESceneTextureId {
 }
 
 impl ESceneTextureId {
-    pub const CHANNELS: [Self; 4] = [
+    pub const CHANNELS: [Self; 5] = [
         Self::BaseColor,
         Self::Metallic,
+        Self::Specular,
         Self::Roughness,
         Self::WorldNormal,
     ];
@@ -22,6 +24,7 @@ impl ESceneTextureId {
     pub fn caption(self) -> &'static str {
         let (key, label) = match self {
             Self::BaseColor => ("BaseColorMat", "Base Color"),
+            Self::Specular => ("BaseSpecularMat", "Specular"),
             Self::Metallic => ("BaseMetallicMat", "Metallic"),
             Self::Roughness => ("BaseRoughnessMat", "Roughness"),
             Self::WorldNormal => ("BaseWorldNormalMat", "World Normal"),

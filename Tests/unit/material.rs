@@ -232,6 +232,7 @@ pub fn graph() {
         "Roughness",
         "Metallic",
         "ScalarMaterialInput",
+        "Specular",
     ];
     let empty = Table {
         count: 0,
@@ -492,7 +493,7 @@ pub fn graph() {
     base[36] = 1;
     base[40..44].copy_from_slice(&0.25f32.to_le_bytes());
     bytes.extend(tag(3, &[(4, 1), (5, 0)], &base));
-    for (field, reference) in [(43, 6), (44, 7)] {
+    for (field, reference) in [(43, 6), (44, 7), (46, 6)] {
         let mut pin = [0; 44];
         pin[0] = reference;
         bytes.extend(tag(field, &[(4, 1), (45, 0)], &pin));
@@ -514,6 +515,8 @@ pub fn graph() {
     };
     assert!(compiled.source().contains("properties.x=saturate(r1"));
     assert!(compiled.source().contains("properties.y=saturate(r3"));
+    assert!(compiled.source().contains("properties.z=saturate(r"));
+    assert!(multi.specular_output.is_some());
     variant.roughness_output = Some(3);
     assert!(variant.output_indices().is_none());
     variant.roughness_output = None;

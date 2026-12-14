@@ -33,7 +33,7 @@ fn material(path: &Path) -> crate::Outcome<()> {
     };
     let program = surface.program.as_deref();
     eprintln!(
-        "Roughness {} Metallic {} Sky terms {}",
+        "Roughness {} Metallic {} Specular {} Sky terms {}",
         binding(
             surface.inputs.roughness,
             program.and_then(|p| p.roughness_output)
@@ -41,6 +41,10 @@ fn material(path: &Path) -> crate::Outcome<()> {
         binding(
             surface.inputs.metallic,
             program.and_then(|p| p.metallic_output)
+        ),
+        binding(
+            surface.inputs.specular,
+            program.and_then(|p| p.specular_output)
         ),
         surface.sky_terms
     );

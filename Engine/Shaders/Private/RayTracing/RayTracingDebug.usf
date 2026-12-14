@@ -1,6 +1,6 @@
 #include "RayTracingCommon.ush"
 #include "../PostProcessSelectionOutline.usf"
-float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv,inout float2 properties,inout float3 materialNormal);
+float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv,inout float3 properties,inout float3 materialNormal);
 #include "../MaterialTemplate.ush"
 
 // Unpack a wrapped source pixel from the material texture rows.
@@ -114,7 +114,7 @@ float3x3 MaterialExpression(uint op,float4 code,uint textures,float3 position,fl
 #endif
 
 // Propagate position derivatives through material arithmetic before sampling textures.
-float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float2 properties,inout float3 materialNormal)
+float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float3 properties,inout float3 materialNormal)
 {
     uint3 header=(uint3)Scene[base].xyz;
 #ifdef COMPILED_MATERIAL
@@ -137,13 +137,15 @@ float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float
     uint metallic=header.y>>13;
     if(roughness!=0)properties.x=saturate(values[roughness-1][0].x);
     if(metallic!=0)properties.y=saturate(values[metallic-1][0].x);
+    uint specularIndex=((uint)Scene[base].w>>9)&127;
+    if(specularIndex!=0)properties.z=saturate(values[specularIndex-1][0].x);
     uint normalIndex=((uint)Scene[base].w>>1)&127;
     if(normalIndex!=0)materialNormal=values[normalIndex-1][0];
     return values[header.y&63][0];
 }
 
 // Evaluate a point sample without a projected pixel footprint.
-float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv,inout float2 properties,inout float3 materialNormal)
+float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv,inout float3 properties,inout float3 materialNormal)
 {
     return MaterialColorGrad(base,position,normal,0,0,float3x2(uv,0,0,0,0),properties,materialNormal);
 }
@@ -248,8 +250,8 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     {
         float2 relative=pixel-Scene[5].xy;
         if(all(abs(relative)<=Scene[5].zw))
-            return MaterialPreview(relative,Scene[5].zw,Scene[6],Scene[7],(uint)Scene[8].y);
-        first+=3;
+            return MaterialPreview(relative,Scene[5].zw,Scene[6],Scene[7],Scene[8].x,(uint)Scene[9].y);
+        first+=4;
     }
     if(Scene[4].y>1.5) first+=3;
     uint lightCount=(uint)Scene[first].x;
@@ -334,7 +336,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     float4 surface=Scene[hit+3];
     uint program=(uint)Scene[hit+4].y;
     uint channel=(uint)Scene[hit+4].z;
-    float2 properties=float2(surface.w,Scene[hit+4].x);
+    float3 properties=float3(surface.w,Scene[hit+4].x,material ? Scene[hit+4].w-1 : 0.5);
     if(program!=0 && (mode==2 || mode==3 || mode==12))
     {
         float distanceScale=parallel ? 1 : depth*dot(ray,Scene[3].xyz);
@@ -377,6 +379,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     {
         float3 buffer=normal*0.5+0.5;
         if(channel==5) buffer=albedo;
+        if(channel==6) buffer=LinearToDisplay(properties.zzz);
         if(channel==7) buffer=LinearToDisplay(properties.yyy);
         if(channel==11) buffer=LinearToDisplay(surface.www);
         return lerp(buffer,ink,outline);
@@ -388,6 +391,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         float3 base=material && mode==3 ? saturate(surface.rgb) : pow(saturate(albedo),2.2);
         float roughness=material && mode==3 ? surface.w : 1;
         float metallic=material && mode==3 ? saturate(properties.y) : 0;
+        float specular=material && mode==3 ? properties.z : 0.5;
         float3 color=0;
         if(hasSkyLight) color=base*(1-metallic)*SkyDiffuse(film-9,normal);
         else color=base*float3(0.16,0.19,0.23)*(0.75+0.25*normal.z);
@@ -397,7 +401,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
             float4 gathered=GatherIndirect(pixel,p,normal,depth,roughSpecular);
             if(hasSkyLight) color*=1-gathered.w;
             color+=base*(1-metallic)*gathered.rgb;
-            float3 f0=lerp(0.04,base,metallic);
+            float3 f0=MaterialF0(base,metallic,specular);
             color+=roughSpecular*EnvBRDFApprox(f0,roughness,dot(normal,-ray));
         }
         for(uint k=lights;k<first;k+=2)
@@ -426,7 +430,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
                     }
                 }
             }
-            color+=DirectSurface(normal,-ray,sun,base,roughness,metallic)*energy;
+            color+=DirectSurface(normal,-ray,sun,base,roughness,metallic,specular)*energy;
         }
         if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
         float3 display=FilmDisplay(film,color,pixel);
@@ -446,7 +450,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     float3 shaded=albedo*sqrt(ambient+float3(0.92,0.85,0.75)*saturate(dot(normal,light))*visibility);
     if(material && mode==3)
     {
-        float3 radiance=ShadeSurface(normal,-ray,light,saturate(surface.rgb),surface.w,saturate(properties.y),visibility);
+        float3 radiance=ShadeSurface(normal,-ray,light,saturate(surface.rgb),surface.w,saturate(properties.y),properties.z,visibility);
         shaded=LinearToDisplay(radiance*occlusion);
     }
     return lerp(shaded,ink,outline);
@@ -467,7 +471,7 @@ float3 TraceScene(float2 pixel,float2 sampleSize,out uint selected)
     if(Scene[4].y<1.5)return color;
     bool parallel=Scene[0].w<0;
     float focal=abs(Scene[0].w);
-    uint base=Scene[4].w>=2 ? 8:5;
+    uint base=Scene[4].w>=2 ? 9:5;
     float4 grid=Scene[base],axisX=Scene[base+1],axisY=Scene[base+2];
     float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/focal;
     float3 offset=Scene[1].xyz*delta.x+Scene[2].xyz*delta.y;

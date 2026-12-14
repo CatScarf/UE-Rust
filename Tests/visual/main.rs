@@ -1166,6 +1166,7 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         base_color: [1., 0., 0.],
         roughness: 0.25,
         metallic: 0.75,
+        specular: 0.5,
     });
     view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
     slate[4..8].fill(0);
@@ -1239,12 +1240,14 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
             color: 3,
             roughness_output: Some(4),
             metallic_output: Some(2),
+            specular_output: Some(4),
             ..Default::default()
         },
     ));
     for (channel, expected) in [
         (Channel::Roughness, 225),
         (Channel::Metallic, 137),
+        (Channel::Specular, 225),
         (Channel::BaseColor, 255),
     ] {
         view.buffer = channel;
@@ -1265,6 +1268,7 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
             Channel::BaseColor => [0u8, 0, 255],
             Channel::Roughness => [137; 3],
             Channel::Metallic => [225; 3],
+            Channel::Specular => [188; 3],
             Channel::WorldNormal => [128, 0, 128],
         };
         let frame = renderer
@@ -1414,6 +1418,7 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         base_color: [1., 0.55, 0.01],
         roughness: 0.8,
         metallic: 0.,
+        specular: 0.5,
     });
     let mut colors = Vec::new();
     for (bias, expand, blue) in [(0., 0., 0.), (0., 1., 0.), (0., 1., 0.6), (-3., 1., 0.6)] {
@@ -1545,12 +1550,31 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
     scene.lights[0].indirect_lighting_intensity = 0.;
     scene.lights[0].direction = [0., 0., 1.];
     scene.lights[0].atmosphere_sun_light = true;
+    let mut dielectric = Vec::new();
+    for specular in [0., 1.] {
+        view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
+            base_color: [0.; 3],
+            roughness: 0.7,
+            metallic: 0.,
+            specular,
+        });
+        let frame = renderer
+            .render(&view, &world, (w, h), &slate, true)
+            .map_err(|e| format!("Render dielectric reflection: {e}"))?
+            .ok_or("Missing dielectric capture")?;
+        dielectric.push(frame[center]);
+    }
+    assert!(
+        dielectric[1] > dielectric[0],
+        "Missing dielectric reflection: {dielectric:?}"
+    );
     let mut metals = Vec::new();
     for albedo in [0., 0.9] {
         view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
             base_color: [albedo; 3],
             roughness: 0.7,
             metallic: 1.,
+            specular: 0.5,
         });
         let frame = renderer
             .render(&view, &world, (w, h), &slate, true)
@@ -1566,6 +1590,7 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         base_color: [0.6; 3],
         roughness: 1.,
         metallic: 0.,
+        specular: 0.5,
     });
     let roof = world.spawn_box("Sky blocker", [0., -200., 95.], [3000., 3000., 10.]);
     let mut samples = Vec::new();

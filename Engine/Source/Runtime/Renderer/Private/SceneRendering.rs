@@ -124,7 +124,7 @@ impl FSceneRenderer {
             + sky_rows
             + 6
             + count * 5
-            + usize::from(preview.is_some()) * 3
+            + usize::from(preview.is_some()) * 4
             + 2 * lights.len();
         data.push(
             [
@@ -146,6 +146,7 @@ impl FSceneRenderer {
             );
             data.push(p.inputs.base_color, p.inputs.roughness);
             data.push(p.light.map(|v| v * p.exposure), p.inputs.metallic);
+            data.push([p.inputs.specular, 0., 0.], 0.);
         }
         if draw_grid {
             let offset = view.grid_transform;
@@ -322,7 +323,11 @@ impl FSceneRenderer {
                     0.
                 };
                 data.push(m.base_color, m.roughness);
-                data.push([m.metallic, address, view.buffer as u32 as f32], 1.);
+                // Reserve zero for missing surfaces and bias the saturated reflectance control.
+                data.push(
+                    [m.metallic, address, view.buffer as u32 as f32],
+                    1. + m.specular.clamp(0., 1.),
+                );
             } else {
                 data.push([0.; 3], 0.);
                 data.push([0., 0., view.buffer as u32 as f32], 0.);
@@ -346,7 +351,9 @@ impl FSceneRenderer {
                 [count as f32, outputs as f32, (start + 1 + count) as f32],
                 (u32::from(compiled)
                     | (program.normal_output.map_or(0, |r| r as u32 + 1) << 1)
-                    | (u32::from(program.world_space_normal) << 8)) as f32,
+                    | (u32::from(program.world_space_normal) << 8)
+                    | (program.specular_output.map_or(0, |r| r as u32 + 1) << 9))
+                    as f32,
             );
             for &[a, b, c, d] in program.instructions.iter().chain(&program.textures) {
                 data.push([a, b, c], d);

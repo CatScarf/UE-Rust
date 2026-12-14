@@ -19,9 +19,11 @@ pub struct FMaterialProgram {
     pub textures: Vec<[f32; 4]>,
     pub roughness: f32,
     pub metallic: f32,
+    pub specular: f32,
     pub color: Register,
     pub roughness_output: Option<Register>,
     pub metallic_output: Option<Register>,
+    pub specular_output: Option<Register>,
     pub normal_output: Option<Register>,
     pub world_space_normal: bool,
 }
@@ -33,6 +35,7 @@ pub struct FMaterialShader {
     color: usize,
     roughness: Option<Register>,
     metallic: Option<Register>,
+    specular: Option<Register>,
     normal: Option<Register>,
 }
 
@@ -74,6 +77,7 @@ impl FMaterialShader {
             color: program.color,
             roughness: program.roughness_output,
             metallic: program.metallic_output,
+            specular: program.specular_output,
             normal: program.normal_output,
         })
     }
@@ -81,7 +85,7 @@ impl FMaterialShader {
     /// Emit named HLSL expressions so DXC can eliminate unused channels and derivatives.
     pub fn source(&self) -> String {
         let mut code = String::from(
-            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float2 properties,inout float3 materialNormal)\n{\n    float3x3 zero=0;\n",
+            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float3 properties,inout float3 materialNormal)\n{\n    float3x3 zero=0;\n",
         );
         for (i, &(op, inputs)) in self.expressions.iter().enumerate() {
             let mut args = String::new();
@@ -100,7 +104,11 @@ impl FMaterialShader {
             };
             code.push_str(&format!("    float3x3 r{i}=MaterialExpression({op},{params},textures,position,normal,dx,dy,coords{args});\n"));
         }
-        for (channel, output) in [("x", self.roughness), ("y", self.metallic)] {
+        for (channel, output) in [
+            ("x", self.roughness),
+            ("y", self.metallic),
+            ("z", self.specular),
+        ] {
             if let Some(register) = output {
                 code.push_str(&format!(
                     "    properties.{channel}=saturate(r{register}[0].x);\n"
@@ -124,6 +132,7 @@ impl FMaterialProgram {
             || [
                 self.roughness_output,
                 self.metallic_output,
+                self.specular_output,
                 self.normal_output,
             ]
             .into_iter()
@@ -209,6 +218,7 @@ impl<'a> FMaterialCompiler<'a> {
         let mut compiler = Self {
             program: FMaterialProgram {
                 roughness: 0.5,
+                specular: 0.5,
                 ..Default::default()
             },
             instances,
@@ -226,7 +236,7 @@ impl<'a> FMaterialCompiler<'a> {
         let mut color = None;
         for field in fields {
             let key = field.name.as_str();
-            if !matches!(key, "BaseColor" | "Roughness" | "Metallic") {
+            if !matches!(key, "BaseColor" | "Roughness" | "Metallic" | "Specular") {
                 if field
                     .types
                     .get(1)
@@ -300,6 +310,8 @@ impl<'a> FMaterialCompiler<'a> {
             match (key, row[0] == 0.) {
                 ("Roughness", true) => compiler.program.roughness = row[1],
                 ("Roughness", false) => compiler.program.roughness_output = Some(register),
+                ("Specular", true) => compiler.program.specular = row[1],
+                ("Specular", false) => compiler.program.specular_output = Some(register),
                 (_, true) => compiler.program.metallic = row[1],
                 (_, false) => compiler.program.metallic_output = Some(register),
             }
@@ -315,7 +327,6 @@ impl<'a> FMaterialCompiler<'a> {
         let expected: &[f32] = match key {
             "Normal" => &[0., 0., 1.],
             "Tangent" => &[1., 0., 0.],
-            "Specular" => &[0.5],
             "EmissiveColor" => &[0.; 4],
             "SubsurfaceColor" => &[1., 1., 1., 0.],
             "Opacity" | "OpacityMask" | "ClearCoat" | "AmbientOcclusion" | "Refraction" => &[1.],
@@ -359,6 +370,7 @@ impl<'a> FMaterialCompiler<'a> {
         for r in [
             self.program.roughness_output,
             self.program.metallic_output,
+            self.program.specular_output,
             self.program.normal_output,
         ]
         .into_iter()
@@ -404,6 +416,7 @@ impl<'a> FMaterialCompiler<'a> {
         self.program.color = registers[self.program.color];
         self.program.roughness_output = self.program.roughness_output.map(|r| registers[r]);
         self.program.metallic_output = self.program.metallic_output.map(|r| registers[r]);
+        self.program.specular_output = self.program.specular_output.map(|r| registers[r]);
         Ok(self.program)
     }
 

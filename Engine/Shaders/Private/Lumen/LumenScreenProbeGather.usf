@@ -56,7 +56,7 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
     if(Scene[hit+4].w==0)return 0;
     uint program=(uint)Scene[hit+4].y;
     float3 base=Scene[hit+3].rgb;
-    float2 properties=float2(Scene[hit+3].w,Scene[hit+4].x);
+    float3 properties=float3(Scene[hit+3].w,Scene[hit+4].x,Scene[hit+4].w-1);
     bool mappedNormal=program!=0 && ((uint)Scene[program].w&254)!=0;
     if(mappedNormal)
     {
@@ -129,7 +129,7 @@ float3 ProbeSky(uint header,float3 ray)
 [numthreads(8,8,1)]
 void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
 {
-    uint header=5+(Scene[4].w>=2?3:0)+(Scene[4].y>1.5?3:0);
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
     uint first=lights+(uint)Scene[header].x*2;
     uint end=first+5*(uint)Scene[4].x;
@@ -146,7 +146,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
         uint program=hit!=0 ? (uint)Scene[hit+4].y : 0;
         if(program!=0 && (((uint)Scene[program].y&8128)!=0 || ((uint)Scene[program].w&254)!=0))
         {
-            float2 properties=float2(ProbeRoughness,Scene[hit+4].x);
+            float3 properties=float3(ProbeRoughness,Scene[hit+4].x,Scene[hit+4].w-1);
             float3 mapped=0;
             MaterialColor(program,ProbePosition,ProbeNormal,uv,properties,mapped);
             ProbeRoughness=properties.x;

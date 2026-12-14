@@ -964,6 +964,12 @@ impl LevelLayout {
         if seen.contains(&false) {
             return Err("Missing a supported level editor panel".into());
         }
+        for (stack, path) in layout.tabs.stacks.iter_mut().zip(Self::WELLS) {
+            stack.set_hidden(
+                tree.hide_tab_well(path)
+                    .map_err(|e| format!("Restore panel header {path:?}: {e}"))?,
+            );
+        }
         Ok(layout)
     }
 
@@ -984,7 +990,9 @@ impl LevelLayout {
         )
         .map_err(|e| format!("Save viewport tab: {e}"))?;
         let mut order = Vec::new();
-        for stack in &self.tabs.stacks {
+        for (stack, path) in self.tabs.stacks.iter().zip(Self::WELLS) {
+            tree.set_hide_tab_well(path, stack.hidden())
+                .map_err(|e| format!("Persist panel header {path:?}: {e}"))?;
             let mut entries = Vec::new();
             for &(tab, open) in stack.entries() {
                 let index = Self::PANELS
@@ -1067,8 +1075,17 @@ impl LevelLayout {
             }
         }
         for (i, &r) in g.wells.iter().enumerate() {
-            if self.tabs.active(i).is_some() {
-                self.tabs.stacks[i].paint(ui, r, Action::Tab, Action::Close);
+            if let Some(panel) = self.tabs.active(i) {
+                let stack = &self.tabs.stacks[i];
+                if stack.hidden() {
+                    slate::SDockingTabStack::<Panel>::paint_unhide(
+                        ui,
+                        r,
+                        Action::HidePanelTabs(panel, false),
+                    );
+                } else {
+                    stack.paint(ui, r, Action::Tab, Action::Close);
+                }
             }
         }
         for (i, s) in g.handles.iter().enumerate() {
@@ -1183,6 +1200,17 @@ impl SLevelEditor {
             .enumerate()
             .find(|(i, _)| self.layout.tabs.active(*i) == Some(tab))
             .map(|(_, r)| r)
+    }
+
+    /// Resolve the foreground body independently of the tab strip for input and preview rendering.
+    pub fn panel_content(&self, w: i32, h: i32, tab: Panel) -> Option<Rect> {
+        let area = self.panel(w, h, tab)?;
+        self.layout
+            .tabs
+            .stacks
+            .iter()
+            .find(|s| s.foreground() == Some(tab))
+            .map(|s| s.content(area))
     }
 
     /// Capture a tab press or remember the grab offset and pre-drag coefficients.

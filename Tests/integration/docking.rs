@@ -28,6 +28,18 @@ pub fn run() -> Result<(), String> {
     multiple_selection();
     scroll_tree().map_err(|e| format!("Outliner scroll failed: {e}"))?;
     let mut e = SLevelEditor::new("Headless".into());
+    let outliner = Panel::Outliner;
+    let well = e
+        .panel(1920, 1080, outliner)
+        .ok_or("Missing Outliner well")?;
+    let body = e
+        .panel_content(1920, 1080, outliner)
+        .ok_or("Missing Outliner body")?;
+    assert!(body.min.y > well.min.y);
+    e.execute(Action::HidePanelTabs(outliner, true));
+    assert_eq!(e.panel_content(1920, 1080, outliner), Some(well));
+    e.execute(Action::HidePanelTabs(outliner, false));
+    assert_eq!(e.panel_content(1920, 1080, outliner), Some(body));
     let search = hit(&e, Point { x: 1550, y: 147 }).map_err(|e| format!("Outliner search: {e}"))?;
     assert!(search == Action::OutlinerSearch);
     e.execute(search);

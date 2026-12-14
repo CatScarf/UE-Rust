@@ -796,7 +796,7 @@ impl EditorWindow {
                     self.editor.zoom(&view, Some(self.pointer), n);
                 } else if let Some(r) =
                     self.editor
-                        .panel(bounds.width(), bounds.height(), Panel::Content)
+                        .panel_content(bounds.width(), bounds.height(), Panel::Content)
                     && r.contains(self.pointer)
                 {
                     self.editor

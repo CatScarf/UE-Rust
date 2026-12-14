@@ -73,7 +73,7 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
     for (w, h) in [(960, 540), (1920, 1080)] {
         let frame = editor.paint(w, h, ue_core::FIntPoint { x: 0, y: 0 });
         let panel = editor
-            .panel(w, h, level_editor::Panel::Details)
+            .panel_content(w, h, level_editor::Panel::Details)
             .ok_or("Missing Details panel")?;
         let clip = frame
             .draw
@@ -86,7 +86,7 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
                 (*font == slate_core::font::FSlateFontInfo::HINT).then_some(clip)
             })
             .ok_or("Missing selection tip")?;
-        assert_eq!(clip.min.y, panel.min.y + 25 + 4 + 24);
+        assert_eq!(clip.min.y, panel.min.y + 4 + 24);
         assert!((clip.min.x + clip.max.x - panel.min.x - panel.max.x - 10).abs() <= 1);
         assert!(clip.max.x <= panel.max.x);
     }

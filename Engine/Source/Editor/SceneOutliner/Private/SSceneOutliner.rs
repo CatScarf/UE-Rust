@@ -185,7 +185,6 @@ impl SSceneOutliner<'_> {
         let bands = SVerticalBox::on_arrange_children(
             r,
             &[
-                Slot::auto(0, 24),
                 filters,
                 columns,
                 Slot::auto(0, row_height),
@@ -194,7 +193,7 @@ impl SSceneOutliner<'_> {
             ],
         );
 
-        let mut body = bands[4];
+        let mut body = bands[3];
         body.max.y = body.max.y.min(r.max.y).max(body.min.y);
         let mut offset = self.scroll.offset;
         let count = if self.collapsed { 0 } else { rows.len() };
@@ -216,7 +215,7 @@ impl SSceneOutliner<'_> {
             }
         }
         let mut tree = body;
-        tree.min.y = bands[3].min.y;
+        tree.min.y = bands[2].min.y;
         let bar = slate::SScrollBar::vertical(tree, (1 + count as i32) * row_height, offset);
         (bands, bar)
     }
@@ -244,10 +243,10 @@ impl SSceneOutliner<'_> {
         let rows = self.rows();
         let compact = self.world.partition.is_some();
         let (bands, bar) = self.arrange(r, &rows, ui.transform);
-        let row_height = bands[3].height();
+        let row_height = bands[2].height();
 
-        let header = bands[2].min.y;
-        let start_y = bands[4].min.y;
+        let header = bands[1].min.y;
+        let start_y = bands[3].min.y;
         ui.draw.set_clip(r);
         ui.draw.fill(r, PANEL);
         let extra = compact && r.width() > 210;
@@ -268,7 +267,7 @@ impl SSceneOutliner<'_> {
             add.padding.left = 4;
             slots.extend([add, settings.slot()]);
         }
-        let controls = SHorizontalBox::on_arrange_children(bands[1], &slots);
+        let controls = SHorizontalBox::on_arrange_children(bands[0], &slots);
         filter.paint(ui, controls[0], Some(actions.filter), self.drawable_only);
         if extra {
             folder.paint(
@@ -289,7 +288,7 @@ impl SSceneOutliner<'_> {
             .fill(Rect::new(x, header, right, start_y - row_height), HEADER);
         let count = if extra { 3 } else { 1 };
         let gutters =
-            SHorizontalBox::on_arrange_children(bands[2], &[Slot::auto(24, 24); 3][..count]);
+            SHorizontalBox::on_arrange_children(bands[1], &[Slot::auto(24, 24); 3][..count]);
         let pad = gutters[count - 1].max.x - x;
         let center = |cell: Rect| cell.min.x + cell.width() / 2;
         let icons = [
@@ -315,13 +314,13 @@ impl SSceneOutliner<'_> {
         if bar.range > 0 {
             ui.draw.fill(bar.track, Style::RECESSED);
             ui.draw.fill(
-                Rect::new(right, header, right + 1, bands[2].max.y),
+                Rect::new(right, header, right + 1, bands[1].max.y),
                 Style::RECESSED,
             );
         }
         let left = (x + pad).min(right);
         let row = slate::SHeaderRow::arrange(
-            Rect::new(left, header, right, bands[2].max.y),
+            Rect::new(left, header, right, bands[1].max.y),
             self.label_share,
         );
         let divider = row.columns.first.max.x;
@@ -346,7 +345,7 @@ impl SSceneOutliner<'_> {
                 right,
             ),
         ] {
-            let bounds = Rect::new(edge, header, end, bands[2].max.y);
+            let bounds = Rect::new(edge, header, end, bands[1].max.y);
             ui.hit(bounds, action);
             if bounds.contains(ui.pointer) {
                 ui.draw.fill(bounds, slate_core::style::FStyleColors::HOVER);
@@ -372,7 +371,7 @@ impl SSceneOutliner<'_> {
             }
         }
         ui.draw.fill(
-            Rect::new(left - 1, header, left, bands[2].max.y),
+            Rect::new(left - 1, header, left, bands[1].max.y),
             slate::RECESSED,
         );
         row.paint_handle(ui, actions.resize);
@@ -621,10 +620,10 @@ impl SSceneOutliner<'_> {
             .replace("{1}", &total.to_string())
         };
         if compact {
-            ui.draw.fill(bands[5], HEADER);
+            ui.draw.fill(bands[4], HEADER);
         }
         ui.label(
-            FMargin::symmetric(14, 0).inset(bands[5]),
+            FMargin::symmetric(14, 0).inset(bands[4]),
             &caption,
             slate_core::font::FSlateFontInfo::NORMAL,
             if compact { FG } else { MUTED },

@@ -65,7 +65,10 @@ pub fn run() -> Result<(), String> {
             })
             .collect::<Vec<_>>()
     };
-    e.scroll_content(bounds, Point { x: 400, y: 900 }, 1);
+    let content = e
+        .panel_content(1920, 1080, Panel::Content)
+        .ok_or("Missing browser content")?;
+    e.scroll_content(content, Point { x: 400, y: 900 }, 1);
     assert_eq!(tiles(&e), [8, 9, 10, 11]);
     click(&mut e, 90, 936).map_err(|e| format!("Art folder: {e}"))?;
     assert_eq!(tiles(&e), [1, 2, 3, 4]);
@@ -89,7 +92,7 @@ pub fn run() -> Result<(), String> {
     click(&mut e, 21, 936).map_err(|e| format!("Collapse Art: {e}"))?;
     click(&mut e, 86, 959).map_err(|e| format!("Artistic: {e}"))?;
     assert_eq!(tiles(&e), [0]);
-    e.scroll_content(bounds, Point { x: 60, y: 960 }, 80);
+    e.scroll_content(content, Point { x: 60, y: 960 }, 80);
     click(&mut e, 80, 1029).map_err(|e| format!("Last path: {e}"))?;
     assert_eq!(tiles(&e), [11]);
     click(&mut e, 80, bounds.min.y + 80).map_err(|e| format!("Focus path filter: {e}"))?;

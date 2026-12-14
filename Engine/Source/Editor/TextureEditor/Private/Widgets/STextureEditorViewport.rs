@@ -27,7 +27,7 @@ impl STextureEditorViewport {
         ui.draw.set_clip(rect);
         ui.draw.fill(rect, slate::PANEL);
         let x = rect.min.x + 12;
-        let y = rect.min.y + 40;
+        let y = rect.min.y + 15;
         ui.draw.text(x, y + 14, &self.name, 15, slate::FG);
         let (w, h) = (self.image.width as i32, self.image.height as i32);
         ui.draw.text(

@@ -1277,17 +1277,18 @@ impl SLevelEditor {
             let close = self
                 .context_panel
                 .map_or(Action::ViewportTab(false), Action::Close);
-            let mut entries = Vec::new();
-            let heading = if self.context_panel.is_none() {
-                entries.push(entry(
-                    "CollapseTabWell",
-                    "Hide Tabs",
-                    Some(Action::HideViewportTabs(true)),
-                ));
-                label("TabOptionsHeading", "Options")
-            } else {
-                ""
+            let hide = match self.context_panel {
+                None => Some(Action::HideViewportTabs(true)),
+                Some(tab) => self
+                    .layout
+                    .tabs
+                    .stacks
+                    .iter()
+                    .any(|s| s.foreground() == Some(tab) && s.can_hide())
+                    .then_some(Action::HidePanelTabs(tab, true)),
             };
+            let mut entries = vec![entry("CollapseTabWell", "Hide Tabs", hide)];
+            let heading = label("TabOptionsHeading", "Options");
             // Directional close commands apply to document and major tabs only.
             entries.extend([
                 entry("CloseTab", "Close", Some(close)),

@@ -401,6 +401,7 @@ fn scale_preference() -> Result<(), String> {
             editor.execute(menu.at(hide.min).ok_or("Inactive Hide Tabs")?);
             assert_eq!(editor.view(1280, 720).rect, before);
             let side = panel(&editor, Panel::Outliner).ok_or("Missing native outliner")?;
+            editor.execute(Action::HidePanelTabs(Panel::Outliner, true));
             let at = Point {
                 x: side.min.x - 2,
                 y: side.min.y + 30,
@@ -430,6 +431,18 @@ fn scale_preference() -> Result<(), String> {
                 .restore_layout(&defaults, &saved)
                 .map_err(|e| format!("Restore saved layout: {e}"))?;
             assert_eq!(panel(&reopened, Panel::Content), Some(moved));
+            let reveal = Action::HidePanelTabs(Panel::Outliner, false);
+            let window = reopened.paint(1280, 720, bounds.min);
+            let button = window
+                .anchor(reveal)
+                .ok_or("Missing persisted Outliner reveal")?;
+            reopened.execute(window.at(button.min).ok_or("Inactive Outliner reveal")?);
+            assert!(
+                reopened
+                    .paint(1280, 720, bounds.min)
+                    .anchor(Action::Tab(Panel::Outliner))
+                    .is_some()
+            );
             assert!(panel(&reopened, Panel::Details).is_none());
             reopened.execute(Action::Close(Panel::Content));
             assert_eq!(panel(&reopened, Panel::Details), Some(moved));

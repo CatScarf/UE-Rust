@@ -33,26 +33,26 @@ impl SContentBrowser {
         ui.draw.fill(r, slate::PANEL);
 
         ui.button(
-            Rect::new(left + 14, y + 35, left + 96, y + 60),
+            Rect::new(left + 14, y + 10, left + 96, y + 35),
             "+   Add",
             add,
             false,
         );
         ui.draw
-            .text(left + 120, y + 53, "Content    /    Basic Shapes", 14, FG);
+            .text(left + 120, y + 28, "Content    /    Basic Shapes", 14, FG);
         ui.draw.fill(
-            Rect::new(left + 10, y + 67, left + 216, r.max.y - 4),
+            Rect::new(left + 10, y + 42, left + 216, r.max.y - 4),
             slate::RECESSED,
         );
-        ui.icon(left + 25, y + 84, slate::Icon::Folder, FG);
-        ui.draw.text(left + 43, y + 89, "Content", 14, FG);
+        ui.icon(left + 25, y + 59, slate::Icon::Folder, FG);
+        ui.draw.text(left + 43, y + 64, "Content", 14, FG);
         ui.draw
-            .fill(Rect::new(left + 11, y + 98, left + 215, y + 121), ACCENT);
+            .fill(Rect::new(left + 11, y + 73, left + 215, y + 96), ACCENT);
         ui.draw
-            .text(left + 43, y + 115, "Basic Shapes", 14, 0xffffff);
+            .text(left + 43, y + 90, "Basic Shapes", 14, 0xffffff);
         for (i, name) in ["Cube", "Column", "Platform"].into_iter().enumerate() {
             let x = left + 233 + i as i32 * 121;
-            let top = y + 68;
+            let top = y + 43;
             let tile = Rect::new(x, top, x + 111, (top + 135).min(r.max.y - 2));
             ui.hit(tile, spawn(i));
             ui.draw.fill(
@@ -77,7 +77,7 @@ impl SContentBrowser {
                 .fill(Rect::new(x + 3, top + h, x + 108, top + h + 2), 0x4ec4bd);
             ui.draw.text(x + 8, top + h + 20, name, 14, FG);
         }
-        if r.height() > 230 {
+        if r.height() > 205 {
             ui.draw.text(left + 235, r.max.y - 11, "3 items", 13, MUTED);
         }
         ui.draw.set_clip(ui.draw.bounds);
@@ -111,7 +111,7 @@ impl SContentBrowser {
         if p.x < r.min.x + 215 {
             return BrowserWheel::Tree(PathAction::Scroll(
                 delta,
-                ((r.height() - 149) / 23).max(1) as usize,
+                ((r.height() - 124) / 23).max(1) as usize,
             ));
         }
         let capacity = Self::capacity(r);
@@ -125,7 +125,7 @@ impl SContentBrowser {
 
     /// Count complete rows and columns with a fallback to one clipped tile.
     fn capacity(r: Rect) -> usize {
-        ((r.width() - 225) / 147).max(1) as usize * ((r.height() - 61) / 163).max(1) as usize
+        ((r.width() - 225) / 147).max(1) as usize * ((r.height() - 36) / 163).max(1) as usize
     }
 
     /// Resolve a synchronized asset against the current tile capacity after docking or resizing.
@@ -157,12 +157,12 @@ impl SContentBrowser {
             ui.draw.fill(r, slate::PANEL);
 
             ui.draw.fill(
-                Rect::new(left + 10, y + 67, left + 216, r.max.y - 4),
+                Rect::new(left + 10, y + 42, left + 216, r.max.y - 4),
                 slate::RECESSED,
             );
 
             let cols = ((end - left - 230) / 147).max(1) as usize;
-            let rows = ((r.height() - 61) / 163).max(1) as usize;
+            let rows = ((r.height() - 36) / 163).max(1) as usize;
             let count = Self::capacity(r);
             let pages = view.filtered.len().div_ceil(count).max(1);
             let index = view.page.min(pages - 1);
@@ -170,7 +170,7 @@ impl SContentBrowser {
             let stop = (start + count).min(view.filtered.len());
             if index > 0 {
                 ui.button(
-                    Rect::new(end - 156, y + 34, end - 124, y + 60),
+                    Rect::new(end - 156, y + 9, end - 124, y + 35),
                     "◀",
                     page(index - 1),
                     false,
@@ -178,7 +178,7 @@ impl SContentBrowser {
             }
             if index + 1 < pages {
                 ui.button(
-                    Rect::new(end - 40, y + 34, end - 8, y + 60),
+                    Rect::new(end - 40, y + 9, end - 8, y + 35),
                     "▶",
                     page(index + 1),
                     false,
@@ -186,7 +186,7 @@ impl SContentBrowser {
             }
             ui.draw.text(
                 end - 115,
-                y + 52,
+                y + 27,
                 format!("{} / {pages}", index + 1),
                 14,
                 FG,
@@ -198,30 +198,27 @@ impl SContentBrowser {
                 } else {
                     field - 5
                 };
-                view.paths.trail(
-                    ui,
-                    Rect::new(left + 12, y + 34, trail_end, y + 60),
-                    navigate,
-                );
+                view.paths
+                    .trail(ui, Rect::new(left + 12, y + 9, trail_end, y + 35), navigate);
                 if field - left >= 340 {
                     ui.draw
-                        .text(field - 119, y + 52, view.count_text(), 13, MUTED);
+                        .text(field - 119, y + 27, view.count_text(), 13, MUTED);
                 }
             }
             let box_left = if field > left + 110 { field } else { left + 12 };
             view.search.paint(
                 ui,
-                Rect::new(box_left, y + 34, end - 164, y + 60),
+                Rect::new(box_left, y + 9, end - 164, y + 35),
                 &view.paths.asset_hint(),
                 search[0],
                 search[1],
             );
             if view.filtered.is_empty() {
-                ui.draw.text(left + 234, y + 94, "No matches", 14, MUTED);
+                ui.draw.text(left + 234, y + 69, "No matches", 14, MUTED);
             }
             for (n, &i) in view.filtered[start..stop].iter().enumerate() {
                 let x = left + 232 + (n % cols) as i32 * 147;
-                let top = y + 68 + (n / cols) as i32 * 163;
+                let top = y + 43 + (n / cols) as i32 * 163;
                 let tile = Rect::new(x, top, x + 137, (top + 153).min(r.max.y - 3));
                 self.asset_tile(
                     ui,
@@ -231,7 +228,7 @@ impl SContentBrowser {
                     view.selected == Some(i),
                 );
             }
-            if r.height() >= rows as i32 * 163 + 86
+            if r.height() >= rows as i32 * 163 + 61
                 && let Some(a) = view.selected.and_then(|i| view.assets.get(i))
             {
                 ui.draw
@@ -240,31 +237,31 @@ impl SContentBrowser {
         }
         if !view.shapes {
             ui.button(
-                Rect::new(left + 11, y + 98, left + 215, y + 121),
+                Rect::new(left + 11, y + 73, left + 215, y + 96),
                 "     Basic Shapes",
                 shapes(true),
                 false,
             );
         }
         ui.tool(
-            Rect::new(left + 11, y + 122, left + 215, y + 145),
+            Rect::new(left + 11, y + 97, left + 215, y + 120),
             slate::Icon::Folder,
             view.project,
             shapes(false),
             !view.shapes && view.paths.prefix().is_empty(),
             false,
         );
-        ui.icon(left + 25, y + 109, slate::Icon::Box, FG);
+        ui.icon(left + 25, y + 84, slate::Icon::Box, FG);
         view.paths.search.paint(
             ui,
-            Rect::new(left + 12, y + 69, left + 214, y + 95),
+            Rect::new(left + 12, y + 44, left + 214, y + 70),
             slate_core::FText::localized("ContentBrowser", "SearchPathsHint", "Search Paths"),
             navigate(PathAction::Search),
             navigate(PathAction::ClearSearch),
         );
         view.paths.paint(
             ui,
-            Rect::new(left + 13, y + 145, left + 215, r.max.y - 4),
+            Rect::new(left + 13, y + 120, left + 215, r.max.y - 4),
             navigate,
         );
         ui.draw.set_clip(ui.draw.bounds);

@@ -63,7 +63,7 @@ impl FMaterialInstanceEditor {
 
     /// Return a D3D12 preview only for graphs with supported surface inputs.
     pub fn scene(&self, panel: Rect) -> Option<ue_engine::FMaterialPreview> {
-        if self.parameters && panel.height() < 490 {
+        if self.parameters && panel.height() < 465 {
             return None;
         }
         self.viewport.scene(panel, self.inputs?)
@@ -137,10 +137,10 @@ impl FMaterialInstanceEditor {
             .first()
             .and_then(|s| s.rsplit('/').next())
             .unwrap_or("Material");
-        ui.icon(x + 21, y + 49, Icon::Light, 0x87d0a1);
-        ui.draw.text(x + 39, y + 55, label, 16, 0xefefef);
-        let mut top = y + 68;
-        let compact = panel.height() < 490;
+        ui.icon(x + 21, y + 24, Icon::Light, 0x87d0a1);
+        ui.draw.text(x + 39, y + 30, label, 16, 0xefefef);
+        let mut top = y + 43;
+        let compact = panel.height() < 465;
         if compact && self.inputs.is_some() && SMaterialEditorViewport::bounds(panel).is_some() {
             let center = (x + right) / 2;
             ui.button(

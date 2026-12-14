@@ -4,7 +4,8 @@ use ue_engine::material_input::{FMaterialGraph, FMaterialInputs};
 
 /// Adjust the preview, change its dock dimensions and restore the source values.
 pub fn run() -> Result<(), String> {
-    let panel = Rect::new(100, 200, 555, 765);
+    let stack = slate::SDockingTabStack::new(level_editor::Panel::Details);
+    let panel = stack.content(Rect::new(100, 200, 555, 765));
     let inputs = FMaterialInputs {
         base_color: [0.2, 0.4, 0.6],
         roughness: 0.4,
@@ -22,7 +23,7 @@ pub fn run() -> Result<(), String> {
     };
     let mut editor = FMaterialInstanceEditor::new(graph);
     assert!(editor.scene(Rect::new(0, 0, 90, 110)).is_none());
-    let compact = Rect::new(0, 0, 252, 400);
+    let compact = stack.content(Rect::new(0, 0, 252, 400));
     let fitted = editor.scene(compact).ok_or("Compact preview missing")?;
     assert_eq!(fitted.rect, Rect::new(9, 98, 243, 196));
     editor.execute(MaterialAction::Parameters(true));

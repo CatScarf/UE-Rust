@@ -211,7 +211,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                 .push((key, title, expanded.then_some(height)));
         };
         if let Some(asset) = self.asset {
-            layout.heading = 72;
+            layout.heading = 47;
             layout.path = self.path_lines(&asset.package_name, width);
             add(
                 Category::Package,
@@ -240,7 +240,7 @@ impl<A: Copy> SDetailsView<'_, A> {
         } else if let Some((index, _)) = self.actor
             && let Some(p) = self.partition
         {
-            layout.heading = Self::TAB_HEIGHT + 2 * 22;
+            layout.heading = 2 * 22;
             add(
                 Category::WorldTransform,
                 FText::localized("ActorDetails", "TransformCommonCategory", "Transform").into(),
@@ -304,7 +304,7 @@ impl<A: Copy> SDetailsView<'_, A> {
             }
             layout.filter(self.search.text());
         } else if self.actor.is_some() {
-            layout.heading = 71;
+            layout.heading = 46;
             add(Category::Root, "Root".into(), 36);
             add(Category::Transform, "Transform".into(), 119);
             add(Category::Rendering, "Rendering".into(), 33);
@@ -313,8 +313,7 @@ impl<A: Copy> SDetailsView<'_, A> {
     }
 
     /// Place the name area before the filter and the scrollable category list.
-    fn actor_row(&self, mut r: Rect) -> Rect {
-        r.min.y = (r.min.y + Self::TAB_HEIGHT).min(r.max.y);
+    fn actor_row(&self, r: Rect) -> Rect {
         name_area::SDetailNameArea::bounds(r, self.name_area_padding)
     }
 
@@ -334,26 +333,17 @@ impl<A: Copy> SDetailsView<'_, A> {
         Some(slot.arrange(Rect::new(r.min.x, top, r.max.x, top + 2 * 6 + 26)))
     }
 
-    /// Resolve a fixed tab strip and a scrollable list of category rows.
+    /// Separate the fixed search area from the scrollable category list.
     fn arrange(&self, mut r: Rect) -> (FDetailLayout, slate::SScrollBar) {
         if let Some(search) = self.filter_rect(r) {
-            r.min.y = (search.max.y + 6 - Self::TAB_HEIGHT).min(r.max.y);
+            r.min.y = (search.max.y + 6).min(r.max.y);
         }
-        let view = Rect::new(
-            r.min.x,
-            (r.min.y + Self::TAB_HEIGHT).min(r.max.y),
-            r.max.x,
-            r.max.y,
-        );
+        let view = r;
         let mut layout = self.sections(r.width());
         if layout.height() > r.height() {
             layout = self.sections(r.width() - slate::SScrollBar::SLOT_WIDTH);
         }
-        let bar = slate::SScrollBar::vertical(
-            view,
-            (layout.height() - Self::TAB_HEIGHT).max(0),
-            self.offset,
-        );
+        let bar = slate::SScrollBar::vertical(view, layout.height().max(0), self.offset);
         layout.rect = r;
         if bar.range > 0 {
             layout.rect.max.x = bar.track.min.x;
@@ -361,8 +351,6 @@ impl<A: Copy> SDetailsView<'_, A> {
         layout.rect.min.y -= bar.offset;
         (layout, bar)
     }
-
-    const TAB_HEIGHT: i32 = 25;
 
     /// Use the same track geometry for wheel input and thumb dragging.
     pub fn scrollbar(&self, r: Rect) -> slate::SScrollBar {
@@ -494,7 +482,7 @@ impl<A: Copy> SDetailsView<'_, A> {
             top = header.max.y + height.unwrap_or(0);
         }
         if let Some(asset) = self.asset {
-            ui.draw.text(x + 16, y + 57, &asset.name, 16, 0xe1e1e1);
+            ui.draw.text(x + 16, y + 32, &asset.name, 16, 0xe1e1e1);
             let count = ((r.width() - 35) / 9).max(1) as usize;
             if let Some(y) = layout.body(Category::Package) {
                 for (i, (key, value)) in [
@@ -591,7 +579,7 @@ impl<A: Copy> SDetailsView<'_, A> {
         } else if let Some((index, actor)) = self.actor {
             ui.draw.text(
                 x + 16,
-                y + 57,
+                y + 32,
                 format!("◆    {}", actor.label),
                 16,
                 0xe1e1e1,
@@ -674,12 +662,7 @@ impl<A: Copy> SDetailsView<'_, A> {
             "Actor"
         };
         ui.label(
-            FMargin::symmetric(6, 0).inset(Rect::new(
-                x,
-                y + Self::TAB_HEIGHT,
-                r.max.x,
-                y + layout.heading,
-            )),
+            FMargin::symmetric(6, 0).inset(Rect::new(x, y, r.max.x, y + layout.heading)),
             class,
             FSlateFontInfo::NORMAL,
             MUTED,

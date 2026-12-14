@@ -136,6 +136,7 @@ pub enum Action {
     ViewportConfig(EViewportConfig),
     ViewportTab(bool),
     HideViewportTabs(bool),
+    HidePanelTabs(Panel, bool),
     ToggleMaximize,
     New,
     Preview,
@@ -882,7 +883,7 @@ impl SLevelEditor {
     /// Match the current panel contents to the track used in paint.
     fn scroll_track(&self, canvas: &Canvas, panel: Panel) -> Option<slate::SScrollBar> {
         let b = canvas.draw.bounds;
-        let r = self.panel(b.width(), b.height(), panel)?;
+        let r = self.panel_content(b.width(), b.height(), panel)?;
         match panel {
             Panel::Outliner => Some(self.outliner().scrollbar(r, canvas.transform)),
             Panel::Details if self.material.is_none() && self.texture.is_none() => {
@@ -912,7 +913,7 @@ impl SLevelEditor {
         let Some(panel) = [Panel::Outliner, Panel::Details]
             .into_iter()
             .find(|&panel| {
-                self.panel(b.width(), b.height(), panel)
+                self.panel_content(b.width(), b.height(), panel)
                     .is_some_and(|r| r.contains(p))
             })
         else {
@@ -1929,6 +1930,19 @@ impl SLevelEditor {
                 self.layout.viewport_open = open;
                 self.home.active = false;
             }
+            Action::HidePanelTabs(panel, hidden) => {
+                if let Some(stack) = self
+                    .layout
+                    .tabs
+                    .stacks
+                    .iter_mut()
+                    .find(|s| s.foreground() == Some(panel))
+                {
+                    let was = stack.hidden();
+                    stack.set_hidden(hidden);
+                    self.layout_dirty |= was != stack.hidden();
+                }
+            }
             Action::HideViewportTabs(hidden) => {
                 self.layout.hide_viewport_tabs = hidden;
                 self.layout_dirty = true;
@@ -2416,7 +2430,7 @@ impl SLevelEditor {
         scene.grid_power_of_two = self.grids.power_of_two;
         scene.post_process = self.view_settings(&self.camera);
         if let Some(editor) = &self.material
-            && let Some(panel) = self.panel(width, height, Panel::Details)
+            && let Some(panel) = self.panel_content(width, height, Panel::Details)
         {
             scene.material_preview = editor.scene(panel);
             scene.preview_program = editor.program().cloned();
@@ -2976,7 +2990,8 @@ impl SLevelEditor {
         }
         self.paint_panes(&mut ui, &g);
         self.toolbar(&mut ui, &g);
-        for (i, &r) in g.wells.iter().enumerate() {
+        for (i, &well) in g.wells.iter().enumerate() {
+            let r = self.layout.tabs.stacks[i].content(well);
             match self.layout.tabs.active(i) {
                 Some(Panel::Outliner) => self.outliner().paint(
                     &mut ui,

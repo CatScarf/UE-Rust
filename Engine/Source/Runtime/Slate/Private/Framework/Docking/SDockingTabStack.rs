@@ -10,6 +10,7 @@ pub trait SDockTab: Copy + Eq {
 pub struct SDockingTabStack<T> {
     tabs: Vec<(T, bool)>,
     active: Option<T>,
+    hidden: bool,
 }
 
 impl<T: SDockTab> SDockingTabStack<T> {
@@ -18,6 +19,7 @@ impl<T: SDockTab> SDockingTabStack<T> {
         Self {
             tabs: vec![(tab, true)],
             active: Some(tab),
+            hidden: false,
         }
     }
 
@@ -76,12 +78,39 @@ impl<T: SDockTab> SDockingTabStack<T> {
         self.tabs.contains(&(tab, true))
     }
 
+    /// Keep every open tab reachable when another tab joins a collapsed stack.
+    pub fn can_hide(&self) -> bool {
+        self.tabs.iter().filter(|(_, open)| *open).count() == 1
+    }
+
+    /// Collapse only singleton wells and retain the preference across closing and reopening.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden && self.tabs.iter().filter(|(_, open)| *open).count() <= 1;
+    }
+
+    /// Report the stored native HideTabWell state.
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Allocate the remaining stack height to the foreground panel.
+    pub fn content(&self, area: Rect) -> Rect {
+        use slate_core::layout::{SVerticalBox, Slot};
+        let height = if self.hidden {
+            0
+        } else {
+            Self::MINOR_HEIGHT.min(area.height().max(0))
+        };
+        SVerticalBox::on_arrange_children(area, &[Slot::auto(0, height), Slot::fill(1)])[1]
+    }
+
     /// Retain the previous slot when closing or reopening a panel.
     pub(crate) fn show(&mut self, tab: T, show: bool) {
         let Some(index) = self.tabs.iter().position(|(t, _)| *t == tab) else {
             return;
         };
         self.tabs[index].1 = show;
+        self.set_hidden(self.hidden);
         if show {
             self.active = Some(tab);
         } else if self.active == Some(tab) {
@@ -109,6 +138,7 @@ impl<T: SDockTab> SDockingTabStack<T> {
             .nth(index)
             .map_or(self.tabs.len(), |(i, _)| i);
         self.tabs.insert(pos, (tab, true));
+        self.set_hidden(self.hidden);
         self.active = Some(tab);
     }
 

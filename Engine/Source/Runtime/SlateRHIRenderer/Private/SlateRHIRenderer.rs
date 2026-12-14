@@ -27,6 +27,7 @@ pub struct FSlateRHIRenderer {
     brushes: HashMap<BrushKey, Vec<[u8; 4]>>,
     pixels: Vec<u8>,
     cached: slate_core::FSlateCachedElementData,
+    repainted_pixels: usize,
     images: Vec<CachedImage>,
     stride: usize,
     clip: Rect,
@@ -34,11 +35,20 @@ pub struct FSlateRHIRenderer {
 }
 
 impl FSlateRHIRenderer {
+    /// Report the physical area replayed by the last retained window submission.
+    pub fn repainted_pixels(&self) -> usize {
+        self.repainted_pixels
+    }
+
     /// Consume a physical window list and repaint the damaged area in original painter order.
     pub fn draw_window(&mut self, list: FSlateWindowElementList) -> Result<&[u8], String> {
         let damage = self.cached.invalidated(&list);
-        if let Some(rect) = damage {
+        self.repainted_pixels = 0;
+        if !damage.is_empty() {
             self.cached.clear();
+        }
+        for rect in damage {
+            self.repainted_pixels += rect.width() as usize * rect.height() as usize;
             self.repaint(&list, rect)
                 .map_err(|e| format!("Repaint Slate window: {e}"))?;
         }
@@ -89,7 +99,8 @@ impl FSlateRHIRenderer {
             {
                 image.visible = true;
             }
-            if self.clip.width() <= 0 || self.clip.height() <= 0 {
+            let coverage = element.coverage(self.clip);
+            if coverage.width() <= 0 || coverage.height() <= 0 {
                 continue;
             }
             match element {

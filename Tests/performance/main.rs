@@ -90,10 +90,19 @@ fn main() -> Result<(), String> {
     );
     let mut renderer = FSceneRenderer::new(Box::new(backend)).with_material(material);
     renderer.backend.set_gpu_timing(true);
-    let origin = view.origin;
+    let bounds = slate_core::Rect::new(0, 0, width, height);
+    let mut paint_samples = [Duration::ZERO; 5];
+    let mut raster_samples = [Duration::ZERO; 5];
     let mut samples = [Duration::ZERO; 5];
     for i in 0..=samples.len() {
-        view.origin = std::array::from_fn(|axis| origin[axis] + view.right[axis] * i as f32);
+        if i != 0 {
+            editor.navigate(bounds, 2, 0, true);
+            let next = editor.view(width, height);
+            if next.origin == view.origin {
+                return Err(format!("Editor camera did not move on frame {i}"));
+            }
+            view.origin = next.origin;
+        }
         let paint = std::time::Instant::now();
         let mut canvas =
             editor.paint_scaled(width, height, slate_core::Point { x: -1, y: -1 }, transform);
@@ -124,19 +133,42 @@ fn main() -> Result<(), String> {
             return Err(format!("Unexpected GPU sample {gpu:?}"));
         }
         if i != 0 {
-            if gpu.slate_upload_bytes != 0
+            if gpu.slate_upload_bytes > ui.len()
                 || gpu.scene_upload_bytes == 0
                 || gpu.scene_upload_bytes > timings.scene_bytes
             {
-                return Err(format!("Unexpected camera-only frame {i}: {gpu:?}"));
+                return Err(format!("Unexpected moving frame {i}: {gpu:?}"));
             }
             samples[i - 1] = total;
+            paint_samples[i - 1] = paint_time;
+            raster_samples[i - 1] = raster_time;
             eprintln!(
-                "frame={i} slate={paint_time:?} raster={raster_time:?} scene={:?} gpu={gpu:?}",
+                "frame={i} slate={paint_time:?} raster={raster_time:?} repainted={} scene={:?} gpu={gpu:?}",
+                slate.repainted_pixels(),
                 timings.scene
             );
         }
     }
+    let mut idle =
+        editor.paint_scaled(width, height, slate_core::Point { x: -1, y: -1 }, transform);
+    let stationary = std::time::Instant::now();
+    slate
+        .draw_window(transform.physical(&mut idle.draw, w, h))
+        .map_err(|e| format!("Replay stationary Slate window: {e}"))?;
+    if slate.repainted_pixels() != 0 {
+        return Err(format!(
+            "Idle window repainted {} pixels",
+            slate.repainted_pixels()
+        ));
+    }
+    paint_samples.sort_unstable();
+    raster_samples.sort_unstable();
+    eprintln!(
+        "Slate median={:?} raster={:?} idle={:?}",
+        paint_samples[2],
+        raster_samples[2],
+        stationary.elapsed()
+    );
     samples.sort_unstable();
     let median = samples[samples.len() / 2];
     eprintln!(

@@ -17,24 +17,55 @@ impl FSlateCachedElementData {
         self.window = Some(list);
     }
 
-    /// Compare painter order and bound the union of old and new coverage.
-    pub fn invalidated(&self, new: &FSlateWindowElementList) -> Option<Rect> {
+    /// Enclose two nonempty physical regions.
+    fn union(a: Rect, b: Rect) -> Rect {
+        Rect::new(
+            a.min.x.min(b.min.x),
+            a.min.y.min(b.min.y),
+            a.max.x.max(b.max.x),
+            a.max.y.max(b.max.y),
+        )
+    }
+
+    /// Merge touching coverage without repainting the gap between distant widgets.
+    fn add_region(regions: &mut Vec<Rect>, mut next: Rect) {
+        let mut i = 0;
+        while i < regions.len() {
+            let r = regions[i];
+            if next.max.x < r.min.x
+                || next.min.x > r.max.x
+                || next.max.y < r.min.y
+                || next.min.y > r.max.y
+            {
+                i += 1;
+                continue;
+            }
+            regions.swap_remove(i);
+            next = Self::union(next, r);
+            i = 0;
+        }
+        regions.push(next);
+        // Bound the number of painter-list replays for fragmented changes.
+        if regions.len() > 8 {
+            let bounds = regions.drain(..).fold(next, Self::union);
+            regions.push(bounds);
+        }
+    }
+
+    /// Compare painter order and return non-overlapping old and new coverage.
+    pub fn invalidated(&self, new: &FSlateWindowElementList) -> Vec<Rect> {
         let Some(old) = &self.window else {
-            return Some(new.bounds);
+            return vec![new.bounds];
         };
         if old.bounds != new.bounds || old.overlay != new.overlay {
-            return Some(new.bounds);
+            return vec![new.bounds];
         }
-        let mut damage: Option<Rect> = None;
+        let mut damage = Vec::new();
         let mut add = |(clip, element): &(Rect, Draw)| {
             let mut r = element.coverage(*clip);
             r.clip(new.bounds);
             if r.width() > 0 && r.height() > 0 {
-                let a = damage.get_or_insert(r);
-                a.min.x = a.min.x.min(r.min.x);
-                a.min.y = a.min.y.min(r.min.y);
-                a.max.x = a.max.x.max(r.max.x);
-                a.max.y = a.max.y.max(r.max.y);
+                Self::add_region(&mut damage, r);
             }
         };
         let same = |(a, b): (&(Rect, Draw), &(Rect, Draw))| a.0 == b.0 && a.1.same_paint(&b.1);
@@ -63,8 +94,8 @@ impl FSlateCachedElementData {
             }
         }
         // A translucent overlay depends on the complete backdrop at its insertion index.
-        if damage.is_some() && new.overlay.is_some() {
-            Some(new.bounds)
+        if !damage.is_empty() && new.overlay.is_some() {
+            vec![new.bounds]
         } else {
             damage
         }
@@ -94,8 +125,8 @@ impl Draw {
         }
     }
 
-    /// Use the parent clip for glyph overhang and primitives without explicit bounds.
-    fn coverage(&self, mut clip: Rect) -> Rect {
+    /// Bound geometric primitives in physical pixels while retaining glyph overhang.
+    pub fn coverage(&self, mut clip: Rect) -> Rect {
         match self {
             Self::Gradient(r, _)
             | Self::Viewport(r)
@@ -106,7 +137,23 @@ impl Draw {
             | Self::RoundedBox(r, ..) => {
                 clip.clip(*r);
             }
-            Self::Line(..) | Self::Triangle(..) | Self::Font(..) | Self::Text(..) => {}
+            Self::Line(a, b, _) => {
+                clip.clip(Rect::new(
+                    a.x.min(b.x),
+                    a.y.min(b.y),
+                    a.x.max(b.x).saturating_add(1),
+                    a.y.max(b.y).saturating_add(1),
+                ));
+            }
+            Self::Triangle([a, b, c], _) => {
+                clip.clip(Rect::new(
+                    a.x.min(b.x).min(c.x),
+                    a.y.min(b.y).min(c.y),
+                    a.x.max(b.x).max(c.x).saturating_add(1),
+                    a.y.max(b.y).max(c.y).saturating_add(1),
+                ));
+            }
+            Self::Font(..) | Self::Text(..) => {}
         }
         clip
     }

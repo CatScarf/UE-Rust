@@ -19,6 +19,26 @@ fn retained_window() -> Result<(), String> {
         if let Some(x) = x {
             list.rounded(Rect::new(x, 5, x + 40, 29), 0x112233, 6);
         }
+        if let Some(left) = x {
+            list.line(width - 9, 40, width - 1, 45, left as u32);
+            list.triangle(
+                [
+                    slate_core::Point {
+                        x: width - 12,
+                        y: 36,
+                    },
+                    slate_core::Point {
+                        x: width - 4,
+                        y: 30,
+                    },
+                    slate_core::Point {
+                        x: width - 1,
+                        y: 38,
+                    },
+                ],
+                left as u32,
+            );
+        }
         list.set_clip(Rect::new(12, 8, 50, 36));
         list.rounded(Rect::new(8, 10, 52, 33), 0xabcdef, 5);
         let expected = full
@@ -31,6 +51,9 @@ fn retained_window() -> Result<(), String> {
             return Err(format!(
                 "Stale Slate pixels at width {width}, position {x:?}"
             ));
+        }
+        if x == Some(28) && retained.repainted_pixels() >= 64 * 30 {
+            return Err("Distant primitives invalidated the intervening Slate surface".into());
         }
     }
     Ok(())

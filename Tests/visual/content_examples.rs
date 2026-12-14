@@ -394,6 +394,7 @@ fn render_map(
     let backend = d3d12_rhi::FD3D12DynamicRHI::offscreen(extent, &shaders)
         .map_err(|e| format!("Map device: {e}"))?;
     let mut renderer = renderer::FSceneRenderer::new(Box::new(backend));
+    renderer.backend.set_gpu_timing(true);
     let mut stats = renderer::FRenderTimings::default();
     let slate = vec![0; 320 * 180 * 4];
     let pixels = renderer
@@ -456,6 +457,7 @@ fn render_map(
         gpu.primary,
         gpu.reflections
     );
+    report_probes(path, &gpu).map_err(|e| format!("Map probes: {e}"))?;
     if !stats.deferred
         || stats.gbuffer_triangles == 0
         || cold.geometry_upload_bytes == 0
@@ -499,6 +501,27 @@ fn validate_atlas(program: &ue_engine::material_compiler::FMaterialProgram) -> R
     Ok(())
 }
 
+/// Check raw probe counters without introducing extra camera draws.
+fn report_probes(name: &str, gpu: &rhi::FGPUTimings) -> Result<(), String> {
+    eprintln!(
+        "Map probes {name} visible={} adaptive={} reused={} history={} age={} gather={:?}",
+        gpu.visible_probes,
+        gpu.adaptive_probes,
+        gpu.reused_probes,
+        gpu.probe_history,
+        gpu.oldest_probe,
+        gpu.gather
+    );
+    if gpu.oldest_probe > 3
+        || gpu.adaptive_probes > gpu.visible_probes
+        || gpu.reused_probes > gpu.visible_probes
+        || (!gpu.probe_history && gpu.reused_probes > 0)
+    {
+        return Err(format!("Invalid probe counters {gpu:?}"));
+    }
+    Ok(())
+}
+
 /// Read back distinct camera views without writing images or modifying project files.
 fn render(
     world: &UWorld,
@@ -511,6 +534,7 @@ fn render(
     let backend = d3d12_rhi::FD3D12DynamicRHI::offscreen(extent, &shaders)
         .map_err(|e| format!("Welcome device: {e}"))?;
     let mut renderer = renderer::FSceneRenderer::new(Box::new(backend));
+    renderer.backend.set_gpu_timing(true);
     let mut previous = None;
     let slate = vec![0; 320 * 180 * 4];
     for yaw in [0., 30., -30.] {
@@ -544,6 +568,7 @@ fn render(
         {
             return Err(format!("Welcome {yaw} omitted enabled reflection pass"));
         }
+        report_probes("Welcome", &gpu).map_err(|e| format!("Welcome yaw {yaw}: {e}"))?;
         if (yaw == 0.) != (gpu.geometry_upload_bytes != 0) {
             return Err(format!("Unexpected geometry transfer at {yaw}: {gpu:?}"));
         }

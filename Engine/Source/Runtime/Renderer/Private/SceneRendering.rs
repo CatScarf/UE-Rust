@@ -14,6 +14,8 @@ pub use skeletal_mesh::FSkeletalMeshSceneProxy;
 mod hit_proxy_rendering;
 #[path = "Lumen/LumenReflections.rs"]
 mod lumen_reflections;
+#[path = "Lumen/LumenScreenProbeGather.rs"]
+mod lumen_screen_probe_gather;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
 #[path = "SceneViewState.rs"]
@@ -315,6 +317,7 @@ impl FSceneRenderer {
             [lights.len() as f32, preview_start, sky_rows as f32],
             (fog_rows + sh_rows) as f32,
         );
+        let sky_begin = data.bytes().len() - 16;
         let terms = world
             .geometry
             .as_ref()
@@ -364,6 +367,7 @@ impl FSceneRenderer {
                 data.push(rgb, channel);
             }
         }
+        state.probes.begin(&data.bytes()[sky_begin..]);
         for [r, g, b, a] in film {
             data.push([r, g, b], a);
         }
@@ -388,6 +392,7 @@ impl FSceneRenderer {
             ],
             local.len() as f32,
         );
+        let lights_begin = data.bytes().len();
         for light in lights {
             data.push(light.direction, f32::from(light.cast_shadows));
             let mut energy = light.irradiance();
@@ -403,6 +408,7 @@ impl FSceneRenderer {
         for light in local {
             light.upload(data);
         }
+        state.probes.append(&data.bytes()[lights_begin..]);
         let mut programs = std::collections::BTreeMap::new();
         if view.surface_override.is_none() {
             for &(_, _, batch) in &draws {
@@ -466,6 +472,7 @@ impl FSceneRenderer {
         }
         bins.upload(data);
         light_masks.upload(data);
+        let code_begin = data.bytes().len();
         for (start, program) in ordered {
             let count = program.instructions.len();
             let layout = program
@@ -486,6 +493,7 @@ impl FSceneRenderer {
             pool.upload_code(data, program, &layout, clock)
                 .map_err(|e| format!("Program at {start}: {e}"))?;
         }
+        state.probes.append(&data.bytes()[code_begin..]);
         layout
             .parameters(data)
             .map_err(|e| format!("View constants: {e}"))?;
@@ -608,6 +616,8 @@ impl FSceneRenderer {
                     width,
                     height,
                     screen_probes: false,
+                    probe_history: None,
+                    probe_resolution: Default::default(),
                     reflections: None,
                     primary_view: None,
                     additional_views: &[],
@@ -717,6 +727,8 @@ impl FSceneRenderer {
                             && l.indirect_lighting_intensity > 0.
                     })
                 }));
+        let history = &mut self.states[0].probes;
+        let probe_history = history.update(view, base_pass.as_ref().filter(|_| deferred && probes));
         let submit = std::time::Instant::now();
         let result = self
             .backend
@@ -724,6 +736,8 @@ impl FSceneRenderer {
                 width,
                 height,
                 screen_probes: probes,
+                probe_history,
+                probe_resolution: lumen_screen_probe_gather::resolution(view),
                 reflections: lumen_reflections::parameters(view, deferred),
                 primary_view: {
                     let [x, y] = view.primary_extent();
@@ -745,7 +759,10 @@ impl FSceneRenderer {
                 vertices: FVertexFactory::fullscreen(),
                 capture,
             })
-            .map_err(|e| format!("Scene pass failed: {e}"))?;
+            .map_err(|e| {
+                history.invalidate();
+                format!("Scene pass failed: {e}")
+            })?;
         timings.submission = submit.elapsed();
         Ok(result)
     }

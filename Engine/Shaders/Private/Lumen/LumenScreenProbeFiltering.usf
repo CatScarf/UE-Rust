@@ -36,34 +36,52 @@ float4 FilterRay(uint2 size,int2 tile,uint lane,float3 direction)
 // Alternate the input and output atlases, integrating only on the last pass.
 [RootSignature(SCENE_ROOT)]
 [numthreads(8,8,1)]
-void SpatialFilterCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
+void SpatialFilterCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
     uint probe=tile.y*size.x+tile.x;
+    uint count=size.x*size.y;
+    if(probe>=count+count/2)return;
     uint index=ProbeHeaderSize*probe;
     if(lane<3)SceneOutput[index+lane]=SceneInput[index+lane];
-    float3 direction=ProbeDirection(local.xy);
-    float4 filtered=FilterRay(size,int2(tile.xy),lane,direction);
-    if(!IntegrateProbes)
-    {
-        if(lane==3)SceneOutput[index+3]=SceneInput[index+3];
-        uint address=ProbeRayIndex(size,probe,lane);
-        SceneOutput[address]=asuint(filtered.xy);
-        SceneOutput[address+1]=asuint(filtered.zw);
-        return;
-    }
+    bool integrate=(IntegrateProbes&1)!=0;
+    if(!integrate && lane==3)SceneOutput[index+3]=SceneInput[index+3];
     float3 normal=asfloat(uint3(SceneInput[index+1].y,SceneInput[index+2]));
-    float cosine=saturate(dot(normal,direction));
-    ProbeSamples[lane]=float4(filtered.rgb,1)*cosine;
-    // Evaluate irradiance along the roughness-dependent dominant reflection direction.
     float3 incident=ProbeCenter(probe)-Scene[0].xyz;
     float r=asfloat(SceneInput[index+3].x);
     float remaining=1-r*r;
     float shift=remaining*(sqrt(remaining)+r*r);
     float3 reflected=reflect(incident*rsqrt(max(1e-8,dot(incident,incident))),normal);
     float3 axis=lerp(normal,reflected,shift);
-    float alignment=max(0,dot(direction,axis))*rsqrt(max(1e-8,dot(axis,axis)));
-    ProbeReflection[lane]=float4(filtered.rgb,1)*alignment;
+    axis*=rsqrt(max(1e-8,dot(axis,axis)));
+    float4 irradiance=0;
+    float4 specular=0;
+    uint rays=ProbeDirectionWidth()*ProbeDirectionWidth();
+    [loop] for(uint sampleIndex=lane;sampleIndex<rays;sampleIndex+=64)
+    {
+        float3 direction=ProbeDirection(sampleIndex);
+        uint address=ProbeRayIndex(size,probe,sampleIndex);
+        float4 filtered;
+        if(probe<count)filtered=FilterRay(size,int2(tile.xy),sampleIndex,direction);
+        else
+        {
+            // Adaptive slots are not screen neighbors in atlas order.
+            filtered=asfloat(uint4(SceneInput[address],SceneInput[address+1]));
+        }
+        if(integrate)
+        {
+            irradiance+=float4(filtered.rgb,1)*saturate(dot(normal,direction));
+            specular+=float4(filtered.rgb,1)*max(0,dot(direction,axis));
+        }
+        else
+        {
+            SceneOutput[address]=asuint(filtered.xy);
+            SceneOutput[address+1]=asuint(filtered.zw);
+        }
+    }
+    if(!integrate)return;
+    ProbeSamples[lane]=irradiance;
+    ProbeReflection[lane]=specular;
     GroupMemoryBarrierWithGroupSync();
     [unroll] for(uint stepSize=32;stepSize>0;stepSize>>=1)
     {

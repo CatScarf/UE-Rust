@@ -142,7 +142,18 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             .as_ref()
             .and_then(base_pass::FBasePass::deferred)
             .is_some();
-        let reuse = self.previous.take().is_some_and(|state| {
+        self.probe_resolution = frame.probe_resolution;
+        let previous = self.previous.take().filter(|state| {
+            !frame.screen_probes || state.probe_resolution == frame.probe_resolution
+        });
+        self.probe_history = frame.probe_history.filter(|_| {
+            deferred
+                && frame.screen_probes
+                && previous.as_ref().is_some_and(|state| {
+                    state.deferred && state.probes && Some(state.rect) == frame.primary_view
+                })
+        });
+        let reuse = previous.is_some_and(|state| {
             unchanged
                 && Some(state.rect) == frame.primary_view
                 && state.probes == frame.screen_probes
@@ -196,7 +207,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 }
             }
             if frame.screen_probes {
-                let size = x.div_ceil(16) as usize * y.div_ceil(16) as usize * (6 + 2 * 64) * 8;
+                let size = FScreenProbeAtlas::new([x, y], frame.probe_resolution).bytes();
                 if self
                     .probes
                     .as_ref()
@@ -212,7 +223,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     };
                     let input = allocate().map_err(|e| format!("Create probe capture: {e}"))?;
                     let output = allocate().map_err(|e| format!("Create filter scratch: {e}"))?;
-                    self.probes = Some(([input, output], size));
+                    let history = allocate().map_err(|e| format!("Create probe history: {e}"))?;
+                    self.probe_history = None;
+                    self.probes = Some(([input, output, history], size));
                 }
             }
             let bytes = x as usize * y as usize * 8;
@@ -247,9 +260,18 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         for buffer in self.uploads.iter_mut().flatten() {
             buffer.complete();
         }
+        if !reuse && frame.primary_view.is_some() && frame.screen_probes {
+            let (atlases, _) = self
+                .probes
+                .as_mut()
+                .ok_or("Missing completed probe atlas")?;
+            atlases.swap(0, 2);
+            self.probe_phase = (self.probe_phase + 1) % 4;
+        }
         self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
             rect,
             probes: frame.screen_probes,
+            probe_resolution: frame.probe_resolution,
             reflections: frame.reflections,
             deferred,
         });
@@ -402,6 +424,12 @@ impl FD3D12DynamicRHI {
                         let atlas = &pair[0];
                         Self::transition(
                             &list,
+                            &pair[2],
+                            D3D12_RESOURCE_STATE_COMMON,
+                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        );
+                        Self::transition(
+                            &list,
                             atlas,
                             D3D12_RESOURCE_STATE_COMMON,
                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -416,14 +444,26 @@ impl FD3D12DynamicRHI {
                             self.depth_hierarchy
                                 .record(&list, &dimensions)
                                 .map_err(|e| format!("Build depth hierarchy: {e}"))?;
+                            let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
+                            if self.probe_history.is_some() {
+                                rows[3][3] = (self.probe_phase + 1) as f32;
+                            }
+                            list.SetComputeRootShaderResourceView(
+                                11,
+                                pair[2].GetGPUVirtualAddress(),
+                            );
+                            list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
                             list.SetPipelineState(&self.deferred_probe_pipeline);
                         } else {
                             list.SetPipelineState(&self.probe_pipeline);
                         }
-                        dimensions[6] = 16;
+                        let grid = FScreenProbeAtlas::new([x, y], self.probe_resolution);
+                        let [groups_x, groups_y] = grid.dispatch(deferred.is_some());
+                        dimensions[6] = self.probe_resolution.spacing();
+                        dimensions[7] = grid.filter_flags(false);
                         list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                         list.SetComputeRootUnorderedAccessView(5, atlas.GetGPUVirtualAddress());
-                        list.Dispatch(x.div_ceil(16), y.div_ceil(16), 1);
+                        list.Dispatch(groups_x, groups_y, 1);
                         Self::transition(
                             &list,
                             atlas,
@@ -438,8 +478,9 @@ impl FD3D12DynamicRHI {
                         );
                         list.SetPipelineState(&self.filter_pipeline);
                         for pass in 0..3 {
-                            let read = &pair[pass % 2];
-                            let write = &pair[1 - pass % 2];
+                            // Preserve raw samples in slot zero for the next view.
+                            let read = &pair[pass];
+                            let write = &pair[if pass == 1 { 2 } else { 1 }];
                             let before = if pass == 0 {
                                 D3D12_RESOURCE_STATE_COMMON
                             } else {
@@ -451,11 +492,11 @@ impl FD3D12DynamicRHI {
                                 before,
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                             );
-                            dimensions[7] = u32::from(pass == 2);
+                            dimensions[7] = grid.filter_flags(pass == 2);
                             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                             list.SetComputeRootShaderResourceView(6, read.GetGPUVirtualAddress());
                             list.SetComputeRootUnorderedAccessView(5, write.GetGPUVirtualAddress());
-                            list.Dispatch(x.div_ceil(16), y.div_ceil(16), 1);
+                            list.Dispatch(groups_x, groups_y, 1);
                             Self::transition(
                                 &list,
                                 write,
@@ -647,8 +688,22 @@ impl FD3D12DynamicRHI {
         }
         Self::transition(&list, &target, state, D3D12_RESOURCE_STATE_PRESENT);
         stamp();
-        if let Some(q) = &queries {
+        if let Some(q) = &mut queries {
             q.resolve(&list);
+            if self.profile_gpu
+                && !reuse
+                && screen_probes
+                && self
+                    .base_pass
+                    .as_ref()
+                    .and_then(base_pass::FBasePass::deferred)
+                    .is_some()
+                && let Some([_, _, _, _, x, y]) = primary
+            {
+                let (atlas, _) = self.probes.as_ref().ok_or("No raw probe headers")?;
+                q.resolve_probes(self, &list, &atlas[0], [x, y])
+                    .map_err(|e| format!("Profile screen probes: {e}"))?;
+            }
         }
         let commands: ID3D12CommandList = list
             .cast()
@@ -695,6 +750,9 @@ impl FD3D12DynamicRHI {
             if !rasterized && (primary.is_none() || reuse) {
                 times.primary = std::time::Duration::ZERO;
             }
+            times.probe_resolution = self.probe_resolution;
+            times.probe_history =
+                primary.is_some() && !reuse && screen_probes && self.probe_history.is_some();
             if primary.is_none() || reuse || !screen_probes {
                 times.gather = std::time::Duration::ZERO;
                 times.filter = std::time::Duration::ZERO;

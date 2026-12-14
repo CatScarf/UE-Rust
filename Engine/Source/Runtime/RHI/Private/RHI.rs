@@ -161,7 +161,39 @@ pub struct FRHIReflectionParameters {
     pub iterations: u32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct FRHIProbeHistory {
+    pub rows: [[f32; 4]; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ERHIProbeResolution {
+    Low,
+    #[default]
+    Standard,
+    High,
+    Dense,
+}
+
+impl ERHIProbeResolution {
+    /// Resolve the directional grid width independently from screen-space density.
+    pub fn direction_width(self) -> u32 {
+        match self {
+            Self::Low => 4,
+            Self::Standard => 8,
+            Self::High | Self::Dense => 16,
+        }
+    }
+
+    /// Return the screen tile size in primary pixels.
+    pub fn spacing(self) -> u32 {
+        if self == Self::Dense { 8 } else { 16 }
+    }
+}
+
 pub struct FRHIFrame<'a> {
+    pub probe_history: Option<FRHIProbeHistory>,
+    pub probe_resolution: ERHIProbeResolution,
     pub width: u32,
     pub height: u32,
     pub screen_probes: bool,
@@ -184,6 +216,12 @@ pub struct FGPUTimings {
     pub slate_upload_bytes: usize,
     pub upload: std::time::Duration,
     pub base_pass: std::time::Duration,
+    pub probe_history: bool,
+    pub probe_resolution: ERHIProbeResolution,
+    pub visible_probes: usize,
+    pub adaptive_probes: usize,
+    pub reused_probes: usize,
+    pub oldest_probe: u32,
     pub gather: std::time::Duration,
     pub filter: std::time::Duration,
     pub primary: std::time::Duration,

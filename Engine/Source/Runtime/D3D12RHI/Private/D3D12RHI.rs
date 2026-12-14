@@ -37,6 +37,9 @@ mod preview;
 mod query;
 #[path = "D3D12LumenReflections.rs"]
 mod reflections;
+#[path = "D3D12LumenScreenProbeGather.rs"]
+mod screen_probe;
+use screen_probe::FScreenProbeAtlas;
 #[path = "D3D12RenderTarget.rs"]
 mod render_target;
 #[path = "D3D12Resolve.rs"]
@@ -67,6 +70,7 @@ struct FPrimaryViewState {
     deferred: bool,
     rect: [u32; 6],
     probes: bool,
+    probe_resolution: rhi::ERHIProbeResolution,
     reflections: Option<rhi::FRHIReflectionParameters>,
 }
 
@@ -88,7 +92,10 @@ pub struct FD3D12DynamicRHI {
     reflections: reflections::FReflectionPass,
     probe_pipeline: ID3D12PipelineState,
     filter_pipeline: ID3D12PipelineState,
-    probes: Option<([ID3D12Resource; 2], usize)>,
+    probes: Option<([ID3D12Resource; 3], usize)>,
+    probe_history: Option<rhi::FRHIProbeHistory>,
+    probe_phase: u32,
+    probe_resolution: rhi::ERHIProbeResolution,
     primary: Option<(ID3D12Resource, usize)>,
     preview: Option<preview::FTexturePreview>,
     mesh_preview: Option<mesh_preview::FMeshPreview>,
@@ -279,6 +286,9 @@ impl FD3D12DynamicRHI {
             probe_pipeline,
             filter_pipeline,
             probes: None,
+            probe_history: None,
+            probe_phase: 0,
+            probe_resolution: Default::default(),
             primary: None,
             profile_gpu: false,
             query_heap: None,

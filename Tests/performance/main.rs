@@ -117,6 +117,11 @@ fn main() -> Result<(), String> {
         .set_game_time(Some(0.))
         .map_err(|e| format!("Freeze benchmark clock: {e}"))?;
     let bounds = slate_core::Rect::new(0, 0, width, height);
+    let mut probe_samples = [Duration::ZERO; 5];
+    let mut history_frames = 0;
+    let mut receivers = 0;
+    let mut adaptive = 0;
+    let mut reused = 0;
     let mut paint_samples = [Duration::ZERO; 5];
     let mut raster_samples = [Duration::ZERO; 5];
     let mut samples = [Duration::ZERO; 5];
@@ -171,6 +176,17 @@ fn main() -> Result<(), String> {
             {
                 return Err(format!("Unexpected moving frame {i}: {gpu:?}"));
             }
+            probe_samples[i - 1] = gpu.gather;
+            history_frames += usize::from(gpu.probe_history);
+            if gpu.oldest_probe > 3
+                || gpu.reused_probes > gpu.visible_probes
+                || (!gpu.probe_history && gpu.reused_probes != 0)
+            {
+                return Err(format!("Invalid GPU probe age distribution {gpu:?}"));
+            }
+            adaptive += gpu.adaptive_probes;
+            receivers += gpu.visible_probes;
+            reused += gpu.reused_probes;
             samples[i - 1] = total;
             paint_samples[i - 1] = paint_time;
             raster_samples[i - 1] = raster_time;
@@ -203,6 +219,17 @@ fn main() -> Result<(), String> {
         .backend
         .gpu_timings()
         .ok_or("Missing idle frame timings")?;
+    if !idle_gpu.gather.is_zero() || !idle_gpu.filter.is_zero() || idle_gpu.probe_history {
+        return Err(format!(
+            "Stationary view repeated probe tracing: {idle_gpu:?}"
+        ));
+    }
+    probe_samples.sort_unstable();
+    eprintln!(
+        "Probe median={:?} history_frames={history_frames}/{} reused={reused}/{receivers} adaptive={adaptive}",
+        probe_samples[2],
+        probe_samples.len()
+    );
     if !idle_gpu.reflections.is_zero() {
         return Err(format!(
             "Stationary view repeated reflection trace: {idle_gpu:?}"

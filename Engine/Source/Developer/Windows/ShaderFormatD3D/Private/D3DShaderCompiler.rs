@@ -226,6 +226,10 @@ fn compile_stage(
         .map_err(|e| format!("Resolve reflection shader: {e}"))?;
     let hzb =
         resolve(root, "/Engine/Private/HZB.usf").map_err(|e| format!("Hierarchy include: {e}"))?;
+    let placement = resolve(root, "/Engine/Private/Lumen/LumenScreenProbePlacement.ush")
+        .map_err(|e| format!("Adaptive probe placement include: {e}"))?;
+    let temporal = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeTemporal.ush")
+        .map_err(|e| format!("Probe reprojection include: {e}"))?;
     let tracing = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeTracing.usf")
         .map_err(|e| format!("Probe trace include: {e}"))?;
     let probes = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeGather.usf")
@@ -273,6 +277,8 @@ fn compile_stage(
         &hzb,
         &reflection,
         &tracing,
+        &temporal,
+        &placement,
         &lighting,
     ] {
         key.file(input)

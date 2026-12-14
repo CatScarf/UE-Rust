@@ -1,0 +1,157 @@
+static const float MinimumProbeInterpolationWeight=0.01;
+groupshared uint PlacementKey;
+
+struct FProbeReceiver
+{
+    float3 position;
+    float3 normal;
+    float depth;
+    uint primitive;
+    float roughness;
+};
+
+// Read a receiver at the actual full-resolution GBuffer sample center.
+FProbeReceiver LoadProbeReceiver(float2 primary)
+{
+    int3 at=int3(min((uint2)(primary*ViewExtent/PrimaryExtent),ViewExtent-1),0);
+    float4 packed=GBufferA.Load(at);
+    FProbeReceiver receiver=(FProbeReceiver)0;
+    if(packed.w<=0)return receiver;
+    receiver.depth=SceneViewDepth(at);
+    float2 pixel=ViewMin+at.xy+0.5;
+    float2 offset=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float3 axis=Scene[3].xyz+offset.x*Scene[1].xyz+offset.y*Scene[2].xyz;
+    receiver.position=Scene[0].xyz+receiver.depth*axis;
+    receiver.normal=normalize(packed.xyz*2-1);
+    if(dot(axis,receiver.normal)>0)receiver.normal=-receiver.normal;
+    receiver.primitive=(uint)packed.w;
+    receiver.roughness=GBufferB.Load(at).z;
+    return receiver;
+}
+
+// Locate the eight sub-tile samples in primary pixel coordinates.
+float2 PlacementSample(uint2 size,uint pairIndex,uint candidate)
+{
+    uint id=pairIndex*2+candidate/8;
+    uint2 tile=uint2(id%size.x,id/size.x);
+    uint2 cell=uint2(candidate%4,(candidate/4)%2);
+    float2 fraction=(cell+0.5)/float2(4,2);
+    return floor((tile+fraction)*ProbeSpacing)+0.5;
+}
+
+// Estimate support from the four uniform probes around the candidate.
+float UniformSupport(uint2 size,float2 pixel,FProbeReceiver receiver)
+{
+    float2 grid=pixel/ProbeSpacing-0.5;
+    int2 base=int2(floor(grid));
+    float support=0;
+    [unroll] for(uint i=0;i<4;i++)
+    {
+        int2 tile=base+int2(i&1,i>>1);
+        if(any(tile<0)||any(tile>=int2(size)))continue;
+        float2 center=min((tile+0.5)*ProbeSpacing,PrimaryExtent-0.5);
+        FProbeReceiver neighbor=LoadProbeReceiver(center);
+        if(neighbor.primitive==0)continue;
+        float2 tent=saturate(1-abs(pixel-center)/ProbeSpacing);
+        float plane=dot(neighbor.position-receiver.position,receiver.normal)/max(receiver.depth,1e-5);
+        float cosine=saturate(dot(neighbor.normal,receiver.normal));
+        support+=tent.x*tent.y*cosine*exp2(-10000*plane*plane);
+    }
+    return support;
+}
+
+// Mark unsupported receivers and elect the least covered candidate within the local budget.
+void MarkAdaptivePlacement(uint2 size,uint pairIndex,uint lane)
+{
+    if(lane==0)PlacementKey=0xffffffffu;
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<16)
+    {
+        float2 pixel=PlacementSample(size,pairIndex,lane);
+        if(all(pixel<PrimaryExtent))
+        {
+            FProbeReceiver receiver=LoadProbeReceiver(pixel);
+            if(receiver.primitive>0 && receiver.depth>0)
+            {
+                float support=UniformSupport(size,pixel,receiver);
+                if(support<MinimumProbeInterpolationWeight)
+                {
+                    uint rank=(uint)(support*65535/MinimumProbeInterpolationWeight);
+                    InterlockedMin(PlacementKey,rank*16+lane);
+                }
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Materialize one receiver per group and invalidate empty adaptive slots after camera cuts.
+void SpawnScreenProbe(uint2 size,uint probe,uint lane)
+{
+    uint count=size.x*size.y;
+    bool adaptive=probe>=count;
+    if(adaptive)MarkAdaptivePlacement(size,probe-count,lane);
+    if(lane==0)
+    {
+        FProbeReceiver receiver=(FProbeReceiver)0;
+        uint2 tile=uint2(probe%size.x,probe/size.x);
+        if(!adaptive)
+        {
+            receiver=LoadProbeReceiver(min((tile+0.5)*ProbeSpacing,PrimaryExtent-0.5));
+        }
+        else if(PlacementKey!=0xffffffffu)
+        {
+            float2 pixel=PlacementSample(size,probe-count,PlacementKey%16);
+            tile=uint2(pixel/ProbeSpacing);
+            receiver=LoadProbeReceiver(pixel);
+        }
+        ProbePosition=receiver.position;
+        ProbeNormal=receiver.normal;
+        ProbeRoughness=receiver.roughness;
+        ReceiverId=receiver.primitive;
+        ReprojectScreenProbe(size,tile);
+    }
+}
+
+// Reconstruct a screen-space tent centered on the elected receiver.
+float AdaptiveProbeWeight(uint index,float2 pixel,float3 p,float3 n,float depth)
+{
+    float2 zx=asfloat(SceneInput[index+1]);
+    float3 normal=float3(zx.y,asfloat(SceneInput[index+2]));
+    float cosine=saturate(dot(normal,n));
+    if(cosine<=0)return 0;
+    float3 center=float3(asfloat(SceneInput[index]),zx.x);
+    float3 relative=center-Scene[0].xyz;
+    float z=dot(relative,Scene[3].xyz);
+    if(z<=0)return 0;
+    float2 axis=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
+    float2 projected=float2(Scene[1].w,Scene[2].w)+axis*(Scene[0].w/z);
+    float2 tent=saturate(1-abs(projected-pixel)*PrimaryExtent/ViewExtent/ProbeSpacing);
+    float plane=dot(center-p,n)/max(depth,1e-5);
+    return tent.x*tent.y*cosine*exp2(-10000*plane*plane);
+}
+
+// Fill interpolation gaps without mixing the same adaptive receiver more than once.
+void GatherAdaptiveProbes(uint2 size,float2 pixel,float2 grid,float3 p,float3 n,float depth,
+    inout float4 total,inout float3 specular)
+{
+    uint count=size.x*size.y;
+    uint lastPair=0xffffffffu;
+    [unroll] for(uint i=0;i<4;i++)
+    {
+        int2 tile=int2(floor(grid))+int2(i&1,i>>1);
+        if(any(tile<0)||any(tile>=int2(size)))continue;
+        uint pairIndex=(tile.y*size.x+tile.x)/2;
+        if(pairIndex==lastPair || pairIndex>=count/2)continue;
+        lastPair=pairIndex;
+        uint index=(count+pairIndex)*ProbeHeaderSize;
+        float weight=AdaptiveProbeWeight(index,pixel,p,n,depth);
+        if(weight>0)
+        {
+            float3 diffuse=asfloat(uint3(SceneInput[index+3],SceneInput[index+4].x));
+            float3 glossy=asfloat(uint3(SceneInput[index+4].y,SceneInput[index+5]));
+            total+=float4(diffuse,1)*weight;
+            specular+=glossy*weight;
+        }
+    }
+}

@@ -46,7 +46,10 @@ pub(super) fn run(
     renderer: &mut renderer::FSceneRenderer,
     camera: &FSceneView,
 ) -> Result<(), String> {
-    emissive_bounce(renderer, camera).map_err(|e| format!("Probe emission: {e}"))?;
+    renderer.backend.set_gpu_timing(true);
+    let bounce = emissive_bounce(renderer, camera);
+    renderer.backend.set_gpu_timing(false);
+    bounce.map_err(|e| format!("Probe emission: {e}"))?;
     let mut world = super::scene().map_err(|e| format!("Coverage world: {e}"))?;
     let mut view = camera.clone();
     view.mode = EViewModeIndex::VisualizeBuffer;
@@ -190,6 +193,108 @@ fn animated(
         .map_err(|e| format!("Restore material time: {e}"))
 }
 
+/// Switch quality on a stationary camera and verify that incompatible direction grids never alias.
+fn gather_quality(
+    renderer: &mut renderer::FSceneRenderer,
+    camera: &FSceneView,
+    world: &UWorld,
+) -> Result<(), String> {
+    let mut view = camera.clone();
+    let mut counts = Vec::new();
+    for (quality, width, spacing) in [(0.25, 4, 16), (2., 16, 16), (6., 16, 8), (1., 8, 16)] {
+        view.post_process.lumen_final_gather_quality = quality;
+        let (rgb, _) =
+            center(renderer, &view, world).map_err(|e| format!("Gather quality {quality}: {e}"))?;
+        let gpu = renderer
+            .backend
+            .gpu_timings()
+            .ok_or("Missing quality profile")?;
+        if gpu.probe_history
+            || gpu.reused_probes != 0
+            || gpu.gather.is_zero()
+            || rgb[0] == 0
+            || gpu.probe_resolution.direction_width() != width
+            || gpu.probe_resolution.spacing() != spacing
+        {
+            return Err(format!(
+                "Quality {quality} did not rebuild the atlas: {gpu:?} {rgb:?}"
+            ));
+        }
+        counts.push(gpu.visible_probes);
+    }
+    if counts[2] != counts[3] * 4 || counts[0] != counts[3] || counts[1] != counts[3] {
+        return Err(format!("Unexpected final gather density {counts:?}"));
+    }
+    eprintln!("Gather quality receivers={counts:?}");
+    Ok(())
+}
+
+/// Fit a receiver between uniform probe centers and compare its indirect light on and off.
+fn narrow_receiver(
+    renderer: &mut renderer::FSceneRenderer,
+    camera: &FSceneView,
+    world: &mut UWorld,
+) -> Result<(), String> {
+    let mut view = camera.clone();
+    view.focal = 768.;
+    let plane = ue_engine::mesh::FMeshDescription {
+        positions: vec![
+            [-1.2, 0., -60.],
+            [1.2, 0., -60.],
+            [1.2, 0., 60.],
+            [-1.2, 0., 60.],
+        ],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        normals: Vec::new(),
+        tangents: Vec::new(),
+        materials: Vec::new(),
+        polygon_groups: Vec::new(),
+        uv0: Vec::new(),
+    };
+    let mut strip = ue_engine::mesh::FStaticMeshInstance::source(
+        "Strip".into(),
+        &plane,
+        ue_core::transform::FTransform::identity(),
+    )
+    .map_err(|e| format!("Build narrow strip: {e}"))?;
+    let scene = world.geometry.as_mut().ok_or("Missing receiver geometry")?;
+    let mut original = scene.components[0].take().ok_or("Missing receiver")?;
+    strip.surface = original.surface.take();
+    scene.components[0] = Some(strip);
+    let (lit, _) =
+        center(renderer, &view, world).map_err(|e| format!("Light narrow strip: {e}"))?;
+    let stats = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("Missing strip stats")?;
+    if stats.adaptive_probes == 0
+        || stats.visible_probes != stats.adaptive_probes
+        || stats.probe_history
+    {
+        return Err(format!(
+            "Expected only newly allocated adaptive probes: {stats:?}"
+        ));
+    }
+    view.post_process.lumen_gi = false;
+    let (dark, _) =
+        center(renderer, &view, world).map_err(|e| format!("Disable strip lighting: {e}"))?;
+    eprintln!(
+        "Adaptive strip receivers={} on={lit:?} off={dark:?}",
+        stats.adaptive_probes
+    );
+    if lit[0] <= dark[0] {
+        return Err("Indirect light did not reach the narrow strip".into());
+    }
+    let scene = world.geometry.as_mut().ok_or("Lost receiver geometry")?;
+    original.surface = scene.components[0]
+        .as_mut()
+        .ok_or("Lost strip")?
+        .surface
+        .take();
+    scene.components[0] = Some(original);
+    Ok(())
+}
+
 /// Prove secondary emissive hits reach a diffuse receiver without direct light.
 fn emissive_bounce(
     renderer: &mut renderer::FSceneRenderer,
@@ -254,6 +359,51 @@ fn emissive_bounce(
             ));
         }
         reds.push(rgb[0]);
+        let sample = |renderer: &renderer::FSceneRenderer| {
+            renderer
+                .backend
+                .gpu_timings()
+                .is_some_and(|gpu| gpu.probe_history)
+        };
+        if sample(renderer) {
+            return Err(format!("Retained stale radiance at power {power}"));
+        }
+        if power > 0. {
+            let mut reused = 0;
+            for step in 1..=5 {
+                view.origin[0] = step as f32 * 0.25;
+                let (moving, _) = center(renderer, &view, &world)
+                    .map_err(|e| format!("Reproject emissive fixture {step}: {e}"))?;
+                let gpu = renderer
+                    .backend
+                    .gpu_timings()
+                    .ok_or("Missing probe counters")?;
+                reused += gpu.reused_probes;
+                if !sample(renderer) || moving[0] <= reds[0] || gpu.oldest_probe > 3 {
+                    return Err(format!("Lost moving probe history at {step}: {moving:?}"));
+                }
+            }
+            if reused == 0 {
+                return Err("No rays reused on the moving receiver".into());
+            }
+            let (idle, _) =
+                center(renderer, &view, &world).map_err(|e| format!("Idle probe view: {e}"))?;
+            if sample(renderer) || idle[0] <= reds[0] {
+                return Err(format!("Unexpected stationary gather: {idle:?}"));
+            }
+            let original = view.resolution_fraction;
+            view.resolution_fraction = Some(0.75);
+            center(renderer, &view, &world).map_err(|e| format!("Resize probe atlas: {e}"))?;
+            if sample(renderer) {
+                return Err("Sampled stale atlas after resolution change".into());
+            }
+            view.resolution_fraction = original;
+            view.origin[0] = 0.;
+            gather_quality(renderer, &view, &world)
+                .map_err(|e| format!("Probe resolution: {e}"))?;
+            narrow_receiver(renderer, &view, &mut world)
+                .map_err(|e| format!("Adaptive receiver: {e}"))?;
+        }
     }
     if reds[0] != reds[2] || reds[1] <= reds[0] {
         return Err(format!("Invalid emissive response {reds:?}"));

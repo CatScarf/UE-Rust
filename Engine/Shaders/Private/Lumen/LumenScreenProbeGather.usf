@@ -148,10 +148,18 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     return emission+illumination*throughput/3.14159265;
 }
 
-// Map square texels to equal solid angles using the folded octahedron.
-float3 ProbeDirection(uint2 texel)
+// Decode the directional grid width packed alongside the integration flag.
+uint ProbeDirectionWidth()
 {
-    float2 q=(float2(texel)+0.5)/4-1;
+    return IntegrateProbes>>1;
+}
+
+// Map square texels to equal solid angles using the folded octahedron.
+float3 ProbeDirection(uint sampleIndex)
+{
+    uint width=ProbeDirectionWidth();
+    uint2 texel=uint2(sampleIndex%width,sampleIndex/width);
+    float2 q=(float2(texel)+0.5)*(2.0/width)-1;
     float side=1-dot(abs(q),1.0.xx);
     float radius=1-abs(side);
     float z=sign(side)*(1-radius*radius);
@@ -163,7 +171,8 @@ float3 ProbeDirection(uint2 texel)
 // Keep per-direction radiance and distance after the compact interpolation records.
 uint ProbeRayIndex(uint2 size,uint probe,uint lane)
 {
-    return ProbeHeaderSize*size.x*size.y+2*(64*probe+lane);
+    uint count=size.x*size.y;
+    return ProbeHeaderSize*(count+count/2)+2*(ProbeDirectionWidth()*ProbeDirectionWidth()*probe+lane);
 }
 
 // Gather visible atmosphere radiance without counting the directional solar disk twice.
@@ -179,6 +188,11 @@ float3 ProbeSky(uint header,float3 ray)
     return tint*AtmosphereView(header+1,rows,ray,false);
 }
 
+#ifdef DEFERRED_SCREEN_PROBES
+#include "LumenScreenProbeTemporal.ush"
+#include "LumenScreenProbePlacement.ush"
+#endif
+
 // Trace independent diffuse paths before filtering neighboring probe directions.
 #ifdef DEFERRED_SCREEN_PROBES
 [RootSignature(DEFERRED_ROOT)]
@@ -186,31 +200,26 @@ float3 ProbeSky(uint header,float3 ray)
 [RootSignature(SCENE_ROOT)]
 #endif
 [numthreads(8,8,1)]
-void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
+void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
     uint localStart=lights+(uint)Scene[header].x*2;
     uint first=localStart+4*(uint)Scene[lights-1].w;
     uint end=first+5*(uint)Scene[4].x;
+    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    uint probe=tile.y*size.x+tile.x;
+#ifdef DEFERRED_SCREEN_PROBES
+    uint count=size.x*size.y;
+    if(probe>=count+count/2)return;
+    SpawnScreenProbe(size,probe,lane);
+#else
     if(lane==0)
     {
         float2 coord=min((tile.xy+0.5)*ProbeSpacing,PrimaryExtent-0.5);
         float2 pixel=ViewMin+coord*ViewExtent/PrimaryExtent;
         float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
         float3 ray=normalize(Scene[3].xyz+delta.x*Scene[1].xyz+delta.y*Scene[2].xyz);
-#ifdef DEFERRED_SCREEN_PROBES
-        int3 at=int3(min((uint2)(pixel-ViewMin),ViewExtent-1),0);
-        float4 normalId=GBufferA.Load(at);
-        float depth=SceneViewDepth(at);
-        float2 center=ViewMin+at.xy+0.5;
-        float2 offset=float2(center.x-Scene[1].w,Scene[2].w-center.y)/Scene[0].w;
-        float3 axis=Scene[3].xyz+offset.x*Scene[1].xyz+offset.y*Scene[2].xyz;
-        ProbePosition=Scene[0].xyz+depth*axis;
-        ProbeNormal=normalId.w>0?normalize(normalId.xyz*2-1):0;
-        if(dot(axis,ProbeNormal)>0)ProbeNormal=-ProbeNormal;
-        ProbeRoughness=normalId.w>0?GBufferB.Load(at).z:1;
-#else
         float2 uv;
         uint face;
         uint hit=ProbeHit(first,end,Scene[0].xyz,ray,ProbePosition,ProbeNormal,uv,face);
@@ -224,43 +233,61 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
             ProbeRoughness=properties.x;
             ProbeNormal=MeshMaterialNormal(program,face,Scene[hit+2].z==5,ProbeNormal,mapped);
         }
+    }
 #endif
-    }
     GroupMemoryBarrierWithGroupSync();
-    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
-    uint probe=tile.y*size.x+tile.x;
-    uint address=ProbeRayIndex(size,probe,lane);
-    float3 ray=ProbeDirection(local.xy);
-    float distanceToHit=-1;
-    float3 color=0;
-    if(dot(ProbeNormal,ray)>0)
+    uint rayCount=ProbeDirectionWidth()*ProbeDirectionWidth();
+    [loop] for(uint sampleIndex=lane;sampleIndex<rayCount;sampleIndex+=64)
     {
-        float3 origin=ShadowOrigin(ProbePosition,ProbeNormal,ray);
-        float3 weight=1;
-        [loop] for(uint bounce=0;bounce<3;++bounce)
+        uint address=ProbeRayIndex(size,probe,sampleIndex);
+        float3 ray=ProbeDirection(sampleIndex);
+        float distanceToHit=-1;
+        float3 color=0;
+#ifdef DEFERRED_SCREEN_PROBES
+        float4 previous=PreviousProbeRay(size,sampleIndex);
+        if(HistoryAge>0 && previous.w>=0 && dot(ProbeNormal,ray)>0)
         {
-            float distance;
-            float3 albedo,position,normal;
-            float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal);
-            if(bounce==0)distanceToHit=distance;
-            if(distance>=1e9)
-            {
-                color+=weight*ProbeSky(header,ray);
-                break;
-            }
-            color+=weight*incoming;
-            weight*=albedo;
-            if(!any(weight>0) || bounce==2)break;
-            ray=DiffuseDirection(probe,lane,bounce,normal);
-            origin=ShadowOrigin(position,normal,ray);
+            color=previous.rgb;
+            distanceToHit=previous.w;
         }
+        else
+#endif
+        if(dot(ProbeNormal,ray)>0)
+        {
+            float3 origin=ShadowOrigin(ProbePosition,ProbeNormal,ray);
+            float3 weight=1;
+            [loop] for(uint bounce=0;bounce<3;++bounce)
+            {
+                float distance;
+                float3 albedo,position,normal;
+                float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal);
+                if(bounce==0)distanceToHit=distance;
+                if(distance>=1e9)
+                {
+                    color+=weight*ProbeSky(header,ray);
+                    break;
+                }
+                color+=weight*incoming;
+                weight*=albedo;
+                if(!any(weight>0) || bounce==2)break;
+                ray=DiffuseDirection(probe,sampleIndex,bounce,normal);
+                origin=ShadowOrigin(position,normal,ray);
+            }
+#ifdef DEFERRED_SCREEN_PROBES
+            color=AccumulateProbeRay(previous,color,distanceToHit);
+#endif
+        }
+        SceneOutput[address]=asuint(color.xy);
+        SceneOutput[address+1]=asuint(float2(color.z,distanceToHit));
     }
-    SceneOutput[address]=asuint(color.xy);
-    SceneOutput[address+1]=asuint(float2(color.z,distanceToHit));
     if(lane==0)
     {
         uint index=probe*ProbeHeaderSize;
+#ifdef DEFERRED_SCREEN_PROBES
+        SaveProbeHistory(index);
+#else
         SceneOutput[index+3]=asuint(float2(ProbeRoughness,0));
+#endif
         SceneOutput[index]=asuint(ProbePosition.xy);
         SceneOutput[index+1]=asuint(float2(ProbePosition.z,ProbeNormal.x));
         SceneOutput[index+2]=asuint(ProbeNormal.yz);
@@ -292,6 +319,10 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,out float3 roug
         total+=float4(light,1)*weight;
         roughSpecular+=asfloat(uint3(SceneInput[index+4].y,SceneInput[index+5]))*weight;
     }
+#ifdef DEFERRED_SCREEN_PROBES
+    if(total.w<MinimumProbeInterpolationWeight)
+        GatherAdaptiveProbes(size,pixel,grid,p,n,depth,total,roughSpecular);
+#endif
     roughSpecular/=max(total.a,1e-4);
     return total/max(total.a,1e-4);
 }

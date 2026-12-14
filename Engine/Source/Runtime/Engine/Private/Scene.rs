@@ -21,6 +21,7 @@ impl EReflectionMethod {
 #[derive(Clone, Copy, Debug)]
 pub struct FPostProcessSettings {
     pub lumen_gi: bool,
+    pub lumen_final_gather_quality: f32,
     pub reflection_method: EReflectionMethod,
     pub lumen_reflections_screen_traces: bool,
     pub lumen_max_roughness_to_trace_reflections: f32,
@@ -43,6 +44,7 @@ impl Default for FPostProcessSettings {
     fn default() -> Self {
         Self {
             lumen_gi: false,
+            lumen_final_gather_quality: 1.,
             reflection_method: EReflectionMethod::default(),
             lumen_reflections_screen_traces: true,
             lumen_max_roughness_to_trace_reflections: 0.4,

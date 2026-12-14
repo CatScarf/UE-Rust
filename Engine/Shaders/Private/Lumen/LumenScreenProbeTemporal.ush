@@ -1,0 +1,112 @@
+StructuredBuffer<uint2> PreviousProbeAtlas : register(t11);
+cbuffer ScreenProbeHistory : register(b5)
+{
+    float4 PreviousEye;
+    float4 PreviousRight;
+    float4 PreviousUp;
+    float4 PreviousForward;
+};
+
+static const uint InvalidHistoryProbe=0xffffffffu;
+static const float ProbeHistoryDistanceThreshold=30;
+static const float ProbeHistoryWeight=0.5;
+groupshared uint HistoryProbe;
+groupshared uint HistoryAge;
+groupshared uint ReceiverId;
+groupshared float3 TraceAnchor;
+
+// Project the current receiver into the previous primary resolution.
+bool PreviousProbeGrid(out float2 grid)
+{
+    grid=0;
+    if(PreviousForward.w<=0 || ReceiverId==0)return false;
+    float3 delta=ProbePosition-PreviousEye.xyz;
+    float depth=dot(delta,PreviousForward.xyz);
+    if(depth<=0)return false;
+    float2 offset=float2(dot(delta,PreviousRight.xyz),-dot(delta,PreviousUp.xyz));
+    float2 pixel=float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w/depth);
+    if(any(pixel<0)||any(pixel>=float2(ViewExtent)))return false;
+    grid=pixel*PrimaryExtent/ViewExtent/ProbeSpacing-0.5;
+    return true;
+}
+
+// Reject discontinuities and bound drift against the original trace, even after repeated pans.
+void MatchPreviousProbe(uint previous,inout float best)
+{
+    uint index=previous*ProbeHeaderSize;
+    uint2 surface=PreviousProbeAtlas[index+3];
+    if(surface.y!=ReceiverId || abs(asfloat(surface.x)-ProbeRoughness)>0.05)return;
+    uint2 zx=PreviousProbeAtlas[index+1];
+    float3 normal=asfloat(uint3(zx.y,PreviousProbeAtlas[index+2]));
+    if(dot(normal,ProbeNormal)<0.98)return;
+    float3 position=asfloat(uint3(PreviousProbeAtlas[index],zx.x));
+    float3 delta=position-ProbePosition;
+    float error=dot(delta,delta);
+    float depth=max(1e-5,dot(ProbePosition-Scene[0].xyz,Scene[3].xyz));
+    float plane=dot(delta,ProbeNormal)/depth;
+    if(error>=best || exp2(-10000*plane*plane)<=0.1 || abs(dot(delta,normal))>1)return;
+    uint2 tail=PreviousProbeAtlas[index+5];
+    float3 anchor=asfloat(uint3(PreviousProbeAtlas[index+4],tail.x));
+    float3 displacement=anchor-ProbePosition;
+    if(dot(displacement,displacement)>ProbeHistoryDistanceThreshold*ProbeHistoryDistanceThreshold)return;
+    if(abs(dot(displacement,ProbeNormal))>1)return;
+    best=error;
+    HistoryProbe=previous;
+    TraceAnchor=anchor;
+    HistoryAge=tail.y;
+}
+
+// Select one coherent path set for all directions in a probe.
+void ReprojectScreenProbe(uint2 size,uint2 tile)
+{
+    HistoryProbe=InvalidHistoryProbe;
+    HistoryAge=0;
+    TraceAnchor=ProbePosition;
+    float2 grid;
+    if(!PreviousProbeGrid(grid))return;
+    int2 base=int2(floor(grid));
+    float best=ProbeHistoryDistanceThreshold*ProbeHistoryDistanceThreshold;
+    [unroll] for(uint i=0;i<4;i++)
+    {
+        int2 neighbor=base+int2(i&1,i>>1);
+        if(any(neighbor<0)||any(neighbor>=int2(size)))continue;
+        uint id=neighbor.y*size.x+neighbor.x;
+        MatchPreviousProbe(id,best);
+        uint count=size.x*size.y;
+        if(id/2<count/2)MatchPreviousProbe(count+id/2,best);
+    }
+    uint phase=(uint)PreviousForward.w-1;
+    if(HistoryProbe!=InvalidHistoryProbe && HistoryAge<3 && ((tile.x&1)+2*(tile.y&1))!=phase)
+        HistoryAge++;
+    else
+    {
+        HistoryAge=0;
+        TraceAnchor=ProbePosition;
+    }
+}
+
+// Read distance and linear HDR radiance in the same world-space octahedral direction.
+float4 PreviousProbeRay(uint2 size,uint lane)
+{
+    if(HistoryProbe==InvalidHistoryProbe)return float4(0,0,0,-1);
+    uint address=ProbeRayIndex(size,HistoryProbe,lane);
+    return asfloat(uint4(PreviousProbeAtlas[address],PreviousProbeAtlas[address+1]));
+}
+
+// Accumulate only when both paths see sky or reach compatible hit depths.
+float3 AccumulateProbeRay(float4 history,float3 current,float distanceToHit)
+{
+    if(history.w<0 || distanceToHit<0)return current;
+    if((history.w>=1e9)!=(distanceToHit>=1e9))return current;
+    float threshold=min(ProbeHistoryDistanceThreshold,0.1*distanceToHit);
+    if(abs(history.w-distanceToHit)>threshold)return current;
+    return lerp(current,history.rgb,ProbeHistoryWeight);
+}
+
+// Keep the trace anchor separate from the current receiver used by the spatial filter.
+void SaveProbeHistory(uint index)
+{
+    SceneOutput[index+3]=uint2(asuint(ProbeRoughness),ReceiverId);
+    SceneOutput[index+4]=asuint(TraceAnchor.xy);
+    SceneOutput[index+5]=uint2(asuint(TraceAnchor.z),HistoryAge);
+}

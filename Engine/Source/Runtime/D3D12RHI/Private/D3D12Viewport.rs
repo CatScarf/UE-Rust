@@ -1,6 +1,28 @@
 use super::*;
 
 impl FDynamicRHI for FD3D12DynamicRHI {
+    /// Report the mounted channel mask permutation.
+    fn supports_texture_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Prepare the preview quad and image before frame command recording.
+    fn set_texture_preview(
+        &mut self,
+        request: Option<rhi::FRHITexturePreview>,
+    ) -> Result<(), String> {
+        let Some(mut preview) = self.preview.take() else {
+            return if request.is_none() {
+                Ok(())
+            } else {
+                Err("Texture preview shader unavailable".into())
+            };
+        };
+        let result = preview.prepare(self, request);
+        self.preview = Some(preview);
+        result.map_err(|e| format!("Stage texture preview: {e}"))
+    }
+
     /// Check the optional editor shader pair before collecting visible geometry.
     fn supports_hit_proxies(&self) -> bool {
         self.hit_proxy.is_some()
@@ -408,6 +430,11 @@ impl FD3D12DynamicRHI {
                     list.DrawInstanced(3, 1, 0, 0);
                 }
             }
+        }
+        if clear.is_none()
+            && let Some(preview) = &self.preview
+        {
+            preview.draw(&list, self.size);
         }
         stamp();
         let mut state = D3D12_RESOURCE_STATE_RENDER_TARGET;

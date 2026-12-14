@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 #[path = "SlateRHIRenderingPolicy.rs"]
 mod policy;
+#[path = "SlateRHIResourceManager.rs"]
+mod resources;
 
 struct CachedImage {
     sprites: Vec<policy::MaskedSprite>,
@@ -25,6 +27,7 @@ struct BrushKey {
 
 #[derive(Default)]
 pub struct FSlateRHIRenderer {
+    preview: Option<resources::FSlateTextureResource>,
     brushes: HashMap<BrushKey, Vec<[u8; 4]>>,
     pixels: Vec<u8>,
     cached: slate_core::FSlateCachedElementData,
@@ -427,6 +430,38 @@ impl FSlateRHIRenderer {
         }
     }
 
+    /// Visit the same cached glyph origins for rendering and overlay overlap checks.
+    fn visit_run(
+        glyphs: &mut HashMap<(char, u16, font::Typeface), font::Glyph>,
+        p: Point,
+        text: &str,
+        size: u16,
+        typeface: font::Typeface,
+        mut visit: impl FnMut(i32, i32, &font::Glyph) -> bool,
+    ) -> Result<bool, String> {
+        let mut x = p.x * 4;
+        let fonts = font::FCompositeFont::initialize().map_err(|e| format!("Resolve run: {e}"))?;
+        let mut prev = None;
+        for ch in text.chars() {
+            x += font::FSlateFontRenderer::kerning(fonts, prev, ch, size, typeface);
+            prev = Some(ch);
+            let m = match glyphs.entry((ch, size, typeface)) {
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                    font::FSlateFontRenderer::rasterize(ch, size, typeface)
+                        .map_err(|e| format!("Failed to cache {ch}: {e}"))?,
+                ),
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            };
+            let left = (x + 2).div_euclid(4) + m.left;
+            let top = p.y - m.top;
+            if visit(left, top, m) {
+                return Ok(true);
+            }
+            x += m.advance_quarters;
+        }
+        Ok(false)
+    }
+
     /// Blend coverage masks onto the current background at fractional advances.
     fn text(
         &mut self,
@@ -436,22 +471,8 @@ impl FSlateRHIRenderer {
         color: Color,
         typeface: font::Typeface,
     ) -> Result<(), String> {
-        let mut x = p.x * 4;
         let rgb = color.to_le_bytes();
-        let fonts = font::FCompositeFont::initialize().map_err(|e| format!("Resolve run: {e}"))?;
-        let mut prev = None;
-        for ch in text.chars() {
-            x += font::FSlateFontRenderer::kerning(fonts, prev, ch, size, typeface);
-            prev = Some(ch);
-            let m = match self.glyphs.entry((ch, size, typeface)) {
-                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                    font::FSlateFontRenderer::rasterize(ch, size, typeface)
-                        .map_err(|e| format!("Failed to cache {ch}: {e}"))?,
-                ),
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            };
-            let left = (x + 2).div_euclid(4) + m.left;
-            let top = p.y - m.top;
+        Self::visit_run(&mut self.glyphs, p, text, size, typeface, |left, top, m| {
             for (i, &alpha) in m.mask.iter().enumerate() {
                 if alpha == 0 {
                     continue;
@@ -466,8 +487,9 @@ impl FSlateRHIRenderer {
                 let offset = pt.y as usize * self.stride + pt.x as usize * 4;
                 Self::glyph_pixel(&mut self.pixels[offset..offset + 4], rgb, alpha);
             }
-            x += m.advance_quarters;
-        }
+            false
+        })
+        .map_err(|e| format!("Draw glyph run: {e}"))?;
         Ok(())
     }
 }

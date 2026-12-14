@@ -21,6 +21,11 @@ impl STextureEditorViewport {
         })
     }
 
+    /// Share the selected source with the Slate resource manager.
+    pub fn source(&self) -> &Arc<FObjectThumbnail> {
+        &self.image
+    }
+
     /// Fit the source to the available panel and expose separate RGBA channels.
     pub fn paint<A: Copy>(&self, ui: &mut slate::SCanvas<A>, rect: Rect, select: fn(Channel) -> A) {
         let saved = ui.draw.clip;

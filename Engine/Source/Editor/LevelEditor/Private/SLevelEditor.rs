@@ -810,6 +810,13 @@ impl SLevelEditor {
         }
     }
 
+    /// Identify the editor preview independently of any browser thumbnail for the same asset.
+    pub fn texture_preview(&self) -> Option<&std::sync::Arc<slate_core::FObjectThumbnail>> {
+        self.texture
+            .as_ref()
+            .map(texture_editor::STextureEditorViewport::source)
+    }
+
     /// Return the active project's ordered native package metadata.
     pub fn assets(&self) -> &[asset_registry::FAssetData] {
         &self.registry.assets

@@ -94,6 +94,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
             FGlobalShader::copy_texture_2d(),
             FGlobalShader::simple_element_vertex(),
             FGlobalShader::simple_element_hit_proxy(),
+            FGlobalShader::simple_element_color_mask(),
         ] {
             native::compile(root, mount, &dxc, &compiler_key, &shader)
                 .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;

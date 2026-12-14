@@ -249,7 +249,10 @@ pub(super) fn compile(
             shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
                 .map_err(|e| format!("Prepare simple element vertex shader: {e}"))?
         }
-        "ps_6_0" if shader.source == FGlobalShader::simple_element_hit_proxy().source => {
+        "ps_6_0"
+            if shader.source == FGlobalShader::simple_element_hit_proxy().source
+                || shader.source == FGlobalShader::simple_element_color_mask().source =>
+        {
             args.push("-DPIXELSHADER=1");
             let read = |name: &str| -> Result<Vec<u8>, String> {
                 let path = source_file(&mount, name).map_err(|e| format!("Resolve {name}: {e}"))?;
@@ -266,6 +269,16 @@ pub(super) fn compile(
                         .eq(["#define", "TS_FN(Name)", "Name"])
                 })
                 .ok_or("Missing default texture helper naming macro")?;
+            if shader.source == FGlobalShader::simple_element_color_mask().source {
+                let color = std::str::from_utf8(&common)
+                    .map_err(|e| format!("Decode color definitions: {e}"))?
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| line.starts_with("#define RETURN_COLOR("))
+                    .ok_or("Missing color output macro")?;
+                linked.extend_from_slice(color.as_bytes());
+                linked.push(b'\n');
+            }
             linked.extend_from_slice(define.as_bytes());
             linked.push(b'\n');
             let sampling = read("/Engine/Private/TextureSampleFunctions.ush")
@@ -277,7 +290,7 @@ pub(super) fn compile(
             linked.push(b'\n');
             linked.extend_from_slice(
                 shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
-                    .map_err(|e| format!("Prepare hit proxy shader: {e}"))?,
+                    .map_err(|e| format!("Prepare simple element shader: {e}"))?,
             );
             linked.as_slice()
         }

@@ -25,8 +25,12 @@ use buffer::FD3D12Buffer;
 mod commands;
 #[path = "D3D12HitProxy.rs"]
 mod hit_proxy;
+#[path = "D3D12TexturePreview.rs"]
+mod preview;
 #[path = "D3D12Query.rs"]
 mod query;
+#[path = "D3D12SimpleElements.rs"]
+mod simple;
 #[path = "D3D12Texture.rs"]
 mod texture;
 #[path = "D3D12TextureCopy.rs"]
@@ -61,6 +65,7 @@ pub struct FD3D12DynamicRHI {
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 2], usize)>,
     primary: Option<(ID3D12Resource, usize)>,
+    preview: Option<preview::FTexturePreview>,
     hit_proxy: Option<hit_proxy::FHitProxyPipeline>,
     texture_copy: Option<texture_copy::FTextureCopy>,
     structured_clear: Option<uav::FStructuredClear>,
@@ -155,6 +160,13 @@ impl FD3D12DynamicRHI {
             make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
         let primary_pipeline =
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
+        let preview = shaders
+            .color_mask
+            .as_deref()
+            .zip(shaders.hit_proxy.as_ref())
+            .map(|(pixel, stages)| preview::FTexturePreview::new(&device, &stages[0], pixel))
+            .transpose()
+            .map_err(|e| format!("Texture preview PSO: {e}"))?;
         let hit_proxy = shaders
             .hit_proxy
             .as_ref()
@@ -197,6 +209,7 @@ impl FD3D12DynamicRHI {
             query_heap: None,
             timings: None,
             previous: None,
+            preview,
             hit_proxy,
             texture_copy,
             structured_clear,

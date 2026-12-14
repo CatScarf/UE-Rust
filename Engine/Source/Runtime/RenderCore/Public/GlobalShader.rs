@@ -114,6 +114,24 @@ impl FGlobalShader {
         }
     }
 
+    /// Compile the forward single-target texture channel visualization.
+    pub fn simple_element_color_mask() -> Self {
+        Self {
+            source: "/Engine/Private/SimpleElementColorChannelMaskPixelShader.usf",
+            defines: &[
+                "-DFEATURE_LEVEL=6",
+                "-DFEATURE_LEVEL_SM4=4",
+                "-DTS_VECTOR4=float4",
+                "-DTS_TEXTURE2D=Texture2D",
+                "-DUSE_FORCE_TEXTURE_MIP=0",
+                "-DFORWARD_SHADING=1",
+                "-Zpr",
+            ],
+            entry: "Main",
+            profile: "ps_6_0",
+        }
+    }
+
     /// Copy bounded two-dimensional regions between typed SRV and UAV textures.
     pub fn copy_texture_2d() -> Self {
         Self {

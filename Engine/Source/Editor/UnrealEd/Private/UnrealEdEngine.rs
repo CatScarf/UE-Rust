@@ -346,7 +346,11 @@ impl<'w> EditorWindow<'w> {
         let draw = transform.physical(&mut self.canvas.draw, w, h);
         let ui = self
             .renderer
-            .draw_window(draw)
+            .draw_window_rhi(
+                draw,
+                self.scene.backend.as_mut(),
+                self.editor.texture_preview(),
+            )
             .map_err(|e| format!("Slate draw failed: {e}"))?;
         let slate_time = start.elapsed();
         let mut views = self.editor.views(width, height);

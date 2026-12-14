@@ -2,6 +2,7 @@ mod hit_proxy;
 mod navigation;
 mod reference;
 mod texture;
+mod texture_preview;
 use ubt::visual;
 
 /// Compare partial repaints with full execution after moving and removing overlapping elements.
@@ -803,7 +804,7 @@ fn gradient() -> Result<(), String> {
 }
 
 /// Decode a generated PNG and check scaled sampling, clip bounds and alpha blending.
-fn thumbnail() -> Result<(), String> {
+fn sample_image() -> Result<slate_core::FObjectThumbnail, String> {
     let mut compressed = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut compressed, 2, 1);
@@ -825,6 +826,12 @@ fn thumbnail() -> Result<(), String> {
         swap_red_blue: false,
         compressed,
     };
+    Ok(source)
+}
+
+/// Exercise channel order, clipping and retained thumbnails.
+fn thumbnail() -> Result<(), String> {
+    let source = sample_image().map_err(|e| format!("Prepare thumbnail: {e}"))?;
     let mut list = slate_core::FSlateWindowElementList::new(4, 1);
     list.fill(list.bounds, 0);
     list.set_clip(slate_core::Rect::new(1, 0, 3, 1));
@@ -1083,6 +1090,7 @@ fn external_clear() -> Result<(), String> {
         shaders = render_core::shader::FShaderMap::load(&ubt::root())
             .map_err(|e| format!("Reload global shaders: {e}"))?;
     }
+    texture_preview::run(&shaders).map_err(|e| format!("Hardware channel masks: {e}"))?;
     let mut device = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
         .map_err(|e| format!("Clear PSO failed: {e}"))?;
     texture::run(&mut device).map_err(|e| format!("Texture transfer validation: {e}"))?;

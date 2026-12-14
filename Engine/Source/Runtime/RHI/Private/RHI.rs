@@ -79,7 +79,22 @@ pub struct FGPUTimings {
     pub readback: std::time::Duration,
 }
 
+/// A Slate texture preview submitted in physical window coordinates.
+pub struct FRHITexturePreview {
+    pub extent: [u32; 2],
+    pub rgba: std::sync::Arc<[u8]>,
+    pub rect: [i32; 4],
+    pub clip: [i32; 4],
+    pub channel: Option<usize>,
+}
+
 pub trait FDynamicRHI {
+    /// Check whether the device can composite native simple element channel masks.
+    fn supports_texture_preview(&self) -> bool;
+
+    /// Replace the transient preview and reuse matching resident image data.
+    fn set_texture_preview(&mut self, preview: Option<FRHITexturePreview>) -> Result<(), String>;
+
     /// Rasterize editor identifiers when the mounted engine shaders are available.
     fn hit_proxies(&mut self, pass: &FRHIHitProxyPass<'_>) -> Result<Option<Vec<u8>>, String>;
 

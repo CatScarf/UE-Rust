@@ -8,6 +8,7 @@ pub struct FShaderMap {
     pub probes: Vec<u8>,
     pub compute: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
+    pub color_mask: Option<Vec<u8>>,
     pub hit_proxy: Option<[Vec<u8>; 2]>,
     pub copy_texture_2d: Option<Vec<u8>>,
     pub visibility_clear: Option<Vec<u8>>,
@@ -47,6 +48,10 @@ impl FShaderMap {
                 })
                 .transpose()
                 .map_err(|e| format!("Structured clear shader: {e}"))?,
+            color_mask: FGlobalShader::external_root()
+                .map(|_| load(FGlobalShader::simple_element_color_mask()))
+                .transpose()
+                .map_err(|e| format!("Texture channel shader: {e}"))?,
             hit_proxy: FGlobalShader::external_root()
                 .map(|_| -> Result<_, String> {
                     Ok([

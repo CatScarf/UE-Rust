@@ -31,12 +31,12 @@ cargo ubt launch editor
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 2.0% | `SceneViewState` cached masks/sky/SH, angle-biased self-shadows, retained GPU mesh uploads, frustum shadow-caster culling, D3D12 compute scaling, `stat unit` HUD and exposure-first ACES |
 | | Static/Skeletal Render Geometry & Textures | 0.9% | Native mesh positions, interpolated vertex normals, UV0 gradients, `TextureCompressor` linear mip chains, indexed material slots and Kraken RLE/Huffman decoding |
-| | Material Graph & Material Compilation | 1.2% | Translates native UE 6 material functions/switches/UV0 graphs into cached DXC HLSL/DXIL permutations with constant folding and mip filtering (55/55 map surfaces) |
+| | Material Graph & Material Compilation | 1.8% | Compiles native UE 6 BaseColor/Roughness/Metallic/Normal (tangent & world)/PixelDepth/OneMinus graphs into cached DXC permutations with engine default fallback (`MaterialDefaultPaths`) |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 9.0% | `FCompositeFont` middle ellipsis, `FAppStyle` SVGs, `SInlineEditableTextBlock`, `SSpinBox` math eval, weighted `SBoxPanel`, `SToolTip`, `SWindow`, `STreeView`, `SHeaderRow` and `LayoutService` |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 9.2% | `FCompositeFont` middle ellipsis, `FAppStyle` SVGs, `SComboButton`, `SInlineEditableTextBlock`, `SSpinBox` math eval, weighted `SBoxPanel`, `SToolTip`, `SWindow`, `STreeView` and `SHeaderRow` |
 | | `LevelEditor` + `UnrealEd` | 9.6% | 1/2/3/4-pane linked ortho & dolly viewports, `ArrowComponent`/`CapsuleComponent` depth-tested wires, live sprite-light transform Undo/Redo, `stat unit` HUD, `MainFrame` and snapping |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 8.6% | `F2` inline actor renaming (`ActorEditorUtils`), middle-ellipsis labels, `SDetailNameArea` pin-actor Details, `SSpinBox` math/mixed transforms, `STreeView`, `SHeaderRow` and Content Browser sync |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.58%** | 171 engine source files / 34,845 lines across Rust and HLSL, with DXC-compiled material graph permutations, inline `F2` rename, math spin boxes, `CompactBinary`/Zen, Lumen probes and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.60%** | 173 engine source files / 35,353 lines across Rust and HLSL, with DXC-compiled PBR material graphs (BaseColor/Roughness/Metallic/Normal), Lumen probes, `CompactBinary`/Zen and Starship Slate UI |

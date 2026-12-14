@@ -125,5 +125,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Core/Private/Math/BasicMathExpressionEvaluator.cpp` | Matching Rust stem | FBasicMathExpressionEvaluator | Evaluates arithmetic and compound assignments inside Slate numeric spin boxes. |
 | `Runtime/Engine/Private/ActorEditorUtils.cpp` | Matching Rust stem | ActorEditorUtils | Validates and normalizes edited actor display labels. |
 | `Runtime/Slate/Private/Widgets/Text/SInlineEditableTextBlock.cpp` | Matching Rust stem | SInlineEditableTextBlock | Provides inline F2 actor label editing in Scene Outliner and Details. |
+| `Runtime/Engine/Private/Materials/Material.cpp` | `Runtime/RenderAssets/Private/Materials/MaterialDefaultPaths.rs` | Material default paths | Resolves unassigned mesh surfaces from native engine and project material defaults. |
+| `Runtime/Slate/Private/Widgets/Input/SComboButton.cpp` | Matching Rust stem | SComboButton | Arranges Outliner and toolbar dropdown buttons from measured content and arrow metrics. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

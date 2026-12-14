@@ -202,8 +202,12 @@ impl<'a> FMaterialCompiler<'a> {
                 }
                 continue;
             }
-            let pin = Pin::read(field.data, key == "BaseColor")
-                .map_err(|e| format!("{key} failed: {e}"))?;
+            let pin = Pin::read_versioned(
+                field.data,
+                key == "BaseColor",
+                package.summary.fortnite_main,
+            )
+            .map_err(|e| format!("{key} failed: {e}"))?;
             if key == "BaseColor" {
                 color = Some(
                     compiler
@@ -650,6 +654,13 @@ impl<'a> FMaterialCompiler<'a> {
                     },
                     operands,
                 )
+            }
+            "OneMinus" => {
+                let one = self
+                    .push(0, [1.; 3])
+                    .map_err(|e| format!("OneMinus literal: {e}"))?;
+                let value = input(self, "Input").map_err(|e| format!("OneMinus operand: {e}"))?;
+                self.push(5, [one as f32, value as f32, 0.])
             }
             "Abs" | "Saturate" | "Clamp" => {
                 if kind == "Clamp"

@@ -17,13 +17,28 @@ pub struct FExpressionInput {
 impl FExpressionInput {
     /// Read the native editor-only input header followed by its typed inline constant.
     pub fn read(data: &[u8], color: bool) -> Result<Self, String> {
+        Self::read_versioned(data, color, Some(171))
+            .map_err(|e| format!("Linear material input failed: {e}"))
+    }
+
+    /// Select the serialized FColor or FLinearColor representation by custom version.
+    pub(crate) fn read_versioned(
+        data: &[u8],
+        color: bool,
+        fortnite_main: Option<i32>,
+    ) -> Result<Self, String> {
         let mut ar = FArchive::new(data);
         let mut input = Self::header(&mut ar).map_err(|e| format!("Input header failed: {e}"))?;
         let use_constant = ar
             .boolean()
             .map_err(|e| format!("Constant flag failed: {e}"))?;
         let tail = &data[ar.position..];
-        let value = if color {
+        let value = if color && fortnite_main.is_none_or(|version| version < 171) {
+            let &[blue, green, red, alpha] = tail else {
+                return Err(format!("Expected BGRA color, got {} bytes", tail.len()));
+            };
+            Value::Vector([red, green, blue, alpha].map(|component| f32::from(component) / 255.))
+        } else if color {
             Value::Vector(Value::components(tail).map_err(|e| format!("Color input failed: {e}"))?)
         } else {
             Value::Scalar(
@@ -255,6 +270,14 @@ impl FMaterialInputs {
             .ok_or("Missing material asset")?;
         let props = FPropertyTag::read(bytes, package, asset)
             .map_err(|e| format!("Material properties failed: {e}"))?;
+        if package.summary.ue5 < 1010
+            && !props.iter().any(|f| f.name == "EditorOnlyData")
+            && props.iter().any(|f| {
+                f.name == "BaseColor" && f.types.get(1).is_some_and(|t| t == "ColorMaterialInput")
+            })
+        {
+            return Ok(props);
+        }
         let editor = props
             .iter()
             .find(|f| f.name == "EditorOnlyData")
@@ -290,8 +313,12 @@ impl FMaterialInputs {
                 }
                 continue;
             }
-            let input = FExpressionInput::read(f.data, kind == "BaseColor")
-                .map_err(|e| format!("{kind} input failed: {e}"))?;
+            let input = FExpressionInput::read_versioned(
+                f.data,
+                kind == "BaseColor",
+                package.summary.fortnite_main,
+            )
+            .map_err(|e| format!("{kind} input failed: {e}"))?;
             let Some(value) = input
                 .routed(bytes, package, instances)
                 .map_err(|e| format!("{kind} routing failed: {e}"))?
@@ -395,8 +422,9 @@ impl FMaterialResource {
             .iter()
             .find(|f| f.name == "EmissiveColor")
             .ok_or("Missing sky emissive input")?;
-        let link = FExpressionInput::read(emissive.data, true)
-            .map_err(|e| format!("Invalid sky emissive input: {e}"))?;
+        let link =
+            FExpressionInput::read_versioned(emissive.data, true, package.summary.fortnite_main)
+                .map_err(|e| format!("Invalid sky emissive input: {e}"))?;
         let sky_terms = Self::sky_terms(bytes, package, link, true)
             .map_err(|e| format!("Invalid sky graph: {e}"))?;
         fields.retain(|f| matches!(f.name.as_str(), "BaseColor" | "Roughness" | "Metallic"));

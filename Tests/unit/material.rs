@@ -187,7 +187,7 @@ pub fn graph() {
         summary: FPackageFileSummary {
             ue4: 522,
             ue5: 1018,
-            fortnite_main: None,
+            fortnite_main: Some(171),
             name: "/Game/Test".into(),
             flags: 0,
             flags_offset: 0,
@@ -222,6 +222,36 @@ pub fn graph() {
         .collect(),
         exports: Vec::new(),
     };
+    // A legacy material carries its input directly on the asset before native data.
+    package.summary.ue5 = 1004;
+    package.summary.fortnite_main = Some(170);
+    let mut legacy = Vec::new();
+    for field in [3u64, 4, 44, 5, 0, 0] {
+        legacy.extend(field.to_le_bytes());
+    }
+    legacy.push(0);
+    legacy.extend([0; 36]);
+    legacy.extend(1u32.to_le_bytes());
+    legacy.extend([51, 102, 204, 255]);
+    legacy.extend([0; 8]);
+    legacy.extend([1, 2, 3, 4]);
+    package.exports.push(FObjectExport {
+        class: -1,
+        outer: 0,
+        name: "Old".into(),
+        offset: 0,
+        size: legacy.len() as u64,
+        asset: true,
+        script: 0..0,
+    });
+    let Ok(old) = FMaterialInputs::evaluate(&legacy, &package, &[]) else {
+        panic!("Legacy color input rejected")
+    };
+    assert_eq!(old.base_color, [0.8, 0.4, 0.2]);
+    package.summary.fortnite_main = Some(171);
+    assert!(FMaterialInputs::evaluate(&legacy, &package, &[]).is_err());
+    package.summary.ue5 = 1018;
+    package.exports.clear();
     let mut link = vec![0; 56];
     link[..4].copy_from_slice(&3i32.to_le_bytes());
     let mut bytes = Vec::new();
@@ -429,6 +459,20 @@ pub fn graph() {
     };
     assert_eq!(folded.instructions, [[0., 0.375, 0.375, 0.375]]);
     assert_eq!(folded.color, 0);
+    package.imports[5].name = "MaterialExpressionOneMinus".into();
+    bytes[output - 4] = 5;
+    let inverse = &mut package.exports[4];
+    inverse.offset = bytes.len() as u64;
+    bytes.push(0);
+    bytes.extend(edge(27, 6));
+    bytes.extend([0; 8]);
+    inverse.size = bytes.len() as u64 - inverse.offset;
+    inverse.script = 0..inverse.size;
+    let Ok(complement) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
+        panic!("OneMinus failed")
+    };
+    assert_eq!(complement.instructions, [[0., 0.25, 0.25, 0.25]]);
+    bytes[output - 4] = 8;
     let lerp = &mut package.exports[7];
     lerp.offset = bytes.len() as u64;
     bytes.push(0);

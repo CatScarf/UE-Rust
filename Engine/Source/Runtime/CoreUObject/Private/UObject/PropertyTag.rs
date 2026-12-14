@@ -260,7 +260,12 @@ impl<'a> FPropertyTag<'a> {
             if !class.starts_with("MaterialExpression")
                 && !matches!(
                     class,
-                    "BodySetup" | "Texture2D" | "StaticMesh" | "StaticMeshDescriptionBulkData"
+                    "Material"
+                        | "MaterialEditorOnlyData"
+                        | "BodySetup"
+                        | "Texture2D"
+                        | "StaticMesh"
+                        | "StaticMeshDescriptionBulkData"
                 )
             {
                 return Err(format!("No script range for {class} at version {version}"));

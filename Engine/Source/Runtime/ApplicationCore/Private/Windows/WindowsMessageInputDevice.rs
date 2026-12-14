@@ -4,6 +4,16 @@ use windows::Win32::{
     UI::{Input as raw, WindowsAndMessaging as win},
 };
 
+/// Distinguish Shift by scan code and Control or Alt by the extended-key flag.
+pub(super) fn modifier_key(code: usize, flags: usize) -> usize {
+    let right = if code == 16 {
+        (flags >> 16) & 255 == 0x36
+    } else {
+        flags & (1 << 24) != 0
+    };
+    160 + (code - 16) * 2 + usize::from(right)
+}
+
 #[derive(Clone, Copy)]
 pub struct FRawMouseInput {
     pub movement: [i32; 2],

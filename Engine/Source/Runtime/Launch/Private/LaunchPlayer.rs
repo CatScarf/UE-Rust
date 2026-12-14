@@ -184,6 +184,9 @@ impl FLocalPlayer<'_> {
             return Ok(false);
         }
         match *event {
+            Event::ToggleDrawer => self.keyboard(32, true),
+            Event::AltKey(key) | Event::ShiftNavigation(key) => self.keyboard(key, true),
+            Event::ShiftKey(key) if key != 0x70 => self.keyboard(key, true),
             Event::RawMouse(mouse) => {
                 let [x, y] = viewport.raw_delta(mouse);
                 self.mouse(x, y);
@@ -216,23 +219,8 @@ impl FLocalPlayer<'_> {
 
     /// Translate printable Win32 virtual keys and navigation keys into engine key names.
     pub fn keyboard(&mut self, code: usize, down: bool) {
-        let mut ascii = [0; 4];
-        let key = match code {
-            0x41..=0x5a => char::from(code as u8).encode_utf8(&mut ascii),
-            1 => "LeftMouseButton",
-            2 => "RightMouseButton",
-            4 => "MiddleMouseButton",
-            5 => "ThumbMouseButton",
-            6 => "ThumbMouseButton2",
-            32 => "SpaceBar",
-            37 => "Left",
-            38 => "Up",
-            39 => "Right",
-            40 => "Down",
-            13 => "Enter",
-            9 => "Tab",
-            8 => "BackSpace",
-            _ => return,
+        let Some(key) = input_core::FInputKeyManager::key_from_codes(code) else {
+            return;
         };
         self.input
             .input_key(key, [f64::from(u8::from(down)), 0., 0.]);

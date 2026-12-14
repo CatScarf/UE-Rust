@@ -64,7 +64,13 @@ impl UEnhancedPlayerInput {
         }
         let mut mapped = false;
         for (mapping, v) in self.context.mappings.iter().zip(&mut self.keys) {
-            if mapping.key.eq_ignore_ascii_case(key) {
+            if key.eq_ignore_ascii_case("MouseWheelAxis")
+                && ((value[0] > 0. && mapping.key.eq_ignore_ascii_case("MouseScrollUp"))
+                    || (value[0] < 0. && mapping.key.eq_ignore_ascii_case("MouseScrollDown")))
+            {
+                v[0] = 1.;
+                mapped = true;
+            } else if mapping.key.eq_ignore_ascii_case(key) {
                 if key.eq_ignore_ascii_case("MouseWheelAxis") {
                     v[0] += value[0];
                 } else {
@@ -107,7 +113,12 @@ impl UEnhancedPlayerInput {
             let action = &self.context.actions[mapping.action];
             let mut value = if matches!(
                 mapping.key.as_str(),
-                "Mouse2D" | "MouseX" | "MouseY" | "MouseWheelAxis"
+                "Mouse2D"
+                    | "MouseX"
+                    | "MouseY"
+                    | "MouseWheelAxis"
+                    | "MouseScrollUp"
+                    | "MouseScrollDown"
             ) {
                 std::mem::take(key)
             } else {

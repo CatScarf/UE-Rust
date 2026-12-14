@@ -15,6 +15,8 @@ pub fn run() -> Result<(), String> {
     });
     for (key, modifiers) in [
         ("Mouse2D", vec![]),
+        ("MouseScrollDown", vec![]),
+        ("LeftShift", vec![]),
         ("W", vec![input::UInputModifier::SwizzleAxis([1, 0, 2])]),
         ("A", vec![input::UInputModifier::Negate([true; 3])]),
     ] {
@@ -60,6 +62,23 @@ pub fn run() -> Result<(), String> {
     }
     assert_eq!(events[1].1, [0.5, -0.25, 0.]);
     assert_eq!(events[2].0, Completed);
+    let key = input_core::FInputKeyManager::key_from_codes;
+    assert_eq!(key(49), Some("One"));
+    assert_eq!(key(97), Some("NumPadOne"));
+    assert_eq!(key(163), Some("RightControl"));
+    assert!(player.input_key(key(160).ok_or("Missing left shift")?, [1., 0., 0.]));
+    player.flush_pressed_keys();
+    assert!(player.input_key("MouseWheelAxis", [-1., 0., 0.]));
+    events.clear();
+    for _ in 0..2 {
+        player
+            .evaluate(0.01, |_, instance| {
+                events.push((instance.event, instance.value, instance.elapsed));
+                Ok(1)
+            })
+            .map_err(|e| format!("Wheel pulse: {e}"))?;
+    }
+    assert_eq!(events.last().map(|e| e.0), Some(Completed));
     let world = ue_engine::UWorld::default();
     let mut character = ue_engine::character::ACharacter::default();
     let mut movement = ue_engine::character_movement::UCharacterMovementComponent::default();

@@ -178,8 +178,7 @@ impl FWindowsApplication {
         const WM_MOUSELEAVE: u32 = 0x02a3;
         let mut tracking = false;
         let mut high = None;
-        let mut control = false;
-        let mut shift = false;
+        let mut modifiers = 0u8;
         loop {
             #[allow(unsafe_code)]
             // SAFETY: MSG is writable for the duration of the blocking call.
@@ -200,6 +199,8 @@ impl FWindowsApplication {
             } else {
                 Ok(None)
             };
+            let shift = modifiers & 3 != 0;
+            let control = modifiers & 12 != 0;
             let input = match msg.message {
                 WM_PAINT => Some(Event::Paint),
                 WM_MOUSEMOVE if msg.hwnd == self.window.handle() => {
@@ -256,12 +257,24 @@ impl FWindowsApplication {
                             .map(Event::Character)
                     }
                 }
+                WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
+                    if matches!(msg.wParam.0, 16..=18) =>
+                {
+                    let code = message_input::modifier_key(msg.wParam.0, msg.lParam.0 as usize);
+                    let bit = 1u8 << (code - 160);
+                    let down = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    if down == (modifiers & bit != 0) {
+                        None
+                    } else if down {
+                        modifiers |= bit;
+                        Some(Event::Key(code))
+                    } else {
+                        modifiers &= !bit;
+                        Some(Event::KeyUp(code))
+                    }
+                }
                 WM_SYSKEYDOWN if msg.lParam.0 & (1 << 29) != 0 && msg.lParam.0 & (1 << 30) == 0 => {
                     Some(Event::AltKey(msg.wParam.0))
-                }
-                WM_KEYDOWN | WM_KEYUP if msg.wParam.0 == 0x10 => {
-                    shift = msg.message == WM_KEYDOWN;
-                    None
                 }
                 WM_KEYDOWN
                     if shift
@@ -274,10 +287,6 @@ impl FWindowsApplication {
                 WM_KEYDOWN if shift && !control && matches!(msg.wParam.0, 35..=37 | 39) => {
                     Some(Event::ShiftNavigation(msg.wParam.0))
                 }
-                WM_KEYDOWN | WM_KEYUP if msg.wParam.0 == 0x11 => {
-                    control = msg.message == WM_KEYDOWN;
-                    None
-                }
                 WM_KEYDOWN if control && msg.wParam.0 == 32 && msg.lParam.0 & (1 << 30) == 0 => {
                     Some(Event::ToggleDrawer)
                 }
@@ -285,10 +294,9 @@ impl FWindowsApplication {
                     Some(Event::ControlKey(msg.wParam.0))
                 }
                 WM_KEYDOWN if msg.lParam.0 & (1 << 30) == 0 => Some(Event::Key(msg.wParam.0)),
-                WM_KEYUP => Some(Event::KeyUp(msg.wParam.0)),
+                WM_KEYUP | WM_SYSKEYUP => Some(Event::KeyUp(msg.wParam.0)),
                 FOCUS_LOST => {
-                    control = false;
-                    shift = false;
+                    modifiers = 0;
                     Some(Event::Blur)
                 }
                 _ => None,

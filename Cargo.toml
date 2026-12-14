@@ -8,6 +8,7 @@ members = [
     "Engine/Source/Runtime/Launch",
     "Engine/Source/Runtime/OodleDataCompression",
     "Engine/Source/Runtime/ApplicationCore",
+    "Engine/Source/Runtime/InputCore",
     "Engine/Source/Runtime/RHI",
     "Engine/Source/Runtime/SlateCore",
     "Engine/Source/Runtime/Slate",

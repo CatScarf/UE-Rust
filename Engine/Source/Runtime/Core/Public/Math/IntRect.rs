@@ -2,6 +2,8 @@
 pub mod archive;
 #[path = "../../Private/Misc/Base64.rs"]
 pub mod base64;
+#[path = "../../Private/Math/BasicMathExpressionEvaluator.rs"]
+pub mod basic_math;
 #[path = "../../Private/Math/Color.rs"]
 pub mod color;
 #[path = "../../Private/Serialization/CompactBinary.rs"]

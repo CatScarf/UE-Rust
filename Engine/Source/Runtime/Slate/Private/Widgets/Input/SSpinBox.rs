@@ -3,6 +3,7 @@ use slate_core::{Rect, font::FSlateFontInfo, layout::FMargin, style::FStyleColor
 
 #[derive(Default)]
 pub struct SSpinBox {
+    reference: f64,
     distance: f32,
     threshold: f32,
     pub input: SSearchBox,
@@ -31,6 +32,7 @@ impl SSpinBox {
 
     /// Start a fresh text transaction with the complete value selected.
     pub fn enter(&mut self, value: f64) {
+        self.reference = value;
         self.input.set_text(&value.to_string());
         self.input.focused = true;
         self.input.select_all();
@@ -38,6 +40,7 @@ impl SSpinBox {
 
     /// Select the undetermined label so typing replaces it without changing untouched axes.
     pub fn enter_mixed(&mut self, rotation: bool) {
+        self.reference = 0.;
         let ns = if rotation {
             "SRotatorInputBox"
         } else {
@@ -54,12 +57,9 @@ impl SSpinBox {
 
     /// Reject invalid and non-finite values before notifying a property editor.
     pub fn number(&self) -> Option<f64> {
-        self.input
-            .text()
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite())
+        let raw = self.input.text().trim();
+        let text = raw.strip_suffix("...").unwrap_or(raw).trim_end();
+        ue_core::basic_math::FBasicMathExpressionEvaluator::evaluate(text, self.reference).ok()
     }
 
     /// Clip the editable run and caret inside the focused spin box.

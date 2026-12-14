@@ -124,7 +124,15 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
     assert_eq!(editor.world.pivot(0), [-7.625, 200., 0.]);
     editor.execute(Action::Undo);
     assert_eq!(editor.world.pivot(0), [115., 200., 0.]);
-    for bad in ["NaN", "inf", "1e300", "not a value"] {
+    editor.edit_number(0, 0);
+    for ch in "+=sqrt(25)*2".chars() {
+        editor.character(ch);
+    }
+    editor.blur();
+    assert_eq!(editor.world.pivot(0), [125., 200., 0.]);
+    editor.execute(Action::Undo);
+    assert_eq!(editor.world.pivot(0), [115., 200., 0.]);
+    for bad in ["NaN", "inf", "1e300", "not a value", "/=0"] {
         editor.edit_number(0, 0);
         for c in bad.chars() {
             editor.character(c);

@@ -486,6 +486,44 @@ pub fn run() -> Result<(), String> {
         assert!(layer.set_bool("S","Bad\nKey",true).is_err());
         assert_eq!(Ok(layer),FConfigFile::parse(b"\xef\xbb\xbf[S]\n;Note\nK=Yes\nFlag=True\n"));
     }).map_err(|e|format!("Configuration checks: {e}"))?;
+    check("editor arithmetic", || {
+        use ue_core::basic_math::FBasicMathExpressionEvaluator as Math;
+        for (input, value) in [
+            ("-3 + .125 * 4", -2.5),
+            ("2^3^2", 512.),
+            ("10-3-2", 5.),
+            ("42 / 3 / 2", 7.),
+            ("sqrt(81) + 13%5", 12.),
+            ("+= (2 + 4) / 3", 10.),
+            ("*= 2 + 3", 19.),
+            ("-= 4^2", -8.),
+            ("/= -2", -4.),
+            ("1e-3*1000", 1.),
+            ("3*-2", -6.),
+        ] {
+            assert_eq!(Math::evaluate(input, 8.), Ok(value), "{input}");
+        }
+        for bad in [
+            "",
+            ")1",
+            "2/0",
+            "1%0",
+            "sqrt(-1)",
+            "2*/2",
+            "1e+",
+            "3 8",
+            "+=2)",
+            "π",
+            &"(".repeat(100),
+        ] {
+            assert!(Math::evaluate(bad, 8.).is_err(), "{bad}");
+        }
+        let mut input = slate::SSpinBox::default();
+        input.enter(48.);
+        input.input.set_text("12.375...");
+        assert_eq!(input.number(), Some(12.375));
+    })
+    .map_err(|e| format!("Numeric entry expressions: {e}"))?;
     check("Slate layout", || {
         use slate_core::Rect;
         use slate_core::layout::{Align, FMargin, SHorizontalBox, SVerticalBox, Slot};

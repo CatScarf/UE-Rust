@@ -91,6 +91,8 @@ pub mod box_elem;
 pub mod component;
 #[path = "../PhysicsEngine/ConvexElem.rs"]
 pub mod convex;
+#[path = "../../Private/InstancedStaticMesh.rs"]
+pub mod instanced_static_mesh;
 #[path = "../../Private/Level.rs"]
 pub mod level;
 #[path = "../../Private/StaticMesh.rs"]
@@ -268,7 +270,13 @@ impl UWorld {
             }
         }
         self.geometry = Some(scene);
-        self.hide_enclosure();
+        if self
+            .partition
+            .as_ref()
+            .is_none_or(|p| p.persistent_level.is_none())
+        {
+            self.hide_enclosure();
+        }
         Ok(())
     }
 

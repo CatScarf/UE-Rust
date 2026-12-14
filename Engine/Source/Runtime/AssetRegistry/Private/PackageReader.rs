@@ -50,6 +50,19 @@ impl FAssetDataTagMap {
 pub struct FPackageReader;
 
 impl FPackageReader {
+    /// Keep the full on-disk package size for export validation without reading bulk data.
+    pub fn header(path: &std::path::Path) -> Result<(Vec<u8>, u64), String> {
+        let mut file =
+            std::fs::File::open(path).map_err(|e| format!("Open {}: {e}", path.display()))?;
+        let length = file
+            .metadata()
+            .map_err(|e| format!("Stat {}: {e}", path.display()))?
+            .len();
+        let bytes = FPackageFileSummary::read_header(&mut file, length)
+            .map_err(|e| format!("Read {} header: {e}", path.display()))?;
+        Ok((bytes, length))
+    }
+
     /// Read embedded registry entries without crossing the dependency data boundary.
     pub fn records(
         bytes: &[u8],
@@ -65,7 +78,7 @@ impl FPackageReader {
             .get(summary.asset_registry..)
             .ok_or("Registry offset exceeds header")?;
         let mut ar = FArchive::new(raw);
-        if summary.flags & 0x80000000 == 0 {
+        if summary.ue4 >= 521 && summary.flags & 0x80000000 == 0 {
             let span = ar
                 .take(8)
                 .map_err(|e| format!("Dependency offset failed: {e}"))?;

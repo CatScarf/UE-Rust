@@ -71,6 +71,41 @@ impl FQuat {
         Self(q.map(|x| x / norm))
     }
 
+    /// Extract the component rotation and signed scale from a row-major local instance matrix.
+    pub fn instance_transform(matrix: [[f64; 4]; 4]) -> Result<FTransform, String> {
+        if !matrix.as_flattened().iter().all(|v| v.is_finite())
+            || matrix[3][3] != 1.
+            || matrix[..3].iter().any(|axis| axis[3] != 0.)
+        {
+            return Err("Expected a finite affine instance matrix".into());
+        }
+        let mut axes: [[f64; 3]; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| matrix[i][j]));
+        let mut scale = axes.map(|axis| axis.iter().map(|v| v * v).sum::<f64>().sqrt());
+        let [a, b, c] = axes;
+        let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        if det < 0. {
+            scale[0] = -scale[0];
+        }
+        let rotation = if scale.iter().any(|s| s.abs() < 1e-8) {
+            Self([0., 0., 0., 1.])
+        } else {
+            for (axis, length) in axes.iter_mut().zip(scale) {
+                *axis = axis.map(|v| v / length);
+            }
+            Self::from_axes(axes)
+        };
+        if !rotation.0.iter().chain(&scale).all(|v| v.is_finite()) {
+            return Err("Invalid instance basis".into());
+        }
+        Ok(FTransform {
+            translation: std::array::from_fn(|i| matrix[3][i]),
+            rotation,
+            scale,
+        })
+    }
+
     /// Reverse a unit quaternion by conjugating its vector part.
     pub fn inverse(self) -> Self {
         let [x, y, z, w] = self.0;

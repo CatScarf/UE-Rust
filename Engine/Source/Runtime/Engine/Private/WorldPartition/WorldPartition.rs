@@ -52,8 +52,12 @@ impl UWorldPartition {
         {
             for record in &a.records {
                 if let Some(text) = record.tags.get("ActorMetaData") {
-                    let mut desc = FWorldPartitionActorDesc::decode(text, record.object_name())
-                        .map_err(|e| format!("Invalid descriptor {}: {e}", a.package_name))?;
+                    let mut desc = FWorldPartitionActorDesc::decode_in(
+                        text,
+                        record.object_name(),
+                        Some(&a.path),
+                    )
+                    .map_err(|e| format!("Invalid descriptor {}: {e}", a.package_name))?;
                     if let Some(label) = record.tags.get("ActorLabel") {
                         desc.label.clone_from(label);
                     }

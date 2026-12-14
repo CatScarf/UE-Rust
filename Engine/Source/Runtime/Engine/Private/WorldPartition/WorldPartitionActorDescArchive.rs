@@ -10,8 +10,8 @@ impl FActorDescArchive {
     const SEASON: Guid = [0x5b4c06b7, 0x24634af8, 0x805bbf70, 0xcdf5d0dd];
     const BRANCH: Guid = [0x601d1886, 0xac644f84, 0xaa16d3de, 0x0deac7d6];
 
-    /// Read optimized custom versions and require the relative-bounds actor layout.
-    pub fn versions(ar: &mut FArchive<'_>) -> Result<i32, String> {
+    /// Identify relative bounds or the earlier world-space box with external transforms.
+    pub fn versions(ar: &mut FArchive<'_>) -> Result<(i32, i32), String> {
         let n = ar
             .count("custom versions")
             .map_err(|e| format!("Version count failed: {e}"))?;
@@ -30,8 +30,8 @@ impl FActorDescArchive {
         for (key, min) in [
             (Self::MAIN, 88),
             (Self::RELEASE, 28),
-            (Self::SEASON, 11),
-            (Self::BRANCH, 177),
+            (Self::SEASON, 10),
+            (Self::BRANCH, 134),
         ] {
             if versions.get(&key).is_none_or(|&v| v < min) {
                 return Err(format!(
@@ -40,7 +40,7 @@ impl FActorDescArchive {
                 ));
             }
         }
-        Ok(versions[&Self::BRANCH])
+        Ok((versions[&Self::BRANCH], versions[&Self::SEASON]))
     }
 
     /// Read a byte-sized delta marker before optional descriptor fields.

@@ -1,0 +1,20 @@
+[package]
+name = "raw-mesh"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/RawMesh.rs"
+test = false
+doctest = false
+
+
+[dependencies]
+mesh-description = { path = "../MeshDescription" }
+ue-core = { path = "../Core" }
+
+[lints]
+workspace = true

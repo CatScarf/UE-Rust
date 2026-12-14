@@ -58,9 +58,19 @@ impl FPackageFileSummary {
     }
 
     /// Skip native version records and locate the embedded asset registry in this header.
-    fn registry(ar: &mut FArchive<'_>, ue5: i32, flags: u32) -> Result<usize, String> {
+    fn registry(
+        ar: &mut FArchive<'_>,
+        ue4: i32,
+        ue5: i32,
+        legacy: i8,
+        flags: u32,
+    ) -> Result<usize, String> {
         let hierarchy = 8 * usize::from(ue5 >= 1018);
-        let identifiers = 16 * (usize::from(ue5 < 1016) + usize::from(flags & 0x80000000 == 0));
+        let editor = flags & 0x80000000 == 0;
+        let identifiers = 16
+            * (usize::from(ue5 < 1016)
+                + usize::from(editor && ue4 >= 518)
+                + usize::from(editor && (518..520).contains(&ue4)));
         ar.take(hierarchy + identifiers)
             .map_err(|e| format!("Package identifiers failed: {e}"))?;
         let count = ar
@@ -68,7 +78,14 @@ impl FPackageFileSummary {
             .map_err(|e| format!("Invalid generation count: {e}"))?;
         ar.take(count * 8)
             .map_err(|e| format!("Generation entries failed: {e}"))?;
-        for version in ["saved", "compatible"] {
+        if ue4 < 336 {
+            ar.take(4)
+                .map_err(|e| format!("Legacy engine changelist: {e}"))?;
+        }
+        for (version, since) in [("saved", 336), ("compatible", 444)] {
+            if ue4 < since {
+                continue;
+            }
             ar.take(10)
                 .map_err(|e| format!("Missing {version} engine version: {e}"))?;
             ar.string()
@@ -92,13 +109,20 @@ impl FPackageFileSummary {
             ar.string()
                 .map_err(|e| format!("Additional package {i} failed: {e}"))?;
         }
+        if legacy > -7
+            && ar
+                .count("texture allocations")
+                .map_err(|e| format!("Texture allocations: {e}"))?
+                != 0
+        {
+            return Err("Unexpected texture allocation records".into());
+        }
         ar.count("asset registry offset")
             .map_err(|e| format!("Asset registry offset failed: {e}"))
     }
 
-    /// Parse versioned UE editor package summaries through the import table.
-    pub fn read(bytes: &[u8]) -> Result<Self, String> {
-        let mut ar = FArchive::new(bytes);
+    /// Read the common package prefix up to the version-dependent header length.
+    fn prefix(ar: &mut FArchive<'_>) -> Result<(i32, i32, i8, usize), String> {
         let tag = ar
             .i32("package tag")
             .map_err(|e| format!("Missing magic: {e}"))? as u32;
@@ -109,18 +133,28 @@ impl FPackageFileSummary {
             .i32("legacy version")
             .map_err(|e| format!("Version prefix failed: {e}"))?;
         let legacy = packed as i8;
-        if !(packed < 0 || packed == 247) || !matches!(legacy, -9 | -8) {
+        if !(packed < 0 || packed == 247)
+            || !(-9..=-3).contains(&legacy)
+            || (legacy > -9 && packed != i32::from(legacy))
+        {
             return Err(format!("Unsupported legacy version {packed}"));
         }
-        ar.take(4)
-            .map_err(|e| format!("Legacy UE3 version missing: {e}"))?;
+        if legacy != -4 {
+            ar.take(4)
+                .map_err(|e| format!("Legacy UE3 version missing: {e}"))?;
+        }
         let ue4 = ar
             .i32("UE4 version")
             .map_err(|e| format!("UE4 package version failed: {e}"))?;
-        let ue5 = ar
-            .i32("UE5 version")
-            .map_err(|e| format!("UE5 package version failed: {e}"))?;
-        if ue4 != 522 || !(1000..=1018).contains(&ue5) {
+        let ue5 = if legacy <= -8 {
+            ar.i32("UE5 version")
+                .map_err(|e| format!("UE5 package version failed: {e}"))?
+        } else {
+            0
+        };
+        if !(315..=522).contains(&ue4)
+            || (legacy <= -8 && (ue4 != 522 || !(1000..=1018).contains(&ue5)))
+        {
             return Err(format!("Unsupported package versions {ue4}/{ue5}"));
         }
         ar.take(4)
@@ -132,6 +166,87 @@ impl FPackageFileSummary {
                 .count("header size")
                 .map_err(|e| format!("Missing hashed header size: {e}"))?;
         }
+        Ok((ue4, ue5, legacy, header))
+    }
+
+    /// Read only the summary and its metadata tables, leaving the export payload on disk.
+    pub fn read_header(input: &mut impl std::io::Read, length: u64) -> Result<Vec<u8>, String> {
+        let mut bytes = vec![0; 48];
+        input
+            .read_exact(&mut bytes)
+            .map_err(|e| format!("Read package prefix: {e}"))?;
+        let mut cursor = FArchive::new(&bytes);
+        let (_, version, legacy, mut header) =
+            Self::prefix(&mut cursor).map_err(|e| format!("Decode package prefix: {e}"))?;
+        if version < 1016 {
+            let count = cursor
+                .count("custom versions")
+                .map_err(|e| format!("Read custom versions: {e}"))?;
+            let mut at = cursor.position;
+            if legacy >= -5 {
+                for i in 0..count {
+                    let start = at.checked_add(24).ok_or("Version record overflow")?;
+                    Self::extend_header(input, &mut bytes, start, length)
+                        .map_err(|e| format!("Version record {i}: {e}"))?;
+                    let size = FArchive::new(&bytes[start - 4..])
+                        .i32("friendly name")
+                        .map_err(|e| format!("Version name {i}: {e}"))?;
+                    let n = size.unsigned_abs() as usize * if size < 0 { 2 } else { 1 };
+                    at = start.checked_add(n).ok_or("Version name overflow")?;
+                }
+            } else {
+                at = count
+                    .checked_mul(20)
+                    .and_then(|size| at.checked_add(size))
+                    .ok_or("Custom version length overflow")?;
+            }
+            Self::extend_header(
+                input,
+                &mut bytes,
+                at.checked_add(4).ok_or("Header field overflow")?,
+                length,
+            )
+            .map_err(|e| format!("Read custom version table: {e}"))?;
+            header = FArchive::new(&bytes[at..])
+                .count("header size")
+                .map_err(|e| format!("Read legacy header size: {e}"))?;
+        }
+        if header < bytes.len() {
+            return Err(format!("Header size {header} precedes package summary"));
+        }
+        Self::extend_header(input, &mut bytes, header, length)
+            .map_err(|e| format!("Read package tables: {e}"))?;
+        Ok(bytes)
+    }
+
+    /// Check the serialized extent against the file before growing the header buffer.
+    fn extend_header(
+        input: &mut impl std::io::Read,
+        bytes: &mut Vec<u8>,
+        end: usize,
+        length: u64,
+    ) -> Result<(), String> {
+        if end as u64 > length {
+            return Err(format!("Header end {end} exceeds file size {length}"));
+        }
+        let start = bytes.len();
+        if end <= start {
+            return Ok(());
+        }
+        bytes
+            .try_reserve_exact(end - start)
+            .map_err(|e| format!("Reserve {end} bytes: {e}"))?;
+        bytes.resize(end, 0);
+        input
+            .read_exact(&mut bytes[start..])
+            .map_err(|e| format!("Read header {start}..{end}: {e}"))
+    }
+
+    /// Parse versioned UE editor package summaries through the import table.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let mut ar = FArchive::new(bytes);
+        let (ue4, ue5, legacy, mut header) =
+            Self::prefix(&mut ar).map_err(|e| format!("Package prefix: {e}"))?;
         let custom = ar
             .count("custom versions")
             .map_err(|e| format!("Version map failed: {e}"))?;
@@ -144,6 +259,9 @@ impl FPackageFileSummary {
             let version = ar
                 .i32("version")
                 .map_err(|e| format!("Custom version {i} failed: {e}"))?;
+            if legacy >= -5 {
+                ar.string().map_err(|e| format!("Version name {i}: {e}"))?;
+            }
             custom_versions.push((guid, version));
             if guid == [0x601d1886, 0xac644f84, 0xaa16d3de, 0x0deac7d6]
                 && fortnite_main.replace(version).is_some()
@@ -166,7 +284,7 @@ impl FPackageFileSummary {
         let flags = ar
             .i32("flags")
             .map_err(|e| format!("Package flags failed: {e}"))? as u32;
-        let names = Table::read(&mut ar, "names", header, 8)
+        let names = Table::read(&mut ar, "names", header, if ue4 >= 504 { 8 } else { 4 })
             .map_err(|e| format!("Name map failed: {e}"))?;
         let soft_object_paths = if ue5 >= 1008 {
             Table::read(&mut ar, "soft object paths", header, 20)
@@ -177,17 +295,20 @@ impl FPackageFileSummary {
                 offset: 0,
             }
         };
-        if flags & 0x80000000 == 0 {
+        if ue4 >= 516 && flags & 0x80000000 == 0 {
             ar.string()
                 .map_err(|e| format!("Localization ID failed: {e}"))?;
         }
-        ar.take(8).map_err(|e| format!("Text table failed: {e}"))?;
+        if ue4 >= 459 {
+            ar.take(8).map_err(|e| format!("Text table failed: {e}"))?;
+        }
         let exports = Table::read(&mut ar, "exports", header, 44)
             .map_err(|e| format!("Export map failed: {e}"))?;
-        let imports = Table::read(&mut ar, "imports", header, 36)
+        let imports = Table::read(&mut ar, "imports", header, 28)
             .map_err(|e| format!("Import map failed: {e}"))?;
         let extra = 16 * usize::from(ue5 >= 1015) + 4 * usize::from(ue5 >= 1014);
-        ar.take(extra + 16)
+        let dependencies = 4 + 8 * usize::from(ue4 >= 384) + 4 * usize::from(ue4 >= 510);
+        ar.take(extra + dependencies)
             .map_err(|e| format!("Missing dependency and metadata fields: {e}"))?;
         let thumbnails = ar
             .count("thumbnail table")
@@ -195,7 +316,7 @@ impl FPackageFileSummary {
         if thumbnails > header {
             return Err("Thumbnail index outside header".into());
         }
-        let asset_registry = Self::registry(&mut ar, ue5, flags)
+        let asset_registry = Self::registry(&mut ar, ue4, ue5, legacy, flags)
             .map_err(|e| format!("Registry location failed: {e}"))?;
         let bulk_field = ar.take(8).map_err(|e| format!("Bulk data start: {e}"))?;
         let bulk_data_start = usize::try_from(u64::from_le_bytes(
@@ -309,7 +430,7 @@ impl FPackage {
         let summary = FPackageFileSummary::read(bytes)
             .map_err(|e| format!("Invalid package summary: {e}"))?;
         let mut ar = FArchive::new(&bytes[..summary.header]);
-        let names = FNameMap::read(&mut ar, summary.names)
+        let names = FNameMap::read(&mut ar, summary.names, summary.ue4)
             .map_err(|e| format!("Invalid name table: {e}"))?;
         let imports = FObjectImport::read(&mut ar, &summary, &names)
             .map_err(|e| format!("Invalid imports: {e}"))?;

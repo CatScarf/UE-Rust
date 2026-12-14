@@ -5,6 +5,8 @@ use crate::{
 };
 use asset_registry::FAssetData;
 pub use mesh_description::FMeshDescription;
+#[path = "StaticMeshInstanceData.rs"]
+mod instance_data;
 #[path = "StaticMeshRender.rs"]
 mod sections;
 pub use sections::{FMaterialBinding, FStaticMeshBatch, FStaticMeshSection};
@@ -39,6 +41,9 @@ pub fn load_source_model(
     bytes: &[u8],
     package: &core_uobject::package::FPackage,
 ) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
+    if package.summary.ue5 == 0 {
+        return legacy_source(bytes, package).map_err(|e| format!("Read RawMesh: {e}"));
+    }
     let buffers = core_uobject::editor_bulk::FEditorBulkData::local_payloads(bytes, package)
         .map_err(|e| format!("Source lookup failed: {e}"))?;
     let [buffer] = buffers.as_slice() else {
@@ -55,6 +60,90 @@ pub fn load_source_model(
     FMeshDescription::read(&raw, package.summary.fortnite_main)
         .map(|mesh| (mesh, slots))
         .map_err(|e| format!("MeshDescription failed: {e}"))
+}
+
+/// Resolve the first uncooked raw source model and its original array of material interfaces.
+fn legacy_source(
+    bytes: &[u8],
+    package: &core_uobject::package::FPackage,
+) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
+    use core_uobject::property::FPropertyTag;
+    use ue_core::archive::FArchive;
+    let summary = &package.summary;
+    let item = package
+        .exports
+        .iter()
+        .find(|e| package.object(e.class) == Ok("StaticMesh") && e.outer == 0)
+        .ok_or("Missing legacy static mesh")?;
+    let end = item
+        .offset
+        .checked_add(item.size)
+        .ok_or("Mesh export overflow")?;
+    let data = bytes
+        .get(item.offset as usize..end as usize)
+        .ok_or("Invalid mesh export")?;
+    let mut ar = FArchive::new(data);
+    let tags = FPropertyTag::fields(&mut ar, &package.names, summary.ue4)
+        .map_err(|e| format!("Legacy mesh tags: {e}"))?;
+    let sources = tags
+        .iter()
+        .find(|t| t.name == "SourceModels")
+        .ok_or("No source models")?;
+    if FArchive::new(sources.data)
+        .count("source models")
+        .map_err(|e| format!("LOD count: {e}"))?
+        == 0
+    {
+        return Err("Empty mesh source".into());
+    }
+    let mut slots = Vec::new();
+    if let Some(array) = tags.iter().find(|t| t.name == "Materials") {
+        let mut refs = FArchive::new(array.data);
+        let count = refs
+            .count("Materials")
+            .map_err(|e| format!("Slot count: {e}"))?;
+        for i in 0..count {
+            let id = refs.i32("material").map_err(|e| format!("Slot {i}: {e}"))?;
+            let interface = package
+                .imported_package(id)
+                .map_err(|e| format!("Slot {i} material: {e}"))?
+                .map(str::to_owned);
+            let name = package
+                .object(id)
+                .map_err(|e| format!("Slot {i} name: {e}"))?
+                .to_owned();
+            slots.push(FStaticMaterial {
+                imported_name: name.clone(),
+                name,
+                interface,
+            });
+        }
+    }
+    if ar.boolean().map_err(|e| format!("Mesh GUID flag: {e}"))? {
+        ar.guid().map_err(|e| format!("Mesh GUID: {e}"))?;
+    }
+    let strip = ar.take(2).map_err(|e| format!("Mesh strip flags: {e}"))?;
+    if strip[0] & 1 != 0 || ar.boolean().map_err(|e| format!("Cooked flag: {e}"))? {
+        return Err("Stripped source model".into());
+    }
+    ar.i32("BodySetup").map_err(|e| format!("Mesh body: {e}"))?;
+    ar.i32("NavCollision")
+        .map_err(|e| format!("Nav collision: {e}"))?;
+    ar.string().map_err(|e| format!("High-res source: {e}"))?;
+    ar.i32("SourceCRC")
+        .map_err(|e| format!("Source CRC: {e}"))?;
+    ar.guid().map_err(|e| format!("Lighting GUID: {e}"))?;
+    let sockets = ar
+        .count("Sockets")
+        .map_err(|e| format!("Socket count: {e}"))?;
+    ar.take(sockets * 4)
+        .map_err(|e| format!("Socket references: {e}"))?;
+    let raw = raw_mesh::FRawMeshBulkData::read(&mut ar, bytes, summary.bulk_data_start)
+        .map_err(|e| format!("Source model 0: {e}"))?;
+    let materials = slots.iter().map(|s| s.imported_name.clone()).collect();
+    let mesh = raw_mesh::FRawMesh::description(raw, materials)
+        .map_err(|e| format!("Legacy source topology: {e}"))?;
+    Ok((mesh, slots))
 }
 
 /// Indexed positions shared by solid identification and wireframe passes.
@@ -426,6 +515,62 @@ pub struct FStaticMeshScene {
 }
 
 impl FStaticMeshScene {
+    /// Cache source geometry separately from the material bindings of each placed component.
+    fn cache_geometry(
+        mode: EMeshView,
+        name: &str,
+        cache: &mut BTreeMap<String, Option<Geometry>>,
+        unresolved: &mut Vec<String>,
+        resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<(), String> {
+        if cache.contains_key(name) {
+            return Ok(());
+        }
+        let path = resolve(name).map_err(|e| format!("Failed to locate {name}: {e}"))?;
+        let body = if let Some(path) = path {
+            let bytes =
+                fs::read(&path).map_err(|e| format!("Mesh {} read failed: {e}", path.display()))?;
+            let package = core_uobject::package::FPackage::read(&bytes)
+                .map_err(|e| format!("{name} header failed: {e}"))?;
+            let legacy = package.summary.ue5 < 1010
+                && package.summary.name == "None"
+                && package
+                    .exports
+                    .iter()
+                    .any(|e| Some(e.name.as_str()) == name.rsplit('/').next());
+            if !legacy && package.summary.name != name {
+                return Err(format!(
+                    "Package {} does not match {name}",
+                    package.summary.name
+                ));
+            }
+            match mode {
+                EMeshView::Collision => {
+                    let body = UBodySetup::read(&bytes, &package)
+                        .map_err(|e| format!("{name} collision failed: {e}"))?;
+                    if body.hulls.is_empty() {
+                        unresolved.push(name.to_owned());
+                        None
+                    } else {
+                        Some(Geometry::Collision(body))
+                    }
+                }
+                EMeshView::Source => match Geometry::source(&bytes, &package) {
+                    Ok(model) => Some(model),
+                    Err(e) => {
+                        unresolved.push(format!("{name}: {e}"));
+                        None
+                    }
+                },
+            }
+        } else {
+            unresolved.push(name.to_owned());
+            None
+        };
+        cache.insert(name.to_owned(), body);
+        Ok(())
+    }
+
     /// Resolve static mesh components once per actor and geometry once per package.
     pub fn load(
         mode: EMeshView,
@@ -438,77 +583,90 @@ impl FStaticMeshScene {
         let mut materials = BTreeMap::new();
         let mut components = Vec::new();
         let mut unresolved = Vec::new();
+        let mut templates = instance_data::FComponentTemplates::default();
+        if let Some(level) = &world.persistent_level {
+            unresolved.extend_from_slice(&level.component_errors);
+        }
         for (i, a) in world.actors.iter().enumerate() {
             components.push(None);
-            if a.class != "StaticMeshActor"
-                && world
-                    .persistent_level
-                    .as_ref()
-                    .is_none_or(|level| !level.meshes.contains_key(&i))
-            {
-                continue;
-            }
-            let source = world
-                .source
-                .get(i)
-                .and_then(|&j| assets.get(j))
-                .ok_or("Missing actor package")?;
-            let component = if let Some(level) = &world.persistent_level {
+            let attached = world
+                .persistent_level
+                .as_ref()
+                .and_then(|level| level.attached.get(&i))
+                .filter(|_| mode == EMeshView::Source);
+            let root = if let Some(level) = &world.persistent_level {
                 level.meshes.get(&i).cloned()
-            } else {
+            } else if a.class == "StaticMeshActor" {
+                let source = world
+                    .source
+                    .get(i)
+                    .and_then(|&j| assets.get(j))
+                    .ok_or("Missing actor package")?;
                 UStaticMeshComponent::read(&source.path, a.guid)
                     .map_err(|e| format!("Actor {} failed: {e}", a.label))?
+            } else {
+                None
             };
-            let Some(component) = component else {
-                unresolved.push(a.label.clone());
-                continue;
-            };
-            let name = component.mesh;
-            if !cache.contains_key(&name) {
-                let path = resolve(&name).map_err(|e| format!("Failed to locate {name}: {e}"))?;
-                let body = if let Some(path) = path {
-                    let bytes = fs::read(&path)
-                        .map_err(|e| format!("Mesh {} read failed: {e}", path.display()))?;
-                    let package = core_uobject::package::FPackage::read(&bytes)
-                        .map_err(|e| format!("{name} header failed: {e}"))?;
-                    let legacy = package.summary.ue5 < 1010
-                        && package.summary.name == "None"
-                        && package
-                            .exports
-                            .iter()
-                            .any(|e| e.asset && Some(e.name.as_str()) == name.rsplit('/').next());
-                    if !legacy && package.summary.name != name {
-                        return Err(format!(
-                            "Package {} does not match {name}",
-                            package.summary.name
-                        ));
+            let combined;
+            let (name, model, overrides) = if let Some(children) = attached {
+                let mut merged = instance_data::FActorMesh::default();
+                if let Some(component) = &root {
+                    Self::cache_geometry(
+                        mode,
+                        &component.mesh,
+                        &mut cache,
+                        &mut unresolved,
+                        &resolve,
+                    )
+                    .map_err(|e| format!("Root {}: {e}", a.label))?;
+                    if let Some(Some(Geometry::Source(mesh, slots))) = cache.get(&component.mesh) {
+                        merged
+                            .append(
+                                &component.root.name,
+                                mesh,
+                                slots,
+                                &component.overrides,
+                                &[FTransform::identity()],
+                            )
+                            .map_err(|e| format!("Root {}: {e}", a.label))?;
                     }
-                    match mode {
-                        EMeshView::Collision => {
-                            let body = UBodySetup::read(&bytes, &package)
-                                .map_err(|e| format!("{name} collision failed: {e}"))?;
-                            if body.hulls.is_empty() {
-                                unresolved.push(name.clone());
-                                None
-                            } else {
-                                Some(Geometry::Collision(body))
-                            }
+                }
+                for child in children {
+                    let (path, bindings) = match templates.resolve(child, &resolve) {
+                        Ok(Some(value)) => value,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            unresolved.push(format!("{}.{}: {error}", a.label, child.name));
+                            continue;
                         }
-                        EMeshView::Source => match Geometry::source(&bytes, &package) {
-                            Ok(model) => Some(model),
-                            Err(e) => {
-                                unresolved.push(format!("{name}: {e}"));
-                                None
-                            }
-                        },
+                    };
+                    Self::cache_geometry(mode, &path, &mut cache, &mut unresolved, &resolve)
+                        .map_err(|e| format!("Child {}: {e}", child.name))?;
+                    if let Some(Some(Geometry::Source(mesh, slots))) = cache.get(&path) {
+                        merged
+                            .append(&child.name, mesh, slots, &bindings, &child.instances)
+                            .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
                     }
-                } else {
-                    unresolved.push(name.clone());
-                    None
+                }
+                if merged.mesh.triangles.is_empty() {
+                    continue;
+                }
+                combined = Geometry::Source(merged.mesh, merged.slots);
+                (a.label.clone(), &combined, merged.overrides)
+            } else if let Some(component) = &root {
+                Self::cache_geometry(mode, &component.mesh, &mut cache, &mut unresolved, &resolve)
+                    .map_err(|e| format!("Mesh {}: {e}", a.label))?;
+                let Some(model) = cache
+                    .get(&component.mesh)
+                    .ok_or("Missing mesh cache entry")?
+                else {
+                    continue;
                 };
-                cache.insert(name.clone(), body);
-            }
-            let Some(model) = cache.get(&name).ok_or("Missing mesh cache entry")? else {
+                (component.mesh.clone(), model, component.overrides.clone())
+            } else {
+                if a.class == "StaticMeshActor" {
+                    unresolved.push(a.label.clone());
+                }
                 continue;
             };
             let transform = world.transforms.get(i).ok_or("Missing actor transform")?;
@@ -518,7 +676,7 @@ impl FStaticMeshScene {
                     let mut instance = FStaticMeshInstance::source(name, mesh, *transform)
                         .map_err(|e| format!("Source transform failed: {e}"))?;
                     instance
-                        .bind_sections(slots, &component.overrides, default_surface, |material| {
+                        .bind_sections(slots, &overrides, default_surface, |material| {
                             materials
                                 .entry(material.to_owned())
                                 .or_insert_with(|| {
@@ -541,7 +699,7 @@ impl FStaticMeshScene {
             }
             .map_err(|e| format!("{} geometry failed: {e}", a.label))?;
             if let Some(instance) = &mut components[i] {
-                instance.root = Some(component.root);
+                instance.root = root.map(|component| component.root);
             }
         }
         Ok(Self {

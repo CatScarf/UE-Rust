@@ -101,14 +101,16 @@ impl<'a> FPropertyTag<'a> {
                         .resolve(ar)
                         .map_err(|e| format!("Struct type failed: {e}"))?,
                 );
-                ar.guid().map_err(|e| format!("Struct ID failed: {e}"))?;
+                if version >= 441 {
+                    ar.guid().map_err(|e| format!("Struct ID failed: {e}"))?;
+                }
             }
             "BoolProperty" => {
                 if ar.take(1).map_err(|e| format!("Boolean failed: {e}"))?[0] != 0 {
                     flags |= 16;
                 }
             }
-            "MapProperty" => {
+            "MapProperty" if version >= 509 => {
                 types.push(
                     names
                         .resolve(ar)
@@ -120,6 +122,7 @@ impl<'a> FPropertyTag<'a> {
                         .map_err(|e| format!("Value type failed: {e}"))?,
                 );
             }
+            "SetProperty" if version < 509 => {}
             "ArrayProperty" | "SetProperty" | "ByteProperty" | "EnumProperty"
             | "OptionalProperty" => {
                 types.push(
@@ -130,10 +133,11 @@ impl<'a> FPropertyTag<'a> {
             }
             _ => {}
         }
-        if ar
-            .take(1)
-            .map_err(|e| format!("Missing property GUID flag: {e}"))?[0]
-            != 0
+        if version >= 503
+            && ar
+                .take(1)
+                .map_err(|e| format!("Missing property GUID flag: {e}"))?[0]
+                != 0
         {
             ar.guid()
                 .map_err(|e| format!("Missing property GUID: {e}"))?;
@@ -161,7 +165,7 @@ impl<'a> FPropertyTag<'a> {
     ) -> Result<Vec<Self>, String> {
         let mut fields = Vec::new();
         if version < 1012 {
-            if !(1004..=1011).contains(&version) {
+            if !(315..=522).contains(&version) && !(1004..=1011).contains(&version) {
                 return Err(format!("Unsupported legacy tag version {version}"));
             }
             while let Some((mut tag, size)) =
@@ -268,6 +272,9 @@ impl<'a> FPropertyTag<'a> {
                     | "Texture2D"
                     | "StaticMesh"
                     | "StaticMeshDescriptionBulkData"
+                    | "StaticMeshComponent"
+                    | "InstancedStaticMeshComponent"
+                    | "SCS_Node"
                     | "SoundCue"
                     | "SoundNodeWavePlayer"
                     | "SoundNodeMixer"
@@ -301,7 +308,12 @@ impl<'a> FPropertyTag<'a> {
             let data = bytes
                 .get(export.offset as usize..end as usize)
                 .ok_or("Missing legacy export payload")?;
-            return Self::fields(&mut FArchive::new(data), &package.names, version)
+            let tags_version = if version == 0 {
+                package.summary.ue4
+            } else {
+                version
+            };
+            return Self::fields(&mut FArchive::new(data), &package.names, tags_version)
                 .map_err(|e| format!("Legacy {class} failed: {e}"));
         }
         if export.script.is_empty() {

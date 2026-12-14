@@ -58,6 +58,7 @@ impl<'a> Elements<'a> {
     }
 }
 
+#[derive(Default)]
 pub struct FMeshDescription {
     pub positions: Vec<[f32; 3]>,
     pub triangles: Vec<[usize; 3]>,

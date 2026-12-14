@@ -1,0 +1,168 @@
+use super::{FMeshDescription, FStaticMaterial, FStaticMeshInstance};
+use crate::instanced_static_mesh::{self, FLevelMeshComponent};
+use std::{collections::BTreeMap, path::PathBuf};
+use ue_core::transform::FTransform;
+
+type FTemplates = instanced_static_mesh::FBlueprintTemplates;
+
+#[derive(Default)]
+pub(super) struct FComponentTemplates {
+    classes: BTreeMap<String, Result<FTemplates, String>>,
+}
+
+type FResolvedMesh = (String, Vec<Option<String>>);
+impl FComponentTemplates {
+    /// Load the owning generated class once and apply instance overrides over its template.
+    pub(super) fn resolve(
+        &mut self,
+        component: &FLevelMeshComponent,
+        resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<Option<FResolvedMesh>, String> {
+        let mut template = None;
+        if let Some(class) = &component.blueprint
+            && (component.mesh.is_none() || component.overrides.is_none())
+        {
+            let mut visited = std::collections::BTreeSet::new();
+            let mut class = class.clone();
+            loop {
+                if !visited.insert(class.clone()) {
+                    return Err(format!("Circular Blueprint inheritance at {class}"));
+                }
+                let templates = self.classes.entry(class.clone()).or_insert_with(|| {
+                    let path = resolve(&class)
+                        .map_err(|e| format!("Find {class}: {e}"))?
+                        .ok_or_else(|| format!("Missing {class}"))?;
+                    instanced_static_mesh::templates(&path)
+                        .map_err(|e| format!("Class {class}: {e}"))
+                });
+                match templates {
+                    Ok(table) => {
+                        if let Some(item) = table.components.get(&component.name) {
+                            if item.is_none() && component.mesh.is_none() {
+                                return Ok(None);
+                            }
+                            template = item.clone();
+                            break;
+                        }
+                        if let Some(parent) = &table.parent {
+                            class = parent.clone();
+                            continue;
+                        }
+                        break;
+                    }
+                    Err(e) if component.mesh.is_none() => {
+                        return Err(format!("Resolve {}: {e}", component.name));
+                    }
+                    Err(e) => {
+                        tracing::warn!(%class,reason=%e,"Cannot inherit material slots");
+                        break;
+                    }
+                }
+            }
+        }
+        let path = component
+            .mesh
+            .as_ref()
+            .or_else(|| template.as_ref().map(|t| &t.mesh))
+            .ok_or_else(|| {
+                format!(
+                    "No mesh on template {:?}/{}",
+                    component.blueprint, component.name
+                )
+            })?;
+        let overrides = component
+            .overrides
+            .as_ref()
+            .or_else(|| template.as_ref().map(|t| &t.overrides))
+            .cloned()
+            .unwrap_or_default();
+        Ok(Some((path.clone(), overrides)))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FActorMesh {
+    pub mesh: FMeshDescription,
+    pub slots: Vec<FStaticMaterial>,
+    pub overrides: Vec<Option<String>>,
+}
+
+impl FActorMesh {
+    /// Merge the actor's component sections without allocating an actor or BVH for each instance.
+    pub(super) fn append(
+        &mut self,
+        name: &str,
+        source: &FMeshDescription,
+        slots: &[FStaticMaterial],
+        overrides: &[Option<String>],
+        instances: &[FTransform],
+    ) -> Result<(), String> {
+        let first = self.mesh.materials.len();
+        for (i, group) in source.materials.iter().enumerate() {
+            let slot = FStaticMaterial::slot_index(slots, group);
+            let key = format!("{name}.{i}.{group}");
+            self.mesh.materials.push(key.clone());
+            self.slots.push(FStaticMaterial {
+                name: slot.map_or_else(|| group.clone(), |j| slots[j].name.clone()),
+                imported_name: key,
+                interface: slot.and_then(|j| slots[j].interface.clone()),
+            });
+            self.overrides
+                .push(slot.and_then(|j| overrides.get(j).cloned().flatten()));
+        }
+        let faces = instances
+            .len()
+            .checked_mul(source.triangles.len())
+            .ok_or("Instance triangle count overflow")?;
+        self.mesh
+            .triangles
+            .try_reserve(faces)
+            .map_err(|e| format!("Reserve {faces} faces: {e}"))?;
+        for &pose in instances {
+            if pose.scale.iter().any(|v| v.abs() < 1e-8) {
+                continue;
+            }
+            let base = self.mesh.positions.len();
+            self.mesh.positions.extend(
+                source
+                    .positions
+                    .iter()
+                    .map(|p| pose.position(p.map(f64::from)).map(|v| v as f32)),
+            );
+            self.mesh
+                .triangles
+                .extend(source.triangles.iter().map(|face| face.map(|i| base + i)));
+            self.mesh
+                .polygon_groups
+                .extend(source.polygon_groups.iter().map(|g| first + *g));
+            let count = source.triangles.len();
+            let prior = self.mesh.triangles.len() - count;
+            Self::channel(
+                &mut self.mesh.normals,
+                &FStaticMeshInstance::world_normals(&source.normals, pose),
+                prior,
+                count,
+            );
+            Self::channel(
+                &mut self.mesh.tangents,
+                &FStaticMeshInstance::world_tangents(&source.tangents, pose),
+                prior,
+                count,
+            );
+            Self::channel(&mut self.mesh.uv0, &source.uv0, prior, count);
+        }
+        Ok(())
+    }
+
+    /// Keep corner attribute indices aligned when only some components provide a channel.
+    fn channel<T: Default + Clone>(out: &mut Vec<T>, values: &[T], prior: usize, count: usize) {
+        if values.is_empty() {
+            if !out.is_empty() {
+                out.resize(prior + count, T::default());
+            }
+        } else {
+            out.resize(prior, T::default());
+            out.extend_from_slice(values);
+        }
+    }
+}

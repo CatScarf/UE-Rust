@@ -6,7 +6,7 @@ use ue_core::{
     transform::{FQuat, FTransform, FVector},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FWorldPartitionRelativeBounds {
     pub center: FVector,
     pub rotation: FQuat,
@@ -41,6 +41,33 @@ impl FWorldPartitionRelativeBounds {
         }))
     }
 
+    /// Convert an older axis-aligned world box to actor-local coordinates.
+    fn from_world(ar: &mut FArchive<'_>, pose: FTransform) -> Result<Option<Self>, String> {
+        if !ar.boolean().map_err(|e| format!("Bounds validity: {e}"))? {
+            return Ok(None);
+        }
+        let origin = ar
+            .doubles::<3>()
+            .map_err(|e| format!("World bounds center: {e}"))?;
+        let half = ar
+            .doubles::<3>()
+            .map_err(|e| format!("World bounds extent: {e}"))?;
+        if !origin.iter().all(|x| x.is_finite()) || half.iter().any(|&x| !x.is_finite() || x < 0.) {
+            return Err("Invalid world bounds".into());
+        }
+        let [x, y, z, w] = pose.rotation.0;
+        let rotation = FQuat([-x, -y, -z, w]);
+        let delta = rotation.rotate(array::from_fn(|i| origin[i] - pose.translation[i]));
+        if pose.scale.iter().any(|v| v.abs() < 1e-12) {
+            return Err("Cannot invert zero-scale actor bounds".into());
+        }
+        Ok(Some(Self {
+            center: array::from_fn(|i| delta[i] / pose.scale[i]),
+            rotation,
+            extents: array::from_fn(|i| half[i] / pose.scale[i].abs()),
+        }))
+    }
+
     /// Project the transformed box axes onto the three world axes.
     pub fn world_box(&self, t: FTransform) -> (FVector, FVector) {
         let rotation = t.rotation.compose(self.rotation);
@@ -71,10 +98,19 @@ pub struct FWorldPartitionActorDesc {
 impl FWorldPartitionActorDesc {
     /// Deserialize the spatial part of a World Partition actor metadata tag.
     pub fn decode(text: &str, object: &str) -> Result<Self, String> {
+        Self::decode_in(text, object, None).map_err(|e| format!("Decode actor {object}: {e}"))
+    }
+
+    /// Use the original actor package when metadata lacks the root transform.
+    pub(super) fn decode_in(
+        text: &str,
+        object: &str,
+        path: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         let bytes =
             FBase64::decode(text).map_err(|e| format!("Actor metadata encoding failed: {e}"))?;
         let mut ar = FArchive::new(&bytes);
-        let version = FActorDescArchive::versions(&mut ar)
+        let (version, season) = FActorDescArchive::versions(&mut ar)
             .map_err(|e| format!("Actor versions failed: {e}"))?;
         if ar
             .boolean()
@@ -91,6 +127,29 @@ impl FWorldPartitionActorDesc {
                 .map_err(|e| format!("{kind} class name failed: {e}"))?;
         }
         let guid = ar.guid().map_err(|e| format!("Actor ID failed: {e}"))?;
+        if version < 156 && season == 10 {
+            let path = path.ok_or("Actor package needed for legacy transform")?;
+            let mut actor = crate::level::ULevel::external_actor(path, guid, &class)
+                .map_err(|e| format!("Legacy actor root: {e}"))?;
+            actor.runtime = FWorldPartitionRelativeBounds::from_world(&mut ar, actor.relative)
+                .map_err(|e| format!("World bounds: {e}"))?;
+            actor.editor = actor.runtime.clone();
+            if let Some(label) = FActorDescArchive::label(&mut ar)
+                .map_err(|e| format!("Legacy label: {e}"))?
+                .filter(|s| !s.is_empty() && s != "None")
+            {
+                actor.label = label;
+            }
+            (actor.parent, actor.absolute) = FActorDescArchive::parent(&mut ar, version)
+                .map_err(|e| format!("Legacy attachment: {e}"))?;
+            actor.folder = ar.guid().map_err(|e| format!("Legacy folder: {e}"))?;
+            return Ok(actor);
+        }
+        if version < 177 || season < 11 {
+            return Err(format!(
+                "Unsupported actor bounds version {version}/{season}"
+            ));
+        }
         let relative =
             FTransform::read(&mut ar).map_err(|e| format!("Actor transform failed: {e}"))?;
         let runtime = FWorldPartitionRelativeBounds::read(&mut ar)

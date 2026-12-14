@@ -486,10 +486,10 @@ impl SLevelEditor {
             Default::default()
         };
         if let Some(first) = registry.errors.first() {
-            return Err(format!(
-                "Rejected {} project packages: {first}",
-                registry.errors.len()
-            ));
+            if registry.assets.is_empty() {
+                return Err(format!("No readable packages: {first}"));
+            }
+            tracing::warn!(skipped=registry.errors.len(),%first,"Project contains unreadable packages");
         }
         if let Some(target) = map
             && !registry
@@ -579,7 +579,7 @@ impl SLevelEditor {
         if let Some(target) = map
             && self.world.partition.is_none()
         {
-            return Err(format!("No external actor descriptors for {target}"));
+            return Err(format!("No actors loaded for {target}"));
         }
         self.restore_panes(&layers);
         Ok(())
@@ -873,7 +873,7 @@ impl SLevelEditor {
             && partition
                 .persistent_level
                 .as_ref()
-                .is_some_and(|level| !level.meshes.is_empty())
+                .is_some_and(|level| !level.meshes.is_empty() || !level.attached.is_empty())
         {
             let scene = ue_engine::mesh::FStaticMeshScene::load(
                 EMeshView::Source,
@@ -1014,6 +1014,11 @@ impl SLevelEditor {
     /// Return the active project's ordered native package metadata.
     pub fn assets(&self) -> &[asset_registry::FAssetData] {
         &self.registry.assets
+    }
+
+    /// Report rejected packages without making unrelated content inaccessible.
+    pub fn package_errors(&self) -> &[String] {
+        &self.registry.errors
     }
 
     /// Keep the inspector bound to its own ordered set while viewport selection changes.

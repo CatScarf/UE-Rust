@@ -23,14 +23,14 @@ pub struct FAssetData {
 impl FAssetData {
     /// Read package metadata directly and verify all local export spans.
     pub fn read(path: &Path) -> Result<Self, String> {
-        let bytes =
-            fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        let (bytes, length) =
+            FPackageReader::header(path).map_err(|e| format!("Package metadata: {e}"))?;
         let package = FPackage::read(&bytes)
             .map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;
         let sidecar = path.with_extension("uexp");
         let limit = match fs::metadata(&sidecar) {
             Ok(m) => package.summary.header as u64 + m.len(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bytes.len() as u64,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => length,
             Err(e) => return Err(format!("Failed to check {}: {e}", sidecar.display())),
         };
         for e in &package.exports {
@@ -120,7 +120,7 @@ impl FAssetRegistry {
 
     /// Discover native loose packages without following links outside the content tree.
     pub fn scan(content: &Path) -> Result<Self, String> {
-        let mut registry = Self::default();
+        let mut paths = Vec::new();
         let mut dirs = vec![content.to_path_buf()];
         while let Some(dir) = dirs.pop() {
             for item in
@@ -142,13 +142,50 @@ impl FAssetRegistry {
                 {
                     continue;
                 }
-                match FAssetData::read(&path) {
-                    Ok(asset) => registry.assets.push(asset),
-                    Err(e) => registry.errors.push(e),
-                }
+                paths.push(path);
             }
         }
-        registry.assets.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(registry)
+        paths.sort_unstable();
+        Self::gather(&paths).map_err(|e| format!("Gather {}: {e}", content.display()))
+    }
+
+    /// Publish deterministic registry rows while allowing independent package reads to overlap.
+    fn gather(paths: &[PathBuf]) -> Result<Self, String> {
+        let concurrency = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8);
+        let workers = concurrency.min(paths.len().div_ceil(64)).max(1);
+        if workers == 1 {
+            return Ok(Self::read_batch(paths));
+        }
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for chunk in paths.chunks(paths.len().div_ceil(workers)) {
+                let job = std::thread::Builder::new()
+                    .name("AssetDataGatherer".into())
+                    .spawn_scoped(scope, move || Self::read_batch(chunk))
+                    .map_err(|e| format!("Start asset gatherer: {e}"))?;
+                jobs.push(job);
+            }
+            let mut registry = Self::default();
+            for job in jobs {
+                let batch = job.join().map_err(|_| "Asset gatherer panicked")?;
+                registry.assets.extend(batch.assets);
+                registry.errors.extend(batch.errors);
+            }
+            Ok(registry)
+        })
+    }
+
+    /// Retain each invalid package diagnostic alongside the successfully indexed assets.
+    fn read_batch(paths: &[PathBuf]) -> Self {
+        let mut result = Self::default();
+        for path in paths {
+            match FAssetData::read(path) {
+                Ok(asset) => result.assets.push(asset),
+                Err(error) => result.errors.push(error),
+            }
+        }
+        result
     }
 }

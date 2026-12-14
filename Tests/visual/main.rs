@@ -1,4 +1,5 @@
 mod audio;
+mod content_examples;
 mod first_person;
 mod gbuffer;
 mod hit_proxy;
@@ -71,6 +72,12 @@ fn retained_window() -> Result<(), String> {
 /// Check exact per-pixel counting at both frame boundaries.
 fn main() -> Result<(), String> {
     if let Some(path) = std::env::args_os().nth(1) {
+        let project = std::path::Path::new(&path);
+        if content_examples::matches_project(project)
+            .map_err(|e| format!("Identify example project: {e}"))?
+        {
+            return content_examples::run(project).map_err(|e| format!("Content Examples: {e}"));
+        }
         audio::run().map_err(|e| format!("Sound preview: {e}"))?;
         return first_person::run(std::path::Path::new(&path))
             .map_err(|e| format!("Project visual: {e}"));

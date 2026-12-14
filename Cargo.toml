@@ -27,6 +27,7 @@ members = [
     "Engine/Source/Runtime/RenderAssets",
     "Engine/Source/Runtime/ImageCore",
     "Engine/Source/Runtime/MeshDescription",
+    "Engine/Source/Runtime/RawMesh",
     "Engine/Source/Runtime/GeometryCore",
     "Engine/Source/Runtime/Experimental/Chaos",
     "Engine/Source/Editor/EditorViewport",

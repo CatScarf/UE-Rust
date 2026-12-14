@@ -1,0 +1,338 @@
+use crate::{component::UStaticMeshComponent, level::ULevel};
+use core_uobject::{package::FPackage, property::FPropertyTag, resource::FObjectExport};
+use std::{collections::BTreeSet, path::Path};
+use ue_core::{
+    archive::FArchive,
+    transform::{FQuat, FTransform},
+};
+
+pub struct FLevelMeshComponent {
+    pub name: String,
+    pub blueprint: Option<String>,
+    pub mesh: Option<String>,
+    pub overrides: Option<Vec<Option<String>>>,
+    pub instances: Vec<FTransform>,
+    pub custom_data: Vec<f32>,
+}
+
+impl FLevelMeshComponent {
+    /// Collect the component attachment chain and instance matrices in actor space.
+    pub(crate) fn read(
+        bytes: &[u8],
+        package: &FPackage,
+        index: i32,
+        root: i32,
+        actor: FTransform,
+    ) -> Result<Option<Self>, String> {
+        let item = ULevel::export(package, index).map_err(|e| format!("Mesh export: {e}"))?;
+        let fields =
+            FPropertyTag::read(bytes, package, item).map_err(|e| format!("Component tags: {e}"))?;
+        if fields
+            .iter()
+            .any(|f| f.name == "bVisible" && f.flags & 16 == 0)
+        {
+            return Ok(None);
+        }
+        let owner =
+            ULevel::export(package, item.outer).map_err(|e| format!("Component owner: {e}"))?;
+        let class = package
+            .object(item.class)
+            .map_err(|e| format!("Mesh component class: {e}"))?;
+        let relative = if index == root {
+            FTransform::identity()
+        } else {
+            Self::attachment(bytes, package, item, root, actor, &fields)
+                .map_err(|e| format!("Component attachment: {e}"))?
+        };
+        let (instances, custom_data) = if class == "InstancedStaticMeshComponent" {
+            let data = UInstancedStaticMeshComponent::read(bytes, package, item)
+                .map_err(|e| format!("Instance data: {e}"))?;
+            let instances = data
+                .transforms
+                .into_iter()
+                .map(|t| relative.child(t, [false; 3]))
+                .collect();
+            (instances, data.custom_data)
+        } else {
+            (vec![relative], Vec::new())
+        };
+        if instances.is_empty() {
+            return Ok(None);
+        }
+        let override_tag = fields.iter().any(|f| f.name == "OverrideMaterials");
+        let overrides = if override_tag {
+            Some(
+                UStaticMeshComponent::overrides(bytes, package, &fields)
+                    .map_err(|e| format!("Materials: {e}"))?,
+            )
+        } else {
+            None
+        };
+        let reference =
+            ULevel::reference(&fields, "StaticMesh").map_err(|e| format!("Mesh reference: {e}"))?;
+        if reference == 0 && fields.iter().any(|f| f.name == "StaticMesh") {
+            return Ok(None);
+        }
+        let mesh = package
+            .imported_package(reference)
+            .map_err(|e| format!("Mesh asset: {e}"))?
+            .map(str::to_owned);
+        let blueprint = if owner.class < 0
+            && package
+                .object(owner.class)
+                .map_err(|e| format!("Owner class: {e}"))?
+                .ends_with("_C")
+        {
+            package
+                .imported_package(owner.class)
+                .map_err(|e| format!("Owner blueprint: {e}"))?
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        if mesh.is_none() && blueprint.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            name: item.name.clone(),
+            blueprint,
+            mesh,
+            overrides,
+            instances,
+            custom_data,
+        }))
+    }
+
+    /// Apply parent component transforms from the actor root down to this mesh.
+    fn attachment(
+        bytes: &[u8],
+        package: &FPackage,
+        item: &FObjectExport,
+        root: i32,
+        actor: FTransform,
+        fields: &[FPropertyTag<'_>],
+    ) -> Result<FTransform, String> {
+        let mut chain = vec![ULevel::transform(fields).map_err(|e| format!("Relative pose: {e}"))?];
+        let mut parent =
+            ULevel::reference(fields, "AttachParent").map_err(|e| format!("Parent: {e}"))?;
+        let mut seen = BTreeSet::new();
+        while parent != 0 && parent != root {
+            if !seen.insert(parent) {
+                return Err(format!("Attachment cycle at {parent}"));
+            }
+            let export =
+                ULevel::export(package, parent).map_err(|e| format!("Parent export: {e}"))?;
+            if export.outer != item.outer {
+                return Err(format!("Foreign component {}", export.name));
+            }
+            let tags = FPropertyTag::read(bytes, package, export)
+                .map_err(|e| format!("Parent fields: {e}"))?;
+            chain.push(ULevel::transform(&tags).map_err(|e| format!("Parent pose: {e}"))?);
+            parent =
+                ULevel::reference(&tags, "AttachParent").map_err(|e| format!("Ancestor: {e}"))?;
+        }
+        let mut pose = actor;
+        for (relative, absolute) in chain.into_iter().rev() {
+            pose = pose.child(relative, absolute);
+        }
+        Ok(pose.relative_to(actor))
+    }
+}
+
+pub struct UInstancedStaticMeshComponent {
+    pub transforms: Vec<FTransform>,
+    pub custom_data: Vec<f32>,
+}
+
+impl UInstancedStaticMeshComponent {
+    /// Read uncooked static mesh LOD lighting identifiers before the instance payload.
+    fn skip_lods(ar: &mut FArchive<'_>) -> Result<(), String> {
+        let modified = ar
+            .count("UCSModifiedProperties")
+            .map_err(|e| format!("Construction script properties: {e}"))?;
+        if modified != 0 {
+            return Err(format!("Unsupported {modified} UCS property records"));
+        }
+        let levels = ar.count("LODData").map_err(|e| format!("LOD count: {e}"))?;
+        for level in 0..levels {
+            let strip = ar
+                .take(2)
+                .map_err(|e| format!("LOD {level} strip flags: {e}"))?;
+            if strip[0] & 2 == 0 {
+                ar.guid()
+                    .map_err(|e| format!("LOD {level} build identifier: {e}"))?;
+            }
+            if strip[1] & 1 == 0
+                && ar
+                    .take(1)
+                    .map_err(|e| format!("LOD {level} color flag: {e}"))?[0]
+                    != 0
+            {
+                return Err(format!("LOD {level} contains vertex colors"));
+            }
+            if strip[0] & 1 == 0
+                && ar
+                    .count("PaintedVertices")
+                    .map_err(|e| format!("LOD {level} paint: {e}"))?
+                    != 0
+            {
+                return Err(format!("LOD {level} contains painted vertices"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Deserialize bulk instance matrices and validate the layout of custom float channels.
+    fn read(bytes: &[u8], package: &FPackage, item: &FObjectExport) -> Result<Self, String> {
+        let mut ar = ULevel::native(bytes, item).map_err(|e| format!("Native component: {e}"))?;
+        Self::skip_lods(&mut ar).map_err(|e| format!("Mesh LOD data: {e}"))?;
+        let version = package
+            .summary
+            .fortnite_main
+            .ok_or("Missing instance version")?;
+        if version >= 166 && ar.boolean().map_err(|e| format!("Mesh paint flag: {e}"))? {
+            return Err("Cooked paint data".into());
+        }
+        if ar
+            .boolean()
+            .map_err(|e| format!("Instance cooking flag: {e}"))?
+        {
+            return Err("Cooked instance data".into());
+        }
+        if version >= 115
+            && !ar
+                .boolean()
+                .map_err(|e| format!("Instance data presence: {e}"))?
+        {
+            return Err("Instance data inherited from the class default".into());
+        }
+        let stride = ar
+            .count("instance stride")
+            .map_err(|e| format!("Matrix width: {e}"))?;
+        let count = ar
+            .count("instance count")
+            .map_err(|e| format!("Matrix count: {e}"))?;
+        if stride != 128 {
+            return Err(format!("Unknown instance matrix size {stride}"));
+        }
+        let data = ar
+            .take(
+                count
+                    .checked_mul(stride)
+                    .ok_or("Instance length overflow")?,
+            )
+            .map_err(|e| format!("Instance array: {e}"))?;
+        let mut transforms = Vec::with_capacity(count);
+        for (i, row) in data.chunks_exact(stride).enumerate() {
+            let values = FArchive::new(row)
+                .doubles::<16>()
+                .map_err(|e| format!("Matrix {i}: {e}"))?;
+            let matrix = std::array::from_fn(|r| std::array::from_fn(|c| values[r * 4 + c]));
+            transforms
+                .push(FQuat::instance_transform(matrix).map_err(|e| format!("Instance {i}: {e}"))?);
+        }
+        let width = ar
+            .count("custom stride")
+            .map_err(|e| format!("Custom data width: {e}"))?;
+        let n = ar
+            .count("custom count")
+            .map_err(|e| format!("Custom data count: {e}"))?;
+        if width != 4 || n != 0 && (count == 0 || !n.is_multiple_of(count)) {
+            return Err(format!(
+                "Invalid custom data {n}x{width} for {count} instances"
+            ));
+        }
+        let data = ar
+            .take(n.checked_mul(width).ok_or("Custom data overflow")?)
+            .map_err(|e| format!("Custom array: {e}"))?;
+        let custom_data = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| f32::from_le_bytes(*word))
+            .collect();
+        Ok(Self {
+            transforms,
+            custom_data,
+        })
+    }
+}
+
+pub(crate) struct FBlueprintTemplates {
+    pub components: std::collections::BTreeMap<String, Option<UStaticMeshComponent>>,
+    pub parent: Option<String>,
+}
+
+/// Read native mesh archetypes owned by a generated Blueprint class.
+pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+    let package = FPackage::read(&bytes).map_err(|e| format!("Blueprint package: {e}"))?;
+    let mut result = std::collections::BTreeMap::new();
+    let mut variables = std::collections::BTreeMap::new();
+    for node in &package.exports {
+        if package.object(node.class) != Ok("SCS_Node") {
+            continue;
+        }
+        let tags = FPropertyTag::read(&bytes, &package, node)
+            .map_err(|e| format!("Construction node {}: {e}", node.name))?;
+        let id = ULevel::reference(&tags, "ComponentTemplate")
+            .map_err(|e| format!("Construction template: {e}"))?;
+        if id > 0
+            && let Some(tag) = tags
+                .iter()
+                .find(|tag| matches!(tag.name.as_str(), "VariableName" | "InternalVariableName"))
+        {
+            let variable = package
+                .names
+                .resolve(&mut FArchive::new(tag.data))
+                .map_err(|e| format!("Construction variable: {e}"))?;
+            variables.insert(id, variable);
+        }
+    }
+    for (row, item) in package.exports.iter().enumerate() {
+        let class = package
+            .object(item.class)
+            .map_err(|e| format!("Template class: {e}"))?;
+        if !matches!(
+            class,
+            "StaticMeshComponent" | "InstancedStaticMeshComponent"
+        ) {
+            continue;
+        }
+        let fields = FPropertyTag::read(&bytes, &package, item)
+            .map_err(|e| format!("Template {}: {e}", item.name))?;
+        let component = UStaticMeshComponent::from_fields(&bytes, &package, &item.name, &fields)
+            .map_err(|e| format!("Template {}: {e}", item.name))?;
+        let name = item
+            .name
+            .strip_suffix("_GEN_VARIABLE")
+            .unwrap_or(&item.name);
+        if let Some(variable) = variables.get(&((row + 1) as i32)) {
+            result.insert(variable.clone(), component.clone());
+        }
+        result.insert(name.to_owned(), component);
+    }
+    let mut parent = None;
+    for class in &package.exports {
+        if class.super_index >= 0
+            || !class.name.ends_with("_C")
+            || package.object(class.class) != Ok("BlueprintGeneratedClass")
+        {
+            continue;
+        }
+        let base = package
+            .object(class.super_index)
+            .map_err(|e| format!("Superclass {}: {e}", class.name))?;
+        if base.ends_with("_C") {
+            parent = package
+                .imported_package(class.super_index)
+                .map_err(|e| format!("Parent package {base}: {e}"))?
+                .map(str::to_owned);
+        }
+        break;
+    }
+    Ok(FBlueprintTemplates {
+        components: result,
+        parent,
+    })
+}

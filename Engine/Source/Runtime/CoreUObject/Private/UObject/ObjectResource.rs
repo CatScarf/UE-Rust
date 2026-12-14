@@ -6,14 +6,16 @@ pub struct FNameMap(pub Vec<String>);
 
 impl FNameMap {
     /// Load each serialized name and consume its two 16-bit hashes.
-    pub fn read(ar: &mut FArchive<'_>, table: Table) -> Result<Self, String> {
+    pub fn read(ar: &mut FArchive<'_>, table: Table, ue4: i32) -> Result<Self, String> {
         ar.seek(table.offset)
             .map_err(|e| format!("Name seek failed: {e}"))?;
         let mut names = Vec::new();
         for i in 0..table.count {
             names.push(ar.string().map_err(|e| format!("Name {i} failed: {e}"))?);
-            ar.take(4)
-                .map_err(|e| format!("Name {i} hashes failed: {e}"))?;
+            if ue4 >= 504 {
+                ar.take(4)
+                    .map_err(|e| format!("Name {i} hashes failed: {e}"))?;
+            }
         }
         Ok(Self(names))
     }
@@ -71,9 +73,12 @@ impl FObjectImport {
             let name = map
                 .resolve(ar)
                 .map_err(|e| format!("Import {i} name: {e}"))?;
-            let package = map
-                .resolve(ar)
-                .map_err(|e| format!("Import {i} package: {e}"))?;
+            let package = if s.ue4 >= 520 && s.flags & 0x80000000 == 0 {
+                map.resolve(ar)
+                    .map_err(|e| format!("Import {i} package: {e}"))?
+            } else {
+                String::new()
+            };
             let optional = s.ue5 >= 1003
                 && ar
                     .i32("optional")
@@ -134,9 +139,12 @@ impl FObjectExport {
             let super_index = ar
                 .i32("super")
                 .map_err(|e| format!("Export {i} super: {e}"))?;
-            let template_index = ar
-                .i32("template")
-                .map_err(|e| format!("Export {i} template: {e}"))?;
+            let template_index = if s.ue4 >= 508 {
+                ar.i32("template")
+                    .map_err(|e| format!("Export {i} template: {e}"))?
+            } else {
+                0
+            };
             let outer = ar
                 .i32("outer")
                 .map_err(|e| format!("Export {i} outer: {e}"))?;
@@ -144,16 +152,27 @@ impl FObjectExport {
                 .resolve(ar)
                 .map_err(|e| format!("Export {i} name: {e}"))?;
             ar.take(4).map_err(|e| format!("Export {i} flags: {e}"))?;
-            let size = Self::location(ar).map_err(|e| format!("Export {i} size: {e}"))?;
-            let offset = Self::location(ar).map_err(|e| format!("Export {i} offset: {e}"))?;
+            let locator = |input: &mut FArchive<'_>| {
+                if s.ue4 >= 511 {
+                    Self::location(input)
+                } else {
+                    input
+                        .count("serial location")
+                        .map(|v| v as u64)
+                        .map_err(|e| format!("32-bit serial location: {e}"))
+                }
+            };
+            let size = locator(ar).map_err(|e| format!("Export {i} size: {e}"))?;
+            let offset = locator(ar).map_err(|e| format!("Export {i} offset: {e}"))?;
             let extra = 16 * usize::from(s.ue5 < 1005) + 4 * usize::from(s.ue5 >= 1006);
-            ar.take(20 + extra)
+            ar.take(16 + 4 * usize::from(s.ue4 >= 365) + extra)
                 .map_err(|e| format!("Export {i} editor flags: {e}"))?;
-            let asset = ar
-                .i32("asset")
-                .map_err(|e| format!("Export {i} asset marker: {e}"))?
-                != 0;
-            ar.take(20 + 4 * usize::from(s.ue5 >= 1003))
+            let asset = s.ue4 >= 485
+                && ar
+                    .i32("asset")
+                    .map_err(|e| format!("Export {i} asset marker: {e}"))?
+                    != 0;
+            ar.take(20 * usize::from(s.ue4 >= 507) + 4 * usize::from(s.ue5 >= 1003))
                 .map_err(|e| format!("Export {i} dependencies: {e}"))?;
             let script = if s.ue5 >= 1010 && s.flags & 0x2000 == 0 {
                 let start =

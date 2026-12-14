@@ -56,7 +56,7 @@ impl UStaticMeshComponent {
             }
             let props = FPropertyTag::read(&bytes, &package, root)
                 .map_err(|e| format!("Mesh component tags failed: {e}"))?;
-            return Self::from_fields(&package, &root.name, &props)
+            return Self::from_fields(&bytes, &package, &root.name, &props)
                 .map_err(|e| format!("Mesh {}: {e}", root.name));
         }
         Ok(None)
@@ -64,6 +64,7 @@ impl UStaticMeshComponent {
 
     /// Resolve a mesh using an already decoded component in the owning level package.
     pub(crate) fn from_fields(
+        bytes: &[u8],
         package: &FPackage,
         root: &str,
         props: &[FPropertyTag<'_>],
@@ -90,6 +91,26 @@ impl UStaticMeshComponent {
                 .object(import.outer)
                 .map_err(|e| format!("Mesh package failed: {e}"))?
         };
+        let overrides = Self::overrides(bytes, package, props)
+            .map_err(|e| format!("Read {root} overrides: {e}"))?;
+        Ok(Some(Self {
+            root: crate::scene_component::USceneComponent::static_mesh_root(
+                root.to_owned(),
+                package,
+                props,
+            )
+            .map_err(|e| format!("Read actor root {root}: {e}"))?,
+            mesh: name.to_owned(),
+            overrides,
+        }))
+    }
+
+    /// Resolve explicit component overrides independently from the inherited mesh reference.
+    pub(crate) fn overrides(
+        bytes: &[u8],
+        package: &FPackage,
+        props: &[FPropertyTag<'_>],
+    ) -> Result<Vec<Option<String>>, String> {
         let mut overrides = Vec::new();
         if let Some(field) = props.iter().find(|p| p.name == "OverrideMaterials") {
             if field
@@ -111,23 +132,51 @@ impl UStaticMeshComponent {
                     .i32("material")
                     .map_err(|e| format!("Override {i} failed: {e}"))?;
                 overrides.push(
-                    package
-                        .imported_package(index)
-                        .map_err(|e| format!("Override {i} package failed: {e}"))?
-                        .map(str::to_owned),
+                    Self::material_package(bytes, package, index)
+                        .map_err(|e| format!("Override {i}: {e}"))?,
                 );
             }
         }
-        Ok(Some(Self {
-            root: crate::scene_component::USceneComponent::static_mesh_root(
-                root.to_owned(),
-                package,
-                props,
-            )
-            .map_err(|e| format!("Read actor root {root}: {e}"))?,
-            mesh: name.to_owned(),
-            overrides,
-        }))
+        Ok(overrides)
+    }
+
+    /// Follow transient level material instances to their persistent parent interface.
+    fn material_package(
+        bytes: &[u8],
+        package: &FPackage,
+        mut index: i32,
+    ) -> Result<Option<String>, String> {
+        let mut seen = std::collections::BTreeSet::new();
+        while index > 0 {
+            if !seen.insert(index) {
+                return Err(format!("Material parent cycle at export {index}"));
+            }
+            let export = package
+                .exports
+                .get(index as usize - 1)
+                .ok_or_else(|| format!("Unknown material export {index}"))?;
+            let class = package
+                .object(export.class)
+                .map_err(|e| format!("Read material class: {e}"))?;
+            if !matches!(
+                class,
+                "MaterialInstanceDynamic" | "MaterialInstanceConstant"
+            ) {
+                return Err(format!(
+                    "Unsupported local interface {} ({class})",
+                    export.name
+                ));
+            }
+            let tags = FPropertyTag::read(bytes, package, export)
+                .map_err(|e| format!("Read {}: {e}", export.name))?;
+            index = Self::reference(&tags, "Parent")
+                .map_err(|e| format!("Parent of {}: {e}", export.name))?
+                .ok_or_else(|| format!("Missing material parent on {}", export.name))?;
+        }
+        package
+            .imported_package(index)
+            .map(|path| path.map(str::to_owned))
+            .map_err(|e| format!("Material import {index}: {e}"))
     }
 
     /// Extract a fixed-width UObject reference or identify an omitted default.

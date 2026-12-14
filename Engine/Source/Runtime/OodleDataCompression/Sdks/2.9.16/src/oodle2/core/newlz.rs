@@ -138,6 +138,12 @@ pub fn decompress(bytes: &[u8], raw: usize) -> Result<Vec<u8>, String> {
     let packed = source
         .word()
         .map_err(|e| format!("Missing quantum length: {e}"))?;
+    if packed == 0x7ffff {
+        let [value] = source.0 else {
+            return Err("Invalid single-symbol quantum payload".into());
+        };
+        return Ok(vec![*value; raw]);
+    }
     if packed + 1 != source.0.len() {
         return Err("Quantum byte count mismatch".into());
     }

@@ -9,6 +9,8 @@ use ue_core::{
 #[derive(Default)]
 pub struct ULevel {
     pub actor_exports: Vec<i32>,
+    pub attached: BTreeMap<usize, Vec<crate::instanced_static_mesh::FLevelMeshComponent>>,
+    pub component_errors: Vec<String>,
     pub meshes: BTreeMap<usize, crate::component::UStaticMeshComponent>,
 }
 
@@ -90,12 +92,55 @@ impl ULevel {
                 .register(bytes, &package, &mut result, i, root)
                 .map_err(|e| format!("Register {}: {e}", result.actors[i].label))?;
         }
+        let owners: BTreeMap<_, _> = persistent
+            .actor_exports
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        for (j, item) in package.exports.iter().enumerate() {
+            let Some(&owner) = owners.get(&item.outer) else {
+                continue;
+            };
+            let kind = package
+                .object(item.class)
+                .map_err(|e| format!("Owned component {}: {e}", item.name))?;
+            if !matches!(kind, "StaticMeshComponent" | "InstancedStaticMeshComponent") {
+                continue;
+            }
+            let root = components[owner].index;
+            let id = (j + 1) as i32;
+            if root == id && persistent.meshes.contains_key(&owner) {
+                continue;
+            }
+            match crate::instanced_static_mesh::FLevelMeshComponent::read(
+                bytes,
+                &package,
+                id,
+                root,
+                result.transforms[owner],
+            ) {
+                Ok(Some(component)) => persistent
+                    .attached
+                    .entry(owner)
+                    .or_default()
+                    .push(component),
+                Ok(None) => {}
+                Err(e) => persistent
+                    .component_errors
+                    .push(format!("{}.{}: {e}", result.actors[owner].label, item.name)),
+            }
+        }
         result.persistent_level = Some(persistent);
         Ok(result)
     }
 
     /// Bound native object reads to the export after tagged properties and the optional object GUID.
-    fn native<'a>(bytes: &'a [u8], object: &FObjectExport) -> Result<FArchive<'a>, String> {
+    pub(crate) fn native<'a>(
+        bytes: &'a [u8],
+        object: &FObjectExport,
+    ) -> Result<FArchive<'a>, String> {
         let range = object
             .offset
             .checked_add(object.script.end)
@@ -113,7 +158,7 @@ impl ULevel {
     }
 
     /// Validate a signed package index before following a level-owned export.
-    fn export(package: &FPackage, index: i32) -> Result<&FObjectExport, String> {
+    pub(crate) fn export(package: &FPackage, index: i32) -> Result<&FObjectExport, String> {
         usize::try_from(index)
             .ok()
             .and_then(|id| id.checked_sub(1))
@@ -122,7 +167,7 @@ impl ULevel {
     }
 
     /// Resolve optional object properties with a null default.
-    fn reference(fields: &[FPropertyTag<'_>], name: &str) -> Result<i32, String> {
+    pub(crate) fn reference(fields: &[FPropertyTag<'_>], name: &str) -> Result<i32, String> {
         fields.iter().find(|f| f.name == name).map_or(Ok(0), |f| {
             f.object_index().map_err(|e| format!("Read {name}: {e}"))
         })
@@ -144,6 +189,51 @@ impl ULevel {
             return Err(format!("Invalid {name}"));
         }
         Ok(value)
+    }
+
+    /// Decode a scene component pose and its independent absolute-axis flags.
+    pub(crate) fn transform(
+        fields: &[FPropertyTag<'_>],
+    ) -> Result<(FTransform, [bool; 3]), String> {
+        let relative = FTransform {
+            translation: Self::vector(fields, "RelativeLocation", [0.; 3])
+                .map_err(|e| format!("Location: {e}"))?,
+            rotation: FQuat::from_rotator(
+                Self::vector(fields, "RelativeRotation", [0.; 3])
+                    .map_err(|e| format!("Rotation: {e}"))?,
+            ),
+            scale: Self::vector(fields, "RelativeScale3D", [1.; 3])
+                .map_err(|e| format!("Scale: {e}"))?,
+        };
+        let absolute = ["bAbsoluteLocation", "bAbsoluteRotation", "bAbsoluteScale"]
+            .map(|name| fields.iter().any(|f| f.name == name && f.flags & 16 != 0));
+        Ok((relative, absolute))
+    }
+
+    /// Recover component transforms from an external package predating descriptor transforms.
+    pub(crate) fn external_actor(
+        path: &std::path::Path,
+        guid: [u32; 4],
+        class: &str,
+    ) -> Result<FWorldPartitionActorDesc, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+        let package =
+            FPackage::read(&bytes).map_err(|e| format!("Parse {}: {e}", path.display()))?;
+        for (row, export) in package.exports.iter().enumerate() {
+            if package
+                .object(export.class)
+                .map_err(|e| format!("Class of {}: {e}", export.name))?
+                != class
+            {
+                continue;
+            }
+            let (desc, _) = Self::actor(&bytes, &package, (row + 1) as i32, export)
+                .map_err(|e| format!("Read {}: {e}", export.name))?;
+            if desc.guid == guid {
+                return Ok(desc);
+            }
+        }
+        Err(format!("Missing external {class} {guid:x?}"))
     }
 
     /// Index each actor by its serialized GUID and decode its owned root exactly once.
@@ -181,18 +271,8 @@ impl ULevel {
             }
             FPropertyTag::read(bytes, package, root).map_err(|e| format!("Root tags: {e}"))?
         };
-        let relative = FTransform {
-            translation: Self::vector(&fields, "RelativeLocation", [0.; 3])
-                .map_err(|e| format!("Location: {e}"))?,
-            rotation: FQuat::from_rotator(
-                Self::vector(&fields, "RelativeRotation", [0.; 3])
-                    .map_err(|e| format!("Rotation: {e}"))?,
-            ),
-            scale: Self::vector(&fields, "RelativeScale3D", [1.; 3])
-                .map_err(|e| format!("Scale: {e}"))?,
-        };
-        let absolute = ["bAbsoluteLocation", "bAbsoluteRotation", "bAbsoluteScale"]
-            .map(|name| fields.iter().any(|f| f.name == name && f.flags & 16 != 0));
+        let (relative, absolute) =
+            Self::transform(&fields).map_err(|e| format!("Root transform: {e}"))?;
         let class = package
             .object(actor.class)
             .map_err(|e| format!("Actor class: {e}"))?
@@ -232,9 +312,10 @@ impl ULevel {
             .map_err(|e| format!("Component class: {e}"))?
         {
             "StaticMeshComponent" => {
-                if let Some(mesh) =
-                    crate::component::UStaticMeshComponent::from_fields(package, &root.name, fields)
-                        .map_err(|e| format!("Static mesh: {e}"))?
+                if let Some(mesh) = crate::component::UStaticMeshComponent::from_fields(
+                    bytes, package, &root.name, fields,
+                )
+                .map_err(|e| format!("Static mesh: {e}"))?
                 {
                     self.meshes.insert(i, mesh);
                 }

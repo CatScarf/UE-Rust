@@ -631,6 +631,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raw-mesh"
+version = "0.1.0"
+dependencies = [
+ "mesh-description",
+ "ue-core",
+]
+
+[[package]]
 name = "render-assets"
 version = "0.1.0"
 dependencies = [
@@ -1087,6 +1095,7 @@ dependencies = [
  "image-wrapper",
  "mesh-description",
  "movie-scene",
+ "raw-mesh",
  "render-assets",
  "render-core",
  "texture-compressor",

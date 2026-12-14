@@ -99,7 +99,7 @@ fn key_fields(data: &mut Vec<u8>, values: &[u32]) {
 
 /// Validate corner remapping and reject an out-of-range instance ID.
 pub fn description() {
-    let mut data = 3u32.to_le_bytes().to_vec();
+    let mut data = 4u32.to_le_bytes().to_vec();
     channel(
         &mut data,
         "Vertices",
@@ -127,6 +127,7 @@ pub fn description() {
         data.extend(f.to_le_bytes());
     }
     data.extend([0; 16]);
+    let triangle_start = data.len();
     channel(
         &mut data,
         "Triangles",
@@ -136,6 +137,13 @@ pub fn description() {
         3,
         &[1, 0, 2],
     );
+    let corner = data.len() - 12;
+    data[triangle_start + 4 + "Triangles".len() + 1 + 5 * 4] = 2;
+    key(&mut data, "PolygonGroupIndex");
+    key_fields(&mut data, &[4, 1, 1, 1, 1, 4, 1, 1, 0, 0]);
+    let mut modern = data.clone();
+    key(&mut data, "PolygonGroups");
+    key_fields(&mut data, &[1, 2, 3, 0, 2, 0]);
     let Ok(mesh) = FMeshDescription::read(&data, None) else {
         panic!("Triangle rejected")
     };
@@ -173,8 +181,7 @@ pub fn description() {
     assert!(instance.transform(reflected, pose).is_ok());
     assert_eq!(instance.normals()[0][0], n);
     assert_eq!(instance.ray_tracing_geometry().bytes(), packed);
-    let mut modern = data.clone();
-    modern[..4].copy_from_slice(&4u32.to_le_bytes());
+    assert_eq!(mesh.polygon_groups, [1]);
     key(&mut modern, "PolygonGroups");
     key_fields(&mut modern, &[1, 3, 7, 0, 3, 1]);
     key(&mut modern, "ImportedMaterialSlotName");
@@ -193,7 +200,7 @@ pub fn description() {
     modern[bad] = 2;
     assert!(FMeshDescription::read(&modern, Some(257)).is_err());
     let n = data.len();
-    data[n - 12] = 3;
+    data[corner] = 3;
     assert!(FMeshDescription::read(&data, None).is_err());
     assert!(FMeshDescription::read(&data[..n - 13], None).is_err());
 }

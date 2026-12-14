@@ -5,6 +5,9 @@ use crate::{
 };
 use asset_registry::FAssetData;
 pub use mesh_description::FMeshDescription;
+#[path = "StaticMeshRender.rs"]
+mod sections;
+pub use sections::{FStaticMeshBatch, FStaticMeshSection};
 use std::{array, collections::BTreeMap, fs, path::PathBuf};
 use ue_core::transform::FTransform;
 
@@ -85,6 +88,8 @@ pub struct FStaticMeshInstance {
     uv0: Vec<[[f32; 2]; 3]>,
     pub root: Option<crate::scene_component::USceneComponent>,
     pub slots: Vec<String>,
+    groups: Vec<usize>,
+    sections: Vec<FStaticMeshSection>,
     pub static_materials: Vec<FStaticMaterial>,
     pub material: Option<String>,
     pub surface: Option<Result<FMaterialResource, String>>,
@@ -133,35 +138,38 @@ impl FStaticMeshInstance {
 
     /// Keep packed node bounds, vertex normals and UVs until the next successful transform.
     pub fn ray_tracing_geometry(&self) -> &render_core::FShaderParameters {
-        self.packed.get_or_init(|| {
-            let mut data = render_core::FShaderParameters::default();
-            let (_, stride) = self.ray_tracing_layout();
-            for node in &self.tree.nodes {
-                let pad: [f32; 3] = std::array::from_fn(|i| {
-                    0.001 + node.min[i].abs().max(node.max[i].abs()) * f32::EPSILON * 4.
-                });
-                data.push(
-                    std::array::from_fn(|i| node.min[i] - pad[i]),
-                    (node.skip * 2 + node.end * stride) as f32,
-                );
-                data.push(
-                    std::array::from_fn(|i| node.max[i] + pad[i]),
-                    node.count as f32,
-                );
-                for &face in &self.tree.triangles[node.end - node.count..node.end] {
-                    let [a, b, c] = self.faces[face];
-                    let [na, nb, nc] = self.normals.get(face).copied().unwrap_or_default();
-                    data.push_vertex(a, na);
-                    data.push_vertex(std::array::from_fn(|axis| b[axis] - a[axis]), nb);
-                    data.push_vertex(std::array::from_fn(|axis| c[axis] - a[axis]), nc);
-                    if let Some([p, q, r]) = self.uv0.get(face) {
-                        data.push([p[0], p[1], q[0]], q[1]);
-                        data.push([r[0], r[1], 0.], 0.);
-                    }
+        self.packed.get_or_init(|| self.pack_tree(&self.tree))
+    }
+
+    /// Pack a whole mesh or an individual section using original triangle indices.
+    fn pack_tree(&self, tree: &geometry_core::TMeshAABBTree3) -> render_core::FShaderParameters {
+        let mut data = render_core::FShaderParameters::default();
+        let (_, stride) = self.ray_tracing_layout();
+        for node in &tree.nodes {
+            let pad: [f32; 3] = std::array::from_fn(|i| {
+                0.001 + node.min[i].abs().max(node.max[i].abs()) * f32::EPSILON * 4.
+            });
+            data.push(
+                std::array::from_fn(|i| node.min[i] - pad[i]),
+                (node.skip * 2 + node.end * stride) as f32,
+            );
+            data.push(
+                std::array::from_fn(|i| node.max[i] + pad[i]),
+                node.count as f32,
+            );
+            for &face in &tree.triangles[node.end - node.count..node.end] {
+                let [a, b, c] = self.faces[face];
+                let [na, nb, nc] = self.normals.get(face).copied().unwrap_or_default();
+                data.push_vertex(a, na);
+                data.push_vertex(std::array::from_fn(|axis| b[axis] - a[axis]), nb);
+                data.push_vertex(std::array::from_fn(|axis| c[axis] - a[axis]), nc);
+                if let Some([p, q, r]) = self.uv0.get(face) {
+                    data.push([p[0], p[1], q[0]], q[1]);
+                    data.push([r[0], r[1], 0.], 0.);
                 }
             }
-            data
-        })
+        }
+        data
     }
 
     /// Remove axis lengths from the local vertex factory basis while retaining reflections.
@@ -229,6 +237,9 @@ impl FStaticMeshInstance {
         self.center = array::from_fn(|i| low[i] * 0.5 + high[i] * 0.5);
         self.size = array::from_fn(|i| high[i] - low[i]);
         self.packed.take();
+        for section in &mut self.sections {
+            section.invalidate()
+        }
         self.positions.take();
         self.position_revision = self.position_revision.wrapping_add(1);
         self.tree = geometry_core::TMeshAABBTree3::build(&faces);
@@ -245,6 +256,9 @@ impl FStaticMeshInstance {
     /// Transform source vertices while retaining UV seams at triangle corners.
     pub fn source(package: String, mesh: &FMeshDescription, t: FTransform) -> Result<Self, String> {
         if mesh.triangles.is_empty()
+            || (!mesh.polygon_groups.is_empty()
+                && mesh.polygon_groups.len() != mesh.triangles.len())
+            || (mesh.materials.len() > 1 && mesh.polygon_groups.is_empty())
             || (!mesh.normals.is_empty() && mesh.normals.len() != mesh.triangles.len())
             || (!mesh.uv0.is_empty() && mesh.uv0.len() != mesh.triangles.len())
         {
@@ -294,6 +308,8 @@ impl FStaticMeshInstance {
             normals: Self::world_normals(&mesh.normals, t),
             uv0: mesh.uv0.clone(),
             slots: mesh.materials.clone(),
+            groups: mesh.polygon_groups.clone(),
+            sections: Vec::new(),
         })
     }
 
@@ -349,6 +365,8 @@ impl FStaticMeshInstance {
             normals: Vec::new(),
             uv0: Vec::new(),
             slots: Vec::new(),
+            groups: Vec::new(),
+            sections: Vec::new(),
         }))
     }
 }
@@ -442,34 +460,25 @@ impl FStaticMeshScene {
                 Geometry::Source(mesh, slots) => {
                     let mut instance = FStaticMeshInstance::source(name, mesh, *transform)
                         .map_err(|e| format!("Source transform failed: {e}"))?;
-                    instance.static_materials.clone_from(slots);
-                    for (slot, replacement) in instance
-                        .static_materials
-                        .iter_mut()
-                        .zip(&component.overrides)
-                    {
-                        if let Some(path) = replacement {
-                            slot.interface = Some(path.clone());
-                        }
-                    }
-                    if let Some(material) = FStaticMaterial::shared_surface(
-                        slots,
-                        &component.overrides,
-                        &mesh.materials,
-                        default_surface,
-                    ) {
-                        let surface = materials.entry(material.to_owned()).or_insert_with(|| {
-                            let path = resolve(material)
-                                .map_err(|e| format!("Material lookup failed: {e}"))?
-                                .ok_or_else(|| format!("Missing material {material}"))?;
-                            let graph =
-                                FMaterialGraph::load_mounted(&path, Some(material), &resolve)
+                    instance
+                        .bind_sections(slots, &component.overrides, default_surface, |material| {
+                            materials
+                                .entry(material.to_owned())
+                                .or_insert_with(|| {
+                                    let path = resolve(material)
+                                        .map_err(|e| format!("Material lookup failed: {e}"))?
+                                        .ok_or_else(|| format!("Missing material {material}"))?;
+                                    let graph = FMaterialGraph::load_mounted(
+                                        &path,
+                                        Some(material),
+                                        &resolve,
+                                    )
                                     .map_err(|e| format!("{material} failed: {e}"))?;
-                            graph.surface
-                        });
-                        instance.material = Some(material.into());
-                        instance.surface = Some(surface.clone());
-                    }
+                                    graph.surface
+                                })
+                                .clone()
+                        })
+                        .map_err(|e| format!("Bind sections for {}: {e}", a.label))?;
                     Ok(Some(instance))
                 }
             }

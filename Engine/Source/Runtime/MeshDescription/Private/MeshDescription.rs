@@ -64,6 +64,7 @@ pub struct FMeshDescription {
     pub normals: Vec<[[f32; 3]; 3]>,
     pub uv0: Vec<[[f32; 2]; 3]>,
     pub materials: Vec<String>,
+    pub polygon_groups: Vec<usize>,
 }
 
 impl FMeshDescription {
@@ -112,6 +113,14 @@ impl FMeshDescription {
         let corners = faces
             .field("VertexInstanceIndex")
             .map_err(|e| format!("Triangle references failed: {e}"))?;
+        let group_count = data
+            .get("PolygonGroups")
+            .ok_or("Missing polygon groups")?
+            .count;
+        let group = faces
+            .field("PolygonGroupIndex")
+            .map_err(|e| format!("Triangle groups: {e}"))?;
+        let mut polygon_groups = Vec::with_capacity(faces.count);
         let mut positions = Vec::new();
         for i in 0..vertices.count {
             positions.push(
@@ -150,6 +159,16 @@ impl FMeshDescription {
                         .map_err(|e| format!("UV {index} failed: {e}"))?;
                 }
             }
+            let group_id = group
+                .row::<4>(4, 1, i)
+                .map_err(|e| format!("Triangle {i} polygon group: {e}"))?;
+            let index = u32::from_le_bytes(group_id) as usize;
+            if index >= group_count {
+                return Err(format!(
+                    "Triangle {i} references group {index} of {group_count}"
+                ));
+            }
+            polygon_groups.push(index);
             triangles.push(indices);
             if normal.is_some() {
                 normals.push(directions);
@@ -158,11 +177,21 @@ impl FMeshDescription {
                 uv0.push(tex);
             }
         }
-        let materials = data
+        let mut materials = data
             .remove("PolygonGroups")
             .and_then(|mut g| g.attrs.remove("ImportedMaterialSlotName"))
             .map_or_else(Vec::new, |attr| attr.names);
+        if materials.is_empty() {
+            materials.resize(group_count, String::new())
+        }
+        if materials.len() != group_count {
+            return Err(format!(
+                "{} material names for {group_count} polygon groups",
+                materials.len()
+            ));
+        }
         Ok(Self {
+            polygon_groups,
             positions,
             triangles,
             normals,

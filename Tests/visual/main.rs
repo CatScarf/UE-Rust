@@ -1167,6 +1167,7 @@ fn compare_grid(
         triangles: vec![[0, 1, 2]],
         normals: vec![],
         materials: vec![],
+        polygon_groups: vec![],
         uv0: vec![[[0., 0.], [2., 0.], [0., 2.]]],
     };
     let transform = ue_core::transform::FTransform {
@@ -1520,6 +1521,7 @@ fn staged_scene(
             normals: Vec::new(),
             uv0: vec![],
             materials: vec![],
+            polygon_groups: vec![],
         };
         let transform = ue_core::transform::FTransform {
             translation: [0.; 3],
@@ -1679,6 +1681,7 @@ fn staged_scene(
             normals: vec![],
             uv0: vec![],
             materials: vec![],
+            polygon_groups: vec![],
         };
         let transform = ue_core::transform::FTransform {
             translation: [0.; 3],

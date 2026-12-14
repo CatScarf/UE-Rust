@@ -1,0 +1,161 @@
+use super::{FMaterialResource, FStaticMaterial, FStaticMeshInstance, Triangle};
+use std::sync::OnceLock;
+
+pub struct FStaticMeshSection {
+    pub polygon_group: usize,
+    pub material_index: Option<usize>,
+    pub material: Option<String>,
+    pub surface: Option<Result<FMaterialResource, String>>,
+    triangles: Vec<usize>,
+    tree: OnceLock<geometry_core::TMeshAABBTree3>,
+    packed: OnceLock<render_core::FShaderParameters>,
+}
+
+impl FStaticMeshSection {
+    /// Expose source triangle identities without renumbering hit proxies or collision geometry.
+    pub fn triangles(&self) -> &[usize] {
+        &self.triangles
+    }
+
+    /// Build a traversal hierarchy on demand for a section that needs separate shading.
+    fn tree(&self, faces: &[Triangle]) -> &geometry_core::TMeshAABBTree3 {
+        self.tree.get_or_init(|| {
+            let subset: Vec<_> = self.triangles.iter().map(|&i| faces[i]).collect();
+            let mut tree = geometry_core::TMeshAABBTree3::build(&subset);
+            for index in &mut tree.triangles {
+                *index = self.triangles[*index];
+            }
+            tree
+        })
+    }
+
+    /// Invalidate world-space section data after an actor transform.
+    pub(super) fn invalidate(&mut self) {
+        self.packed.take();
+        self.tree.take();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct FStaticMeshBatch<'a> {
+    pub mesh: &'a FStaticMeshInstance,
+    section: Option<&'a FStaticMeshSection>,
+}
+
+impl<'a> FStaticMeshBatch<'a> {
+    /// Select the bound section material or the shared single-surface fast path.
+    pub fn resource(self) -> Option<&'a FMaterialResource> {
+        match self.section {
+            Some(section) => section.surface.as_ref()?.as_ref().ok(),
+            None => self.mesh.resource(),
+        }
+    }
+
+    /// Visit only the source indices assigned to this batch in the original corner order.
+    pub fn triangles(self) -> impl ExactSizeIterator<Item = usize> + 'a {
+        let indices = self.section.map(|s| s.triangles());
+        let count = indices.map_or(self.mesh.faces.len(), <[usize]>::len);
+        (0..count).map(move |i| indices.map_or(i, |list| list[i]))
+    }
+
+    /// Count exactly the hierarchy rows and triangle rows submitted for this material.
+    pub fn layout(self) -> (usize, usize) {
+        let Some(section) = self.section else {
+            return self.mesh.ray_tracing_layout();
+        };
+        let stride = self.mesh.ray_tracing_layout().1;
+        (
+            section.tree(&self.mesh.faces).nodes.len() * 2 + section.triangles.len() * stride,
+            stride,
+        )
+    }
+
+    /// Share one packed source per material and transform across views.
+    pub fn geometry(self) -> &'a render_core::FShaderParameters {
+        let Some(section) = self.section else {
+            return self.mesh.ray_tracing_geometry();
+        };
+        section
+            .packed
+            .get_or_init(|| self.mesh.pack_tree(section.tree(&self.mesh.faces)))
+    }
+}
+
+impl FStaticMeshInstance {
+    /// Resolve imported names first, then overrides and the configured default surface.
+    pub fn bind_sections(
+        &mut self,
+        slots: &[FStaticMaterial],
+        overrides: &[Option<String>],
+        default_surface: Option<&str>,
+        mut load: impl FnMut(&str) -> Result<FMaterialResource, String>,
+    ) -> Result<(), String> {
+        let mut resolved = slots.to_vec();
+        for (slot, replacement) in resolved.iter_mut().zip(overrides) {
+            if let Some(path) = replacement {
+                slot.interface = Some(path.clone())
+            }
+        }
+        let mut sections = Vec::new();
+        let mut by_group = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+        for i in 0..self.faces.len() {
+            let group = self.groups.get(i).copied().unwrap_or(0);
+            if group >= self.slots.len().max(1) {
+                return Err(format!("Triangle {i} has unknown group {group}"));
+            }
+            by_group.entry(group).or_default().push(i);
+        }
+        for (polygon_group, triangles) in by_group {
+            let name = self.slots.get(polygon_group).map_or("", String::as_str);
+            let material_index = FStaticMaterial::slot_index(&resolved, name);
+            let material = material_index
+                .and_then(|i| resolved[i].interface.as_deref())
+                .or(default_surface);
+            let surface = material.map(|path| {
+                load(path).map_err(|e| format!("Section {polygon_group} material {path}: {e}"))
+            });
+            sections.push(FStaticMeshSection {
+                polygon_group,
+                material_index,
+                material: material.map(str::to_owned),
+                surface,
+                triangles,
+                tree: OnceLock::new(),
+                packed: OnceLock::new(),
+            });
+        }
+        let first = sections.first().ok_or("Cannot bind an empty static mesh")?;
+        let shared = sections.iter().all(|s| s.material == first.material);
+        if shared {
+            self.material = first.material.clone();
+            self.surface = first.surface.clone();
+        } else {
+            self.material = None;
+            self.surface = None;
+        }
+        self.static_materials = resolved;
+        self.sections = sections;
+        Ok(())
+    }
+
+    /// Keep material boundaries available to the inspector even when a draw can be shared.
+    pub fn sections(&self) -> &[FStaticMeshSection] {
+        &self.sections
+    }
+
+    /// Reuse the actor-wide acceleration structure for overrides or a shared surface.
+    pub fn batches(
+        &self,
+        override_material: bool,
+    ) -> impl ExactSizeIterator<Item = FStaticMeshBatch<'_>> + Clone {
+        let split = !override_material
+            && self.sections.len() > 1
+            && self.material.is_none()
+            && self.surface.is_none();
+        let count = if split { self.sections.len() } else { 1 };
+        (0..count).map(move |i| FStaticMeshBatch {
+            mesh: self,
+            section: split.then(|| &self.sections[i]),
+        })
+    }
+}

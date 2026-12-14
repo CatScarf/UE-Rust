@@ -160,72 +160,75 @@ pub(super) fn opaque(
         let Some(Some(shape)) = scene.components.get(i) else {
             return Ok(None);
         };
-        let material = if let Some(inputs) = view.surface_override {
-            FMeshMaterialShader::uniform(inputs)
-        } else {
-            let Some(resource) = shape.resource() else {
-                return Ok(None);
-            };
-            if let Some(program) = &resource.program {
-                let Some(shader) = processor
-                    .material(program, channel)
-                    .map_err(|e| format!("Primitive {i} material: {e}"))?
-                else {
-                    return Ok(None);
-                };
-                shader
+        for batch in shape.batches(view.surface_override.is_some()) {
+            let material = if let Some(inputs) = view.surface_override {
+                FMeshMaterialShader::uniform(inputs)
             } else {
-                FMeshMaterialShader::uniform(resource.inputs)
-            }
-        };
-        let inputs = material.inputs;
-        let start = vertices.len();
-        let properties = [
-            inputs.metallic,
-            inputs.specular,
-            inputs.roughness,
-            1. / 255.,
-        ];
-        vertices
-            .try_reserve(shape.faces().len() * 3)
-            .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
-        for (triangle, &face) in shape.faces().iter().enumerate() {
-            let Some(flat) = geometric_normal(face) else {
-                continue;
-            };
-            let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
-            let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
-            // Varying normals need the material shader's per-pixel normalization after interpolation.
-            if matches!(channel, Channel::WorldNormal)
-                && (normals[0] != normals[1] || normals[1] != normals[2])
-            {
-                return Ok(None);
-            }
-            for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
-                let Some(coordinates) = material.coordinates(
-                    shape
-                        .texture_coordinates()
-                        .get(triangle)
-                        .map(|face| face[corner]),
-                ) else {
+                let Some(resource) = batch.resource() else {
                     return Ok(None);
                 };
-                vertices.push(rhi::FGBufferVertex {
-                    coordinates,
-                    position: std::array::from_fn(|axis| position[axis] - view.origin[axis]),
-                    normal,
-                    properties,
-                    base_color: inputs.base_color,
+                if let Some(program) = &resource.program {
+                    let Some(shader) = processor
+                        .material(program, channel)
+                        .map_err(|e| format!("Primitive {i} material: {e}"))?
+                    else {
+                        return Ok(None);
+                    };
+                    shader
+                } else {
+                    FMeshMaterialShader::uniform(resource.inputs)
+                }
+            };
+            let inputs = material.inputs;
+            let start = vertices.len();
+            let properties = [
+                inputs.metallic,
+                inputs.specular,
+                inputs.roughness,
+                1. / 255.,
+            ];
+            vertices
+                .try_reserve(batch.triangles().len() * 3)
+                .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
+            for triangle in batch.triangles() {
+                let face = shape.faces()[triangle];
+                let Some(flat) = geometric_normal(face) else {
+                    continue;
+                };
+                let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
+                let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
+                // Varying normals need the material shader's per-pixel normalization after interpolation.
+                if matches!(channel, Channel::WorldNormal)
+                    && (normals[0] != normals[1] || normals[1] != normals[2])
+                {
+                    return Ok(None);
+                }
+                for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
+                    let Some(coordinates) = material.coordinates(
+                        shape
+                            .texture_coordinates()
+                            .get(triangle)
+                            .map(|face| face[corner]),
+                    ) else {
+                        return Ok(None);
+                    };
+                    vertices.push(rhi::FGBufferVertex {
+                        coordinates,
+                        position: std::array::from_fn(|axis| position[axis] - view.origin[axis]),
+                        normal,
+                        properties,
+                        base_color: inputs.base_color,
+                    });
+                }
+            }
+            if start < vertices.len() {
+                sections.push(rhi::FRHIGBufferSection {
+                    first: u32::try_from(start).map_err(|e| format!("Primitive {i} start: {e}"))?,
+                    count: u32::try_from(vertices.len() - start)
+                        .map_err(|e| format!("Primitive {i} size: {e}"))?,
+                    textures: material.textures,
                 });
             }
-        }
-        if start < vertices.len() {
-            sections.push(rhi::FRHIGBufferSection {
-                first: u32::try_from(start).map_err(|e| format!("Primitive {i} start: {e}"))?,
-                count: u32::try_from(vertices.len() - start)
-                    .map_err(|e| format!("Primitive {i} size: {e}"))?,
-                textures: material.textures,
-            });
         }
     }
     if vertices.is_empty() {

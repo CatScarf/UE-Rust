@@ -71,12 +71,8 @@ impl FStaticMaterial {
             .then_some(first)
     }
 
-    /// Resolve a source polygon group's imported slot before considering component overrides.
-    pub fn resolve<'a>(
-        slots: &'a [Self],
-        overrides: &'a [Option<String>],
-        group: &str,
-    ) -> Option<&'a str> {
+    /// Match the imported slot before consulting its current display name.
+    pub fn slot_index(slots: &[Self], group: &str) -> Option<usize> {
         let index = if slots.len() == 1 {
             0
         } else {
@@ -92,6 +88,16 @@ impl FStaticMaterial {
                         .position(|s| s.name.eq_ignore_ascii_case(group))
                 })?
         };
+        Some(index)
+    }
+
+    /// Resolve a source polygon group's imported slot before considering component overrides.
+    pub fn resolve<'a>(
+        slots: &'a [Self],
+        overrides: &'a [Option<String>],
+        group: &str,
+    ) -> Option<&'a str> {
+        let index = Self::slot_index(slots, group)?;
         overrides
             .get(index)
             .and_then(Option::as_deref)

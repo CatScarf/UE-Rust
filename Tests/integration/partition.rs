@@ -1470,6 +1470,7 @@ fn surface_drag(e: &mut SLevelEditor, dx: i32) -> Result<(), String> {
         normals: Vec::new(),
         uv0: Vec::new(),
         materials: Vec::new(),
+        polygon_groups: Vec::new(),
     };
     let pose = ue_core::transform::FTransform {
         translation: [0.; 3],

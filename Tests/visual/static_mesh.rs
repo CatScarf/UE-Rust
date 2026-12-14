@@ -1,0 +1,127 @@
+use ue_core::transform::{FQuat, FTransform};
+use ue_engine::static_material::FStaticMaterial;
+use ue_engine::{ESceneTextureId, FSceneView, UWorld, material_input, mesh};
+
+/// Build one actor with noncontiguous triangle groups and an overridden imported slot.
+fn scene() -> Result<UWorld, String> {
+    let mut world = UWorld::default();
+    world.spawn_box("Two materials", [0.; 3], [120., 1., 120.]);
+    let description = mesh::FMeshDescription {
+        positions: vec![
+            [-60., 0., -60.],
+            [0., 0., -60.],
+            [0., 0., 60.],
+            [-60., 0., 60.],
+            [60., 0., -60.],
+            [60., 0., 60.],
+        ],
+        triangles: vec![[0, 1, 2], [1, 4, 5], [0, 2, 3], [1, 5, 2]],
+        polygon_groups: vec![1, 0, 1, 0],
+        materials: vec!["ImportedRight".into(), "ImportedLeft".into()],
+        normals: vec![],
+        uv0: vec![],
+    };
+    let pose = FTransform {
+        translation: [0.; 3],
+        rotation: FQuat::from_rotator([0.; 3]),
+        scale: [1.; 3],
+    };
+    let mut shape = mesh::FStaticMeshInstance::source("Plane".into(), &description, pose)
+        .map_err(|e| format!("Make plane: {e}"))?;
+    let slots = ["Left", "Right"].map(|name| FStaticMaterial {
+        name: format!("Renamed{name}"),
+        imported_name: format!("Imported{name}"),
+        interface: Some(format!("/Game/{name}")),
+    });
+    shape
+        .bind_sections(
+            &slots,
+            &[None, Some("/Game/Override".into())],
+            None,
+            |path| {
+                let base_color = match path {
+                    "/Game/Left" => [1., 0., 0.],
+                    "/Game/Override" => [0., 1., 0.],
+                    _ => return Err(format!("Wrong material {path}")),
+                };
+                Ok(material_input::FMaterialResource {
+                    sky_terms: 0,
+                    program: None,
+                    inputs: material_input::FMaterialInputs {
+                        base_color,
+                        metallic: 0.,
+                        roughness: 0.5,
+                        specular: 0.5,
+                    },
+                })
+            },
+        )
+        .map_err(|e| format!("Bind test slots: {e}"))?;
+    if shape.sections().len() != 2
+        || shape.sections()[0].triangles() != [1, 3]
+        || shape.sections()[1].triangles() != [0, 2]
+    {
+        return Err("Incorrect polygon group membership".into());
+    }
+    for batch in shape.batches(false) {
+        if batch.geometry().bytes().len() != batch.layout().0 * 16 {
+            return Err("Section layout mismatch".into());
+        }
+    }
+    let mut moved = pose;
+    moved.translation[0] = 25.;
+    shape
+        .transform(pose, moved)
+        .map_err(|e| format!("Offset test mesh: {e}"))?;
+    for batch in shape.batches(false) {
+        batch.geometry();
+    }
+    shape
+        .transform(moved, pose)
+        .map_err(|e| format!("Restore test mesh: {e}"))?;
+    world.geometry = Some(mesh::FStaticMeshScene {
+        mode: mesh::EMeshView::Source,
+        components: vec![Some(shape)],
+        unresolved: vec![],
+    });
+    Ok(world)
+}
+
+/// Verify both draw paths retain the two surfaces while culling and selection stay actor-based.
+pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    let world = scene().map_err(|e| format!("Build multi-section test: {e}"))?;
+    let mut view = camera.clone();
+    view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
+    view.buffer = ESceneTextureId::BaseColor;
+    let slate = vec![0; 64 * 64 * 4];
+    for hardware in [false, true] {
+        renderer.set_hardware_visualization(hardware);
+        let mut timing = renderer::FRenderTimings::default();
+        let image = renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                &world,
+                (64, 64),
+                &slate,
+                true,
+                &mut timing,
+            )
+            .map_err(|e| format!("Render sections: {e}"))?
+            .ok_or("No section readback")?;
+        let pixel = |x: usize| {
+            let offset = 4 * (32 * 64 + x);
+            [image[offset + 2], image[offset + 1], image[offset]]
+        };
+        let mut colors = [pixel(20), pixel(44)];
+        colors.sort_unstable();
+        if colors != [[0, 255, 0], [255, 0, 0]]
+            || timing.gbuffer_triangles != if hardware { 4 } else { 0 }
+        {
+            return Err(format!(
+                "Section colors {colors:?}, hardware {hardware}, triangles {}",
+                timing.gbuffer_triangles
+            ));
+        }
+    }
+    Ok(())
+}

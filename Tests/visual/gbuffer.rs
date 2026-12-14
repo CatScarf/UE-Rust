@@ -1,3 +1,5 @@
+#[path = "static_mesh.rs"]
+mod static_mesh;
 use ue_engine::{ESceneTextureId as Channel, FSceneView, UWorld, material_input, mesh};
 
 /// Place two constant-material triangles at distinct distances from the editor camera.
@@ -11,6 +13,7 @@ fn scene() -> Result<UWorld, String> {
             triangles: vec![[0, 1, 2]],
             normals: vec![],
             materials: vec![],
+            polygon_groups: vec![],
             uv0: vec![[[0.125, 0.25]; 3]],
         };
         let transform = ue_core::transform::FTransform {
@@ -42,6 +45,7 @@ fn scene() -> Result<UWorld, String> {
 
 /// Verify depth ownership, attachment format conversions and channel selection on the adapter.
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    static_mesh::run(renderer, camera).map_err(|e| format!("Static mesh sections: {e}"))?;
     let mut world = scene().map_err(|e| format!("GBuffer test world: {e}"))?;
     let mut view = camera.clone();
     view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;

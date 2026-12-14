@@ -49,6 +49,7 @@ impl FSceneRenderer {
             .components
             .iter()
             .flatten()
+            .flat_map(|c| c.batches(false))
             .filter_map(|c| c.resource()?.program.as_deref())
         {
             let shader = ue_engine::material_compiler::FMaterialShader::translate(p)
@@ -110,7 +111,24 @@ impl FSceneRenderer {
                 && a.visible
                 && !view.hidden(world, *i)
         });
-        let count = visible.clone().count();
+        let mut draws = Vec::new();
+        for (i, actor) in visible {
+            if let Some(scene) = &world.geometry {
+                let shape = scene
+                    .components
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| format!("No mesh for actor {i}"))?;
+                draws.extend(
+                    shape
+                        .batches(view.surface_override.is_some())
+                        .map(|batch| (i, actor, Some(batch))),
+                );
+            } else {
+                draws.push((i, actor, None))
+            }
+        }
+        let count = draws.len();
         let preview = view.material_preview;
         let lights = world
             .partition
@@ -169,7 +187,7 @@ impl FSceneRenderer {
         response.auto_exposure_bias = 0.;
         let film = response.film_table();
         let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
-        let candidates: Vec<_> = visible.clone().map(|(_, actor)| actor).collect();
+        let candidates: Vec<_> = draws.iter().map(|&(_, actor, _)| actor).collect();
         let (bins, reused) = state.culling.update(view, size, &candidates, lights);
         timings.reused_culling += usize::from(reused);
         timings.rejected_tiles += bins.rejected_tiles;
@@ -321,16 +339,9 @@ impl FSceneRenderer {
             data.push(energy, light.indirect_lighting_intensity.max(0.));
         }
         let mut programs = std::collections::BTreeMap::new();
-        if view.surface_override.is_none()
-            && let Some(scene) = &world.geometry
-        {
-            for (i, _) in visible.clone() {
-                let Some(program) = scene
-                    .components
-                    .get(i)
-                    .and_then(Option::as_ref)
-                    .and_then(|c| c.resource()?.program.as_deref())
-                else {
+        if view.surface_override.is_none() {
+            for &(_, _, batch) in &draws {
+                let Some(program) = batch.and_then(|b| b.resource()?.program.as_deref()) else {
                     continue;
                 };
                 let key = std::ptr::from_ref(program);
@@ -345,19 +356,10 @@ impl FSceneRenderer {
                 }
             }
         }
-        for (i, actor) in visible.clone() {
+        for &(i, actor, batch) in &draws {
             data.push(actor.location, f32::from(view.is_selected(i)));
             data.push(actor.size.map(|v| v * 0.5), 0.);
-            let (rows, stride) = if let Some(scene) = &world.geometry {
-                let c = scene
-                    .components
-                    .get(i)
-                    .and_then(Option::as_ref)
-                    .ok_or_else(|| format!("Missing geometry for row {i}"))?;
-                c.ray_tracing_layout()
-            } else {
-                (0, 3)
-            };
+            let (rows, stride) = batch.map_or((0, 3), |b| b.layout());
             if offset + rows > 16_777_216 {
                 return Err("Scene exceeds exact shader address range".into());
             }
@@ -365,11 +367,7 @@ impl FSceneRenderer {
                 [offset as f32, rows as f32, stride as f32],
                 f32::from(view.mesh_edges),
             );
-            let resource = world
-                .geometry
-                .as_ref()
-                .and_then(|s| s.components[i].as_ref())
-                .and_then(|c| c.resource());
+            let resource = batch.and_then(|b| b.resource());
             if let Some(m) = view.surface_override.or_else(|| resource.map(|r| r.inputs)) {
                 let address = if view.surface_override.is_some() {
                     preview_start
@@ -417,12 +415,9 @@ impl FSceneRenderer {
                 data.push([a, b, c], d);
             }
         }
-        if let Some(scene) = &world.geometry {
-            for (i, _) in visible {
-                let component = scene.components[i]
-                    .as_ref()
-                    .ok_or("Missing mesh component")?;
-                data.append_rows(component.ray_tracing_geometry());
+        for (_, _, batch) in draws {
+            if let Some(section) = batch {
+                data.append_rows(section.geometry());
             }
         }
         if data.bytes().len() - start != offset * 16 {

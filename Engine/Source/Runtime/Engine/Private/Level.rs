@@ -6,8 +6,11 @@ use ue_core::{
     transform::{FQuat, FTransform},
 };
 
+pub(crate) type FDynamicSlots = BTreeMap<String, BTreeMap<usize, i32>>;
+
 #[derive(Default)]
 pub struct ULevel {
+    pub(crate) dynamic_materials: BTreeMap<usize, FDynamicSlots>,
     pub actor_exports: Vec<i32>,
     pub attached: BTreeMap<usize, Vec<crate::instanced_static_mesh::FLevelMeshComponent>>,
     pub text: BTreeMap<usize, Vec<crate::text_render::UTextRenderComponent>>,
@@ -110,6 +113,10 @@ impl ULevel {
             .enumerate()
             .map(|(i, id)| (id, i))
             .collect();
+        let has_dynamic = package
+            .exports
+            .iter()
+            .any(|item| package.object(item.class) == Ok("MaterialInstanceDynamic"));
         for (j, item) in package.exports.iter().enumerate() {
             let Some(&owner) = owners.get(&item.outer) else {
                 continue;
@@ -157,6 +164,11 @@ impl ULevel {
             }
             let root = components[owner].index;
             let id = (j + 1) as i32;
+            if has_dynamic {
+                persistent
+                    .bind_dynamic_materials(owner, bytes, &package, item)
+                    .map_err(|e| format!("Dynamic materials {}: {e}", item.name))?;
+            }
             if root == id && persistent.meshes.contains_key(&owner) {
                 continue;
             }
@@ -180,6 +192,35 @@ impl ULevel {
         }
         result.persistent_level = Some(persistent);
         Ok(result)
+    }
+
+    /// Record map-local MID identities separately from the parent material package paths.
+    fn bind_dynamic_materials(
+        &mut self,
+        owner: usize,
+        bytes: &[u8],
+        package: &FPackage,
+        item: &FObjectExport,
+    ) -> Result<(), String> {
+        let tags =
+            FPropertyTag::read(bytes, package, item).map_err(|e| format!("Override tags: {e}"))?;
+        let ids = crate::component::UStaticMeshComponent::material_indices(&tags)
+            .map_err(|e| format!("Material array: {e}"))?;
+        for (slot, index) in ids.into_iter().enumerate() {
+            if index <= 0 {
+                continue;
+            }
+            let target = Self::export(package, index).map_err(|e| format!("Slot {slot}: {e}"))?;
+            if package.object(target.class) == Ok("MaterialInstanceDynamic") {
+                self.dynamic_materials
+                    .entry(owner)
+                    .or_default()
+                    .entry(item.name.clone())
+                    .or_default()
+                    .insert(slot, index);
+            }
+        }
+        Ok(())
     }
 
     /// Bound native object reads to the export after tagged properties and the optional object GUID.

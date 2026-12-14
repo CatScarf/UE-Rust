@@ -72,6 +72,16 @@ impl FSimpleElementBuffers {
                     },
                 },
             },
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR {
+                        ShaderRegister: 1,
+                        RegisterSpace: 0,
+                    },
+                },
+            },
         ];
         let address = if wrap {
             D3D12_TEXTURE_ADDRESS_MODE_WRAP
@@ -94,7 +104,7 @@ impl FSimpleElementBuffers {
             ..Default::default()
         };
         let desc = D3D12_ROOT_SIGNATURE_DESC {
-            NumParameters: if pixel_constants { 3 } else { 2 },
+            NumParameters: if pixel_constants { 4 } else { 2 },
             pParameters: params.as_ptr(),
             NumStaticSamplers: 1,
             pStaticSamplers: &sampler,

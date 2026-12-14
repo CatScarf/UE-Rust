@@ -3,7 +3,10 @@ use std::path::Path;
 use ue_engine::{blueprint_generated_class::FLevelScriptBindings, partition::UWorldPartition};
 
 /// Exercise placed actor references, generated events, timeline curves and MID writes.
-pub(super) fn run(content: &Path, partition: &UWorldPartition) -> Result<(), String> {
+pub(super) fn run(
+    content: &Path,
+    partition: &UWorldPartition,
+) -> Result<FLevelScriptBindings, String> {
     let bytes = std::fs::read(content.join("Maps/ExampleProjectWelcome.umap"))
         .map_err(|e| format!("Load welcome actor bindings: {e}"))?;
     let map = FPackage::read(&bytes).map_err(|e| format!("Map exports: {e}"))?;
@@ -152,5 +155,113 @@ pub(super) fn run(content: &Path, partition: &UWorldPartition) -> Result<(), Str
         off.intensity,
         runtime.material_parameters().len()
     );
+    Ok(bindings)
+}
+
+/// Draw the same camera across a live button press, flash decay and release.
+pub(super) fn render(
+    bindings: &FLevelScriptBindings,
+    world: &mut ue_engine::UWorld,
+    renderer: &mut renderer::FSceneRenderer,
+    mut pose: ue_engine::FLevelViewportInfo,
+    settings: ue_engine::FPostProcessSettings,
+) -> Result<(), String> {
+    let partition = world.partition.as_ref().ok_or("Missing game partition")?;
+    let mut lights = partition.local_lights.clone();
+    let mut runtime = bindings
+        .instantiate(&mut lights)
+        .map_err(|e| format!("Runtime scripts: {e}"))?;
+    let [x, y, z] = bindings.spheres().next().ok_or("Missing trigger")?.center;
+    let bulb = partition
+        .local_lights
+        .iter()
+        .find(|l| l.component_name.as_deref() == Some("Light"))
+        .ok_or("Missing bulb")?;
+    let center = bulb
+        .world_transform(partition.transforms[bulb.owner])
+        .translation;
+    pose.cam_position = [center[0] as f32 - 150., center[1] as f32, center[2] as f32];
+    pose.cam_rotation = [0.; 3];
+    let mut view =
+        ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
+    view.perspective(pose, 1.);
+    view.editor = false;
+    view.grid = false;
+    view.post_process = world.post_process_settings(view.origin, settings);
+    let slate = vec![0; 320 * 180 * 4];
+    let mut input = ue_engine::blueprint_generated_class::FScriptInteraction::default();
+    input
+        .update(
+            &mut runtime,
+            [x - 100., y, z],
+            [x + 100., y, z],
+            "Visibility",
+        )
+        .map_err(|e| format!("Target button: {e}"))?;
+    let mut frames = Vec::new();
+    for (step, delta) in [0., 0., 0.3, 0.].into_iter().enumerate() {
+        if step == 1 || step == 3 {
+            input
+                .press(&mut runtime)
+                .map_err(|e| format!("Toggle {step}: {e}"))?;
+            input
+                .release(&mut runtime)
+                .map_err(|e| format!("Release {step}: {e}"))?;
+        }
+        runtime
+            .tick(delta)
+            .map_err(|e| format!("Flash {step}: {e}"))?;
+        let updates = runtime
+            .publish(world)
+            .map_err(|e| format!("Publish {step}: {e}"))?;
+        let expected = [0, 3, 2, 3][step];
+        if updates.instances != expected {
+            return Err(format!(
+                "Step {step} expected {expected} material changes, got {updates:?}"
+            ));
+        }
+        if runtime
+            .publish(world)
+            .map_err(|e| format!("Replay {step}: {e}"))?
+            .updated_sections
+            != 0
+        {
+            return Err("Repeated writes dirtied material sections".into());
+        }
+        let mut stats = renderer::FRenderTimings::default();
+        let pixels = renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                world,
+                (320, 180),
+                &slate,
+                true,
+                &mut stats,
+            )
+            .map_err(|e| format!("Draw {step}: {e}"))?
+            .ok_or("No material readback")?;
+        let gpu = renderer
+            .backend
+            .gpu_timings()
+            .ok_or("Missing draw counters")?;
+        eprintln!(
+            "Welcome MID step={step} changed={} triangles={} lights={} uploads={} shadows={}",
+            updates.instances,
+            updates.updated_triangles,
+            stats.local_lights,
+            gpu.geometry_upload_bytes,
+            stats.shadow_faces
+        );
+        if !stats.deferred
+            || gpu.geometry_upload_bytes != 0
+            || (stats.local_lights > 0) != matches!(step, 1 | 2)
+        {
+            return Err(format!("Unexpected frame {step} lighting or geometry"));
+        }
+        frames.push(pixels);
+    }
+    if frames[0] == frames[1] || frames[2] == frames[3] {
+        return Err("No light response at the bulb camera".into());
+    }
     Ok(())
 }

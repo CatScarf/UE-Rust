@@ -98,7 +98,10 @@ impl FHLSLMaterialTranslator {
                 "Parameters.Position.xyz"
             };
             let expression = match op {
-                0 => format!("float3({x:?},{y:?},{z:?})"),
+                0 => match program.parameter_slot(i) {
+                    Some(slot) => format!("MaterialUniforms[{slot}].xyz"),
+                    None => format!("float3({x:?},{y:?},{z:?})"),
+                },
                 1 => format!("{position} + ResolvedView.Origin"),
                 2 => "normalize(DecodeNormal(Parameters.Normal.xyz))".to_owned(),
                 3 => format!("float3(r{a}[{b}],r{a}[{t}],r{a}[{b}])"),

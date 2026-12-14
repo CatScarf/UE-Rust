@@ -7,10 +7,13 @@ use asset_registry::FAssetData;
 pub use mesh_description::FMeshDescription;
 #[path = "StaticMeshInstanceData.rs"]
 mod instance_data;
+#[path = "Materials/MaterialInstanceSupport.rs"]
+mod material_instance;
 #[path = "StaticMeshSceneProxy.rs"]
 mod scene_proxy;
 #[path = "StaticMeshRender.rs"]
 mod sections;
+pub use material_instance::FMaterialUpdateContext;
 pub use sections::{FMaterialBinding, FStaticMeshBatch, FStaticMeshSection};
 use std::{array, collections::BTreeMap, fs, path::PathBuf};
 use ue_core::transform::FTransform;
@@ -650,10 +653,18 @@ impl FStaticMeshScene {
                 .as_ref()
                 .and_then(|level| level.text.get(&i))
                 .filter(|_| mode == EMeshView::Source);
+            let dynamic = world
+                .persistent_level
+                .as_ref()
+                .and_then(|level| level.dynamic_materials.get(&i));
+            let mut dynamic_slots = Vec::new();
             let mut text_materials = BTreeMap::new();
             let (name, model, overrides) = if attached.is_some() || labels.is_some() {
                 let children = attached.into_iter().flatten();
-                let mut merged = instance_data::FActorMesh::default();
+                let mut merged = instance_data::FActorMesh {
+                    dynamic_materials: dynamic.cloned(),
+                    ..Default::default()
+                };
                 if let Some(component) = &root {
                     Self::cache_geometry(
                         mode,
@@ -734,6 +745,7 @@ impl FStaticMeshScene {
                 if merged.mesh.triangles.is_empty() {
                     continue;
                 }
+                dynamic_slots = merged.dynamic_slots;
                 custom_rows = merged.custom_rows;
                 combined = Geometry::Source(merged.mesh, merged.slots);
                 (a.label.clone(), &combined, merged.overrides)
@@ -746,6 +758,11 @@ impl FStaticMeshScene {
                 else {
                     continue;
                 };
+                if let Some(slots) = dynamic.and_then(|items| items.get(&component.root.name)) {
+                    dynamic_slots = (0..component.overrides.len())
+                        .map(|index| slots.get(&index).copied())
+                        .collect();
+                }
                 (component.mesh.clone(), model, component.overrides.clone())
             } else {
                 if a.class == "StaticMeshActor" {
@@ -765,13 +782,17 @@ impl FStaticMeshScene {
                             &overrides,
                             default_surface,
                             &custom_rows,
-                            |group, material, custom| {
+                            |group, slot, material, custom| {
+                                let is_dynamic = slot
+                                    .and_then(|i| dynamic_slots.get(i))
+                                    .is_some_and(Option::is_some);
                                 if let Some(resource) = text_materials.get(&group) {
                                     return Ok(resource.clone());
                                 }
                                 materials
                                     .entry((
                                         material.to_owned(),
+                                        is_dynamic,
                                         custom.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                                     ))
                                     .or_insert_with(|| {
@@ -780,6 +801,12 @@ impl FStaticMeshScene {
                                             .ok_or_else(|| {
                                                 format!("Missing material {material}")
                                             })?;
+                                        if is_dynamic {
+                                            return FMaterialGraph::dynamic_surface(
+                                                &path, custom, material, &resolve,
+                                            )
+                                            .map_err(|e| format!("Compile MID {material}: {e}"));
+                                        }
                                         let graph = FMaterialGraph::load_instance(
                                             &path,
                                             custom,
@@ -793,6 +820,11 @@ impl FStaticMeshScene {
                             },
                         )
                         .map_err(|e| format!("Bind sections for {}: {e}", a.label))?;
+                    for section in &mut instance.sections {
+                        section.dynamic_material = section
+                            .material_index
+                            .and_then(|i| dynamic_slots.get(i).copied().flatten());
+                    }
                     Ok(Some(instance))
                 }
             }

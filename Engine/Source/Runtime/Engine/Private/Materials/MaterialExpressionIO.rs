@@ -673,6 +673,38 @@ impl FMaterialGraph {
         .map_err(|e| format!("Load surface: {e}"))
     }
 
+    /// Compile uniform and spatial MID parents through the same parameter-preserving path.
+    pub(crate) fn dynamic_surface(
+        file: &Path,
+        custom: &[f32],
+        root: &str,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<FMaterialResource, String> {
+        let (_, _, program) = Self::load_chain(
+            file,
+            Some(root),
+            resolve,
+            |bytes, package, instances, resolve| {
+                crate::material_compiler::FMaterialCompiler::compile_dynamic(
+                    bytes, package, instances, resolve, custom,
+                )
+            },
+        )
+        .map_err(|e| format!("MID parent {root}: {e}"))?;
+        let program = program.map_err(|e| format!("MID program {root}: {e}"))?;
+        let inputs = FMaterialInputs {
+            base_color: [0.; 3],
+            roughness: program.roughness,
+            metallic: program.metallic,
+            specular: program.specular,
+        };
+        Ok(FMaterialResource {
+            sky_terms: 0,
+            inputs,
+            program: Some(std::sync::Arc::new(program)),
+        })
+    }
+
     /// Follow the same parent chain while compiling only UV-dependent base color.
     pub fn vertex_colors(
         file: &Path,

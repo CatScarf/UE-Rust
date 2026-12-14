@@ -122,10 +122,13 @@ impl FActorReceiver<'_, '_> {
             ("SetScalarParameterValue", Value::Float(x)) if x.is_finite() => {}
             _ => return Err(format!("Unsupported material call {name} {parameter}")),
         }
-        self.parameters
-            .entry(id)
-            .or_default()
-            .insert(parameter.clone(), value.clone());
+        let fields = self.parameters.entry(id).or_default();
+        let key = fields
+            .keys()
+            .find(|key| key.eq_ignore_ascii_case(parameter))
+            .cloned()
+            .unwrap_or_else(|| parameter.clone());
+        fields.insert(key, value.clone());
         Ok(Value::Void)
     }
 }

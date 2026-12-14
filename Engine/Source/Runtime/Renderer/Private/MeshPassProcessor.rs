@@ -260,12 +260,18 @@ impl FMeshMaterialShader {
             );
         }
         let code = cache
-            .compiler
-            .compile(&graph.expressions, resources.len())
+            .bytecode(
+                graph.expressions,
+                resources.len(),
+                !program.parameters.is_empty(),
+            )
             .map_err(|e| format!("Compile raster material: {e}"))?;
         shader.pixel_shader = Some(Arc::new(rhi::FRHIMaterialShader {
             code,
             resources,
+            uniforms: program
+                .uniform_parameters()
+                .map_err(|e| format!("Material uniform buffer: {e}"))?,
             attachment,
             tangent_space: graph.tangent_space,
         }));
@@ -306,10 +312,35 @@ type TextureKey = ([u8; 32], [Component; 4]);
 struct FMaterialTextureCache {
     #[cfg(windows)]
     compiler: shader_format_d3d::FMaterialShaderCompiler,
+    #[cfg(windows)]
+    dynamic_code: std::collections::BTreeMap<(String, usize), Arc<Vec<u8>>>,
     resources: std::collections::BTreeMap<TextureKey, Weak<FRHIGBufferTexture>>,
 }
 
 impl FMaterialTextureCache {
+    /// Keep DXIL stable while only uniform values change across draws.
+    #[cfg(windows)]
+    fn bytecode(
+        &mut self,
+        source: String,
+        textures: usize,
+        dynamic: bool,
+    ) -> Result<Arc<Vec<u8>>, String> {
+        let key = (source, textures);
+        if dynamic && let Some(bytes) = self.dynamic_code.get(&key) {
+            return Ok(bytes.clone());
+        }
+        let bytes = Arc::new(
+            self.compiler
+                .compile(&key.0, textures)
+                .map_err(|e| format!("Material bytecode: {e}"))?,
+        );
+        if dynamic {
+            self.dynamic_code.insert(key, bytes.clone());
+        }
+        Ok(bytes)
+    }
+
     /// Reuse the complete hardware mip chain across instances with identical SRV mappings.
     fn resolve(
         &mut self,
@@ -405,8 +436,9 @@ impl FMeshPassProcessor {
                     .compile(&expression, 0)
                     .map_err(|e| format!("Compile interpolated normals: {e}"))?;
                 self.smooth = Some(Arc::new(rhi::FRHIMaterialShader {
-                    code,
+                    code: Arc::new(code),
                     resources: Vec::new(),
+                    uniforms: Vec::new(),
                     attachment: Channel::WorldNormal.attachment(),
                     tangent_space: false,
                 }));

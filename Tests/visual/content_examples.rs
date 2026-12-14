@@ -39,7 +39,7 @@ pub fn run(project: &Path) -> Result<(), String> {
             editor.world.map_package
         ));
     }
-    blueprint::run(
+    let scripts = blueprint::run(
         &folder.join("Content"),
         editor
             .world
@@ -153,7 +153,7 @@ pub fn run(project: &Path) -> Result<(), String> {
             .toggle_mesh(ue_engine::mesh::EMeshView::Source)
             .map_err(|e| format!("Welcome geometry: {e}"))?;
     }
-    let (game, settings) =
+    let (mut game, settings) =
         ue_launch::load_world(project, None).map_err(|e| format!("Launch welcome: {e}"))?;
     let scene = game.geometry.as_ref().ok_or("No welcome geometry")?;
     let preview = editor.world.geometry.as_ref().ok_or("No editor geometry")?;
@@ -271,7 +271,7 @@ pub fn run(project: &Path) -> Result<(), String> {
     if masked == 0 || additive == 0 || emissive == 0 || ready != scene.triangles() {
         return Err("Incomplete welcome material bindings or optical outputs".into());
     }
-    render(&game, settings, pose).map_err(|e| format!("Draw welcome: {e}"))?;
+    render(&mut game, settings, pose, &scripts).map_err(|e| format!("Draw welcome: {e}"))?;
     drop(game);
     let config = ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
         .map_err(|e| format!("Map config: {e}"))?;
@@ -539,9 +539,10 @@ fn report_probes(name: &str, gpu: &rhi::FGPUTimings) -> Result<(), String> {
 
 /// Read back distinct camera views without writing images or modifying project files.
 fn render(
-    world: &UWorld,
+    world: &mut UWorld,
     settings: ue_engine::FPostProcessSettings,
     pose: ue_engine::FLevelViewportInfo,
+    scripts: &ue_engine::blueprint_generated_class::FLevelScriptBindings,
 ) -> Result<(), String> {
     let shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Welcome shaders: {e}"))?;
@@ -637,6 +638,8 @@ fn render(
         }
         previous = Some(pixels);
     }
+    blueprint::render(scripts, world, &mut renderer, pose, settings)
+        .map_err(|e| format!("Welcome hardware interaction: {e}"))?;
     let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
     view.perspective(pose, 1.);
     view.grid = false;

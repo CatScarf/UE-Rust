@@ -99,6 +99,7 @@ fn link(mount: &Path, interface: FMaterialInterface) -> Result<FLinkedMaterial, 
         br#"
 struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; };
 cbuffer ViewParameters : register(b0) { FMaterialView View; };
+cbuffer MaterialParameters : register(b1) { float4 MaterialUniforms[1024]; };
 static FMaterialView ResolvedView;
 FMaterialView ResolveView(){return View;}
 "#,

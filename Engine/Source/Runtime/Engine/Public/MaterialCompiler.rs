@@ -36,8 +36,13 @@ enum Folded {
 mod shared;
 pub(crate) use shared::FMaterialTextureData;
 
-#[derive(Default)]
+#[path = "../Private/Materials/MaterialInstanceDynamic.rs"]
+mod dynamic;
+pub use dynamic::{EMaterialParameterSource, FMaterialParameterBinding};
+
+#[derive(Clone, Default)]
 pub struct FMaterialProgram {
+    pub parameters: Vec<FMaterialParameterBinding>,
     pub sources: BTreeMap<usize, std::sync::Arc<shared::FMaterialTextureData>>,
     pub instructions: Vec<[f32; 4]>,
     pub textures: std::sync::Arc<Vec<[f32; 4]>>,
@@ -54,7 +59,7 @@ pub struct FMaterialProgram {
     pub opacity_output: Option<Register>,
     pub refraction_output: Option<Register>,
     pub ambient_occlusion: Option<Register>,
-    pub vertex_shader: Option<FMaterialVertexShader>,
+    pub vertex_shader: Option<std::sync::Arc<FMaterialVertexShader>>,
     pub world_space_normal: bool,
 }
 
@@ -347,6 +352,7 @@ pub struct FMaterialCompiler<'a> {
     resolve: &'a Resolve<'a>,
     textures: BTreeMap<String, usize>,
     remaining: usize,
+    dynamic: bool,
     spatial: bool,
     custom: &'a [f32],
     font: Option<(&'a str, std::sync::Arc<FMaterialTextureData>, [f32; 4])>,
@@ -365,6 +371,7 @@ impl<'a> FMaterialCompiler<'a> {
             resolve,
             textures: BTreeMap::new(),
             remaining: 1024,
+            dynamic: false,
             spatial: false,
             custom: &[],
             font: None,
@@ -471,6 +478,20 @@ impl<'a> FMaterialCompiler<'a> {
         Self::surface(compiler, bytes, package).map_err(|e| format!("Instance surface: {e}"))
     }
 
+    /// Retain editable global parameter nodes while lowering a runtime material instance.
+    pub(crate) fn compile_dynamic(
+        bytes: &[u8],
+        package: &FPackage,
+        instances: &'a [UMaterialInstance],
+        resolve: &'a Resolve<'a>,
+        custom: &'a [f32],
+    ) -> Result<FMaterialProgram, String> {
+        let mut compiler = Self::new(instances, resolve);
+        compiler.dynamic = true;
+        compiler.custom = custom;
+        Self::surface(compiler, bytes, package).map_err(|e| format!("Dynamic material: {e}"))
+    }
+
     /// Bind the component tint and the active offline atlas to the original text graph.
     pub(crate) fn compile_text(
         bytes: &[u8],
@@ -518,7 +539,9 @@ impl<'a> FMaterialCompiler<'a> {
                         _ => compiler.emit(&scope, pin, 0),
                     }
                     .map_err(|e| format!("Emissive color: {e}"))?;
-                    if compiler.program.instructions[reg] != [0.; 4] {
+                    if compiler.program.instructions[reg] != [0.; 4]
+                        || compiler.program.parameter_slot(reg).is_some()
+                    {
                         compiler.program.emissive_output = Some(reg);
                     }
                 }
@@ -604,7 +627,10 @@ impl<'a> FMaterialCompiler<'a> {
             }
             .map_err(|e| format!("{key} failed: {e}"))?;
             let row = compiler.program.instructions[register];
-            match (key, row[0] == 0.) {
+            match (
+                key,
+                row[0] == 0. && compiler.program.parameter_slot(register).is_none(),
+            ) {
                 ("Roughness", true) => compiler.program.roughness = row[1],
                 ("Roughness", false) => compiler.program.roughness_output = Some(register),
                 ("Specular", true) => compiler.program.specular = row[1],
@@ -771,6 +797,13 @@ impl<'a> FMaterialCompiler<'a> {
             }
             self.program.instructions.push(row);
         }
+        self.program.parameters.retain_mut(|parameter| {
+            if !live[parameter.register] {
+                return false;
+            }
+            parameter.register = registers[parameter.register];
+            true
+        });
         self.program.ambient_occlusion = self.program.ambient_occlusion.map(|r| registers[r]);
         self.program.opacity_output = self.program.opacity_output.map(|r| registers[r]);
         self.program.refraction_output = self.program.refraction_output.map(|r| registers[r]);
@@ -791,7 +824,7 @@ impl<'a> FMaterialCompiler<'a> {
         let [a, b, t] = args.map(|v| v as usize);
         let literal = |i: usize| {
             let [kind, x, y, z] = *self.program.instructions.get(i)?;
-            (kind == 0.).then_some([x, y, z])
+            (kind == 0. && self.program.parameter_slot(i).is_none()).then_some([x, y, z])
         };
         let zero = Some([0.; 3]);
         let one = Some([1.; 3]);
@@ -850,7 +883,13 @@ impl<'a> FMaterialCompiler<'a> {
             None => (op, values),
         };
         let row = [f32::from(op), values[0], values[1], values[2]];
-        if let Some(i) = self.program.instructions.iter().position(|r| *r == row) {
+        if let Some(i) = self
+            .program
+            .instructions
+            .iter()
+            .enumerate()
+            .position(|(index, r)| *r == row && self.program.parameter_slot(index).is_none())
+        {
             return Ok(i);
         }
         let index = self.program.instructions.len();
@@ -1182,6 +1221,9 @@ impl<'a> FMaterialCompiler<'a> {
                 input(self, if reg[1] != 0. { "A" } else { "B" })
                     .map_err(|e| format!("Switch branch failed: {e}"))
             }
+            "ScalarParameter" | "VectorParameter" if self.dynamic => self
+                .dynamic_input(scope, &pin, &tags, kind == "VectorParameter")
+                .map_err(|e| format!("Uniform input: {e}")),
             "ScalarParameter" | "VectorParameter" => {
                 let value = pin
                     .evaluate(scope.bytes, p, self.instances)

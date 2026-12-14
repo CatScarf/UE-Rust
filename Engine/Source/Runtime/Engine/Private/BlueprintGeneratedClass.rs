@@ -368,6 +368,40 @@ impl FLevelScriptRuntime<'_> {
         Ok(())
     }
 
+    /// Commit scripted light and material state to the matching render world.
+    pub fn publish(
+        &self,
+        world: &mut crate::UWorld,
+    ) -> Result<crate::mesh::FMaterialUpdateContext, String> {
+        let partition = world
+            .partition
+            .as_mut()
+            .ok_or("No active world partition")?;
+        let scene = world.geometry.as_mut().ok_or("No active mesh scene")?;
+        for &index in self.lights.values() {
+            let light = self.components.get(index).ok_or("Missing script light")?;
+            let live = partition
+                .local_lights
+                .get(index)
+                .ok_or("Missing scene light")?;
+            if live.owner != light.owner || live.component_name != light.component_name {
+                return Err(format!("World changed for component {index}"));
+            }
+        }
+        let updates = self
+            .update_materials(scene)
+            .map_err(|e| format!("Publish material bindings: {e}"))?;
+        for &index in self.lights.values() {
+            let light = &self.components[index];
+            let live = &mut partition.local_lights[index];
+            live.intensity = light.intensity;
+            live.color = light.color;
+            live.attenuation_radius = light.attenuation_radius;
+            live.visible = light.visible;
+        }
+        Ok(updates)
+    }
+
     /// Inspect a live component through its owning map export.
     pub fn light(&self, id: i32) -> Option<&ULocalLightComponent> {
         self.components.get(*self.lights.get(&id)?)

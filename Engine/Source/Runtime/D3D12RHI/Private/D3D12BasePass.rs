@@ -1,13 +1,17 @@
 use super::render_target::FSceneTextures;
 use super::simple::FSimpleElementBuffers;
+#[path = "D3D12UniformBuffer.rs"]
+mod uniform_buffer;
 use super::vertex_buffer::{FGeometryUpload, FVertexStream};
 use super::*;
 use rhi::{EGBufferChannel, FRHIBasePass};
+use uniform_buffer::FD3D12UniformBuffer;
 
 use std::sync::{Arc, Weak};
 
 #[derive(Clone)]
 struct FMaterialPipeline {
+    uniforms: Option<FD3D12UniformBuffer>,
     depth_only: bool,
     state: ID3D12PipelineState,
     root: ID3D12RootSignature,
@@ -18,6 +22,7 @@ pub(super) struct FBasePass {
     root: ID3D12RootSignature,
     geometry: [ID3D12PipelineState; 3],
     vertex_code: Vec<u8>,
+    dynamic_pipelines: Vec<FDynamicPipeline>,
     permutations: Vec<(Weak<rhi::FRHIMaterialShader>, FMaterialPipeline)>,
     geometry_root: ID3D12RootSignature,
     materials: shader_resource_view::FMaterialViews,
@@ -26,6 +31,27 @@ pub(super) struct FBasePass {
     shared: Option<FSharedResources>,
     views: Vec<Option<FPassView>>,
     uploads: Vec<FGeometryUpload>,
+}
+
+struct FDynamicPipeline {
+    code: Weak<Vec<u8>>,
+    attachment: usize,
+    textures: usize,
+    tangent_space: bool,
+    depth_only: bool,
+    root: ID3D12RootSignature,
+    state: ID3D12PipelineState,
+}
+
+impl FDynamicPipeline {
+    /// Separate immutable shader permutations from per-instance CBV and texture tables.
+    fn matches(&self, shader: &rhi::FRHIMaterialShader, depth_only: bool) -> bool {
+        self.depth_only == depth_only
+            && self.attachment == shader.attachment
+            && self.tangent_space == shader.tangent_space
+            && self.textures == shader.resources.len()
+            && self.code.ptr_eq(&Arc::downgrade(&shader.code))
+    }
 }
 
 struct FSharedResources {
@@ -170,6 +196,7 @@ impl FBasePass {
             geometry,
             geometry_root,
             vertex_code: vs.to_vec(),
+            dynamic_pipelines: Vec::new(),
             permutations: Vec::new(),
             materials: Default::default(),
             scalar,
@@ -188,6 +215,8 @@ impl FBasePass {
         additional: &[rhi::FRHIView],
     ) -> Result<(), String> {
         self.materials.trim();
+        self.dynamic_pipelines
+            .retain(|pipeline| pipeline.code.strong_count() > 0);
         self.permutations
             .retain(|(code, _)| code.strong_count() > 0);
         self.views.resize_with(1 + additional.len(), || None);
@@ -336,6 +365,8 @@ impl FBasePass {
         {
             return Ok(pipeline.clone());
         }
+        let uniforms = FD3D12UniformBuffer::material(rhi, &code.uniforms)
+            .map_err(|e| format!("Material CBV: {e}"))?;
         let mut layout = FSimpleElementBuffers::layout();
         layout[1].AlignedByteOffset = 0;
         layout[2].AlignedByteOffset = if code.attachment >= 3 { 48 } else { 72 };
@@ -347,17 +378,25 @@ impl FBasePass {
             .materials
             .table(rhi, &code.resources)
             .map_err(|e| format!("Prepare material textures: {e}"))?;
-        let shared = self.permutations.iter().find_map(|(owner, existing)| {
-            let shader = owner.upgrade()?;
-            (existing.depth_only == depth_only
-                && shader.attachment == code.attachment
-                && shader.tangent_space == code.tangent_space
-                && shader.resources.len() == code.resources.len()
-                && shader.code == code.code)
-                .then(|| (existing.root.clone(), existing.state.clone()))
-        });
+        let shared = self
+            .dynamic_pipelines
+            .iter()
+            .find(|entry| entry.matches(code, depth_only))
+            .map(|p| (p.root.clone(), p.state.clone()))
+            .or_else(|| {
+                self.permutations.iter().find_map(|(owner, existing)| {
+                    let shader = owner.upgrade()?;
+                    (existing.depth_only == depth_only
+                        && shader.attachment == code.attachment
+                        && shader.tangent_space == code.tangent_space
+                        && shader.resources.len() == code.resources.len()
+                        && shader.code == code.code)
+                        .then(|| (existing.root.clone(), existing.state.clone()))
+                })
+            });
         if let Some((root, state)) = shared {
             let pipeline = FMaterialPipeline {
+                uniforms,
                 heap,
                 root,
                 state,
@@ -416,7 +455,19 @@ impl FBasePass {
             },
         )
         .map_err(|e| format!("Create material PSO: {e}"))?;
+        if uniforms.is_some() {
+            self.dynamic_pipelines.push(FDynamicPipeline {
+                code: Arc::downgrade(&code.code),
+                attachment: code.attachment,
+                textures: code.resources.len(),
+                tangent_space: code.tangent_space,
+                depth_only,
+                root: root.clone(),
+                state: state.clone(),
+            });
+        }
         let pipeline = FMaterialPipeline {
+            uniforms,
             heap,
             root,
             state,
@@ -593,6 +644,11 @@ impl FBasePass {
                 if !complete
                     || !next.opaque
                     || !next.complete()
+                    || section
+                        .pipeline
+                        .as_ref()
+                        .is_some_and(|p| p.uniforms.is_some())
+                    || next.pipeline.as_ref().is_some_and(|p| p.uniforms.is_some())
                     || heap(next) != binding
                     || next.pipeline.as_ref().map(|p| &p.state)
                         != section.pipeline.as_ref().map(|p| &p.state)
@@ -607,6 +663,9 @@ impl FBasePass {
             unsafe {
                 if let Some(pso) = &section.pipeline {
                     list.SetGraphicsRootSignature(&pso.root);
+                    if let Some(buffer) = &pso.uniforms {
+                        buffer.bind(list)
+                    }
                     Self::constants(list, &view.transform, None);
                     list.SetPipelineState(&pso.state);
                     list.SetGraphicsRoot32BitConstants(2, 24, view.camera.as_ptr().cast(), 0);
@@ -742,6 +801,9 @@ impl FBasePass {
                 // SAFETY: Each projection retains its root signature, constants and material SRV table.
                 unsafe {
                     list.SetGraphicsRootSignature(&pso.root);
+                    if let Some(buffer) = &pso.uniforms {
+                        buffer.bind(list)
+                    }
                     Self::constants(list, &face.transform, None);
                     list.SetPipelineState(&pso.state);
                     list.SetGraphicsRoot32BitConstants(2, 24, camera.as_ptr().cast(), 0);
@@ -819,6 +881,9 @@ impl FBasePass {
         // SAFETY: The preparation pass validates each section range and retains its material table.
         unsafe {
             list.SetGraphicsRootSignature(&pso.root);
+            if let Some(buffer) = &pso.uniforms {
+                buffer.bind(list)
+            }
             Self::constants(list, &view.transform, None);
             list.SetPipelineState(&pso.state);
             list.SetGraphicsRoot32BitConstants(2, 24, view.camera.as_ptr().cast(), 0);

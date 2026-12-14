@@ -23,7 +23,7 @@ impl FDisplacedMesh {
             Some((index, next)) if section.material_index == Some(index) => next?,
             _ => section.surface.as_ref()?.as_ref().ok()?,
         };
-        resource.program.as_ref()?.vertex_shader.as_ref()
+        resource.program.as_ref()?.vertex_shader.as_deref()
     }
 
     /// Deform only the affected polygon groups and leave the collision hierarchy intact.

@@ -123,6 +123,8 @@ pub(super) struct FActorMesh {
     pub slots: Vec<FStaticMaterial>,
     pub overrides: Vec<Option<String>>,
     pub custom_rows: Vec<Vec<f32>>,
+    pub dynamic_slots: Vec<Option<i32>>,
+    pub dynamic_materials: Option<crate::level::FDynamicSlots>,
 }
 
 impl FActorMesh {
@@ -139,6 +141,14 @@ impl FActorMesh {
         for (i, group) in source.materials.iter().enumerate() {
             let slot = FStaticMaterial::slot_index(slots, group);
             let key = format!("{name}.{first}.{i}.{group}");
+            let dynamic = slot.and_then(|index| {
+                self.dynamic_materials
+                    .as_ref()?
+                    .get(name)?
+                    .get(&index)
+                    .copied()
+            });
+            self.dynamic_slots.push(dynamic);
             self.custom_rows.push(custom.to_vec());
             self.mesh.materials.push(key.clone());
             self.slots.push(FStaticMaterial {

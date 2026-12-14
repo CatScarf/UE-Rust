@@ -11,6 +11,7 @@ pub struct FMaterialBinding {
 
 pub struct FStaticMeshSection {
     pub polygon_group: usize,
+    pub dynamic_material: Option<i32>,
     pub material_index: Option<usize>,
     pub material: Option<String>,
     pub surface: Option<Result<FMaterialResource, String>>,
@@ -114,7 +115,7 @@ impl FStaticMeshInstance {
         default_surface: Option<&str>,
         mut load: impl FnMut(&str) -> Result<FMaterialResource, String>,
     ) -> Result<(), String> {
-        self.bind_instance_sections(slots, overrides, default_surface, &[], |_, path, _| {
+        self.bind_instance_sections(slots, overrides, default_surface, &[], |_, _, path, _| {
             load(path)
         })
         .map_err(|e| format!("Bind material sections: {e}"))
@@ -127,7 +128,7 @@ impl FStaticMeshInstance {
         overrides: &[Option<String>],
         default_surface: Option<&str>,
         custom: &[Vec<f32>],
-        mut load: impl FnMut(usize, &str, &[f32]) -> Result<FMaterialResource, String>,
+        mut load: impl FnMut(usize, Option<usize>, &str, &[f32]) -> Result<FMaterialResource, String>,
     ) -> Result<(), String> {
         let mut resolved = slots.to_vec();
         for (slot, replacement) in resolved.iter_mut().zip(overrides) {
@@ -153,12 +154,14 @@ impl FStaticMeshInstance {
             let surface = material.map(|path| {
                 load(
                     polygon_group,
+                    material_index,
                     path,
                     custom.get(polygon_group).map_or(&[][..], Vec::as_slice),
                 )
                 .map_err(|e| format!("Section {polygon_group} material {path}: {e}"))
             });
             sections.push(FStaticMeshSection {
+                dynamic_material: None,
                 polygon_group,
                 material_index,
                 material: material.map(str::to_owned),
@@ -184,7 +187,7 @@ impl FStaticMeshInstance {
     }
 
     /// Collapse compatible sections without rebuilding positions or traversal structures.
-    fn update_shared_material(&mut self) {
+    pub(super) fn update_shared_material(&mut self) {
         let sections = &self.sections;
         let Some(first) = sections.first() else {
             return;
@@ -276,6 +279,9 @@ impl FStaticMeshInstance {
             .iter_mut()
             .filter(|s| s.material_index == Some(index))
         {
+            if section.material != value.material {
+                section.dynamic_material = None;
+            }
             section.material.clone_from(&value.material);
             section.surface.clone_from(&value.surface);
         }

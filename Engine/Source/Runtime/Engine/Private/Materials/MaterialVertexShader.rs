@@ -65,11 +65,11 @@ impl FMaterialCompiler<'_> {
                 ),
             });
         }
-        self.program.vertex_shader = Some(FMaterialVertexShader {
+        self.program.vertex_shader = Some(std::sync::Arc::new(FMaterialVertexShader {
             code,
             images,
             result: program.color,
-        });
+        }));
         Ok(())
     }
 }

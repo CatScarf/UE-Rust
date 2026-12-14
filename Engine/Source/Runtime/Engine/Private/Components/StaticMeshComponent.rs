@@ -111,6 +111,19 @@ impl UStaticMeshComponent {
         package: &FPackage,
         props: &[FPropertyTag<'_>],
     ) -> Result<Vec<Option<String>>, String> {
+        Self::material_indices(props)
+            .map_err(|e| format!("Override indices: {e}"))?
+            .into_iter()
+            .enumerate()
+            .map(|(i, index)| {
+                Self::material_package(bytes, package, index)
+                    .map_err(|e| format!("Override {i}: {e}"))
+            })
+            .collect()
+    }
+
+    /// Preserve the signed material references before resolving their parent packages.
+    pub(crate) fn material_indices(props: &[FPropertyTag<'_>]) -> Result<Vec<i32>, String> {
         let mut overrides = Vec::new();
         if let Some(field) = props.iter().find(|p| p.name == "OverrideMaterials") {
             if field
@@ -131,10 +144,7 @@ impl UStaticMeshComponent {
                 let index = ar
                     .i32("material")
                     .map_err(|e| format!("Override {i} failed: {e}"))?;
-                overrides.push(
-                    Self::material_package(bytes, package, index)
-                        .map_err(|e| format!("Override {i}: {e}"))?,
-                );
+                overrides.push(index);
             }
         }
         Ok(overrides)

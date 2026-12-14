@@ -22,16 +22,16 @@ cargo ubt launch editor
 | | `CoreUObject` | 2.4% | Package tables, `PackageName`, `UFunction`/`FField` exports, Kismet VM (`Script`/`ScriptCore`/`ScriptArray`/`PropertyStruct`), property tags and bulk data |
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
-| | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
+| | `ImageCore` / `ImageWrapper` | 5.6% | `Runtime/ImageCore` (`ImageCoreDelta` UE delta decoding) + embedded PNG/JPEG thumbnail decoding; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 5.2% | Borderless resizable Win32 window, `WindowsMessageInputDevice` raw mouse packets (`WM_INPUT`), DPI, double-click, capture, UTF-16 input and Unicode clipboard |
 | | `InputCore` / `EnhancedInput` | 4.2% | `Runtime/InputCore` (`WindowsPlatformInput`, side-specific modifiers/wheel) + `Plugins/EnhancedInput` (cross-package contexts, triggers, modifiers, subsystems & Blueprint dispatch) |
-| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 3.6% | Hardware D3D12 `BasePass` GBuffer + shared reversed-Z depth (`D3D12BasePass`, `D3D12RenderTarget`, `D3D12Resolve`), indexed `D3D12Wireframe`, `D3D12HitProxy`, `D3D12SimpleElements`, `D3D12TextureCopy`/`Transfer`, `D3D12Adapter`, `D3D12UAV` and `D3D12Query` |
+| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 3.8% | Hardware D3D12 `BasePass` GBuffer + shared reversed-Z depth (`D3D12BasePass`, `D3D12RenderTarget`, `D3D12Resolve`), resident filtered mip-chain textures (`D3D12MeshPreview`, `D3D12TexturePreview`, `D3D12SimpleElements`), `D3D12Wireframe`, `D3D12HitProxy`, `D3D12TextureCopy`/`Transfer`, `D3D12Adapter`, `D3D12UAV` and `D3D12Query` |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.9% | In-memory DXC includes & `ShaderMinifier` compiling mounted UE 6 BRDF, Gamma, wide resolve VS, ClearPS & UAV clears, plus material-graph permutations & BLAKE3 cache |
 | | `RenderCore` | 0.8% | Permutation-keyed global shader map (`FGlobalShader`), external ClearPS/UAV clears, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 3.5% | `SkeletalMeshRendering` first-person skinned meshes with D3D12 scene occlusion, hardware `BasePassRendering` opaque GBuffer + reversed depth, indexed wireframe, `HitProxyRendering`, tile culling and ACES |
-| | Static/Skeletal Render Geometry & Textures | 1.6% | Native StaticMesh & `SkeletalMeshLODModel` decoding, `SkinnedMeshCPUSkinning`, vertex normals, UV0 gradients, `TextureCompressor` mip chains and Kraken RLE/Huffman decoding |
-| | Material Graph & Material Compilation | 2.0% | Compiles native UE 6 BaseColor/Specular/Roughness/Metallic/Normal/PixelDepth/OneMinus graphs into cached DXC permutations with legacy identity & default resolution |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 3.9% | `FirstPersonRendering` & `SceneVisibility` frustum culling/compaction, `SkeletalMeshRendering` textured skinned meshes with D3D12 scene occlusion, hardware `BasePassRendering` opaque GBuffer + reversed depth, `HitProxyRendering`, tile culling and ACES |
+| | Static/Skeletal Render Geometry & Textures | 1.8% | Native StaticMesh & `SkeletalMeshLODModel` decoding, `SkinnedMeshCPUSkinning`, vertex normals, UV0 gradients, `TextureCompressor` + `ImageCoreDelta` mip chains and Kraken RLE/Huffman decoding |
+| | Material Graph & Material Compilation | 2.5% | `MaterialExpressions`, `MaterialUniformExpressions` & `MaterialCompiler` resolving inherited textures, first-person projection & camera masks, plus cached DXC permutations |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
@@ -41,7 +41,7 @@ cargo ubt launch editor
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 13.8% | `SDetailsViewBase` section pills/transform channels/reset arrows & `SPropertyEditorAsset` thumbnails, full Content Drawer source groups/toolbar/import, dockable Output Log and Outliner folders |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 2.9% | `Persona`, `SkeletonEditor` & `EditorWidgets` (`STransportControl`, `SAnimNotifyPanel`, `AnimBlueprintPreview`, D3D12 `SkeletalMeshPreview`, `SBlendSpaceGridWidget`), D3D12 `STextureEditorViewport` & material previews |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.2% | Native World Partition actors, `PostProcessVolume` per-camera blending, `DirectionalLight`, `PointLight`/`SpotLight`, `SkyAtmosphere`, `ExponentialHeightFog` and `SkyLight` |
-| | `Launch` (UnrealGame) | 1.8% | Spawns possessed `Character` at `PlayerStart`, resolves bone-attached `CameraComponent`, runs Blueprint + `EnhancedInput` + `AnimInstance` and renders occluded first-person skinned meshes |
+| | `Launch` (UnrealGame) | 2.0% | `LaunchEngineLoop` spawns possessed `Character` at `PlayerStart`, drives Blueprint + `EnhancedInput` + `AnimInstance`, resolves bone cameras and renders frustum-culled textured first-person meshes |
 | | **Blueprint VM / Kismet** | 4.2% | Executes UE 6 Kismet bytecode (`ScriptCore`/`ScriptArray`/`PropertyStruct`), `KismetArrayLibrary`, `KismetMathLibrary`, `KismetSystemLibrary`, `LatentActionManager` tick delays, spatial pins & inherited event graphs |
 | | **Verse** | 0.0% | Not started |
 | | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 4.0% | Live PIE (`PlayLevel`: Play/Pause/Step/Stop, `F8`, `Alt+S`, `Shift+F1`), bone-attached `CameraComponent`, animated `SkeletalMeshComponent` first-person rendering, `AWorldSettings` and Chaos movement |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 8.5% | Possessed `SkeletalMeshComponent` + `AnimNode_CopyPoseFromMesh` + `SkeletalMeshRendering` live in PIE/runtime, `AnimInstance`/`ExposedValueHandler` state machines, `BlendSpace`/`AimOffset` & `AnimSync`; ControlRig pending |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~1.65%** | 283 engine source files / 67,663 lines across Rust and HLSL, with live animated first-person skinned meshes & bone cameras in PIE/`UnrealGame`, Blueprint-driven `AnimInstance`, hardware GBuffer BasePass, Chaos and 6/6 Starship sub-panels |
+| **Total** | **UE-Rust Overall** | **~1.70%** | 289 engine source files / 69,190 lines across Rust and HLSL, with resident D3D12 textured & frustum-culled first-person skinned meshes, inherited material expressions, Blueprint-driven `AnimInstance`, hardware GBuffer BasePass, Chaos and 6/6 Starship sub-panels |

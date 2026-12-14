@@ -893,6 +893,7 @@ impl EditorWindow {
             }
             Event::Key(46) => self.editor.execute(Action::Remove),
             Event::Key(122) => self.editor.execute(Action::Preview),
+            Event::AltKey(83) if !self.captured => self.editor.execute(Action::Simulate),
             Event::AltKey(80) if !self.captured => self.editor.execute(Action::PlayInViewport),
             Event::AltKey(_) | Event::Key(_) => {}
             Event::Blur => {

@@ -158,6 +158,8 @@ pub enum Action {
     New,
     Preview,
     PlayInViewport,
+    Simulate,
+    PossessEjectPlayer,
     PausePlaySession,
     ResumePlaySession,
     StopPlaySession,
@@ -238,6 +240,8 @@ pub struct SLevelEditor {
     actor_menu_start: usize,
     pub preview: bool,
     pub play_state: EPlaySessionState,
+    pub simulating: bool,
+    saved_editor_camera: Option<Box<Camera>>,
     pub play_camera: Option<ue_engine::FLevelViewportInfo>,
     pub project_file: Option<std::path::PathBuf>,
     scroll: scene_outliner::FOutlinerScroll,
@@ -315,6 +319,8 @@ impl SLevelEditor {
             actor_menu_start: 0,
             preview: false,
             play_state: Default::default(),
+            simulating: false,
+            saved_editor_camera: None,
             play_camera: None,
             project_file: None,
             scroll: Default::default(),
@@ -2155,14 +2161,24 @@ impl SLevelEditor {
             }
             Action::Dismiss => self.camera.alignment.picking = false,
             Action::Preview => self.preview = !self.preview,
-            Action::PlayInViewport => {
+            Action::PlayInViewport | Action::Simulate => {
                 if self.play_state == EPlaySessionState::Idle
                     && self.project_file.is_some()
                     && self.layout.viewport_open
                     && !self.home.active
                     && !self.preview
                 {
+                    self.simulating = action == Action::Simulate;
                     self.play_state = EPlaySessionState::Requested;
+                }
+            }
+            Action::PossessEjectPlayer => {
+                if self.play_state.active() {
+                    self.stop_flight();
+                    self.simulating = !self.simulating;
+                    if self.simulating {
+                        self.enter_simulation()
+                    }
                 }
             }
             Action::PausePlaySession => {
@@ -2183,6 +2199,10 @@ impl SLevelEditor {
             Action::StopPlaySession => {
                 self.play_state = EPlaySessionState::Idle;
                 self.play_camera = None;
+                self.simulating = false;
+                if let Some(camera) = self.saved_editor_camera.take() {
+                    self.camera = *camera
+                }
             }
             Action::Axis(_)
             | Action::Scrub(..)
@@ -2465,6 +2485,23 @@ impl SLevelEditor {
         );
     }
 
+    /// Move the simulation camera to the current player view without retaining camera roll.
+    pub fn enter_simulation(&mut self) {
+        let Some(mut pose) = self.play_camera else {
+            return;
+        };
+        if self.saved_editor_camera.is_none() {
+            self.saved_editor_camera = Some(Box::new(std::mem::take(&mut self.camera)));
+            self.grids.apply(&mut self.camera.widget);
+        }
+        pose.cam_rotation[2] = 0.;
+        self.camera.pose = Some(pose);
+        self.camera.offset = [0.; 3];
+        self.camera.focus = None;
+        self.camera.zoom = 1.;
+        self.camera.projection = ELevelViewportType::Perspective;
+    }
+
     /// Keep project viewports interactive while the surrounding docks are hidden.
     pub fn immersive(&self) -> bool {
         self.preview && self.project.is_some()
@@ -2472,7 +2509,9 @@ impl SLevelEditor {
 
     /// Share the exact dock geometry with picking and the scene renderer.
     pub fn view(&self, width: i32, height: i32) -> ue_engine::FSceneView {
-        if let Some(pose) = self.play_camera {
+        if !self.simulating
+            && let Some(pose) = self.play_camera
+        {
             let mut view =
                 ue_engine::FSceneView::orbit(self.active_pane(width, height).1, 0., 0., 1.);
             view.perspective(pose, 1.);

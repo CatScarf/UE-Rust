@@ -371,7 +371,12 @@ impl FAppStyle {
             ),
             ("Icons.Toolbar.Stop", "Slate/Starship/Common/stop.svg", 20),
             (
-                "PlayWorld.Eject",
+                "PlayWorld.PlayPossess",
+                "Editor/Slate/Starship/MainToolbar/PlayPossess_20.svg",
+                20,
+            ),
+            (
+                "PlayWorld.EjectFromPlayer",
                 "Editor/Slate/Starship/MainToolbar/eject.svg",
                 20,
             ),

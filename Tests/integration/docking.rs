@@ -35,6 +35,15 @@ fn play_session() {
     let game = editor.view(1280, 720);
     assert_eq!(game.origin, pose.cam_position);
     assert!(!game.grid && game.selected.is_none());
+    editor.execute(Action::PossessEjectPlayer);
+    assert!(editor.simulating);
+    let bounds = Rect::new(0, 0, 1280, 720);
+    assert_eq!(editor.view(1280, 720).origin, pose.cam_position);
+    editor.navigate(bounds, 20, 0, false);
+    assert_ne!(editor.view(1280, 720).forward, game.forward);
+    editor.execute(Action::PossessEjectPlayer);
+    assert_eq!(editor.view(1280, 720).forward, game.forward);
+    assert!(!editor.simulating);
     editor.execute(Action::PausePlaySession);
     assert_eq!(editor.play_state, State::Paused);
     editor.execute(Action::SingleFrameAdvance);

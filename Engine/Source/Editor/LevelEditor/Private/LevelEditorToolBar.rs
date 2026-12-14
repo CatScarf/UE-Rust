@@ -326,6 +326,8 @@ impl SLevelEditor {
             slate::EToolBarBlock::Start,
             Some(if self.play_state == super::EPlaySessionState::Playing {
                 Icon::Pause
+            } else if self.simulating {
+                Icon::PlaySimulate
             } else {
                 Icon::Play
             }),
@@ -352,7 +354,16 @@ impl SLevelEditor {
                 Icon::Stop,
                 self.play_state.active().then_some(Action::StopPlaySession),
             ),
-            (Icon::PlaySimulate, None),
+            if self.simulating {
+                (Icon::Possess, Some(Action::PossessEjectPlayer))
+            } else if self.play_state.active() {
+                (Icon::Eject, Some(Action::PossessEjectPlayer))
+            } else {
+                (
+                    Icon::PlaySimulate,
+                    self.project_file.as_ref().map(|_| Action::Simulate),
+                )
+            },
         ] {
             play.styled_button(
                 slate::EToolBarBlock::Middle,

@@ -1,6 +1,6 @@
 use core_uobject::frame::{ScriptObject, Value};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct APawn {
     pub forward: [f64; 3],
     pub right: [f64; 3],

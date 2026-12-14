@@ -67,6 +67,16 @@ pub fn run() -> Result<(), String> {
     movement.tick_component(&world, &mut character, 1. / 60.);
     assert!(movement.velocity[0] > 0. && movement.position[0] > 0. && character.falling);
     assert_eq!(character.pawn.control_input_vector, [0.; 3]);
+    character.jump_max_count = 2;
+    character.jump_max_hold_time = 0.075;
+    movement.apply_gravity_while_jumping = false;
+    character.jump();
+    movement.tick_component(&world, &mut character, 0.05);
+    assert_eq!(character.jump_current_count, 2);
+    assert_eq!(movement.velocity[2], movement.jump_z_velocity);
+    movement.tick_component(&world, &mut character, 0.05);
+    assert!((movement.velocity[2] - movement.jump_z_velocity + 24.5).abs() < 1e-4);
+    assert!(!character.can_jump() && !character.was_jumping);
     stairs().map_err(|e| format!("Walk stairs: {e}"))?;
     Ok(())
 }

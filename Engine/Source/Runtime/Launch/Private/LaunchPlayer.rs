@@ -1,4 +1,4 @@
-use core_uobject::{frame::Value, package::FPackage};
+use core_uobject::package::FPackage;
 use enhanced_input::{
     UEnhancedInputActionDelegateBinding, UEnhancedInputComponent,
     UEnhancedInputLocalPlayerSubsystem, UEnhancedPlayerInput,
@@ -16,7 +16,7 @@ pub struct FPlayerAssets {
     player: UEnhancedPlayerInput,
     movement: UCharacterMovementComponent,
     rotation: [f64; 3],
-    eye_height: f64,
+    defaults: ACharacter,
 }
 
 pub struct FLocalPlayer<'a> {
@@ -24,7 +24,6 @@ pub struct FLocalPlayer<'a> {
     input: &'a mut UEnhancedPlayerInput,
     movement: &'a mut UCharacterMovementComponent,
     rotation: [f64; 3],
-    eye_height: f64,
     character: ACharacter,
     last: Option<std::time::Instant>,
 }
@@ -97,16 +96,8 @@ impl FPlayerAssets {
         let mut movement = UCharacterMovementComponent::load(&bytes, &package, owner)
             .map_err(|e| format!("Movement: {e}"))?;
         movement.position = position;
-        let defaults = package
-            .class_defaults(&bytes, owner)
-            .map_err(|e| format!("Character defaults: {e}"))?;
-        if let Some(Value::Int(count)) = defaults.get("JumpMaxCount") {
-            movement.jump_max_count = *count
-        }
-        let eye_height = match defaults.get("BaseEyeHeight") {
-            Some(Value::Float(h)) => f64::from(*h),
-            _ => 64.,
-        };
+        let defaults = ACharacter::from_class(&bytes, &package, owner)
+            .map_err(|e| format!("Spawn character: {e}"))?;
         tracing::info!(class=%game.default_pawn_class.name, mappings=context.mappings.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
         Ok(Self {
             bytes,
@@ -115,7 +106,7 @@ impl FPlayerAssets {
             player: UEnhancedPlayerInput::new(context),
             movement,
             rotation,
-            eye_height,
+            defaults,
         })
     }
 
@@ -125,14 +116,13 @@ impl FPlayerAssets {
             .binding
             .bind(&self.bytes, &self.package)
             .map_err(|e| format!("Possess character: {e}"))?;
-        let mut character = ACharacter::default();
+        let mut character = self.defaults.clone();
         character.pawn.local_player = true;
         Ok(FLocalPlayer {
             component,
             input: &mut self.player,
             movement: &mut self.movement,
             rotation: self.rotation,
-            eye_height: self.eye_height,
             character,
             last: None,
         })
@@ -241,7 +231,7 @@ impl FLocalPlayer<'_> {
         self.rotation[1] = (self.rotation[1] + f64::from(delta[1])).rem_euclid(360.);
         self.movement.tick_component(world, &mut self.character, dt);
         let mut location = self.movement.position;
-        location[2] += self.eye_height;
+        location[2] += self.character.base_eye_height;
         Ok(FLevelViewportInfo {
             cam_position: location.map(|x| x as f32),
             cam_rotation: self.rotation.map(|x| x as f32),

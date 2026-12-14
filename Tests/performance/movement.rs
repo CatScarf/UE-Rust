@@ -49,7 +49,8 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let mut component = binding
         .bind(&bytes, &package)
         .map_err(|e| format!("Bind pawn: {e}"))?;
-    let mut character = ACharacter::default();
+    let mut character = ACharacter::from_class(&bytes, &package, owner)
+        .map_err(|e| format!("Benchmark character defaults: {e}"))?;
     character.pawn.local_player = true;
     let mut movement = UCharacterMovementComponent::load(&bytes, &package, owner)
         .map_err(|e| format!("Movement settings: {e}"))?;

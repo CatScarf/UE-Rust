@@ -21,7 +21,8 @@ pub struct UCharacterMovementComponent {
     pub terminal_velocity: f64,
     pub walkable_floor_z: f64,
     pub max_step_height: f64,
-    pub jump_max_count: i32,
+    pub apply_gravity_while_jumping: bool,
+    pub dont_fall_below_jump_z_velocity_during_jump: bool,
 }
 
 impl Default for UCharacterMovementComponent {
@@ -46,7 +47,8 @@ impl Default for UCharacterMovementComponent {
             terminal_velocity: 4000.,
             walkable_floor_z: 0.71,
             max_step_height: 45.,
-            jump_max_count: 1,
+            apply_gravity_while_jumping: true,
+            dont_fall_below_jump_z_velocity_during_jump: true,
         }
     }
 }
@@ -71,6 +73,23 @@ impl UCharacterMovementComponent {
             for field in FPropertyTag::read(bytes, package, export)
                 .map_err(|e| format!("Read {class}: {e}"))?
             {
+                if matches!(
+                    field.name.as_str(),
+                    "bApplyGravityWhileJumping" | "bDontFallBelowJumpZVelocityDuringJump"
+                ) {
+                    if field.types.first().map(String::as_str) != Some("BoolProperty")
+                        || !field.data.is_empty()
+                    {
+                        return Err(format!("Invalid movement flag {}", field.name));
+                    }
+                    let enabled = field.flags & 16 != 0;
+                    if field.name == "bApplyGravityWhileJumping" {
+                        result.apply_gravity_while_jumping = enabled;
+                    } else {
+                        result.dont_fall_below_jump_z_velocity_during_jump = enabled;
+                    }
+                    continue;
+                }
                 let dst = match field.name.as_str() {
                     "CapsuleRadius" => &mut result.radius,
                     "CapsuleHalfHeight" => &mut result.half_height,
@@ -315,8 +334,20 @@ impl UCharacterMovementComponent {
     /// Integrate falling with a midpoint displacement and resolve walkable ground.
     fn vertical(&mut self, world: &UWorld, character: &mut ACharacter, dt: f64) {
         let vz = self.velocity[2];
-        let next = (vz + self.gravity_z * self.gravity_scale * dt).max(-self.terminal_velocity);
-        let delta = (vz + next) * 0.5 * dt;
+        let mut gravity_time = dt;
+        if character.jump_force_time_remaining > 0. {
+            let force = dt.min(f64::from(character.jump_force_time_remaining));
+            if !self.apply_gravity_while_jumping {
+                gravity_time -= force;
+            }
+            character.jump_force_time_remaining -= force as f32;
+            if character.jump_force_time_remaining <= 0. {
+                character.stop_jumping();
+            }
+        }
+        let next =
+            (vz + self.gravity_z * self.gravity_scale * gravity_time).max(-self.terminal_velocity);
+        let delta = vz * (dt - gravity_time) + (vz + next) * 0.5 * gravity_time;
         if delta > 0. {
             if let Some(hit) = self.sweep(world, [0., 0., 1.], delta) {
                 self.position[2] += hit.distance;
@@ -340,8 +371,7 @@ impl UCharacterMovementComponent {
                 }
                 self.velocity[2] = 0.;
                 character.falling = false;
-                character.was_jumping = false;
-                character.jump_current_count = 0;
+                character.stop_jumping();
                 return;
             }
             if hit.distance <= -delta {
@@ -362,18 +392,14 @@ impl UCharacterMovementComponent {
     /// Consume one frame of pawn input and integrate bounded character movement steps.
     pub fn tick_component(&mut self, world: &UWorld, character: &mut ACharacter, dt: f64) {
         let input = character.pawn.consume_movement_input_vector();
-        if character.pressed_jump
-            && !character.was_jumping
-            && character.jump_current_count < self.jump_max_count
-            && (!character.falling || character.jump_current_count > 0 || self.jump_max_count > 1)
-        {
-            character.jump_current_count_pre_jump = character.jump_current_count;
-            character.jump_current_count += 1;
-            character.was_jumping = true;
+        if character.check_jump_input(dt as f32) {
             character.falling = true;
-            self.velocity[2] = self.velocity[2].max(self.jump_z_velocity);
+            if character.jump_current_count_pre_jump == 0
+                || self.dont_fall_below_jump_z_velocity_during_jump
+            {
+                self.velocity[2] = self.velocity[2].max(self.jump_z_velocity);
+            }
         }
-        character.pressed_jump = false;
         let mut remaining = dt;
         for step in 0..8 {
             if remaining < 1e-6 {

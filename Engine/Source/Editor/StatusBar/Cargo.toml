@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+tool-widgets = { path = "../../Developer/ToolWidgets" }
 output-log = { path = "../../Developer/OutputLog" }
 slate-core = { path = "../../Runtime/SlateCore" }
 slate = { path = "../../Runtime/Slate" }

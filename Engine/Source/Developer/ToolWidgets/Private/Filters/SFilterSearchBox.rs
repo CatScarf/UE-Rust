@@ -1,3 +1,6 @@
+#[path = "../SWidgetDrawer.rs"]
+mod drawer;
+pub use drawer::{SDrawerOverlay, SWidgetDrawer};
 use slate::{FG, HEADER, MUTED, PANEL, SCanvas};
 use slate_core::{FText, Rect, font::FSlateFontInfo, layout::FMargin};
 

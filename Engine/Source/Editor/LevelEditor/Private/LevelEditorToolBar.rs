@@ -87,7 +87,14 @@ impl SLevelEditor {
                 tip.paint(ui, title, if title == help { "" } else { help });
                 return;
             }
-            Icon::ContentBrowser if tip.owner == Some(Action::Drawer) => {
+            Icon::Layout => (
+                "ContentBrowser",
+                "DockInLayout",
+                "Dock in Layout",
+                "Copy drawer settings into a docked Content Browser.",
+                "",
+            ),
+            Icon::ContentBrowser if tip.owner == Some(Action::ContentDrawer) => {
                 let name = FText::by_key(
                     "StatusBar",
                     "StatusBar_ContentBrowserButton",
@@ -268,6 +275,57 @@ impl SLevelEditor {
                 "Keep actors loaded outside active partition regions.",
                 "",
             ),
+            Icon::History(_) | Icon::BrowserFolder(_) | Icon::TreeArrow(_)
+                if matches!(tip.owner, Some(Action::Path(_))) =>
+            {
+                let Some(Action::Path(command)) = tip.owner else {
+                    return;
+                };
+                let browser = if self.status_bar.content_open
+                    && self
+                        .status_bar
+                        .overlay(ui.draw.bounds, self.layout.maximized)
+                        .is_some_and(|o| !o.content.contains(tip.anchor.min))
+                {
+                    self.other_browser.as_ref().unwrap_or(&self.browser)
+                } else {
+                    &self.browser
+                };
+                if let Some((name, path)) = browser.paths.destination(command) {
+                    if let Icon::History(forward) = tip.icon {
+                        let (key, fallback) = if forward {
+                            ("HistoryForwardTooltipFmt", "Forward to {0}")
+                        } else {
+                            ("HistoryBackTooltipFmt", "Back to {0}")
+                        };
+                        let label =
+                            FText::by_key("ContentBrowser", key, fallback).replace("{0}", name);
+                        tip.paint(ui, &label, path);
+                    } else {
+                        tip.paint(ui, name, path);
+                    }
+                }
+                return;
+            }
+            Icon::Search => {
+                let name = FText::by_key("SDetailsView", "SearchDetailsHint", "Search");
+                let hint = match tip.owner {
+                    Some(Action::Search) => self.browser.paths.asset_hint(),
+                    Some(Action::Path(_)) => {
+                        FText::by_key("ContentBrowser", "SearchPathsHint", "Search Paths")
+                            .to_owned()
+                    }
+                    Some(Action::DetailSearch) => {
+                        FText::by_key("LevelEditor", "DetailsTabTitle", "Details").to_owned()
+                    }
+                    Some(Action::OutlinerSearch) => {
+                        FText::by_key("LevelEditor", "SceneOutlinerTabTitle", "Outliner").to_owned()
+                    }
+                    _ => String::new(),
+                };
+                tip.paint(ui, name, &hint);
+                return;
+            }
             Icon::ClearSearch => (
                 "SSearchBox",
                 "ClearSearch",
@@ -600,6 +658,7 @@ impl SLevelEditor {
             format!("{name}   {chord}")
         };
         let description = match tip.icon {
+            Icon::Layout => FText::by_key(ns, "DockInLayout_Tooltip", help),
             Icon::TabClose => FText::by_key(ns, "CloseTabTooltip", help),
             Icon::Details => FText::by_key(
                 "LevelEditorTabs",
@@ -2600,12 +2659,13 @@ impl SLevelEditor {
         self.status_bar.paint(
             ui,
             [
-                Action::Drawer,
+                Action::ContentDrawer,
                 Action::OutputLog,
                 Action::Console,
                 Action::ClearCommand,
                 Action::ClearLog,
                 Action::PlatformInfo,
+                Action::ResizeDrawer,
             ],
             message,
             summary,

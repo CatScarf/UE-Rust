@@ -511,7 +511,7 @@ impl<'w> EditorWindow<'w> {
             Event::Paint => {
                 let moving = self.update_flight();
                 let now = std::time::Instant::now();
-                let pending = self.editor.tick_menu(now);
+                let pending = self.editor.tick_menu(now) | self.editor.tick_drawer(now);
                 let keep = self
                     .render(window, options)
                     .map_err(|e| format!("Viewport repaint failed: {e}"))?;
@@ -536,6 +536,16 @@ impl<'w> EditorWindow<'w> {
                     Navigation::Pan
                 };
                 self.pointer = transform.local(Point { x, y });
+                if down
+                    && !self.captured
+                    && self.editor.drawer_pointer(
+                        self.canvas.draw.bounds,
+                        self.pointer,
+                        self.canvas.at(self.pointer),
+                    )
+                {
+                    return Ok(true);
+                }
                 let middle = matches!(event, Event::MiddleButton(..));
                 if down
                     && !middle
@@ -591,6 +601,9 @@ impl<'w> EditorWindow<'w> {
                 let Point { x, y } = transform.local(physical);
                 self.pointer = Point { x, y };
                 let pressed = self.hit_test(physical);
+                let drawer =
+                    self.editor
+                        .drawer_pointer(self.canvas.draw.bounds, self.pointer, pressed);
                 if matches!(event, Event::DoubleClick(..))
                     && let Some(action) = pressed
                     && self
@@ -623,7 +636,7 @@ impl<'w> EditorWindow<'w> {
                     pressed.filter(|a| matches!(a, Action::CompleteCommand(_) | Action::Console));
                 self.editor.blur();
                 let b = self.canvas.draw.bounds;
-                if popup.is_none() {
+                if popup.is_none() && !drawer {
                     self.editor.focus_viewport(b, self.pointer);
                 }
                 self.canvas =
@@ -635,6 +648,7 @@ impl<'w> EditorWindow<'w> {
                         action,
                         Some(
                             Action::BranchVisibility(_)
+                                | Action::ResizeDrawer
                                 | Action::Resize(_)
                                 | Action::ResizeColumn(_)
                                 | Action::Tab(_)
@@ -658,10 +672,14 @@ impl<'w> EditorWindow<'w> {
                     self.text_grab = text;
                 }
                 match action {
-                    Some(a @ (Action::Resize(_) | Action::ResizeColumn(_) | Action::Tab(_))) => {
-                        self.editor
-                            .begin_dock(self.canvas.draw.bounds, self.pointer, a)
-                    }
+                    Some(
+                        a @ (Action::ResizeDrawer
+                        | Action::Resize(_)
+                        | Action::ResizeColumn(_)
+                        | Action::Tab(_)),
+                    ) => self
+                        .editor
+                        .begin_dock(self.canvas.draw.bounds, self.pointer, a),
                     Some(Action::BranchVisibility(item)) => {
                         self.eye_grab = self.editor.change_eye(item, None);
                     }
@@ -940,7 +958,7 @@ impl<'w> EditorWindow<'w> {
             Event::Key(_) | Event::ToggleDrawer if self.axis.is_some() => {}
             Event::ToggleDrawer => {
                 if !self.editor.preview {
-                    self.editor.execute(Action::Drawer);
+                    self.editor.execute(Action::ContentDrawer);
                 }
             }
             Event::Key(0xc0)
@@ -1011,6 +1029,7 @@ impl<'w> EditorWindow<'w> {
             Event::RawMouse(_) | Event::ShiftKey(_) | Event::AltKey(_) | Event::Key(_) => {}
             Event::Blur => {
                 self.console_key = false;
+                self.editor.dismiss_drawers();
                 self.editor.blur();
                 self.anchor = None;
                 self.dragging = false;

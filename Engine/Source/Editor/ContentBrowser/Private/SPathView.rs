@@ -1,6 +1,6 @@
 use crate::history::FHistoryManager;
 use slate::{FG, Icon, MUTED, SCanvas};
-use slate_core::{Point, Rect};
+use slate_core::Rect;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum PathAction {
@@ -12,6 +12,7 @@ pub enum PathAction {
     Scroll(i32, usize),
 }
 
+#[derive(Clone)]
 struct Folder {
     prefix: String,
     name: String,
@@ -21,7 +22,7 @@ struct Folder {
     children: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SPathView {
     folders: Vec<Folder>,
     history: FHistoryManager,
@@ -235,6 +236,22 @@ impl SPathView {
         true
     }
 
+    /// Resolve a path command to the same virtual directory used by the package filter.
+    pub fn destination(&self, action: PathAction) -> Option<(&str, &str)> {
+        let index = match action {
+            PathAction::History(step) => self.history.destination(step)?,
+            PathAction::Visit(i) | PathAction::Expand(i) => i,
+            _ => return None,
+        };
+        let folder = self.folders.get(index)?;
+        let path = if folder.prefix.is_empty() {
+            "/Game"
+        } else {
+            folder.prefix.trim_end_matches('/')
+        };
+        Some((&folder.name, path))
+    }
+
     /// Paint the selected path and clickable parent links in the toolbar.
     pub fn trail<A: Copy>(&self, ui: &mut SCanvas<A>, bounds: Rect, command: fn(PathAction) -> A) {
         let saved = ui.draw.clip;
@@ -242,16 +259,20 @@ impl SPathView {
         clip.clip(saved);
         ui.draw.set_clip(clip);
         let (mut x, y) = (bounds.min.x, bounds.min.y);
-        for (step, label) in [(-1, "←"), (1, "→")] {
+        for step in [-1, 1] {
+            let icon = Icon::History(step > 0);
+            let slot = Rect::new(x, y, x + 30, y + 26);
             if self.history.available(step) {
-                ui.button(
-                    Rect::new(x, y, x + 30, y + 26),
-                    label,
+                ui.tool(
+                    slot,
+                    icon,
+                    "",
                     command(PathAction::History(step)),
+                    false,
                     false,
                 );
             } else {
-                ui.draw.text(x + 8, y + 18, label, 14, 0x626262);
+                ui.icon(x + slot.width() / 2, y + slot.height() / 2, icon, MUTED);
             }
             x += 31;
         }
@@ -304,25 +325,18 @@ impl SPathView {
             let selected = i == self.history.current();
             ui.tool(
                 Rect::new(x + 17, y, r.max.x, y + 23),
-                Icon::Folder,
+                Icon::BrowserFolder(f.children && self.expanded(i)),
                 &f.name,
                 command(PathAction::Visit(i)),
                 selected,
                 false,
             );
             if f.children {
-                ui.hit(
-                    Rect::new(x, y, x + 17, y + 23),
-                    command(PathAction::Expand(i)),
-                );
-                let p = |a, b| Point { x: x + a, y: y + b };
-                let tri = if self.expanded(i) {
-                    [p(4, 9), p(12, 9), p(8, 14)]
-                } else {
-                    [p(6, 7), p(6, 15), p(11, 11)]
-                };
-                ui.draw
-                    .triangle(tri, if r.contains(ui.pointer) { 0xffffff } else { FG });
+                let cell = Rect::new(x, y, x + 17, y + 23);
+                ui.hit(cell, command(PathAction::Expand(i)));
+                let icon = Icon::TreeArrow(self.expanded(i));
+                let tint = ui.icon_highlight(cell, icon, FG);
+                ui.icon(x + cell.width() / 2, y + cell.height() / 2, icon, tint);
             }
         }
         if capacity > 0 && rows.len() > capacity {

@@ -175,10 +175,34 @@ fn console() -> Result<(), String> {
     assert_eq!(line, "INFO Loaded scene\n");
     let mut e = SLevelEditor::new("Test".into());
     e.append_log(&line);
+    let area = ue_core::FIntRect::new(0, 0, 1920, 1080);
+    let original = e.view(1920, 1080).rect;
+    e.execute(Action::ContentDrawer);
+    e.tick_drawer(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    let handle = e
+        .paint(1920, 1080, area.min)
+        .anchor(Action::ResizeDrawer)
+        .ok_or("Missing drawer handle")?;
+    e.begin_dock(area, handle.min, Action::ResizeDrawer);
+    let mut drag = handle.min;
+    drag.y -= 40;
+    e.end_dock(area, drag);
+    let after = e
+        .paint(1920, 1080, area.min)
+        .anchor(Action::ResizeDrawer)
+        .ok_or("Lost resized drawer")?;
+    assert_eq!(after.min.y, drag.y);
+    assert_eq!(e.view(1920, 1080).rect, original);
+    assert!(e.search_key(27));
+    assert!(
+        e.paint(1920, 1080, area.min)
+            .anchor(Action::ResizeDrawer)
+            .is_none()
+    );
     for width in [540, 1920] {
         let canvas = e.paint(width, 1080, FIntPoint { x: 0, y: 0 });
         let drawer = canvas
-            .anchor(Action::Drawer)
+            .anchor(Action::ContentDrawer)
             .ok_or("Missing drawer button")?;
         let output = canvas
             .anchor(Action::OutputLog)
@@ -189,7 +213,7 @@ fn console() -> Result<(), String> {
         assert!(drawer.max.x <= output.min.x && output.max.x <= input.min.x);
         assert!(input.max.x <= width && input.width() > 0);
         for (r, action) in [
-            (drawer, Action::Drawer),
+            (drawer, Action::ContentDrawer),
             (output, Action::OutputLog),
             (input, Action::Console),
         ] {

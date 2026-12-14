@@ -7,7 +7,7 @@ pub struct FSlateVectorImageBrush {
     pub path: &'static str,
     pub size: i32,
     pub tint: [u8; 4],
-    pub box_margin: u8,
+    pub box_margin: [u8; 4],
 }
 
 pub struct FSlateStyleSet {
@@ -24,27 +24,29 @@ impl FSlateStyleSet {
                 path,
                 size: *size,
                 tint: [255; 4],
-                box_margin: 0,
+                box_margin: [0; 4],
             })
     }
 }
 
 impl FSlateVectorImageBrush {
     /// Preserve both border strips and resample only the middle of each nine-slice axis.
-    fn box_axis(length: u32, texture: u32, margin: u32) -> Vec<usize> {
-        let edge = margin.min(texture / 2);
-        let extent = (length as f32 * 0.5).min(edge as f32);
+    fn box_axis(length: u32, texture: u32, first: u8, last: u8) -> Vec<usize> {
+        let start = f32::from(first).min(texture as f32);
+        let end = f32::from(last).min(texture as f32 - start);
+        let length_f = length as f32;
+        let scale = (length_f / (start + end).max(1.)).min(1.);
+        let left = start * scale;
+        let right = length_f - end * scale;
         (0..length)
             .map(|i| {
                 let x = i as f32 + 0.5;
-                let right = length as f32 - x;
-                let source = if x < extent {
-                    x * edge as f32 / extent
-                } else if right <= extent {
-                    texture as f32 - right * edge as f32 / extent
+                let source = if x < left {
+                    x / scale
+                } else if x >= right {
+                    texture as f32 - (length_f - x) / scale
                 } else {
-                    edge as f32
-                        + (x - extent) * (texture - edge * 2) as f32 / (length as f32 - extent * 2.)
+                    start + (x - left) * (texture as f32 - start - end) / (right - left)
                 };
                 (source as u32).min(texture - 1) as usize
             })
@@ -53,9 +55,9 @@ impl FSlateVectorImageBrush {
 
     /// Map the nine brush regions into a single cacheable premultiplied bitmap.
     fn draw_box(&self, canvas: &mut tiny_skia::Pixmap, bitmap: &tiny_skia::Pixmap) {
-        let margin = u32::from(self.box_margin);
-        let columns = Self::box_axis(canvas.width(), bitmap.width(), margin);
-        let rows = Self::box_axis(canvas.height(), bitmap.height(), margin);
+        let [left, top, right, bottom] = self.box_margin;
+        let columns = Self::box_axis(canvas.width(), bitmap.width(), left, right);
+        let rows = Self::box_axis(canvas.height(), bitmap.height(), top, bottom);
         for (target, row) in canvas
             .pixels_mut()
             .chunks_exact_mut(columns.len())
@@ -82,7 +84,7 @@ impl FSlateVectorImageBrush {
         if self.path.ends_with(".png") {
             let bitmap = tiny_skia::Pixmap::decode_png(&bytes)
                 .map_err(|e| format!("Decode {}: {e}", self.path))?;
-            if self.box_margin > 0 {
+            if self.box_margin != [0; 4] {
                 self.draw_box(&mut canvas, &bitmap);
             } else {
                 let scale = tiny_skia::Transform::from_scale(

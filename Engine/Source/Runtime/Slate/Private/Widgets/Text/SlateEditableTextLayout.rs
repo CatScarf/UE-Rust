@@ -1,12 +1,13 @@
 use std::collections::VecDeque;
 
+#[derive(Clone)]
 struct FUndoState {
     text: String,
     cursor: usize,
     anchor: Option<usize>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct FSlateEditableTextLayout {
     states: VecDeque<FUndoState>,
     next: usize,

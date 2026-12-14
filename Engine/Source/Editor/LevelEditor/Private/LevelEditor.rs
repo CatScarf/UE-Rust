@@ -1241,6 +1241,12 @@ impl SLevelEditor {
 
     /// Capture a tab press or remember the grab offset and pre-drag coefficients.
     pub fn begin_dock(&mut self, b: Rect, p: Point, action: Action) {
+        if action == Action::ResizeDrawer
+            && let Some(drawer) = self.status_bar.active_drawer()
+        {
+            drawer.begin_resize(p.y);
+            return;
+        }
         self.layout.gesture = match action {
             Action::Tab(t) if self.layout.tabs.visible(t) => {
                 self.layout.tabs.show(t, true);
@@ -1265,6 +1271,16 @@ impl SLevelEditor {
 
     /// Resize relative to the parent so maximizing the window preserves the split.
     pub fn drag_dock(&mut self, b: Rect, p: Point) {
+        if let Some(drawer) = self.status_bar.active_drawer()
+            && drawer.resizing()
+        {
+            let bar = status_bar::SStatusBar::bounds(slate_core::SWindow::client_area(
+                b,
+                self.layout.maximized,
+            ));
+            drawer.resize(b, bar, p.y);
+            return;
+        }
         if let Some(Gesture::Column(widths, start, initial)) = self.layout.gesture {
             self.label_share = slate::SHeaderRow::resize(widths, p.x - start, initial);
             return;
@@ -1321,6 +1337,17 @@ impl SLevelEditor {
 
     /// Commit an accepted drop using the same geometry as its preview.
     pub fn end_dock(&mut self, b: Rect, p: Point) {
+        if self
+            .status_bar
+            .active_drawer()
+            .is_some_and(|d| d.resizing())
+        {
+            self.drag_dock(b, p);
+            if let Some(d) = self.status_bar.active_drawer() {
+                d.end_resize(false);
+            }
+            return;
+        }
         if matches!(self.layout.gesture, Some(Gesture::PaneDivider(..))) {
             self.panes.dirty = true;
         } else if !matches!(self.layout.gesture, Some(Gesture::Column(..))) {
@@ -1335,6 +1362,9 @@ impl SLevelEditor {
 
     /// Discard an unfinished tab drag or restore the original divider positions.
     pub fn cancel_dock(&mut self) {
+        if let Some(d) = self.status_bar.active_drawer() {
+            d.end_resize(true);
+        }
         if let Some(Gesture::Column(_, _, initial)) = self.layout.gesture {
             self.label_share = initial;
         }

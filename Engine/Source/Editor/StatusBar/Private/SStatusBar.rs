@@ -2,10 +2,14 @@ pub use output_log::{FOutputDevice, SOutputLog};
 use slate::{FG, Icon, MUTED, PANEL, SCanvas};
 use slate_core::FText;
 use slate_core::Rect;
+pub use tool_widgets::{SDrawerOverlay, SWidgetDrawer};
 
 #[derive(Default)]
 pub struct SStatusBar {
     pub log: SOutputLog,
+    pub content_open: bool,
+    pub content_drawer: SWidgetDrawer,
+    pub log_drawer: SWidgetDrawer,
     pub compiler_available: bool,
     pub zen_ready: bool,
 }
@@ -19,23 +23,67 @@ impl SStatusBar {
         bounds
     }
 
+    /// Reserve the status strip while clipping a sliding drawer.
+    pub fn content_area(window: Rect, maximized: bool) -> Rect {
+        let mut area = window;
+        area.max.y = Self::bounds(slate_core::SWindow::client_area(window, maximized))
+            .min
+            .y;
+        area
+    }
+
+    /// Arrange the current overlay without shrinking the editor viewport.
+    pub fn overlay(&self, window: Rect, maximized: bool) -> Option<SDrawerOverlay> {
+        let bar = Self::bounds(slate_core::SWindow::client_area(window, maximized));
+        let drawer = if self.content_open {
+            &self.content_drawer
+        } else if self.log.open {
+            &self.log_drawer
+        } else {
+            return None;
+        };
+        Some(drawer.arrange(window, bar))
+    }
+
+    /// Route resize gestures only to the active drawer.
+    pub fn active_drawer(&mut self) -> Option<&mut SWidgetDrawer> {
+        if self.content_open {
+            Some(&mut self.content_drawer)
+        } else if self.log.open {
+            Some(&mut self.log_drawer)
+        } else {
+            None
+        }
+    }
+
     /// Keep command input and output controls anchored to the bottom of the main frame.
     pub fn paint<A: Copy>(
         &self,
         ui: &mut SCanvas<A>,
-        actions: [A; 6],
+        actions: [A; 7],
         message: &str,
         summary: &str,
         project: Option<usize>,
         maximized: bool,
     ) {
-        let (w, h) = (ui.draw.bounds.width(), ui.draw.bounds.height());
-        let [drawer, toggle, focus, clear_input, clear_log, diagnose] = actions;
+        let [
+            drawer,
+            toggle,
+            focus,
+            clear_input,
+            clear_log,
+            diagnose,
+            resize,
+        ] = actions;
         let bounds = Self::bounds(slate_core::SWindow::client_area(ui.draw.bounds, maximized));
         let saved = ui.draw.clip;
-        if self.log.open {
+        if self.log.open
+            && !self.content_open
+            && let Some(overlay) = self.overlay(ui.draw.bounds, maximized)
+        {
+            overlay.paint(ui, resize, self.log_drawer.resizing());
             self.log
-                .paint(ui, SOutputLog::bounds(w, h), toggle, clear_log, focus);
+                .paint(ui, overlay.content, toggle, clear_log, focus);
         }
         use slate_core::font::FSlateFontInfo;
         use slate_core::layout::{FMargin, SHorizontalBox, Slot};
@@ -62,7 +110,7 @@ impl SStatusBar {
             item
         };
         let drawer_rows = [
-            (Icon::ContentBrowser, content, drawer, false),
+            (Icon::ContentBrowser, content, drawer, self.content_open),
             (Icon::OutputLog, output, toggle, self.log.open),
             (Icon::Terminal, cmd, focus, false),
         ]

@@ -3,7 +3,7 @@ mod editable;
 use crate::{ACCENT, FG, HEADER, MUTED, SCanvas};
 use slate_core::Rect;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SSearchBox {
     value: String,
     cursor: usize,
@@ -276,11 +276,7 @@ impl SSearchBox {
             let image = 14;
             let padding = 4;
             let slot = Rect::new(r.min.x, r.min.y, r.min.x + padding + image, r.max.y);
-            let tint = if self.value.is_empty() {
-                FG
-            } else {
-                ui.icon_highlight(slot, icon, FG)
-            };
+            let tint = ui.icon_highlight(slot, icon, FG);
             ui.brush(slot.max.x - image / 2, mid, icon, tint, Some(image));
             text.min.x += padding + image;
             FSlateFontInfo::NORMAL

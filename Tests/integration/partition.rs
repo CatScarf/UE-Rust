@@ -487,6 +487,28 @@ pub fn run() -> Result<(), String> {
     assert_eq!(editor.world.actors.len(), 1);
     assert_eq!(editor.world.actors[0].location, [100., 200., 40.]);
     let cursor = ue_core::FIntPoint { x: 0, y: 0 };
+    editor.execute(Action::ContentDrawer);
+    editor.tick_drawer(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert!(editor.editing(Action::Search));
+    editor.character('z');
+    let drawer = editor.paint(1920, 1080, cursor);
+    assert!(drawer.anchor(Action::DockInLayout).is_some());
+    editor.execute(Action::ContentDrawer);
+    assert!(
+        editor
+            .paint(1920, 1080, cursor)
+            .anchor(Action::Asset(0))
+            .is_some()
+    );
+    editor.execute(Action::ContentDrawer);
+    editor.execute(Action::DockInLayout);
+    assert!(
+        editor
+            .paint(1920, 1080, cursor)
+            .anchor(Action::Asset(0))
+            .is_none()
+    );
+    editor.execute(Action::ClearSearch);
     let toolbar = editor.paint(1920, 1080, cursor);
     let browse = toolbar
         .anchor(Action::BrowseLevel)

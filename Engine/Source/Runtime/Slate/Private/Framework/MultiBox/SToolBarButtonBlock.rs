@@ -4,6 +4,9 @@ use slate_core::{Color, Rect, style::FStyleColors as Style};
 #[derive(Clone, Copy)]
 pub enum Icon {
     AppIcon,
+    Layout,
+    History(bool),
+    BrowserFolder(bool),
     Class(&'static str),
     Check,
     TabClose,
@@ -142,7 +145,7 @@ impl<A: Copy> SCanvas<A> {
         let fg = if hover || active { 0xffffff } else { FG };
         let tint = match icon {
             Icon::Play | Icon::Add => Style::ACCENT_GREEN,
-            Icon::Folder => 0x91b9d6,
+            Icon::BrowserFolder(_) | Icon::Folder => Style::ACCENT_FOLDER,
             Icon::Map => 0xf2ac45,
             _ => fg,
         };
@@ -151,7 +154,13 @@ impl<A: Copy> SCanvas<A> {
         } else {
             r.min.x + 14
         };
-        self.hover_icon(r, icon, tint);
+        let tint = if title.is_empty() {
+            self.hover_icon(r, icon, tint);
+            tint
+        } else {
+            let slot = Rect::new(r.min.x, r.min.y, (2 * x - r.min.x).min(r.max.x), r.max.y);
+            self.icon_highlight(slot, icon, tint)
+        };
         self.icon(x, center, icon, tint);
         if !title.is_empty() {
             self.label(
@@ -176,6 +185,11 @@ impl<A: Copy> SCanvas<A> {
     pub(super) fn brush(&mut self, x: i32, y: i32, icon: Icon, c: Color, size: Option<i32>) {
         let key = match icon {
             Icon::AppIcon => "AppIcon",
+            Icon::Layout => "Icons.Layout",
+            Icon::History(false) => "Icons.CircleArrowLeft",
+            Icon::History(true) => "Icons.CircleArrowRight",
+            Icon::BrowserFolder(true) => "ContentBrowser.AssetTreeFolderOpen",
+            Icon::BrowserFolder(false) => "ContentBrowser.AssetTreeFolderClosed",
             Icon::Class(key) => key,
             Icon::Check => "CheckBox.Checked",
             Icon::UnhideTabWell => "Docking.UnhideTabwellButton",

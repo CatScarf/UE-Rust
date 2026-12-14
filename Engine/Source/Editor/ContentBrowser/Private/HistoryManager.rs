@@ -1,3 +1,4 @@
+#[derive(Clone)]
 pub struct FHistoryManager {
     path: Vec<usize>,
     cursor: usize,
@@ -29,11 +30,16 @@ impl FHistoryManager {
         self.cursor += 1;
     }
 
+    /// Resolve the destination without moving the history cursor.
+    pub fn destination(&self, direction: isize) -> Option<usize> {
+        self.path
+            .get(self.cursor.checked_add_signed(direction)?)
+            .copied()
+    }
+
     /// Return whether the requested visit is still in the history.
     pub fn available(&self, direction: isize) -> bool {
-        self.cursor
-            .checked_add_signed(direction)
-            .is_some_and(|i| i < self.path.len())
+        self.destination(direction).is_some()
     }
 
     /// Apply a previous or subsequent visit without creating a branch.

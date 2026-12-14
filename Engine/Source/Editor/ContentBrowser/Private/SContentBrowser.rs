@@ -14,6 +14,7 @@ pub struct BrowserCommands<A> {
     pub shapes: fn(bool) -> A,
     pub search: [A; 2],
     pub navigate: fn(PathAction) -> A,
+    pub dock: Option<A>,
 }
 
 pub enum BrowserWheel {
@@ -135,6 +136,22 @@ impl SContentBrowser {
             .map_or(page, |i| i / Self::capacity(self.bounds))
     }
 
+    /// Reserve the measured dock command at the trailing edge of the drawer toolbar.
+    fn drawer_dock_button<A: Copy>(ui: &mut SCanvas<A>, r: Rect, dock: Option<A>) -> i32 {
+        let Some(action) = dock else { return r.max.x };
+        let title = slate_core::FText::by_key("ContentBrowser", "DockInLayout", "Dock in Layout");
+        let font = slate_core::font::FSlateFontInfo::NORMAL;
+        let label = ui.transform.measure(title, font).map_or(0, |m| m.0);
+        let width = 16 + 2 * 4 + label + 2 * 4;
+        let left = r.max.x - width;
+        if left < r.min.x + 164 {
+            return r.max.x;
+        }
+        let bounds = Rect::new(left, r.min.y + 9, r.max.x, r.min.y + 35);
+        ui.tool(bounds, slate::Icon::Layout, title, action, false, false);
+        left
+    }
+
     /// Page through the indexed project or switch to the local shape palette.
     pub fn project<A: Copy>(
         &self,
@@ -148,13 +165,16 @@ impl SContentBrowser {
             shapes,
             search,
             navigate,
+            dock,
         } = commands;
         let r = self.bounds;
         let left = r.min.x - 5;
         let (y, end) = (r.min.y, r.max.x);
         ui.draw.set_clip(r);
         if !view.shapes {
-            ui.draw.fill(r, slate::PANEL);
+            if dock.is_none() {
+                ui.draw.fill(r, slate::PANEL);
+            }
 
             ui.draw.fill(
                 Rect::new(left + 10, y + 42, left + 216, r.max.y - 4),
@@ -164,6 +184,7 @@ impl SContentBrowser {
             let cols = ((end - left - 230) / 147).max(1) as usize;
             let rows = ((r.height() - 36) / 163).max(1) as usize;
             let count = Self::capacity(r);
+            let end = Self::drawer_dock_button(ui, r, dock);
             let pages = view.filtered.len().div_ceil(count).max(1);
             let index = view.page.min(pages - 1);
             let start = index * count;
@@ -235,7 +256,9 @@ impl SContentBrowser {
                     .text(left + 234, r.max.y - 12, &a.package_name, 13, MUTED);
             }
         }
-        if !view.shapes {
+        if view.shapes {
+            Self::drawer_dock_button(ui, r, dock);
+        } else {
             ui.button(
                 Rect::new(left + 11, y + 73, left + 215, y + 96),
                 "     Basic Shapes",

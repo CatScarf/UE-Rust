@@ -218,11 +218,6 @@ impl SOutputLog {
         None
     }
 
-    /// Place the log drawer above the bottom status strip.
-    pub fn bounds(w: i32, h: i32) -> Rect {
-        Rect::new(4, (h - 36 - (h / 3).clamp(115, 360)).max(0), w - 4, h - 36)
-    }
-
     /// Paint clipped, timestamped output with the newest line at the bottom.
     pub fn paint<A: Copy>(
         &self,
@@ -235,9 +230,10 @@ impl SOutputLog {
         let saved = ui.draw.clip;
         ui.draw.set_clip(r);
         ui.hit(r, focus);
-        ui.draw.fill(r, slate::RECESSED);
+        ui.draw.rounded(r, slate::RECESSED, 5);
         let (x, y, right) = (r.min.x, r.min.y, r.max.x);
-        ui.draw.fill(Rect::new(x, y, right, y + 28), slate::PANEL);
+        ui.draw
+            .rounded(Rect::new(x, y, right, y + 28), slate::PANEL, 5);
         ui.draw.text(
             x + 13,
             y + 19,

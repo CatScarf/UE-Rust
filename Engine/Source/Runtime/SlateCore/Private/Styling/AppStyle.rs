@@ -12,6 +12,27 @@ impl FAppStyle {
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[
             (
+                "StatusBar.DrawerShadow",
+                "Slate/Starship/StatusBar/drawer-shadow-bottom.png",
+                64,
+            ),
+            (
+                "Icons.CircleArrowLeft",
+                "Slate/Starship/Common/circle-arrow-left.svg",
+                16,
+            ),
+            (
+                "Icons.CircleArrowRight",
+                "Slate/Starship/Common/circle-arrow-right.svg",
+                16,
+            ),
+            (
+                "ContentBrowser.AssetTreeFolderOpen",
+                "Slate/Starship/Common/folder-open.svg",
+                16,
+            ),
+            ("Icons.Layout", "Slate/Starship/Common/Layout.svg", 16),
+            (
                 "ErrorReporting.Box",
                 "Slate/Common/TextBlockHighlightShape.png",
                 8,
@@ -529,7 +550,7 @@ impl FAppStyle {
             ),
             (
                 "ContentBrowser.AssetTreeFolderClosed",
-                "Editor/Slate/Starship/ContentBrowser/folder.svg",
+                "Slate/Starship/Common/folder-closed.svg",
                 16,
             ),
             ("Icons.Plus", "Slate/Starship/Common/plus.svg", 16),
@@ -718,7 +739,11 @@ impl FAppStyle {
             brush.tint = [r, g, b, 255];
         }
         if key == "ErrorReporting.Box" {
-            brush.box_margin = 3;
+            brush.box_margin = [3; 4];
+        }
+        if key == "StatusBar.DrawerShadow" {
+            brush.box_margin = [10, 20, 10, 0];
+            brush.tint = [0, 0, 0, 255];
         }
         if key == "Icons.SaveableBadge" {
             // Convert the linear Starship file badge tint to sRGB and straight alpha.

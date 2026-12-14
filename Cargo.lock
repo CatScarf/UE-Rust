@@ -744,6 +744,7 @@ dependencies = [
  "output-log",
  "slate",
  "slate-core",
+ "tool-widgets",
 ]
 
 [[package]]

@@ -111,6 +111,10 @@ pub enum Action {
     DetailCategory(EDetailCategory),
     PreserveScaleRatio,
     Drawer,
+    ContentDrawer,
+    DrawerSurface,
+    ResizeDrawer,
+    DockInLayout,
     ResetView,
     Grid,
     GameView,
@@ -203,6 +207,16 @@ struct EditingSession {
     scroll: scene_outliner::FOutlinerScroll,
 }
 
+#[derive(Default, Clone)]
+struct FContentBrowserState {
+    page: usize,
+    synced_asset: Option<usize>,
+    shapes: bool,
+    paths: content_browser::SPathView,
+    filtered: Vec<usize>,
+    search: slate::SSearchBox,
+}
+
 pub struct SLevelEditor {
     sprites: Vec<ue_engine::billboard::UBillboardComponent>,
     label_share: f32,
@@ -268,12 +282,8 @@ pub struct SLevelEditor {
     default_surface: Option<String>,
     registry: asset_registry::FAssetRegistry,
     asset: Option<usize>,
-    page: usize,
-    synced_asset: Option<usize>,
-    shapes: bool,
-    paths: content_browser::SPathView,
-    filtered: Vec<usize>,
-    search: slate::SSearchBox,
+    browser: FContentBrowserState,
+    other_browser: Option<FContentBrowserState>,
     detail_search: slate::SSearchBox,
     filtered_expansion: property_editor::FDetailExpansion,
     actor_search: scene_outliner::SFilterSearchBox,
@@ -351,12 +361,11 @@ impl SLevelEditor {
             default_surface: None,
             registry: Default::default(),
             asset: None,
-            page: 0,
-            synced_asset: None,
-            shapes: true,
-            paths: Default::default(),
-            filtered: Vec::new(),
-            search: Default::default(),
+            browser: FContentBrowserState {
+                shapes: true,
+                ..Default::default()
+            },
+            other_browser: None,
             detail_search: Default::default(),
             filtered_expansion: Default::default(),
             actor_search: Default::default(),
@@ -553,11 +562,13 @@ impl SLevelEditor {
         self.layout.use_project_frame();
         self.mounts = None;
         self.default_surface = None;
-        self.paths = content_browser::SPathView::new(&registry.assets);
+        self.status_bar.content_open = false;
+        self.other_browser = None;
+        self.browser.paths = content_browser::SPathView::new(&registry.assets);
         self.registry = registry;
-        self.search = Default::default();
+        self.browser.search = Default::default();
         self.refilter();
-        self.shapes = false;
+        self.browser.shapes = false;
         self.asset = self
             .registry
             .assets
@@ -703,7 +714,7 @@ impl SLevelEditor {
     /// Resume the original level and camera after inspecting partition bounds.
     fn restore(&mut self) {
         if let Some(state) = self.session.take() {
-            self.synced_asset = None;
+            self.browser.synced_asset = None;
             self.locked_details.clear();
             self.world = state.world;
             self.transactions = state.transactions;
@@ -1161,12 +1172,12 @@ impl SLevelEditor {
 
     /// Rebuild the result list only when the registry or query changes.
     fn refilter(&mut self) {
-        self.synced_asset = None;
-        self.page = 0;
-        self.filtered = content_browser::FAssetView::filter(
+        self.browser.synced_asset = None;
+        self.browser.page = 0;
+        self.browser.filtered = content_browser::FAssetView::filter(
             self.assets(),
-            self.search.text(),
-            self.paths.prefix(),
+            self.browser.search.text(),
+            self.browser.paths.prefix(),
         );
     }
 
@@ -1183,16 +1194,90 @@ impl SLevelEditor {
             .iter()
             .position(|a| a.package_name == package && a.class == "World")
             .ok_or_else(|| format!("Level {package} is missing from the asset registry"))?;
-        self.paths
+        self.browser
+            .paths
             .sync_to_package(package)
             .map_err(|e| format!("Sync level folder: {e}"))?;
-        self.search.clear();
-        self.shapes = false;
+        self.browser.search.clear();
+        self.browser.shapes = false;
         self.refilter();
-        self.synced_asset = Some(i);
+        self.browser.synced_asset = Some(i);
         self.layout.tabs.show(Panel::Content, true);
         self.layout_dirty = true;
         Ok(())
+    }
+
+    /// Exchange the active browser without modifying the stored docking layout.
+    fn set_content_drawer(&mut self, open: bool) {
+        if open == self.status_bar.content_open {
+            return;
+        }
+        self.browser.search.commit();
+        self.browser.paths.search.commit();
+        let other = self
+            .other_browser
+            .get_or_insert_with(|| self.browser.clone());
+        std::mem::swap(&mut self.browser, other);
+        self.status_bar.content_open = open;
+        if open {
+            self.status_bar.log.open = false;
+            self.status_bar.content_drawer.summon(Instant::now());
+            self.browser.search.focused = !self.browser.shapes;
+            if self.browser.search.focused {
+                self.browser.search.select_all();
+            }
+        } else {
+            self.status_bar.content_drawer.end_resize(false);
+        }
+    }
+
+    /// Keep clicks inside the overlay out of the viewport and dismiss it on outside focus.
+    pub fn drawer_pointer(&mut self, window: Rect, point: Point, action: Option<Action>) -> bool {
+        if self.menu.is_some() {
+            return false;
+        }
+        let Some(overlay) = self.status_bar.overlay(window, self.layout.maximized) else {
+            return false;
+        };
+        if (overlay.content.contains(point) || overlay.handle.contains(point))
+            && point.y
+                < status_bar::SStatusBar::content_area(window, self.layout.maximized)
+                    .max
+                    .y
+        {
+            return true;
+        }
+        if !matches!(
+            action,
+            Some(
+                Action::ContentDrawer
+                    | Action::OutputLog
+                    | Action::Console
+                    | Action::ClearCommand
+                    | Action::CompleteCommand(_)
+            )
+        ) {
+            self.dismiss_drawers();
+        }
+        false
+    }
+
+    /// Restore the docked browser after the overlay loses focus.
+    pub fn dismiss_drawers(&mut self) {
+        self.set_content_drawer(false);
+        if self.status_bar.log.open {
+            self.status_bar.log.open = false;
+            self.status_bar.log.input.commit();
+            self.status_bar.log.dismiss();
+            self.status_bar.log_drawer.end_resize(false);
+        }
+    }
+
+    /// Keep painting while a drawer is sliding into place.
+    pub fn tick_drawer(&mut self, now: Instant) -> bool {
+        self.status_bar
+            .active_drawer()
+            .is_some_and(|drawer| drawer.tick(now))
     }
 
     /// Route Content Browser wheel events through the active dock geometry.
@@ -1202,8 +1287,12 @@ impl SLevelEditor {
         if self.project.is_none() {
             return;
         }
-        let page = browser.synced_page(&self.filtered, self.synced_asset, self.page);
-        match browser.wheel(p, page, self.filtered.len(), delta) {
+        let page = browser.synced_page(
+            &self.browser.filtered,
+            self.browser.synced_asset,
+            self.browser.page,
+        );
+        match browser.wheel(p, page, self.browser.filtered.len(), delta) {
             BrowserWheel::Tree(action) => self.execute(Action::Path(action)),
             BrowserWheel::Page(n) => self.execute(Action::Page(n)),
         }
@@ -1299,11 +1388,11 @@ impl SLevelEditor {
             self.details_changed();
             return;
         }
-        if self.paths.search.insert(ch) {
-            self.paths.filter_updated();
+        if self.browser.paths.search.insert(ch) {
+            self.browser.paths.filter_updated();
             return;
         }
-        if self.search.insert(ch) {
+        if self.browser.search.insert(ch) {
             self.refilter();
         }
         if self.actor_search.input.insert(ch) {
@@ -1320,8 +1409,8 @@ impl SLevelEditor {
             &mut self.status_bar.log.input,
             &mut self.actor_search.input,
             &mut self.detail_search,
-            &mut self.paths.search,
-            &mut self.search,
+            &mut self.browser.paths.search,
+            &mut self.browser.search,
         ];
         if let Some(field) = fields.into_iter().find(|field| field.focused) {
             if key == 65 {
@@ -1390,12 +1479,12 @@ impl SLevelEditor {
             if edit(&mut self.detail_search) {
                 self.details_changed();
             }
-        } else if self.paths.search.focused {
-            if edit(&mut self.paths.search) {
-                self.paths.filter_updated();
+        } else if self.browser.paths.search.focused {
+            if edit(&mut self.browser.paths.search) {
+                self.browser.paths.filter_updated();
             }
-        } else if self.search.focused {
-            if edit(&mut self.search) {
+        } else if self.browser.search.focused {
+            if edit(&mut self.browser.search) {
                 self.refilter();
             }
         } else {
@@ -1411,8 +1500,8 @@ impl SLevelEditor {
             || self.numeric.input.focused
             || self.actor_search.input.focused
             || self.detail_search.focused
-            || self.paths.search.focused
-            || self.search.focused
+            || self.browser.paths.search.focused
+            || self.browser.search.focused
         {
             return false;
         }
@@ -1427,6 +1516,10 @@ impl SLevelEditor {
 
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
+        if key == 27 && self.status_bar.content_open {
+            self.set_content_drawer(false);
+            return true;
+        }
         if self.name_edit.input.focused {
             match key {
                 13 if self.rename_error().is_some() => {}
@@ -1485,16 +1578,16 @@ impl SLevelEditor {
             }
             return true;
         }
-        if self.paths.search.focused {
-            if self.paths.search.key(key) {
-                self.paths.filter_updated();
+        if self.browser.paths.search.focused {
+            if self.browser.paths.search.key(key) {
+                self.browser.paths.filter_updated();
             }
             return true;
         }
-        if !self.search.focused {
+        if !self.browser.search.focused {
             return key == 113 && self.rename_outliner();
         }
-        if self.search.key(key) {
+        if self.browser.search.key(key) {
             self.refilter();
         }
         true
@@ -1505,8 +1598,8 @@ impl SLevelEditor {
         self.name_edit.selected = false;
         self.finish_rename(true);
         self.commit_number(false);
-        self.search.commit();
-        self.paths.search.commit();
+        self.browser.search.commit();
+        self.browser.paths.search.commit();
         self.detail_search.commit();
         if self.actor_search.input.focused {
             self.actor_search.commit();
@@ -1766,8 +1859,8 @@ impl SLevelEditor {
     pub fn editing(&self, action: Action) -> bool {
         match action {
             Action::Console => self.status_bar.log.input.focused,
-            Action::Search => self.search.focused,
-            Action::Path(content_browser::PathAction::Search) => self.paths.search.focused,
+            Action::Search => self.browser.search.focused,
+            Action::Path(content_browser::PathAction::Search) => self.browser.paths.search.focused,
             Action::OutlinerSearch => self.actor_search.input.focused,
             Action::EditNumber(f, a) | Action::Scrub(f, a) => self
                 .numeric_target
@@ -1791,8 +1884,8 @@ impl SLevelEditor {
                 &mut self.name_edit.input
             }
             Action::Console => &mut self.status_bar.log.input,
-            Action::Search => &mut self.search,
-            Action::Path(content_browser::PathAction::Search) => &mut self.paths.search,
+            Action::Search => &mut self.browser.search,
+            Action::Path(content_browser::PathAction::Search) => &mut self.browser.paths.search,
             Action::OutlinerSearch => &mut self.actor_search.input,
             Action::EditNumber(..) | Action::Scrub(..) if self.editing(action) => {
                 &mut self.numeric.input
@@ -1853,6 +1946,21 @@ impl SLevelEditor {
     pub fn execute(&mut self, action: Action) {
         self.end_axis();
         self.blur();
+        if !matches!(
+            action,
+            Action::ContentDrawer
+                | Action::DockInLayout
+                | Action::DrawerSurface
+                | Action::Search
+                | Action::ClearSearch
+                | Action::Path(_)
+                | Action::Page(_)
+                | Action::Shapes(_)
+                | Action::Menu(6)
+                | Action::ResizeDrawer
+        ) {
+            self.set_content_drawer(false);
+        }
         self.actor_search.open = action == Action::OutlinerHistory && !self.actor_search.open;
         self.menu_pending = None;
         self.show_tooltips = false;
@@ -1973,11 +2081,12 @@ impl SLevelEditor {
                 }
             }
             Action::Search | Action::ClearSearch => {
-                self.search.focused = !self.shapes
+                self.browser.search.focused = !self.browser.shapes
                     && !self.preview
-                    && (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content));
+                    && (self.status_bar.content_open
+                        || (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content)));
                 if action == Action::ClearSearch {
-                    self.search.clear();
+                    self.browser.search.clear();
                     self.refilter();
                 }
             }
@@ -2007,8 +2116,8 @@ impl SLevelEditor {
                 }
             }
             Action::Asset(i) => {
-                if self.synced_asset.is_some() {
-                    self.synced_asset = Some(i);
+                if self.browser.synced_asset.is_some() {
+                    self.browser.synced_asset = Some(i);
                 }
                 if let Err(e) = self.activate(i) {
                     self.error = Some(e);
@@ -2071,21 +2180,23 @@ impl SLevelEditor {
             }
             Action::FrameSelection => self.focus_selection(false),
             Action::Page(i) => {
-                self.synced_asset = None;
-                self.page = i;
+                self.browser.synced_asset = None;
+                self.browser.page = i;
             }
             Action::Shapes(shapes) => {
                 if shapes {
                     self.restore();
                 } else {
-                    self.paths.apply(content_browser::PathAction::Visit(0));
+                    self.browser
+                        .paths
+                        .apply(content_browser::PathAction::Visit(0));
                     self.refilter();
                 }
-                self.shapes = shapes;
+                self.browser.shapes = shapes;
             }
             Action::Path(cmd) => {
-                if self.paths.apply(cmd) {
-                    self.shapes = false;
+                if self.browser.paths.apply(cmd) {
+                    self.browser.shapes = false;
                     self.refilter();
                 }
             }
@@ -2130,6 +2241,20 @@ impl SLevelEditor {
                 }
             }
             Action::Resize(_) | Action::ResizeColumn(_) => {}
+            Action::ContentDrawer => {
+                if !self.preview && !self.home.active && !self.immersive() {
+                    self.set_content_drawer(!self.status_bar.content_open);
+                }
+            }
+            Action::DockInLayout => {
+                if self.status_bar.content_open {
+                    self.other_browser = Some(self.browser.clone());
+                    self.set_content_drawer(false);
+                    self.layout.tabs.show(Panel::Content, true);
+                    self.layout_dirty = true;
+                }
+            }
+            Action::DrawerSurface | Action::ResizeDrawer => {}
             Action::Drawer => {
                 let active = (0..3).any(|i| self.layout.tabs.active(i) == Some(Panel::Content));
                 self.layout.tabs.show(Panel::Content, !active);
@@ -3264,6 +3389,38 @@ impl SLevelEditor {
         }
     }
 
+    /// Share the asset grid and folder tree between the permanent tab and the floating drawer.
+    fn paint_browser(&self, ui: &mut Canvas, r: Rect, state: &FContentBrowserState, drawer: bool) {
+        let browser = content_browser::SContentBrowser { bounds: r };
+        if state.shapes {
+            browser.paint(ui, Action::Spawn, Action::Menu(6));
+        }
+        if let Some(project) = &self.project {
+            let data = content_browser::FAssetView {
+                paths: &state.paths,
+                project,
+                search: &state.search,
+                filtered: &state.filtered,
+                assets: self.assets(),
+                selected: state.synced_asset.or(self.asset),
+                page: browser.synced_page(&state.filtered, state.synced_asset, state.page),
+                shapes: state.shapes,
+            };
+            browser.project(
+                ui,
+                data,
+                content_browser::BrowserCommands {
+                    select: Action::Asset,
+                    page: Action::Page,
+                    shapes: Action::Shapes,
+                    search: [Action::Search, Action::ClearSearch],
+                    navigate: Action::Path,
+                    dock: drawer.then_some(Action::DockInLayout),
+                },
+            );
+        }
+    }
+
     /// Arrange docks, viewport and overlays from the current physical size.
     pub fn paint(&self, width: i32, height: i32, pointer: Point) -> Canvas {
         self.paint_scaled(
@@ -3390,38 +3547,35 @@ impl SLevelEditor {
                     Action::Toggle,
                 ),
                 Some(Panel::Content) => {
-                    let browser = content_browser::SContentBrowser { bounds: r };
-                    if self.shapes {
-                        browser.paint(&mut ui, Action::Spawn, Action::Menu(6));
-                    }
-                    if let Some(project) = &self.project {
-                        let data = content_browser::FAssetView {
-                            paths: &self.paths,
-                            project,
-                            search: &self.search,
-                            filtered: &self.filtered,
-                            assets: self.assets(),
-                            selected: self.synced_asset.or(self.asset),
-                            page: browser.synced_page(&self.filtered, self.synced_asset, self.page),
-                            shapes: self.shapes,
-                        };
-                        browser.project(
-                            &mut ui,
-                            data,
-                            content_browser::BrowserCommands {
-                                select: Action::Asset,
-                                page: Action::Page,
-                                shapes: Action::Shapes,
-                                search: [Action::Search, Action::ClearSearch],
-                                navigate: Action::Path,
-                            },
-                        );
-                    }
+                    let state = if self.status_bar.content_open {
+                        self.other_browser.as_ref().unwrap_or(&self.browser)
+                    } else {
+                        &self.browser
+                    };
+                    self.paint_browser(&mut ui, r, state, false);
                 }
                 None => {}
             }
         }
         self.layout.paint(&mut ui, &g);
+        if self.status_bar.content_open
+            && let Some(overlay) = self
+                .status_bar
+                .overlay(ui.draw.bounds, self.layout.maximized)
+        {
+            overlay.paint(
+                &mut ui,
+                Action::ResizeDrawer,
+                self.status_bar.content_drawer.resizing(),
+            );
+            let mut content = overlay.content;
+            content.clip(status_bar::SStatusBar::content_area(
+                ui.draw.bounds,
+                self.layout.maximized,
+            ));
+            ui.hit(content, Action::DrawerSurface);
+            self.paint_browser(&mut ui, content, &self.browser, true);
+        }
         self.status(&mut ui);
         if let Some(field) = ui.anchor(Action::Console) {
             self.status_bar.log.paint_suggestions(
@@ -3528,12 +3682,22 @@ impl SLevelEditor {
         if self.menu.is_some() {
             return true;
         }
-        if !self.status_bar.log.open
-            || !status_bar::SOutputLog::bounds(bounds.width(), bounds.height()).contains(p)
+        let Some(overlay) = self.status_bar.overlay(bounds, self.layout.maximized) else {
+            return false;
+        };
+        if !overlay.content.contains(p)
+            || p.y
+                >= status_bar::SStatusBar::content_area(bounds, self.layout.maximized)
+                    .max
+                    .y
         {
             return false;
         }
-        self.status_bar.log.scroll(rows);
+        if self.status_bar.content_open {
+            self.scroll_content(overlay.content, p, rows.signum());
+        } else {
+            self.status_bar.log.scroll(rows);
+        }
         true
     }
 

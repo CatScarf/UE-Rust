@@ -99,6 +99,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
             FGlobalShader::simple_element_hit_proxy(),
             FGlobalShader::simple_element_color_mask(),
             FGlobalShader::simple_element_masked(),
+            FGlobalShader::particle_depth_fade(),
         ] {
             native::compile(root, mount, &dxc, &compiler_key, &shader)
                 .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;

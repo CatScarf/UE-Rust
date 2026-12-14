@@ -36,12 +36,30 @@ impl FSimpleElementBuffers {
         wrap: bool,
         count: u32,
     ) -> Result<ID3D12RootSignature, String> {
+        Self::element_signature(device, pixel_constants, wrap, count, false)
+            .map_err(|e| format!("Texture table: {e}"))
+    }
+
+    /// Expose material texture, scene depth and two per-section fade constants.
+    pub(super) fn particle_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
+        Self::element_signature(device, true, true, 2, true)
+            .map_err(|e| format!("Particle signature: {e}"))
+    }
+
+    /// Select a root constant block for scalar parameters or a full material buffer.
+    fn element_signature(
+        device: &ID3D12Device,
+        pixel_constants: bool,
+        wrap: bool,
+        count: u32,
+        fade: bool,
+    ) -> Result<ID3D12RootSignature, String> {
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
             NumDescriptors: count,
             ..Default::default()
         };
-        let params = [
+        let mut params = [
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
@@ -83,6 +101,19 @@ impl FSimpleElementBuffers {
                 },
             },
         ];
+        if fade {
+            params[3] = D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Constants: D3D12_ROOT_CONSTANTS {
+                        ShaderRegister: 1,
+                        RegisterSpace: 0,
+                        Num32BitValues: 2,
+                    },
+                },
+            };
+        }
         let address = if wrap {
             D3D12_TEXTURE_ADDRESS_MODE_WRAP
         } else {
@@ -185,19 +216,37 @@ impl FSimpleElementBuffers {
         next: &rhi::FRHIMeshPreview,
         scratch: &mut Vec<u8>,
     ) -> Result<(), String> {
-        let count = next.vertices.len();
-        let indices = next.indices.len();
+        self.stream(
+            &next.vertices,
+            &next.indices,
+            !std::sync::Arc::ptr_eq(&old.vertices, &next.vertices),
+            !std::sync::Arc::ptr_eq(&old.indices, &next.indices),
+            scratch,
+        )
+        .map_err(|e| format!("Pose upload: {e}"))
+    }
+
+    /// Update independent vertex and index ranges of a previously validated allocation.
+    pub(super) fn stream(
+        &mut self,
+        points: &[rhi::FSimpleElementVertex],
+        triangles: &[u32],
+        positions_changed: bool,
+        changed: bool,
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let count = points.len();
+        let indices = triangles.len();
         if count == 0 || indices == 0 || !self.fits(count, indices) {
             return Err("Invalid dynamic mesh span".into());
         }
-        let changed = !std::sync::Arc::ptr_eq(&old.indices, &next.indices);
-        if (changed || count < old.vertices.len())
-            && next.indices.iter().any(|&i| i as usize >= count)
+        if (changed || count < (self.vertex_size / Self::STRIDE) as usize)
+            && triangles.iter().any(|&i| i as usize >= count)
         {
             return Err("Dynamic index outside posed mesh".into());
         }
-        if !std::sync::Arc::ptr_eq(&old.vertices, &next.vertices) {
-            Self::encode(&next.vertices, scratch);
+        if positions_changed {
+            Self::encode(points, scratch);
             FD3D12DynamicRHI::upload(
                 &self.vertices,
                 scratch,
@@ -208,7 +257,7 @@ impl FSimpleElementBuffers {
         if changed {
             scratch.clear();
             scratch.reserve(indices * 4);
-            for index in next.indices.iter() {
+            for index in triangles.iter() {
                 scratch.extend_from_slice(&index.to_le_bytes())
             }
             FD3D12DynamicRHI::upload(

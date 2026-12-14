@@ -214,6 +214,23 @@ fn fingerprint(
     Ok(key)
 }
 
+/// Link the translated depth expression to the mounted SimpleElement color permutation.
+fn particle_depth_fade(module: &mut Vec<u8>) {
+    module.extend_from_slice(br#"
+Texture2D<float> ParticleSceneDepth : register(t1);
+cbuffer ParticleDepthParameters : register(b1) {float NearDistance; float InverseFadeDistance;};
+float4 ParticleDepthFadePS(float2 uv:TEXCOORD0,float4 tint:TEXCOORD1,float4 key:TEXCOORD2,float4 pixel:SV_Position):SV_Target0
+{
+    float4 result;
+    GammaMaskedMain(uv,tint,key,result);
+    float opaque=ParticleSceneDepth.Load(int3(pixel.xy,0));
+    float separation=NearDistance*(rcp(max(opaque,1e-20))-rcp(max(pixel.z,1e-20)));
+    result.a*=saturate(separation*InverseFadeDistance);
+    return result;
+}
+"#);
+}
+
 /// Compile a mounted global permutation and cache its actual DXC dependencies.
 pub(super) fn compile(
     root: &Path,
@@ -257,6 +274,9 @@ pub(super) fn compile(
                 fs::read_to_string(&path).map_err(|e| format!("Shader {}: {e}", path.display()))
             })
             .map_err(|e| format!("Masked element dependencies: {e}"))?;
+            if shader.entry == FGlobalShader::particle_depth_fade().entry {
+                particle_depth_fade(&mut linked);
+            }
             linked.as_slice()
         }
         "ps_6_0"

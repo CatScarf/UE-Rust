@@ -123,6 +123,7 @@ pub(super) enum FExpression {
     Lerp(usize, usize, usize),
     Dot(usize, usize),
     Normalize(usize),
+    Sphere(usize, usize, usize),
     Power(usize, usize),
     Clamp(usize, usize, usize),
     Sample {
@@ -156,6 +157,7 @@ impl FExpression {
             9 if a < cursor => Self::Saturate(a),
             28 if a < cursor && b < cursor => Self::Dot(a, b),
             32 if a < cursor => Self::Normalize(a),
+            34 if a < cursor && b < cursor && c < cursor => Self::Sphere(a, b, c),
             33 if a < cursor && b < cursor => Self::Power(a, b),
             27 if a < cursor && b < cursor && c < cursor => Self::Clamp(a, b, c),
             10 if a < cursor && b < cursor && c < cursor => Self::Lerp(a, b, c),
@@ -195,6 +197,12 @@ impl FExpression {
             Self::Normalize(a) => {
                 let length = dot(r[a], r[a]).sqrt().max(f32::MIN_POSITIVE);
                 r[a].map(|v| v / length)
+            }
+            Self::Sphere(offset, radius, hardness) => {
+                let [x, y, _] = r[offset];
+                let distance = (x * x + y * y).sqrt() / r[radius][0].max(1e-5);
+                let softness = (1. - r[hardness][0]).max(1e-5);
+                [((1. - distance) / softness).clamp(0., 1.); 3]
             }
             Self::Power(a, b) => std::array::from_fn(|i| r[a][i].max(0.).powf(r[b][i])),
             Self::Clamp(a, b, t) => std::array::from_fn(|i| r[a][i].max(r[b][i]).min(r[t][i])),
@@ -237,6 +245,14 @@ impl FMaterialVertexColors {
             output: program.color,
             first_person: Default::default(),
         })
+    }
+
+    /// Evaluate one unclamped uniform expression without allocating per-texel scratch.
+    pub(super) fn texel(&self, uv: [f32; 2], registers: &mut [Color; 64]) -> Color {
+        for (i, op) in self.code.iter().enumerate() {
+            registers[i] = op.evaluate(&registers[..i], &self.images, uv)
+        }
+        registers[self.output]
     }
 
     /// Return the live package bindings in compiler order for material inspection.
@@ -410,11 +426,7 @@ impl FMaterialVertexColors {
             if !uv.iter().all(|v| v.is_finite()) {
                 return Err(format!("Invalid vertex UV {uv:?}"));
             }
-            for (i, op) in self.code.iter().enumerate() {
-                let value = op.evaluate(&registers[..i], &self.images, uv);
-                registers[i] = value;
-            }
-            let color = registers[self.output];
+            let color = self.texel(uv, &mut registers);
             if !color.iter().all(|v| v.is_finite()) {
                 return Err(format!("Nonfinite base color at {uv:?}"));
             }

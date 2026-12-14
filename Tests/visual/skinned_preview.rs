@@ -27,8 +27,11 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
         v.position[2] = 0.95;
     }
     let depth = rhi::FRHIMeshDepth {
-        vertices: blockers.into(),
-        indices: indices[..6].into(),
+        stationary: Some(rhi::FRHIDepthStream {
+            vertices: blockers.into(),
+            indices: indices[..6].into(),
+        }),
+        moving: None,
         transform: std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1. } else { 0. })),
     };
     let sections: std::sync::Arc<[_]> = [73u8, 153, 219]
@@ -138,6 +141,96 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
                 }
             }
         }
+    }
+    particle_depth(&mut renderer, &mut slate, &world).map_err(|e| format!("Soft particles: {e}"))
+}
+
+/// Verify linear depth separation on opaque, intersecting and unobstructed backbuffer samples.
+fn particle_depth(
+    renderer: &mut renderer::FSceneRenderer,
+    slate: &mut slate_rhi_renderer::FSlateRHIRenderer,
+    world: &ue_engine::UWorld,
+) -> Result<(), String> {
+    let quad = |z: f32| {
+        [[-z, -z], [-z, z], [z, -z], [z, z]].map(|[x, y]| FSimpleElementVertex {
+            position: [x, y, z],
+            uv: [0.5; 2],
+            color: [255; 4],
+            id: [0; 4],
+        })
+    };
+    let projection = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 0., 1.],
+        [0., 0., 1., 0.],
+    ];
+    let texture = std::sync::Arc::new(rhi::FRHIMeshTexture {
+        extent: [1, 1],
+        levels: vec![vec![255; 4]],
+    });
+    let indices: std::sync::Arc<[u32]> = [0, 1, 2, 1, 3, 2].into();
+    let mut samples = Vec::new();
+    for (depth, translucent) in [
+        (3., false),
+        (4., false),
+        (5., false),
+        (6., false),
+        (5., true),
+    ] {
+        let section = rhi::FRHIMeshSection {
+            first: 0,
+            count: 6,
+            texture: Some(texture.clone()),
+            blend: rhi::ERHIMeshBlend::DepthFade {
+                distance: 2.,
+                translucent,
+            },
+        };
+        let request = FRHIMeshPreview {
+            sections: [section].into(),
+            scene_depth: Some(rhi::FRHIMeshDepth {
+                stationary: None,
+                moving: Some(rhi::FRHIDepthStream {
+                    vertices: quad(depth).into(),
+                    indices: indices.clone(),
+                }),
+                transform: projection,
+            }),
+            rect: [0, 0, 32, 24],
+            regions: Vec::new(),
+            vertices: quad(4.).into(),
+            indices: indices.clone(),
+            transform: projection,
+        };
+        let mut list = FSlateWindowElementList::new(32, 24);
+        list.fill(list.bounds, 0x202020);
+        slate
+            .stage_mesh(&list, renderer.backend.as_mut(), Some(request))
+            .map_err(|e| format!("Stage particles: {e}"))?;
+        let ui = slate
+            .draw_window(list)
+            .map_err(|e| format!("Particle background: {e}"))?;
+        let pixels = renderer
+            .render_timed(
+                &[],
+                world,
+                (32, 24),
+                ui,
+                true,
+                &mut renderer::FRenderTimings::default(),
+            )
+            .map_err(|e| format!("Particle pass {depth}: {e}"))?
+            .ok_or("Missing particle frame")?;
+        samples.push(pixels[(12 * 32 + 16) * 4]);
+    }
+    eprintln!("Particle fade samples {samples:?}");
+    if samples
+        .iter()
+        .zip([32, 32, 160, 255, 144])
+        .any(|(a, b)| a.abs_diff(b) > 1)
+    {
+        return Err(format!("Depth fade response {samples:?}"));
     }
     Ok(())
 }

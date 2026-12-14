@@ -97,9 +97,18 @@ fn wire_color(mobility: EComponentMobility, selected: bool) -> [u8; 4] {
 
 /// Build one camera-independent indexed stream per visible wireframe pane.
 pub(super) fn collect(view: &FSceneView, world: &UWorld) -> Result<FHitProxyMesh, String> {
+    collect_primitives(view, world, |_| true).map_err(|e| format!("Collect wireframe: {e}"))
+}
+
+/// Index the requested subset without rebuilding positions for unrelated scene primitives.
+pub(super) fn collect_primitives(
+    view: &FSceneView,
+    world: &UWorld,
+    include: impl Fn(usize) -> bool,
+) -> Result<FHitProxyMesh, String> {
     let mut mesh = FHitProxyMesh::default();
     for (i, actor) in world.actors.iter().enumerate() {
-        if !actor.visible || view.hidden(world, i) {
+        if !include(i) || !actor.visible || view.hidden(world, i) {
             continue;
         }
         let bounds;

@@ -185,6 +185,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Select the material permutation that reads opaque depth for soft particles.
+    pub fn particle_depth_fade() -> Self {
+        Self {
+            entry: "ParticleDepthFadePS",
+            ..Self::simple_element_masked()
+        }
+    }
+
     /// Copy bounded two-dimensional regions between typed SRV and UAV textures.
     pub fn copy_texture_2d() -> Self {
         Self {

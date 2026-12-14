@@ -1,5 +1,5 @@
 use crate::FNiagaraRendererSprites;
-use rhi::{ERHIMeshBlend, FRHIMeshBatch, FRHIMeshSection, FSimpleElementVertex};
+use rhi::{FRHIMeshBatch, FRHIMeshSection, FSimpleElementVertex};
 use std::{collections::BTreeMap, path::Path};
 use ue_engine::FSceneView;
 
@@ -110,7 +110,7 @@ impl FNiagaraRendererSprites {
             if frame.indices.len() == start {
                 continue;
             }
-            let texture = self
+            let (texture, blend) = self
                 .resource(content, material, extent)
                 .map_err(|e| format!("Ribbon material {material}: {e}"))?;
             frame.sections.push(FRHIMeshSection {
@@ -118,7 +118,7 @@ impl FNiagaraRendererSprites {
                 count: u32::try_from(frame.indices.len() - start)
                     .map_err(|e| format!("Ribbon indices: {e}"))?,
                 texture: Some(texture),
-                blend: ERHIMeshBlend::Additive,
+                blend,
             });
         }
         Ok(())

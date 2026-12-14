@@ -235,6 +235,7 @@ impl FD3D12DynamicRHI {
                     &stages[0],
                     pixel,
                     shaders.masked.as_deref(),
+                    shaders.particle_fade.as_deref(),
                 )
             })
             .transpose()

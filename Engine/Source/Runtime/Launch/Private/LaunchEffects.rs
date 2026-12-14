@@ -114,7 +114,43 @@ impl FNiagaraWorldManager {
             ));
         }
         self.collect(delta)
-            .map_err(|e| format!("Level simulation: {e}"))
+            .map_err(|e| format!("Level simulation: {e}"))?;
+        for batch in level.sprite_batches() {
+            if batch.particles.is_empty() {
+                continue;
+            }
+            if batch.ribbon {
+                let trail = batch
+                    .particles
+                    .iter()
+                    .rev()
+                    .map(|p| niagara::FRibbonPoint {
+                        position: p.position,
+                        width: p.size[0],
+                        color: p.color,
+                        time: p.age,
+                    })
+                    .collect();
+                self.ribbons
+                    .entry(batch.material.clone())
+                    .or_default()
+                    .push(trail);
+            } else {
+                let stream = self.sprites.entry(batch.material.clone()).or_default();
+                stream.extend(batch.particles.iter().map(|p| niagara::FParticle {
+                    id: p.id,
+                    position: p.position,
+                    velocity: p.velocity,
+                    age: p.age,
+                    lifetime: p.lifetime,
+                    color: p.color,
+                    size: p.size,
+                    rotation: p.rotation,
+                    velocity_aligned: batch.velocity_aligned,
+                }));
+            }
+        }
+        Ok(())
     }
 
     /// Publish shared renderer streams only after simulation and event delivery.

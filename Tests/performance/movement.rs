@@ -31,6 +31,7 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let mut walking = false;
     let mut previous = None;
     let mut changed = false;
+    let mut stationary = None;
     let template = project.file_stem().is_some_and(|s| s == "TP_FirstPersonBP");
     if template {
         let manager = player.camera_manager();
@@ -95,6 +96,19 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
                     .any(|v| !v.position.iter().all(|p| p.is_finite()))
             {
                 return Err(format!("Invalid owner geometry at {i}"));
+            }
+            if let Some(fixed) = draw
+                .scene_depth
+                .as_ref()
+                .and_then(|depth| depth.stationary.as_ref())
+            {
+                if stationary
+                    .as_ref()
+                    .is_some_and(|previous| !std::sync::Arc::ptr_eq(previous, &fixed.vertices))
+                {
+                    return Err("Camera motion rebuilt the stationary depth stream".into());
+                }
+                stationary = Some(fixed.vertices.clone());
             }
             eprintln!(
                 "Movement owner vertices={} triangles={} frame={i} prepare={:?}",
@@ -203,11 +217,9 @@ fn material(project: &std::path::Path) -> Result<(), String> {
         .ok_or("No template directory")?
         .join("Content");
     let path = "/Game/Characters/Mannequins/Materials/Manny/MI_Manny_02_New";
-    let resolve = |package: &str| -> Result<Option<std::path::PathBuf>, String> {
-        Ok(package
-            .strip_prefix("/Game/")
-            .map(|name| content.join(name).with_extension("uasset")))
-    };
+    let mounts = ue_core::paths::FContentMounts::read(&content)
+        .map_err(|e| format!("Template mounts: {e}"))?;
+    let resolve = |package: &str| mounts.resolve(package);
     let file = resolve(path)
         .map_err(|e| format!("Template material: {e}"))?
         .ok_or("No game mount")?;

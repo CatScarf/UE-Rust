@@ -60,12 +60,15 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
         }
         eprintln!("Spline component={id} triangles={}", faces.len());
     }
-    animate(content, world).map_err(|e| format!("Animated spline: {e}"))?;
-    trace(content, world).map_err(|e| format!("Spline effects: {e}"))
+    let (view, effects) = trace(content, world).map_err(|e| format!("Spline effects: {e}"))?;
+    animate(content, world, &view, &effects).map_err(|e| format!("Animated spline: {e}"))
 }
 
 /// Check the moving Cascade origin, fractional emission, ribbon history and light lifetime.
-fn trace(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> {
+fn trace(
+    content: &std::path::Path,
+    world: &mut UWorld,
+) -> Result<(ue_engine::FSceneView, ue_launch::FNiagaraWorldManager), String> {
     let bytes = std::fs::read(content.join("Maps/Blueprint/Blueprint_Splines.umap"))
         .map_err(|e| format!("Read trail package: {e}"))?;
     let partition = world.partition.as_ref().ok_or("Missing trail world")?;
@@ -104,6 +107,53 @@ fn trace(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> {
             world.sprite_lights.len()
         ));
     }
+    let mut effects = ue_launch::FNiagaraWorldManager::default();
+    effects
+        .tick_level(content, &level, 0.)
+        .map_err(|e| format!("Publish trail particles: {e}"))?;
+    let origin = trail.particles[0].position;
+    let mut view =
+        ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 640, 360), 0., 0.3, 1.);
+    view.origin = std::array::from_fn(|i| origin[i] - view.forward[i] * 500.);
+    let mut renderer = niagara::FNiagaraRendererSprites::default();
+    let mut frame = rhi::FRHIMeshBatch::default();
+    renderer
+        .append(content, &view, &effects.sprites, &mut frame)
+        .map_err(|e| format!("Draw trail sprites: {e}"))?;
+    let first = frame.indices.len();
+    renderer
+        .append_ribbons(content, &view, &effects.ribbons, &mut frame)
+        .map_err(|e| format!("Draw spline ribbon: {e}"))?;
+    let sections: Vec<_> = frame.sections.iter().map(|s| (s.blend, s.count)).collect();
+    let fades: Vec<_> = sections
+        .iter()
+        .filter_map(|(blend, _)| match blend {
+            rhi::ERHIMeshBlend::DepthFade {
+                distance,
+                translucent: false,
+            } => Some(*distance),
+            _ => None,
+        })
+        .collect();
+    if fades != [300.]
+        || frame.indices.len() != first + 150
+        || sections.len() != 4
+        || sections
+            .iter()
+            .filter(|s| s.0 == rhi::ERHIMeshBlend::Translucent)
+            .count()
+            != 1
+        || frame.sections.iter().any(|s| {
+            s.texture.as_ref().is_none_or(|t| {
+                t.levels
+                    .first()
+                    .is_none_or(|pixels| pixels.as_chunks::<4>().0.iter().all(|v| v[3] == 0))
+            })
+        })
+    {
+        return Err(format!("Invalid spline draw sections {sections:?}"));
+    }
+    eprintln!("Spline particle sections {sections:?}");
     eprintln!(
         "Spline Cascade particles={lengths:?} lights={}",
         world.sprite_lights.len()
@@ -117,7 +167,7 @@ fn trace(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> {
     if !world.sprite_lights.is_empty() {
         return Err("Stale particle lights".into());
     }
-    Ok(())
+    Ok((view, effects))
 }
 
 /// Read an independent copy of the moving vine's triangle stream.
@@ -136,7 +186,12 @@ fn vine(world: &UWorld) -> Result<Vec<ue_engine::mesh::Triangle>, String> {
 }
 
 /// Execute the authored growth track and check that EndPlay restores the original pose.
-fn animate(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> {
+fn animate(
+    content: &std::path::Path,
+    world: &mut UWorld,
+    view: &ue_engine::FSceneView,
+    effects: &ue_launch::FNiagaraWorldManager,
+) -> Result<(), String> {
     let bytes = std::fs::read(content.join("Maps/Blueprint/Blueprint_Splines.umap"))
         .map_err(|e| format!("Read spline package: {e}"))?;
     let partition = world.partition.as_ref().ok_or("Missing spline partition")?;
@@ -153,6 +208,9 @@ fn animate(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
     let saved = vine(world).map_err(|e| format!("Saved geometry: {e}"))?;
     let mut previous = saved.clone();
     let mut changed = 0;
+    let mut proxy = renderer::FSkeletalMeshSceneProxy::default();
+    let mut sprites = niagara::FNiagaraRendererSprites::default();
+    let mut original = None::<rhi::FRHIMeshDepth>;
     for i in 1..=16 {
         level
             .tick(0.5)
@@ -162,7 +220,42 @@ fn animate(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
             .map_err(|e| format!("Vine mesh {i}: {e}"))?;
         let next = vine(world).map_err(|e| format!("Read frame {i}: {e}"))?;
         if next != previous {
-            changed += 1
+            changed += 1;
+            if changed <= 2 {
+                let scene = proxy
+                    .draw_dynamic(None, world, view, 10., |frame| {
+                        sprites
+                            .append(content, view, &effects.sprites, frame)
+                            .map_err(|e| format!("Trail sprites: {e}"))?;
+                        sprites
+                            .append_ribbons(content, view, &effects.ribbons, frame)
+                            .map_err(|e| format!("Trail ribbons: {e}"))
+                    })
+                    .map_err(|e| format!("Particle occlusion: {e}"))?
+                    .and_then(|d| d.scene_depth)
+                    .ok_or("Missing particle depth")?;
+                if let Some(old) = &original {
+                    let same = |a: &Option<rhi::FRHIDepthStream>,
+                                b: &Option<rhi::FRHIDepthStream>| {
+                        a.as_ref()
+                            .zip(b.as_ref())
+                            .is_some_and(|(a, b)| std::sync::Arc::ptr_eq(&a.vertices, &b.vertices))
+                    };
+                    if !same(&scene.stationary, &old.stationary)
+                        || same(&scene.moving, &old.moving)
+                        || scene.moving.is_none()
+                        || old.moving.is_none()
+                    {
+                        return Err("Spline motion invalidated stationary particle occluders or left stale vertices".into());
+                    }
+                    eprintln!(
+                        "Spline retained depth triangles={} animated={}",
+                        scene.stationary.as_ref().map_or(0, |s| s.indices.len() / 3),
+                        scene.moving.as_ref().map_or(0, |s| s.indices.len() / 3)
+                    );
+                }
+                original = Some(scene);
+            }
         }
         previous = next;
     }

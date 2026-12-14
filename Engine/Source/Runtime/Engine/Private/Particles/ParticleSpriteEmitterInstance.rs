@@ -128,7 +128,7 @@ impl FEmitterInstance {
         }
         let size = e.size.spawn(phase, &mut random);
         let [spin] = e.rotation_rate.spawn(phase, &mut random);
-        let factor = e.inherit.sample(phase);
+        let factor = e.inherit.spawn(phase, &mut random);
         let f = if step.end > step.start {
             ((time - step.start) / (step.end - step.start)) as f32
         } else {
@@ -154,10 +154,10 @@ impl FEmitterInstance {
                 .sum::<f32>()
                 .sqrt()
                 .max(f32::EPSILON);
-            let radius =
-                sphere.radius.sample(phase)[0] / if sphere.surface { len } else { len.max(1.) };
-            let speed = sphere.speed.sample(phase)[0];
-            let center = sphere.center.sample(phase);
+            let radius = sphere.radius.spawn(phase, &mut random)[0]
+                / if sphere.surface { len } else { len.max(1.) };
+            let speed = sphere.speed.spawn(phase, &mut random)[0];
+            let center = sphere.center.spawn(phase, &mut random);
             for i in 0..3 {
                 origin[i] += center[i] + v[i] * radius;
                 velocity[i] += v[i] * radius * speed;

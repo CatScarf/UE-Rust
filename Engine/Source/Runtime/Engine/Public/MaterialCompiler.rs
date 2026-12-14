@@ -363,6 +363,7 @@ pub struct FMaterialCompiler<'a> {
     remaining: usize,
     dynamic: bool,
     particle: bool,
+    sprite_uv: bool,
     spatial: bool,
     custom: &'a [f32],
     font: Option<(&'a str, std::sync::Arc<FMaterialTextureData>, [f32; 4])>,
@@ -383,6 +384,7 @@ impl<'a> FMaterialCompiler<'a> {
             remaining: 1024,
             dynamic: false,
             particle: false,
+            sprite_uv: false,
             spatial: false,
             custom: &[],
             font: None,
@@ -781,7 +783,7 @@ impl<'a> FMaterialCompiler<'a> {
         match op as u8 {
             3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 => 1,
             4..=7 | 28 | 33 => 2,
-            10 | 26 | 27 => 3,
+            10 | 26 | 27 | 34 => 3,
             _ => 0,
         }
     }
@@ -1309,6 +1311,11 @@ impl<'a> FMaterialCompiler<'a> {
                     _ => Err("Unsupported input parameter".into()),
                 }
             }
+            "Constant2Vector" => {
+                let x = scalar("R", 0.).map_err(|e| format!("Vector X: {e}"))?;
+                let y = scalar("G", 0.).map_err(|e| format!("Vector Y: {e}"))?;
+                self.push(0, [x, y, 0.])
+            }
             "Constant3Vector" | "Constant4Vector" => {
                 let [r, g, b, alpha] = if let Some(tag) = tags.iter().find(|t| t.name == "Constant")
                 {
@@ -1496,7 +1503,7 @@ impl<'a> FMaterialCompiler<'a> {
                 };
                 self.push(op, [0.; 3])
             }
-            "SphereMask" if self.spatial => {
+            "SphereMask" if self.spatial || self.sprite_uv => {
                 let a = input(self, "A").map_err(|e| format!("Sphere center: {e}"))?;
                 let b = input(self, "B").map_err(|e| format!("Sphere position: {e}"))?;
                 let mut optional = |key: &str, constant: &str, default: f32, factor: f32| {
@@ -1516,7 +1523,10 @@ impl<'a> FMaterialCompiler<'a> {
                 let difference = self
                     .push(5, [a as f32, b as f32, 0.])
                     .map_err(|e| format!("Sphere offset: {e}"))?;
-                self.push(20, [difference as f32, radius as f32, hardness as f32])
+                self.push(
+                    if self.sprite_uv { 34 } else { 20 },
+                    [difference as f32, radius as f32, hardness as f32],
+                )
             }
             "PerInstanceCustomData" | "PerInstanceCustomData3Vector" => {
                 let vector = kind.ends_with("3Vector");

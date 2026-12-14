@@ -4,34 +4,183 @@ use std::sync::Arc;
 
 struct FPreviewDepth {
     size: (u32, u32),
-    _depth: ID3D12Resource,
+    resource: ID3D12Resource,
+    readonly: D3D12_CPU_DESCRIPTOR_HANDLE,
+    tables: Vec<FParticleTable>,
     dsv: ID3D12DescriptorHeap,
 }
 
 impl FPreviewDepth {
     /// Match the swap chain dimensions for direct depth-tested drawing into the Slate window.
     fn new(device: &ID3D12Device, size: (u32, u32)) -> Result<Self, String> {
-        let depth = hit_proxy::FSelectionTargets::depth(device, [size.0, size.1])
-            .map_err(|e| format!("Mesh preview depth: {e}"))?;
+        let depth = hit_proxy::FSelectionTargets::depth_texture(
+            device,
+            [size.0, size.1],
+            DXGI_FORMAT_R32_TYPELESS,
+        )
+        .map_err(|e| format!("Mesh preview depth: {e}"))?;
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-            NumDescriptors: 1,
+            NumDescriptors: 2,
             ..Default::default()
         };
         #[allow(unsafe_code)]
-        // SAFETY: The single typed depth target and its DSV remain owned by this frame resource.
-        let dsv = unsafe {
+        // SAFETY: Both DSV slots and their typeless texture survive all draws for this view.
+        let (dsv, readonly) = unsafe {
             let heap: ID3D12DescriptorHeap = device
                 .CreateDescriptorHeap(&desc)
                 .map_err(|e| format!("Mesh preview DSV: {e}"))?;
-            device.CreateDepthStencilView(&depth, None, heap.GetCPUDescriptorHandleForHeapStart());
-            heap
+            let mut view = D3D12_DEPTH_STENCIL_VIEW_DESC {
+                Format: DXGI_FORMAT_D32_FLOAT,
+                ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
+            let mut handle = heap.GetCPUDescriptorHandleForHeapStart();
+            device.CreateDepthStencilView(&depth, Some(&view), handle);
+            handle.ptr += device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
+            view.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
+            device.CreateDepthStencilView(&depth, Some(&view), handle);
+            (heap, handle)
         };
         Ok(Self {
             size,
-            _depth: depth,
+            resource: depth,
+            readonly,
+            tables: Vec::new(),
             dsv,
         })
+    }
+}
+
+struct FParticleTable {
+    image: std::sync::Weak<preview::FResidentImage>,
+    heap: ID3D12DescriptorHeap,
+}
+
+impl FPreviewDepth {
+    /// Cache paired descriptors for the lifetime of the texture and this depth allocation.
+    fn table(&self, image: &Arc<preview::FResidentImage>) -> Option<&ID3D12DescriptorHeap> {
+        let source = Arc::downgrade(image);
+        self.tables
+            .iter()
+            .find(|row| row.image.ptr_eq(&source))
+            .map(|row| &row.heap)
+    }
+
+    /// Write the material and scene depth into consecutive slots in one shader-visible heap.
+    fn bind(
+        &mut self,
+        device: &ID3D12Device,
+        image: &Arc<preview::FResidentImage>,
+    ) -> Result<(), String> {
+        if self.table(image).is_some() {
+            return Ok(());
+        }
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 2,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            NodeMask: 0,
+        };
+        let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The frame retains the color texture and depth surface while the paired table is bound.
+        let heap = unsafe {
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&desc)
+                .map_err(|e| format!("Particle SRV heap: {e}"))?;
+            let mut h = heap.GetCPUDescriptorHandleForHeapStart();
+            device.CreateShaderResourceView(&image.texture.resource, None, h);
+            h.ptr += device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
+            device.CreateShaderResourceView(&self.resource, Some(&view), h);
+            heap
+        };
+        self.tables.push(FParticleTable {
+            image: Arc::downgrade(image),
+            heap,
+        });
+        Ok(())
+    }
+
+    /// Keep reversed depth testing active while the particle material samples the same surface.
+    fn sample(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        rtv: &D3D12_CPU_DESCRIPTOR_HANDLE,
+        read: bool,
+    ) {
+        let write = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        let sample = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        let (from, to) = if read {
+            (write, sample)
+        } else {
+            (sample, write)
+        };
+        FD3D12DynamicRHI::transition(list, &self.resource, from, to);
+        #[allow(unsafe_code)]
+        // SAFETY: The selected DSV matches the resource state and both handles belong to the active frame.
+        unsafe {
+            let dsv = if read {
+                self.readonly
+            } else {
+                self.dsv.GetCPUDescriptorHandleForHeapStart()
+            };
+            list.OMSetRenderTargets(1, Some(rtv), false, Some(&dsv));
+        }
+    }
+}
+
+struct FDepthStream {
+    buffers: FSimpleElementBuffers,
+    source: rhi::FRHIDepthStream,
+}
+
+impl FDepthStream {
+    /// Retain independent allocations across visibility changes and spline deformation.
+    fn prepare(
+        current: &mut Option<Self>,
+        rhi: &FD3D12DynamicRHI,
+        stream: Option<&rhi::FRHIDepthStream>,
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        let Some(next) = stream else {
+            *current = None;
+            return Ok(());
+        };
+        if !next.indices.len().is_multiple_of(3) {
+            return Err("Incomplete depth triangle".into());
+        }
+        if let Some(active) = current
+            && active.buffers.fits(next.vertices.len(), next.indices.len())
+        {
+            let vertices = !Arc::ptr_eq(&active.source.vertices, &next.vertices);
+            let indices = !Arc::ptr_eq(&active.source.indices, &next.indices);
+            if vertices || indices {
+                active
+                    .buffers
+                    .stream(&next.vertices, &next.indices, vertices, indices, scratch)
+                    .map_err(|e| format!("Update occluders: {e}"))?;
+                active.source = next.clone();
+            }
+        } else {
+            let buffers = FSimpleElementBuffers::new(rhi, &next.vertices, &next.indices)
+                .map_err(|e| format!("Create occluders: {e}"))?;
+            *current = Some(Self {
+                buffers,
+                source: next.clone(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -42,11 +191,14 @@ struct FResidentSection {
 
 pub(super) struct FMeshPreview {
     root: ID3D12RootSignature,
+    particle_root: ID3D12RootSignature,
+    fade: Option<[ID3D12PipelineState; 2]>,
     pipeline: ID3D12PipelineState,
     masked: Option<ID3D12PipelineState>,
+    translucent: Option<ID3D12PipelineState>,
     additive: Option<ID3D12PipelineState>,
     depth_only: ID3D12PipelineState,
-    occluders: Option<FSimpleElementBuffers>,
+    occluders: [Option<FDepthStream>; 2],
     white: Option<(FD3D12Texture, ID3D12DescriptorHeap)>,
     depth: Option<FPreviewDepth>,
     mesh: Option<FSimpleElementBuffers>,
@@ -63,52 +215,72 @@ impl FMeshPreview {
         vertex: &[u8],
         pixel: &[u8],
         masked: Option<&[u8]>,
+        fade_pixel: Option<&[u8]>,
     ) -> Result<Self, String> {
         let root = FSimpleElementBuffers::sampled_signature(device, true, true)
             .map_err(|e| format!("Mesh signature: {e}"))?;
+        let particle_root = FSimpleElementBuffers::particle_signature(device)
+            .map_err(|e| format!("Soft particles: {e}"))?;
         let elements = FSimpleElementBuffers::layout();
-        let create = |mask, pixel: &[u8], additive: bool| {
-            FD3D12DynamicRHI::graphics_pipeline(device, &root, vertex, pixel, |desc| {
-                desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
-                    pInputElementDescs: elements.as_ptr(),
-                    NumElements: elements.len() as u32,
-                };
-                desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-                desc.DepthStencilState.DepthEnable = TRUE;
-                desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-                desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-                desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-                let target = &mut desc.BlendState.RenderTarget[0];
-                target.RenderTargetWriteMask = mask;
-                if additive {
-                    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-                    target.BlendEnable = TRUE;
-                    target.SrcBlend = D3D12_BLEND_SRC_ALPHA;
-                    target.DestBlend = D3D12_BLEND_ONE;
-                    target.BlendOp = D3D12_BLEND_OP_ADD;
-                    target.SrcBlendAlpha = D3D12_BLEND_ZERO;
-                    target.DestBlendAlpha = D3D12_BLEND_ONE;
-                    target.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-                }
+        let pipeline_for =
+            |root: &ID3D12RootSignature, mask, pixel: &[u8], destination: Option<D3D12_BLEND>| {
+                FD3D12DynamicRHI::graphics_pipeline(device, root, vertex, pixel, |desc| {
+                    desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
+                        pInputElementDescs: elements.as_ptr(),
+                        NumElements: elements.len() as u32,
+                    };
+                    desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+                    desc.DepthStencilState.DepthEnable = TRUE;
+                    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+                    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+                    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+                    let target = &mut desc.BlendState.RenderTarget[0];
+                    target.RenderTargetWriteMask = mask;
+                    if let Some(destination) = destination {
+                        desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+                        target.BlendEnable = TRUE;
+                        target.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+                        target.DestBlend = destination;
+                        target.BlendOp = D3D12_BLEND_OP_ADD;
+                        target.SrcBlendAlpha = D3D12_BLEND_ZERO;
+                        target.DestBlendAlpha = D3D12_BLEND_ONE;
+                        target.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+                    }
+                })
+            };
+        let fade = fade_pixel
+            .map(|ps| -> Result<_, String> {
+                let additive = pipeline_for(&particle_root, 7, ps, Some(D3D12_BLEND_ONE))
+                    .map_err(|e| format!("Soft additive PSO: {e}"))?;
+                let translucent =
+                    pipeline_for(&particle_root, 7, ps, Some(D3D12_BLEND_INV_SRC_ALPHA))
+                        .map_err(|e| format!("Soft translucent PSO: {e}"))?;
+                Ok([additive, translucent])
             })
-        };
-        let depth_only =
-            create(0, pixel, false).map_err(|e| format!("Mesh depth pipeline: {e}"))?;
-        let pipeline =
-            create(7, pixel, false).map_err(|e| format!("Mesh preview pipeline: {e}"))?;
+            .transpose()
+            .map_err(|e| format!("Depth fade: {e}"))?;
+        let create = |mask, pixel: &[u8], blend| pipeline_for(&root, mask, pixel, blend);
+        let depth_only = create(0, pixel, None).map_err(|e| format!("Mesh depth pipeline: {e}"))?;
+        let pipeline = create(7, pixel, None).map_err(|e| format!("Mesh preview pipeline: {e}"))?;
         Ok(Self {
+            particle_root,
+            fade,
             root: root.clone(),
             pipeline,
+            translucent: masked
+                .map(|ps| create(7, ps, Some(D3D12_BLEND_INV_SRC_ALPHA)))
+                .transpose()
+                .map_err(|e| format!("Translucent sprite PSO: {e}"))?,
             additive: masked
-                .map(|ps| create(7, ps, true))
+                .map(|ps| create(7, ps, Some(D3D12_BLEND_ONE)))
                 .transpose()
                 .map_err(|e| format!("Additive sprite PSO: {e}"))?,
             masked: masked
-                .map(|ps| create(7, ps, false))
+                .map(|ps| create(7, ps, None))
                 .transpose()
                 .map_err(|e| format!("Masked element PSO: {e}"))?,
             depth_only,
-            occluders: None,
+            occluders: [None, None],
             white: None,
             depth: None,
             mesh: None,
@@ -187,7 +359,7 @@ impl FMeshPreview {
             self.resident
                 .retain(|entry| entry.source.strong_count() != 0);
             self.mesh = None;
-            self.occluders = None;
+            self.occluders = [None, None];
             self.depth = None;
             return Ok(());
         };
@@ -206,6 +378,14 @@ impl FMeshPreview {
         if frame.sections.iter().any(|s| match s.blend {
             ERHIMeshBlend::Opaque => false,
             ERHIMeshBlend::Masked(v) => !v.is_finite() || self.masked.is_none(),
+            ERHIMeshBlend::DepthFade { distance, .. } => {
+                self.fade.is_none()
+                    || s.texture.is_none()
+                    || !distance.is_finite()
+                    || distance <= 0.
+                    || frame.transform[3][2] <= 0.
+            }
+            ERHIMeshBlend::Translucent => self.translucent.is_none(),
             ERHIMeshBlend::Additive => self.additive.is_none(),
         }) {
             return Err("Missing element shader or invalid clip reference".into());
@@ -232,31 +412,23 @@ impl FMeshPreview {
             )
         };
         if let Some(depth) = &frame.scene_depth {
-            if !depth.indices.len().is_multiple_of(3)
-                || depth
-                    .transform
-                    .as_flattened()
-                    .iter()
-                    .any(|v| !v.is_finite())
+            if depth
+                .transform
+                .as_flattened()
+                .iter()
+                .any(|v| !v.is_finite())
             {
-                return Err("Invalid scene depth geometry".into());
+                return Err("Invalid scene depth transform".into());
             }
-            let same = self
-                .frame
-                .as_ref()
-                .and_then(|f| f.scene_depth.as_ref())
-                .is_some_and(|old| {
-                    Arc::ptr_eq(&old.indices, &depth.indices)
-                        && Arc::ptr_eq(&old.vertices, &depth.vertices)
-                });
-            if !same || self.occluders.is_none() {
-                self.occluders = Some(
-                    FSimpleElementBuffers::new(rhi, &depth.vertices, &depth.indices)
-                        .map_err(|e| format!("Depth geometry: {e}"))?,
-                );
+            for (slot, source) in [depth.stationary.as_ref(), depth.moving.as_ref()]
+                .into_iter()
+                .enumerate()
+            {
+                FDepthStream::prepare(&mut self.occluders[slot], rhi, source, &mut self.scratch)
+                    .map_err(|e| format!("Scene depth stream {slot}: {e}"))?;
             }
         } else {
-            self.occluders = None
+            self.occluders = [None, None]
         }
         if self.white.is_none() {
             self.white = Some(
@@ -287,6 +459,17 @@ impl FMeshPreview {
         if self.frame.is_some() && self.depth.as_ref().is_none_or(|depth| depth.size != size) {
             self.depth =
                 Some(FPreviewDepth::new(device, size).map_err(|e| format!("Resize preview: {e}"))?);
+        }
+        if let (Some(frame), Some(depth)) = (&self.frame, &mut self.depth) {
+            depth.tables.retain(|row| row.image.strong_count() != 0);
+            for (section, texture) in frame.sections.iter().zip(&self.textures) {
+                if matches!(section.blend, ERHIMeshBlend::DepthFade { .. }) {
+                    let image = texture.as_ref().ok_or("No soft particle material")?;
+                    depth
+                        .bind(device, image)
+                        .map_err(|e| format!("Depth fade texture: {e}"))?;
+                }
+            }
         }
         Ok(())
     }
@@ -327,7 +510,7 @@ impl FMeshPreview {
             list.SetDescriptorHeaps(&[Some(srv.clone())]);
             list.SetGraphicsRootDescriptorTable(1, srv.GetGPUDescriptorHandleForHeapStart());
             list.SetGraphicsRoot32BitConstants(2, 20, weights.as_ptr().cast(), 0);
-            if let (Some(geometry), Some(scene)) = (&self.occluders, &frame.scene_depth) {
+            if let Some(scene) = &frame.scene_depth {
                 list.SetPipelineState(&self.depth_only);
                 list.SetGraphicsRoot32BitConstants(0, 16, scene.transform.as_ptr().cast(), 0);
                 list.SetGraphicsRoot32BitConstants(0, 16, scene.transform.as_ptr().cast(), 16);
@@ -337,7 +520,9 @@ impl FMeshPreview {
                     right: u.min(depth.size.0 as i32),
                     bottom: v.min(depth.size.1 as i32),
                 }]);
-                geometry.draw(list);
+                for stream in self.occluders.iter().flatten() {
+                    stream.buffers.draw(list)
+                }
             }
             list.SetPipelineState(&self.pipeline);
             list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 0);
@@ -360,17 +545,62 @@ impl FMeshPreview {
                     mesh.draw(list);
                     continue;
                 }
+                let mut sampling = false;
                 for (section, texture) in frame.sections.iter().zip(&self.textures) {
-                    let heap = texture.as_ref().map_or(srv, |image| &image.srv);
+                    let soft = matches!(section.blend, ERHIMeshBlend::DepthFade { .. });
+                    if soft != sampling {
+                        depth.sample(list, &rtv, soft);
+                        list.SetGraphicsRootSignature(if soft {
+                            &self.particle_root
+                        } else {
+                            &self.root
+                        });
+                        list.SetGraphicsRoot32BitConstants(
+                            0,
+                            16,
+                            frame.transform.as_ptr().cast(),
+                            0,
+                        );
+                        list.SetGraphicsRoot32BitConstants(
+                            0,
+                            16,
+                            frame.transform.as_ptr().cast(),
+                            16,
+                        );
+                        sampling = soft;
+                    }
+                    let heap = if soft {
+                        let Some(table) = texture.as_ref().and_then(|image| depth.table(image))
+                        else {
+                            debug_assert!(false, "Missing prepared particle SRVs");
+                            continue;
+                        };
+                        table
+                    } else {
+                        texture.as_ref().map_or(srv, |image| &image.srv)
+                    };
                     list.SetDescriptorHeaps(&[Some(heap.clone())]);
                     list.SetGraphicsRootDescriptorTable(
                         1,
                         heap.GetGPUDescriptorHandleForHeapStart(),
                     );
                     let state = match section.blend {
+                        ERHIMeshBlend::DepthFade {
+                            distance,
+                            translucent,
+                        } => {
+                            let params = [frame.transform[3][2], distance.recip()];
+                            list.SetGraphicsRoot32BitConstants(3, 2, params.as_ptr().cast(), 0);
+                            self.fade
+                                .as_ref()
+                                .map(|states| (&states[usize::from(translucent)], 0., 0.))
+                        }
                         ERHIMeshBlend::Opaque => None,
                         ERHIMeshBlend::Masked(clip) => {
                             self.masked.as_ref().map(|ps| (ps, clip, 1.))
+                        }
+                        ERHIMeshBlend::Translucent => {
+                            self.translucent.as_ref().map(|ps| (ps, 0., 0.))
                         }
                         ERHIMeshBlend::Additive => self.additive.as_ref().map(|ps| (ps, 0., 0.)),
                     };
@@ -387,6 +617,12 @@ impl FMeshPreview {
                         list.SetGraphicsRoot32BitConstants(2, 20, weights.as_ptr().cast(), 0);
                     }
                     mesh.draw_section(list, section.first, section.count)
+                }
+                if sampling {
+                    depth.sample(list, &rtv, false);
+                    list.SetGraphicsRootSignature(&self.root);
+                    list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 0);
+                    list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 16);
                 }
             }
         }

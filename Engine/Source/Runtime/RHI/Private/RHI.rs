@@ -291,6 +291,8 @@ pub struct FRHIMeshTexture {
 pub enum ERHIMeshBlend {
     Opaque,
     Masked(f32),
+    Translucent,
+    DepthFade { distance: f32, translucent: bool },
     Additive,
 }
 
@@ -304,9 +306,15 @@ pub struct FRHIMeshSection {
 
 /// Reusable opaque scene geometry for a hardware mesh depth prepass.
 #[derive(Clone)]
-pub struct FRHIMeshDepth {
+pub struct FRHIDepthStream {
     pub vertices: std::sync::Arc<[FSimpleElementVertex]>,
     pub indices: std::sync::Arc<[u32]>,
+}
+
+#[derive(Clone)]
+pub struct FRHIMeshDepth {
+    pub stationary: Option<FRHIDepthStream>,
+    pub moving: Option<FRHIDepthStream>,
     pub transform: [[f32; 4]; 4],
 }
 

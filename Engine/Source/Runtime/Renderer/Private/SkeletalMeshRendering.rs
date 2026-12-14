@@ -27,17 +27,31 @@ struct FSurface {
     visibility: visibility::FSectionVisibility,
 }
 
-type FPrimitiveState = Option<([f32; 3], [f32; 3], u64)>;
+#[derive(Clone, Copy, PartialEq)]
+struct FPrimitiveState {
+    actor: usize,
+    mesh: u64,
+    revision: u64,
+    location: [f32; 3],
+    size: [f32; 3],
+}
 
+#[derive(Default)]
+struct FDepthGroup {
+    keys: Vec<FPrimitiveState>,
+    stream: Option<rhi::FRHIDepthStream>,
+}
+
+#[derive(Default)]
 struct FDepthGeometry {
-    depth: Option<FRHIMeshDepth>,
-    visible: Vec<FPrimitiveState>,
+    stationary: FDepthGroup,
+    moving: FDepthGroup,
 }
 
 #[derive(Default)]
 pub struct FSkeletalMeshSceneProxy {
     surfaces: Vec<FSurface>,
-    scene: Option<FDepthGeometry>,
+    scene: FDepthGeometry,
 }
 
 #[derive(Clone, Copy)]
@@ -309,31 +323,100 @@ impl FSurface {
     }
 }
 
-impl FDepthGeometry {
-    /// Cache the session's static opaque geometry until actor visibility changes.
-    fn load(
+impl FDepthGroup {
+    /// Reuse the entire stream until its exact set of world-space primitives changes.
+    fn update(
+        &mut self,
         view: &FSceneView,
         world: &UWorld,
-        visible: Vec<FPrimitiveState>,
-    ) -> Result<Self, String> {
-        let stream =
-            base_pass::collect(view, world).map_err(|e| format!("Opaque depth mesh: {e}"))?;
-        let depth = (!stream.indices.is_empty()).then(|| FRHIMeshDepth {
-            vertices: stream.vertices.into(),
-            indices: stream.indices.into(),
-            transform: [[0.; 4]; 4],
-        });
-        Ok(Self { depth, visible })
+        keys: Vec<FPrimitiveState>,
+    ) -> Result<(), String> {
+        if self.keys == keys {
+            return Ok(());
+        }
+        if keys.is_empty() {
+            self.keys.clear();
+            self.stream = None;
+            return Ok(());
+        }
+        let stream = base_pass::collect_primitives(view, world, |i| {
+            keys.binary_search_by_key(&i, |key| key.actor).is_ok()
+        })
+        .map_err(|e| format!("Depth primitive set: {e}"))?;
+        self.stream = if stream.indices.is_empty() {
+            None
+        } else {
+            let indices = self
+                .stream
+                .as_ref()
+                .filter(|old| *old.indices == stream.indices[..])
+                .map_or_else(|| stream.indices.into(), |old| old.indices.clone());
+            Some(rhi::FRHIDepthStream {
+                vertices: stream.vertices.into(),
+                indices,
+            })
+        };
+        self.keys = keys;
+        Ok(())
+    }
+}
+
+impl FDepthGeometry {
+    /// Separate animated components before indexing so a pose change never invalidates the static map.
+    fn update(&mut self, view: &FSceneView, world: &UWorld) -> Result<(), String> {
+        let mut fixed = Vec::with_capacity(self.stationary.keys.len());
+        let mut dynamic = Vec::with_capacity(self.moving.keys.len());
+        for (i, a) in world.actors.iter().enumerate() {
+            if !a.visible || view.hidden(world, i) {
+                continue;
+            }
+            let (mesh, revision, moving) = if let Some(geometry) = &world.geometry {
+                let Some(Some(shape)) = geometry.components.get(i) else {
+                    continue;
+                };
+                (
+                    shape.render_id(),
+                    shape.position_revision(),
+                    shape.has_component_motion() || shape.position_revision() != 0,
+                )
+            } else {
+                (0, 0, false)
+            };
+            let key = FPrimitiveState {
+                actor: i,
+                mesh,
+                revision,
+                location: a.location,
+                size: a.size,
+            };
+            if moving {
+                dynamic.push(key)
+            } else {
+                fixed.push(key)
+            }
+        }
+        self.stationary
+            .update(view, world, fixed)
+            .map_err(|e| format!("Stationary depth: {e}"))?;
+        self.moving
+            .update(view, world, dynamic)
+            .map_err(|e| format!("Moving depth: {e}"))
     }
 
-    /// Translate world-space depth geometry into the same reversed-Z projection as the pawn.
-    fn project(&self, origin: [f32; 3], transform: [[f32; 4]; 4]) -> Option<FRHIMeshDepth> {
-        let mut depth = self.depth.clone()?;
-        depth.transform = transform;
-        let [x, y, z] = origin;
+    /// Translate both depth streams into the current camera's reversed-Z projection.
+    fn project(&self, [x, y, z]: [f32; 3], mut transform: [[f32; 4]; 4]) -> Option<FRHIMeshDepth> {
+        let stationary = self.stationary.stream.clone();
+        let moving = self.moving.stream.clone();
+        if stationary.is_none() && moving.is_none() {
+            return None;
+        }
         let [a, b, c, d] = transform;
-        depth.transform[3] = std::array::from_fn(|i| d[i] - x * a[i] - y * b[i] - z * c[i]);
-        Some(depth)
+        transform[3] = std::array::from_fn(|i| d[i] - x * a[i] - y * b[i] - z * c[i]);
+        Some(FRHIMeshDepth {
+            stationary,
+            moving,
+            transform,
+        })
     }
 }
 
@@ -350,7 +433,7 @@ impl FSkeletalMeshSceneProxy {
         }
         Ok(Self {
             surfaces,
-            scene: None,
+            scene: Default::default(),
         })
     }
 
@@ -419,31 +502,10 @@ impl FSkeletalMeshSceneProxy {
         if draw.indices.is_empty() {
             return Ok(None);
         }
-        let visible = world.actors.iter().enumerate().map(|(i, a)| {
-            if !a.visible || view.hidden(world, i) {
-                return None;
-            }
-            let revision = world
-                .geometry
-                .as_ref()
-                .and_then(|g| g.components.get(i)?.as_ref())
-                .map_or(0, |m| m.position_revision());
-            Some((a.location, a.size, revision))
-        });
-        if self
-            .scene
-            .as_ref()
-            .is_none_or(|s| s.visible.iter().copied().ne(visible.clone()))
-        {
-            self.scene = Some(
-                FDepthGeometry::load(view, world, visible.collect())
-                    .map_err(|e| format!("Character depth: {e}"))?,
-            )
-        }
-        let scene_depth = self
-            .scene
-            .as_ref()
-            .and_then(|s| s.project(view.origin, transform));
+        self.scene
+            .update(view, world)
+            .map_err(|e| format!("Character depth: {e}"))?;
+        let scene_depth = self.scene.project(view.origin, transform);
         Ok(Some(FRHIMeshPreview {
             rect,
             regions: vec![rect],

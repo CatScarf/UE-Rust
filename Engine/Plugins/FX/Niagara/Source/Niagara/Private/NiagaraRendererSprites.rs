@@ -21,11 +21,27 @@ impl FSpriteResource {
         let bytes = std::fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
         let package =
             FPackage::read(&bytes).map_err(|e| format!("Read sprite package {name}: {e}"))?;
-        let material = FParticleSpriteMaterial::read(&bytes, &package)
-            .map_err(|e| format!("Compile {name}: {e}"))?;
+        let material =
+            FParticleSpriteMaterial::read_mounted(&bytes, &package, &|path| mounts.resolve(path))
+                .map_err(|e| format!("Compile {name}: {e}"))?;
         let texture =
             Self::texture(&material, side).map_err(|e| format!("Bake sprite {name}: {e}"))?;
         Ok(Self { material, texture })
+    }
+
+    /// Bind the authored blend mode without changing opaque depth writes.
+    fn draw(&self) -> (Arc<FRHIMeshTexture>, ERHIMeshBlend) {
+        let blend = if let Some(distance) = self.material.depth_fade {
+            ERHIMeshBlend::DepthFade {
+                distance,
+                translucent: self.material.translucent,
+            }
+        } else if self.material.translucent {
+            ERHIMeshBlend::Translucent
+        } else {
+            ERHIMeshBlend::Additive
+        };
+        (self.texture.clone(), blend)
     }
 
     /// Share the complete mip chain across all components using this material.
@@ -55,18 +71,18 @@ impl FNiagaraRendererSprites {
         content: &Path,
         name: &str,
         extent: f32,
-    ) -> Result<Arc<FRHIMeshTexture>, String> {
+    ) -> Result<(Arc<FRHIMeshTexture>, ERHIMeshBlend), String> {
         let side = (extent.ceil().clamp(4., 2048.) as usize).next_power_of_two();
         if let Some(resource) = self.resources.get_mut(name) {
             if side > resource.texture.extent[0] as usize {
                 resource.texture = FSpriteResource::texture(&resource.material, side)
                     .map_err(|e| format!("Resize sprite {name}: {e}"))?;
             }
-            return Ok(resource.texture.clone());
+            return Ok(resource.draw());
         }
         let resource = FSpriteResource::load(content, name, side)
             .map_err(|e| format!("Load sprite renderer: {e}"))?;
-        let texture = resource.texture.clone();
+        let texture = resource.draw();
         self.resources.insert(name.into(), resource);
         Ok(texture)
     }
@@ -129,7 +145,7 @@ impl FNiagaraRendererSprites {
         Ok(view.focal * w.abs().max(h.abs()) / depth)
     }
 
-    /// Accumulate one indexed additive section per material after the solid depth passes.
+    /// Accumulate one indexed sprite section per material after the solid depth passes.
     pub fn append(
         &mut self,
         content: &Path,
@@ -148,7 +164,7 @@ impl FNiagaraRendererSprites {
             if frame.indices.len() == start {
                 continue;
             }
-            let texture = self
+            let (texture, blend) = self
                 .resource(content, name, extent)
                 .map_err(|e| format!("Resolve particle material: {e}"))?;
             frame.sections.push(FRHIMeshSection {
@@ -156,7 +172,7 @@ impl FNiagaraRendererSprites {
                 count: u32::try_from(frame.indices.len() - start)
                     .map_err(|e| format!("Sprite count: {e}"))?,
                 texture: Some(texture),
-                blend: ERHIMeshBlend::Additive,
+                blend,
             });
         }
         Ok(())

@@ -3,7 +3,7 @@ use super::*;
 use rhi::FRHITexturePreview;
 
 pub(super) struct FResidentImage {
-    _texture: FD3D12Texture,
+    pub(super) texture: FD3D12Texture,
     pub(super) srv: ID3D12DescriptorHeap,
     bytes: Option<std::sync::Weak<[u8]>>,
     extent: [u32; 2],
@@ -76,7 +76,7 @@ impl FResidentImage {
             heap
         };
         Ok(Self {
-            _texture: texture,
+            texture,
             srv,
             bytes,
             extent,

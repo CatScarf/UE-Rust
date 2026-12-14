@@ -10,6 +10,7 @@ enum Factor {
 }
 
 enum Expression {
+    Uniform(usize),
     Constant(f32),
     Uv([f32; 2]),
     Channel(usize, usize),
@@ -26,6 +27,9 @@ struct Node {
 }
 
 pub struct FParticleSpriteMaterial {
+    uniform: Vec<super::FMaterialVertexColors>,
+    pub translucent: bool,
+    pub depth_fade: Option<f32>,
     program: Vec<Node>,
     emissive: usize,
     opacity: usize,
@@ -34,6 +38,18 @@ pub struct FParticleSpriteMaterial {
 impl FParticleSpriteMaterial {
     /// Verify the particle blend contract before factoring out the interpolated vertex color.
     pub fn read(bytes: &[u8], package: &FPackage) -> Result<Self, String> {
+        Self::read_mounted(bytes, package, &|path| {
+            Err(format!("No content mount for {path}"))
+        })
+        .map_err(|e| format!("Local sprite graph: {e}"))
+    }
+
+    /// Resolve material functions and texture dependencies from the owning project mounts.
+    pub fn read_mounted(
+        bytes: &[u8],
+        package: &FPackage,
+        resolve: &super::Resolve<'_>,
+    ) -> Result<Self, String> {
         let asset = package
             .exports
             .iter()
@@ -41,23 +57,38 @@ impl FParticleSpriteMaterial {
             .ok_or("Missing sprite material")?;
         let settings =
             Tag::read(bytes, package, asset).map_err(|e| format!("Read sprite material: {e}"))?;
-        for (key, expected) in [
-            ("BlendMode", "BLEND_Additive"),
-            ("ShadingModel", "MSM_Unlit"),
-        ] {
+        let setting = |key: &str| -> Result<String, String> {
             let field = FMaterialCompiler::field(&settings, key)
                 .map_err(|e| format!("Sprite {key}: {e}"))?;
-            let value = package
+            package
                 .names
                 .resolve(&mut FArchive::new(field.data))
-                .map_err(|e| format!("Read sprite {key}: {e}"))?;
-            if !value.ends_with(expected) {
-                return Err(format!("Unsupported {key} {value}"));
-            }
+                .map(|s| s.rsplit("::").next().unwrap_or(&s).to_owned())
+                .map_err(|e| format!("Sprite {key}: {e}"))
+        };
+        let translucent = match setting("BlendMode")
+            .map_err(|e| format!("Particle blend: {e}"))?
+            .as_str()
+        {
+            "BLEND_Additive" => false,
+            "BLEND_Translucent" => true,
+            other => return Err(format!("Unsupported particle blend {other}")),
+        };
+        let key = if settings.iter().any(|s| s.name == "LightingModel") {
+            "LightingModel"
+        } else {
+            "ShadingModel"
+        };
+        let model = setting(key).map_err(|e| format!("Particle shading: {e}"))?;
+        if !matches!(model.as_str(), "MLM_Unlit" | "MSM_Unlit") {
+            return Err(format!("Unsupported particle lighting {model}"));
         }
         let fields = FMaterialInputs::fields(bytes, package)
             .map_err(|e| format!("Read sprite roots: {e}"))?;
         let mut material = Self {
+            translucent,
+            depth_fade: None,
+            uniform: Vec::new(),
             program: Vec::new(),
             emissive: 0,
             opacity: 0,
@@ -65,15 +96,14 @@ impl FParticleSpriteMaterial {
         let mut root = |name: &str, factor: Factor| -> Result<usize, String> {
             let tag = FMaterialCompiler::field(&fields, name)
                 .map_err(|e| format!("Sprite field {name}: {e}"))?;
-            let pin = Pin::read_versioned(
-                tag.data,
-                factor == Factor::Rgb,
-                package.summary.fortnite_main,
-            )
-            .map_err(|e| format!("Sprite pin {name}: {e}"))?;
+            let pin = Pin::from_package(package, tag.data, Some(factor == Factor::Rgb))
+                .map_err(|e| format!("Sprite pin {name}: {e}"))?;
             let index = material
-                .compile(bytes, package, pin, 0)
+                .compile(bytes, package, pin, 0, resolve)
                 .map_err(|e| format!("Compile {name}: {e}"))?;
+            if factor == Factor::Rgb && material.depth_fade.is_some() {
+                return Err("Depth fade requires a scalar opacity output".into());
+            }
             if material.program[index].factor != factor {
                 return Err(format!("Cannot factor particle color out of {name}"));
             }
@@ -94,6 +124,7 @@ impl FParticleSpriteMaterial {
         p: &FPackage,
         pin: Pin,
         depth: usize,
+        resolve: &super::Resolve<'_>,
     ) -> Result<usize, String> {
         if depth >= 32 || self.program.len() >= 256 || pin.expression <= 0 {
             return Err("Invalid sprite graph link or expansion limit".into());
@@ -123,11 +154,53 @@ impl FParticleSpriteMaterial {
         let input = |this: &mut Self, name: &str| -> Result<usize, String> {
             let link = FMaterialCompiler::pin(p, &fields, name)
                 .map_err(|e| format!("Read {kind}.{name}: {e}"))?;
-            this.compile(bytes, p, link, depth + 1)
+            this.compile(bytes, p, link, depth + 1, resolve)
                 .map_err(|e| format!("Compile {kind}.{name}: {e}"))
         };
         use Expression as Op;
         let (factor, expression) = match (kind, pin.output) {
+            ("DepthFade", 0) => {
+                if self.depth_fade.is_some() || depth != 0 {
+                    return Err("Depth fade must terminate particle opacity".into());
+                }
+                if let Some(t) = fields.iter().find(|f| f.name == "FadeDistance")
+                    && Pin::from_package(p, t.data, None)
+                        .map_err(|e| format!("Depth fade link: {e}"))?
+                        .expression
+                        != 0
+                {
+                    return Err("Varying particle fade distance".into());
+                }
+                let distance = scalar("FadeDistanceDefault", 100.)
+                    .map_err(|e| format!("Depth fade distance: {e}"))?;
+                self.depth_fade = Some(distance.max(0.0001));
+                return input(self, "InOpacity").map_err(|e| format!("Depth fade opacity: {e}"));
+            }
+            (
+                "Power" | "TextureSample" | "MaterialFunctionCall" | "Add" | "Subtract" | "Divide",
+                _,
+            ) => {
+                let scope = super::Scope {
+                    bytes,
+                    package: p,
+                    args: Default::default(),
+                };
+                let mut compiler = FMaterialCompiler::new(&[], resolve);
+                compiler.sprite_uv = true;
+                compiler.program.color = compiler
+                    .emit(&scope, pin, 0)
+                    .map_err(|e| format!("Particle UV {kind}: {e}"))?;
+                let mut images = Vec::new();
+                let program = compiler
+                    .finish(Some(&mut images))
+                    .map_err(|e| format!("Link particle UV: {e}"))?;
+                let index = self.uniform.len();
+                self.uniform.push(
+                    super::FMaterialVertexColors::link(program, images)
+                        .map_err(|e| format!("Particle texture code: {e}"))?,
+                );
+                (Factor::Uniform, Op::Uniform(index))
+            }
             ("ParticleColor", 0) => (Factor::Rgb, Op::Constant(1.)),
             ("ParticleColor", 4) => (Factor::Alpha, Op::Constant(1.)),
             ("TwoSidedSign", 0) => (Factor::Uniform, Op::Constant(1.)),
@@ -242,14 +315,20 @@ impl FParticleSpriteMaterial {
     }
 
     /// Evaluate the UV-dependent part of the camera-facing material at a texel center.
-    fn sample(&self, uv: [f32; 2], values: &mut [[f32; 2]]) -> [f32; 2] {
+    fn sample(
+        &self,
+        uv: [f32; 2],
+        values: &mut [[f32; 3]],
+        scratch: &mut [[f32; 3]; 64],
+    ) -> [f32; 4] {
         use Expression as Op;
         for (i, node) in self.program.iter().enumerate() {
             values[i] = match node.expression {
-                Op::Constant(c) => [c; 2],
-                Op::Channel(a, i) => [values[a][i]; 2],
+                Op::Uniform(index) => self.uniform[index].texel(uv, scratch),
+                Op::Constant(c) => [c; 3],
+                Op::Channel(a, i) => [values[a][i]; 3],
                 Op::OneMinus(a) => values[a].map(|v| 1. - v),
-                Op::Uv(scale) => std::array::from_fn(|j| uv[j] * scale[j]),
+                Op::Uv(scale) => [uv[0] * scale[0], uv[1] * scale[1], 0.],
                 Op::Multiply(a, b) => std::array::from_fn(|j| values[a][j] * values[b][j]),
                 Op::Lerp(a, b, w) => std::array::from_fn(|j| {
                     values[a][j] + (values[b][j] - values[a][j]) * values[w][j]
@@ -259,11 +338,12 @@ impl FParticleSpriteMaterial {
                     let x = values[a][0] - values[b][0];
                     let y = values[a][1] - values[b][1];
                     let distance = (x * x + y * y).sqrt() / values[r][0].max(1e-5);
-                    [((1. - distance) / (1. - values[h][0]).max(1e-5)).clamp(0., 1.); 2]
+                    [((1. - distance) / (1. - values[h][0]).max(1e-5)).clamp(0., 1.); 3]
                 }
             }
         }
-        [values[self.emissive][0], values[self.opacity][0]]
+        let [r, g, b] = values[self.emissive];
+        [r, g, b, values[self.opacity][0]]
     }
 
     /// Build the resident texture pyramid for the projected sprite footprint.
@@ -271,16 +351,17 @@ impl FParticleSpriteMaterial {
         if !side.is_power_of_two() || side > 2048 {
             return Err(format!("Invalid sprite extent {side}"));
         }
-        let mut values = vec![[0.; 2]; self.program.len()];
+        let mut scratch = [[0.; 3]; 64];
+        let mut values = vec![[0.; 3]; self.program.len()];
         let mut pixels = Vec::with_capacity(side * side);
         for i in 0..side * side {
             let uv = [i % side, i / side].map(|v| (v as f32 + 0.5) / side as f32);
-            let sample = self.sample(uv, &mut values);
+            let sample = self.sample(uv, &mut values, &mut scratch);
             if !sample.iter().all(|v| v.is_finite()) {
                 return Err("Nonfinite sprite sample".into());
             }
-            let [c, a] = sample.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
-            pixels.push([c, c, c, a]);
+            let rgba = sample.map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+            pixels.push(rgba);
         }
         super::FMaterialVertexColors::compress(side, side, &pixels)
             .map_err(|e| format!("Sprite mip levels: {e}"))

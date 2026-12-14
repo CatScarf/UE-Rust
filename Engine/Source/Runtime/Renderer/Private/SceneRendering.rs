@@ -16,6 +16,7 @@ pub struct FRenderTimings {
     pub submission: std::time::Duration,
     pub scene_bytes: usize,
     pub reused_culling: usize,
+    pub rejected_tiles: usize,
 }
 
 pub struct FSceneRenderer {
@@ -150,6 +151,7 @@ impl FSceneRenderer {
         let candidates: Vec<_> = visible.clone().map(|(_, actor)| actor).collect();
         let (bins, reused) = state.culling.update(view, size, &candidates, lights);
         timings.reused_culling += usize::from(reused);
+        timings.rejected_tiles += bins.rejected_tiles;
         let mut offset = film.len()
             + bins.row_count()
             + 2
@@ -443,6 +445,7 @@ impl FSceneRenderer {
         let begin = std::time::Instant::now();
         let (width, height) = size;
         timings.reused_culling = 0;
+        timings.rejected_tiles = 0;
         self.states
             .resize_with(views.len(), FSceneViewState::default);
         let Some((view, others)) = views.split_first() else {

@@ -31,6 +31,11 @@ pub fn run() {
     let right = actor(16., 32.);
     let crossing = actor(0., 0.);
     let rear = actor(0., -10.);
+    let edge = actor(1.5, 0.);
+    let outside = actor(-8., 0.);
+    let clipped = masks(&view, &[&edge, &outside, &crossing], &[]);
+    assert_eq!(clipped[0], 4);
+    assert_eq!(clipped[4], 5);
     let mut all = [&rear; 129];
     all[0] = &left;
     all[31] = &right;

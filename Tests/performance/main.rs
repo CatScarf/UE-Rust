@@ -143,8 +143,9 @@ fn main() -> Result<(), String> {
             paint_samples[i - 1] = paint_time;
             raster_samples[i - 1] = raster_time;
             eprintln!(
-                "frame={i} slate={paint_time:?} raster={raster_time:?} repainted={} scene={:?} gpu={gpu:?}",
+                "frame={i} slate={paint_time:?} raster={raster_time:?} repainted={} rejected_tiles={} scene={:?} gpu={gpu:?}",
                 slate.repainted_pixels(),
+                timings.rejected_tiles,
                 timings.scene
             );
         }

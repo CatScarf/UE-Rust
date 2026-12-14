@@ -7,6 +7,7 @@ pub struct FRayTracingInstanceCulling {
     tiles: usize,
     chunks: usize,
     masks: Vec<[u32; 4]>,
+    pub rejected_tiles: usize,
 }
 
 impl FRayTracingInstanceCulling {
@@ -39,6 +40,7 @@ impl FRayTracingInstanceCulling {
                 tiles,
                 chunks: 0,
                 masks: Vec::new(),
+                rejected_tiles: 0,
             };
         }
         let mut bins = Self {
@@ -46,12 +48,29 @@ impl FRayTracingInstanceCulling {
             tiles,
             chunks,
             masks: vec![[0; 4]; count],
+            rejected_tiles: 0,
         };
         for (i, actor) in actors.iter().enumerate() {
             let [left, top, right, bottom] = Self::bounds(view, actor, columns, rows);
+            if left >= right || top >= bottom {
+                continue;
+            }
+            let mut planes = [[0.; 3]; 12];
+            let count = if view.parallel || (right - left) * (bottom - top) == 1 {
+                0
+            } else {
+                Self::silhouette(view, actor, &mut planes)
+            };
             for y in top..bottom {
                 for x in left..right {
-                    bins.insert(y * columns + x, i);
+                    if planes[..count]
+                        .iter()
+                        .any(|&[a, b, c]| a * x as f32 + b * y as f32 + c < 0.)
+                    {
+                        bins.rejected_tiles += 1;
+                    } else {
+                        bins.insert(y * columns + x, i);
+                    }
                 }
             }
         }
@@ -84,6 +103,38 @@ impl FRayTracingInstanceCulling {
     /// Project a vector onto a culling plane.
     fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    /// Project the box's tangent planes to inequalities on whole screen tiles.
+    fn silhouette(view: &FSceneView, actor: &AActor, planes: &mut [[f32; 3]; 12]) -> usize {
+        let mut count = 0;
+        let delta: [f32; 3] = std::array::from_fn(|i| actor.location[i] - view.origin[i]);
+        let half: [f32; 3] =
+            std::array::from_fn(|i| actor.size[i] * 0.5 + 0.1 + delta[i].abs() * 1e-4);
+        let tile = Self::TILE as f32;
+        for (u, v) in [(0, 1), (1, 2), (2, 0)] {
+            for (su, sv) in [(-1., -1.), (-1., 1.), (1., -1.), (1., 1.)] {
+                // The nearest support edge must touch a plane passing through the eye.
+                let p = delta[u] * su + half[u];
+                let q = delta[v] * sv + half[v];
+                if p * q >= 0. {
+                    continue;
+                }
+                let mut n = [0.; 3];
+                n[u] = -su * q.abs();
+                n[v] = -sv * p.abs();
+                let dx = Self::dot(n, view.right);
+                let dy = -Self::dot(n, view.up);
+                let center = Self::dot(n, view.forward) * view.focal
+                    - dx * view.center[0]
+                    - dy * view.center[1];
+                // Use the most favorable corner and a pixel guard for filtered rays.
+                let support = tile * (dx.max(0.) + dy.max(0.)) + dx.abs() + dy.abs();
+                planes[count] = [dx * tile, dy * tile, center + support];
+                count += 1;
+            }
+        }
+        count
     }
 
     /// Extend a perspective tile toward the sun using the silhouette edges of its cone.

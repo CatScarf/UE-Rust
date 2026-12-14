@@ -26,6 +26,13 @@ impl UKismetMathLibrary {
         match (name, &*args) {
             ("BooleanAND", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a && *b)),
             ("BooleanOR", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a || *b)),
+            ("Add_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Double(a + b));
+            }
+            ("Sin", [Value::Double(x)]) => return Some(Value::Double(x.sin())),
+            ("NotEqual_ByteByte", [Value::Int(a), Value::Int(b)]) => {
+                return Some(Value::Bool(a != b));
+            }
             ("Abs", [Value::Double(x)]) => return Some(Value::Double(x.abs())),
             ("EqualEqual_DoubleDouble", [Value::Double(x), Value::Double(y)]) => {
                 return Some(Value::Bool(x == y));

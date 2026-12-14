@@ -209,7 +209,7 @@ impl FPackage {
                         .as_str(),
                 )),
                 "ObjectProperty" | "ClassProperty" => Value::Object(0),
-                "IntProperty" => Value::Int(0),
+                "IntProperty" | "ByteProperty" | "EnumProperty" => Value::Int(0),
                 "FloatProperty" => Value::Float(0.),
                 "DoubleProperty" => Value::Double(0.),
                 "StrProperty" => Value::String(String::new()),
@@ -230,6 +230,9 @@ impl FPackage {
                     ar.i32(&tag.name)
                         .map_err(|e| format!("Default object: {e}"))?,
                 ),
+                Some("ByteProperty" | "EnumProperty") if tag.data.len() == 1 => {
+                    Value::Int(tag.data[0].into())
+                }
                 Some("IntProperty") => Value::Int(
                     ar.i32(&tag.name)
                         .map_err(|e| format!("Default integer: {e}"))?,

@@ -14,6 +14,8 @@ pub struct FNiagaraSystemInstance {
     system: Arc<UNiagaraSystem>,
     transform: FTransform,
     age: f64,
+    spawn_pose: FTransform,
+    trails: std::collections::BTreeMap<(usize, u32), Vec<crate::FRibbonPoint>>,
     pub active: bool,
     pub auto_destroy: bool,
 }
@@ -30,6 +32,8 @@ impl FNiagaraSystemInstance {
             system,
             transform,
             age: 0.,
+            spawn_pose: transform,
+            trails: Default::default(),
             active,
             auto_destroy,
         }
@@ -52,10 +56,73 @@ impl FNiagaraSystemInstance {
                 .iter()
                 .any(|e| e.alive(self.age as f32))
         {
+            if self.system.bindings.alive(self.age as f32) {
+                return true;
+            }
+            self.trails.clear();
             self.active = false;
             return !self.auto_destroy;
         }
         true
+    }
+
+    /// Update the component without moving existing world-space particles.
+    pub fn set_transform(&mut self, pose: FTransform) {
+        self.transform = pose;
+    }
+
+    /// Deliver live location events once per simulation tick, independent of view count.
+    pub fn update_bursts(
+        &mut self,
+        seed: u32,
+        sprites: &mut std::collections::BTreeMap<String, Vec<crate::FParticle>>,
+        ribbons: &mut crate::FRibbonBatches,
+    ) {
+        if !self.active {
+            return;
+        }
+        let age = self.age as f32;
+        let bindings = &self.system.bindings;
+        for (index, (source, burst)) in bindings.bursts.iter().enumerate() {
+            let pose = if burst.local_space {
+                self.transform
+            } else {
+                self.spawn_pose
+            };
+            let batch = sprites.entry(burst.material.clone()).or_default();
+            for id in 0..burst.count {
+                let Some(p) = burst.sample(seed.wrapping_add(index as u32), id, age, pose) else {
+                    continue;
+                };
+                batch.push(p);
+                for (slot, r) in bindings.receivers.iter().enumerate() {
+                    if source != &r.source {
+                        continue;
+                    }
+                    let trail = self.trails.entry((slot, id)).or_default();
+                    if trail.last().is_none_or(|point| point.time < age) {
+                        trail.push(crate::FRibbonPoint {
+                            time: age,
+                            position: p.position,
+                            color: p.color,
+                            width: r.width,
+                        })
+                    }
+                }
+            }
+        }
+        self.trails.retain(|&(slot, _), trail| {
+            let r = &bindings.receivers[slot];
+            let dead = trail.partition_point(|p| age - p.time >= r.lifetime);
+            trail.drain(..dead);
+            if trail.len() > 1 {
+                ribbons
+                    .entry(r.material.clone())
+                    .or_default()
+                    .push(trail.clone())
+            }
+            !trail.is_empty()
+        })
     }
 
     /// Evaluate lightweight emitters directly at the current instance time.

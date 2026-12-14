@@ -5,7 +5,7 @@ mod data;
 #[path = "NiagaraStatelessDistribution.rs"]
 mod distribution;
 #[path = "NiagaraStatelessParticleSimContext.rs"]
-mod simulation;
+pub(crate) mod simulation;
 pub use simulation::FParticle;
 
 use distribution::{Range, scalar};

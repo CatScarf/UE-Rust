@@ -14,14 +14,14 @@ pub struct FParticle {
     pub velocity_aligned: bool,
 }
 
-struct FRandom {
-    seed: u32,
-    id: u32,
+pub(crate) struct FRandom {
+    pub(crate) seed: u32,
+    pub(crate) id: u32,
 }
 
 impl FRandom {
     /// Evaluate the four-lane PCG permutation using Niagara's emitter, particle and module keys.
-    fn sample(&self, module: u32, call: u32) -> [f32; 4] {
+    pub(crate) fn sample(&self, module: u32, call: u32) -> [f32; 4] {
         let key = [
             7123_u32.wrapping_add(call),
             self.seed,
@@ -60,7 +60,12 @@ impl UNiagaraStatelessEmitter {
     }
 
     /// Solve the drag equation at an absolute age without retaining per-frame simulation state.
-    fn integrate(age: f32, velocity: [f32; 3], acceleration: [f32; 3], drag: f32) -> [f32; 3] {
+    pub(crate) fn integrate(
+        age: f32,
+        velocity: [f32; 3],
+        acceleration: [f32; 3],
+        drag: f32,
+    ) -> [f32; 3] {
         if drag <= 0.0001 {
             return std::array::from_fn(|k| age * (velocity[k] + 0.5 * acceleration[k] * age));
         }

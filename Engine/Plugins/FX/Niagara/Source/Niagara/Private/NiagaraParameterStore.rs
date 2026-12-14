@@ -46,7 +46,7 @@ impl<'a> FNiagaraParameterStore<'a> {
                 .map_err(|e| format!("Offset for {name}: {e}"))?;
             if offset >= size
                 || offsets
-                    .insert(name.clone(), (kind.into(), offset))
+                    .insert(name.to_ascii_lowercase(), (kind.into(), offset))
                     .is_some()
             {
                 return Err(format!("Invalid offset {offset} or duplicate {name}"));
@@ -62,7 +62,7 @@ impl<'a> FNiagaraParameterStore<'a> {
     fn bytes(&self, name: &str, expected: &str) -> Result<FArchive<'_>, String> {
         let (ty, offset) = self
             .offsets
-            .get(name)
+            .get(&name.to_ascii_lowercase())
             .ok_or_else(|| format!("Missing parameter {name}"))?;
         if ty != expected {
             return Err(format!("{name} has type {ty}, expected {expected}"));

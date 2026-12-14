@@ -11,6 +11,8 @@ pub struct FNiagaraWorldManager {
     systems: BTreeMap<String, Arc<UNiagaraSystem>>,
     instances: Vec<(u32, FNiagaraSystemInstance)>,
     next_seed: u32,
+    parents: BTreeMap<u32, (i32, FTransform)>,
+    pub ribbons: niagara::FRibbonBatches,
     pub sprites: BTreeMap<String, Vec<niagara::FParticle>>,
 }
 
@@ -61,10 +63,68 @@ impl FNiagaraWorldManager {
                 ),
             ));
         }
+        self.collect(delta)
+            .map_err(|e| format!("Player simulation: {e}"))
+    }
+
+    /// Follow linked scene components and start each attached system at its authored relative pose.
+    pub fn tick_level(
+        &mut self,
+        content: &Path,
+        level: &ue_engine::blueprint_generated_class::FLevelScriptRuntime<'_>,
+        delta: f64,
+    ) -> Result<(), String> {
+        let parents = &mut self.parents;
+        self.instances.retain_mut(|(seed, instance)| {
+            if let Some(&(id, local)) = parents.get(seed) {
+                let Some(parent) = level.component_transform(id) else {
+                    parents.remove(seed);
+                    return false;
+                };
+                instance.set_transform(parent.child(local, [false; 3]));
+            }
+            let keep = instance.tick(delta);
+            if !keep {
+                parents.remove(seed);
+            }
+            keep
+        });
+        for request in level.system_attachments() {
+            let parent = level
+                .component_transform(request.parent)
+                .ok_or_else(|| format!("Missing system parent {}", request.parent))?;
+            let pose = parent.child(request.local, [false; 3]);
+            let system = self
+                .system(content, &request.system)
+                .map_err(|e| format!("Attached {}: {e}", request.system))?;
+            self.next_seed = self
+                .next_seed
+                .checked_add(1)
+                .ok_or("Niagara seed overflow")?;
+            self.parents
+                .insert(self.next_seed, (request.parent, request.local));
+            self.instances.push((
+                self.next_seed,
+                FNiagaraSystemInstance::new(
+                    system,
+                    pose,
+                    request.auto_activate,
+                    request.auto_destroy,
+                ),
+            ));
+        }
+        self.collect(delta)
+            .map_err(|e| format!("Level simulation: {e}"))
+    }
+
+    /// Publish shared renderer streams only after simulation and event delivery.
+    fn collect(&mut self, delta: f64) -> Result<(), String> {
+        self.ribbons.values_mut().for_each(Vec::clear);
         for batch in self.sprites.values_mut() {
             batch.clear()
         }
-        for (seed, instance) in &self.instances {
+        for (seed, instance) in &mut self.instances {
+            instance.update_bursts(*seed, &mut self.sprites, &mut self.ribbons);
             instance
                 .sprites(*seed, delta as f32, &mut self.sprites)
                 .map_err(|e| format!("Evaluate sprites: {e}"))?;

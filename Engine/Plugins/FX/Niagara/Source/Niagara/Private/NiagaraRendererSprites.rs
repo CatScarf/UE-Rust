@@ -50,7 +50,7 @@ pub struct FNiagaraRendererSprites {
 
 impl FNiagaraRendererSprites {
     /// Grow the resident material grid only when a larger projected sprite requires it.
-    fn resource(
+    pub(crate) fn resource(
         &mut self,
         content: &Path,
         name: &str,

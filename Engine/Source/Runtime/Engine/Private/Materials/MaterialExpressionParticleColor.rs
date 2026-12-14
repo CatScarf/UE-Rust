@@ -12,6 +12,8 @@ enum Factor {
 enum Expression {
     Constant(f32),
     Uv([f32; 2]),
+    Channel(usize, usize),
+    OneMinus(usize),
     Multiply(usize, usize),
     Lerp(usize, usize, usize),
     Clamp(usize, f32, f32),
@@ -140,6 +142,23 @@ impl FParticleSpriteMaterial {
                     Op::Constant(scalar(key, 0.).map_err(|e| format!("Sprite scalar: {e}"))?),
                 )
             }
+            ("ComponentMask", 0) => {
+                let a = input(self, "Input").map_err(|e| format!("Mask input: {e}"))?;
+                let enabled = |key: &str| fields.iter().any(|f| f.name == key && f.flags & 16 != 0);
+                let channel = match [enabled("R"), enabled("G"), enabled("B"), enabled("A")] {
+                    [true, false, false, false] => 0,
+                    [false, true, false, false] => 1,
+                    mask => return Err(format!("Unsupported sprite mask {mask:?}")),
+                };
+                (self.program[a].factor, Op::Channel(a, channel))
+            }
+            ("OneMinus", 0) => {
+                let a = input(self, "Input").map_err(|e| format!("Inverse input: {e}"))?;
+                if self.program[a].factor != Factor::Uniform {
+                    return Err("Non-uniform sprite inverse".into());
+                }
+                (Factor::Uniform, Op::OneMinus(a))
+            }
             ("TextureCoordinate", 0) => {
                 if fields.iter().any(|f| {
                     matches!(
@@ -228,6 +247,8 @@ impl FParticleSpriteMaterial {
         for (i, node) in self.program.iter().enumerate() {
             values[i] = match node.expression {
                 Op::Constant(c) => [c; 2],
+                Op::Channel(a, i) => [values[a][i]; 2],
+                Op::OneMinus(a) => values[a].map(|v| 1. - v),
                 Op::Uv(scale) => std::array::from_fn(|j| uv[j] * scale[j]),
                 Op::Multiply(a, b) => std::array::from_fn(|j| values[a][j] * values[b][j]),
                 Op::Lerp(a, b, w) => std::array::from_fn(|j| {

@@ -46,6 +46,37 @@ fn label<'a>(world: &'a UWorld, actor: i32, name: &str) -> Result<&'a str, Strin
         .ok_or_else(|| format!("Missing label {actor}.{name}"))
 }
 
+/// Exercise both native material graphs from a view facing the emitting component.
+fn draw_effects(
+    content: &Path,
+    effects: &ue_launch::FNiagaraWorldManager,
+    center: [f64; 3],
+) -> Result<(), String> {
+    let mut view =
+        ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
+    view.origin = std::array::from_fn(|i| center[i] as f32 - view.forward[i] * 500.);
+    let mut renderer = niagara::FNiagaraRendererSprites::default();
+    let mut frame = rhi::FRHIMeshBatch::default();
+    renderer
+        .append(content, &view, &effects.sprites, &mut frame)
+        .map_err(|e| format!("Sprites: {e}"))?;
+    let first = frame.indices.len();
+    renderer
+        .append_ribbons(content, &view, &effects.ribbons, &mut frame)
+        .map_err(|e| format!("Ribbons: {e}"))?;
+    if first != 660 || frame.indices.len() != first + 60 || frame.sections.len() != 2 {
+        return Err(format!(
+            "Incomplete particle streams {first}/{}",
+            frame.indices.len()
+        ));
+    }
+    eprintln!(
+        "Overview sprite and ribbon indices={first}/{}",
+        frame.indices.len() - first
+    );
+    Ok(())
+}
+
 /// Play the greeting, timed counter and rocket color graph without wall-clock sleeps.
 pub fn run(content: &Path, world: &mut UWorld) -> Result<(), String> {
     let bytes = std::fs::read(content.join("Maps/Blueprint/Blueprint_Overview.umap"))
@@ -79,10 +110,48 @@ pub fn run(content: &Path, world: &mut UWorld) -> Result<(), String> {
         return Err(format!("Unexpected greeting {greeting}"));
     }
     let mut colors = Vec::new();
-    for frame in 1..=9 {
+    let mut bursts = 0;
+    let mut effects = ue_launch::FNiagaraWorldManager::default();
+    let initial_coin = level.component_transform(217).ok_or("Missing coin")?;
+    for frame in 1..=31 {
         level
             .tick(0.25)
             .map_err(|e| format!("Overview frame {frame}: {e}"))?;
+        if level.actor_property(42, "ElapsedTime") != Some(&Value::Double(frame as f64 * 0.25))
+            || level
+                .component_transform(217)
+                .is_none_or(|v| v.rotation == initial_coin.rotation)
+            || !level.material_parameters().contains_key(&159)
+        {
+            return Err(format!(
+                "FlowControl frame {frame} time {:?} coin {:?} material {:?}",
+                level.actor_property(42, "ElapsedTime"),
+                level.component_transform(217),
+                level.material_parameters().get(&159)
+            ));
+        }
+        effects
+            .tick_level(content, &level, 0.25)
+            .map_err(|e| format!("Overview effects {frame}: {e}"))?;
+        if frame == 5 && effects.sprites.values().map(Vec::len).sum::<usize>() != 110 {
+            return Err("Incomplete Niagara burst".into());
+        }
+        if frame == 6 && effects.ribbons.values().map(Vec::len).sum::<usize>() != 10 {
+            return Err("Missing Niagara trails".into());
+        }
+        if frame == 6 {
+            draw_effects(content, &effects, initial_coin.translation)
+                .map_err(|e| format!("Overview draw: {e}"))?
+        }
+        for system in level.system_attachments() {
+            if frame != (bursts + 1) * 5
+                || system.parent != 217
+                || !system.system.ends_with("/RadialBurst")
+            {
+                return Err(format!("Unexpected attached system {system:?}"));
+            }
+            bursts += 1;
+        }
         let counter = frame / 4;
         if level.actor_property(47, "IntegerVariable") != Some(&Value::Int(counter))
             || level.pending_latent_actions(47) != Some(usize::from(frame % 4 != 0))
@@ -109,11 +178,17 @@ pub fn run(content: &Path, world: &mut UWorld) -> Result<(), String> {
             colors.push(color)
         }
     }
+    if bursts == 0 || level.actor_property(42, "NumberOfSparks") != Some(&Value::Int(bursts)) {
+        return Err(format!(
+            "Overview bursts {bursts} expected {:?}",
+            level.actor_property(42, "NumberOfSparks")
+        ));
+    }
     if colors.len() < 2 {
         return Err("Rocket color did not change".into());
     }
     eprintln!(
-        "Overview greeting=Hello World! counter=2 rocket colors={}",
+        "Overview bursts={bursts} greeting=Hello World! counter=7 rocket colors={}",
         colors.len()
     );
     level

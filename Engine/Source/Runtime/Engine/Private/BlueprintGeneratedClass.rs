@@ -29,7 +29,7 @@ mod actor_tick;
 mod particles;
 #[path = "Components/SceneComponentScript.rs"]
 mod scene;
-pub use particles::FParticleSystemSpawn;
+pub use particles::{FNiagaraAttachment, FParticleSystemSpawn};
 #[path = "Collision/WorldCollisionScript.rs"]
 mod trace;
 use crate::sphere_component::USphereComponent;
@@ -160,15 +160,29 @@ impl FLevelScriptBindings {
             .map_err(|e| format!("Interactive actors: {e}"))?;
         let mut roots = Vec::new();
         let mut linked = Self::default();
-        let text_owners: std::collections::BTreeSet<_> = map
-            .exports
-            .iter()
-            .filter(|item| map.object(item.class) == Ok("TextRenderComponent"))
-            .map(|item| item.outer)
-            .collect();
+        let mut scripted_owners = std::collections::BTreeSet::new();
+        for component in &map.exports {
+            match map.object(component.class) {
+                Ok("TextRenderComponent") => {
+                    scripted_owners.insert(component.outer);
+                }
+                Ok("MaterialInstanceDynamic") if component.outer > 0 => {
+                    let parent = ULevel::export(&map, component.outer)
+                        .map_err(|e| format!("Material outer: {e}"))?;
+                    scripted_owners.insert(
+                        if map.object(parent.class) == Ok("StaticMeshComponent") {
+                            parent.outer
+                        } else {
+                            component.outer
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
         let mut lifecycle = BTreeMap::new();
         for &id in &level.actor_exports {
-            if !owners.contains(&id) && !text_owners.contains(&id) {
+            if !owners.contains(&id) && !scripted_owners.contains(&id) {
                 continue;
             }
             let export = ULevel::export(&map, id).map_err(|e| format!("Trace actor: {e}"))?;
@@ -459,6 +473,9 @@ impl FLevelScriptBindings {
                 actor_input::spatial(tag).map_err(|e| format!("Actor vector: {e}"))?
             }
             Some("BoolProperty") => Value::Bool(tag.flags & 16 != 0),
+            Some("ByteProperty" | "EnumProperty") if tag.data.len() == 1 => {
+                Value::Int(tag.data[0].into())
+            }
             Some("IntProperty") => Value::Int(i32::from_le_bytes(
                 tag.data
                     .try_into()
@@ -670,6 +687,7 @@ impl FLevelScriptRuntime<'_> {
             return Err(format!("Invalid timeline delta {seconds}"));
         }
         self.particles.frame.clear();
+        self.particles.attached.clear();
         self.tick_actors(seconds)
             .map_err(|e| format!("Level actor frame: {e}"))?;
         let mut pending = Vec::new();
@@ -695,6 +713,11 @@ impl FLevelScriptRuntime<'_> {
         &self.particles.frame
     }
 
+    /// Return Niagara components created by the last actor update.
+    pub fn system_attachments(&self) -> &[FNiagaraAttachment] {
+        &self.particles.attached
+    }
+
     /// Query a linked mesh component using its map export index.
     pub fn component_transform(&self, id: i32) -> Option<ue_core::transform::FTransform> {
         self.actors
@@ -715,6 +738,7 @@ impl FLevelScriptRuntime<'_> {
         self.view_mode = None;
         self.touching.clear();
         self.particles.frame.clear();
+        self.particles.attached.clear();
         for actor in self.actors.values_mut() {
             actor.latent.remove_actions_for_object();
             actor.begun = false;

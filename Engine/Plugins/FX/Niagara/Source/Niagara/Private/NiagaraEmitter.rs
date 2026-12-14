@@ -20,7 +20,7 @@ pub struct FVersionedNiagaraEmitterData {
 
 impl<'a> FSystemAsset<'a> {
     /// Select an explicitly pinned version or the emitter's exposed version.
-    fn version(&self, h: &[Tag<'a>]) -> Result<Vec<Tag<'a>>, String> {
+    pub(crate) fn version(&self, h: &[Tag<'a>]) -> Result<Vec<Tag<'a>>, String> {
         let pkg = &self.package;
         let handle = super::nested(pkg, h, "VersionedInstance")
             .map_err(|e| format!("Emitter handle: {e}"))?;
@@ -49,15 +49,25 @@ impl<'a> FSystemAsset<'a> {
     }
 
     /// Bind rapid iteration constants from the script referenced by this version.
-    fn parameters(&self, v: &[Tag<'a>], stage: &str) -> Result<FNiagaraParameterStore<'a>, String> {
+    pub(crate) fn parameters(
+        &self,
+        v: &[Tag<'a>],
+        stage: &str,
+    ) -> Result<FNiagaraParameterStore<'a>, String> {
+        let script = self
+            .stage(v, stage)
+            .map_err(|e| format!("Script stage: {e}"))?;
+        FNiagaraParameterStore::read(&self.package, &script)
+            .map_err(|e| format!("{stage} parameters: {e}"))
+    }
+
+    /// Resolve a versioned script before decoding its inputs and data interfaces.
+    pub(crate) fn stage(&self, v: &[Tag<'a>], stage: &str) -> Result<Vec<Tag<'a>>, String> {
         let fields = super::nested(&self.package, v, stage)
             .map_err(|e| format!("Script properties: {e}"))?;
         let id = super::reference(&fields, "Script").map_err(|e| format!("Script link: {e}"))?;
-        let script = self
-            .export(id, "NiagaraScript")
-            .map_err(|e| format!("Script {stage}: {e}"))?;
-        FNiagaraParameterStore::read(&self.package, &script)
-            .map_err(|e| format!("{stage} parameters: {e}"))
+        self.export(id, "NiagaraScript")
+            .map_err(|e| format!("Script {stage}: {e}"))
     }
 
     /// Read a mesh renderer's double-precision transform channel.
@@ -118,22 +128,14 @@ impl<'a> FSystemAsset<'a> {
     /// Bind a deterministic CPU burst with uniform lifetime and stationary mesh particles.
     pub(super) fn emitter(
         &self,
-        h: &[Tag<'a>],
+        v: &[Tag<'a>],
         label: &str,
     ) -> Result<FVersionedNiagaraEmitterData, String> {
-        let v = self
-            .version(h)
-            .map_err(|e| format!("Choose version: {e}"))?;
-        let target = super::name(&self.package, &v, "SimTarget")
-            .map_err(|e| format!("Simulation target: {e}"))?;
-        if !target.ends_with("::CPUSim") {
-            return Err(format!("Unsupported target {target}"));
-        }
         let update = self
-            .parameters(&v, "EmitterUpdateScriptProps")
+            .parameters(v, "EmitterUpdateScriptProps")
             .map_err(|e| format!("Update stage: {e}"))?;
         let spawn = self
-            .parameters(&v, "SpawnScriptProps")
+            .parameters(v, "SpawnScriptProps")
             .map_err(|e| format!("Spawn stage: {e}"))?;
         let burst = |field: &str| format!("Constants.{label}.SpawnBurst_Instantaneous.{field}");
         let init = |field: &str| format!("Constants.{label}.InitializeParticle.{field}");
@@ -166,7 +168,7 @@ impl<'a> FSystemAsset<'a> {
                 .values(&init("Position Offset"), "Vector3f")
                 .map_err(|e| format!("Initial offset: {e}"))?,
             renderers: self
-                .renderers(&v)
+                .renderers(v)
                 .map_err(|e| format!("Emitter renderers: {e}"))?,
         })
     }

@@ -199,6 +199,18 @@ impl FFrame<'_> {
             fields.append(&mut self.locals);
             self.locals = fields;
         }
+        if let Some((graph, _)) = self.class.and_then(|class| class.functions.get(&id))
+            && self.is_graph(graph)
+        {
+            for field in &graph.properties {
+                if !field.is_parameter()
+                    && field.kind == "BoolProperty"
+                    && !self.locals.contains_key(&field.name)
+                {
+                    self.locals.insert(field.name.clone(), Value::Bool(false));
+                }
+            }
+        }
     }
 
     /// Preserve the generated event graph's locals after the frame unwinds.

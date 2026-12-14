@@ -8,8 +8,11 @@ mod stateless;
 pub use stateless::{FParticle, UNiagaraStatelessEmitter};
 #[path = "NiagaraRendererMeshes.rs"]
 mod meshes;
+#[path = "NiagaraRendererRibbons.rs"]
+mod ribbons;
 #[path = "NiagaraRendererSprites.rs"]
 mod sprites;
+pub use ribbons::{FRibbonBatches, FRibbonPoint};
 pub use sprites::FNiagaraRendererSprites;
 #[path = "NiagaraParameterStore.rs"]
 mod parameters;
@@ -19,7 +22,15 @@ mod instance;
 pub use emitter::{FMeshRenderer, FVersionedNiagaraEmitterData};
 pub use instance::{FMeshParticle, FNiagaraSystemInstance};
 
+#[path = "NiagaraEmitterInstanceImpl.rs"]
+mod burst;
+#[path = "NiagaraDataInterfaceCurve.rs"]
+mod curve;
+#[path = "NiagaraEmitterInstance.rs"]
+mod events;
+
 pub struct UNiagaraSystem {
+    bindings: events::FEmitterBindings,
     pub stateless: Vec<UNiagaraStatelessEmitter>,
     pub emitters: Vec<FVersionedNiagaraEmitterData>,
 }
@@ -117,6 +128,7 @@ impl UNiagaraSystem {
                 "NiagaraSystem",
             )
             .map_err(|e| format!("Load system: {e}"))?;
+        let mut bindings = events::FEmitterBindings::default();
         let mut emitters = Vec::new();
         let mut stateless = Vec::new();
         for h in rows(pkg, &fields, "EmitterHandles", "NiagaraEmitterHandle")
@@ -143,13 +155,31 @@ impl UNiagaraSystem {
                 return Err(format!("Unsupported mode {mode}"));
             }
             let label = name(pkg, &h, "Name").map_err(|e| format!("Emitter label: {e}"))?;
+            let v = asset
+                .version(&h)
+                .map_err(|e| format!("Emitter version {label}: {e}"))?;
+            let target =
+                name(pkg, &v, "SimTarget").map_err(|e| format!("Simulation target: {e}"))?;
+            if !target.ends_with("::CPUSim") {
+                return Err(format!("Unsupported target {target}"));
+            }
+            if asset
+                .bind_particle_renderer(&h, &v, &label, &mut bindings)
+                .map_err(|e| format!("Emitter {label}: {e}"))?
+            {
+                continue;
+            }
             emitters.push(
                 asset
-                    .emitter(&h, &label)
+                    .emitter(&v, &label)
                     .map_err(|e| format!("Emitter {label}: {e}"))?,
             );
         }
+        bindings
+            .validate()
+            .map_err(|e| format!("Event links: {e}"))?;
         Ok(Self {
+            bindings,
             emitters,
             stateless,
         })

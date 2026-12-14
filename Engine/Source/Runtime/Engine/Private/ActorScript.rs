@@ -269,7 +269,7 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         if let Some(value) = crate::kismet_math::UKismetMathLibrary::invoke(name, args) {
             return Ok(value);
         }
-        if name == "SpawnEmitterAtLocation" {
+        if matches!(name, "SpawnEmitterAtLocation" | "SpawnSystemAttached") {
             let (_, layer) = self.stack.last().ok_or("No executing emitter frame")?;
             let actor = self.actors.get(&self.id).ok_or("No emitter owner")?;
             let data = self
@@ -277,6 +277,12 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .get(&actor.data.class)
                 .and_then(|layers| layers.get(*layer))
                 .ok_or("No emitter package")?;
+            if name == "SpawnSystemAttached" {
+                return self
+                    .particles
+                    .attach(&data.package, args)
+                    .map_err(|e| format!("Actor {} attached system: {e}", self.id));
+            }
             return self
                 .particles
                 .spawn(&data.package, args)

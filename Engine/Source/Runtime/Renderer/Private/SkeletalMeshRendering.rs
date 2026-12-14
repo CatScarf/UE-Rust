@@ -34,6 +34,7 @@ struct FDepthGeometry {
     visible: Vec<FPrimitiveState>,
 }
 
+#[derive(Default)]
 pub struct FSkeletalMeshSceneProxy {
     surfaces: Vec<FSurface>,
     scene: Option<FDepthGeometry>,
@@ -374,6 +375,19 @@ impl FSkeletalMeshSceneProxy {
         near: f32,
         extra: impl FnOnce(&mut rhi::FRHIMeshBatch) -> Result<(), String>,
     ) -> Result<Option<FRHIMeshPreview>, String> {
+        self.draw_dynamic(Some(animation), world, view, near, extra)
+            .map_err(|e| format!("Character geometry: {e}"))
+    }
+
+    /// Share the depth-tested geometry stream with cameras that have no visible pawn.
+    pub fn draw_dynamic(
+        &mut self,
+        animation: Option<&FCharacterAnimation<'_>>,
+        world: &UWorld,
+        view: &FSceneView,
+        near: f32,
+        extra: impl FnOnce(&mut rhi::FRHIMeshBatch) -> Result<(), String>,
+    ) -> Result<Option<FRHIMeshPreview>, String> {
         let r = view.rect;
         if view.parallel || r.width() <= 0 || r.height() <= 0 {
             return Ok(None);
@@ -385,19 +399,21 @@ impl FSkeletalMeshSceneProxy {
         let mut transform = FHitProxyMesh::projection(view, rect);
         transform[3][2] = near;
 
-        let lighting = FLighting::new(view, world);
-        let lens =
-            FLens::from_animation(animation).map_err(|e| format!("Camera projection: {e}"))?;
-        let frustum = visibility::FViewFrustum::new(transform);
         let mut draw = visibility::FVisibleMesh::default();
-        for surface in &mut self.surfaces {
-            let mesh = animation
-                .components()
-                .nth(surface.component)
-                .ok_or("Changed player mesh list")?;
-            surface
-                .append(mesh, view, lens, &lighting, &frustum, &mut draw)
-                .map_err(|e| format!("Pose stream: {e}"))?;
+        if let Some(animation) = animation {
+            let lighting = FLighting::new(view, world);
+            let lens =
+                FLens::from_animation(animation).map_err(|e| format!("Camera projection: {e}"))?;
+            let frustum = visibility::FViewFrustum::new(transform);
+            for surface in &mut self.surfaces {
+                let mesh = animation
+                    .components()
+                    .nth(surface.component)
+                    .ok_or("Changed player mesh list")?;
+                surface
+                    .append(mesh, view, lens, &lighting, &frustum, &mut draw)
+                    .map_err(|e| format!("Pose stream: {e}"))?;
+            }
         }
         extra(&mut draw).map_err(|e| format!("Attached geometry: {e}"))?;
         if draw.indices.is_empty() {

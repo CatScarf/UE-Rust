@@ -204,6 +204,11 @@ impl FPlayerScriptState<'_> {
 }
 
 impl FPlayerInputSession<'_> {
+    /// Expose component poses and Niagara requests after Blueprint ticks.
+    pub fn level(&self) -> &FLevelScriptRuntime<'_> {
+        &self.state.level
+    }
+
     /// Return the active camera instance after script updates.
     pub fn camera(&self) -> Option<&ue_engine::camera_component::UCameraComponent> {
         self.state.camera.as_ref().map(|(_, camera)| camera)

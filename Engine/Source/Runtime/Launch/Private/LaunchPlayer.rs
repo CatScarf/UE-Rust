@@ -1,5 +1,6 @@
 #[path = "LaunchEffects.rs"]
 mod effects;
+pub use effects::FNiagaraWorldManager;
 #[path = "LaunchEngineLoop.rs"]
 mod engine_loop;
 pub use ai_module as navigation;
@@ -377,20 +378,31 @@ impl FLocalPlayer<'_> {
     ) -> Result<Option<renderer::FRHIMeshPreview>, String> {
         self.prepare_character()
             .map_err(|e| format!("Player resources: {e}"))?;
-        let Some(animation) = &self.animation else {
+        if self.animation.is_none()
+            && self.effects.sprites.values().all(Vec::is_empty)
+            && self.effects.ribbons.values().all(Vec::is_empty)
+        {
             return Ok(None);
-        };
-
-        let proxy = self.proxy.as_mut().ok_or("Missing character scene proxy")?;
+        }
+        let proxy = self.proxy.get_or_insert_with(Default::default);
         proxy
-            .draw_with_geometry(animation, world, view, self.near_clip, |frame| {
-                self.particles
-                    .append(self.content, view.origin, self.effects.particles(), frame)
-                    .map_err(|e| format!("Draw effects: {e}"))?;
-                self.sprites
-                    .append(self.content, view, &self.effects.sprites, frame)
-                    .map_err(|e| format!("Draw sprite effects: {e}"))
-            })
+            .draw_dynamic(
+                self.animation.as_ref(),
+                world,
+                view,
+                self.near_clip,
+                |frame| {
+                    self.particles
+                        .append(self.content, view.origin, self.effects.particles(), frame)
+                        .map_err(|e| format!("Draw effects: {e}"))?;
+                    self.sprites
+                        .append(self.content, view, &self.effects.sprites, frame)
+                        .map_err(|e| format!("Draw sprite effects: {e}"))?;
+                    self.sprites
+                        .append_ribbons(self.content, view, &self.effects.ribbons, frame)
+                        .map_err(|e| format!("Draw ribbons: {e}"))
+                },
+            )
             .map_err(|e| format!("Draw local character: {e}"))
     }
 
@@ -663,6 +675,9 @@ impl FLocalPlayer<'_> {
                 self.callbacks = p
                     .tick(world, &mut self.character, self.movement, delta)
                     .map_err(|e| format!("Player graph: {e}"))?;
+                self.effects
+                    .tick_level(self.content, p.level(), dt)
+                    .map_err(|e| format!("Level effects: {e}"))?;
             }
         }
         let delta = std::mem::take(&mut self.character.pawn.rotation_input);

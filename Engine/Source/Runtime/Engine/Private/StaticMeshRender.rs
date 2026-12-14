@@ -161,6 +161,17 @@ impl FStaticMeshInstance {
         }
     }
 
+    /// Resolve a source triangle through ordered polygon groups even after draw merging.
+    pub fn material_index(&self, triangle: usize) -> Option<usize> {
+        self.faces.get(triangle)?;
+        let group = self.groups.get(triangle).copied().unwrap_or(0);
+        let section = self
+            .sections
+            .binary_search_by_key(&group, |s| s.polygon_group)
+            .ok()?;
+        self.sections[section].material_index
+    }
+
     /// Return the mesh asset interface independently of the component override.
     pub fn default_material(&self, index: usize) -> Option<&str> {
         self.defaults.get(index)?.as_deref()

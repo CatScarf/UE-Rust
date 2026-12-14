@@ -338,6 +338,22 @@ impl FSceneView {
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
+    /// Return the actor and imported material slot of the frontmost visible source triangle.
+    pub fn material_hit(&self, world: &UWorld, point: FIntPoint) -> Option<(usize, usize)> {
+        let scene = world
+            .geometry
+            .as_ref()
+            .filter(|s| s.mode == crate::mesh::EMeshView::Source)?;
+        let (origin, ray) = self.cursor_ray(point)?;
+        let (actor, _, triangle) = self.mesh_hit(world, origin, ray, false)?;
+        let slot = scene
+            .components
+            .get(actor)?
+            .as_ref()?
+            .material_index(triangle)?;
+        Some((actor, slot))
+    }
+
     /// Deproject the pixel center using the same depth convention as the viewport.
     fn cursor_ray(&self, point: FIntPoint) -> Option<([f32; 3], [f32; 3])> {
         if !self.rect.contains(point) {
@@ -368,7 +384,7 @@ impl FSceneView {
         origin: [f32; 3],
         ray: [f32; 3],
         ignore_selected: bool,
-    ) -> Option<(usize, f32, crate::mesh::Triangle)> {
+    ) -> Option<(usize, f32, usize)> {
         let scene = world.geometry.as_ref()?;
         let mut nearest = None;
         let mut limit = f32::INFINITY;
@@ -387,7 +403,7 @@ impl FSceneView {
                 })
             {
                 limit = t;
-                nearest = Some((i, t, shape.faces[id]));
+                nearest = Some((i, t, id));
             }
         }
         nearest
@@ -445,7 +461,15 @@ impl FSceneView {
         ray: [f32; 3],
         ignore_selected: bool,
     ) -> Option<(usize, [f64; 3], [f64; 3])> {
-        let (actor, depth, [a, b, c]) = self.mesh_hit(world, origin, ray, ignore_selected)?;
+        let (actor, depth, id) = self.mesh_hit(world, origin, ray, ignore_selected)?;
+        let [a, b, c] = *world
+            .geometry
+            .as_ref()?
+            .components
+            .get(actor)?
+            .as_ref()?
+            .faces
+            .get(id)?;
         let mut normal: [f64; 3] = std::array::from_fn(|i| {
             let j = (i + 1) % 3;
             let k = (i + 2) % 3;

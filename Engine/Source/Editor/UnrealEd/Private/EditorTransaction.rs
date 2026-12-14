@@ -105,6 +105,7 @@ impl FLightEdit {
 
 #[path = "ComponentMaterialCategory.rs"]
 mod materials;
+pub use materials::EMaterialTarget;
 
 enum FTransaction {
     Materials(Vec<materials::FMaterialEdit>),
@@ -463,7 +464,7 @@ impl UTransBuffer {
         Self::exchange(world, change, redo)
             .map_err(|e| format!("Apply transaction {index}: {e}"))?;
         let affected = match change {
-            FTransaction::Materials(edits) => Some(edits.iter().map(|e| e.actor).collect()),
+            FTransaction::Materials(edits) => Some(materials::actors(edits)),
             FTransaction::Components(i, _) | FTransaction::Mobility(i, _) => Some(vec![*i]),
             FTransaction::Light(light) => Some(vec![light.owner]),
             FTransaction::EditorVisibility(_) => Some(Vec::new()),

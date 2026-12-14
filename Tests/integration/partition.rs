@@ -1114,6 +1114,15 @@ fn check_slot_picker(editor: &mut SLevelEditor) -> Result<(), String> {
     editor.character('z');
     assert!(paint(editor).anchor(Action::AssignMaterial(id)).is_none());
     editor.execute(Action::Dismiss);
+    let mut drag = level_editor::FAssetDragDropOp::begin(editor, id, Default::default())
+        .ok_or("Material drag failed")?;
+    assert!(!drag.move_to(ue_core::FIntPoint { x: 1, y: 1 }));
+    assert!(drag.move_to(combo.min));
+    let mut decorated = paint(editor);
+    drag.paint(editor, &mut decorated, combo.min);
+    assert!(decorated.at(combo.min) == Some(Action::PickMaterial(1)));
+    drag.finish(editor, &decorated, combo.min, false);
+    assert!(paint(editor).anchor(Action::ResetMaterial(1)).is_some());
     let reset = panel
         .anchor(Action::ResetMaterial(1))
         .ok_or("Missing slot reset")?;

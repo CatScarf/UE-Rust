@@ -19,7 +19,10 @@ mod level_menu;
 mod toolbar;
 #[path = "../../UnrealEd/Private/EditorTransaction.rs"]
 mod transaction;
-pub use transaction::UTransBuffer;
+pub use transaction::{EMaterialTarget, UTransBuffer};
+#[path = "LevelEditorViewport.rs"]
+mod material_drop;
+pub use material_drop::FAssetDragDropOp;
 #[path = "SLevelViewport.rs"]
 mod viewport;
 #[path = "../../UnrealEd/Classes/Settings/LevelEditorViewportSettings.rs"]
@@ -428,6 +431,11 @@ impl SLevelEditor {
             selected_only: false,
             stack_headers: true,
         }
+    }
+
+    /// Expose the last editor operation failure to interactive and headless clients.
+    pub fn last_error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// Validate a project and index its local packages before changing the active browser.
@@ -2652,14 +2660,14 @@ impl SLevelEditor {
             }
             Action::ResetMaterial(slot) => {
                 if let Some((actors, slot)) = self.material_selection(slot) {
-                    self.change_material(&actors, slot, None);
+                    self.change_material(&actors, EMaterialTarget::Matching(slot), None);
                 }
             }
             Action::AssignMaterial(asset) => {
                 if open == Some(Self::MATERIAL_PICKER)
                     && let Some((actors, slot)) = self.material_target.take()
                 {
-                    self.change_material(&actors, slot, Some(asset));
+                    self.change_material(&actors, EMaterialTarget::Matching(slot), Some(asset));
                 }
             }
             Action::Select(i) => self.select_actor(Some(i)),

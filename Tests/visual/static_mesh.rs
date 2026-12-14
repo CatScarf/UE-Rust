@@ -97,21 +97,28 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
     let mut history = level_editor::UTransBuffer::default();
     let mut restored = scene().map_err(|e| format!("Prepare replay: {e}"))?;
     history
-        .set_material(&mut world, &[0], 1, None, None, |path| {
-            if path != "/Game/Right" {
-                return Err(format!("Wrong reset target {path}"));
-            }
-            Ok(material_input::FMaterialResource {
-                sky_terms: 0,
-                program: None,
-                inputs: material_input::FMaterialInputs {
-                    base_color: [0., 0., 1.],
-                    metallic: 0.,
-                    specular: 0.5,
-                    roughness: 0.5,
-                },
-            })
-        })
+        .set_material(
+            &mut world,
+            &[0],
+            level_editor::EMaterialTarget::Matching(1),
+            None,
+            None,
+            |path| {
+                if path != "/Game/Right" {
+                    return Err(format!("Wrong reset target {path}"));
+                }
+                Ok(material_input::FMaterialResource {
+                    sky_terms: 0,
+                    program: None,
+                    inputs: material_input::FMaterialInputs {
+                        base_color: [0., 0., 1.],
+                        metallic: 0.,
+                        specular: 0.5,
+                        roughness: 0.5,
+                    },
+                })
+            },
+        )
         .map_err(|e| format!("Reset slot: {e}"))?;
     if history.unsaved_packages() != 1 {
         return Err("Reset did not mark actor dirty".into());
@@ -126,9 +133,14 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
         .map_err(|e| format!("Replay reset: {e}"))?;
     world.geometry = restored.geometry;
     if history
-        .set_material(&mut world, &[0], 1, Some("/Game/Invalid"), None, |_| {
-            Err("Invalid graph".into())
-        })
+        .set_material(
+            &mut world,
+            &[0],
+            level_editor::EMaterialTarget::Matching(1),
+            Some("/Game/Invalid"),
+            None,
+            |_| Err("Invalid graph".into()),
+        )
         .is_ok()
     {
         return Err("Invalid assignment committed".into());
@@ -175,6 +187,51 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
                 timing.gbuffer_triangles
             ));
         }
+    }
+    let mut reads = 0;
+    history
+        .set_material(
+            &mut world,
+            &[0],
+            level_editor::EMaterialTarget::All,
+            Some("/Game/Joined"),
+            None,
+            |_| {
+                reads += 1;
+                Ok(material_input::FMaterialResource {
+                    sky_terms: 0,
+                    program: None,
+                    inputs: material_input::FMaterialInputs {
+                        base_color: [1., 1., 0.],
+                        metallic: 0.,
+                        roughness: 0.5,
+                        specular: 0.5,
+                    },
+                })
+            },
+        )
+        .map_err(|e| format!("All-slot drop: {e}"))?;
+    let count = |w: &UWorld| {
+        w.geometry
+            .as_ref()
+            .and_then(|s| s.components[0].as_ref())
+            .map(|s| s.batches(false).len())
+    };
+    if count(&world) != Some(1) || history.unsaved_packages() != 1 || reads != 1 {
+        return Err("Failed to merge slot draws".into());
+    }
+    for (x, slot) in [(20, 0), (44, 1)] {
+        let point = ue_core::FIntPoint { x, y: 32 };
+        let hit = view.material_hit(&world, point);
+        if hit != Some((0, slot)) {
+            return Err(format!("Expected slot {slot} at {x}, found {hit:?}"));
+        }
+    }
+    history
+        .apply(&mut world, false)
+        .map_err(|e| format!("Undo all-slot drop: {e}"))?;
+    if count(&world) != Some(2) || history.unsaved_packages() != 0 {
+        return Err("Partial undo after all-slot drop".into());
     }
     renderer.set_hardware_visualization(true);
     Ok(())

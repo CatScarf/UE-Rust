@@ -22,7 +22,12 @@ impl SLevelEditor {
     }
 
     /// Compile the selected asset through the same mount chain as level loading.
-    pub(super) fn change_material(&mut self, actors: &[usize], slot: usize, asset: Option<usize>) {
+    pub(super) fn change_material(
+        &mut self,
+        actors: &[usize],
+        slot: super::EMaterialTarget,
+        asset: Option<usize>,
+    ) {
         let path = if let Some(id) = asset {
             let Some(item) = self
                 .assets()
@@ -59,7 +64,7 @@ impl SLevelEditor {
             },
         );
         if let Err(e) = result {
-            self.error = Some(format!("Edit slot {slot}: {e}"))
+            self.error = Some(format!("Edit material {slot:?}: {e}"))
         }
     }
 

@@ -2,6 +2,9 @@ use renderer::FSceneRenderer;
 use slate_core::FSlateWindowElementList;
 use ue_engine::{FSceneView, UWorld};
 
+#[path = "material_drop.rs"]
+mod material_drop;
+
 const SIZE: (u32, u32) = (640, 360);
 
 /// Compare game passes with identical cameras, material resources, depth and Slate composition.
@@ -43,6 +46,9 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
         ue_launch::load_world(project, None).map_err(|e| format!("Load game: {e}"))?;
     let mut assets = ue_launch::FPlayerAssets::from_project(project, &world)
         .map_err(|e| format!("Spawn pawn: {e}"))?;
+    if project.file_stem().is_some_and(|s| s == "TP_TopDownBP") {
+        material_drop::run(project).map_err(|e| format!("Drop a mounted material: {e}"))?;
+    }
     let mut player = assets.bind().map_err(|e| format!("Bind game input: {e}"))?;
     player
         .prepare_character()

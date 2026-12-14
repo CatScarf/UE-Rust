@@ -114,6 +114,7 @@ struct EditorWindow<'w> {
     axis: Option<Action>,
     anchor: Option<Point>,
     frustum: Option<FDragToolActorFrustumSelect>,
+    asset_drag: Option<level_editor::FAssetDragDropOp>,
     scene: renderer::FSceneRenderer,
 }
 
@@ -302,6 +303,7 @@ impl<'w> EditorWindow<'w> {
             axis: None,
             anchor: None,
             frustum: None,
+            asset_drag: None,
             scene: renderer::FSceneRenderer::new(Box::new(backend)).with_material(material),
         })
     }
@@ -347,6 +349,9 @@ impl<'w> EditorWindow<'w> {
             && let Some(tool) = &self.frustum
         {
             tool.paint(&mut self.canvas, self.pointer);
+        }
+        if let Some(drag) = &self.asset_drag {
+            drag.paint(&self.editor, &mut self.canvas, self.pointer);
         }
         let transform = self.canvas.transform;
         let mut views = self.editor.views(width, height);
@@ -549,7 +554,9 @@ impl<'w> EditorWindow<'w> {
             self.captured = false;
             self.anchor = None;
             let cancel =
-                (self.axis.is_some() || self.frustum.is_some()) && matches!(event, Event::Key(27));
+                (self.axis.is_some() || self.frustum.is_some() || self.asset_drag.is_some())
+                    && matches!(event, Event::Key(27));
+            self.asset_drag = None;
             self.frustum = None;
             if cancel && self.axis.is_some() {
                 self.editor.abort_tracking();
@@ -622,6 +629,11 @@ impl<'w> EditorWindow<'w> {
                 }
                 return Ok(keep);
             }
+            Event::MiddleButton(..)
+            | Event::RightButton(..)
+            | Event::DoubleClick(..)
+            | Event::Button(true, ..)
+                if self.asset_drag.is_some() => {}
             Event::RightButton(down, x, y) | Event::MiddleButton(down, x, y) => {
                 let mode = if matches!(event, Event::RightButton(..)) {
                     Navigation::Look
@@ -736,6 +748,19 @@ impl<'w> EditorWindow<'w> {
                     self.editor
                         .paint_scaled(b.width(), b.height(), self.pointer, transform);
                 let action = text.or(popup).or_else(|| self.hit_test(physical));
+                if let Some(Action::Asset(id)) = action
+                    && !self.captured
+                    && matches!(event, Event::Button(true, ..))
+                    && let Some(drag) =
+                        level_editor::FAssetDragDropOp::begin(&self.editor, id, self.pointer)
+                {
+                    window
+                        .capture()
+                        .map_err(|e| format!("Capture asset tile: {e}"))?;
+                    self.captured = true;
+                    self.asset_drag = Some(drag);
+                    return Ok(true);
+                }
                 if text.is_some()
                     || matches!(
                         action,
@@ -895,6 +920,19 @@ impl<'w> EditorWindow<'w> {
                 let previous_y = self.pointer.y;
                 let Point { x, y } = transform.local(Point { x, y });
                 self.pointer = Point { x, y };
+                if let Some(drag) = self.asset_drag.take() {
+                    self.captured = false;
+                    window
+                        .release_capture()
+                        .map_err(|e| format!("Release material drag: {e}"))?;
+                    drag.finish(
+                        &mut self.editor,
+                        &self.canvas,
+                        self.pointer,
+                        modifiers.shift,
+                    );
+                    return Ok(true);
+                }
                 if self.captured {
                     if let Some(Action::Persona(op)) = self.axis {
                         self.editor.drag_persona(
@@ -968,6 +1006,13 @@ impl<'w> EditorWindow<'w> {
             }
             Event::Pointer(x, y) => {
                 let Point { x, y } = transform.local(Point { x, y });
+                if let Some(drag) = &mut self.asset_drag {
+                    self.pointer = Point { x, y };
+                    if drag.move_to(self.pointer) {
+                        self.editor.show_tooltips = false;
+                    }
+                    return Ok(true);
+                }
                 if let Some(visible) = self.eye_grab {
                     self.pointer = Point { x, y };
                     if let Some(Action::BranchVisibility(item)) = self.canvas.at(self.pointer) {
@@ -1059,6 +1104,8 @@ impl<'w> EditorWindow<'w> {
             Event::ControlKey(key)
                 if self.editor.home.active && !matches!(key, 65 | 67 | 86 | 88 | 89 | 90) => {}
             Event::Wheel(..) if self.frustum.is_some() => {}
+            Event::Wheel(..) | Event::Key(_) | Event::ToggleDrawer if self.asset_drag.is_some() => {
+            }
             Event::Wheel(n, x, y, _) if self.anchor.is_some() => {
                 let cursor = transform.local(Point { x, y });
                 let bounds = self.canvas.draw.bounds;

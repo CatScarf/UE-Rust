@@ -160,6 +160,11 @@ pub fn resize(
 pub fn run(app: &FWindowsApplication) -> Result<(), String> {
     zones(app).map_err(|e| format!("Window frame: {e}"))?;
     modal_paint(app).map_err(|e| format!("Modal paint: {e}"))?;
+    for enabled in [true, false] {
+        app.window
+            .set_high_precision_mouse_mode(enabled)
+            .map_err(|e| format!("Toggle raw input: {e}"))?;
+    }
     let point = (42 << 16) | 0xfffd;
     for (message, key, data) in [
         (win::WM_RBUTTONDOWN, 2, point),

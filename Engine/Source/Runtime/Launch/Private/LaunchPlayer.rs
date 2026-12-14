@@ -151,6 +151,15 @@ impl FLocalPlayer<'_> {
             return Ok(false);
         }
         match *event {
+            Event::RawMouse(mouse) => {
+                let [x, y] = viewport.raw_delta(mouse);
+                self.mouse(x, y);
+                mouse.buttons(|key, down| self.keyboard(key, down));
+                if mouse.wheel != 0. {
+                    self.input
+                        .input_key("MouseWheelAxis", [f64::from(mouse.wheel), 0., 0.]);
+                }
+            }
             Event::Button(down, ..) => self.keyboard(1, down),
             Event::RightButton(down, ..) => self.keyboard(2, down),
             Event::MiddleButton(down, ..) => self.keyboard(4, down),
@@ -180,6 +189,8 @@ impl FLocalPlayer<'_> {
             1 => "LeftMouseButton",
             2 => "RightMouseButton",
             4 => "MiddleMouseButton",
+            5 => "ThumbMouseButton",
+            6 => "ThumbMouseButton2",
             32 => "SpaceBar",
             37 => "Left",
             38 => "Up",

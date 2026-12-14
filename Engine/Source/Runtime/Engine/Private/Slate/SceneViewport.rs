@@ -4,6 +4,8 @@ use application_core::FWindowsWindow;
 pub struct FSceneViewport<'w> {
     window: &'w FWindowsWindow,
     anchor: Option<(i32, i32)>,
+    high_precision: bool,
+    absolute: std::cell::Cell<Option<[i32; 2]>>,
 }
 
 impl<'w> FSceneViewport<'w> {
@@ -12,6 +14,8 @@ impl<'w> FSceneViewport<'w> {
         Self {
             window,
             anchor: None,
+            high_precision: false,
+            absolute: Default::default(),
         }
     }
 
@@ -39,9 +43,27 @@ impl<'w> FSceneViewport<'w> {
                 .map_err(|release| format!("Center viewport: {e}, release: {release}"))?;
             return Err(format!("Center viewport: {e}"));
         }
+        if !self.window.is_remote_session() {
+            match self.window.set_high_precision_mouse_mode(true) {
+                Ok(()) => self.high_precision = true,
+                Err(error) => tracing::warn!(%error,"Using desktop pointer deltas"),
+            }
+        }
         self.window.show_cursor(false);
         self.anchor = Some((x, y));
         Ok(())
+    }
+
+    /// Convert absolute tablet reports to deltas without jumping on first contact.
+    pub fn raw_delta(&self, mouse: application_core::FRawMouseInput) -> [i32; 2] {
+        if !mouse.absolute {
+            self.absolute.set(None);
+            return mouse.movement;
+        }
+        let Some(previous) = self.absolute.replace(Some(mouse.movement)) else {
+            return [0; 2];
+        };
+        std::array::from_fn(|i| mouse.movement[i] - previous[i])
     }
 
     /// Consume mouse travel only while the native window owns focus and capture.
@@ -49,7 +71,7 @@ impl<'w> FSceneViewport<'w> {
         let Some((x, y)) = self.anchor else {
             return Ok(None);
         };
-        if self.lost_focus() {
+        if self.high_precision || self.lost_focus() {
             return Ok(None);
         }
         self.window
@@ -61,10 +83,17 @@ impl<'w> FSceneViewport<'w> {
     /// Return the cursor to the editor or desktop exactly once.
     pub fn on_focus_lost(&mut self) -> Result<(), String> {
         if self.anchor.take().is_some() {
+            self.absolute.set(None);
+            let unregister = if std::mem::take(&mut self.high_precision) {
+                self.window.set_high_precision_mouse_mode(false)
+            } else {
+                Ok(())
+            };
             self.window.show_cursor(true);
             self.window
                 .release_capture()
                 .map_err(|e| format!("Release game viewport: {e}"))?;
+            unregister.map_err(|e| format!("Restore desktop mouse: {e}"))?;
         }
         Ok(())
     }

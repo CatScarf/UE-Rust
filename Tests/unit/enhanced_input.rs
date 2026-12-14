@@ -14,6 +14,7 @@ pub fn run() -> Result<(), String> {
         triggers: vec![],
     });
     for (key, modifiers) in [
+        ("Mouse2D", vec![]),
         ("W", vec![input::UInputModifier::SwizzleAxis([1, 0, 2])]),
         ("A", vec![input::UInputModifier::Negate([true; 3])]),
     ] {
@@ -45,6 +46,20 @@ pub fn run() -> Result<(), String> {
             (Completed, [0.; 3], 0.375)
         ]
     );
+    for delta in [[0.1, 0.25, 0.], [0.4, -0.5, 0.]] {
+        assert!(player.input_key("Mouse2D", delta));
+    }
+    events.clear();
+    for _ in 0..2 {
+        player
+            .evaluate(0.125, |_, instance| {
+                events.push((instance.event, instance.value, instance.elapsed));
+                Ok(1)
+            })
+            .map_err(|e| format!("Mouse frame: {e}"))?;
+    }
+    assert_eq!(events[1].1, [0.5, -0.25, 0.]);
+    assert_eq!(events[2].0, Completed);
     let world = ue_engine::UWorld::default();
     let mut character = ue_engine::character::ACharacter::default();
     let mut movement = ue_engine::character_movement::UCharacterMovementComponent::default();

@@ -1,7 +1,10 @@
+#[path = "WindowsMessageInputDevice.rs"]
+mod message_input;
 #[path = "WindowsPlatformApplicationMisc.rs"]
 mod misc;
 #[path = "WindowsWindow.rs"]
 mod native;
+pub use message_input::FRawMouseInput;
 pub use native::{EWindowZone, FWindowsWindow};
 use windows::Win32::UI::{HiDpi, WindowsAndMessaging::*};
 
@@ -26,6 +29,7 @@ impl FModifierKeysState {
 pub enum Event {
     Paint,
     Pointer(i32, i32),
+    RawMouse(FRawMouseInput),
     PointerLeave,
     DoubleClick(i32, i32, FModifierKeysState),
     Button(bool, i32, i32, FModifierKeysState),
@@ -191,6 +195,11 @@ impl FWindowsApplication {
             }
             let x = msg.lParam.0 as i16 as i32;
             let y = (msg.lParam.0 >> 16) as i16 as i32;
+            let packet = if msg.message == WM_INPUT && msg.hwnd == self.window.handle() {
+                FRawMouseInput::read(msg.lParam)
+            } else {
+                Ok(None)
+            };
             let input = match msg.message {
                 WM_PAINT => Some(Event::Paint),
                 WM_MOUSEMOVE if msg.hwnd == self.window.handle() => {
@@ -289,6 +298,10 @@ impl FWindowsApplication {
             {
                 return Ok(());
             }
+            let input = packet
+                .map_err(|e| format!("Process WM_INPUT: {e}"))?
+                .map(Event::RawMouse)
+                .or(input);
             if msg.hwnd == self.window.handle()
                 && let Some(event) = input
             {

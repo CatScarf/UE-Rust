@@ -882,6 +882,13 @@ fn thumbnail() -> Result<(), String> {
         }
         assert_eq!(&pixels[12..16], &[0, 0, 255, 255]);
     }
+    let mut clipped = slate_core::FSlateWindowElementList::new(2, 1);
+    clipped.sprite(slate_core::Rect::new(-1, 0, 2, 1), swapped.clone());
+    let pixels = renderer
+        .draw(&clipped)
+        .map_err(|e| format!("Clip cached sprite: {e}"))?;
+    assert!((187..=189).contains(&pixels[0]));
+    assert_eq!(&pixels[4..], &[0, 0, 255, 255]);
     use slate_core::EImageChannel as Channel;
     for (channel, expected) in [
         (Channel::Red, [0, 255]),

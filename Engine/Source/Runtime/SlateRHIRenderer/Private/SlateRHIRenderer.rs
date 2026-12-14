@@ -8,6 +8,7 @@ use std::sync::Arc;
 mod policy;
 
 struct CachedImage {
+    sprites: Vec<policy::MaskedSprite>,
     mips: Vec<image_wrapper::FImage>,
     source: Arc<slate_core::FObjectThumbnail>,
     image: image_wrapper::FImage,
@@ -253,6 +254,7 @@ impl FSlateRHIRenderer {
             let image = image_wrapper::FImage::decode(source)
                 .map_err(|e| format!("Failed to decompress thumbnail: {e}"))?;
             self.images.push(CachedImage {
+                sprites: Vec::new(),
                 mips: Vec::new(),
                 source: Arc::clone(source),
                 image,
@@ -266,6 +268,10 @@ impl FSlateRHIRenderer {
             let lod = cached
                 .sprite_lod(r.width(), r.height())
                 .map_err(|e| format!("Select sprite level: {e}"))?;
+            if let Some(sprite) = cached.masked_sprite(r.width(), r.height(), lod) {
+                sprite.blit(r, visible, &mut self.pixels, self.stride);
+                return Ok(());
+            }
             for y in visible.min.y..visible.max.y {
                 let v = ((y - r.min.y) as f32 + 0.5) / r.height() as f32;
                 for x in visible.min.x..visible.max.x {

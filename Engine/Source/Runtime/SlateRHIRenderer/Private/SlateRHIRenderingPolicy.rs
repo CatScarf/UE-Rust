@@ -33,7 +33,76 @@ impl super::FSlateRHIRenderer {
     }
 }
 
+pub(super) struct MaskedSprite {
+    width: i32,
+    height: i32,
+    pixels: Vec<[u8; 4]>,
+}
+
+impl MaskedSprite {
+    /// Copy only covered samples, preserving the viewport and earlier billboards beneath the mask.
+    pub(super) fn blit(
+        &self,
+        bounds: super::Rect,
+        visible: super::Rect,
+        dst: &mut [u8],
+        stride: usize,
+    ) {
+        let left = (visible.min.x - bounds.min.x) as usize;
+        let count = visible.width() as usize;
+        for y in visible.min.y..visible.max.y {
+            let src = (y - bounds.min.y) as usize * self.width as usize + left;
+            let offset = y as usize * stride + visible.min.x as usize * 4;
+            let row = dst[offset..offset + count * 4].as_chunks_mut::<4>().0;
+            for (out, sample) in row.iter_mut().zip(&self.pixels[src..src + count]) {
+                if sample[3] != 0 {
+                    *out = *sample;
+                }
+            }
+        }
+    }
+}
+
 impl CachedImage {
+    /// Reuse the last two physical sizes per source and sample oversized projections on demand.
+    pub(super) fn masked_sprite(
+        &mut self,
+        width: i32,
+        height: i32,
+        lod: f32,
+    ) -> Option<&MaskedSprite> {
+        let area = (width as usize).checked_mul(height as usize)?;
+        if area > 65536 {
+            return None;
+        }
+        if let Some(i) = self
+            .sprites
+            .iter()
+            .position(|s| s.width == width && s.height == height)
+        {
+            self.sprites.swap(0, i);
+            return self.sprites.first();
+        }
+        let mut pixels = Vec::with_capacity(area);
+        for y in 0..height {
+            let v = (y as f32 + 0.5) / height as f32;
+            for x in 0..width {
+                let u = (x as f32 + 0.5) / width as f32;
+                pixels.push(self.sprite([u, v], lod).unwrap_or([0; 4]));
+            }
+        }
+        self.sprites.truncate(1);
+        self.sprites.insert(
+            0,
+            MaskedSprite {
+                width,
+                height,
+                pixels,
+            },
+        );
+        self.sprites.first()
+    }
+
     /// Compute the source texel span of one output pixel.
     fn footprint(&self, width: i32, height: i32) -> f32 {
         (self.image.width as f32 / width as f32).max(self.image.height as f32 / height as f32)

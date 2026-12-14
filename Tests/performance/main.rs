@@ -152,9 +152,27 @@ fn main() -> Result<(), String> {
     let mut idle =
         editor.paint_scaled(width, height, slate_core::Point { x: -1, y: -1 }, transform);
     let stationary = std::time::Instant::now();
-    slate
+    let idle_ui = slate
         .draw_window(transform.physical(&mut idle.draw, w, h))
         .map_err(|e| format!("Replay stationary Slate window: {e}"))?;
+    let idle_time = stationary.elapsed();
+    renderer
+        .render_timed(
+            std::slice::from_ref(&view),
+            &editor.world,
+            size,
+            idle_ui,
+            false,
+            &mut FRenderTimings::default(),
+        )
+        .map_err(|e| format!("Submit stationary frame: {e}"))?;
+    let idle_gpu = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("Missing idle frame timings")?;
+    if idle_gpu.slate_upload_bytes != 0 || idle_gpu.scene_upload_bytes != 0 {
+        return Err(format!("Redundant stationary upload: {idle_gpu:?}"));
+    }
     if slate.repainted_pixels() != 0 {
         return Err(format!(
             "Idle window repainted {} pixels",
@@ -165,9 +183,7 @@ fn main() -> Result<(), String> {
     raster_samples.sort_unstable();
     eprintln!(
         "Slate median={:?} raster={:?} idle={:?}",
-        paint_samples[2],
-        raster_samples[2],
-        stationary.elapsed()
+        paint_samples[2], raster_samples[2], idle_time
     );
     samples.sort_unstable();
     let median = samples[samples.len() / 2];

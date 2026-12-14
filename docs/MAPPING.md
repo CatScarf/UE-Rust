@@ -127,5 +127,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Private/Widgets/Text/SInlineEditableTextBlock.cpp` | Matching Rust stem | SInlineEditableTextBlock | Provides inline F2 actor label editing in Scene Outliner and Details. |
 | `Runtime/Engine/Private/Materials/Material.cpp` | `Runtime/RenderAssets/Private/Materials/MaterialDefaultPaths.rs` | Material default paths | Resolves unassigned mesh surfaces from native engine and project material defaults. |
 | `Runtime/Slate/Private/Widgets/Input/SComboButton.cpp` | Matching Rust stem | SComboButton | Arranges Outliner and toolbar dropdown buttons from measured content and arrow metrics. |
+| `Editor/UnrealEd/Private/EditorActorFolders.cpp` | Matching Rust stem | EditorActorFolders | Transactional Scene Outliner actor folder creation, grouping, validation and inline renaming. |
+| `Runtime/Slate/Private/Widgets/Notifications/SPopUpErrorText.cpp` | Matching Rust stem | SPopUpErrorText | Localized Slate inline validation error popups rendered with nine-slice brushes. |
+| `Runtime/CoreUObject/Private/Misc/PackageName.cpp` | Matching Rust stem | FPackageName | Resolves mounted long package names and legacy material identities across engine and project roots. |
+| `Runtime/Slate/Private/Widgets/Views/SExpanderArrow.cpp` | Matching Rust stem | SExpanderArrow | Arranges Scene Outliner tree expander arrows and recursive branch expand/collapse toggles. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

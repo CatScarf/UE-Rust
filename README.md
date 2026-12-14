@@ -19,11 +19,11 @@ cargo ubt launch editor
 | | `ConfigCacheIni` (`.ini`) | 4.5% | INI hierarchy, editor startup, runtime default map and per-project editor settings persistence |
 | | UAT / Cook / Pak / IoStore / Zen | 0.6% | `Developer/Zen` (`ZenServerInterface`) off-thread local Zen service & data directory verification; UAT/Cook/Pak/IoStore pending |
 | Core Runtime & Native Assets | `Core` | 1.2% | Math, `BasicMathExpressionEvaluator`, `SHMath`, `CompactBinary`, archives, compressed buffers, OS culture, `FText` and `.locres` tables |
-| | `CoreUObject` | 1.3% | Package tables, property tags, editor bulk data, trailer payloads and typed field access |
+| | `CoreUObject` | 1.4% | Package tables, `PackageName` mount resolution, property tags, editor bulk data, trailer payloads and typed field access |
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
-| Platform, Input & Windowing | `ApplicationCore` | 4.2% | Native Win32 window, DPI handling, mouse capture, keyboard, UTF-16 input and Unicode clipboard (`WindowsPlatformApplicationMisc`) |
+| Platform, Input & Windowing | `ApplicationCore` | 4.3% | Native Win32 window, DPI handling, double-click routing, mouse capture, keyboard, UTF-16 input and Unicode clipboard (`WindowsPlatformApplicationMisc`) |
 | | `InputCore` / `EnhancedInput` | 0.0% | Not started |
 | RHI & Shader Foundation | `RHI` + `D3D12RHI` | 1.5% | DXGI flip chain, compute/graphics PSOs, offscreen scene textures, staged `D3D12Buffer` uploads, fenced `D3D12Query` GPU timestamps, queues, fences and barriers |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.2% | DXC virtual includes, translated material-graph DXC permutations, external UE 6 ClearPS and BLAKE3 content-checked cache |
@@ -31,14 +31,14 @@ cargo ubt launch editor
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 2.0% | `SceneViewState` cached masks/sky/SH, angle-biased self-shadows, retained GPU mesh uploads, frustum shadow-caster culling, D3D12 compute scaling, `stat unit` HUD and exposure-first ACES |
 | | Static/Skeletal Render Geometry & Textures | 0.9% | Native mesh positions, interpolated vertex normals, UV0 gradients, `TextureCompressor` linear mip chains, indexed material slots and Kraken RLE/Huffman decoding |
-| | Material Graph & Material Compilation | 1.8% | Compiles native UE 6 BaseColor/Roughness/Metallic/Normal (tangent & world)/PixelDepth/OneMinus graphs into cached DXC permutations with engine default fallback (`MaterialDefaultPaths`) |
+| | Material Graph & Material Compilation | 2.0% | Compiles native UE 6 BaseColor/Specular/Roughness/Metallic/Normal/PixelDepth/OneMinus graphs into cached DXC permutations with legacy identity & default resolution |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 9.2% | `FCompositeFont` middle ellipsis, `FAppStyle` SVGs, `SComboButton`, `SInlineEditableTextBlock`, `SSpinBox` math eval, weighted `SBoxPanel`, `SToolTip`, `SWindow`, `STreeView` and `SHeaderRow` |
-| | `LevelEditor` + `UnrealEd` | 9.6% | 1/2/3/4-pane linked ortho & dolly viewports, `ArrowComponent`/`CapsuleComponent` depth-tested wires, live sprite-light transform Undo/Redo, `stat unit` HUD, `MainFrame` and snapping |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 8.6% | `F2` inline actor renaming (`ActorEditorUtils`), middle-ellipsis labels, `SDetailNameArea` pin-actor Details, `SSpinBox` math/mixed transforms, `STreeView`, `SHeaderRow` and Content Browser sync |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 9.5% | `FCompositeFont` middle ellipsis, `FAppStyle` SVGs & nine-slice brushes, `SExpanderArrow`, `SPopUpErrorText`, `SComboButton`, `SInlineEditableTextBlock`, `SSpinBox`, `SToolTip`, `SWindow`, `STreeView` and `SHeaderRow` |
+| | `LevelEditor` + `UnrealEd` | 9.9% | Transactional `EditorActorFolders`, Outliner double-click framing, 1/2/3/4-pane linked ortho viewports, `ArrowComponent`/`CapsuleComponent` wires, Undo/Redo, `stat unit` HUD, `MainFrame` and snapping |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 9.0% | Transactional actor folders with validated inline rename & `SExpanderArrow` recursive toggles, `F2` rename, `SDetailNameArea` pinning, `SSpinBox` math transforms, `STreeView`, `SHeaderRow` and Content Browser sync |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.60%** | 173 engine source files / 35,353 lines across Rust and HLSL, with DXC-compiled PBR material graphs (BaseColor/Roughness/Metallic/Normal), Lumen probes, `CompactBinary`/Zen and Starship Slate UI |
+| **Total** | **UE-Rust Overall** | **~0.62%** | 177 engine source files / 36,162 lines across Rust and HLSL, with DXC-compiled PBR material graphs (BaseColor/Specular/Roughness/Metallic/Normal), Lumen probes, transactional actor folders and Starship Slate UI |

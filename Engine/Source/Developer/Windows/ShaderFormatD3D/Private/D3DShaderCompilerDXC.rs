@@ -164,7 +164,7 @@ fn run(
 }
 
 /// Resolve existing shader dependencies without crossing the canonical mount.
-fn source_file(mount: &Path, name: &str) -> Result<PathBuf, String> {
+pub(super) fn source_file(mount: &Path, name: &str) -> Result<PathBuf, String> {
     let file = mounted(mount, name).map_err(|e| format!("Shader name rejected: {e}"))?;
     let target = file
         .canonicalize()

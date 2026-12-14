@@ -59,9 +59,17 @@ float3 ShadeSurface(float3 n,float3 v,float3 light,float3 baseColor,float roughn
     return (DirectSurface(n,v,light,baseColor,roughness,metal,reflectance)*3.2*visibility+sky*lerp(baseColor,f0,metal))*length(light);
 }
 
+#if UE_EXTERNAL_GAMMA
+#include "Private/GammaCorrectionCommon.ush"
+#endif
+
 // Convert bounded linear channels into the swap chain's display encoding.
 float3 LinearToDisplay(float3 value)
 {
     float3 x=saturate(value);
+#if UE_EXTERNAL_GAMMA
+    return LinearToSrgb(x);
+#else
     return lerp(x*12.92,1.055*pow(x,1.0/2.4)-0.055,step(0.0031308,x));
+#endif
 }

@@ -121,7 +121,27 @@ fn compile_stage(
     let brdf = resolve(root, "/Engine/Private/BRDF.ush")
         .map_err(|e| format!("BRDF include failed: {e}"))?;
 
-    let args = [
+    let gamma = FGlobalShader::external_root()
+        .map(|root| {
+            let mount = root
+                .canonicalize()
+                .map_err(|e| format!("Resolve shader mount {}: {e}", root.display()))?;
+            let path = native::source_file(&mount, "/Engine/Private/GammaCorrectionCommon.ush")
+                .map_err(|e| format!("Resolve display transfer functions: {e}"))?;
+            Ok::<_, String>((root, path))
+        })
+        .transpose()
+        .map_err(|e| format!("Prepare {} color library: {e}", shader.entry))?;
+    let mut args = Vec::new();
+    if gamma.is_some() {
+        args.extend([
+            "-HV",
+            "2021",
+            "-DUE_EXTERNAL_GAMMA=1",
+            "-DPLATFORM_PREFER_SRGB_BRANCH=1",
+        ]);
+    }
+    args.extend([
         "-WX",
         "-Ges",
         "-T",
@@ -129,9 +149,13 @@ fn compile_stage(
         "-E",
         shader.entry,
         "-Fo",
-    ];
+    ]);
     let mut key = compiler_key.clone();
-    for arg in args {
+    if let Some((_, path)) = &gamma {
+        key.file(path)
+            .map_err(|e| format!("Fingerprint color library: {e}"))?;
+    }
+    for arg in &args {
         key.append(arg.as_bytes());
     }
     for define in shader.defines {
@@ -156,6 +180,9 @@ fn compile_stage(
     fs::create_dir_all(output.parent().ok_or("Invalid shader directory")?)
         .map_err(|e| format!("Shader output directory failed: {e}"))?;
     let mut command = Command::new(dxc);
+    if let Some((mount, _)) = gamma {
+        command.arg("-I").arg(mount);
+    }
     if let Some(code) = material_code {
         let dir = output.parent().ok_or("Missing material output directory")?;
         fs::write(dir.join("GeneratedMaterial.ush"), code)

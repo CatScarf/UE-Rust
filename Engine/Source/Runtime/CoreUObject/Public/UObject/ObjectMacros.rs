@@ -4,6 +4,8 @@ mod class;
 pub mod editor_bulk;
 #[path = "../../Private/UObject/PackageFileSummary.rs"]
 pub mod package;
+#[path = "../../Private/Misc/PackageName.rs"]
+pub mod package_name;
 #[path = "../../Private/UObject/PropertyTag.rs"]
 pub mod property;
 #[path = "../../Private/UObject/ObjectResource.rs"]

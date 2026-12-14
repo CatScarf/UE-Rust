@@ -385,8 +385,9 @@ impl FStaticMeshScene {
                             let path = resolve(material)
                                 .map_err(|e| format!("Material lookup failed: {e}"))?
                                 .ok_or_else(|| format!("Missing material {material}"))?;
-                            let graph = FMaterialGraph::load(&path, &resolve)
-                                .map_err(|e| format!("{material} failed: {e}"))?;
+                            let graph =
+                                FMaterialGraph::load_mounted(&path, Some(material), &resolve)
+                                    .map_err(|e| format!("{material} failed: {e}"))?;
                             graph.surface
                         });
                         instance.material = Some(material.into());

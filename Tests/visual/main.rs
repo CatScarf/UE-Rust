@@ -897,6 +897,41 @@ fn external_clear() -> Result<(), String> {
     navigation::run(&app).map_err(|e| format!("Native navigation failed: {e}"))?;
     if let Some(root) = std::env::var_os("UE_ENGINE_DIR").filter(|p| !p.is_empty()) {
         let content = std::path::PathBuf::from(root).join("Content");
+        let basic = content.join("BasicShapes/BasicShapeMaterial_Inst.uasset");
+        if basic
+            .try_exists()
+            .map_err(|e| format!("Inspect engine instance: {e}"))?
+        {
+            let instance = ue_engine::material_input::FMaterialGraph::load(&basic, |name| {
+                ue_core::paths::FPaths::engine_asset(&content, name)
+                    .map_err(|e| format!("Find instance dependency {name}: {e}"))
+            })
+            .map_err(|e| format!("Read legacy instance: {e}"))?;
+            assert_eq!(
+                instance.layers,
+                [
+                    "/Engine/BasicShapes/BasicShapeMaterial_Inst",
+                    "/Engine/BasicShapes/BasicShapeMaterial"
+                ]
+            );
+            let inputs = instance
+                .surface
+                .map_err(|e| format!("Evaluate basic instance: {e}"))?
+                .inputs;
+            assert!(
+                instance
+                    .instances
+                    .iter()
+                    .flat_map(|i| &i.parameters)
+                    .any(|p| {
+                        p.info.name.eq_ignore_ascii_case("Roughness")
+                            && p.value
+                                == ue_engine::materials::FMaterialParameterValue::Scalar(
+                                    inputs.roughness,
+                                )
+                    })
+            );
+        }
         let material = ue_engine::materials::FMaterialDefaultPaths::load(None)
             .map_err(|e| format!("Resolve default grid: {e}"))?
             .ok_or("Missing surface default")?;
@@ -907,9 +942,11 @@ fn external_clear() -> Result<(), String> {
             ue_core::paths::FPaths::engine_asset(&content, name)
                 .map_err(|e| format!("Find grid dependency {name}: {e}"))
         })
-        .map_err(|e| format!("Read grid asset: {e}"))?
-        .surface
-        .map_err(|e| format!("Compile default material: {e}"))?;
+        .map_err(|e| format!("Read grid asset: {e}"))?;
+        assert_eq!(grid.layers, [material]);
+        let grid = grid
+            .surface
+            .map_err(|e| format!("Compile default material: {e}"))?;
         let program = grid.program.as_ref().ok_or("No grid material program")?;
         assert!(program.normal_output.is_some() && program.roughness_output.is_some());
         assert!(program.instructions.iter().any(|r| r[0] == 14.));

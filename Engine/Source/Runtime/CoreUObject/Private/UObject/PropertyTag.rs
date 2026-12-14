@@ -250,6 +250,7 @@ impl<'a> FPropertyTag<'a> {
                 class,
                 "Material"
                     | "MaterialEditorOnlyData"
+                    | "MaterialInstanceConstant"
                     | "BodySetup"
                     | "Texture2D"
                     | "StaticMesh"

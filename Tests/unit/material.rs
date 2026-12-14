@@ -233,6 +233,7 @@ pub fn graph() {
         "Metallic",
         "ScalarMaterialInput",
         "Specular",
+        "Parent",
     ];
     let empty = Table {
         count: 0,
@@ -305,6 +306,24 @@ pub fn graph() {
     assert_eq!(old.base_color, [0.8, 0.4, 0.2]);
     package.summary.fortnite_main = Some(171);
     assert!(FMaterialInputs::evaluate(&legacy, &package, &[]).is_err());
+    let mut child = Vec::new();
+    for field in [47u64, 2, 4] {
+        child.extend(field.to_le_bytes());
+    }
+    child.push(0);
+    child.extend((-1i32).to_le_bytes());
+    child.extend([0; 8]);
+    child.extend([1, 2, 3, 4]);
+    package.exports[0].class = -4;
+    package.exports[0].size = child.len() as u64;
+    package.imports[0].package = "/Game/Parent".into();
+    assert!(
+        UMaterialInstance::read(&child, &package)
+            .is_ok_and(|v| v.parent.as_deref() == Some("/Game/Parent"))
+    );
+    package.exports[0].size -= 5;
+    assert!(UMaterialInstance::read(&child, &package).is_err());
+    package.imports[0].package = "/Script/Engine".into();
     package.summary.ue5 = 1018;
     package.exports.clear();
     let mut link = vec![0; 56];

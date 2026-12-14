@@ -511,28 +511,53 @@ impl FMaterialGraph {
         file: &Path,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
+        Self::load_mounted(file, None, resolve).map_err(|e| format!("Material chain: {e}"))
+    }
+
+    /// Keep explicit mount identities for external packs and verify each imported parent.
+    pub fn load_mounted(
+        file: &Path,
+        root: Option<&str>,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<Self, String> {
         let mut path = file.to_owned();
         let mut layers = Vec::new();
         let mut instances = Vec::new();
-        let mut expected = None;
+        let mut expected = root.map(str::to_owned);
         loop {
             let bytes = fs::read(&path)
                 .map_err(|e| format!("Material {} read failed: {e}", path.display()))?;
             let package = FPackage::read(&bytes)
                 .map_err(|e| format!("Material {} header failed: {e}", path.display()))?;
-            let name = &package.summary.name;
-            if expected.as_ref().is_some_and(|n| n != name) {
-                return Err(format!("Unexpected material package {name}"));
-            }
-            if layers.contains(name) || layers.len() >= 64 {
-                return Err(format!("Invalid material chain at {name}"));
-            }
-            layers.push(name.clone());
             let asset = package
                 .exports
                 .iter()
                 .find(|e| e.asset)
-                .ok_or_else(|| format!("No asset in {name}"))?;
+                .ok_or_else(|| format!("No asset in {}", path.display()))?;
+            let name = if package.summary.name.is_empty() || package.summary.name == "None" {
+                core_uobject::package_name::FPackageName::legacy_asset(
+                    &path,
+                    &asset.name,
+                    expected.as_deref(),
+                )
+                .map_err(|e| format!("Recover material identity: {e}"))?
+            } else {
+                package.summary.name.clone()
+            };
+            if expected
+                .as_ref()
+                .is_some_and(|n| !n.eq_ignore_ascii_case(&name))
+            {
+                return Err(format!("Unexpected material package {name}"));
+            }
+            if layers
+                .iter()
+                .any(|layer: &String| layer.eq_ignore_ascii_case(&name))
+                || layers.len() >= 64
+            {
+                return Err(format!("Invalid material chain at {name}"));
+            }
+            layers.push(name.clone());
             let class = package
                 .object(asset.class)
                 .map_err(|e| format!("Asset class failed: {e}"))?;

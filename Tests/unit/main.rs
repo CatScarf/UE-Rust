@@ -593,8 +593,24 @@ pub fn run() -> Result<(), String> {
     check("registry dependency boundary", registry).map_err(|e| format!("Registry reader: {e}"))?;
     check("game package mount", || {
         use asset_registry::FAssetRegistry;
+        use core_uobject::package_name::FPackageName;
         use std::path::Path;
         let root = Path::new("Content");
+        let file = Path::new("Engine/Content/Materials/M_Base.uasset");
+        assert_eq!(
+            FPackageName::legacy_asset(file, "M_Base", None),
+            Ok("/Engine/Materials/M_Base".into())
+        );
+        assert!(FPackageName::legacy_asset(file, "M_Other", None).is_err());
+        assert!(FPackageName::legacy_asset(file, "M_Base", Some("/Game/M_Wrong")).is_err());
+        assert_eq!(
+            FPackageName::legacy_asset(
+                Path::new("Packs/Content/M_Base.uasset"),
+                "M_Base",
+                Some("/Game/Pack/M_Base")
+            ),
+            Ok("/Game/Pack/M_Base".into())
+        );
         assert_eq!(
             FAssetRegistry::game_package(root, Path::new("Content/Art/Grid.uasset")),
             Ok("/Game/Art/Grid".into())

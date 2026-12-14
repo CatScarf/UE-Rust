@@ -101,21 +101,8 @@ pub struct FAssetRegistry {
 impl FAssetRegistry {
     /// Resolve a legacy package under the explicit project content mount.
     pub fn game_package(content: &Path, path: &Path) -> Result<String, String> {
-        let relative = path
-            .strip_prefix(content)
-            .map_err(|e| format!("Outside {}: {e}", content.display()))?;
-        if !relative
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
-            || relative.file_stem().is_none()
-        {
-            return Err(format!("Invalid project package {}", relative.display()));
-        }
-        let base = relative.with_extension("");
-        let name = base
-            .to_str()
-            .ok_or_else(|| format!("Invalid package name {}", path.display()))?;
-        Ok(format!("/Game/{}", name.replace('\\', "/")))
+        core_uobject::package_name::FPackageName::from_mount("Game", content, path)
+            .map_err(|e| format!("Game package: {e}"))
     }
 
     /// Recover absent summary names only when the caller supplies the project mount.

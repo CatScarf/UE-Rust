@@ -36,7 +36,12 @@ impl FHLSLMaterialTranslator {
                     }
                 }
             }
-            2 => live[program.color] = true,
+            2 => {
+                live[program.color] = true;
+                if let Some(r) = program.ambient_occlusion {
+                    live[r] = true;
+                }
+            }
             _ => return Err(format!("Unknown GBuffer attachment {attachment}")),
         }
         if let Some(mask) = program.opacity_output {
@@ -147,23 +152,38 @@ impl FHLSLMaterialTranslator {
                 .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
             code.push_str(&format!("PixelMaterialInputs.OpacityMask={value};\nclip(GetMaterialMaskInputRaw(PixelMaterialInputs)-({clip:?}));\n"));
         }
-        match attachment{
-            0=>{
-                let normal=program.normal_output.map_or_else(||"DecodeNormal(Parameters.Normal.xyz)".to_owned(),|r|format!("r{r}"));
-                let normal=if result.tangent_space{
-                    format!("mul({normal}, AssembleTangentToWorld(Parameters.Position.xyz, float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)))")
-                }else{normal};
+        match attachment {
+            0 => {
+                let normal = program.normal_output.map_or_else(
+                    || "DecodeNormal(Parameters.Normal.xyz)".to_owned(),
+                    |r| format!("r{r}"),
+                );
+                let normal = if result.tangent_space {
+                    format!(
+                        "mul({normal}, AssembleTangentToWorld(Parameters.Position.xyz, float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)))"
+                    )
+                } else {
+                    normal
+                };
                 code.push_str(&Self::encode_normal(&normal));
             }
-            1=>{
-                for (field,index,value) in outputs{
-                    if !value.is_finite(){return Err(format!("Invalid {field} value"))}
-                    let expression=index.map_or_else(||format!("{value:?}"),|i|format!("r{i}.x"));
+            1 => {
+                for (field, index, value) in outputs {
+                    if !value.is_finite() {
+                        return Err(format!("Invalid {field} value"));
+                    }
+                    let expression =
+                        index.map_or_else(|| format!("{value:?}"), |i| format!("r{i}.x"));
                     code.push_str(&format!("PixelMaterialInputs.{field}={expression};\n"));
                 }
                 code.push_str("Out.MRT[0]=float4(GetMaterialMetallic(PixelMaterialInputs), GetMaterialSpecular(PixelMaterialInputs), GetMaterialRoughness(PixelMaterialInputs),1.0/255.0);\n");
             }
-            _=>code.push_str(&format!("PixelMaterialInputs.BaseColor=r{};\nOut.MRT[0]=float4(GetMaterialBaseColor(PixelMaterialInputs),1);\n",program.color)),
+            _ => {
+                let ao = program
+                    .ambient_occlusion
+                    .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
+                code.push_str(&format!("PixelMaterialInputs.BaseColor=r{};\nPixelMaterialInputs.AmbientOcclusion={ao};\nOut.MRT[0]=float4(GetMaterialBaseColor(PixelMaterialInputs),GetMaterialAmbientOcclusion(PixelMaterialInputs));\n",program.color));
+            }
         }
         Ok(Some(result))
     }

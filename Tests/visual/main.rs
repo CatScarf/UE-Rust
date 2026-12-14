@@ -1508,6 +1508,7 @@ fn staged_scene(
             Channel::Metallic => [225; 3],
             Channel::Specular => [188; 3],
             Channel::WorldNormal => [128, 0, 128],
+            Channel::MaterialAO => [255; 3],
         };
         let frame = renderer
             .render(&view, &world, (w, h), &slate, true)

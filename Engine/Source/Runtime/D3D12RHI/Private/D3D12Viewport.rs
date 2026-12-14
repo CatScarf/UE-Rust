@@ -77,7 +77,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             || w > 16384
             || h > 16384
             || frame.slate.len() != w as usize * h as usize * 4
-            || frame.scene.len() < 80
+            || frame.layout.byte_count() < 80
         {
             return Err("Invalid native frame dimensions or inputs".into());
         }
@@ -98,7 +98,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 || r > w as i32
                 || b > h as i32
                 || !view.scene_offset.is_multiple_of(16)
-                || view.scene_offset > frame.scene.len() - 80
+                || view.scene_offset > frame.layout.byte_count() - 80
             {
                 return Err(format!(
                     "Invalid secondary view {:?} at {}",
@@ -135,7 +135,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         }
         // Keep the previous target valid only while every compute input is unchanged.
         let unchanged = self
-            .stage_buffer(0, frame.scene)
+            .stage_scene(frame.scene, frame.layout)
             .map_err(|e| format!("Stage scene: {e}"))?;
         let reuse = self.previous.take().is_some_and(|state| {
             unchanged

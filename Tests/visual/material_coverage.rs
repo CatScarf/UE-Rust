@@ -46,9 +46,27 @@ pub(super) fn run(
     renderer: &mut renderer::FSceneRenderer,
     camera: &FSceneView,
 ) -> Result<(), String> {
+    emissive_bounce(renderer, camera).map_err(|e| format!("Probe emission: {e}"))?;
     let mut world = super::scene().map_err(|e| format!("Coverage world: {e}"))?;
     let mut view = camera.clone();
     view.mode = EViewModeIndex::VisualizeBuffer;
+    view.buffer = ESceneTextureId::MaterialAO;
+    let ao = FMaterialProgram {
+        instructions: vec![[0., 1., 0., 0.], [0., 0.25, 0.25, 0.25]],
+        ambient_occlusion: Some(1),
+        ..Default::default()
+    };
+    bind(&mut world, ao).map_err(|e| format!("Occlusion binding: {e}"))?;
+    for hardware in [false, true] {
+        renderer.set_hardware_visualization(hardware);
+        let (rgb, count) =
+            center(renderer, &view, &world).map_err(|e| format!("Occlusion pixel: {e}"))?;
+        if count != usize::from(hardware) * 2 || rgb.into_iter().any(|c| c.abs_diff(137) > 2) {
+            return Err(format!(
+                "Material AO hardware={hardware} triangles={count} rgb={rgb:?}"
+            ));
+        }
+    }
     view.buffer = ESceneTextureId::BaseColor;
     animated(renderer, &view, &mut world).map_err(|e| format!("Material clock: {e}"))?;
     for (alpha, expected) in [(0, [255, 0, 0]), (255, [0, 255, 0])] {
@@ -139,4 +157,69 @@ fn animated(
     renderer
         .set_game_time(None)
         .map_err(|e| format!("Restore material time: {e}"))
+}
+
+/// Prove secondary emissive hits reach a diffuse receiver without direct light.
+fn emissive_bounce(
+    renderer: &mut renderer::FSceneRenderer,
+    camera: &FSceneView,
+) -> Result<(), String> {
+    let mut world = super::scene().map_err(|e| format!("Bounce scene: {e}"))?;
+    let mut view = camera.clone();
+    view.mode = EViewModeIndex::Lit;
+    view.post_process.lumen_gi = true;
+    view.origin = [0., -200., 0.];
+    let plane = ue_engine::mesh::FMeshDescription {
+        positions: vec![
+            [-200., -240., -50.],
+            [200., -240., -50.],
+            [200., 40., -50.],
+            [-200., 40., -50.],
+        ],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        normals: Vec::new(),
+        tangents: Vec::new(),
+        materials: Vec::new(),
+        polygon_groups: Vec::new(),
+        uv0: Vec::new(),
+    };
+    let mut shape = ue_engine::mesh::FStaticMeshInstance::source(
+        "Emitter".into(),
+        &plane,
+        ue_core::transform::FTransform::identity(),
+    )
+    .map_err(|e| format!("Emitter geometry: {e}"))?;
+    world.actors[1].location = shape.center;
+    world.actors[1].size = shape.size.map(|x| x.max(1.));
+    let scene = world.geometry.as_mut().ok_or("Missing probe geometry")?;
+    let surface = scene.components[1]
+        .as_mut()
+        .ok_or("Missing source material")?
+        .surface
+        .take();
+    shape.surface = surface;
+    scene.components[1] = Some(shape);
+    let mut reds = Vec::new();
+    for power in [0., 16., 0.] {
+        let resource = world
+            .geometry
+            .as_mut()
+            .and_then(|scene| scene.components[1].as_mut())
+            .and_then(|mesh| mesh.surface.as_mut())
+            .ok_or("Emitter has no surface")?
+            .as_mut()
+            .map_err(|e| format!("Emitter surface: {e}"))?;
+        resource.program = Some(std::sync::Arc::new(FMaterialProgram {
+            instructions: vec![[0.; 4], [0., power, 0., 0.]],
+            emissive_output: Some(1),
+            ..Default::default()
+        }));
+        let (rgb, _) = center(renderer, &view, &world)
+            .map_err(|e| format!("Indirect lighting power {power}: {e}"))?;
+        reds.push(rgb[0]);
+    }
+    if reds[0] != reds[2] || reds[1] <= reds[0] {
+        return Err(format!("Invalid emissive response {reds:?}"));
+    }
+    Ok(())
 }

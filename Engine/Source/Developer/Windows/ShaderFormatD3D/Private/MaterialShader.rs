@@ -62,14 +62,22 @@ FMaterialView ResolveView(){return View;}
     source.extend_from_slice(
         minifier::texture_sample_2d(&sampling).map_err(|e| format!("Link sampler: {e}"))?,
     );
-    source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; float Metallic; float Specular; float Roughness; float OpacityMask; };\n");
+    source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; float Metallic; float Specular; float Roughness; float OpacityMask; float AmbientOcclusion; };\n");
     let template = read("MaterialTemplate").map_err(|e| format!("Material template: {e}"))?;
     let accessors = FShaderDefinitions::parse(&template)
         .map_err(|e| format!("Parse material accessors: {e}"))?;
+    source.push(b'\n');
+    source.extend_from_slice(
+        accessors
+            .conditional("GetMaterialAmbientOcclusionRaw", &["FPixelMaterialInputs"])
+            .map_err(|e| format!("Material occlusion: {e}"))?,
+    );
+    source.push(b'\n');
     accessors
         .append(
             &mut source,
             &[
+                ("GetMaterialAmbientOcclusion", &["FPixelMaterialInputs"]),
                 ("GetMaterialMaskInputRaw", &["FPixelMaterialInputs"]),
                 ("GetMaterialMetallicRaw", &["FPixelMaterialInputs"]),
                 ("GetMaterialMetallic", &["FPixelMaterialInputs"]),

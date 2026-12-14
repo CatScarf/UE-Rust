@@ -1,7 +1,10 @@
 use render_core::vertex::FVertexFactory;
 
+#[path = "RHICommandList.rs"]
+mod command_list;
 #[path = "RHIResources.rs"]
 mod resources;
+pub use command_list::{FRHISceneLayout, FRHIScenePart};
 pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
 
 /// Screen selection geometry in camera-relative coordinates.
@@ -76,6 +79,7 @@ pub enum EGBufferChannel {
     Metallic,
     Specular,
     Roughness,
+    MaterialAO,
     BaseColor,
 }
 
@@ -85,7 +89,7 @@ impl EGBufferChannel {
         match self {
             Self::WorldNormal => 0,
             Self::Metallic | Self::Specular | Self::Roughness => 1,
-            Self::BaseColor => 2,
+            Self::BaseColor | Self::MaterialAO => 2,
         }
     }
 }
@@ -146,6 +150,7 @@ pub struct FRHIFrame<'a> {
     pub wireframes: &'a [FRHIWireframe],
     pub base_pass: Option<&'a FRHIBasePass>,
     pub scene: &'a [u8],
+    pub layout: &'a FRHISceneLayout<'a>,
     pub slate: &'a [u8],
     pub vertices: FVertexFactory,
     pub capture: bool,

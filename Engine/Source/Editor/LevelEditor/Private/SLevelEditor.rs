@@ -1712,7 +1712,7 @@ impl SLevelEditor {
         self.filtered_expansion = Default::default();
     }
 
-    const BUFFERS: [(&str, ue_engine::ESceneTextureId); 5] = [
+    const BUFFERS: [(&str, ue_engine::ESceneTextureId); 6] = [
         (
             "r.BufferVisualizationTarget BaseColor",
             ue_engine::ESceneTextureId::BaseColor,
@@ -1732,6 +1732,10 @@ impl SLevelEditor {
         (
             "r.BufferVisualizationTarget WorldNormal",
             ue_engine::ESceneTextureId::WorldNormal,
+        ),
+        (
+            "r.BufferVisualizationTarget MaterialAO",
+            ue_engine::ESceneTextureId::MaterialAO,
         ),
     ];
 

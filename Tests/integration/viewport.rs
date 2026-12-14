@@ -322,7 +322,8 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Perspective: {e}"))?;
     assert!(!editor.view(1920, 1080).parallel);
     click(&mut editor, 180, 121).map_err(|e| format!("Shading menu: {e}"))?;
-    for channel in ue_engine::ESceneTextureId::CHANNELS {
+    let channels = ue_engine::ESceneTextureId::CHANNELS;
+    for (index, channel) in channels.into_iter().enumerate() {
         camera_entry(&mut editor, Action::SubMenu(26)).map_err(|e| format!("Buffer menu: {e}"))?;
         camera_entry(&mut editor, Action::VisualizeBuffer(channel))
             .map_err(|e| format!("Select channel: {e}"))?;
@@ -332,7 +333,7 @@ pub fn run() -> Result<(), String> {
             ue_engine::EViewModeIndex::VisualizeBuffer
         );
         assert_eq!(channel_view.buffer, channel);
-        if channel != ue_engine::ESceneTextureId::WorldNormal {
+        if index + 1 < channels.len() {
             camera_entry(&mut editor, Action::Menu(10))
                 .map_err(|e| format!("Reopen shading: {e}"))?;
         }

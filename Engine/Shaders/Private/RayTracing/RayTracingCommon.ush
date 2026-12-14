@@ -45,7 +45,7 @@ float TraceInstanceImpl(float3 origin, float3 ray, float3 invRay, uint id, float
     float4 optical=OpticalInputs(program);
     if(anyHit && optical.x>=2)return -1;
     float entry = HitBox(origin,invRay,id);
-    uint3 range = (uint3)Scene[id+2].xyz;
+    uint3 range = uint3(asuint(Scene[id+2].xy),(uint)Scene[id+2].z);
     if(range.y==0) return entry;
     if(entry>=limit || (entry<0 && any(abs(origin-Scene[id].xyz)>Scene[id+1].xyz))) return -1;
     float nearest = limit;
@@ -63,7 +63,7 @@ float TraceInstanceImpl(float3 origin, float3 ray, float3 invRay, uint id, float
         float farT = min(min(hi.x,hi.y),min(hi.z,nearest));
         if(nearT > farT)
         {
-            node = range.x + (uint)low.w;
+            node = range.x + asuint(low.w);
             continue;
         }
         node += 2;

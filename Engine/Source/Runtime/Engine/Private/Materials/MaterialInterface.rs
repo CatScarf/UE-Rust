@@ -53,9 +53,14 @@ impl EBlendMode {
 }
 
 impl FMaterialProgram {
+    /// Keep neutral opaque programs compact when no optional scalar output is live.
+    pub(super) fn has_auxiliary_inputs(&self) -> bool {
+        self.blend != EBlendMode::Opaque || self.ambient_occlusion.is_some()
+    }
+
     /// Count the header, expression rows and optional coverage record.
     pub fn scene_rows(&self) -> usize {
-        1 + self.instructions.len() + usize::from(self.blend != EBlendMode::Opaque)
+        1 + self.instructions.len() + usize::from(self.has_auxiliary_inputs())
     }
 }
 
@@ -68,7 +73,8 @@ impl FMaterialCompiler<'_> {
     ) -> Result<bool, String> {
         let key = field.name.as_str();
         match (self.program.blend, key) {
-            (EBlendMode::Masked { .. }, "OpacityMask")
+            (_, "AmbientOcclusion")
+            | (EBlendMode::Masked { .. }, "OpacityMask")
             | (EBlendMode::Additive | EBlendMode::Translucent, "Opacity" | "Refraction") => {}
             (_, "OpacityMask" | "Opacity" | "Refraction") => return Ok(true),
             _ => return Ok(false),
@@ -83,7 +89,11 @@ impl FMaterialCompiler<'_> {
             _ => self.emit(scope, pin, 0),
         }
         .map_err(|e| format!("{key} expression: {e}"))?;
-        if key == "Refraction" {
+        if key == "AmbientOcclusion" {
+            if self.program.instructions[index] != [0., 1., 1., 1.] {
+                self.program.ambient_occlusion = Some(index);
+            }
+        } else if key == "Refraction" {
             self.program.refraction_output = Some(index);
         } else {
             self.program.opacity_output = Some(index);

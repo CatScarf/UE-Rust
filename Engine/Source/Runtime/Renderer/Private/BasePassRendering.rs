@@ -152,6 +152,7 @@ pub(super) fn opaque(
     };
     let channel = match view.buffer {
         Source::BaseColor => Channel::BaseColor,
+        Source::MaterialAO => Channel::MaterialAO,
         Source::WorldNormal => Channel::WorldNormal,
         Source::Metallic => Channel::Metallic,
         Source::Specular => Channel::Specular,
@@ -167,7 +168,8 @@ pub(super) fn opaque(
         let Some(Some(shape)) = scene.components.get(i) else {
             return Ok(None);
         };
-        if !volume.intersects(shape.center, shape.size) {
+        let (center, size) = shape.render_bounds();
+        if !volume.intersects(center, size) {
             *culled += 1;
             continue;
         }
@@ -213,7 +215,7 @@ pub(super) fn opaque(
                 .try_reserve(batch.triangles().len() * 3)
                 .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
             for triangle in batch.triangles() {
-                let face = shape.faces()[triangle];
+                let face = shape.render_faces()[triangle];
                 let Some(flat) = geometric_normal(face) else {
                     continue;
                 };

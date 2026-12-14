@@ -24,6 +24,7 @@ impl FMaterialRegisters {
             program.emissive_output,
             program.opacity_output,
             program.refraction_output,
+            program.ambient_occlusion,
         ]
         .into_iter()
         .flatten()
@@ -89,14 +90,15 @@ impl FMaterialRegisters {
             | (u32::from(program.world_space_normal) << 8)
             | (index(program.specular_output) << 9)
             | (index(program.emissive_output) << 16)
-            | (u32::from(program.blend != super::EBlendMode::Opaque) << 23)
+            | (u32::from(program.has_auxiliary_inputs()) << 23)
     }
 
     /// Describe the optical register assignments for traversal and transparent shading.
     pub fn optics(&self, program: &FMaterialProgram) -> Option<[f32; 4]> {
         let index = |slot: Option<usize>| slot.map_or(0., |r| (self.register(r) + 1) as f32);
         let (kind, clip) = match program.blend {
-            super::EBlendMode::Opaque => return None,
+            super::EBlendMode::Opaque if !program.has_auxiliary_inputs() => return None,
+            super::EBlendMode::Opaque => (0., 0.),
             super::EBlendMode::Masked { clip } => (1., clip),
             super::EBlendMode::Additive => (2., 0.),
             super::EBlendMode::Translucent => (3., 0.),
@@ -105,7 +107,7 @@ impl FMaterialRegisters {
             kind,
             clip,
             index(program.opacity_output),
-            index(program.refraction_output),
+            index(program.refraction_output) + 128. * index(program.ambient_occlusion),
         ])
     }
 

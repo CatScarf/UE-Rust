@@ -14,8 +14,11 @@ mod spatial;
 pub use particle::FParticleSpriteMaterial;
 #[path = "../Private/Materials/MaterialUniformExpressions.rs"]
 mod uniform;
+#[path = "../Private/Materials/MaterialVertexShader.rs"]
+mod vertex;
 pub use spatial::FFirstPersonMaterial;
 pub use uniform::FMaterialVertexColors;
+pub use vertex::{FMaterialVertexParameters, FMaterialVertexShader};
 
 #[path = "../Private/Materials/MaterialInterface.rs"]
 mod interface;
@@ -49,6 +52,8 @@ pub struct FMaterialProgram {
     pub blend: EBlendMode,
     pub opacity_output: Option<Register>,
     pub refraction_output: Option<Register>,
+    pub ambient_occlusion: Option<Register>,
+    pub vertex_shader: Option<FMaterialVertexShader>,
     pub world_space_normal: bool,
 }
 
@@ -148,6 +153,7 @@ pub struct FMaterialShader {
     emissive: Option<Register>,
     opacity: Option<Register>,
     refraction: Option<Register>,
+    occlusion: Option<Register>,
 }
 
 impl FMaterialShader {
@@ -193,13 +199,14 @@ impl FMaterialShader {
             emissive: program.emissive_output,
             opacity: program.opacity_output,
             refraction: program.refraction_output,
+            occlusion: program.ambient_occlusion,
         })
     }
 
     /// Emit named HLSL expressions so DXC can eliminate unused channels and derivatives.
     pub fn source(&self) -> String {
         let mut code = String::from(
-            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float3 properties,inout float3 materialNormal,inout float3 emission,inout float2 optics)\n{\n    float3x3 zero=0;\n",
+            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float3 properties,inout float3 materialNormal,inout float3 emission,inout float3 optics)\n{\n    float3x3 zero=0;\n",
         );
         for (i, &(op, inputs)) in self.expressions.iter().enumerate() {
             let mut args = String::new();
@@ -231,6 +238,9 @@ impl FMaterialShader {
         }
         if let Some(r) = self.opacity {
             code.push_str(&format!("    optics.x=r{r}[0].x;\n"));
+        }
+        if let Some(r) = self.occlusion {
+            code.push_str(&format!("    optics.z=saturate(r{r}[0].x);\n"));
         }
         if let Some(r) = self.refraction {
             code.push_str(&format!("    optics.y=r{r}[0].x;\n"));
@@ -497,7 +507,11 @@ impl<'a> FMaterialCompiler<'a> {
                     if Pin::tagged(package) {
                         let pin = Pin::from_package(package, field.data, None)
                             .map_err(|e| format!("Legacy {key}: {e}"))?;
-                        if pin.expression != 0 && key == "Normal" {
+                        if key == "WorldPositionOffset" && pin.expression != 0 {
+                            compiler
+                                .bind_vertex_shader(&scope, pin, None)
+                                .map_err(|e| format!("Tagged offset: {e}"))?;
+                        } else if pin.expression != 0 && key == "Normal" {
                             compiler
                                 .bind_normal(&scope, pin, None)
                                 .map_err(|e| format!("Tagged normal: {e}"))?;
@@ -512,6 +526,16 @@ impl<'a> FMaterialCompiler<'a> {
                     let constant = ar
                         .boolean()
                         .map_err(|e| format!("{key} constant flag failed: {e}"))?;
+                    if key == "WorldPositionOffset" && (pin.expression != 0 || constant) {
+                        compiler
+                            .bind_vertex_shader(
+                                &scope,
+                                pin,
+                                constant.then_some(&field.data[ar.position..]),
+                            )
+                            .map_err(|e| format!("Vertex deformation: {e}"))?;
+                        continue;
+                    }
                     if key == "Normal" && (pin.expression != 0 || constant) {
                         compiler
                             .bind_normal(
@@ -667,6 +691,7 @@ impl<'a> FMaterialCompiler<'a> {
             self.program.emissive_output,
             self.program.opacity_output,
             self.program.refraction_output,
+            self.program.ambient_occlusion,
         ]
         .into_iter()
         .flatten()
@@ -720,6 +745,7 @@ impl<'a> FMaterialCompiler<'a> {
             }
             self.program.instructions.push(row);
         }
+        self.program.ambient_occlusion = self.program.ambient_occlusion.map(|r| registers[r]);
         self.program.opacity_output = self.program.opacity_output.map(|r| registers[r]);
         self.program.refraction_output = self.program.refraction_output.map(|r| registers[r]);
         self.program.emissive_output = self.program.emissive_output.map(|r| registers[r]);
@@ -1299,6 +1325,7 @@ impl<'a> FMaterialCompiler<'a> {
                 let a = input(self, "Input").map_err(|e| format!("{kind} vector: {e}"))?;
                 self.push(if kind == "Length" { 15 } else { 16 }, [a as f32, 0., 0.])
             }
+            "ObjectRadius" if self.spatial => self.push(32, [0.; 3]),
             "ObjectPositionWS" if self.spatial => self.push(17, [0.; 3]),
             "IsFirstPerson" if self.spatial => self.push(18, [0.; 3]),
             "WorldPosition" if self.spatial => {

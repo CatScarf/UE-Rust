@@ -103,17 +103,17 @@ impl FSceneRenderer {
     }
 
     /// Pack camera vectors and visible primitives into the shader's row layout.
-    fn parameters(
-        data: &mut FShaderParameters,
+    fn parameters<'a>(
+        (data, layout): (&mut FShaderParameters, &mut rhi::FRHISceneLayout<'a>),
         material: Option<&FMaterialShader>,
         state: &mut FSceneViewState,
         timings: &mut FRenderTimings,
-        (view, opaque, clock): (&FSceneView, bool, [f32; 2]),
-        world: &UWorld,
+        (view, opaque, clock): (&'a FSceneView, bool, [f32; 2]),
+        world: &'a UWorld,
         size: (u32, u32),
     ) -> Result<(), String> {
         let width = size.0;
-        let start = data.bytes().len();
+        let start = layout.byte_count();
         data.push(
             view.origin,
             if view.parallel {
@@ -207,7 +207,26 @@ impl FSceneRenderer {
         response.auto_exposure_bias = 0.;
         let film = response.film_table();
         let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
-        let candidates: Vec<_> = draws.iter().map(|&(_, actor, _)| actor).collect();
+        let mut adjusted = Vec::new();
+        for &(_, actor, batch) in &draws {
+            let bound = batch
+                .filter(|batch| batch.mesh.is_displaced())
+                .map(|batch| {
+                    let (location, size) = batch.mesh.render_bounds();
+                    ue_engine::AActor {
+                        location,
+                        size,
+                        label: String::new(),
+                        visible: actor.visible,
+                    }
+                });
+            adjusted.push(bound);
+        }
+        let candidates: Vec<_> = draws
+            .iter()
+            .zip(&adjusted)
+            .map(|(&(_, actor, _), bound)| bound.as_ref().unwrap_or(actor))
+            .collect();
         let (bins, reused) = state.culling.update(view, size, &candidates, lights);
         timings.reused_culling += usize::from(reused);
         timings.rejected_tiles += bins.rejected_tiles;
@@ -389,17 +408,13 @@ impl FSceneRenderer {
         timings.resident_textures += unique;
         timings.shared_textures += shared;
         timings.evicted_mips += evicted;
-        for &(i, actor, batch) in &draws {
+        for (&(i, _, batch), actor) in draws.iter().zip(&candidates) {
             data.push(actor.location, f32::from(view.is_selected(i)));
             data.push(actor.size.map(|v| v * 0.5), 0.);
             let (rows, stride) = batch.map_or((0, 3), |b| b.layout());
-            if offset + rows > 16_777_216 {
-                return Err("Scene exceeds exact shader address range".into());
-            }
-            data.push(
-                [offset as f32, rows as f32, stride as f32],
-                f32::from(view.mesh_edges),
-            );
+            let first = u32::try_from(offset).map_err(|e| format!("Geometry start: {e}"))?;
+            let length = u32::try_from(rows).map_err(|e| format!("Geometry size: {e}"))?;
+            data.push_geometry(first, length, stride as u32, view.mesh_edges);
             let resource = batch.and_then(|b| b.resource());
             if let Some(m) = view.surface_override.or_else(|| resource.map(|r| r.inputs)) {
                 let address = if view.surface_override.is_some() {
@@ -444,18 +459,52 @@ impl FSceneRenderer {
             pool.upload_code(data, program, &layout, clock)
                 .map_err(|e| format!("Program at {start}: {e}"))?;
         }
-        pool.upload(data);
+        layout
+            .parameters(data)
+            .map_err(|e| format!("View constants: {e}"))?;
+        pool.upload(layout)
+            .map_err(|e| format!("View textures: {e}"))?;
         for (_, _, batch) in draws {
             if let Some(section) = batch {
-                data.append_rows(section.geometry());
+                layout
+                    .geometry(section.geometry())
+                    .map_err(|e| format!("Draw geometry: {e}"))?;
             }
         }
-        if data.bytes().len() - start != offset * 16 {
+        if layout.byte_count() - start != offset * 16 {
             return Err(format!(
                 "Packed scene size does not match {offset} shader rows"
             ));
         }
         Ok(())
+    }
+
+    /// Allow emissive opaque geometry to drive screen probes with all light actors disabled.
+    fn visible_emission(view: &FSceneView, world: &UWorld) -> bool {
+        if view.surface_override.is_some() {
+            return false;
+        }
+        let Some(scene) = &world.geometry else {
+            return false;
+        };
+        scene.components.iter().enumerate().any(|(i, mesh)| {
+            let Some(mesh) = mesh else {
+                return false;
+            };
+            world.actors.get(i).is_some_and(|a| a.visible)
+                && !view.hidden(world, i)
+                && mesh.batches(false).any(|batch| {
+                    let Some(program) = batch.resource().and_then(|r| r.program.as_ref()) else {
+                        return false;
+                    };
+                    use ue_engine::material_compiler::EBlendMode;
+                    program.emissive_output.is_some()
+                        && matches!(
+                            program.blend,
+                            EBlendMode::Opaque | EBlendMode::Masked { .. }
+                        )
+                })
+        })
     }
 
     /// Bind the scene, UI layer and fullscreen vertex factory for presentation.
@@ -513,6 +562,10 @@ impl FSceneRenderer {
             header.push([0., 0., width as f32], 0.);
             timings.scene = begin.elapsed();
             timings.scene_bytes = header.bytes().len();
+            let mut layout = rhi::FRHISceneLayout::default();
+            layout
+                .parameters(&header)
+                .map_err(|e| format!("Slate view layout: {e}"))?;
             let submit = std::time::Instant::now();
             let result = self
                 .backend
@@ -525,6 +578,7 @@ impl FSceneRenderer {
                     wireframes: &[],
                     base_pass: None,
                     scene: header.bytes(),
+                    layout: &layout,
                     slate,
                     vertices: FVertexFactory::fullscreen(),
                     capture,
@@ -552,8 +606,9 @@ impl FSceneRenderer {
         timings.gbuffer_views = usize::from(base_pass.is_some());
         timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| p.vertices.len() / 3);
         self.upload.reset();
+        let mut layout = rhi::FRHISceneLayout::default();
         Self::parameters(
-            &mut self.upload,
+            (&mut self.upload, &mut layout),
             self.material.as_ref(),
             &mut self.states[0],
             timings,
@@ -565,7 +620,7 @@ impl FSceneRenderer {
         let mut additional_views = Vec::with_capacity(others.len());
         for (other, state) in others.iter().zip(&mut self.states[1..]) {
             let r = other.rect;
-            let scene_offset = self.upload.bytes().len();
+            let scene_offset = layout.byte_count();
             let pane = if hardware {
                 base_pass::opaque(
                     other,
@@ -583,7 +638,7 @@ impl FSceneRenderer {
                 timings.gbuffer_triangles += pass.vertices.len() / 3;
             }
             Self::parameters(
-                &mut self.upload,
+                (&mut self.upload, &mut layout),
                 self.material.as_ref(),
                 state,
                 timings,
@@ -602,24 +657,28 @@ impl FSceneRenderer {
             .map_err(|e| format!("Prepare wireframe panes: {e}"))?;
         let bytes = self.upload.bytes();
         timings.scene = begin.elapsed();
-        timings.scene_bytes = bytes.len();
+        timings.scene_bytes = layout.byte_count();
         let probes = view.post_process.lumen_gi
             && !view.parallel
             && matches!(
                 view.mode,
                 ue_engine::EViewModeIndex::Lit | ue_engine::EViewModeIndex::LightingOnly
             )
-            && world.partition.as_ref().is_some_and(|p| {
-                p.sky_lights.iter().any(|s| {
-                    s.visible && !view.hidden(world, s.owner) && s.affects_world && s.captured_scene
-                }) || p.lights.iter().any(|l| {
-                    l.visible
-                        && !view.hidden(world, l.owner)
-                        && l.affects_world
-                        && l.intensity > 0.
-                        && l.indirect_lighting_intensity > 0.
-                })
-            });
+            && (Self::visible_emission(view, world)
+                || world.partition.as_ref().is_some_and(|p| {
+                    p.sky_lights.iter().any(|s| {
+                        s.visible
+                            && !view.hidden(world, s.owner)
+                            && s.affects_world
+                            && s.captured_scene
+                    }) || p.lights.iter().any(|l| {
+                        l.visible
+                            && !view.hidden(world, l.owner)
+                            && l.affects_world
+                            && l.intensity > 0.
+                            && l.indirect_lighting_intensity > 0.
+                    })
+                }));
         let submit = std::time::Instant::now();
         let result = self
             .backend
@@ -642,6 +701,7 @@ impl FSceneRenderer {
                 wireframes: &wireframes,
                 base_pass: base_pass.as_ref(),
                 scene: bytes,
+                layout: &layout,
                 slate,
                 vertices: FVertexFactory::fullscreen(),
                 capture,

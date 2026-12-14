@@ -7,6 +7,8 @@ use asset_registry::FAssetData;
 pub use mesh_description::FMeshDescription;
 #[path = "StaticMeshInstanceData.rs"]
 mod instance_data;
+#[path = "StaticMeshSceneProxy.rs"]
+mod scene_proxy;
 #[path = "StaticMeshRender.rs"]
 mod sections;
 pub use sections::{FMaterialBinding, FStaticMeshBatch, FStaticMeshSection};
@@ -172,6 +174,7 @@ impl FPositionVertexBuffer {
 }
 
 pub struct FStaticMeshInstance {
+    displaced: Option<scene_proxy::FDisplacedMesh>,
     position_revision: u64,
     positions: std::sync::OnceLock<Result<FPositionVertexBuffer, String>>,
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
@@ -201,7 +204,7 @@ impl FStaticMeshInstance {
     /// Cache indexed world-space positions until the component transform changes.
     pub fn position_buffer(&self) -> Result<&FPositionVertexBuffer, String> {
         self.positions
-            .get_or_init(|| FPositionVertexBuffer::from_triangles(&self.faces))
+            .get_or_init(|| FPositionVertexBuffer::from_triangles(self.render_faces()))
             .as_ref()
             .map_err(|e| format!("Index {} positions: {e}", self.package))
     }
@@ -225,14 +228,15 @@ impl FStaticMeshInstance {
     pub fn ray_tracing_layout(&self) -> (usize, usize) {
         let stride = if self.uv0.is_empty() { 3 } else { 5 };
         (
-            self.tree.nodes.len() * 2 + self.faces.len() * stride,
+            self.render_tree().nodes.len() * 2 + self.faces.len() * stride,
             stride,
         )
     }
 
     /// Keep packed node bounds, vertex normals and UVs until the next successful transform.
     pub fn ray_tracing_geometry(&self) -> &render_core::FShaderParameters {
-        self.packed.get_or_init(|| self.pack_tree(&self.tree))
+        self.packed
+            .get_or_init(|| self.pack_tree(self.render_tree()))
     }
 
     /// Pack a whole mesh or an individual section using original triangle indices.
@@ -245,14 +249,14 @@ impl FStaticMeshInstance {
             });
             data.push(
                 std::array::from_fn(|i| node.min[i] - pad[i]),
-                (node.skip * 2 + node.end * stride) as f32,
+                f32::from_bits((node.skip * 2 + node.end * stride) as u32),
             );
             data.push(
                 std::array::from_fn(|i| node.max[i] + pad[i]),
                 node.count as f32,
             );
             for &face in &tree.triangles[node.end - node.count..node.end] {
-                let [a, b, c] = self.faces[face];
+                let [a, b, c] = self.render_faces()[face];
                 let [na, nb, nc] = self.normals.get(face).copied().unwrap_or_default();
                 data.push_vertex(a, na);
                 data.push_vertex(std::array::from_fn(|axis| b[axis] - a[axis]), nb);
@@ -361,8 +365,22 @@ impl FStaticMeshInstance {
                 high[i] = high[i].max(point[i]);
             }
         }
-        self.center = array::from_fn(|i| low[i] * 0.5 + high[i] * 0.5);
-        self.size = array::from_fn(|i| high[i] - low[i]);
+        let center = array::from_fn(|i| low[i] * 0.5 + high[i] * 0.5);
+        let size = array::from_fn(|i| high[i] - low[i]);
+        let normals = Self::world_normals(&self.local_normals, next);
+        let displaced = scene_proxy::FDisplacedMesh::build(
+            &self.sections,
+            &faces,
+            &normals,
+            &self.uv0,
+            center,
+            size,
+            None,
+        )
+        .map_err(|e| format!("Reproject vertex offsets for {}: {e}", self.package))?;
+        self.center = center;
+        self.size = size;
+        self.displaced = displaced;
         self.packed.take();
         for section in &mut self.sections {
             section.invalidate()
@@ -371,7 +389,7 @@ impl FStaticMeshInstance {
         self.position_revision = self.position_revision.wrapping_add(1);
         self.tree = geometry_core::TMeshAABBTree3::build(&faces);
         self.faces = faces;
-        self.normals = Self::world_normals(&self.local_normals, next);
+        self.normals = normals;
         self.tangents = Self::world_tangents(&self.local_tangents, next);
         Ok(())
     }
@@ -424,6 +442,7 @@ impl FStaticMeshInstance {
             center,
             size,
             packed: Default::default(),
+            displaced: None,
             position_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
@@ -485,6 +504,7 @@ impl FStaticMeshInstance {
             center,
             size,
             packed: Default::default(),
+            displaced: None,
             position_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),

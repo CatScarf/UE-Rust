@@ -17,6 +17,7 @@ uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 posi
     face=0;
     [loop] for(uint id=begin;id<end;id+=5)
     {
+        if(OpticalInputs((uint)Scene[id+4].y).x>=2)continue;
         float3 candidate;
         float2 uv;
         uint primitiveIndex;
@@ -58,10 +59,13 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
     float3 base=Scene[hit+3].rgb;
     float3 properties=float3(Scene[hit+3].w,Scene[hit+4].x,Scene[hit+4].w-1);
     bool mappedNormal=program!=0 && ((uint)Scene[program].w&254)!=0;
-    if(mappedNormal)
+    float3 emission=0;
+    bool evaluate=program!=0 && (mappedNormal || ((uint)Scene[program].w&0x7f0000)!=0);
+    if(evaluate)
     {
         float3 mapped=0;
-        base=MaterialColor(program,p,n,uv,properties,mapped);
+        float3 optics=1;
+        base=MaterialColorGrad(program,p,n,0,0,float3x2(uv,0,0,0,0),properties,mapped,emission,optics);
         n=MeshMaterialNormal(program,face,Scene[hit+2].z==5,n,mapped);
     }
     float3 illumination=0;
@@ -75,7 +79,7 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
             float3 inverse=(step(0.0,sun)*2-1)/max(abs(sun),1e-7);
             [loop] for(uint j=begin;j<end;j+=5)
             {
-                if((j!=hit || Scene[j+2].y>0) && Occluded(ShadowOrigin(p,n,sun),sun,inverse,j))
+                if((j!=hit || asuint(Scene[j+2].y)>0) && Occluded(ShadowOrigin(p,n,sun),sun,inverse,j))
                 {
                     gain=0;
                     break;
@@ -84,13 +88,13 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
         }
         illumination+=gain*Scene[k+1].rgb;
     }
-    if(!any(illumination))return 0;
-    if(program!=0 && !mappedNormal)
+    if(!any(illumination))return emission;
+    if(program!=0 && !evaluate)
     {
         float3 unused=0;
         base=MaterialColor(program,p,n,uv,properties,unused);
     }
-    return illumination*saturate(base)*(1-saturate(properties.y))/3.14159265;
+    return emission+illumination*saturate(base)*(1-saturate(properties.y))/3.14159265;
 }
 
 // Map square texels to equal solid angles using the folded octahedron.

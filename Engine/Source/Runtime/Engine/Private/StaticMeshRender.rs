@@ -73,7 +73,8 @@ impl<'a> FStaticMeshBatch<'a> {
         };
         let stride = self.mesh.ray_tracing_layout().1;
         (
-            section.tree(&self.mesh.faces).nodes.len() * 2 + section.triangles.len() * stride,
+            section.tree(self.mesh.render_faces()).nodes.len() * 2
+                + section.triangles.len() * stride,
             stride,
         )
     }
@@ -85,7 +86,7 @@ impl<'a> FStaticMeshBatch<'a> {
         };
         section
             .packed
-            .get_or_init(|| self.mesh.pack_tree(section.tree(&self.mesh.faces)))
+            .get_or_init(|| self.mesh.pack_tree(section.tree(self.mesh.render_faces())))
     }
 }
 
@@ -152,6 +153,8 @@ impl FStaticMeshInstance {
         if sections.is_empty() {
             return Err("Cannot bind an empty static mesh".into());
         }
+        self.prepare_displacement(&sections, None)
+            .map_err(|e| format!("Bind displaced mesh: {e}"))?;
         self.defaults = slots.iter().map(|s| s.interface.clone()).collect();
         self.overridden = (0..slots.len())
             .map(|i| overrides.get(i).is_some_and(Option::is_some))
@@ -227,6 +230,21 @@ impl FStaticMeshInstance {
 
     /// Update every polygon group mapped to a slot and leave unrelated geometry intact.
     pub fn set_material(&mut self, index: usize, value: &FMaterialBinding) -> Result<(), String> {
+        if index >= self.static_materials.len() || index >= self.overridden.len() {
+            return Err(format!("{} has no material slot {index}", self.package));
+        }
+        let surface = value.surface.as_ref().and_then(|r| r.as_ref().ok());
+        let next = super::scene_proxy::FDisplacedMesh::build(
+            &self.sections,
+            &self.faces,
+            &self.normals,
+            &self.uv0,
+            self.center,
+            self.size,
+            Some((index, surface)),
+        )
+        .map_err(|e| format!("Rebind vertex shader at {index}: {e}"))?;
+        self.install_displacement(next);
         let (Some(slot), Some(overridden)) = (
             self.static_materials.get_mut(index),
             self.overridden.get_mut(index),

@@ -9,15 +9,17 @@ pub enum ESceneTextureId {
     #[default]
     WorldNormal = 8,
     Roughness = 11,
+    MaterialAO = 12,
 }
 
 impl ESceneTextureId {
-    pub const CHANNELS: [Self; 5] = [
+    pub const CHANNELS: [Self; 6] = [
         Self::BaseColor,
         Self::Metallic,
         Self::Specular,
         Self::Roughness,
         Self::WorldNormal,
+        Self::MaterialAO,
     ];
 
     /// Resolve the display name registered by the engine buffer visualization materials.
@@ -28,6 +30,7 @@ impl ESceneTextureId {
             Self::Metallic => ("BaseMetallicMat", "Metallic"),
             Self::Roughness => ("BaseRoughnessMat", "Roughness"),
             Self::WorldNormal => ("BaseWorldNormalMat", "World Normal"),
+            Self::MaterialAO => ("BaseMaterialAOMat", "Material Ambient Occlusion"),
         };
         FText::localized("Engine.BufferVisualizationMaterials", key, label)
     }

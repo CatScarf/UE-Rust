@@ -1,22 +1,40 @@
 use super::*;
+#[path = "D3D12UploadHeap.rs"]
+mod heap;
 
 pub(super) struct FD3D12Buffer {
     upload: ID3D12Resource,
     pub(super) device: ID3D12Resource,
     capacity: usize,
     shadow: Vec<u8>,
+    spans: Vec<heap::FResidentSpan>,
     resident: bool,
     dirty: Vec<std::ops::Range<usize>>,
 }
 
 impl FD3D12DynamicRHI {
+    /// Stage immutable geometry and texture tails directly from retained engine resources.
+    pub(super) fn stage_scene(
+        &mut self,
+        headers: &[u8],
+        layout: &rhi::FRHISceneLayout<'_>,
+    ) -> Result<bool, String> {
+        self.acquire_buffer(0, layout.byte_count())
+            .map_err(|e| format!("Acquire scene upload: {e}"))?
+            .write_scene(headers, layout)
+            .map_err(|e| format!("Scene upload: {e}"))
+    }
+
     /// Retain each upload and default heap pair independently across fenced frames.
-    pub(super) fn stage_buffer(&mut self, index: usize, bytes: &[u8]) -> Result<bool, String> {
+    fn acquire_buffer(
+        &mut self,
+        index: usize,
+        capacity: usize,
+    ) -> Result<&mut FD3D12Buffer, String> {
         if self.uploads[index]
             .as_ref()
-            .is_none_or(|b| b.capacity < bytes.len())
+            .is_none_or(|b| b.capacity < capacity)
         {
-            let capacity = bytes.len();
             let upload = self
                 .buffer(capacity, D3D12_HEAP_TYPE_UPLOAD)
                 .map_err(|e| format!("Allocate staging buffer: {e}"))?;
@@ -28,14 +46,21 @@ impl FD3D12DynamicRHI {
                 device,
                 capacity,
                 shadow: Vec::new(),
+                spans: Vec::new(),
                 resident: false,
                 dirty: Vec::new(),
             });
         }
-        let pair = self.uploads[index]
+        self.uploads[index]
             .as_mut()
-            .ok_or_else(|| format!("Missing upload pair {index}"))?;
-        pair.stage(bytes)
+            .ok_or_else(|| format!("Missing upload pair {index}"))
+    }
+
+    /// Update the dynamic UI stream by comparing pages against the fenced shadow.
+    pub(super) fn stage_buffer(&mut self, index: usize, bytes: &[u8]) -> Result<bool, String> {
+        self.acquire_buffer(index, bytes.len())
+            .map_err(|e| format!("Acquire UI buffer: {e}"))?
+            .stage(bytes)
             .map_err(|e| format!("Update staging buffer {index}: {e}"))
     }
 }

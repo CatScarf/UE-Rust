@@ -4,11 +4,14 @@ use ue_engine::material_compiler::{FMaterialProgram, FMaterialRegisters};
 
 type Row = [f32; 4];
 
-/// Keep the shader's float row indices exactly representable.
-const MAX_ROWS: usize = 1 << 24;
+/// Keep relative material sampler addresses exact independently of mesh storage.
+const MAX_TEXTURE_ROWS: usize = 1 << 24;
+const MAX_BUFFER_ROWS: usize = (u32::MAX as usize) / 16;
 
 struct FStreamingTexture<'a> {
     rows: &'a [Row],
+    allocation: &'a std::sync::Arc<Vec<Row>>,
+    start: usize,
     levels: Vec<usize>,
     first: usize,
     address: usize,
@@ -16,7 +19,10 @@ struct FStreamingTexture<'a> {
 
 impl<'a> FStreamingTexture<'a> {
     /// Walk a complete packed mip chain, including the terminal one-texel level.
-    fn new(rows: &'a [Row]) -> Result<Self, String> {
+    fn new(allocation: &'a std::sync::Arc<Vec<Row>>, start: usize) -> Result<Self, String> {
+        let rows = allocation
+            .get(start..)
+            .ok_or("Texture starts outside the material")?;
         let &[w, h, gamma, _] = rows.first().ok_or("Missing texture extent")?;
         let [width, height] = [w, h].map(|v| v as usize);
         if !(1..=16384).contains(&width)
@@ -43,6 +49,8 @@ impl<'a> FStreamingTexture<'a> {
         let rows = rows.get(..cursor).ok_or("Incomplete texture mip chain")?;
         Ok(Self {
             rows,
+            allocation,
+            start,
             levels,
             first: 0,
             address: 0,
@@ -81,7 +89,7 @@ impl<'a> FTextureStreamingManager<'a> {
             if self.bindings.contains_key(&key) {
                 continue;
             }
-            let texture = FStreamingTexture::new(&program.textures[offset..])
+            let texture = FStreamingTexture::new(&program.textures, offset)
                 .map_err(|e| format!("Texture at {offset}: {e}"))?;
             let source = program
                 .texture_source_id(offset)
@@ -112,12 +120,15 @@ impl<'a> FTextureStreamingManager<'a> {
             base,
             ..Self::default()
         };
-        let budget = MAX_ROWS
+        let budget = MAX_BUFFER_ROWS
             .checked_sub(base)
             .and_then(|v| v.checked_sub(mesh_rows))
             .ok_or_else(|| {
-                format!("Geometry {mesh_rows} and header {base} exceed scene addressing")
-            })?;
+                format!(
+                    "Scene exceeds buffer range with {base} header and {mesh_rows} geometry rows"
+                )
+            })?
+            .min(MAX_TEXTURE_ROWS);
         for &(_, program) in ordered {
             pool.register(program)
                 .map_err(|e| format!("Register material texture: {e}"))?;
@@ -191,11 +202,15 @@ impl<'a> FTextureStreamingManager<'a> {
         Ok(())
     }
 
-    /// Emit each shared chain once, preserving arbitrary packed texel bit patterns.
-    pub(super) fn upload(&self, data: &mut FShaderParameters) {
+    /// Bind each shared texture once per view without repacking its texels.
+    pub(super) fn upload(&self, layout: &mut rhi::FRHISceneLayout<'a>) -> Result<(), String> {
         for texture in &self.textures {
-            data.append_vectors(texture.resident());
+            let end = texture.start + texture.rows.len();
+            layout
+                .texture(texture.allocation, end - texture.resident().len()..end)
+                .map_err(|e| format!("Bind texture tail at {}: {e}", texture.start))?;
         }
+        Ok(())
     }
 
     /// Report unique resources and reductions in the most detailed resident levels.

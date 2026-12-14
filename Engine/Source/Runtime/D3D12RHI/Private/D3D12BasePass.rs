@@ -533,6 +533,7 @@ impl FBasePass {
                 let component = match channel {
                     EGBufferChannel::Metallic => 0,
                     EGBufferChannel::Specular => 1,
+                    EGBufferChannel::MaterialAO => 3,
                     _ => 2,
                 };
                 textures.bind(list, 3);
@@ -542,7 +543,7 @@ impl FBasePass {
                     list.SetPipelineState(&self.scalar);
                 }
                 Self::constants(list, &identity, Some(component));
-                textures.sample(list, 1, &shared.quad);
+                textures.sample(list, channel.attachment(), &shared.quad);
                 3
             }
         };

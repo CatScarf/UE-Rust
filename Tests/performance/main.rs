@@ -6,6 +6,7 @@ mod movement;
 mod niagara;
 mod persona;
 mod rig_vm;
+mod scene_upload;
 mod skinning;
 mod sound_cue;
 mod third_person;
@@ -111,6 +112,10 @@ fn main() -> Result<(), String> {
     let ready = std::time::Instant::now();
     let mut renderer = FSceneRenderer::new(Box::new(backend)).with_material(material);
     renderer.backend.set_gpu_timing(true);
+    scene_upload::measure(&mut renderer, size).map_err(|e| format!("Scene residency: {e}"))?;
+    renderer
+        .set_game_time(Some(0.))
+        .map_err(|e| format!("Freeze benchmark clock: {e}"))?;
     let bounds = slate_core::Rect::new(0, 0, width, height);
     let mut paint_samples = [Duration::ZERO; 5];
     let mut raster_samples = [Duration::ZERO; 5];

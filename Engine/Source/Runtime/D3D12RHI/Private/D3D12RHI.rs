@@ -393,21 +393,38 @@ impl FD3D12DynamicRHI {
         {
             return Err("Invalid upload range".into());
         }
+        let writes: Vec<_> = ranges
+            .iter()
+            .map(|range| (range.start, &bytes[range.clone()]))
+            .collect();
+        Self::upload_regions(resource, &writes).map_err(|e| format!("Write buffer ranges: {e}"))
+    }
+
+    /// Validate the entire scatter list before mapping the shared upload heap once.
+    fn upload_regions(resource: &ID3D12Resource, writes: &[(usize, &[u8])]) -> Result<(), String> {
+        if writes.is_empty() {
+            return Ok(());
+        }
         let mut ptr = std::ptr::null_mut();
         #[allow(unsafe_code)]
-        // SAFETY: Capacity is checked before copying from a disjoint Rust slice into a fenced upload heap.
+        // SAFETY: The private resource is fenced and all disjoint source slices fit the destination.
         unsafe {
-            if resource.GetDesc().Width < bytes.len() as u64 {
+            let capacity = resource.GetDesc().Width;
+            if writes.iter().any(|(start, src)| {
+                src.is_empty()
+                    || start
+                        .checked_add(src.len())
+                        .is_none_or(|end| end as u64 > capacity)
+            }) {
                 return Err("Upload exceeds buffer".into());
             }
             resource
                 .Map(0, Some(&D3D12_RANGE::default()), Some(&mut ptr))
                 .map_err(|e| format!("Upload map failed: {e}"))?;
-            for range in ranges {
-                let src = &bytes[range.clone()];
+            for &(offset, src) in writes {
                 std::ptr::copy_nonoverlapping(
                     src.as_ptr(),
-                    ptr.cast::<u8>().add(range.start),
+                    ptr.cast::<u8>().add(offset),
                     src.len(),
                 );
             }

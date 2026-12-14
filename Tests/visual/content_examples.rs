@@ -198,7 +198,7 @@ pub fn run(project: &Path) -> Result<(), String> {
         "/Game/Maps/Material/Material_Instances",
         "/Game/Maps/Blueprint/Blueprint_Communication",
     ] {
-        let level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
+        let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
         let scene = level.geometry.as_ref().ok_or("Missing map geometry")?;
         let mut missing = std::collections::BTreeMap::new();
@@ -230,21 +230,155 @@ pub fn run(project: &Path) -> Result<(), String> {
         for (error, count) in errors.iter().take(12) {
             eprintln!("Map material {count} {error}");
         }
-        if ready == 0
-            || !scene.unresolved.is_empty()
-            || (path.ends_with("/Material_Instances") && ready != scene.triangles())
-        {
+        if ready == 0 || !scene.unresolved.is_empty() || ready != scene.triangles() {
             return Err(format!(
                 "Incomplete scene bindings on {path}: {ready}/{}",
                 scene.triangles()
             ));
         }
+        if path.ends_with("/Blueprint_Communication") {
+            deformation(&mut level).map_err(|e| format!("Material replacement on {path}: {e}"))?;
+        }
+        let asset = editor
+            .assets()
+            .iter()
+            .find(|a| a.package_name == path && a.class == "World")
+            .ok_or("Missing map asset")?;
+        let bytes =
+            std::fs::read(&asset.path).map_err(|e| format!("Read camera for {path}: {e}"))?;
+        level.editor_views = ue_engine::FLevelViewportInfo::read(&bytes)
+            .map_err(|e| format!("Map cameras {path}: {e}"))?;
+        render_map(&level, path, settings).map_err(|e| format!("Map rendering {path}: {e}"))?;
     }
     if !failures.is_empty() {
         return Err(format!(
             "{} maps failed, first: {}",
             failures.len(),
             failures[0]
+        ));
+    }
+    Ok(())
+}
+
+/// Exercise a real material swap and verify that render data remains separate from collision.
+fn deformation(world: &mut UWorld) -> Result<(), String> {
+    let scene = world
+        .geometry
+        .as_mut()
+        .ok_or("Missing constructed geometry")?;
+    let mesh = scene
+        .components
+        .iter_mut()
+        .flatten()
+        .find(|m| m.is_displaced())
+        .ok_or("Missing displaced surface")?;
+    let index = mesh
+        .sections()
+        .iter()
+        .find_map(|s| {
+            let program = s.surface.as_ref()?.as_ref().ok()?.program.as_ref()?;
+            program.vertex_shader.as_ref()?;
+            s.material_index
+        })
+        .ok_or("No displaced slot")?;
+    let initial = mesh.binding(index).ok_or("Missing original slot")?;
+    let revision = mesh.position_revision();
+    let source = mesh.faces().to_vec();
+    let rendered = mesh.render_faces().to_vec();
+    let changed = source.iter().zip(&rendered).filter(|(a, b)| a != b).count();
+    eprintln!("Map geometry offset triangles={changed}/{}", source.len());
+    let mut clear = initial.clone();
+    clear.surface = None;
+    clear.material = None;
+    clear.interface = None;
+    mesh.set_material(index, &clear)
+        .map_err(|e| format!("Detach displacement: {e}"))?;
+    if mesh.render_faces() != source || mesh.position_revision() == revision {
+        return Err("Stale displaced positions after detaching material".into());
+    }
+    mesh.set_material(index, &initial)
+        .map_err(|e| format!("Restore displacement: {e}"))?;
+    if mesh.render_faces() != rendered || mesh.faces() != source || !mesh.is_displaced() {
+        return Err("Vertex deformation changed source geometry or failed to restore".into());
+    }
+    Ok(())
+}
+
+/// Exercise full scene addressing with the map's own saved editor perspective.
+fn render_map(
+    world: &UWorld,
+    path: &str,
+    settings: ue_engine::FPostProcessSettings,
+) -> Result<(), String> {
+    let pose = world
+        .perspective_view()
+        .ok_or("Missing saved perspective")?;
+    let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
+    view.perspective(pose, 1.);
+    view.editor = false;
+    view.grid = false;
+    view.post_process = world.post_process_settings(view.origin, settings);
+    let shaders = render_core::shader::FShaderMap::load(&ubt::root())
+        .map_err(|e| format!("Scene shaders: {e}"))?;
+    let extent = (320, 180);
+    let backend = d3d12_rhi::FD3D12DynamicRHI::offscreen(extent, &shaders)
+        .map_err(|e| format!("Map device: {e}"))?;
+    let mut renderer = renderer::FSceneRenderer::new(Box::new(backend));
+    let mut stats = renderer::FRenderTimings::default();
+    let slate = vec![0; 320 * 180 * 4];
+    let pixels = renderer
+        .render_timed(
+            std::slice::from_ref(&view),
+            world,
+            extent,
+            &slate,
+            true,
+            &mut stats,
+        )
+        .map_err(|e| format!("Render map view: {e}"))?
+        .ok_or("Missing map readback")?;
+    if pixels.len() != 320 * 180 * 4
+        || pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[..3] == pixels[..3])
+    {
+        return Err("Empty map image".into());
+    }
+    let cold = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("Missing initial frame profile")?;
+    eprintln!(
+        "Map coverage {path} bytes={} textures={} evicted={} cold={} submit={:?}",
+        stats.scene_bytes,
+        stats.resident_textures,
+        stats.evicted_mips,
+        cold.scene_upload_bytes,
+        stats.submission
+    );
+    let mut moved = pose;
+    moved.cam_rotation[1] += 12.;
+    view.perspective(moved, 1.);
+    let second = renderer
+        .render_timed(&[view], world, extent, &slate, true, &mut stats)
+        .map_err(|e| format!("Move map camera: {e}"))?
+        .ok_or("Missing second map readback")?;
+    let gpu = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("Missing moved camera profile")?;
+    eprintln!(
+        "Map coverage {path} moved={} scene={:?} submit={:?} primary={:?}",
+        gpu.scene_upload_bytes, stats.scene, stats.submission, gpu.primary
+    );
+    if pixels == second
+        || gpu.scene_upload_bytes == 0
+        || gpu.scene_upload_bytes >= cold.scene_upload_bytes
+    {
+        return Err(format!(
+            "Camera update failed to retain resident geometry on {path}"
         ));
     }
     Ok(())

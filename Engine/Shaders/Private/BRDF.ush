@@ -1,3 +1,4 @@
+#if !UE_EXTERNAL_BRDF
 // Evaluate the isotropic GGX normal distribution for a perceptual roughness.
 float DistributionGGX(float nh, float roughness)
 {
@@ -17,6 +18,8 @@ float VisibilitySmith(float nv, float nl, float roughness)
     return 0.5/max(v+l,1e-5);
 }
 
+#endif
+
 // Convert the material's dielectric control to normal-incidence reflectance.
 float3 MaterialF0(float3 base,float metal,float specular)
 {
@@ -32,13 +35,21 @@ float3 DirectSurface(float3 n,float3 v,float3 light,float3 baseColor,float rough
     float nv=saturate(dot(n,v));
     float nh=saturate(dot(n,h));
     float3 f0=MaterialF0(baseColor,metal,reflectance);
-    float3 fresnel=lerp(f0,saturate(50*f0.g),pow(1-saturate(dot(v,h)),5.0));
     float r=clamp(roughness,0.045,1.0);
+#if UE_EXTERNAL_BRDF
+    if(nl<=0) return 0;
+    float a2=Pow4(r);
+    float3 fresnel=F_Schlick(f0,saturate(dot(v,h)));
+    float3 specular=fresnel*D_GGX(a2,nh)*Vis_SmithJoint(a2,nv,nl);
+#else
+    float3 fresnel=lerp(f0,saturate(50*f0.g),pow(1-saturate(dot(v,h)),5.0));
     float3 specular=fresnel*DistributionGGX(nh,r)*VisibilitySmith(nv,nl,r);
+#endif
     float3 diffuse=(1-metal)*baseColor*(1-fresnel)/3.14159265;
     return (specular+diffuse)*nl;
 }
 
+#if !UE_EXTERNAL_BRDF
 // Approximate the split-sum environment response with the Lazarov fit.
 float3 EnvBRDFApprox(float3 f0,float perceptual,float nv)
 {
@@ -51,6 +62,8 @@ float3 EnvBRDFApprox(float3 f0,float perceptual,float nv)
     return max(0,scale*f0+offset*saturate(f0.g*50));
 }
 
+#endif
+
 // Illuminate the standalone preview with a key light and hemisphere fill.
 float3 ShadeSurface(float3 n,float3 v,float3 light,float3 baseColor,float roughness,float metal,float reflectance,float visibility)
 {
@@ -58,10 +71,6 @@ float3 ShadeSurface(float3 n,float3 v,float3 light,float3 baseColor,float roughn
     float3 sky=float3(0.16,0.19,0.23)*(0.75+0.25*n.y);
     return (DirectSurface(n,v,light,baseColor,roughness,metal,reflectance)*3.2*visibility+sky*lerp(baseColor,f0,metal))*length(light);
 }
-
-#if UE_EXTERNAL_GAMMA
-#include "Private/GammaCorrectionCommon.ush"
-#endif
 
 // Convert bounded linear channels into the swap chain's display encoding.
 float3 LinearToDisplay(float3 value)

@@ -63,6 +63,7 @@ struct Includes {
     mount: PathBuf,
     utils: dx::IDxcUtils,
     paths: Arc<Mutex<Vec<String>>>,
+    generated: Vec<(String, Vec<u8>)>,
 }
 
 impl dx::IDxcIncludeHandler_Impl for Includes_Impl {
@@ -73,11 +74,33 @@ impl dx::IDxcIncludeHandler_Impl for Includes_Impl {
         let input = unsafe { filename.to_string() }
             .map_err(|_| win::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG))?;
         let clean = input.replace('\\', "/");
-        let name = format!(
-            "/{}",
-            clean.trim_start_matches("./").trim_start_matches('/')
-        );
         let missing = || win::Error::from_hresult(win::HRESULT::from_win32(2));
+        let mut parts = Vec::new();
+        for segment in clean.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." if parts.len() > 1 => {
+                    parts.pop();
+                }
+                ".." => return Err(missing()),
+                _ => parts.push(segment),
+            }
+        }
+        let name = format!("/{}", parts.join("/"));
+        if let Some((_, data)) = self.generated.iter().find(|(key, _)| key == &name) {
+            let size = u32::try_from(data.len())
+                .map_err(|_| win::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG))?;
+            #[allow(unsafe_code)]
+            // SAFETY: CreateBlob copies the checked UTF-8 slice before the handler releases it.
+            let blob = unsafe {
+                self.utils
+                    .CreateBlob(data.as_ptr().cast(), size, dx::DXC_CP_UTF8)
+            }
+            .map_err(|e| win::Error::new(e.code(), format!("Create {name}: {e}")))?;
+            return blob
+                .cast()
+                .map_err(|e| win::Error::new(e.code(), format!("Cast {name}: {e}")));
+        }
         let path = source_file(&self.mount, &name).map_err(|_| missing())?;
         let path = HSTRING::from(path.as_os_str());
         #[allow(unsafe_code)]
@@ -107,11 +130,12 @@ fn bytes(blob: &dx::IDxcBlob) -> Vec<u8> {
 }
 
 /// Feed unmodified UTF-8 shader bytes and a virtual include handler to DXC.
-fn run(
+pub(super) fn run(
     dxc: &Path,
     mount: &Path,
     source: &[u8],
     args: &[&str],
+    generated: Vec<(String, Vec<u8>)>,
 ) -> Result<(Vec<u8>, Vec<String>), String> {
     let make = factory(dxc).map_err(|e| format!("Compiler initialization failed: {e}"))?;
     let compiler: dx::IDxcCompiler3 = create(make, &dx::CLSID_DxcCompiler)
@@ -121,6 +145,7 @@ fn run(
     let paths = Arc::new(Mutex::new(Vec::new()));
     let handler: dx::IDxcIncludeHandler = Includes {
         mount: mount.into(),
+        generated,
         utils,
         paths: paths.clone(),
     }
@@ -268,7 +293,7 @@ pub(super) fn compile(
             Err(error) => eprintln!("Invalidating stale shader dependencies: {error}"),
         }
     }
-    let (code, paths) = run(dxc, &mount, input, &args)
+    let (code, paths) = run(dxc, &mount, input, &args, Vec::new())
         .map_err(|e| format!("{} compilation failed: {e}", shader.source))?;
     let names = paths.join("\n");
     let cache = fingerprint(key, &mount, &names).map_err(|e| format!("DXIL key failed: {e}"))?;

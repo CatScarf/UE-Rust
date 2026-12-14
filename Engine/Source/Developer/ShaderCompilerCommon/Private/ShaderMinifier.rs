@@ -94,6 +94,39 @@ pub fn standalone_body<'a>(bytes: &'a [u8], headers: &[&str]) -> Result<&'a [u8]
 
 /// Locate one complete function with no conditional code or attributes inside its declaration.
 pub fn standalone_entry<'a>(bytes: &'a [u8], entry: &str) -> Result<&'a [u8], String> {
+    definition(bytes, entry, None).map_err(|e| format!("Entry {entry}: {e}"))
+}
+
+/// Match a concrete scalar or vector overload without rewriting the selected source.
+pub fn overload<'a>(bytes: &'a [u8], entry: &str, parameters: &[&str]) -> Result<&'a [u8], String> {
+    definition(bytes, entry, Some(parameters))
+        .map_err(|e| format!("Overload {entry}({}): {e}", parameters.join(", ")))
+}
+
+/// Match simple named input parameters and reject richer signatures.
+fn matches_parameters(words: &[&str], parameters: &[&str]) -> bool {
+    let mut cursor = 0;
+    for (index, parameter) in parameters.iter().enumerate() {
+        if index > 0 {
+            if words.get(cursor) != Some(&",") {
+                return false;
+            }
+            cursor += 1;
+        }
+        if words.get(cursor) != Some(parameter) {
+            return false;
+        }
+        cursor += 2;
+    }
+    words.get(cursor) == Some(&")")
+}
+
+/// Find a unique function body after filtering overloads by the requested parameter types.
+fn definition<'a>(
+    bytes: &'a [u8],
+    entry: &str,
+    parameters: Option<&[&str]>,
+) -> Result<&'a [u8], String> {
     let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode shader text: {e}"))?;
     let spans = tokens(source).map_err(|e| format!("Tokenize {entry}: {e}"))?;
     let words: Vec<_> = spans.iter().map(|r| &source[r.clone()]).collect();
@@ -101,7 +134,19 @@ pub fn standalone_entry<'a>(bytes: &'a [u8], entry: &str) -> Result<&'a [u8], St
     for (i, head) in words.windows(3).enumerate() {
         if head[1] != entry
             || head[2] != "("
-            || !matches!(head[0], "void" | "float" | "float2" | "float3" | "float4")
+            || !matches!(
+                head[0],
+                "void"
+                    | "float"
+                    | "float2"
+                    | "float3"
+                    | "float4"
+                    | "half"
+                    | "half2"
+                    | "half3"
+                    | "half4"
+            )
+            || parameters.is_some_and(|p| !matches_parameters(&words[i + 3..], p))
         {
             continue;
         }

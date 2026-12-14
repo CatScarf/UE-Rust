@@ -167,6 +167,8 @@ pub enum Action {
     SingleFrameAdvance,
     Maximize,
     Minimize,
+    ProjectBadge,
+    CopyProjectName,
     DragWindow,
     ReturnToLevel,
     SourceMesh,
@@ -252,6 +254,7 @@ pub struct SLevelEditor {
     pub backend: String,
     pub home: main_frame::SHomeScreen,
     project: Option<String>,
+    watermark: String,
     settings: Option<std::path::PathBuf>,
     resolution: ue_engine::screen_percentage::FStaticResolutionFractionHeuristic,
     remote_realtime_override: bool,
@@ -334,6 +337,7 @@ impl SLevelEditor {
             backend,
             home: Default::default(),
             project: None,
+            watermark: String::new(),
             settings: None,
             resolution: Default::default(),
             remote_realtime_override: false,
@@ -456,6 +460,12 @@ impl SLevelEditor {
         );
         self.home.load(path, &layers);
         for file in &layers {
+            if let Some(prefix) = file
+                .values("LevelEditor", "ProjectNameWatermarkPrefix")
+                .last()
+            {
+                self.watermark = prefix.trim_matches('"').to_owned();
+            }
             if let Some(value) = file
                 .repeated(Self::PLAY_SETTINGS, "LastExecutedPlayModeType")
                 .last()
@@ -530,6 +540,7 @@ impl SLevelEditor {
         });
         self.locked_details.clear();
         self.project = Some(name);
+        self.watermark.clear();
         self.project_file = None;
         self.simulate_last = false;
         self.camera_start = false;
@@ -1604,6 +1615,19 @@ impl SLevelEditor {
         self.open_menu(30, Some(Rect::new(point.x, point.y, point.x, point.y)));
     }
 
+    /// Return the project identifier without its display watermark.
+    pub fn project_name(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    /// Anchor project badge commands at the context click.
+    pub fn project_badge_menu(&mut self, point: Point) {
+        self.open_menu(
+            Self::BADGE_MENU,
+            Some(Rect::new(point.x, point.y, point.x, point.y)),
+        );
+    }
+
     /// Retain the invoking widget while the pointer moves into the popup.
     pub fn open_menu(&mut self, n: usize, origin: Option<Rect>) {
         self.execute(Action::Menu(n));
@@ -2317,6 +2341,8 @@ impl SLevelEditor {
             | Action::Exit
             | Action::Minimize
             | Action::Maximize
+            | Action::ProjectBadge
+            | Action::CopyProjectName
             | Action::DragWindow => {}
         }
         self.layout_dirty |= matches!(

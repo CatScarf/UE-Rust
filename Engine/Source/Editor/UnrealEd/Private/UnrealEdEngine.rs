@@ -540,6 +540,14 @@ impl<'w> EditorWindow<'w> {
                 };
                 self.pointer = transform.local(Point { x, y });
                 let middle = matches!(event, Event::MiddleButton(..));
+                if down
+                    && !middle
+                    && !self.captured
+                    && self.canvas.at(self.pointer) == Some(Action::ProjectBadge)
+                {
+                    self.editor.project_badge_menu(self.pointer);
+                    return Ok(true);
+                }
                 let tab = self.editor.tab_close_target(self.canvas.at(self.pointer));
                 if !down
                     && middle
@@ -673,6 +681,14 @@ impl<'w> EditorWindow<'w> {
                         }
                     }
                     Some(Action::DetailCategory(_)) if modifiers.shift => {}
+                    Some(Action::CopyProjectName) => {
+                        if let Some(project) = self.editor.project_name() {
+                            window
+                                .clipboard_copy(project)
+                                .map_err(|e| format!("Copy project name: {e}"))?;
+                        }
+                        self.editor.execute(Action::Dismiss);
+                    }
                     Some(Action::Exit) => return Ok(false),
                     Some(Action::Maximize) => window.maximize(),
                     Some(Action::Minimize) => window.minimize(),

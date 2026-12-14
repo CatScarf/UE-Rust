@@ -19,15 +19,20 @@ const MENUS: [(usize, &str, &str, &str); 9] = [
     (12, "Platforms", "FTurnkeySupportModule", "PlatformMenu"),
     (5, "Select", "LevelEditorMenu", "SelectMenu"),
     (
-        13,
+        SLevelEditor::ACTOR_MENU,
         "Actor",
         "LevelViewportContextMenu",
         "ActorContextMenuTitle",
     ),
-    (14, "Help", "MainMenu", "HelpMenu"),
+    (SLevelEditor::HELP_MENU, "Help", "MainMenu", "HelpMenu"),
 ];
 
 impl SLevelEditor {
+    pub const ACTOR_MENU: usize = 34;
+    pub const PLAY_MENU: usize = 35;
+    pub const HELP_MENU: usize = 14;
+    pub(super) const BADGE_MENU: usize = 36;
+
     /// Resolve the viewport toolbar's tooltip through the loaded editor culture.
     pub(super) fn viewport_tip(action: Action) -> Option<&'static str> {
         let (key, source) = match action {
@@ -142,7 +147,10 @@ impl SLevelEditor {
                 if hover { 0xffffff } else { FG },
             );
         }
-        let name = self.project.as_deref().unwrap_or("UE-Rust");
+        let name = self.project_name().map_or_else(
+            || "UE-Rust".to_owned(),
+            |project| format!("{} {project}", self.watermark),
+        );
         let controls = [
             ("Window.Minimize", Action::Minimize, "—"),
             if self.layout.maximized {
@@ -152,18 +160,37 @@ impl SLevelEditor {
             },
             ("Window.Close", Action::Exit, "×"),
         ];
-        let mut caption = Slot::fill(1);
-        caption.horizontal = slate_core::layout::Align::End;
-        caption.desired.x = ui
+        let mut button = Slot::auto(42, 23);
+        button.vertical = slate_core::layout::Align::Start;
+        let mut minimize = button;
+        minimize.padding.left = 2;
+        let title = SHorizontalBox::on_arrange_children(
+            title_bar,
+            &[Slot::fill(1), minimize, button, button],
+        );
+        let mut extension = title[0];
+        extension.min.x = menus
+            .last()
+            .map_or(extension.min.x, |r| r.max.x)
+            .min(extension.max.x);
+        let (width, height, _) = ui
             .transform
-            .measure(name, FSlateFontInfo::NORMAL)
-            .map_or(0, |m| m.0);
-        caption.padding = Self::MENU_PADDING;
-        let button = Slot::auto(42, 23);
-        let title =
-            SHorizontalBox::on_arrange_children(title_bar, &[caption, button, button, button]);
-        if title[0].min.x >= menus[MENUS.len() - 1].max.x {
-            ui.label(title[0], name, FSlateFontInfo::NORMAL, FG);
+            .measure(&name, FSlateFontInfo::NORMAL)
+            .unwrap_or_default();
+        let padding = slate_core::app_style::FAppStyle::PROJECT_BADGE_PADDING;
+        let mut badge = Slot::fill(1);
+        badge.desired.x = width + padding.left + padding.right;
+        badge.horizontal = slate_core::layout::Align::End;
+        badge.padding.right = 8 + 2;
+        let mut message = Slot::auto(0, 0);
+        message.padding = FMargin::symmetric(8, 0);
+        let mut plate = SHorizontalBox::on_arrange_children(extension, &[message, badge])[1];
+        plate.max.y = plate.min.y + padding.top + height + padding.bottom;
+        if plate.width() > 0 {
+            if project {
+                ui.hit(plate, Action::ProjectBadge);
+            }
+            ui.label(padding.inset(plate), &name, FSlateFontInfo::NORMAL, FG);
         }
         for ((key, cmd, label), &r) in controls.into_iter().zip(&title[1..]) {
             if std::env::var_os("UE_ENGINE_DIR").is_some_and(|s| !s.is_empty())
@@ -384,7 +411,7 @@ impl SLevelEditor {
             slate::EToolBarBlock::EndSettings,
             Some(Icon::More),
             "",
-            (!self.play_state.active()).then_some(Action::Menu(14)),
+            (!self.play_state.active()).then_some(Action::Menu(Self::PLAY_MENU)),
             false,
             false,
         );
@@ -1254,7 +1281,27 @@ impl SLevelEditor {
                 slate::EMenuPlacement::BelowAnchor
             },
         };
-        if n == 14 {
+        if n == Self::BADGE_MENU {
+            let Some(project) = self.project_name() else {
+                return;
+            };
+            let label =
+                FText::localized("LevelEditor", "ProjectBadgeContextLabel", "Copy {0} ({1})")
+                    .replace(
+                        "{0}",
+                        FText::localized("LevelEditor", "ProjectNameLabel", "Project Name"),
+                    )
+                    .replace("{1}", project);
+            let item = SMenuEntryBlock {
+                label,
+                command: Action::CopyProjectName,
+                kind: Entry::Button,
+                submenu: None,
+            };
+            SMenuEntryBlock::popup(ui, anchor, Action::Dismiss, &[("", vec![item])]);
+            return;
+        }
+        if n == Self::PLAY_MENU {
             let entry = |key, label, command, kind| SMenuEntryBlock {
                 label: FText::localized("UICommands.PlayWorld", key, label).to_owned(),
                 command,
@@ -1879,6 +1926,15 @@ impl SLevelEditor {
             12 => &[
                 ("Platform Information", Action::PlatformInfo),
                 ("Output Log", Action::OutputLog),
+            ],
+            Self::HELP_MENU => &[
+                ("Keyboard Shortcuts", Action::Shortcuts),
+                ("Output Log", Action::OutputLog),
+            ],
+            Self::ACTOR_MENU => &[
+                ("Frame Selected", Action::FrameSelection),
+                ("Duplicate", Action::Duplicate),
+                ("Delete", Action::Remove),
             ],
             5 => &[],
             9 => &[

@@ -1523,6 +1523,24 @@ fn sort_outliner() -> Result<(), String> {
         None,
     );
     e.execute(Action::Asset(0));
+    let play = Action::Menu(SLevelEditor::PLAY_MENU);
+    let toolbar = e.paint(1920, 1080, Point::default());
+    let anchor = toolbar
+        .anchor(play)
+        .ok_or("Missing play toolbar in map session")?;
+    assert_ne!(
+        anchor,
+        toolbar
+            .anchor(Action::Menu(SLevelEditor::HELP_MENU))
+            .ok_or("Missing Help menu")?
+    );
+    e.open_menu(SLevelEditor::PLAY_MENU, Some(anchor));
+    let menu = e.paint(1920, 1080, Point::default());
+    assert!(menu.anchor(Action::PlayLocation(true)).is_some());
+    assert!(menu.anchor(Action::Shortcuts).is_none());
+    e.execute(Action::PlayLocation(true));
+    let start = e.play_start(1920, 1080).ok_or("Missing viewport start")?;
+    assert_eq!(start.cam_position, e.view(1920, 1080).origin);
     let index = |name: &str| {
         e.world
             .actors

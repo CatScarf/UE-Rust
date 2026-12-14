@@ -2,6 +2,12 @@ use super::style_set::{FSlateStyleSet, FSlateVectorImageBrush};
 pub struct FAppStyle;
 
 impl FAppStyle {
+    pub const PROJECT_BADGE_PADDING: crate::layout::FMargin = crate::layout::FMargin {
+        left: 32,
+        top: 6,
+        right: 32,
+        bottom: 7,
+    };
     pub const WINDOW_BORDER: crate::layout::FMargin = crate::layout::FMargin::symmetric(3, 3);
     pub const STARSHIP: FSlateStyleSet = FSlateStyleSet {
         brushes: &[

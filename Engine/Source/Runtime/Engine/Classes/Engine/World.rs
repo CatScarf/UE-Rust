@@ -146,6 +146,8 @@ pub mod input_component;
 pub mod input_delegate_binding;
 #[path = "../../Private/InputSettings.rs"]
 pub mod input_settings;
+#[path = "../../Private/Particles/ParticleSystem.rs"]
+pub mod particle_system;
 #[path = "../../Private/Pawn.rs"]
 pub mod pawn;
 #[path = "../../Private/UserInterface/PlayerInput.rs"]
@@ -174,6 +176,7 @@ pub struct UWorld {
     hidden_editor: std::collections::BTreeSet<usize>,
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
+    pub mesh_particles: Vec<particle_system::FMeshParticle>,
     pub instance_components:
         std::collections::BTreeMap<usize, Vec<scene_component::USceneComponent>>,
     pub roots: std::collections::BTreeMap<usize, scene_component::USceneComponent>,

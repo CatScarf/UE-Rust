@@ -23,6 +23,7 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
+    templates: BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
     profiles: Option<crate::collision_profile::UCollisionProfile>,
     classes: BTreeMap<i32, Vec<FGeneratedClassData>>,
     actors: BTreeMap<i32, FActorBinding>,
@@ -48,6 +49,8 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    templates: &'a BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
+    fx: crate::particle_system::FFXSystem,
     sources: &'a BTreeMap<i32, Vec<FGeneratedClassData>>,
     particles: particles::FParticleSystemSpawns,
     profiles: Option<&'a crate::collision_profile::UCollisionProfile>,
@@ -294,6 +297,8 @@ impl FLevelScriptBindings {
             }
             linked.actors.insert(id, instance);
         }
+        linked.templates = crate::particle_system::FFXSystem::preload(content, &linked.classes)
+            .map_err(|e| format!("Level FX: {e}"))?;
         linked.profiles = Some(profiles);
         Ok(linked)
     }
@@ -445,6 +450,8 @@ impl FLevelScriptBindings {
             })
             .collect();
         Ok(FLevelScriptRuntime {
+            templates: &self.templates,
+            fx: Default::default(),
             sources: &self.classes,
             particles: Default::default(),
             profiles: self.profiles.as_ref(),
@@ -526,6 +533,9 @@ impl FLevelScriptRuntime<'_> {
             self.process_event(delegate.target, &delegate.method, &args)
                 .map_err(|e| format!("Timeline callback: {e}"))?;
         }
+        self.fx
+            .tick(seconds, &self.particles.frame, self.templates)
+            .map_err(|e| format!("Level effects: {e}"))?;
         Ok(())
     }
 
@@ -549,6 +559,8 @@ impl FLevelScriptRuntime<'_> {
         for &index in self.lights.values() {
             self.components[index].clone_from(&initial[index])
         }
+        self.fx.reset();
+        self.particles.frame.clear();
         for actor in self.actors.values_mut() {
             actor.data.scene.reset()
         }
@@ -601,6 +613,8 @@ impl FLevelScriptRuntime<'_> {
             live.attenuation_radius = light.attenuation_radius;
             live.visible = light.visible;
         }
+        world.mesh_particles.clear();
+        world.mesh_particles.extend_from_slice(self.fx.particles());
         Ok(updates)
     }
 

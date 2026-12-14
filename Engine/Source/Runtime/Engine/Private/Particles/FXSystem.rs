@@ -1,0 +1,81 @@
+use super::{FMeshParticle, UParticleSystem, instances::UParticleSystemComponent};
+use crate::blueprint_generated_class::FParticleSystemSpawn;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Default)]
+pub struct FFXSystem {
+    active: Vec<UParticleSystemComponent>,
+    frame: Vec<FMeshParticle>,
+}
+
+impl FFXSystem {
+    /// Warm referenced systems during level binding to avoid disk access at impact.
+    pub(crate) fn preload(
+        content: &std::path::Path,
+        classes: &BTreeMap<i32, Vec<core_uobject::frame::FGeneratedClassData>>,
+    ) -> Result<BTreeMap<String, Arc<UParticleSystem>>, String> {
+        let mut templates = BTreeMap::new();
+        for class in classes.values().flatten() {
+            for (i, item) in class.package.imports.iter().enumerate() {
+                if item.class_name != "ParticleSystem" {
+                    continue;
+                }
+                let index = i32::try_from(i + 1).map_err(|e| format!("Particle import: {e}"))?;
+                let Some(path) = class
+                    .package
+                    .imported_package(-index)
+                    .map_err(|e| format!("Emitter asset {}: {e}", item.name))?
+                else {
+                    continue;
+                };
+                if !path.starts_with("/Game/") || templates.contains_key(path) {
+                    continue;
+                }
+                let template = UParticleSystem::load(content, path)
+                    .map_err(|e| format!("Particle system for {}: {e}", class.package_name))?;
+                templates.insert(path.to_owned(), Arc::new(template));
+            }
+        }
+        Ok(templates)
+    }
+    /// Simulate existing components before emitting new bursts at age zero.
+    pub fn tick(
+        &mut self,
+        dt: f32,
+        requests: &[FParticleSystemSpawn],
+        templates: &BTreeMap<String, Arc<UParticleSystem>>,
+    ) -> Result<(), String> {
+        if dt < 0. || !dt.is_finite() {
+            return Err(format!("Invalid particle delta {dt}"));
+        }
+        self.frame.clear();
+        for component in &mut self.active {
+            component
+                .tick(dt, &mut self.frame)
+                .map_err(|e| format!("Particle tick: {e}"))?
+        }
+        self.active.retain(|component| !component.expired());
+        for request in requests {
+            let template = templates
+                .get(&request.system)
+                .ok_or_else(|| format!("No loaded particle system {}", request.system))?;
+            let mut component = UParticleSystemComponent::new(template.clone(), request.clone());
+            component
+                .tick(0., &mut self.frame)
+                .map_err(|e| format!("Activate {}: {e}", request.system))?;
+            if !component.expired() {
+                self.active.push(component)
+            }
+        }
+        Ok(())
+    }
+    /// Report live samples without resimulating when another view draws the scene.
+    pub fn particles(&self) -> &[FMeshParticle] {
+        &self.frame
+    }
+    /// Discard instance state and transient scene contributions at EndPlay.
+    pub fn reset(&mut self) {
+        self.frame.clear();
+        self.active.clear();
+    }
+}

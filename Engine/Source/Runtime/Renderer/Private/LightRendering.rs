@@ -79,6 +79,36 @@ impl FLocalLightSceneProxy {
                 shadow_sharpen: light.shadow_sharpen.clamp(0., 1.),
             });
         }
+        for light in world.mesh_particles.iter().filter_map(|p| p.light) {
+            if !light
+                .position
+                .iter()
+                .chain(&light.color)
+                .chain([&light.radius, &light.exponent])
+                .all(|v| v.is_finite())
+                || light.radius <= 0.
+            {
+                return Err("Invalid particle light".into());
+            }
+            lights.push(Self {
+                position: light.position,
+                color: light.color,
+                inv_radius: light.radius.recip(),
+                exponent: light.exponent,
+                forward: [1., 0., 0.],
+                lateral: [0., 1., 0.],
+                vertical: [0., 0., 1.],
+                indirect: 0.,
+                cone: [0.; 2],
+                source_radius: 0.,
+                shadows: false,
+                shadow_resolution: 0.,
+                shadow_bias: 0.,
+                shadow_slope_bias: 0.,
+                shadow_sharpen: 0.,
+                shadow_fade: 0.,
+            });
+        }
         Ok(lights)
     }
 

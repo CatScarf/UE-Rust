@@ -41,7 +41,7 @@ pub fn run(content: &Path, world: &mut UWorld) -> Result<(), String> {
         .to_vec();
     let mut impacts = 0;
     let mut last = 0;
-    for (step, dt) in [1.46, 0.08, 1.46, 0.1, 1.4].into_iter().enumerate() {
+    for (step, dt) in [1.46, 0.08, 0.5, 0.96, 0.1, 1.4].into_iter().enumerate() {
         let previous = runtime
             .component_transform(287)
             .ok_or("Missing Ball component")?;
@@ -53,7 +53,7 @@ pub fn run(content: &Path, world: &mut UWorld) -> Result<(), String> {
             .ok_or("Lost animated component")?;
         let relative = pose.relative_to(parent);
         let spawns = runtime.particle_spawns();
-        if spawns.len() != usize::from(matches!(step, 1 | 4)) {
+        if spawns.len() != usize::from(matches!(step, 1 | 5)) {
             return Err(format!("Unexpected event count {} at {step}", spawns.len()));
         }
         for spawn in spawns {
@@ -72,7 +72,7 @@ pub fn run(content: &Path, world: &mut UWorld) -> Result<(), String> {
             last = spawn.serial;
         }
         if (step == 1 && (relative.scale[2] - 0.2).abs() > 0.001)
-            || (step == 2 && (relative.translation[2] - 500.).abs() > 0.01)
+            || (step == 3 && (relative.translation[2] - 500.).abs() > 0.01)
         {
             return Err(format!(
                 "Animation sample {step}: {:?} {:?}",
@@ -82,6 +82,40 @@ pub fn run(content: &Path, world: &mut UWorld) -> Result<(), String> {
         runtime
             .publish(world)
             .map_err(|e| format!("Publish animation {step}: {e}"))?;
+        match (step, world.mesh_particles.as_slice()) {
+            (1 | 5, [p])
+                if p.relative_time == 0.
+                    && p.pose.translation == previous.translation
+                    && p.color == [0., 1., 2., 1.]
+                    && p.light.is_some_and(|l| {
+                        (l.radius - 60.).abs() < 0.01 && l.color == [0., 800., 1600.]
+                    }) => {}
+            (2, [p])
+                if p.relative_time == 0.5
+                    && p.color[3] > 0.4
+                    && p.color[3] < 0.5
+                    && p.light.is_some_and(|l| l.radius > 400. && l.radius < 500.) =>
+            {
+                eprintln!(
+                    "Welcome Timeline particle {} {} age={} alpha={} scale={:?}",
+                    p.mesh, p.material, p.relative_time, p.color[3], p.pose.scale
+                );
+            }
+            (0 | 3 | 4, []) => {}
+            (_, rows) => {
+                return Err(format!(
+                    "Particle samples {step}: {:?}",
+                    rows.iter()
+                        .map(|p| (
+                            p.relative_time,
+                            p.color,
+                            p.pose.scale,
+                            p.light.map(|l| (l.radius, l.color))
+                        ))
+                        .collect::<Vec<_>>()
+                ));
+            }
+        }
         let live = mesh(world, slot).map_err(|e| format!("Animated mesh: {e}"))?;
         let revision = live.position_revision();
         if live.faces() == base || live.faces().len() != base.len() {
@@ -104,6 +138,9 @@ pub fn run(content: &Path, world: &mut UWorld) -> Result<(), String> {
     runtime
         .publish(world)
         .map_err(|e| format!("Restore animation: {e}"))?;
+    if !world.mesh_particles.is_empty() {
+        return Err("Particle survived EndPlay".into());
+    }
     if mesh(world, slot)
         .map_err(|e| format!("Restored proxy: {e}"))?
         .faces()

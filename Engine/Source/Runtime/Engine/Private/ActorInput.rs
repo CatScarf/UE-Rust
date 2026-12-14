@@ -1,0 +1,183 @@
+use super::FLevelScriptRuntime;
+use crate::input_delegate_binding::{EInputEvent, FBlueprintInputDelegateBinding, FInputBinding};
+use crate::input_settings::FInputChord;
+use crate::player_input::UPlayerInput;
+use core_uobject::{
+    frame::{FGeneratedClassData, Value},
+    property::FPropertyTag,
+};
+
+#[derive(Clone, Default)]
+pub(super) struct FActorInputBinding {
+    delegates: Vec<FBlueprintInputDelegateBinding>,
+    pub priority: i32,
+    pub block: bool,
+}
+
+impl FActorInputBinding {
+    /// Gather input declarations in inheritance order, replacing only matching parent chords.
+    pub(super) fn load(layers: &[FGeneratedClassData]) -> Result<Self, String> {
+        let mut result = Self::default();
+        for layer in layers {
+            let incoming = FBlueprintInputDelegateBinding::load(layer)
+                .map_err(|e| format!("Input declarations {}: {e}", layer.package_name))?;
+            for item in &incoming {
+                if item.override_parent {
+                    result
+                        .delegates
+                        .retain(|old| old.input != item.input || old.function == "None")
+                }
+            }
+            result.delegates.extend(incoming);
+        }
+        Ok(result)
+    }
+
+    /// Match a digital key or action using the most specific chord enabled for this frame.
+    fn matches(
+        &self,
+        input: &UPlayerInput,
+        chord: &FInputChord,
+        edge: EInputEvent,
+        paused: bool,
+    ) -> (Vec<String>, bool) {
+        let mut best = 0;
+        let mut calls = Vec::new();
+        let mut consumed = false;
+        for item in &self.delegates {
+            if paused && !item.paused {
+                continue;
+            }
+            let rank = match &item.input {
+                FInputBinding::Key(key, event) if *event == edge && key.matches(chord) => {
+                    Some(key.specificity())
+                }
+                FInputBinding::Action(name, event) if *event == edge => {
+                    input.settings.actions.get(name).and_then(|keys| {
+                        keys.iter()
+                            .filter(|key| key.matches(chord))
+                            .map(FInputChord::specificity)
+                            .max()
+                    })
+                }
+                _ => None,
+            };
+            let Some(rank) = rank else { continue };
+            if rank > best {
+                best = rank;
+                calls.clear();
+                consumed = false;
+            }
+            if rank == best {
+                consumed |= item.consume;
+                if item.function != "None" {
+                    calls.push(item.function.clone())
+                }
+            }
+        }
+        (calls, consumed)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FActorInputStack {
+    actors: Vec<(i32, i32)>,
+    pub delta: [f32; 2],
+}
+
+impl FActorInputStack {
+    /// Push the latest component above equal-priority entries and remove stale registrations.
+    pub fn set_enabled(&mut self, id: i32, priority: i32, enabled: bool) {
+        self.actors.retain(|entry| entry.0 != id);
+        if enabled {
+            let index = self.actors.partition_point(|entry| entry.1 <= priority);
+            self.actors.insert(index, (id, priority));
+        }
+    }
+}
+
+impl FLevelScriptRuntime<'_> {
+    /// Read a value as exposed by the running generated class.
+    pub fn actor_property(&self, id: i32, name: &str) -> Option<&Value> {
+        self.actors.get(&id)?.data.fields.get(name)
+    }
+    /// Dispatch enabled level input components before lower priority pawn bindings.
+    pub fn process_input(
+        &mut self,
+        input: &mut UPlayerInput,
+        paused: bool,
+    ) -> Result<usize, String> {
+        self.input.delta = input.mouse_axes();
+        if self.input.actors.is_empty() {
+            return Ok(0);
+        }
+        let mut events = input.take_events();
+        let mut count = 0;
+        let stack = self.input.actors.clone();
+        for &(id, _) in stack.iter().rev() {
+            let binding = &self
+                .actors
+                .get(&id)
+                .ok_or("Missing enabled input actor")?
+                .data
+                .input;
+            let mut pending = Vec::new();
+            events.retain(|(chord, edge)| {
+                let (functions, consumed) = binding.matches(input, chord, *edge, paused);
+                for function in functions {
+                    pending.push((
+                        function,
+                        Value::Struct("Key".into(), vec![Value::Name(chord.key.clone())]),
+                    ))
+                }
+                !consumed
+            });
+            for item in &binding.delegates {
+                if let FInputBinding::Axis(axis) = &item.input
+                    && item.function != "None"
+                    && (!paused || item.paused)
+                {
+                    pending.push((item.function.clone(), Value::Float(input.axis(axis))))
+                }
+            }
+            let block = binding.block;
+            for (name, arg) in pending {
+                self.process_event(id, &name, &[arg])
+                    .map_err(|e| format!("Actor {id} binding {name}: {e}"))?;
+                count += 1;
+            }
+            if block {
+                events.clear();
+                break;
+            }
+        }
+        input.restore_events(events);
+        Ok(count)
+    }
+}
+
+/// Convert legacy floats and large-world doubles into reflected spatial pin values.
+pub(super) fn spatial(tag: &FPropertyTag<'_>) -> Result<Value, String> {
+    let kind = tag.types.get(1).ok_or("Missing vector kind")?;
+    let dim = if kind == "Vector2D" { 2 } else { 3 };
+    let mut v = [0.; 3];
+    if tag.data.len() == dim * 8 {
+        for (dst, row) in v.iter_mut().zip(tag.data.as_chunks::<8>().0) {
+            *dst = f64::from_le_bytes(*row)
+        }
+    } else if tag.data.len() == dim * 4 {
+        for (dst, row) in v.iter_mut().zip(tag.data.as_chunks::<4>().0) {
+            *dst = f64::from(f32::from_le_bytes(*row))
+        }
+    } else {
+        return Err(format!("Invalid {kind} size {}", tag.data.len()));
+    }
+    if !v.iter().all(|n| n.is_finite()) {
+        return Err(format!("Non-finite {kind}"));
+    }
+    Ok(match kind.as_str() {
+        "Vector2D" => Value::Vector2([v[0], v[1]]),
+        "Rotator" => Value::Rotator(v),
+        _ => Value::Vector(v),
+    })
+}

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
+    pub input: &'a mut super::actor_input::FActorInputStack,
     pub view_mode: &'a mut Option<crate::EViewModeIndex>,
     pub sources: &'a BTreeMap<i32, Vec<core_uobject::frame::FGeneratedClassData>>,
     pub particles: &'a mut super::particles::FParticleSystemSpawns,
@@ -139,6 +140,9 @@ impl FActorReceiver<'_, '_> {
 impl ScriptObject for FActorReceiver<'_, '_> {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
         ("BreakColor", &[1, 2, 3, 4]),
+        ("BreakVector", &[1, 2, 3]),
+        ("BreakVector2D", &[1, 2]),
+        ("GetInputMouseDelta", &[0, 1]),
         ("K2_SetRelativeLocation", &[2]),
         ("K2_SetWorldLocation", &[2]),
         ("K2_SetRelativeRotation", &[2]),
@@ -209,6 +213,23 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             .ok_or_else(|| format!("Unbound property {}.{name}", self.id))
     }
 
+    /// Read placed actor properties and current scene component fields across VM contexts.
+    fn property_on(&self, target: &Value, name: &str) -> Result<Value, String> {
+        match target {
+            Value::SelfObject => self
+                .property(name)
+                .map_err(|e| format!("Actor property {name}: {e}")),
+            Value::Object(id) => self
+                .actors
+                .get(id)
+                .and_then(|actor| actor.data.fields.get(name))
+                .cloned()
+                .or_else(|| self.actors.get(&self.id)?.data.scene.property(*id, name))
+                .ok_or_else(|| format!("Unbound context {id}.{name}")),
+            _ => Err(format!("Invalid property target {target:?}.{name}")),
+        }
+    }
+
     /// Store a scalar or whole-struct property assignment.
     fn set_property(&mut self, path: &[&str], value: Value) -> Result<(), String> {
         let [name] = path else {
@@ -251,6 +272,27 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .map_err(|e| format!("Spawn emitter: {e}"));
         }
         match (name, args) {
+            ("GetPlayerController", [_, Value::Int(index)]) => Ok(if *index == 0 {
+                Value::ExternalObject("PlayerController".into(), index.to_string())
+            } else {
+                Value::Object(0)
+            }),
+            ("EnableInput" | "DisableInput", [Value::ExternalObject(kind, _)])
+                if kind == "PlayerController" =>
+            {
+                let actor = self.actors.get(&self.id).ok_or("No input owner")?;
+                self.input
+                    .set_enabled(self.id, actor.data.input.priority, name == "EnableInput");
+                Ok(Value::Void)
+            }
+            ("K2_GetActorRotation", []) => Ok(Value::Rotator(
+                self.actors
+                    .get(&self.id)
+                    .ok_or("Missing rotation owner")?
+                    .data
+                    .scene
+                    .rotation(),
+            )),
             ("EqualEqual_ByteByte", [Value::Int(x), Value::Int(y)]) => Ok(Value::Bool(x == y)),
             ("MakeRot", [Value::Float(pitch), Value::Float(yaw), Value::Float(roll)]) => {
                 Ok(Value::Rotator([*pitch, *yaw, *roll].map(f64::from)))
@@ -320,6 +362,15 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         name: &str,
         args: &mut [Value],
     ) -> Result<Value, String> {
+        if let Value::ExternalObject(kind, _) = target
+            && kind == "PlayerController"
+            && name == "GetInputMouseDelta"
+            && let [x, y] = args
+        {
+            *x = Value::Float(self.input.delta[0]);
+            *y = Value::Float(self.input.delta[1]);
+            return Ok(Value::Void);
+        }
         let Value::Object(id) = *target else {
             return Err(format!("Unknown {name} target {target:?}"));
         };

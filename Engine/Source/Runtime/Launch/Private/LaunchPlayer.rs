@@ -495,7 +495,7 @@ impl FLocalPlayer<'_> {
             FPlayerRouting::Enhanced { input, .. } => {
                 input.input_key("MouseWheelAxis", [steps.into(), 0., 0.]);
             }
-            FPlayerRouting::Legacy(p) => p.input.input_axis("MouseWheelAxis", steps),
+            FPlayerRouting::Legacy(p) => p.input.input_wheel(steps),
         }
     }
 

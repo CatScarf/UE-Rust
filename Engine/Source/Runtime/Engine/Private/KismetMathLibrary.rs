@@ -26,6 +26,27 @@ impl UKismetMathLibrary {
         match (name, &*args) {
             ("BooleanAND", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a && *b)),
             ("BooleanOR", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a || *b)),
+            ("Abs", [Value::Double(x)]) => return Some(Value::Double(x.abs())),
+            ("EqualEqual_DoubleDouble", [Value::Double(x), Value::Double(y)]) => {
+                return Some(Value::Bool(x == y));
+            }
+            ("SelectFloat", [Value::Double(a), Value::Double(b), Value::Bool(pick)]) => {
+                return Some(Value::Double(if *pick { *a } else { *b }));
+            }
+            ("Multiply_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Double(a * b));
+            }
+            ("Divide_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Double(if *b == 0. {
+                    tracing::warn!("Blueprint double division by zero");
+                    0.
+                } else {
+                    a / b
+                }));
+            }
+            ("Lerp", [Value::Double(a), Value::Double(b), Value::Double(t)]) => {
+                return Some(Value::Double(a + (b - a) * t));
+            }
             ("Less_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
                 return Some(Value::Bool(a < b));
             }

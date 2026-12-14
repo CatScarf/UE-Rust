@@ -240,6 +240,12 @@ impl FStaticMeshInstance {
         &self.uv0
     }
 
+    /// Resolve the live triangle interval for one non-instanced primitive component.
+    pub fn component_faces(&self, id: i32) -> Option<&[Triangle]> {
+        let (range, _) = self.collision.as_ref()?.component(id)?;
+        self.faces.get(range)
+    }
+
     /// Read the world-space corner normals in source triangle order.
     pub fn normals(&self) -> &[Triangle] {
         &self.normals

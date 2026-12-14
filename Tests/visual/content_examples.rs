@@ -5,6 +5,7 @@ mod blueprint;
 mod camera;
 mod player;
 mod pressure;
+mod slider;
 mod timeline;
 mod widget;
 

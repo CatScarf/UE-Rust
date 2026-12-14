@@ -317,10 +317,16 @@ impl FPlayerInputSession<'_> {
             }
             self.begun = true;
         }
-        let count = self
-            .component
-            .dispatch(&mut self.input, false, &mut receiver)
-            .map_err(|e| format!("Pawn input: {e}"))?;
+        let actor_calls = receiver
+            .state
+            .level
+            .process_input(&mut self.input, false)
+            .map_err(|e| format!("Level input: {e}"))?;
+        let count = actor_calls
+            + self
+                .component
+                .dispatch(&mut self.input, false, &mut receiver)
+                .map_err(|e| format!("Pawn input: {e}"))?;
         if self.component.implements("ReceiveTick") {
             self.component
                 .event("ReceiveTick", &[Value::Float(dt)], &mut receiver)

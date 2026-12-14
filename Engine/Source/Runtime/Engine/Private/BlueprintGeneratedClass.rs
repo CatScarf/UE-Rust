@@ -9,6 +9,8 @@ use core_uobject::{
 };
 use std::{collections::BTreeMap, path::Path};
 
+#[path = "ActorInput.rs"]
+mod actor_input;
 #[path = "ActorScript.rs"]
 mod actor_script;
 #[path = "Components/PrimitiveComponentOverlap.rs"]
@@ -40,6 +42,7 @@ pub struct FLevelScriptBindings {
 
 #[derive(Clone)]
 struct FActorBinding {
+    input: actor_input::FActorInputBinding,
     scene: scene::FSceneComponentBindings,
     interfaces: Vec<String>,
     tags: Vec<String>,
@@ -58,6 +61,7 @@ pub struct FLevelScriptRuntime<'a> {
     boxes: &'a [UBoxComponent],
     touching: std::collections::BTreeSet<(i32, u64)>,
     ticks: Vec<i32>,
+    input: actor_input::FActorInputStack,
     view_mode: Option<crate::EViewModeIndex>,
     templates: &'a BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
     fx: crate::particle_system::FFXSystem,
@@ -138,20 +142,7 @@ impl FLevelScriptBindings {
                         })
                         .map_err(|err| format!("Overlap bindings {}: {err}", e.name)),
                 ),
-                Ok("TimelineComponent") => Some(
-                    FPropertyTag::read(bytes, &map, e)
-                        .map(|tags| {
-                            if tags
-                                .iter()
-                                .any(|tag| tag.name == "bAutoActivate" && tag.flags & 16 != 0)
-                            {
-                                e.outer
-                            } else {
-                                0
-                            }
-                        })
-                        .map_err(|err| format!("Timeline activation {}: {err}", e.name)),
-                ),
+                Ok("TimelineComponent") => Some(Ok(e.outer)),
                 _ => None,
             })
             .collect::<Result<_, String>>()
@@ -223,6 +214,8 @@ impl FLevelScriptBindings {
                 .class(content, &map, class)
                 .map_err(|e| format!("Bind {}: {e}", actor.name))?;
             let mut instance = FActorBinding {
+                input: actor_input::FActorInputBinding::load(layers)
+                    .map_err(|e| format!("Actor input {id}: {e}"))?,
                 scene: scene::FSceneComponentBindings::gather(partition, slot)
                     .map_err(|e| format!("Bind actor {id} transforms: {e}"))?,
                 tags: Vec::new(),
@@ -327,6 +320,11 @@ impl FLevelScriptBindings {
                 }
                 instance.fields.insert(field.name, value);
             }
+            if let Some(Value::Int(priority)) = instance.fields.get("InputPriority") {
+                instance.input.priority = *priority
+            }
+            instance.input.block =
+                matches!(instance.fields.get("bBlockInput"), Some(Value::Bool(true)));
             linked.actors.insert(id, instance);
         }
         linked.templates = crate::particle_system::FFXSystem::preload(content, &linked.classes)
@@ -346,6 +344,23 @@ impl FLevelScriptBindings {
                 .package
                 .class_defaults(&layer.bytes, layer.owner)
                 .map_err(|e| format!("CDO {}: {e}", layer.package_name))?;
+            let cdo = layer
+                .package
+                .class_default_object(layer.owner)
+                .map_err(|e| format!("Generated defaults: {e}"))?;
+            for field in FPropertyTag::read(&layer.bytes, &layer.package, cdo)
+                .map_err(|e| format!("Actor default tags: {e}"))?
+            {
+                if field
+                    .types
+                    .first()
+                    .is_some_and(|kind| kind == "StructProperty")
+                    && let Some(value) = Self::value(&layer.package, &field)
+                        .map_err(|e| format!("Actor default {}: {e}", field.name))?
+                {
+                    fields.insert(field.name, value);
+                }
+            }
             for (name, mut value) in defaults {
                 if let Value::Object(id) = value
                     && id != 0
@@ -380,6 +395,14 @@ impl FLevelScriptBindings {
                     .map_err(|e| format!("Instance reference: {e}"))?;
                 map.object(id).map_err(|e| format!("Reference {id}: {e}"))?;
                 Value::Object(id)
+            }
+            Some("StructProperty")
+                if tag
+                    .types
+                    .get(1)
+                    .is_some_and(|s| s == "Vector" || s == "Vector2D" || s == "Rotator") =>
+            {
+                actor_input::spatial(tag).map_err(|e| format!("Actor vector: {e}"))?
             }
             Some("BoolProperty") => Value::Bool(tag.flags & 16 != 0),
             Some("IntProperty") => Value::Int(i32::from_le_bytes(
@@ -513,6 +536,7 @@ impl FLevelScriptBindings {
             boxes: &self.boxes,
             touching: Default::default(),
             ticks,
+            input: Default::default(),
             view_mode: None,
             templates: &self.templates,
             fx: Default::default(),
@@ -565,6 +589,7 @@ impl FLevelScriptRuntime<'_> {
         let mut receiver = actor_script::FActorReceiver {
             sources: self.sources,
             particles: &mut self.particles,
+            input: &mut self.input,
             view_mode: &mut self.view_mode,
             id,
             actors: &mut self.actors,
@@ -629,6 +654,7 @@ impl FLevelScriptRuntime<'_> {
         for &index in self.lights.values() {
             self.components[index].clone_from(&initial[index])
         }
+        self.input = Default::default();
         self.fx.reset();
         self.view_mode = None;
         self.touching.clear();

@@ -42,6 +42,21 @@ impl FSceneComponentBindings {
             overrides: BTreeMap::new(),
         })
     }
+    /// Read local transform fields used by Blueprint component contexts.
+    pub(super) fn property(&self, id: i32, name: &str) -> Option<Value> {
+        let pose = self.overrides.get(&id).or_else(|| self.initial.get(&id))?;
+        match name {
+            "RelativeLocation" => Some(Value::Vector(pose.translation)),
+            "RelativeRotation" => Some(Value::Rotator(pose.rotation.rotator())),
+            "RelativeScale3D" => Some(Value::Vector(pose.scale)),
+            _ => None,
+        }
+    }
+    /// Return the world-space rotation of the owning actor.
+    pub(super) fn rotation(&self) -> [f64; 3] {
+        self.parent.rotation.rotator()
+    }
+
     /// Read the current world pose before any subsequent timeline callbacks.
     pub(super) fn world(&self, id: i32) -> Option<FTransform> {
         self.overrides

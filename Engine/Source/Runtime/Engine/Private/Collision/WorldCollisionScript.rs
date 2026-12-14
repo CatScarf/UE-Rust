@@ -109,10 +109,15 @@ impl FLevelScriptRuntime<'_> {
 
     /// Route a hit to its actor only while the original primitive remains bound.
     pub fn dispatch_hit(&mut self, hit: FScriptTraceHit, event: &str) -> Result<Value, String> {
-        if self
-            .spheres
-            .get(&hit.component)
-            .is_none_or(|s| s.actor != hit.actor || s.owner != hit.result.actor)
+        let mesh = self.actors.get(&hit.actor).is_some_and(|actor| {
+            actor.data.scene.slot == hit.result.actor
+                && actor.data.scene.world(hit.component).is_some()
+        });
+        if !mesh
+            && self
+                .spheres
+                .get(&hit.component)
+                .is_none_or(|s| s.actor != hit.actor || s.owner != hit.result.actor)
         {
             return Err(format!("Invalid hit {}.{}", hit.actor, hit.component));
         }
@@ -138,6 +143,16 @@ impl FScriptInteraction {
         channel: &str,
     ) -> Result<&str, String> {
         let next = runtime.line_trace_single(start, end, channel);
+        self.update_hit(runtime, next)
+            .map_err(|e| format!("Sphere interaction: {e}"))
+    }
+
+    /// Route the closest physics hit, including placed mesh components, into the same hover state.
+    pub fn update_hit(
+        &mut self,
+        runtime: &mut FLevelScriptRuntime<'_>,
+        next: Option<FScriptTraceHit>,
+    ) -> Result<&str, String> {
         if let Some(previous) = self.hover
             && next.is_none_or(|hit| hit.actor != previous.actor)
             && runtime.implements(previous.actor, "OnPlayerStopHover")

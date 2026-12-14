@@ -182,6 +182,31 @@ impl UPlayerInput {
         Ok(())
     }
 
+    /// Route the digital scroll edge pair before the continuous wheel axis.
+    pub fn input_wheel(&mut self, steps: f32) {
+        if steps == 0. || !steps.is_finite() {
+            return;
+        }
+        let key = if steps < 0. {
+            "MouseScrollDown"
+        } else {
+            "MouseScrollUp"
+        };
+        self.input_key(key, true);
+        self.input_key(key, false);
+        self.input_axis("MouseWheelAxis", steps);
+    }
+
+    /// Read processed mouse key states independently of the pawn's named actions.
+    pub fn mouse_axes(&self) -> [f32; 2] {
+        ["MouseX", "MouseY"].map(|key| self.axes.get(key).copied().unwrap_or_default())
+    }
+
+    /// Return unconsumed edges to lower-priority components in their original order.
+    pub(crate) fn restore_events(&mut self, events: Vec<(FInputChord, EInputEvent)>) {
+        self.edges = events;
+    }
+
     /// Return the current mapped value, including zero for unmapped axes.
     pub fn axis(&self, name: &str) -> f32 {
         self.values.get(name).copied().unwrap_or(0.)

@@ -4,8 +4,160 @@ use windows::Win32::{
     UI::WindowsAndMessaging as win,
 };
 
+/// Verify physical hit zones and the maximized work area on the actual desktop.
+fn zones(app: &FWindowsApplication) -> Result<(), String> {
+    use windows::Win32::{Foundation::RECT, Graphics::Gdi};
+    let window = &app.window;
+    let hwnd = window.handle();
+    let (width, height) = window.size().map_err(|e| format!("Initial bounds: {e}"))?;
+    let (x, y) = (width as i32 - 1, height as i32 - 1);
+    let mut rect = RECT::default();
+    #[allow(unsafe_code)]
+    // SAFETY: The test owns this HWND and all output descriptors during synchronous calls.
+    unsafe {
+        win::GetWindowRect(hwnd, &mut rect).map_err(|e| format!("Outer bounds: {e}"))?;
+        assert_eq!(
+            (rect.right - rect.left, rect.bottom - rect.top),
+            (x + 1, y + 1)
+        );
+        let hit = |a: i32, b: i32| {
+            let point = ((b as u16 as usize) << 16) | (a as u16 as usize);
+            win::SendMessageW(hwnd, win::WM_NCHITTEST, WPARAM(0), LPARAM(point as isize)).0 as u32
+        };
+        for (a, b, zone) in [
+            (0, 0, win::HTTOPLEFT),
+            (x / 2, 0, win::HTTOP),
+            (x, 0, win::HTTOPRIGHT),
+            (0, y / 2, win::HTLEFT),
+            (x, y / 2, win::HTRIGHT),
+            (0, y, win::HTBOTTOMLEFT),
+            (x / 2, y, win::HTBOTTOM),
+            (x, y, win::HTBOTTOMRIGHT),
+            (x / 2, y / 2, win::HTCLIENT),
+        ] {
+            assert_eq!(
+                hit(rect.left + a, rect.top + b),
+                zone,
+                "Native window zone at {a},{b}"
+            );
+        }
+        let mut limits = win::MINMAXINFO::default();
+        win::SendMessageW(
+            hwnd,
+            win::WM_GETMINMAXINFO,
+            WPARAM(0),
+            LPARAM(std::ptr::from_mut(&mut limits) as isize),
+        );
+        assert!(limits.ptMinTrackSize.x >= 900 && limits.ptMinTrackSize.y >= 640);
+        window.maximize();
+        let monitor = Gdi::MonitorFromWindow(hwnd, Gdi::MONITOR_DEFAULTTONEAREST);
+        let mut info = Gdi::MONITORINFO {
+            cbSize: std::mem::size_of::<Gdi::MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        Gdi::GetMonitorInfoW(monitor, &mut info)
+            .ok()
+            .map_err(|e| format!("Monitor work area: {e}"))?;
+        let work = info.rcWork;
+        let maximized = window.size().map_err(|e| format!("Maximized size: {e}"))?;
+        assert_eq!(
+            maximized,
+            (
+                (work.right - work.left) as u32,
+                (work.bottom - work.top) as u32
+            )
+        );
+        assert_eq!(hit(work.left, work.top), win::HTCLIENT);
+        window.maximize();
+    }
+    Ok(())
+}
+
+/// Exercise synchronous WM_PAINT delivery before the native size loop exits.
+fn modal_paint(app: &FWindowsApplication) -> Result<(), String> {
+    let hwnd = app.window.handle();
+    let (w, h) = app
+        .window
+        .size()
+        .map_err(|e| format!("Size message extent: {e}"))?;
+    for (msg, key, data) in [
+        (win::WM_ENTERSIZEMOVE, 0, 0),
+        (
+            win::WM_SIZE,
+            win::SIZE_RESTORED as usize,
+            ((h << 16) | w) as isize,
+        ),
+        (win::WM_EXITSIZEMOVE, 0, 0),
+        (win::WM_KEYDOWN, 0x87, 1),
+    ] {
+        #[allow(unsafe_code)]
+        // SAFETY: All messages target the owned test window and carry only integer data.
+        unsafe { win::PostMessageW(hwnd, msg, WPARAM(key), LPARAM(data)) }
+            .map_err(|e| format!("Post modal event {msg}: {e}"))?;
+    }
+    let mut paints = 0;
+    app.run(|event| {
+        match event {
+            Event::Paint => paints += 1,
+            Event::Key(0x87) => return Ok(false),
+            _ => {}
+        }
+        Ok(true)
+    })
+    .map_err(|e| format!("Process native resize messages: {e}"))?;
+    if paints == 0 {
+        return Err("Missing synchronous paint during sizing".into());
+    }
+    eprintln!("Painted during modal resize before returning to the main pump");
+    Ok(())
+}
+
+/// Resize and restore the live chain, verifying both extents by D3D12 readback.
+pub fn resize(
+    app: &FWindowsApplication,
+    renderer: &mut renderer::FSceneRenderer,
+) -> Result<(), String> {
+    let original = app
+        .window
+        .size()
+        .map_err(|e| format!("Original client area: {e}"))?;
+    let world = ue_engine::UWorld::default();
+    for (w, h) in [(original.0 - 64, original.1 - 32), original] {
+        #[allow(unsafe_code)]
+        // SAFETY: The live test window is resized synchronously on its UI thread.
+        unsafe {
+            win::SetWindowPos(
+                app.window.handle(),
+                None,
+                0,
+                0,
+                w as i32,
+                h as i32,
+                win::SWP_NOMOVE | win::SWP_NOZORDER | win::SWP_NOACTIVATE,
+            )
+        }
+        .map_err(|e| format!("Resize {w}x{h}: {e}"))?;
+        let actual = app
+            .window
+            .size()
+            .map_err(|e| format!("Resized client: {e}"))?;
+        assert_eq!(actual, (w, h));
+        let slate = vec![255; (w * h * 4) as usize];
+        let pixels = renderer
+            .render_timed(&[], &world, actual, &slate, true, &mut Default::default())
+            .map_err(|e| format!("Draw {w}x{h}: {e}"))?
+            .ok_or("Missing resized buffer")?;
+        assert_eq!(pixels.len(), slate.len());
+        assert!(pixels == slate);
+    }
+    eprintln!("Verified eight resize zones, maximized work area and D3D12 resize round trip");
+    Ok(())
+}
+
 /// Exercise native mouse buttons, signed coordinates and key transitions on the test window.
 pub fn run(app: &FWindowsApplication) -> Result<(), String> {
+    zones(app).map_err(|e| format!("Window frame: {e}"))?;
+    modal_paint(app).map_err(|e| format!("Modal paint: {e}"))?;
     let point = (42 << 16) | 0xfffd;
     for (message, key, data) in [
         (win::WM_RBUTTONDOWN, 2, point),

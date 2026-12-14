@@ -61,7 +61,7 @@ impl FWindowsWindow {
                 WINDOW_EX_STYLE::default(),
                 class.lpszClassName,
                 &caption,
-                WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+                WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
                 0,
                 0,
                 width,
@@ -189,13 +189,187 @@ impl FWindowsWindow {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EWindowZone {
+    TopLeftBorder,
+    TopBorder,
+    TopRightBorder,
+    LeftBorder,
+    ClientArea,
+    RightBorder,
+    BottomLeftBorder,
+    BottomBorder,
+    BottomRightBorder,
+}
+
+impl EWindowZone {
+    /// Classify physical client pixels using the DPI-scaled SWindow resize border.
+    pub fn at(size: [i32; 2], point: [i32; 2], dpi: u32, maximized: bool) -> Self {
+        let [x, y] = point;
+        let [w, h] = size;
+        if maximized || !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return Self::ClientArea;
+        }
+        let border = (5. * dpi as f64 / 96.).round() as i32;
+        if x >= border && y >= border && x < w - border && y < h - border {
+            return Self::ClientArea;
+        }
+        let axis = |p: i32, n: i32| {
+            if p < border + 5 {
+                0
+            } else if p >= n - border - 5 {
+                2
+            } else {
+                1
+            }
+        };
+        [
+            [Self::TopLeftBorder, Self::TopBorder, Self::TopRightBorder],
+            [Self::LeftBorder, Self::ClientArea, Self::RightBorder],
+            [
+                Self::BottomLeftBorder,
+                Self::BottomBorder,
+                Self::BottomRightBorder,
+            ],
+        ][axis(y, h)][axis(x, w)]
+    }
+
+    /// Return the native resize handle so DefWindowProc owns cursor and drag behavior.
+    fn hit(self) -> LRESULT {
+        LRESULT(match self {
+            Self::TopLeftBorder => HTTOPLEFT,
+            Self::TopBorder => HTTOP,
+            Self::TopRightBorder => HTTOPRIGHT,
+            Self::LeftBorder => HTLEFT,
+            Self::ClientArea => HTCLIENT,
+            Self::RightBorder => HTRIGHT,
+            Self::BottomLeftBorder => HTBOTTOMLEFT,
+            Self::BottomBorder => HTBOTTOM,
+            Self::BottomRightBorder => HTBOTTOMRIGHT,
+        } as isize)
+    }
+}
+
+impl FWindowsWindow {
+    /// Resolve signed desktop positions on monitors on either side of the primary.
+    fn hit_test(&self, data: LPARAM) -> Result<LRESULT, String> {
+        let (x, y) = self
+            .screen_to_client(data.0 as i16 as i32, (data.0 >> 16) as i16 as i32)
+            .map_err(|e| format!("Hit test coordinates: {e}"))?;
+        let (w, h) = self.size().map_err(|e| format!("Hit test extent: {e}"))?;
+        #[allow(unsafe_code)]
+        // SAFETY: The owning thread is processing a message for this live HWND.
+        let maximized = unsafe { IsZoomed(self.handle) }.as_bool();
+        Ok(EWindowZone::at([w as i32, h as i32], [x, y], self.dpi(), maximized).hit())
+    }
+
+    /// Remove maximized frame overhang while retaining taskbars and secondary monitor origins.
+    fn maximized_client(&self, outer: RECT) -> RECT {
+        let mut info = Gdi::MONITORINFO {
+            cbSize: std::mem::size_of::<Gdi::MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Both rectangles and the initialized monitor descriptor are live for these calls.
+        unsafe {
+            let monitor = Gdi::MonitorFromRect(&outer, Gdi::MONITOR_DEFAULTTONEAREST);
+            if Gdi::GetMonitorInfoW(monitor, &mut info).as_bool() {
+                let work = info.rcWork;
+                return RECT {
+                    left: outer.left.max(work.left),
+                    top: outer.top.max(work.top),
+                    right: outer.right.min(work.right),
+                    bottom: outer.bottom.min(work.bottom),
+                };
+            }
+            let dpi = self.dpi();
+            let pad = HiDpi::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            let x = pad + HiDpi::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi);
+            let y = pad + HiDpi::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi);
+            RECT {
+                left: outer.left + x,
+                top: outer.top + y,
+                right: outer.right - x,
+                bottom: outer.bottom - y,
+            }
+        }
+    }
+}
+
 /// Delegate platform messages and terminate the loop when the window closes.
 extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     #[allow(unsafe_code)]
     // SAFETY: The OS supplied all parameters and the callback never retains them.
     unsafe {
         match msg {
+            WM_NCCALCSIZE if w.0 != 0 && l.0 != 0 => {
+                if IsZoomed(hwnd).as_bool() {
+                    // SAFETY: Nonzero wParam supplies a writable NCCALCSIZE_PARAMS for this call.
+                    let params = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
+                    let adjusted = FWindowsWindow { handle: hwnd }.maximized_client(params.rgrc[0]);
+                    params.rgrc[0] = adjusted;
+                    params.rgrc[1] = adjusted;
+                    return LRESULT(WVR_VALIDRECTS as isize);
+                }
+                LRESULT(0)
+            }
+            WM_NCCALCSIZE => LRESULT(0),
+            WM_NCHITTEST => match (FWindowsWindow { handle: hwnd }).hit_test(l) {
+                Ok(zone) => zone,
+                Err(error) => {
+                    tracing::warn!(%error,"Window hit test failed");
+                    DefWindowProcW(hwnd, msg, w, l)
+                }
+            },
+            WM_GETMINMAXINFO if l.0 != 0 => {
+                // SAFETY: WM_GETMINMAXINFO supplies writable tracking limits during dispatch.
+                let limits = &mut *(l.0 as *mut MINMAXINFO);
+                let dpi = HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
+                let scale = |size: i32| (size * dpi + 48) / 96;
+                limits.ptMinTrackSize.x = limits.ptMinTrackSize.x.max(scale(900));
+                limits.ptMinTrackSize.y = limits.ptMinTrackSize.y.max(scale(640));
+                LRESULT(0)
+            }
+            WM_DPICHANGED if l.0 != 0 => {
+                // SAFETY: The suggested window bounds are valid until this message returns.
+                let bounds = *(l.0 as *const RECT);
+                if let Err(error) = SetWindowPos(
+                    hwnd,
+                    None,
+                    bounds.left,
+                    bounds.top,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                ) {
+                    tracing::error!(%error,"Apply suggested DPI bounds failed");
+                }
+                LRESULT(0)
+            }
+            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+                super::ModalPaint::set_sizing(hwnd, msg == WM_ENTERSIZEMOVE);
+                if msg == WM_EXITSIZEMOVE
+                    && let Err(error) = (FWindowsWindow { handle: hwnd }).invalidate()
+                {
+                    tracing::error!(%error,"Refresh final window extent failed");
+                }
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+            WM_SIZE if w.0 != SIZE_MINIMIZED as usize => {
+                if let Err(error) = (FWindowsWindow { handle: hwnd }).invalidate() {
+                    tracing::error!(%error,"Invalidate resized client failed");
+                } else if super::ModalPaint::sizing(hwnd) && !Gdi::UpdateWindow(hwnd).as_bool() {
+                    tracing::warn!("Synchronous resize paint failed");
+                }
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+            WM_PAINT => {
+                let result = DefWindowProcW(hwnd, msg, w, l);
+                super::ModalPaint::paint(hwnd);
+                result
+            }
             WM_DESTROY => {
+                super::ModalPaint::set_sizing(hwnd, false);
                 PostQuitMessage(0);
                 LRESULT(0)
             }

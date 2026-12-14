@@ -2,7 +2,7 @@
 mod misc;
 #[path = "WindowsWindow.rs"]
 mod native;
-pub use native::FWindowsWindow;
+pub use native::{EWindowZone, FWindowsWindow};
 use windows::Win32::UI::{HiDpi, WindowsAndMessaging::*};
 
 #[derive(Clone, Copy)]
@@ -40,6 +40,89 @@ pub enum Event {
     ShiftNavigation(usize),
     ToggleDrawer,
     Blur,
+}
+
+use std::cell::Cell;
+use windows::Win32::Foundation::HWND;
+
+thread_local! {
+    static SIZE_LOOP:Cell<Option<HWND>>=const{Cell::new(None)};
+    static OS_PAINT:Cell<*mut ()>=const{Cell::new(std::ptr::null_mut())};
+}
+
+struct ModalPaint<'a> {
+    window: HWND,
+    handler: &'a mut dyn FnMut(Event) -> Result<bool, String>,
+    result: Result<bool, String>,
+}
+
+struct PaintScope(*mut ());
+
+impl Drop for PaintScope {
+    /// Unpublish the stack callback before DispatchMessage's caller can use the handler again.
+    fn drop(&mut self) {
+        OS_PAINT.set(self.0)
+    }
+}
+
+impl ModalPaint<'_> {
+    /// Track native move and resize loops on their owning UI thread.
+    fn set_sizing(hwnd: HWND, sizing: bool) {
+        SIZE_LOOP.set(sizing.then_some(hwnd));
+    }
+
+    /// Determine whether the system is currently driving a move or resize operation.
+    fn sizing(hwnd: HWND) -> bool {
+        SIZE_LOOP.get() == Some(hwnd)
+    }
+
+    /// Permit direct OS paint delivery while Win32 temporarily owns the message pump.
+    fn dispatch(
+        window: HWND,
+        msg: &MSG,
+        handler: &mut dyn FnMut(Event) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let mut scope = ModalPaint {
+            window,
+            handler,
+            result: Ok(true),
+        };
+        let callback = if msg.message == WM_PAINT {
+            std::ptr::null_mut()
+        } else {
+            std::ptr::from_mut(&mut scope).cast()
+        };
+        let guard = PaintScope(OS_PAINT.replace(callback));
+        #[allow(unsafe_code)]
+        // SAFETY: The owning thread dispatches an unchanged MSG with the stack callback in scope.
+        unsafe {
+            let _translated = TranslateMessage(msg);
+            DispatchMessageW(msg);
+        }
+        drop(guard);
+        scope.result
+    }
+
+    /// Suppress nested renderer entry and return handler failures to the outer pump.
+    fn paint(hwnd: HWND) {
+        if !Self::sizing(hwnd) {
+            return;
+        }
+        let raw = OS_PAINT.take();
+        if raw.is_null() {
+            return;
+        }
+        let _guard = PaintScope(raw);
+        #[allow(unsafe_code)]
+        // SAFETY: Dispatch installed this live stack address on this thread and take excludes reentry.
+        let scope = unsafe { &mut *raw.cast::<ModalPaint<'_>>() };
+        if scope.window == hwnd && matches!(scope.result, Ok(true)) {
+            scope.result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (scope.handler)(Event::Paint)
+            }))
+            .unwrap_or_else(|_| Err("Renderer panicked during native sizing".into()));
+        }
+    }
 }
 
 pub struct FWindowsApplication {
@@ -191,11 +274,10 @@ impl FWindowsApplication {
                 }
                 _ => None,
             };
-            #[allow(unsafe_code)]
-            // SAFETY: Dispatch uses the unchanged MSG returned on the owning UI thread.
-            unsafe {
-                let _translated = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            if !ModalPaint::dispatch(self.window.handle(), &msg, &mut handler)
+                .map_err(|e| format!("Native resize paint: {e}"))?
+            {
+                return Ok(());
             }
             if msg.hwnd == self.window.handle()
                 && let Some(event) = input

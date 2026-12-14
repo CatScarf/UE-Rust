@@ -1030,7 +1030,7 @@ fn external_clear() -> Result<(), String> {
         }
         eprintln!("ClearPS verified {w}x{h} red={red}");
     }
-    staged_scene(device, w, h).map_err(|e| format!("Staged scene buffers: {e}"))
+    staged_scene(device, w, h, &app).map_err(|e| format!("Staged scene buffers: {e}"))
 }
 
 /// Compare the mounted engine grid in both evaluation paths on the same D3D12 device.
@@ -1110,8 +1110,14 @@ fn compare_grid(
 }
 
 /// Exercise independent shader buffer updates through growth, reuse and shrinkage.
-fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(), String> {
+fn staged_scene(
+    device: d3d12_rhi::FD3D12DynamicRHI,
+    w: u32,
+    h: u32,
+    app: &application_core::FWindowsApplication,
+) -> Result<(), String> {
     let mut renderer = renderer::FSceneRenderer::new(Box::new(device));
+    navigation::resize(app, &mut renderer).map_err(|e| format!("Native swap chain resize: {e}"))?;
     let mut world = ue_engine::UWorld::basic();
     world.actors.clear();
     let mut view =

@@ -36,9 +36,9 @@ cargo ubt launch editor
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 10.1% | Region-bounded `SlateCachedElementData` redraws, cached billboard masks with zero-upload idle frames, collapsible dock wells, `FCompositeFont`, `FAppStyle` SVGs, nine-slice brushes and `SSpinBox` |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 10.4% | Starship `SNumericEntryBox` axis fields, immediate rounded-hover `SToolTip` command legends, region-bounded `SlateCachedElementData`, `FCompositeFont`, `FAppStyle` SVGs and nine-slice brushes |
 | | `LevelEditor` + `UnrealEd` | 10.6% | Play In Editor (`PlayLevel`: Play/Pause/Step/Stop, `F8` Eject/Possess, `Alt+S` Simulate), synchronized maximize chrome, transactional `EditorActorFolders`, 1/2/3/4-pane viewports, Undo/Redo and `stat unit` |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 9.5% | Batch eye-drag & shortcut transient visibility, transactional folders & `SExpanderArrow`, photometric light Details spin boxes (`LocalLightComponent`), `SDetailNameArea` pinning, `F2` rename and Content Browser sync |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 9.9% | Starship `SNumericEntryBox` transform/light fields, Outliner & Details icon legends, batch eye-drag visibility, transactional folders & `SExpanderArrow`, `SDetailNameArea` pinning and Content Browser sync |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.2% | Native World Partition actors, `PostProcessVolume` per-camera blending, `DirectionalLight`, `PointLight`/`SpotLight`, `SkyAtmosphere`, `ExponentialHeightFog` and `SkyLight` |
 | | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.90%** | 211 engine source files / 45,088 lines across Rust and HLSL, with mounted UE 6 BRDF/Gamma DXC compilation, `PostProcessVolume` blending, `InputCore` + `EnhancedInput`, inherited Blueprint VM graphs and Chaos PIE/runtime |
+| **Total** | **UE-Rust Overall** | **~0.92%** | 212 engine source files / 45,691 lines across Rust and HLSL, with Starship `SNumericEntryBox` & immediate toolbar/panel legends, UE 6 DefaultLit/BRDF/Gamma DXC compilation, `PostProcessVolume`, `InputCore`, Blueprint VM and Chaos PIE/runtime |

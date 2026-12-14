@@ -1,0 +1,15 @@
+[package]
+name = "signal-processing"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/DSP/MultichannelLinearResampler.rs"
+test = false
+doctest = false
+
+[lints]
+workspace = true

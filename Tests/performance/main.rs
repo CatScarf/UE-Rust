@@ -1,4 +1,5 @@
 mod animation;
+mod audio;
 mod movement;
 mod niagara;
 mod persona;
@@ -55,6 +56,7 @@ fn main() -> Result<(), String> {
             .toggle_mesh(ue_engine::mesh::EMeshView::Source)
             .map_err(|e| format!("Load source meshes: {e}"))?;
         if let Some(engine) = std::env::var_os("UE_ENGINE_DIR") {
+            audio::run(std::path::Path::new(&engine)).map_err(|e| format!("SoundWave: {e}"))?;
             niagara::run(std::path::Path::new(&engine)).map_err(|e| format!("Niagara: {e}"))?;
             let defaults = PathBuf::from(engine).join("Config/Layouts/DefaultLayout.ini");
             let saved = ubt::root().join("Engine/Saved/Config/WindowsEditor/EditorLayout.ini");

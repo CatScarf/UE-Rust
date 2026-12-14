@@ -8,6 +8,8 @@ pub mod anim_sequence;
 pub mod anim_sync;
 #[path = "../../Private/Components/ArrowComponent.rs"]
 pub mod arrow;
+#[path = "../../Private/Audio.rs"]
+pub mod audio;
 #[path = "../../Private/Components/BillboardComponent.rs"]
 pub mod billboard;
 #[path = "../../Private/Animation/BlendSpace.rs"]
@@ -44,6 +46,8 @@ pub mod skeletal_mesh_model;
 pub mod skeleton;
 #[path = "../../Private/SkinnedMeshCPUSkinning.rs"]
 pub mod skinned_mesh_cpu_skinning;
+#[path = "../../Private/SoundWave.rs"]
+pub mod sound_wave;
 #[path = "../../Private/GameFramework/SpringArmComponent.rs"]
 pub mod spring_arm_component;
 pub use scene_viewport::{FCameraInput, FSceneViewport};

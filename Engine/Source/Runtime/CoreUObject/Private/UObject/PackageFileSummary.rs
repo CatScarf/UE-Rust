@@ -42,6 +42,7 @@ pub struct FPackageFileSummary {
     pub header: usize,
     pub thumbnails: usize,
     pub asset_registry: usize,
+    pub bulk_data_start: usize,
     pub names: Table,
     pub soft_object_paths: Table,
     pub imports: Table,
@@ -196,6 +197,13 @@ impl FPackageFileSummary {
         }
         let asset_registry = Self::registry(&mut ar, ue5, flags)
             .map_err(|e| format!("Registry location failed: {e}"))?;
+        let bulk_field = ar.take(8).map_err(|e| format!("Bulk data start: {e}"))?;
+        let bulk_data_start = usize::try_from(u64::from_le_bytes(
+            bulk_field
+                .try_into()
+                .map_err(|e| format!("Bulk offset width: {e}"))?,
+        ))
+        .map_err(|e| format!("Bulk offset: {e}"))?;
         if asset_registry > header {
             return Err("Asset registry outside header".into());
         }
@@ -213,6 +221,7 @@ impl FPackageFileSummary {
             header,
             thumbnails,
             asset_registry,
+            bulk_data_start,
             soft_object_paths,
             names,
             imports,

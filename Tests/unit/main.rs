@@ -1,3 +1,4 @@
+mod audio;
 mod chaos_sweep;
 mod collision;
 mod compact_binary;
@@ -235,6 +236,7 @@ fn stacked_geometry() {
 
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
+    audio::run().map_err(|e| format!("Audio playback: {e}"))?;
     rig_vm::run().map_err(|e| format!("RigVM flow: {e}"))?;
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
@@ -845,6 +847,7 @@ fn registry() {
         header: data.len(),
         thumbnails: 0,
         asset_registry: 4,
+        bulk_data_start: 0,
         soft_object_paths: empty,
         names: empty,
         imports: empty,

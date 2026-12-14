@@ -112,6 +112,11 @@ impl FStaticMeshInstance {
         &self.faces
     }
 
+    /// Preserve the imported UV0 corners in the exact order of the transformed triangles.
+    pub fn texture_coordinates(&self) -> &[[[f32; 2]; 3]] {
+        &self.uv0
+    }
+
     /// Read the world-space corner normals in source triangle order.
     pub fn normals(&self) -> &[Triangle] {
         &self.normals

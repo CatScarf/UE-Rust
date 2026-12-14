@@ -37,6 +37,8 @@ mod query;
 mod render_target;
 #[path = "D3D12Resolve.rs"]
 mod resolve;
+#[path = "D3D12ShaderResourceView.rs"]
+mod shader_resource_view;
 #[path = "D3D12SimpleElements.rs"]
 mod simple;
 #[path = "D3D12Texture.rs"]

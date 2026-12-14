@@ -116,11 +116,15 @@ fn geometric_normal([a, b, c]: ue_engine::mesh::Triangle) -> Option<[f32; 3]> {
     (length > 1e-12 && length.is_finite()).then(|| cross.map(|v| v / length))
 }
 
-/// Require an opaque, fully resolved uniform material for every visible primitive.
+/// Bind opaque sections only when every visible material can run in the hardware pass.
 pub(super) fn opaque(
     view: &FSceneView,
     world: &UWorld,
+    processor: &mut super::mesh_pass::FMeshPassProcessor,
 ) -> Result<Option<rhi::FRHIBasePass>, String> {
+    use super::mesh_pass::FMeshMaterialShader;
+    processor.begin();
+    let mut sections = Vec::new();
     use rhi::EGBufferChannel as Channel;
     use ue_engine::ESceneTextureId as Source;
     let r = view.rect;
@@ -156,17 +160,26 @@ pub(super) fn opaque(
         let Some(Some(shape)) = scene.components.get(i) else {
             return Ok(None);
         };
-        let inputs = if let Some(inputs) = view.surface_override {
-            inputs
+        let material = if let Some(inputs) = view.surface_override {
+            FMeshMaterialShader::uniform(inputs)
         } else {
             let Some(resource) = shape.resource() else {
                 return Ok(None);
             };
-            if resource.program.is_some() {
-                return Ok(None);
+            if let Some(program) = &resource.program {
+                let Some(shader) = processor
+                    .material(program, channel)
+                    .map_err(|e| format!("Primitive {i} material: {e}"))?
+                else {
+                    return Ok(None);
+                };
+                shader
+            } else {
+                FMeshMaterialShader::uniform(resource.inputs)
             }
-            resource.inputs
         };
+        let inputs = material.inputs;
+        let start = vertices.len();
         let properties = [
             inputs.metallic,
             inputs.specular,
@@ -183,11 +196,22 @@ pub(super) fn opaque(
             let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
             let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
             // Varying normals need the material shader's per-pixel normalization after interpolation.
-            if normals[0] != normals[1] || normals[1] != normals[2] {
+            if matches!(channel, Channel::WorldNormal)
+                && (normals[0] != normals[1] || normals[1] != normals[2])
+            {
                 return Ok(None);
             }
-            for (position, normal) in face.into_iter().zip(normals) {
+            for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
+                let Some(coordinates) = material.coordinates(
+                    shape
+                        .texture_coordinates()
+                        .get(triangle)
+                        .map(|face| face[corner]),
+                ) else {
+                    return Ok(None);
+                };
                 vertices.push(rhi::FGBufferVertex {
+                    coordinates,
                     position: std::array::from_fn(|axis| position[axis] - view.origin[axis]),
                     normal,
                     properties,
@@ -195,11 +219,20 @@ pub(super) fn opaque(
                 });
             }
         }
+        if start < vertices.len() {
+            sections.push(rhi::FRHIGBufferSection {
+                first: u32::try_from(start).map_err(|e| format!("Primitive {i} start: {e}"))?,
+                count: u32::try_from(vertices.len() - start)
+                    .map_err(|e| format!("Primitive {i} size: {e}"))?,
+                textures: material.textures,
+            });
+        }
     }
     if vertices.is_empty() {
         return Ok(None);
     }
     Ok(Some(rhi::FRHIBasePass {
+        sections,
         rect: [
             r.min.x as u32,
             r.min.y as u32,

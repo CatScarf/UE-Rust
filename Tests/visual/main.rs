@@ -1196,6 +1196,7 @@ fn compare_grid(
         line[..64 * 4].fill(0);
     }
     use ue_engine::ESceneTextureId as Channel;
+    renderer.set_hardware_visualization(false);
     for channel in [Channel::BaseColor, Channel::Roughness, Channel::WorldNormal] {
         view.buffer = channel;
         renderer = renderer.with_material(None);

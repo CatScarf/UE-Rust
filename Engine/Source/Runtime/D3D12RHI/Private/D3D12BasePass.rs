@@ -6,6 +6,8 @@ use rhi::{EGBufferChannel, FGBufferVertex, FRHIBasePass};
 pub(super) struct FBasePass {
     root: ID3D12RootSignature,
     geometry: [ID3D12PipelineState; 3],
+    geometry_root: ID3D12RootSignature,
+    materials: shader_resource_view::FMaterialViews,
     scalar: ID3D12PipelineState,
     resolve: ID3D12PipelineState,
     shared: Option<FSharedResources>,
@@ -26,14 +28,21 @@ struct FVertexStream {
     vertices: Vec<FGBufferVertex>,
 }
 
+struct FSection {
+    first: u32,
+    count: u32,
+    textures: [Option<std::sync::Arc<shader_resource_view::FD3D12ShaderResourceView>>; 2],
+}
+
 struct FPassView {
+    sections: Vec<FSection>,
     rect: [u32; 4],
     channel: EGBufferChannel,
     transform: [[f32; 4]; 4],
 }
 
 impl FVertexStream {
-    const STRIDE: u32 = 64;
+    const STRIDE: u32 = 80;
 
     /// Store position and three independent float4 interpolants in a shared vertex stream.
     fn new(rhi: &FD3D12DynamicRHI, vertices: &[FGBufferVertex]) -> Result<Self, String> {
@@ -56,6 +65,7 @@ impl FVertexStream {
                 .chain(v.properties)
                 .chain(v.base_color)
                 .chain([1.])
+                .chain(v.coordinates.into_iter().flatten())
             {
                 if !x.is_finite() {
                     return Err("Non-finite GBuffer attribute".into());
@@ -75,8 +85,8 @@ impl FVertexStream {
         })
     }
 
-    /// Draw all opaque triangles with the current attachment-specific input layout.
-    fn draw(&self, list: &ID3D12GraphicsCommandList) {
+    /// Bind a single vertex stream across the material sections of all three targets.
+    fn bind(&self, list: &ID3D12GraphicsCommandList) {
         #[allow(unsafe_code)]
         // SAFETY: The packed vertex allocation is an exact multiple of the configured stride.
         unsafe {
@@ -87,7 +97,6 @@ impl FVertexStream {
             };
             list.IASetVertexBuffers(0, Some(&[vb]));
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            list.DrawInstanced(self.bytes / Self::STRIDE, 1, 0, 0);
         }
     }
 }
@@ -97,36 +106,36 @@ impl FBasePass {
     pub(super) fn new(device: &ID3D12Device, vs: &[u8], ps: &[u8]) -> Result<Self, String> {
         let root = FSimpleElementBuffers::signature(device, true)
             .map_err(|e| format!("GBuffer signature: {e}"))?;
+        let geometry_root = FSimpleElementBuffers::sampled_signature(device, true, true)
+            .map_err(|e| format!("GBuffer wrap sampler: {e}"))?;
         let make = |index: usize, format: DXGI_FORMAT| {
             let mut layout = FSimpleElementBuffers::layout();
             if index < 3 {
                 layout[1].AlignedByteOffset = 0;
-                layout[2].AlignedByteOffset = 0;
+                layout[2].AlignedByteOffset = if index == 2 { 72 } else { 64 };
                 layout[3].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
                 layout[3].AlignedByteOffset = (index as u32 + 1) * 16;
                 layout[4].AlignedByteOffset = 0;
             }
-            FD3D12DynamicRHI::graphics_pipeline(device, &root, vs, ps, |desc| {
-                desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
-                    pInputElementDescs: layout.as_ptr(),
-                    NumElements: layout.len() as u32,
-                };
-                desc.RTVFormats[0] = format;
-                if index < 3 {
-                    desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-                    desc.DepthStencilState.DepthEnable = TRUE;
-                    desc.DepthStencilState.DepthWriteMask = if index == 0 {
-                        D3D12_DEPTH_WRITE_MASK_ALL
-                    } else {
-                        D3D12_DEPTH_WRITE_MASK_ZERO
+            FD3D12DynamicRHI::graphics_pipeline(
+                device,
+                if index < 3 { &geometry_root } else { &root },
+                vs,
+                ps,
+                |desc| {
+                    desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
+                        pInputElementDescs: layout.as_ptr(),
+                        NumElements: layout.len() as u32,
                     };
-                    desc.DepthStencilState.DepthFunc = if index == 0 {
-                        D3D12_COMPARISON_FUNC_GREATER_EQUAL
-                    } else {
-                        D3D12_COMPARISON_FUNC_EQUAL
-                    };
-                }
-            })
+                    desc.RTVFormats[0] = format;
+                    if index < 3 {
+                        desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+                        desc.DepthStencilState.DepthEnable = TRUE;
+                        desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+                        desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+                    }
+                },
+            )
         };
         let [a, b, c, scalar] = [0, 1, 2, 3].map(|i| make(i, FSceneTextures::FORMATS[i]));
         let geometry = [
@@ -140,6 +149,8 @@ impl FBasePass {
         Ok(Self {
             root,
             geometry,
+            geometry_root,
+            materials: Default::default(),
             scalar,
             resolve,
             shared: None,
@@ -156,6 +167,7 @@ impl FBasePass {
         request: Option<&FRHIBasePass>,
     ) -> Result<(), String> {
         self.view = None;
+        self.materials.trim();
         let Some(pass) = request else {
             self.stream = None;
             self.textures = None;
@@ -202,12 +214,53 @@ impl FBasePass {
                     .map_err(|e| format!("GBuffer vertex stream: {e}"))?,
             );
         }
+        let sections = self
+            .prepare_sections(rhi, pass)
+            .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
         self.view = Some(FPassView {
+            sections,
             rect: pass.rect,
             transform: pass.transform,
             channel: pass.channel,
         });
         Ok(())
+    }
+
+    /// Validate complete triangle coverage and resolve only the material resources in use.
+    fn prepare_sections(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        pass: &FRHIBasePass,
+    ) -> Result<Vec<FSection>, String> {
+        let mut sections = Vec::with_capacity(pass.sections.len());
+        let mut cursor = 0;
+        for section in &pass.sections {
+            if section.first != cursor || section.count == 0 || !section.count.is_multiple_of(3) {
+                return Err(format!("Invalid section at vertex {cursor}"));
+            }
+            cursor = cursor
+                .checked_add(section.count)
+                .ok_or("GBuffer section range overflow")?;
+            let mut textures = [None, None];
+            for (out, binding) in textures.iter_mut().zip(&section.textures) {
+                if let Some(binding) = binding {
+                    *out = Some(
+                        self.materials
+                            .resolve(rhi, binding)
+                            .map_err(|e| format!("Section {}: {e}", section.first))?,
+                    );
+                }
+            }
+            sections.push(FSection {
+                first: section.first,
+                count: section.count,
+                textures,
+            });
+        }
+        if cursor as usize != pass.vertices.len() {
+            return Err(format!("GBuffer range ends at {cursor}"));
+        }
+        Ok(sections)
     }
 
     /// Distinguish prepared views from ordinary scene submissions.
@@ -231,7 +284,47 @@ impl FBasePass {
         }
     }
 
-    /// Render three depth-matched attachments and convert the requested channel to display color.
+    /// Coalesce adjacent sections with the same SRV without changing depth or primitive order.
+    fn draw_sections(
+        list: &ID3D12GraphicsCommandList,
+        view: &FPassView,
+        attachment: usize,
+        white: &ID3D12DescriptorHeap,
+    ) {
+        let heap = |section: &FSection| {
+            let source = match attachment {
+                1 => section.textures[0].as_ref(),
+                2 => section.textures[1].as_ref(),
+                _ => None,
+            };
+            source.map_or_else(|| white.clone(), |s| s.heap.clone())
+        };
+        let mut cursor = 0;
+        while let Some(section) = view.sections.get(cursor) {
+            let binding = heap(section);
+            let mut count = section.count;
+            cursor += 1;
+            while let Some(next) = view.sections.get(cursor) {
+                if heap(next) != binding {
+                    break;
+                }
+                count += next.count;
+                cursor += 1;
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: Verified contiguous vertex ranges and retained heaps survive the submission fence.
+            unsafe {
+                list.SetDescriptorHeaps(&[Some(binding.clone())]);
+                list.SetGraphicsRootDescriptorTable(
+                    1,
+                    binding.GetGPUDescriptorHandleForHeapStart(),
+                );
+                list.DrawInstanced(count, 1, section.first, 0);
+            }
+        }
+    }
+
+    /// Rasterize only the requested attachment and resolve its selected channel to display color.
     pub(super) fn record(
         &self,
         list: &ID3D12GraphicsCommandList,
@@ -243,19 +336,25 @@ impl FBasePass {
         #[allow(unsafe_code)]
         // SAFETY: The descriptor heap, root and live white material survive the frame fence.
         unsafe {
-            list.SetGraphicsRootSignature(&self.root);
-            list.SetDescriptorHeaps(&[Some(shared.srv.clone())]);
-            list.SetGraphicsRootDescriptorTable(1, shared.srv.GetGPUDescriptorHandleForHeapStart());
+            list.SetGraphicsRootSignature(&self.geometry_root);
         }
+        stream.bind(list);
         Self::constants(list, &view.transform, None);
-        for (i, pso) in self.geometry.iter().enumerate() {
+        {
+            let i = view.channel.attachment();
+            let pso = &self.geometry[i];
             textures.bind(list, i);
             #[allow(unsafe_code)]
             // SAFETY: This pipeline's output format matches the current attachment.
             unsafe {
                 list.SetPipelineState(pso);
             }
-            stream.draw(list);
+            Self::draw_sections(list, view, i, &shared.srv);
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: The point-sampled resolve PSOs use this signature and rebind every root parameter.
+        unsafe {
+            list.SetGraphicsRootSignature(&self.root)
         }
         let identity = std::array::from_fn(|row| std::array::from_fn(|col| f32::from(row == col)));
         let input = match view.channel {

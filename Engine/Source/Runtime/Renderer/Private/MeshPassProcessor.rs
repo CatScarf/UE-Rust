@@ -1,0 +1,272 @@
+use rhi::EGBufferChannel as Channel;
+use rhi::{ERHITextureComponent as Component, FRHIGBufferTexture};
+use std::sync::{Arc, Weak};
+use ue_engine::{material_compiler::FMaterialProgram, material_input::FMaterialInputs};
+
+#[derive(Clone, Copy, PartialEq)]
+struct Coordinates {
+    scale: [f32; 2],
+    offset: [f32; 2],
+}
+
+impl Coordinates {
+    /// Apply an affine texture-coordinate expression before perspective interpolation.
+    fn apply(self, uv: [f32; 2]) -> [f32; 2] {
+        std::array::from_fn(|i| uv[i] * self.scale[i] + self.offset[i])
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sample {
+    texture: usize,
+    uv: Coordinates,
+    components: [Component; 3],
+}
+
+#[derive(Clone, Copy)]
+enum Value {
+    Constant([f32; 3]),
+    Uv(Coordinates),
+    Texture(Sample, [f32; 3]),
+}
+
+impl Value {
+    /// Fold scalar and vector factors into vertex attributes without changing texture derivatives.
+    fn arithmetic(op: u8, left: Self, right: Self) -> Option<Self> {
+        match (op, left, right) {
+            (6, Self::Texture(s, tint), Self::Constant(k))
+            | (6, Self::Constant(k), Self::Texture(s, tint)) => {
+                Some(Self::Texture(s, std::array::from_fn(|i| tint[i] * k[i])))
+            }
+            (4 | 6, Self::Constant(_), Self::Uv(_)) => Self::arithmetic(op, right, left),
+            (4..=7, Self::Uv(mut uv), Self::Constant(k)) => {
+                for (i, &v) in k[..2].iter().enumerate() {
+                    if op == 4 || op == 5 {
+                        uv.offset[i] += if op == 4 { v } else { -v }
+                    } else {
+                        if op == 7 && v.abs() < 1e-8 {
+                            return None;
+                        }
+                        let factor = if op == 6 { v } else { v.recip() };
+                        uv.scale[i] *= factor;
+                        uv.offset[i] *= factor;
+                    }
+                }
+                Some(Self::Uv(uv))
+            }
+            _ => None,
+        }
+    }
+
+    /// Lower a live uniform or single filtered sample with optional channel selection.
+    fn resolve(program: &FMaterialProgram, index: usize, budget: &mut usize) -> Option<Self> {
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let &[op, x, y, z] = program.instructions.get(index)?;
+        let mut previous = |r: f32| {
+            let i = r as usize;
+            if i >= index || i as f32 != r {
+                return None;
+            }
+            Self::resolve(program, i, budget)
+        };
+        match op {
+            0. => Some(Self::Constant([x, y, z])),
+            12. => Some(Self::Uv(Coordinates {
+                scale: [x, y],
+                offset: [0.; 2],
+            })),
+            4. | 5. | 6. | 7. => Self::arithmetic(op as u8, previous(x)?, previous(y)?),
+            11. => {
+                let Self::Uv(uv) = previous(x)? else {
+                    return None;
+                };
+                let components = match y {
+                    0. => [Component::Red, Component::Green, Component::Blue],
+                    1. => [Component::Red; 3],
+                    2. => [Component::Green; 3],
+                    3. => [Component::Blue; 3],
+                    4. => [Component::Alpha; 3],
+                    _ => return None,
+                };
+                if z < 0. || z as usize as f32 != z {
+                    return None;
+                }
+                Some(Self::Texture(
+                    Sample {
+                        texture: z as usize,
+                        uv,
+                        components,
+                    },
+                    [1.; 3],
+                ))
+            }
+            3. => {
+                let Self::Texture(mut sample, tint) = previous(x)? else {
+                    return None;
+                };
+                let selectors = [y as usize, z as usize, y as usize];
+                if selectors.iter().any(|&j| j >= 3) {
+                    return None;
+                }
+                sample.components = selectors.map(|j| sample.components[j]);
+                Some(Self::Texture(sample, selectors.map(|j| tint[j])))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct FMeshMaterialShader {
+    pub inputs: FMaterialInputs,
+    pub textures: [Option<Arc<FRHIGBufferTexture>>; 2],
+    coordinates: [Option<Coordinates>; 2],
+}
+
+impl FMeshMaterialShader {
+    /// Bind an untextured material to the white default resource.
+    pub fn uniform(inputs: FMaterialInputs) -> Self {
+        Self {
+            inputs,
+            textures: [None, None],
+            coordinates: [None, None],
+        }
+    }
+
+    /// Preserve source UV seams separately for packed surface properties and base color.
+    pub fn coordinates(&self, uv: Option<[f32; 2]>) -> Option<[[f32; 2]; 2]> {
+        if uv.is_none() && self.coordinates.iter().any(Option::is_some) {
+            return None;
+        }
+        let uv = uv.unwrap_or_default();
+        Some(self.coordinates.map(|c| c.map_or([0.; 2], |t| t.apply(uv))))
+    }
+
+    /// Merge scalar outputs only when all live samples share a texture and coordinate expression.
+    fn lower(
+        program: &FMaterialProgram,
+        attachment: usize,
+    ) -> Option<(FMaterialInputs, [Option<Sample>; 2])> {
+        if attachment == 0 && program.normal_output.is_some() {
+            return None;
+        }
+        let (base_color, color) = if attachment != 2 {
+            ([0.; 3], None)
+        } else {
+            match Value::resolve(program, program.color, &mut 128)? {
+                Value::Constant(c) => (c, None),
+                Value::Texture(sample, tint) => (tint, Some(sample)),
+                _ => return None,
+            }
+        };
+        let mut scales = [program.metallic, program.specular, program.roughness];
+        let mut packed: Option<Sample> = None;
+        for (i, output) in [
+            program.metallic_output,
+            program.specular_output,
+            program.roughness_output,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if attachment != 1 {
+                break;
+            }
+            let Some(register) = output else { continue };
+            match Value::resolve(program, register, &mut 128)? {
+                Value::Constant(value) => scales[i] = value[0],
+                Value::Texture(sample, tint) => {
+                    let binding = packed.get_or_insert(Sample {
+                        components: [Component::One; 3],
+                        ..sample
+                    });
+                    if sample.uv != binding.uv || sample.texture != binding.texture {
+                        return None;
+                    }
+                    binding.components[i] = sample.components[0];
+                    scales[i] = tint[0];
+                }
+                _ => return None,
+            }
+        }
+        let [metallic, specular, roughness] = scales;
+        Some((
+            FMaterialInputs {
+                base_color,
+                metallic,
+                specular,
+                roughness,
+            },
+            [packed, color],
+        ))
+    }
+
+    /// Extract each resident mip chain once and retain the native linear or sRGB interpretation.
+    fn build(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
+        let Some((inputs, bindings)) = Self::lower(program, attachment) else {
+            return Ok(None);
+        };
+        let mut shader = Self::uniform(inputs);
+        for (i, slot) in bindings.into_iter().enumerate() {
+            let Some(sample) = slot else { continue };
+            let image = program
+                .texture_resource(sample.texture)
+                .map_err(|e| format!("GBuffer attachment {i}: {e}"))?;
+            let [r, g, b] = sample.components;
+            shader.coordinates[i] = Some(sample.uv);
+            shader.textures[i] = Some(Arc::new(FRHIGBufferTexture {
+                image: rhi::FRHIMeshTexture {
+                    extent: image.extent,
+                    levels: image.mips,
+                },
+                srgb: image.srgb,
+                components: [r, g, b, Component::One],
+            }));
+        }
+        Ok(Some(shader))
+    }
+}
+
+struct FMaterialEntry {
+    program: Weak<FMaterialProgram>,
+    shader: Option<FMeshMaterialShader>,
+}
+
+#[derive(Default)]
+pub(super) struct FMeshPassProcessor {
+    materials: std::collections::BTreeMap<(usize, usize), FMaterialEntry>,
+}
+
+impl FMeshPassProcessor {
+    /// Release cached mappings when the owning material is unloaded or replaced.
+    pub fn begin(&mut self) {
+        self.materials
+            .retain(|_, entry| entry.program.strong_count() > 0)
+    }
+
+    /// Share a compiled binding between all static meshes referencing the same material program.
+    pub fn material(
+        &mut self,
+        program: &Arc<FMaterialProgram>,
+        channel: Channel,
+    ) -> Result<Option<FMeshMaterialShader>, String> {
+        let attachment = channel.attachment();
+        let key = (Arc::as_ptr(program) as usize, attachment);
+        if let Some(entry) = self.materials.get(&key) {
+            return Ok(entry.shader.clone());
+        }
+        let shader = FMeshMaterialShader::build(program, attachment)
+            .map_err(|e| format!("Build material binding: {e}"))?;
+        self.materials.insert(
+            key,
+            FMaterialEntry {
+                program: Arc::downgrade(program),
+                shader: shader.clone(),
+            },
+        );
+        Ok(shader)
+    }
+}

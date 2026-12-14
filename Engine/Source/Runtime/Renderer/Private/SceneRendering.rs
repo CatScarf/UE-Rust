@@ -1,5 +1,7 @@
 #[path = "BasePassRendering.rs"]
 mod base_pass;
+#[path = "MeshPassProcessor.rs"]
+mod mesh_pass;
 #[path = "SkeletalMeshRendering.rs"]
 mod skeletal_mesh;
 pub use rhi::FRHIMeshPreview;
@@ -31,6 +33,8 @@ pub struct FRenderTimings {
 pub struct FSceneRenderer {
     pub backend: Box<dyn FDynamicRHI>,
     states: Vec<FSceneViewState>,
+    mesh_pass: mesh_pass::FMeshPassProcessor,
+    hardware_visualization: bool,
     upload: FShaderParameters,
     material: Option<FMaterialShader>,
 }
@@ -61,7 +65,14 @@ impl FSceneRenderer {
             states: Vec::new(),
             upload: Default::default(),
             material: None,
+            mesh_pass: Default::default(),
+            hardware_visualization: true,
         }
+    }
+
+    /// Select the programmable reference path when comparing material permutations.
+    pub fn set_hardware_visualization(&mut self, enabled: bool) {
+        self.hardware_visualization = enabled;
     }
 
     /// Pair the renderer with the material permutation built into the primary pipeline.
@@ -492,8 +503,8 @@ impl FSceneRenderer {
             timings.submission = submit.elapsed();
             return Ok(result);
         };
-        let base_pass = if self.backend.supports_base_pass() {
-            base_pass::opaque(view, world)
+        let base_pass = if self.hardware_visualization && self.backend.supports_base_pass() {
+            base_pass::opaque(view, world, &mut self.mesh_pass)
                 .map_err(|e| format!("Collect GBuffer primitives: {e}"))?
         } else {
             None

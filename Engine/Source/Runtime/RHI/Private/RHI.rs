@@ -63,6 +63,7 @@ pub struct FRHIWireframe {
 /// Default-layout opaque material interpolants before render-target conversion.
 #[derive(Clone, Copy, PartialEq)]
 pub struct FGBufferVertex {
+    pub coordinates: [[f32; 2]; 2],
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub properties: [f32; 4],
@@ -78,7 +79,40 @@ pub enum EGBufferChannel {
     BaseColor,
 }
 
+impl EGBufferChannel {
+    /// Select the native normal, surface property or base color attachment for a visualization.
+    pub fn attachment(self) -> usize {
+        match self {
+            Self::WorldNormal => 0,
+            Self::Metallic | Self::Specular | Self::Roughness => 1,
+            Self::BaseColor => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ERHITextureComponent {
+    Red,
+    Green,
+    Blue,
+    Alpha,
+    One,
+}
+
+pub struct FRHIGBufferTexture {
+    pub image: FRHIMeshTexture,
+    pub srgb: bool,
+    pub components: [ERHITextureComponent; 4],
+}
+
+pub struct FRHIGBufferSection {
+    pub first: u32,
+    pub count: u32,
+    pub textures: [Option<std::sync::Arc<FRHIGBufferTexture>>; 2],
+}
+
 pub struct FRHIBasePass {
+    pub sections: Vec<FRHIGBufferSection>,
     pub rect: [u32; 4],
     pub transform: [[f32; 4]; 4],
     pub vertices: Vec<FGBufferVertex>,

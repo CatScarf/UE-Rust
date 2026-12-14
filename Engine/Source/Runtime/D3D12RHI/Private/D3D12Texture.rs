@@ -34,8 +34,12 @@ impl FD3D12Texture {
 }
 
 impl FD3D12DynamicRHI {
-    /// Allocate typed linear UNORM storage suitable for both sampling and unordered writes.
-    fn allocate_texture_2d(&self, desc: FRHITextureDesc) -> Result<FD3D12Texture, String> {
+    /// Reserve typeless storage for color views and typed storage for UAV operations.
+    fn allocate_texture_2d(
+        &self,
+        desc: FRHITextureDesc,
+        typeless: bool,
+    ) -> Result<FD3D12Texture, String> {
         desc.validate()
             .map_err(|e| format!("Texture allocation: {e}"))?;
         let heap = D3D12_HEAP_PROPERTIES {
@@ -50,12 +54,20 @@ impl FD3D12DynamicRHI {
             Height: desc.extent[1],
             DepthOrArraySize: 1,
             MipLevels: desc.num_mips,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            Format: if typeless {
+                DXGI_FORMAT_R8G8B8A8_TYPELESS
+            } else {
+                DXGI_FORMAT_R8G8B8A8_UNORM
+            },
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
             },
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            Flags: if typeless {
+                D3D12_RESOURCE_FLAG_NONE
+            } else {
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+            },
             ..Default::default()
         };
         let mut resource = None;
@@ -85,6 +97,17 @@ impl FD3D12DynamicRHI {
         extent: [u32; 2],
         mips: &[&[u8]],
     ) -> Result<FD3D12Texture, String> {
+        self.create_sampled_texture(extent, mips, false)
+            .map_err(|e| format!("Create typed texture: {e}"))
+    }
+
+    /// Upload linear RGBA8 data for either typed storage or a later sRGB shader view.
+    pub(super) fn create_sampled_texture(
+        &mut self,
+        extent: [u32; 2],
+        mips: &[&[u8]],
+        typeless: bool,
+    ) -> Result<FD3D12Texture, String> {
         let desc = FRHITextureDesc {
             extent,
             num_mips: u16::try_from(mips.len()).map_err(|e| format!("Invalid mip count: {e}"))?,
@@ -103,7 +126,7 @@ impl FD3D12DynamicRHI {
             regions.push(region);
         }
         let mut texture = self
-            .allocate_texture_2d(desc)
+            .allocate_texture_2d(desc, typeless)
             .map_err(|e| format!("Allocate texture chain: {e}"))?;
         self.update_texture_2d(&mut texture, &regions)
             .map_err(|e| format!("Initialize texture: {e}"))?;

@@ -189,7 +189,7 @@ impl FSceneTextures {
         // SAFETY: Matched extents and sample counts are guaranteed at allocation.
         unsafe {
             let dsv = self.dsv.GetCPUDescriptorHandleForHeapStart();
-            if index == 0 {
+            if index < 3 {
                 list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0., 0, &[]);
             }
             list.OMSetRenderTargets(

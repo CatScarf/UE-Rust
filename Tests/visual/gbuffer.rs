@@ -11,7 +11,7 @@ fn scene() -> Result<UWorld, String> {
             triangles: vec![[0, 1, 2]],
             normals: vec![],
             materials: vec![],
-            uv0: vec![],
+            uv0: vec![[[0.125, 0.25]; 3]],
         };
         let transform = ue_core::transform::FTransform {
             translation: [0.; 3],
@@ -82,6 +82,21 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
             return Err(format!("{channel:?}: expected {rgb:?}, read {sample:?}"));
         }
     }
+    textured(renderer, &mut world, &mut view, &slate)
+        .map_err(|e| format!("Textured GBuffer: {e}"))?;
+    view.buffer = Channel::WorldNormal;
+    let mut fallback = renderer::FRenderTimings::default();
+    renderer
+        .render_timed(
+            std::slice::from_ref(&view),
+            &world,
+            (64, 64),
+            &slate,
+            false,
+            &mut fallback,
+        )
+        .map_err(|e| format!("Programmable normal: {e}"))?;
+    assert_eq!(fallback.gbuffer_triangles, 0);
     let mut dynamic = view.clone();
     dynamic.preview_program = Some(std::sync::Arc::new(
         ue_engine::material_compiler::FMaterialProgram {
@@ -94,5 +109,88 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
         .render_timed(&[dynamic], &world, (64, 64), &slate, false, &mut timing)
         .map_err(|e| format!("Switch to programmable material: {e}"))?;
     assert_eq!(timing.gbuffer_triangles, 0);
+    Ok(())
+}
+
+/// Test independent UV transforms, sRGB filtering, color tint and linear mask channel routing.
+fn textured(
+    renderer: &mut renderer::FSceneRenderer,
+    world: &mut UWorld,
+    view: &mut FSceneView,
+    slate: &[u8],
+) -> Result<(), String> {
+    use ue_engine::material_compiler::FMaterialProgram;
+    let mut program = FMaterialProgram::default();
+    let color = program
+        .append_texture(
+            2,
+            2,
+            &[
+                [64, 128, 255, 0],
+                [0, 255, 0, 255],
+                [0, 0, 255, 255],
+                [255, 0, 0, 255],
+            ],
+            true,
+        )
+        .map_err(|e| format!("Color texture: {e}"))?;
+    let mask = program
+        .append_texture(2, 2, &[[0; 4], [192, 32, 64, 128], [0; 4], [0; 4]], false)
+        .map_err(|e| format!("Mask texture: {e}"))?;
+    program.instructions = vec![
+        [12., 2., 1., 0.],
+        [11., 0., 0., color as f32],
+        [0., 0.5, 1., 1.],
+        [6., 1., 2., 0.],
+        [0., -0.5, 0., 0.],
+        [4., 0., 4., 0.],
+        [11., 5., 3., mask as f32],
+        [11., 5., 4., mask as f32],
+    ];
+    program.normal_output = Some(1);
+    program.color = 3;
+    program.metallic_output = Some(6);
+    program.roughness_output = Some(7);
+    program.specular = 0.25;
+    world.actors[0].visible = true;
+    let surface = world
+        .geometry
+        .as_mut()
+        .and_then(|s| s.components.first_mut())
+        .and_then(Option::as_mut)
+        .and_then(|m| m.surface.as_mut())
+        .ok_or("No test surface")?
+        .as_mut()
+        .map_err(|e| format!("Material: {e}"))?;
+    surface.program = Some(std::sync::Arc::new(program));
+    for (channel, expected) in [
+        (Channel::BaseColor, [188_u8, 128, 64]),
+        (Channel::Metallic, [225; 3]),
+        (Channel::Roughness, [188; 3]),
+        (Channel::Specular, [137; 3]),
+    ] {
+        view.buffer = channel;
+        let mut timing = renderer::FRenderTimings::default();
+        let frame = renderer
+            .render_timed(
+                std::slice::from_ref(view),
+                world,
+                (64, 64),
+                slate,
+                true,
+                &mut timing,
+            )
+            .map_err(|e| format!("Draw {channel:?}: {e}"))?
+            .ok_or("No textured readback")?;
+        let i = 4 * (32 * 64 + 32);
+        let rgb = [frame[i + 2], frame[i + 1], frame[i]];
+        if timing.gbuffer_triangles != 2 || rgb.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1)
+        {
+            return Err(format!(
+                "Hardware {channel:?}: read {rgb:?}, expected {expected:?}, triangles {}",
+                timing.gbuffer_triangles
+            ));
+        }
+    }
     Ok(())
 }

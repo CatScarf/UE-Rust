@@ -59,6 +59,39 @@ fn tokens(source: &str) -> Result<Vec<Range<usize>>, String> {
     Ok(out)
 }
 
+/// Drop only the known unused include preamble of a self-contained permutation.
+pub fn standalone_body<'a>(bytes: &'a [u8], headers: &[&str]) -> Result<&'a [u8], String> {
+    let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode shader preamble: {e}"))?;
+    let mut body = source.trim_start_matches('\u{feff}');
+    for header in headers {
+        loop {
+            body = body.trim_start();
+            if body.starts_with("//") {
+                body = body
+                    .split_once('\n')
+                    .ok_or("Missing shader after comment")?
+                    .1;
+            } else if body.starts_with("/*") {
+                body = body
+                    .split_once("*/")
+                    .ok_or("Unterminated shader comment")?
+                    .1;
+            } else {
+                break;
+            }
+        }
+        let (line, tail) = body.split_once('\n').ok_or("Missing shader body")?;
+        let name = line.strip_prefix("#include").map(str::trim);
+        if name != Some(format!("\"{header}\"").as_str()) {
+            return Err(format!(
+                "Expected include {header} before standalone permutation"
+            ));
+        }
+        body = tail;
+    }
+    Ok(body.as_bytes())
+}
+
 /// Locate one complete function with no conditional code or attributes inside its declaration.
 pub fn standalone_entry<'a>(bytes: &'a [u8], entry: &str) -> Result<&'a [u8], String> {
     let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode shader text: {e}"))?;

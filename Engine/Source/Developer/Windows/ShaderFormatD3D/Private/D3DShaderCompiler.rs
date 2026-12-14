@@ -77,6 +77,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         for shader in [
             FGlobalShader::wide_resolve_vertex(),
             FGlobalShader::visibility_clear(),
+            FGlobalShader::clear_structured(),
         ] {
             native::compile(root, mount, &dxc, &compiler_key, &shader)
                 .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;

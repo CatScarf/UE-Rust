@@ -48,6 +48,15 @@ impl FGlobalShader {
         }
     }
 
+    /// Select the bounded structured uint permutation of the engine clear pass.
+    pub fn clear_structured() -> Self {
+        Self {
+            source: "/Engine/Private/ClearReplacementShaders.usf",
+            entry: "ClearCS",
+            profile: "cs_6_0",
+        }
+    }
+
     /// Request the floating-point permutation of the upstream visibility clear.
     pub fn visibility_clear() -> Self {
         Self {

@@ -226,6 +226,24 @@ pub(super) fn compile(
             args.extend(["-DPIXELSHADER=1", "-DPERMUTATION_OUTPUT_FORMAT=2"]);
             source.as_slice()
         }
+        "cs_6_0" if shader.source == FGlobalShader::clear_structured().source => {
+            args.extend([
+                "-DCOMPUTESHADER=1",
+                "-DRESOURCE_TYPE=4",
+                "-DVALUE_TYPE=uint",
+                "-DENABLE_CLEAR_VALUE=1",
+                "-DENABLE_BOUNDS=1",
+                "-DUSE_WRAPPED_GROUP_COUNT=0",
+                "-DTHREADGROUPSIZE_X=64",
+                "-DTHREADGROUPSIZE_Y=1",
+                "-DTHREADGROUPSIZE_Z=1",
+            ]);
+            shader_compiler_common::minifier::standalone_body(
+                &source,
+                &["Common.ush", "ComputeShaderUtils.ush"],
+            )
+            .map_err(|e| format!("Prune unused wrapped dispatch helpers: {e}"))?
+        }
         other => return Err(format!("Unsupported mounted profile {other}")),
     };
     let mut key = base.clone();

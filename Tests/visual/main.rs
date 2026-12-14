@@ -1011,6 +1011,21 @@ fn external_clear() -> Result<(), String> {
     }
     let mut device = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
         .map_err(|e| format!("Clear PSO failed: {e}"))?;
+    let mut values: Vec<u32> = (0..173).collect();
+    device
+        .clear_structured_uint(&mut values, 13..146, 0x1234abcd)
+        .map_err(|e| format!("Structured UAV clear: {e}"))?;
+    for (i, value) in values.into_iter().enumerate() {
+        assert_eq!(
+            value,
+            if (13..146).contains(&i) {
+                0x1234abcd
+            } else {
+                i as u32
+            }
+        );
+    }
+    eprintln!("ClearCS verified bounded uint writes and untouched neighbors");
     for red in [37_u8, 193] {
         let pixels = device
             .clear_visibility(f32::from(red) / 255., true)

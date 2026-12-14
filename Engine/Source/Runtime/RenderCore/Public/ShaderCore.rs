@@ -7,6 +7,7 @@ pub struct FShaderMap {
     pub filter: Vec<u8>,
     pub probes: Vec<u8>,
     pub compute: Vec<u8>,
+    pub clear_structured: Option<Vec<u8>>,
     pub visibility_clear: Option<Vec<u8>>,
 }
 
@@ -33,6 +34,10 @@ impl FShaderMap {
             vs
         };
         Ok(Self {
+            clear_structured: FGlobalShader::external_root()
+                .map(|_| load(FGlobalShader::clear_structured()))
+                .transpose()
+                .map_err(|e| format!("Structured clear shader: {e}"))?,
             visibility_clear,
             vertex: load(vs).map_err(|e| format!("Vertex shader failed: {e}"))?,
             filter: load(filter).map_err(|e| format!("Spatial filter shader failed: {e}"))?,

@@ -27,6 +27,8 @@ mod commands;
 mod query;
 #[path = "D3D12Texture.rs"]
 mod texture;
+#[path = "D3D12UAV.rs"]
+mod uav;
 use texture::Presentation;
 #[path = "D3D12Viewport.rs"]
 mod viewport;
@@ -51,6 +53,7 @@ pub struct FD3D12DynamicRHI {
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 2], usize)>,
     primary: Option<(ID3D12Resource, usize)>,
+    structured_clear: Option<uav::FStructuredClear>,
     visibility_clear: Option<ID3D12PipelineState>,
     root: ID3D12RootSignature,
     rtv: ID3D12DescriptorHeap,
@@ -156,6 +159,12 @@ impl FD3D12DynamicRHI {
             make_compute(&shaders.probes).map_err(|e| format!("Screen probe PSO failed: {e}"))?;
         let primary_pipeline =
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
+        let structured_clear = shaders
+            .clear_structured
+            .as_deref()
+            .map(|code| uav::FStructuredClear::new(&device, code))
+            .transpose()
+            .map_err(|e| format!("Structured clear PSO: {e}"))?;
         let visibility_clear = shaders
             .visibility_clear
             .as_ref()
@@ -180,6 +189,7 @@ impl FD3D12DynamicRHI {
             query_heap: None,
             timings: None,
             previous: None,
+            structured_clear,
             visibility_clear,
             size,
             serial: 0,

@@ -51,6 +51,33 @@ fn check(name: &str, run: impl FnOnce()) -> Result<(), String> {
 fn toolbar_geometry() {
     use slate::{EToolBarBlock as B, FToolBarStyle, Icon, SCanvas, SMultiBoxWidget};
     use slate_core::{FSlateLayoutTransform, Point, Rect};
+    let major = slate::SDockingTabStack::<level_editor::Panel>::MAJOR_DESIRED_HEIGHT;
+    for dpi in [96, 120, 144, 168, 192] {
+        let Ok(base) = FSlateLayoutTransform::new(dpi) else {
+            panic!("Invalid desktop DPI")
+        };
+        let scaled = base.after_auto_height(Rect::new(0, 28, 640, 59), major, 681);
+        let toolbar = scaled.rect(Rect::new(0, 59, 640, 99));
+        assert_eq!(
+            toolbar.min.y,
+            ((28. + major) * scaled.scale()).round() as i32
+        );
+        assert_eq!(scaled.local(toolbar.min).y, 59);
+        assert_eq!(
+            scaled
+                .local(Point {
+                    x: 0,
+                    y: toolbar.min.y - 1
+                })
+                .y,
+            58
+        );
+        assert_eq!(scaled.rect(Rect::new(0, 99, 640, 681)).min.y, toolbar.max.y);
+        assert_eq!(
+            scaled.rect(Rect::new(0, 681, 640, 720)),
+            base.rect(Rect::new(0, 681, 640, 720))
+        );
+    }
     let status = FToolBarStyle::STATUS_BAR;
     assert_eq!(status.row_height(), 32);
     let separator = status.section_separator();

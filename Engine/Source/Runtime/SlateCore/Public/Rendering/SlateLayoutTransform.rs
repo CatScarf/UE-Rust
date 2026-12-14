@@ -3,10 +3,21 @@ use crate::{FSlateDrawElement as Element, FSlateWindowElementList, Point, Rect};
 #[derive(Clone, Copy)]
 pub struct FSlateLayoutTransform {
     dpi: u32,
+    stack: Option<StackOrigin>,
+}
+
+#[derive(Clone, Copy)]
+struct StackOrigin {
+    first: i32,
+    end: i32,
+    remainder: f32,
 }
 
 impl FSlateLayoutTransform {
-    pub const IDENTITY: Self = Self { dpi: 96 };
+    pub const IDENTITY: Self = Self {
+        dpi: 96,
+        stack: None,
+    };
 
     /// Measure at the monitor's pixel size before returning logical layout units.
     pub fn measure(
@@ -43,16 +54,46 @@ impl FSlateLayoutTransform {
         if dpi == 0 {
             return Err("Monitor returned zero DPI".into());
         }
-        Ok(Self { dpi })
+        Ok(Self { dpi, stack: None })
+    }
+
+    /// Preserve fractional auto-height through the following rows up to the fixed trailing edge.
+    pub fn after_auto_height(mut self, row: Rect, desired: f32, end: i32) -> Self {
+        self.stack = None;
+        let remainder = desired - row.height() as f32;
+        if remainder.abs() <= 0.5 && remainder != 0. && row.max.y < end {
+            self.stack = Some(StackOrigin {
+                first: row.max.y,
+                end,
+                remainder,
+            });
+        }
+        self
+    }
+
+    /// Snap accumulated row boundaries only after scaling to physical pixels.
+    fn vertical_pixel(self, n: i32) -> i32 {
+        if let Some(stack) = self.stack
+            && (stack.first..stack.end).contains(&n)
+        {
+            let local = n as f32 + stack.remainder;
+            return (local * self.scale() + 0.5).floor() as i32;
+        }
+        self.pixel(n)
     }
 
     /// Convert a physical event to its logical pixel, assigning half-way ties to the leading edge.
     pub fn local(self, p: Point) -> Point {
         let unit = |n: i32| ((i64::from(n) * 96 + 47).div_euclid(i64::from(self.dpi))) as i32;
-        Point {
-            x: unit(p.x),
-            y: unit(p.y),
+        let mut y = unit(p.y);
+        if self.stack.is_some() {
+            if self.vertical_pixel(y) > p.y {
+                y = y.saturating_sub(1);
+            } else if self.vertical_pixel(y.saturating_add(1)) <= p.y {
+                y = y.saturating_add(1);
+            }
         }
+        Point { x: unit(p.x), y }
     }
 
     /// Cover a physical client area including any fractional trailing logical unit.
@@ -75,7 +116,7 @@ impl FSlateLayoutTransform {
     fn point(self, p: Point) -> Point {
         Point {
             x: self.pixel(p.x),
-            y: self.pixel(p.y),
+            y: self.vertical_pixel(p.y),
         }
     }
 
@@ -101,7 +142,7 @@ impl FSlateLayoutTransform {
             rect.clip(out.bounds);
             (index, rect, alpha)
         });
-        if self.dpi == 96 {
+        if self.dpi == 96 && self.stack.is_none() {
             return out;
         }
         let size = |v: u16| self.pixel(i32::from(v)).clamp(0, u16::MAX as i32) as u16;

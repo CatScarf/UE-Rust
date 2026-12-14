@@ -398,6 +398,7 @@ impl Default for LevelLayout {
 pub(super) struct Geometry {
     pub title: Rect,
     pub major: Rect,
+    pub frame_bottom: i32,
     pub tools: Rect,
     pub viewport_tools: Rect,
     viewport_tab: Rect,
@@ -788,6 +789,7 @@ impl Geometry {
         );
         self.title = rows[0];
         self.major = rows[1];
+        self.frame_bottom = rows[4].max.y;
         self.tools = rows[2];
         rows[4]
     }

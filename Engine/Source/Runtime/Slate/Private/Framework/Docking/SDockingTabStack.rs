@@ -143,9 +143,10 @@ impl<T: SDockTab> SDockingTabStack<T> {
     const ICON_SIZE: i32 = 16;
     const ICON_BORDER: i32 = 4;
     const MAJOR_PADDING: i32 = 4;
-    pub const MAJOR_HEIGHT: i32 = Self::ICON_SIZE
-        + 2 * Self::ICON_BORDER
-        + (2.0 * Self::MAJOR_PADDING as f32 * 0.85 + 0.5) as i32;
+    const VERTICAL_PADDING_SCALE: f32 = 0.85;
+    pub const MAJOR_DESIRED_HEIGHT: f32 = (Self::ICON_SIZE + 2 * Self::ICON_BORDER) as f32
+        + 2.0 * Self::MAJOR_PADDING as f32 * Self::VERTICAL_PADDING_SCALE;
+    pub const MAJOR_HEIGHT: i32 = (Self::MAJOR_DESIRED_HEIGHT + 0.5) as i32;
 
     /// Arrange the foreground major tab with its icon border and localized title.
     pub fn paint_major<A: Copy>(

@@ -2725,6 +2725,13 @@ impl SLevelEditor {
             slate_core::SWindow::paint_frame(&mut ui.draw);
         }
         let g = self.layout.geometry(width, height);
+        if self.project.is_some() {
+            ui.transform = transform.after_auto_height(
+                g.major,
+                slate::SDockingTabStack::<Panel>::MAJOR_DESIRED_HEIGHT,
+                g.frame_bottom,
+            );
+        }
         if self.home.active {
             self.toolbar(&mut ui, &g);
             let mut body = ui.draw.bounds;

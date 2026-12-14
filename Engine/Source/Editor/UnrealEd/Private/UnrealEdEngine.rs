@@ -264,6 +264,7 @@ impl EditorWindow {
         if let Some(tip) = &self.editor.tooltip {
             tip.paint(&mut self.canvas, start);
         }
+        let transform = self.canvas.transform;
         let draw = transform.physical(&mut self.canvas.draw, w, h);
         let ui = self
             .renderer
@@ -384,8 +385,7 @@ impl EditorWindow {
                 return Ok(true);
             }
         }
-        let transform = FSlateLayoutTransform::new(window.dpi())
-            .map_err(|e| format!("Input layout failed: {e}"))?;
+        let transform = self.canvas.transform;
         if matches!(
             event,
             Event::Blur

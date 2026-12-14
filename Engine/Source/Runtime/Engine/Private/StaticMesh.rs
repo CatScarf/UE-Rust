@@ -298,6 +298,7 @@ impl FStaticMeshScene {
         mode: EMeshView,
         world: &UWorldPartition,
         assets: &[FAssetData],
+        default_surface: Option<&str>,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
         let mut cache = BTreeMap::new();
@@ -374,10 +375,12 @@ impl FStaticMeshScene {
                 Geometry::Source(mesh, slots) => {
                     let mut instance = FStaticMeshInstance::source(name, mesh, *transform)
                         .map_err(|e| format!("Source transform failed: {e}"))?;
-                    if let [group] = mesh.materials.as_slice()
-                        && let Some(material) =
-                            FStaticMaterial::resolve(slots, &component.overrides, group)
-                    {
+                    if let Some(material) = FStaticMaterial::shared_surface(
+                        slots,
+                        &component.overrides,
+                        &mesh.materials,
+                        default_surface,
+                    ) {
                         let surface = materials.entry(material.to_owned()).or_insert_with(|| {
                             let path = resolve(material)
                                 .map_err(|e| format!("Material lookup failed: {e}"))?

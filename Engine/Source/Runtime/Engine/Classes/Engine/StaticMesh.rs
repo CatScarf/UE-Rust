@@ -55,6 +55,22 @@ impl FStaticMaterial {
         Ok(slots)
     }
 
+    /// Share one surface across sections only when every group resolves to the same package.
+    pub fn shared_surface<'a>(
+        slots: &'a [Self],
+        overrides: &'a [Option<String>],
+        groups: &[String],
+        default_surface: Option<&'a str>,
+    ) -> Option<&'a str> {
+        let resolve = |group: &str| Self::resolve(slots, overrides, group).or(default_surface);
+        let first = resolve(groups.first().map_or("", String::as_str))?;
+        groups
+            .iter()
+            .skip(1)
+            .all(|name| resolve(name) == Some(first))
+            .then_some(first)
+    }
+
     /// Resolve a source polygon group's imported slot before considering component overrides.
     pub fn resolve<'a>(
         slots: &'a [Self],

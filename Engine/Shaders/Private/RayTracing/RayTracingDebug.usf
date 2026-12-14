@@ -324,17 +324,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         float tile=frac((cell.x+cell.y)*0.5)*2;
         albedo=lerp(float3(0.38,0.41,0.46),float3(0.74,0.78,0.84),tile);
     }
-    else if(size.w>0.5)
-    {
-        float2 cell = floor(local.xy/100.0);
-        float checker = frac((cell.x+cell.y)*0.5);
-        albedo = float3(0.55,0.57,0.59)+checker*0.095;
-        if(Scene[4].y>0.5 && normal.z>0.5)
-        {
-            float2 lines = abs(frac(local.xy/50.0+0.5)-0.5)*50.0;
-            albedo *= 0.78+0.22*smoothstep(0.1,0.95,min(lines.x,lines.y)/footprint);
-        }
-    }
+
     uint mode=(uint)Scene[3].w;
     float outline=0;
     if(Scene[hit+2].w>0.5)

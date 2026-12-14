@@ -288,10 +288,7 @@ impl FSceneRenderer {
         }
         for (i, actor) in visible.clone() {
             data.push(actor.location, f32::from(view.is_selected(i)));
-            data.push(
-                actor.size.map(|v| v * 0.5),
-                f32::from(actor.label.starts_with("Floor")),
-            );
+            data.push(actor.size.map(|v| v * 0.5), 0.);
             let (rows, stride) = if let Some(scene) = &world.geometry {
                 let c = scene
                     .components

@@ -218,6 +218,7 @@ pub struct SLevelEditor {
     remote_realtime_override: bool,
     grids: ULevelEditorViewportSettings,
     mounts: Option<game_project_generation::UTemplateProjectDefs>,
+    default_surface: Option<String>,
     registry: asset_registry::FAssetRegistry,
     asset: Option<usize>,
     page: usize,
@@ -290,6 +291,7 @@ impl SLevelEditor {
             remote_realtime_override: false,
             grids: Default::default(),
             mounts: None,
+            default_surface: None,
             registry: Default::default(),
             asset: None,
             page: 0,
@@ -369,6 +371,8 @@ impl SLevelEditor {
         {
             return Err(format!("Unknown map {target}"));
         }
+        let default_surface = ue_engine::materials::FMaterialDefaultPaths::load(config.as_ref())
+            .map_err(|e| format!("Project default material: {e}"))?;
         let mounts = game_project_generation::UTemplateProjectDefs::read(&content)
             .map_err(|e| format!("Project content mounts failed: {e}"))?;
         let settings = dir.join("Saved/Config/WindowsEditor/EditorPerProjectUserSettings.ini");
@@ -411,6 +415,7 @@ impl SLevelEditor {
         self.layout = layout::LevelLayout::project();
         self.panes = Default::default();
         self.mounts = Some(mounts);
+        self.default_surface = default_surface;
         if let Some(i) = self.asset {
             self.show_map(i)
                 .map_err(|e| format!("Startup map failed: {e}"))?;
@@ -461,6 +466,7 @@ impl SLevelEditor {
         self.project = Some(name);
         self.layout.use_project_frame();
         self.mounts = None;
+        self.default_surface = None;
         self.paths = content_browser::SPathView::new(&registry.assets);
         self.registry = registry;
         self.search = Default::default();
@@ -593,11 +599,14 @@ impl SLevelEditor {
                 .map_err(|e| format!("Failed to restore bounds: {e}"))?;
         } else {
             let mounts = self.mounts.as_ref().ok_or("No project content mounts")?;
-            let scene =
-                ue_engine::mesh::FStaticMeshScene::load(mode, partition, self.assets(), |name| {
-                    mounts.resolve(name)
-                })
-                .map_err(|e| format!("Failed to resolve geometry: {e}"))?;
+            let scene = ue_engine::mesh::FStaticMeshScene::load(
+                mode,
+                partition,
+                self.assets(),
+                self.default_surface.as_deref(),
+                |name| mounts.resolve(name),
+            )
+            .map_err(|e| format!("Failed to resolve geometry: {e}"))?;
             self.world
                 .show_geometry(scene)
                 .map_err(|e| format!("Geometry visualization failed: {e}"))?;

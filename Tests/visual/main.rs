@@ -884,13 +884,16 @@ fn external_clear() -> Result<(), String> {
     navigation::run(&app).map_err(|e| format!("Native navigation failed: {e}"))?;
     if let Some(root) = std::env::var_os("UE_ENGINE_DIR").filter(|p| !p.is_empty()) {
         let content = std::path::PathBuf::from(root).join("Content");
-        let grid = ue_engine::material_input::FMaterialGraph::load(
-            &content.join("EngineMaterials/WorldGridMaterial.uasset"),
-            |name| {
-                ue_core::paths::FPaths::engine_asset(&content, name)
-                    .map_err(|e| format!("Find grid dependency {name}: {e}"))
-            },
-        )
+        let material = ue_engine::materials::FMaterialDefaultPaths::load(None)
+            .map_err(|e| format!("Resolve default grid: {e}"))?
+            .ok_or("Missing surface default")?;
+        let asset = ue_core::paths::FPaths::engine_asset(&content, &material)
+            .map_err(|e| format!("Resolve grid asset: {e}"))?
+            .ok_or("Surface asset missing")?;
+        let grid = ue_engine::material_input::FMaterialGraph::load(&asset, |name| {
+            ue_core::paths::FPaths::engine_asset(&content, name)
+                .map_err(|e| format!("Find grid dependency {name}: {e}"))
+        })
         .map_err(|e| format!("Read grid asset: {e}"))?
         .surface
         .map_err(|e| format!("Compile default material: {e}"))?;
@@ -1073,6 +1076,13 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         assert_eq!(pixels[0], slate[0]);
         samples.push(pixels[center..center + 3].to_vec());
     }
+    world.spawn_box("FloorRenamed", [0.; 3], [100.; 3]);
+    let renamed = renderer
+        .render(&view, &world, (w, h), &slate, true)
+        .map_err(|e| format!("Render renamed primitive: {e}"))?
+        .ok_or("Missing rename readback")?;
+    assert_eq!(&renamed[center..center + 3], samples[1]);
+    world.actors.clear();
     assert_ne!(samples[0], samples[1]);
     assert_eq!(samples[0], samples[2]);
     assert_eq!(samples[0], samples[3]);

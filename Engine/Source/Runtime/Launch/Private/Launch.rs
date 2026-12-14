@@ -98,6 +98,9 @@ fn load(
         mesh::EMeshView::Source,
         partition,
         &registry.assets,
+        ue_engine::materials::FMaterialDefaultPaths::load(config.as_ref())
+            .map_err(|e| format!("Game default material: {e}"))?
+            .as_deref(),
         |key| {
             if let Some(a) = registry.assets.iter().find(|a| a.package_name == key) {
                 return Ok(Some(a.path.clone()));

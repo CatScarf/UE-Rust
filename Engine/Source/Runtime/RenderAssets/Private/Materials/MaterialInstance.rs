@@ -1,5 +1,8 @@
+#[path = "MaterialDefaultPaths.rs"]
+mod defaults;
 #[path = "../../Public/Materials/MaterialParameters.rs"]
 mod parameters;
+pub use defaults::FMaterialDefaultPaths;
 #[path = "../Texture2D.rs"]
 pub mod texture;
 use core_uobject::{package::FPackage, property::FPropertyTag};

@@ -295,10 +295,23 @@ fn world(path: &Path, name: &str) -> crate::Outcome<()> {
     let mounts = game_project_generation::UTemplateProjectDefs::read(path)
         .map_err(|e| format!("Mount lookup failed: {e}"))?;
     use ue_engine::mesh::{EMeshView, FStaticMeshScene};
+    let config = path
+        .parent()
+        .map(|p| ue_core::config::FConfigFile::optional(&p.join("Config/DefaultEngine.ini")))
+        .transpose()
+        .map_err(|e| format!("World engine config: {e}"))?
+        .flatten();
+    let default_surface = ue_engine::materials::FMaterialDefaultPaths::load(config.as_ref())
+        .map_err(|e| format!("World default material: {e}"))?;
     for mode in [EMeshView::Collision, EMeshView::Source] {
-        let scene =
-            FStaticMeshScene::load(mode, &world, &registry.assets, |name| mounts.resolve(name))
-                .map_err(|e| format!("{mode:?} view failed: {e}"))?;
+        let scene = FStaticMeshScene::load(
+            mode,
+            &world,
+            &registry.assets,
+            default_surface.as_deref(),
+            |name| mounts.resolve(name),
+        )
+        .map_err(|e| format!("{mode:?} view failed: {e}"))?;
         let resolved = scene
             .components
             .iter()

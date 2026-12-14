@@ -5,6 +5,30 @@ use ue_engine::{material_input::FExpressionInput, static_material::FStaticMateri
 
 /// Resolve scalar and vector overrides independently across a child-first chain.
 pub fn parameters() {
+    use ue_engine::materials::FMaterialDefaultPaths as Defaults;
+    let config = |text: &str| match ue_core::config::FConfigFile::parse(text.as_bytes()) {
+        Ok(value) => value,
+        Err(e) => panic!("Material defaults fixture: {e}"),
+    };
+    let legacy = config("[/Script/Engine.Engine]\nDefaultMaterialName=/Engine/Basic.Basic");
+    let modern =
+        config("[/Script/RenderAssets.MaterialInterface]\nDefaultMaterialName=/Game/Layer.Layer");
+    let empty = config("[/Script/RenderAssets.MaterialInterface]\nDefaultMaterialName=");
+    let custom =
+        config("[/Script/RenderAssets.MaterialInterface]\nDefaultMaterialName=/Game/Override");
+    assert_eq!(
+        Defaults::surface(Some(&legacy), None),
+        Some("/Engine/Basic")
+    );
+    assert_eq!(
+        Defaults::surface(Some(&modern), Some(&legacy)),
+        Some("/Game/Layer")
+    );
+    assert_eq!(Defaults::surface(Some(&legacy), Some(&empty)), None);
+    assert_eq!(
+        Defaults::surface(Some(&modern), Some(&custom)),
+        Some("/Game/Override")
+    );
     let mut mip = ue_engine::material_compiler::FMaterialProgram::default();
     let texels = [
         [0, 0, 255, 0],
@@ -62,6 +86,24 @@ pub fn parameters() {
     };
     let slots = [slot("A", "Original"), slot("B", "Secondary")];
     let overrides = [None, Some("/Game/C".into())];
+    let groups = ["Original".into(), "Secondary".into()];
+    let default = Some("/Engine/Default");
+    assert_eq!(
+        FStaticMaterial::shared_surface(&slots, &overrides, &groups, default),
+        None
+    );
+    assert_eq!(
+        FStaticMaterial::shared_surface(&slots, &[None, Some("/Game/A".into())], &groups, default),
+        Some("/Game/A")
+    );
+    assert_eq!(
+        FStaticMaterial::shared_surface(&[], &[], &groups, default),
+        default
+    );
+    assert_eq!(
+        FStaticMaterial::shared_surface(&[], &[], &[], default),
+        default
+    );
     assert_eq!(
         FStaticMaterial::resolve(&slots, &overrides, "original"),
         Some("/Game/A")

@@ -650,6 +650,7 @@ impl SLevelEditor {
         };
         match action {
             EPersonaAction::Timeline => editor.scrub_track(rect, to.x),
+            EPersonaAction::BlendInput => editor.set_blend_input(rect, to),
             EPersonaAction::Surface => {
                 editor.execute(EPersonaAction::Orbit(to.x - from.x, from.y - to.y))
             }
@@ -718,7 +719,7 @@ impl SLevelEditor {
             .ok_or_else(|| format!("Unknown package index {index}"))?;
         let mut skeleton = if matches!(
             asset.class.as_str(),
-            "Skeleton" | "SkeletalMesh" | "AnimSequence"
+            "Skeleton" | "SkeletalMesh" | "AnimSequence" | "BlendSpace"
         ) {
             Some(
                 skeleton_editor::FSkeletonEditor::open(&asset.path, &asset.class, |package| {

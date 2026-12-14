@@ -58,6 +58,7 @@ impl FRootMotionSettings {
 }
 
 pub struct UAnimSequence {
+    pub marker_data: crate::anim_sync::FMarkerSyncData,
     pub root_motion: FRootMotionSettings,
     pub preview_mesh: Option<core_uobject::package::FSoftObjectPath>,
     pub name: String,
@@ -255,6 +256,8 @@ impl UAnimSequence {
         };
         Ok(Self {
             name: asset.name.clone(),
+            marker_data: crate::anim_sync::FMarkerSyncData::read(package, &fields, length)
+                .map_err(|e| format!("Sequence markers: {e}"))?,
             root_motion: FRootMotionSettings::read(package, &fields)
                 .map_err(|e| format!("Root motion: {e}"))?,
             preview_mesh: crate::skeleton::USkeleton::preview_mesh(bytes, package, &fields)

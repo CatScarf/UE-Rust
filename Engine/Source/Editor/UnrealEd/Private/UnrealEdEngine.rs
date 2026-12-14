@@ -737,7 +737,9 @@ impl<'w> EditorWindow<'w> {
                                 | Action::Log(level_editor::ELogAction::Track(_))
                                 | Action::ScrollBar(_)
                                 | Action::Persona(
-                                    EPersonaAction::Surface | EPersonaAction::Timeline
+                                    EPersonaAction::Surface
+                                        | EPersonaAction::Timeline
+                                        | EPersonaAction::BlendInput
                                 )
                                 | Action::SpeedSlider
                         )
@@ -820,7 +822,9 @@ impl<'w> EditorWindow<'w> {
                                 .begin_panel_scroll(&self.canvas, panel, self.pointer);
                     }
                     Some(Action::Persona(
-                        op @ (EPersonaAction::Surface | EPersonaAction::Timeline),
+                        op @ (EPersonaAction::Surface
+                        | EPersonaAction::Timeline
+                        | EPersonaAction::BlendInput),
                     )) => {
                         self.axis = Some(Action::Persona(op));
                         self.editor

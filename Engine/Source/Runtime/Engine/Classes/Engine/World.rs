@@ -2,10 +2,14 @@
 pub mod actor_folder;
 #[path = "../../Private/Animation/AnimSequence.rs"]
 pub mod anim_sequence;
+#[path = "../../Private/Animation/AnimSync.rs"]
+pub mod anim_sync;
 #[path = "../../Private/Components/ArrowComponent.rs"]
 pub mod arrow;
 #[path = "../../Private/Components/BillboardComponent.rs"]
 pub mod billboard;
+#[path = "../../Private/Animation/BlendSpace.rs"]
+pub mod blend_space;
 #[path = "../../Private/Animation/BonePose.rs"]
 pub mod bone_pose;
 #[path = "BookMark.rs"]

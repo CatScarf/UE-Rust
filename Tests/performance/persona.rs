@@ -99,6 +99,38 @@ pub fn run(
                 .map_err(|e| format!("Clear surface: {e}"))?;
         }
     }
+    if let Some(index) = editor
+        .assets()
+        .iter()
+        .position(|a| a.name == "BS_Idle_Walk_Run")
+    {
+        editor
+            .activate(index)
+            .map_err(|e| format!("Open locomotion: {e}"))?;
+        let canvas = editor.paint(width, height, slate_core::Point { x: 0, y: 0 });
+        let grid = canvas
+            .anchor(Action::Persona(Op::BlendInput))
+            .ok_or("Missing blend grid")?;
+        let target = slate_core::Point {
+            x: grid.min.x + grid.width() / 3,
+            y: grid.min.y + grid.height() / 3,
+        };
+        editor.drag_persona(&canvas, Op::BlendInput, grid.min, target);
+        editor
+            .tick_animation(std::time::Instant::now(), true)
+            .map_err(|e| format!("Preview locomotion: {e}"))?;
+        let blend = editor
+            .skeleton_editor()
+            .and_then(|v| v.blend_space())
+            .ok_or("Lost preview blend")?;
+        if blend.weights().len() < 2 {
+            return Err("Grid drag did not blend clips".into());
+        }
+        if editor.wireframe_supported {
+            playback(editor, (width, height), renderer, slate)
+                .map_err(|e| format!("Locomotion pass: {e}"))?;
+        }
+    }
     for asset in [
         "MM_Pistol_Jump_Start",
         "MM_Pistol_Jump_Fall_Loop",

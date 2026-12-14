@@ -10,6 +10,9 @@ use ue_engine::{
     skeletal_mesh::USkeletalMesh,
     skeleton::USkeleton,
 };
+#[path = "SBlendSpaceGridWidget.rs"]
+mod grid;
+use grid::SBlendSpaceGridWidget;
 #[path = "SkeletalMeshPreview.rs"]
 mod surface;
 #[path = "SSkeletonTree.rs"]
@@ -23,6 +26,7 @@ pub enum EPersonaAction {
     Play,
     Scrub(u8),
     Timeline,
+    BlendInput,
     Surface,
     ToggleMesh,
     Orbit(i32, i32),
@@ -48,8 +52,49 @@ impl FPreviewPose {
     }
 }
 
+enum FPreviewAnimation {
+    Clip(Box<ue_engine::anim_sequence::FAnimSequenceInstance>),
+    Blend(Box<ue_engine::blend_space::FBlendSpaceInstance>),
+}
+
+impl FPreviewAnimation {
+    /// Use source frames for clips and a normalized cycle for locomotion blends.
+    fn last_frame(&self) -> usize {
+        match self {
+            Self::Clip(clip) => clip.sequence.last_frame,
+            Self::Blend(blend) => blend.last_frame(),
+        }
+    }
+
+    /// Advance smoothing before converting elapsed time into source frame units.
+    fn advance(&mut self, delta: f64) -> f64 {
+        match self {
+            Self::Clip(clip) => {
+                let [n, d] = clip.sequence.rate;
+                delta * f64::from(n) / f64::from(d)
+            }
+            Self::Blend(blend) => {
+                blend.update_weights(delta);
+                delta * blend.last_frame() as f64 / blend.duration()
+            }
+        }
+    }
+
+    /// Write either one animation track set or the current weighted combination.
+    fn evaluate(&mut self, frame: f64, pose: &mut FCSPose<'_>) -> Result<(), String> {
+        match self {
+            Self::Clip(clip) => clip
+                .evaluate_pose(frame, pose, true)
+                .map_err(|e| format!("Clip pose: {e}")),
+            Self::Blend(blend) => blend
+                .evaluate(frame / blend.last_frame().max(1) as f64, pose)
+                .map_err(|e| format!("Blend pose: {e}")),
+        }
+    }
+}
+
 struct FSequencePreview {
-    instance: ue_engine::anim_sequence::FAnimSequenceInstance,
+    instance: FPreviewAnimation,
     frame: f64,
     playing: bool,
     last: Option<std::time::Instant>,
@@ -85,13 +130,14 @@ struct FRegions {
     view: Rect,
     pose: Rect,
     tree: Rect,
+    grid: Rect,
     selection: Rect,
     values: [Rect; 3],
 }
 
 impl FRegions {
     /// Partition the allotted Details area into a preview, hierarchy and transform inspector.
-    fn arrange(r: Rect) -> Self {
+    fn arrange(r: Rect, blend: bool) -> Self {
         let row = |y: i32, h: i32| Rect::new(r.min.x, y, r.max.x, (y + h).min(r.max.y));
         let title = row(r.min.y, 24);
         let controls = row(title.max.y, 24);
@@ -99,7 +145,15 @@ impl FRegions {
         let space = (bottom - controls.max.y - 24).max(0);
         let view = row(controls.max.y, (space / 2).min(r.width().max(0)));
         let pose = row(view.max.y, 24);
-        let tree = Rect::new(r.min.x, pose.max.y, r.max.x, bottom.max(pose.max.y));
+        let grid = row(
+            pose.max.y,
+            if blend {
+                (bottom - pose.max.y).max(0) / 2
+            } else {
+                0
+            },
+        );
+        let tree = Rect::new(r.min.x, grid.max.y, r.max.x, bottom.max(grid.max.y));
         let selection = row(bottom, 22);
         let values = std::array::from_fn(|i| row(selection.max.y + i as i32 * 22, 22));
         Self {
@@ -107,6 +161,7 @@ impl FRegions {
             controls,
             view,
             pose,
+            grid,
             tree,
             selection,
             values,
@@ -196,6 +251,46 @@ impl FSkeletonEditor {
         let mut sequence = None;
         let mut surface = None;
         let (name, skeleton, poses) = match class {
+            "BlendSpace" => {
+                let data = Self::read(path, ue_engine::blend_space::UBlendSpace::read)
+                    .map_err(|e| format!("Blend space: {e}"))?;
+                let target = resolve(&data.skeleton)
+                    .map_err(|e| format!("Blend skeleton mount: {e}"))?
+                    .ok_or_else(|| format!("Missing {}", data.skeleton))?;
+                let asset = Self::read(&target, USkeleton::read)
+                    .map_err(|e| format!("Read blend skeleton: {e}"))?;
+                surface = Self::preview_surface(
+                    &asset,
+                    &data.skeleton,
+                    data.preview_mesh.as_ref(),
+                    &resolve,
+                );
+                let name = data.name.clone();
+                let skeleton = asset.reference_skeleton;
+                let mut instance = data
+                    .bind(&skeleton, |package| {
+                        let clip = resolve(package)
+                            .map_err(|e| format!("Clip mount: {e}"))?
+                            .ok_or_else(|| format!("Missing {package}"))?;
+                        Self::read(&clip, ue_engine::anim_sequence::UAnimSequence::read)
+                            .map_err(|e| format!("Read {package}: {e}"))
+                    })
+                    .map_err(|e| format!("Bind {name}: {e}"))?;
+                let mut pose = FCSPose::new(&skeleton);
+                instance
+                    .evaluate(0., &mut pose)
+                    .map_err(|e| format!("Initial blend: {e}"))?;
+                let preview =
+                    FPreviewPose::capture(format!("0 / {}", instance.last_frame()), &pose);
+                sequence = Some(FSequencePreview {
+                    instance: FPreviewAnimation::Blend(Box::new(instance)),
+                    frame: 0.,
+                    playing: false,
+                    last: None,
+                    dirty: false,
+                });
+                (name, skeleton, vec![preview])
+            }
             "AnimSequence" => {
                 let data = Self::read(path, ue_engine::anim_sequence::UAnimSequence::read)
                     .map_err(|e| format!("Animation source: {e}"))?;
@@ -222,7 +317,7 @@ impl FSkeletonEditor {
                 let preview =
                     FPreviewPose::capture(format!("0 / {}", instance.sequence.last_frame), &pose);
                 sequence = Some(FSequencePreview {
-                    instance,
+                    instance: FPreviewAnimation::Clip(Box::new(instance)),
                     frame: 0.,
                     playing: false,
                     last: None,
@@ -358,9 +453,8 @@ impl FSkeletonEditor {
         };
         let width = (track.width() - 1).max(1);
         let position = x.saturating_sub(track.min.x).clamp(0, width);
-        sequence.seek(
-            f64::from(position) / f64::from(width) * sequence.instance.sequence.last_frame as f64,
-        );
+        sequence
+            .seek(f64::from(position) / f64::from(width) * sequence.instance.last_frame() as f64);
     }
 
     /// Apply tree, preview and space changes without reloading the package.
@@ -371,7 +465,7 @@ impl FSkeletonEditor {
                     mesh.enabled = !mesh.enabled
                 }
             }
-            EPersonaAction::Surface | EPersonaAction::Timeline => {}
+            EPersonaAction::Surface | EPersonaAction::Timeline | EPersonaAction::BlendInput => {}
             EPersonaAction::Select(i) => {
                 if i < self.skeleton.bones().len() {
                     self.selected = i;
@@ -388,15 +482,14 @@ impl FSkeletonEditor {
             EPersonaAction::Scrub(percent) => {
                 if let Some(s) = &mut self.sequence {
                     s.seek(
-                        (f64::from(percent.min(100)) * s.instance.sequence.last_frame as f64
-                            / 100.)
+                        (f64::from(percent.min(100)) * s.instance.last_frame() as f64 / 100.)
                             .round(),
                     );
                 }
             }
             EPersonaAction::Pose(n) => {
                 if let Some(s) = &mut self.sequence {
-                    let count = (s.instance.sequence.last_frame + 1) as f64;
+                    let count = (s.instance.last_frame() + 1) as f64;
                     s.seek((s.frame.round() + f64::from(n)).rem_euclid(count));
                     return;
                 }
@@ -419,11 +512,9 @@ impl FSkeletonEditor {
         if active {
             if let Some(previous) = s.last.replace(now) {
                 let delta = now.saturating_duration_since(previous).as_secs_f64();
-                let rate = s.instance.sequence.rate;
-                let end = s.instance.sequence.last_frame as f64;
+                let end = s.instance.last_frame() as f64;
                 if delta > 0. && end > 0. {
-                    s.frame =
-                        (s.frame + delta * f64::from(rate[0]) / f64::from(rate[1])).rem_euclid(end);
+                    s.frame = (s.frame + s.instance.advance(delta)).rem_euclid(end);
                     s.dirty = true;
                 }
             }
@@ -438,12 +529,12 @@ impl FSkeletonEditor {
                 &mut preview.component,
                 |pose| {
                     s.instance
-                        .evaluate_pose(s.frame, pose, true)
+                        .evaluate(s.frame, pose)
                         .map_err(|e| format!("Sample frame {}: {e}", s.frame))
                 },
             )
             .map_err(|e| format!("Preview {}: {e}", self.name))?;
-            preview.name = format!("{:.1} / {}", s.frame, s.instance.sequence.last_frame);
+            preview.name = format!("{:.1} / {}", s.frame, s.instance.last_frame());
             if let Some(mesh) = &mut self.mesh {
                 mesh.invalidate()
             }
@@ -457,9 +548,35 @@ impl FSkeletonEditor {
         self.tree.manual_scroll()
     }
 
+    /// Expose the preview graph only for assets with authored blend samples.
+    pub fn blend_space(&self) -> Option<&ue_engine::blend_space::FBlendSpaceInstance> {
+        match &self.sequence.as_ref()?.instance {
+            FPreviewAnimation::Blend(blend) => Some(blend),
+            _ => None,
+        }
+    }
+
+    /// Sample immediately while paused and use the authored smoothing rate during playback.
+    pub fn set_blend_input(&mut self, rect: Rect, point: slate_core::Point) {
+        let Some(sequence) = &mut self.sequence else {
+            return;
+        };
+        let FPreviewAnimation::Blend(blend) = &mut sequence.instance else {
+            return;
+        };
+        let input = SBlendSpaceGridWidget::input(blend, rect, point);
+        match blend.set_input(input, !sequence.playing) {
+            Ok(()) => sequence.dirty = true,
+            Err(error) => tracing::warn!(%error,"Invalid animation blend input"),
+        }
+    }
+
     /// Supply identical scroll geometry to painting and event routing.
     pub fn scrollbar(&self, r: Rect, offset: i32) -> SScrollBar {
-        self.tree.scrollbar(FRegions::arrange(r).tree, offset)
+        self.tree.scrollbar(
+            FRegions::arrange(r, self.blend_space().is_some()).tree,
+            offset,
+        )
     }
 
     /// Inspect the selected bone and current pose without drawing a frame.
@@ -493,7 +610,7 @@ impl FSkeletonEditor {
         let mut clip = r;
         clip.clip(saved);
         ui.draw.set_clip(clip);
-        let layout = FRegions::arrange(r);
+        let layout = FRegions::arrange(r, self.blend_space().is_some());
         ui.draw.fill(r, slate::PANEL);
         let title = FText::by_key(
             "SkeletonTreeSummoner",
@@ -578,7 +695,7 @@ impl FSkeletonEditor {
             );
             label.min.x = play.max.x;
             let track = Rect::new(label.min.x, label.max.y - 4, label.max.x, label.max.y);
-            let fraction = s.frame / (s.instance.sequence.last_frame.max(1) as f64);
+            let fraction = s.frame / (s.instance.last_frame().max(1) as f64);
             let end = track.min.x + (fraction * f64::from(track.width())).round() as i32;
             ui.draw.fill(track, slate::RECESSED);
             ui.draw.fill(
@@ -590,6 +707,9 @@ impl FSkeletonEditor {
             }
         }
         ui.label(label, &pose.name, Font::NORMAL, slate::FG);
+        if let Some(blend) = self.blend_space() {
+            SBlendSpaceGridWidget::paint(ui, layout.grid, blend, action(EPersonaAction::BlendInput))
+        }
         let bar = self.scrollbar(r, offset);
         self.tree
             .paint(ui, layout.tree, &self.skeleton, self.selected, bar, action);

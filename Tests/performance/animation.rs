@@ -2,7 +2,7 @@ use core_uobject::package::FPackage;
 use std::path::Path;
 use ue_engine::{
     bone_pose::{FCSPose, FSkeletonToMeshLinkup},
-    skeletal_mesh::USkeletalMesh,
+    skeletal_mesh_model::FSkeletalMeshModel,
     skeleton::USkeleton,
 };
 
@@ -48,13 +48,26 @@ pub fn run(project: &Path) -> Result<(), String> {
         {
             continue;
         }
-        let mut mesh =
-            read_asset(&path, USkeletalMesh::read).map_err(|e| format!("Read {file}: {e}"))?;
+        let mut model = read_asset(&path, FSkeletalMeshModel::read)
+            .map_err(|e| format!("Load imported geometry {file}: {e}"))?;
+        let mesh = &mut model.mesh;
         mesh.bind(&skeleton)
             .map_err(|e| format!("Link {file}: {e}"))?;
         let links = FSkeletonToMeshLinkup::build(reference, &mesh.reference_skeleton)
             .map_err(|e| format!("Remap {file}: {e}"))?;
+        let mesh = &model.mesh;
         let mut target = FCSPose::new(&mesh.reference_skeleton);
+        let jump = dir.join("../Anims/Pistol/Jump/MM_Pistol_Jump_Start.uasset");
+        let clip = if jump.try_exists().map_err(|e| format!("Check jump: {e}"))? {
+            Some(
+                read_asset(&jump, ue_engine::anim_sequence::UAnimSequence::read)
+                    .map_err(|e| format!("Load jump: {e}"))?,
+            )
+        } else {
+            None
+        };
+        super::skinning::run(&model, &skeleton, &links, clip)
+            .map_err(|e| format!("Skin {file}: {e}"))?;
         let mut matched = 0;
         for i in 0..mesh.reference_skeleton.raw_count() {
             if let Some(j) = links.skeleton_index(i) {

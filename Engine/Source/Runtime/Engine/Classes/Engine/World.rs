@@ -26,8 +26,12 @@ pub mod reference_skeleton;
 mod scene_viewport;
 #[path = "../../Private/SkeletalMesh.rs"]
 pub mod skeletal_mesh;
+#[path = "../../Private/SkeletalMeshModel.rs"]
+pub mod skeletal_mesh_model;
 #[path = "../../Private/Animation/Skeleton.rs"]
 pub mod skeleton;
+#[path = "../../Private/SkinnedMeshCPUSkinning.rs"]
+pub mod skinned_mesh_cpu_skinning;
 pub use scene_viewport::{FCameraInput, FSceneViewport};
 #[path = "../../Private/LegacyScreenPercentageDriver.rs"]
 pub mod screen_percentage;

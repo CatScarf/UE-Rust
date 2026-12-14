@@ -1,6 +1,7 @@
 mod animation;
 mod movement;
 mod persona;
+mod skinning;
 mod wireframe;
 use renderer::{FRenderTimings, FSceneRenderer};
 use std::{path::PathBuf, time::Duration};

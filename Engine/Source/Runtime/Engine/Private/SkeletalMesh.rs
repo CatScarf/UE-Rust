@@ -84,6 +84,16 @@ pub struct USkeletalMesh {
 impl USkeletalMesh {
     /// Read the native skeletal mesh header through the mesh-local bind pose.
     pub fn read(bytes: &[u8], pkg: &FPackage) -> Result<Self, String> {
+        Self::read_header(bytes, pkg)
+            .map(|(mesh, _)| mesh)
+            .map_err(|e| format!("Mesh properties: {e}"))
+    }
+
+    /// Keep the native archive at the imported model boundary for optional geometry loading.
+    pub(crate) fn read_header<'a>(
+        bytes: &'a [u8],
+        pkg: &FPackage,
+    ) -> Result<(Self, FArchive<'a>), String> {
         let FSkinnedAssetArchive {
             name,
             properties,
@@ -116,15 +126,18 @@ impl USkeletalMesh {
         }
         let reference_skeleton = FReferenceSkeleton::read(&mut data, pkg)
             .map_err(|e| format!("Mesh {name} reference bones: {e}"))?;
-        Ok(Self {
-            name,
-            skeleton,
-            origin,
-            extent,
-            radius,
-            materials,
-            reference_skeleton,
-        })
+        Ok((
+            Self {
+                name,
+                skeleton,
+                origin,
+                extent,
+                radius,
+                materials,
+                reference_skeleton,
+            },
+            data,
+        ))
     }
 
     /// Expand only virtual bones supported by the mesh's actual reference hierarchy.

@@ -159,5 +159,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Classes/Components/SceneComponent.h` | Matching Rust stem | USceneComponent | Stores root component identity and `EComponentMobility` edited transactionally through Details. |
 | `Editor/ContentBrowser/Private/{ContentBrowserConfig,Menus/ContentBrowserMenus}.cpp` | Matching Rust stems | ContentBrowserConfig and ContentBrowserMenus | Persists Content Browser source/filter state and renders `+ Add`, `Import`, `Save All`, breadcrumb and filter menus. |
 | `Editor/LevelEditor/Private/LevelEditorContentBrowser.cpp` | Matching Rust stem | LevelEditorContentBrowser | Connects Content Browser asset import, save-all and drawer actions to the Level Editor. |
+| `Editor/LevelEditor/Private/{SActorDetails,LevelEditorMenu}.cpp` | Matching Rust stems | SActorDetails and LevelEditorMenu | Hosts Details actor component trees/sections and searchable File/View Mode menu command layouts. |
+| `Editor/PropertyEditor/Private/SDetailsViewBase.cpp` | Matching Rust stem | SDetailsViewBase | Manages Details section filter pills, transform channel dropdowns, reset-to-default arrows and property scrolling. |
+| `Developer/OutputLog/Private/{OutputLogStyle,SOutputLogView}.cpp` | Matching Rust stems under `Developer/OutputLog` | OutputLogStyle and SOutputLogView | Renders dockable/drawer Output Log with searchable filtered scrollback, category filters and command history. |
+| `Runtime/Slate/Private/Framework/MultiBox/SMenuBuilder.cpp` | Matching Rust stem | SMenuBuilder | Builds searchable Starship dropdown menus with section headers, radio/check glyphs, submenu arrows and right-aligned shortcuts. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

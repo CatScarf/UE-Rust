@@ -14,7 +14,7 @@ impl FD3D12UniformBuffer {
         if values.is_empty() {
             return Ok(None);
         }
-        if values.len() > 1024 {
+        if values.len() > 4096 {
             return Err(format!("Material has {} uniform vectors", values.len()));
         }
         let mut bytes = Vec::with_capacity(values.len() * 16);

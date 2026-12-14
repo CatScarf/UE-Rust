@@ -218,20 +218,116 @@ fn fingerprint(
 fn particle_depth_fade(module: &mut Vec<u8>) {
     module.extend_from_slice(br#"
 Texture2D<float> ParticleSceneDepth : register(t1);
-cbuffer ParticleDepthParameters : register(b1) {float NearDistance; float InverseFadeDistance; float UseSubUV;};
-float4 ParticleDepthFadePS(float2 uv:TEXCOORD0,float4 tint:TEXCOORD1,float4 key:TEXCOORD2,float4 pixel:SV_Position):SV_Target0
+Texture2D<float4> ParticleMask : register(t2);
+Texture2D<float4> ParticleBackground : register(t3);
+cbuffer ParticleDepthParameters : register(b1) {
+    float NearDistance; float InverseFadeDistance; float UseSubUV; float EvaluateParticle;
+    float4 ParticleRect;
+    float4 ParticleCode[1024];
+};
+float2 NextParticleTile(float4 key)
+{
+    uint3 data=(uint3)round(key.xyz*255);
+    uint2 size=data.xy+uint2(data.z&15,data.z>>4)*256;
+    float2 stepSize=rcp(float2(size)+1);
+    return size.y>0 ? stepSize-float2(1,0) : float2(stepSize.x,0);
+}
+float4 ParticleSample(uint slot,float2 coord,float2 dx,float2 dy)
+{
+    if(slot==0) return InTexture.SampleGrad(InTextureSampler,coord,dx,dy);
+    return ParticleMask.SampleGrad(InTextureSampler,coord,dx,dy);
+}
+float3 ParticleChannel(float4 color,uint channel)
+{
+    if(channel==0)return color.rgb;
+    return color[min(channel-1,3u)].xxx;
+}
+float4 EvaluateParticleMaterial(float2 uv,float4 tint,float4 key,float4 pixel,uint face)
+{
+    float4 header=ParticleCode[0];
+    uint lengthCode=min((uint)header.x,32u);
+    uint4 outputs=(uint4)ParticleCode[1];
+    float4 parameters=ParticleCode[2+lengthCode+(face>>1)];
+    float3 values[33];
+    values[0]=0;
+    [loop] for(uint n=0;n<lengthCode;++n){
+        float4 op=ParticleCode[n+2];
+        uint kind=(uint)op.x;
+        uint3 args=(uint3)max(op.yzw,0);
+        float3 a=values[min(args.x+1,n)];
+        float3 b=values[min(args.y+1,n)];
+        float3 c=values[min(args.z+1,n)];
+        float3 value=op.yzw;
+        switch(kind){
+            case 3:value=float3(a[min(args.y,2u)],a[min(args.z,2u)],a[min(args.y,2u)]);break;
+            case 4:value=a+b;break;
+            case 5:value=a-b;break;
+            case 6:value=a*b;break;
+            case 7:value=a/select(abs(b)<1e-8,float3(1e-8,1e-8,1e-8),b);break;
+            case 8:value=abs(a);break;
+            case 9:value=saturate(a);break;
+            case 10:value=lerp(a,b,c);break;
+            case 11:
+            case 14:{
+                float2 dx=ddx(a.xy),dy=ddy(a.xy);
+                float4 texel=ParticleSample(args.z,a.xy,dx,dy);
+                if(header.z>0 && key.w>0 && ParticleCode[2+args.x].x==39)
+                    texel=lerp(texel,ParticleSample(args.z,a.xy+NextParticleTile(key),dx,dy),key.w);
+                if(kind==14){
+                    float2 xy=2*texel.xy-1;
+                    texel=float4(xy,sqrt(saturate(1-dot(xy,xy))),1);
+                }
+                value=ParticleChannel(texel,args.y);
+                break;
+            }
+            case 12:value=float3(uv*op.yz,0);break;
+            case 21:value=ceil(a);break;
+            case 22:value=floor(a);break;
+            case 23:value=frac(a);break;
+            case 24:value=round(a);break;
+            case 25:value=trunc(a);break;
+            case 27:value=clamp(a,b,c);break;
+            case 28:value=dot(a,b);break;
+            case 29:value=op.z>0?fmod(header.y,op.z):header.y;break;
+            case 32:value=a*rsqrt(max(dot(a,a),1e-20));break;
+            case 33:value=pow(max(a,0),b);break;
+            case 34:value=saturate((1-length(a.xy)/max(b.x,1e-5))/max(1-c.x,1e-5));break;
+            case 37:value=ParticleChannel(tint,args.x);break;
+            case 38:value=parameters[min(args.x,3u)];break;
+            case 39:value=float3(uv,0);break;
+        }
+        values[n+1]=value;
+    }
+    float4 result=float4(values[outputs.x],outputs.y==0?1:saturate(values[outputs.y].x));
+    if(outputs.w!=0){
+        float3 normal=values[outputs.z];
+        float2 slope=normal.xy*rsqrt(max(dot(normal,normal),1e-8));
+        float2 extent=ParticleRect.zw-ParticleRect.xy;
+        float2 displacement=slope*(values[outputs.w].x-1)*extent;
+        if(all(abs(displacement)<1))discard;
+        float2 shifted=pixel.xy+displacement*float2(1,-1)*(0.00046*header.w);
+        uint width,height;
+        ParticleBackground.GetDimensions(width,height);
+        float2 bounds=float2(width,height);
+        shifted=clamp(shifted,max(ParticleRect.xy,0)+0.5,min(ParticleRect.zw,bounds)-0.5);
+        if(ParticleSceneDepth.Load(int3(shifted,0))>pixel.z)discard;
+        float3 scene=ParticleBackground.SampleLevel(InTextureSampler,shifted/bounds,0).rgb;
+        result=float4(lerp(scene,result.rgb,result.a),1);
+    }
+    return result;
+}
+float4 ParticleDepthFadePS(float2 uv:TEXCOORD0,float4 tint:TEXCOORD1,float4 key:TEXCOORD2,float4 pixel:SV_Position,uint face:SV_PrimitiveID):SV_Target0
 {
     float4 result;
-    GammaMaskedMain(uv,tint,key,result);
-    if (UseSubUV>0 && key.w>0) {
-        uint3 packedFrame=(uint3)round(key.xyz*255);
-        uint2 dims=packedFrame.xy+uint2(packedFrame.z&15,packedFrame.z>>4)*256;
-        float2 tile=rcp(float2(dims)+1);
-        float wrapRow=dims.y>0 ? 1.0 : 0.0;
-        float2 next=uv+float2(tile.x-wrapRow,wrapRow*tile.y);
-        float4 adjacent;
-        GammaMaskedMain(next,tint,key,adjacent);
-        result=lerp(result,adjacent,key.w);
+    if(EvaluateParticle>0){
+        result=EvaluateParticleMaterial(uv,tint,key,pixel,face);
+    }else{
+        GammaMaskedMain(uv,tint,key,result);
+        if (UseSubUV>0 && key.w>0) {
+            float4 adjacent;
+            GammaMaskedMain(uv+NextParticleTile(key),tint,key,adjacent);
+            result=lerp(result,adjacent,key.w);
+        }
     }
     if (InverseFadeDistance==0) return result;
     float opaque=ParticleSceneDepth.Load(int3(pixel.xy,0));

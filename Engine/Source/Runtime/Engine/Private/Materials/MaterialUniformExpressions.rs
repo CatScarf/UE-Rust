@@ -45,6 +45,36 @@ impl FSourceTexture {
         })
     }
 
+    /// Preserve native source resolution while converting color to linear UNORM for particle SRVs.
+    pub(super) fn sprite_texture(self) -> Result<super::FMaterialTexture, String> {
+        let mut mips = Vec::new();
+        let mut pixels = self.pixels;
+        for texel in &mut pixels {
+            for channel in &mut texel[..3] {
+                *channel = (self.linear[*channel as usize] * 255.).round() as u8;
+            }
+        }
+        texture_compressor::FTextureCompressorModule::generate_mip_chain(
+            self.width,
+            self.height,
+            &pixels,
+            false,
+            |_, _, level| {
+                let mut bytes = Vec::with_capacity(level.len() * 4);
+                for &[b, g, r, a] in level {
+                    bytes.extend_from_slice(&[r, g, b, a]);
+                }
+                mips.push(bytes);
+            },
+        )
+        .map_err(|e| format!("Particle texture {}: {e}", self.package))?;
+        Ok(super::FMaterialTexture {
+            extent: [self.width as u32, self.height as u32],
+            srgb: false,
+            mips,
+        })
+    }
+
     /// Decode a source texel to linear RGB without applying gamma to opacity.
     fn texel(&self, x: usize, y: usize) -> [f32; 4] {
         let [b, g, r, a] = self.pixels[y * self.width + x];

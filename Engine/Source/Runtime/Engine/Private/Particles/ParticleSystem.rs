@@ -10,6 +10,10 @@ mod instances;
 mod mesh;
 #[path = "ParticleModules.rs"]
 mod modules;
+#[path = "ParticleModules_Orbit.rs"]
+mod orbit;
+#[path = "ParticleModules_Parameter.rs"]
+mod parameter;
 #[path = "ParticleSpriteEmitter.rs"]
 mod sprite;
 #[path = "ParticleSpriteEmitterInstance.rs"]

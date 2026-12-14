@@ -39,6 +39,8 @@ mod query;
 mod reflections;
 #[path = "D3D12LumenScreenProbeGather.rs"]
 mod screen_probe;
+#[path = "D3D12UniformBuffer.rs"]
+mod uniform_buffer;
 use screen_probe::FScreenProbeAtlas;
 #[path = "D3D12RenderTarget.rs"]
 mod render_target;

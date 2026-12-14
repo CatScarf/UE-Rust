@@ -336,8 +336,69 @@ pub enum ERHIMeshBlend {
     Additive,
 }
 
+pub struct FRHIParticleMaterial {
+    pub second: Option<std::sync::Arc<FRHIMeshTexture>>,
+    pub constants: Vec<[f32; 4]>,
+    pub refractive: bool,
+}
+
+impl FRHIParticleMaterial {
+    /// Check draw-relative parameter indexing and bound interpreter input sizes.
+    pub fn validate(&self, count: u32) -> Result<(), String> {
+        let [header, outputs, rest @ ..] = self.constants.as_slice() else {
+            return Err("Missing particle material header".into());
+        };
+        let instructions = header[0] as usize;
+        if !(1..=32).contains(&instructions)
+            || instructions as f32 != header[0]
+            || self.constants.len() > 1024
+            || !count.is_multiple_of(6)
+            || rest.len() != instructions + count as usize / 6
+        {
+            return Err(format!(
+                "Invalid particle layout: {} vectors, {count} indices",
+                self.constants.len()
+            ));
+        }
+        if self.constants.iter().flatten().any(|n| !n.is_finite())
+            || outputs
+                .iter()
+                .any(|&v| v < 0. || v > header[0] || v.fract() != 0.)
+            || self.refractive != (outputs[3] != 0.)
+        {
+            return Err("Invalid particle outputs or nonfinite constants".into());
+        }
+        for (slot, &[op, x, y, z]) in rest[..instructions].iter().enumerate() {
+            let valid = |value: f32, bound: usize| {
+                value >= 0. && value.fract() == 0. && value < bound as f32
+            };
+            let operand = |v| valid(v, slot);
+            let supported = match op as u8 {
+                0 | 12 | 29 | 39 => true,
+                3 => operand(x) && valid(y, 3) && valid(z, 3),
+                4..=7 | 28 | 33 => operand(x) && operand(y),
+                8 | 9 | 21..=25 | 32 => operand(x),
+                10 | 27 | 34 => operand(x) && operand(y) && operand(z),
+                11 | 14 => {
+                    operand(x) && valid(y, 5) && valid(z, 1 + usize::from(self.second.is_some()))
+                }
+                37 => valid(x, 5),
+                38 => valid(x, 4),
+                _ => false,
+            };
+            if op < 0. || op.fract() != 0. || !supported {
+                return Err(format!(
+                    "Invalid particle instruction {slot}: {op} {x} {y} {z}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A contiguous range of triangle indices and its optional base color texture.
 pub struct FRHIMeshSection {
+    pub particle: Option<FRHIParticleMaterial>,
     pub blend: ERHIMeshBlend,
     pub first: u32,
     pub count: u32,

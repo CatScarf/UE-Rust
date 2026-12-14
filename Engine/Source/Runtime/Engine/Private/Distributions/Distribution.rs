@@ -117,6 +117,14 @@ impl<const N: usize> FRawDistribution<N> {
             points: Vec::new(),
         }
     }
+    /// Preserve both endpoints when the source module supplies native defaults.
+    pub(super) fn uniform(min: [f32; N], max: [f32; N]) -> Self {
+        Self {
+            constant: min,
+            maximum: Some(max),
+            points: Vec::new(),
+        }
+    }
     /// Follow a raw distribution reference to the authored constant or interpolation curve.
     pub(super) fn read(
         source: &FParticlePackage<'_>,

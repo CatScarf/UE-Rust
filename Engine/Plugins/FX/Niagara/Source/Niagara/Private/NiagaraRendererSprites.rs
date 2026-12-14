@@ -7,6 +7,7 @@ use ue_engine::{FSceneView, material_compiler::FParticleSpriteMaterial};
 
 struct FSpriteResource {
     material: FParticleSpriteMaterial,
+    second: Option<Arc<FRHIMeshTexture>>,
     texture: Arc<FRHIMeshTexture>,
 }
 
@@ -21,17 +22,40 @@ impl FSpriteResource {
         let bytes = std::fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
         let package =
             FPackage::read(&bytes).map_err(|e| format!("Read sprite package {name}: {e}"))?;
-        let material =
+        let mut material =
             FParticleSpriteMaterial::read_mounted(&bytes, &package, &|path| mounts.resolve(path))
                 .map_err(|e| format!("Compile {name}: {e}"))?;
+        if let Some(pixel) = &mut material.pixel {
+            let mut images = std::mem::take(&mut pixel.textures)
+                .into_iter()
+                .map(|texture| {
+                    Arc::new(FRHIMeshTexture {
+                        extent: texture.extent,
+                        levels: texture.mips,
+                    })
+                });
+            let texture = images
+                .next()
+                .ok_or("Dynamic sprite requires a sampled texture")?;
+            let second = images.next();
+            return Ok(Self {
+                texture,
+                second,
+                material,
+            });
+        }
         let texture =
             Self::texture(&material, side).map_err(|e| format!("Bake sprite {name}: {e}"))?;
-        Ok(Self { material, texture })
+        Ok(Self {
+            material,
+            texture,
+            second: None,
+        })
     }
 
     /// Bind the authored blend mode without changing opaque depth writes.
     fn draw(&self) -> (Arc<FRHIMeshTexture>, ERHIMeshBlend) {
-        let blend = if self.material.sub_uv == Some(true) {
+        let blend = if self.material.pixel.is_some() || self.material.sub_uv == Some(true) {
             ERHIMeshBlend::SubUV {
                 fade: self.material.depth_fade,
                 translucent: self.material.translucent,
@@ -79,7 +103,7 @@ impl FNiagaraRendererSprites {
     ) -> Result<(Arc<FRHIMeshTexture>, ERHIMeshBlend), String> {
         let side = (extent.ceil().clamp(4., 2048.) as usize).next_power_of_two();
         if let Some(resource) = self.resources.get_mut(name) {
-            if side > resource.texture.extent[0] as usize {
+            if resource.material.pixel.is_none() && side > resource.texture.extent[0] as usize {
                 resource.texture = FSpriteResource::texture(&resource.material, side)
                     .map_err(|e| format!("Resize sprite {name}: {e}"))?;
             }
@@ -184,9 +208,13 @@ impl FNiagaraRendererSprites {
             let first_vertex = frame.vertices.len();
             let start = frame.indices.len();
             let mut extent = 0_f32;
+            let mut visible = Vec::new();
             for particle in batch {
                 let size = Self::quad(particle, view, frame)
                     .map_err(|e| format!("Expand particle {}: {e}", particle.id))?;
+                if size > 0. {
+                    visible.push(particle)
+                }
                 extent = extent.max(size);
             }
             if frame.indices.len() == start {
@@ -209,7 +237,45 @@ impl FNiagaraRendererSprites {
                     }
                 }
             }
+            let resource = self.resources.get(name).ok_or("Missing resident sprite")?;
+            if let Some(pixel) = &resource.material.pixel {
+                let mut first = u32::try_from(start).map_err(|e| format!("Particle range: {e}"))?;
+                for particles in visible.chunks(1024 - 2 - pixel.instructions.len()) {
+                    let count = particles.len() as u32 * 6;
+                    let mut constants =
+                        Vec::with_capacity(2 + pixel.instructions.len() + particles.len());
+                    constants.push([
+                        pixel.instructions.len() as f32,
+                        particles[0].game_time,
+                        f32::from(pixel.interpolate),
+                        view.focal,
+                    ]);
+                    constants.push(pixel.outputs);
+                    constants.extend_from_slice(&pixel.instructions);
+                    constants.extend(particles.iter().map(|p| p.dynamic));
+                    let shader = rhi::FRHIParticleMaterial {
+                        constants,
+                        second: resource.second.clone(),
+                        refractive: pixel.outputs[3] > 0.,
+                    };
+                    shader
+                        .validate(count)
+                        .map_err(|e| format!("Sprite draw {name}: {e}"))?;
+                    frame.sections.push(FRHIMeshSection {
+                        first,
+                        count,
+                        blend,
+                        texture: Some(texture.clone()),
+                        particle: Some(shader),
+                    });
+                    first = first
+                        .checked_add(count)
+                        .ok_or("Dynamic sprite index overflow")?;
+                }
+                continue;
+            }
             frame.sections.push(FRHIMeshSection {
+                particle: None,
                 first: u32::try_from(start).map_err(|e| format!("Sprite start: {e}"))?,
                 count: u32::try_from(frame.indices.len() - start)
                     .map_err(|e| format!("Sprite count: {e}"))?,

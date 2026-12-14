@@ -6,6 +6,9 @@ use ue_core::archive::FArchive;
 
 #[path = "../Private/Materials/MaterialExpressionParticleColor.rs"]
 mod particle;
+#[path = "../Private/Materials/MaterialExpressionDynamicParameter.rs"]
+mod particle_program;
+pub use particle_program::FParticleMaterialProgram;
 #[path = "../Private/Materials/HLSLMaterialTranslator.rs"]
 mod translator;
 pub use translator::FHLSLMaterialTranslator;
@@ -364,6 +367,7 @@ pub struct FMaterialCompiler<'a> {
     dynamic: bool,
     particle: bool,
     sprite_uv: bool,
+    sprite_pixel: bool,
     sub_uv_blend: Option<bool>,
     spatial: bool,
     custom: &'a [f32],
@@ -386,6 +390,7 @@ impl<'a> FMaterialCompiler<'a> {
             dynamic: false,
             particle: false,
             sprite_uv: false,
+            sprite_pixel: false,
             sub_uv_blend: None,
             spatial: false,
             custom: &[],
@@ -1250,6 +1255,7 @@ impl<'a> FMaterialCompiler<'a> {
                     | "FontSampleParameter"
                     | "FontSample"
                     | "ParticleColor"
+                    | "DynamicParameter"
                     | "VertexColor"
                     | "VectorParameter"
             )
@@ -1808,6 +1814,12 @@ impl<'a> FMaterialCompiler<'a> {
                 }
                 self.push(10, operands)
             }
+            "ParticleColor" if self.sprite_pixel && output <= 4 => {
+                self.push(37, [output as f32, 0., 0.])
+            }
+            "DynamicParameter" if self.sprite_pixel && output < 4 => {
+                self.push(38, [output as f32, 0., 0.])
+            }
             "ParticleColor" if self.particle && output <= 4 => self
                 .particle_channel(output)
                 .map_err(|e| format!("Particle color: {e}")),
@@ -1893,7 +1905,10 @@ impl<'a> FMaterialCompiler<'a> {
                     .transpose()
                     .map_err(|e| format!("Decode texture UV: {e}"))?
                     .filter(|p| p.expression != 0);
-                let uv = if let Some(link) = linked {
+                let uv = if self.sprite_pixel && kind == "ParticleSubUV" {
+                    self.push(39, [0.; 3])
+                        .map_err(|e| format!("SubUV coordinates: {e}"))?
+                } else if let Some(link) = linked {
                     self.emit(scope, link, depth)
                         .map_err(|e| format!("Compile texture UV: {e}"))?
                 } else {

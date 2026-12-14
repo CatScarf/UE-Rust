@@ -14,6 +14,7 @@ pub struct FSpriteParticle {
     pub rotation: f32,
     pub atlas: [u16; 2],
     pub sub_image: f32,
+    pub dynamic: [f32; 4],
     pub light: Option<FParticleLight>,
 }
 
@@ -33,6 +34,8 @@ struct FSpawn {
     velocity: [f32; 3],
     size: [f32; 3],
     spin: f32,
+    orbit: Vec<super::orbit::FOrbitChainModuleInstancePayload>,
+    dynamic: [f32; 4],
     rotation: f32,
 }
 
@@ -64,13 +67,38 @@ struct FStep {
 
 impl FSpawn {
     /// Evaluate a world-space particle or follow the current local emitter origin.
-    fn evaluate(&self, e: &FSpriteEmitter, step: &FStep) -> FSpriteParticle {
+    fn evaluate(
+        &mut self,
+        e: &FSpriteEmitter,
+        step: &FStep,
+        random: &mut impl FnMut() -> f32,
+    ) -> FSpriteParticle {
         let age = (step.end - self.time) as f32;
         let t = (age / self.lifetime).clamp(0., 1.);
         let mut position = std::array::from_fn(|i| {
             self.origin[i] + age * (self.velocity[i] + 0.5 * e.acceleration[i] * age)
         });
         let mut velocity = std::array::from_fn(|i| self.velocity[i] + age * e.acceleration[i]);
+        let phase = (step.end % f64::from(e.duration)) as f32;
+        let delta = (step.end - step.start.max(self.time)) as f32;
+        if let Some(module) = &e.dynamic
+            && delta > 0.
+        {
+            module.evaluate(&mut self.dynamic, velocity, phase, Some(t), random);
+        }
+        if !self.orbit.is_empty() {
+            let offset = super::orbit::FOrbitChainModuleInstancePayload::advance(
+                &e.orbit,
+                &mut self.orbit,
+                phase,
+                t,
+                delta,
+                random,
+            );
+            for (v, d) in position.iter_mut().zip(offset) {
+                *v += d
+            }
+        }
         if e.local {
             position = step
                 .transform
@@ -114,6 +142,7 @@ impl FSpawn {
         });
         FSpriteParticle {
             id: self.id,
+            dynamic: self.dynamic,
             age,
             lifetime: self.lifetime,
             position,
@@ -133,16 +162,19 @@ impl FSpawn {
 }
 
 impl FEmitterInstance {
+    /// Advance the emitter's deterministic stream for distribution evaluation.
+    fn random(seed: &mut u32) -> f32 {
+        *seed = seed.wrapping_mul(196314165).wrapping_add(907633515);
+        f32::from_bits(0x3f800000 | (*seed & 0x007fffff)) - 1.
+    }
+
     /// Sample each distribution once at birth, interpolating the parent between simulation steps.
     fn spawn(&mut self, e: &FSpriteEmitter, step: &FStep, time: f64) -> Result<(), String> {
         if self.live.len() >= 65536 {
             return Err("Sprite capacity exceeded".into());
         }
         let phase = (time % f64::from(e.duration)) as f32;
-        let mut random = || {
-            self.seed = self.seed.wrapping_mul(196314165).wrapping_add(907633515);
-            f32::from_bits(0x3f800000 | (self.seed & 0x007fffff)) - 1.
-        };
+        let mut random = || Self::random(&mut self.seed);
         let [lifetime] = e.lifetime.spawn(phase, &mut random);
         if lifetime <= 0. {
             return Err(format!("Invalid particle lifetime {lifetime}"));
@@ -198,7 +230,18 @@ impl FEmitterInstance {
             }
         }
         self.serial = self.serial.wrapping_add(1);
+        let orbit = e
+            .orbit
+            .iter()
+            .map(|module| module.spawn(phase, &mut random))
+            .collect();
+        let mut dynamic = [0.; 4];
+        if let Some(module) = &e.dynamic {
+            module.evaluate(&mut dynamic, velocity, phase, None, &mut random)
+        }
         self.live.push(FSpawn {
+            orbit,
+            dynamic,
             id: self.serial,
             time,
             lifetime,
@@ -266,7 +309,12 @@ impl FEmitterInstance {
         self.live
             .retain(|p| step.end - p.time < f64::from(p.lifetime));
         out.clear();
-        out.extend(self.live.iter().map(|p| p.evaluate(e, step)));
+        let mut random = || Self::random(&mut self.seed);
+        out.extend(
+            self.live
+                .iter_mut()
+                .map(|p| p.evaluate(e, step, &mut random)),
+        );
         Ok(())
     }
 }

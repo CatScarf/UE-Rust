@@ -683,7 +683,7 @@ impl FD3D12DynamicRHI {
         if clear.is_none()
             && let Some(mesh) = &self.mesh_preview
         {
-            mesh.draw(&list, &self.rtv)
+            mesh.draw(&list, &self.rtv, &target)
         }
         stamp();
         let mut state = D3D12_RESOURCE_STATE_RENDER_TARGET;

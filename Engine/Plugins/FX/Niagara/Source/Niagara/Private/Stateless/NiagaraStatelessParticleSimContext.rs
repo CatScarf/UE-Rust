@@ -14,6 +14,8 @@ pub struct FParticle {
     pub velocity_aligned: bool,
     pub atlas: [u16; 2],
     pub sub_image: f32,
+    pub dynamic: [f32; 4],
+    pub game_time: f32,
 }
 
 pub(crate) struct FRandom {
@@ -130,6 +132,8 @@ impl UNiagaraStatelessEmitter {
             velocity_aligned: self.velocity_aligned,
             atlas: [1; 2],
             sub_image: 0.,
+            dynamic: [0.; 4],
+            game_time: age,
             rotation: self.spin.sample(r.sample(self.initialize, 4))[0],
         })
     }

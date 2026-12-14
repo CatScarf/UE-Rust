@@ -114,6 +114,7 @@ impl FNiagaraRendererSprites {
                 .resource(content, material, extent)
                 .map_err(|e| format!("Ribbon material {material}: {e}"))?;
             frame.sections.push(FRHIMeshSection {
+                particle: None,
                 first: u32::try_from(start).map_err(|e| format!("Ribbon offset: {e}"))?,
                 count: u32::try_from(frame.indices.len() - start)
                     .map_err(|e| format!("Ribbon indices: {e}"))?,

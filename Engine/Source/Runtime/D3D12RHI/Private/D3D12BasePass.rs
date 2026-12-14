@@ -1,11 +1,9 @@
 use super::render_target::FSceneTextures;
 use super::simple::FSimpleElementBuffers;
-#[path = "D3D12UniformBuffer.rs"]
-mod uniform_buffer;
+use super::uniform_buffer::FD3D12UniformBuffer;
 use super::vertex_buffer::{FGeometryUpload, FVertexStream};
 use super::*;
 use rhi::{EGBufferChannel, FRHIBasePass};
-use uniform_buffer::FD3D12UniformBuffer;
 
 use std::sync::{Arc, Weak};
 

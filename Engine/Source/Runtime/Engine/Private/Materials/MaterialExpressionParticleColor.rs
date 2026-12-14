@@ -27,6 +27,7 @@ struct Node {
 }
 
 pub struct FParticleSpriteMaterial {
+    pub pixel: Option<super::FParticleMaterialProgram>,
     uniform: Vec<super::FMaterialVertexColors>,
     pub translucent: bool,
     pub sub_uv: Option<bool>,
@@ -130,10 +131,29 @@ impl FParticleSpriteMaterial {
             sub_uv: None,
             depth_fade: None,
             uniform: Vec::new(),
+            pixel: None,
             program: Vec::new(),
             emissive: 0,
             opacity: 0,
         };
+        if !lit
+            && package
+                .exports
+                .iter()
+                .any(|e| package.object(e.class) == Ok("MaterialExpressionDynamicParameter"))
+        {
+            let scope = super::Scope {
+                bytes,
+                package,
+                args: Default::default(),
+            };
+            let program = super::FParticleMaterialProgram::compile(&scope, &fields, resolve)
+                .map_err(|e| format!("Dynamic sprite: {e}"))?;
+            material.sub_uv = Some(program.interpolate);
+            material.depth_fade = program.fade;
+            material.pixel = Some(program);
+            return Ok(material);
+        }
         let mut root = |name: &str, factor: Factor| -> Result<usize, String> {
             let tag = FMaterialCompiler::field(&fields, name)
                 .map_err(|e| format!("Sprite field {name}: {e}"))?;
@@ -412,6 +432,9 @@ impl FParticleSpriteMaterial {
 
     /// Build the resident texture pyramid for the projected sprite footprint.
     pub fn bake(&self, side: usize) -> Result<FMaterialTexture, String> {
+        if self.pixel.is_some() {
+            return Err("Particle parameters require pixel evaluation".into());
+        }
         if !side.is_power_of_two() || side > 2048 {
             return Err(format!("Invalid sprite extent {side}"));
         }

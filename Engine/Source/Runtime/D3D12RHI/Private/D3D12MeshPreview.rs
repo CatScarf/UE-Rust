@@ -7,6 +7,7 @@ struct FPreviewDepth {
     resource: ID3D12Resource,
     readonly: D3D12_CPU_DESCRIPTOR_HANDLE,
     tables: Vec<FParticleTable>,
+    scene: Option<ID3D12Resource>,
     dsv: ID3D12DescriptorHeap,
 }
 
@@ -47,6 +48,7 @@ impl FPreviewDepth {
             resource: depth,
             readonly,
             tables: Vec::new(),
+            scene: None,
             dsv,
         })
     }
@@ -54,16 +56,21 @@ impl FPreviewDepth {
 
 struct FParticleTable {
     image: std::sync::Weak<preview::FResidentImage>,
+    second: std::sync::Weak<preview::FResidentImage>,
     heap: ID3D12DescriptorHeap,
 }
 
 impl FPreviewDepth {
     /// Cache paired descriptors for the lifetime of the texture and this depth allocation.
-    fn table(&self, image: &Arc<preview::FResidentImage>) -> Option<&ID3D12DescriptorHeap> {
+    fn table(
+        &self,
+        image: &Arc<preview::FResidentImage>,
+        second: &Arc<preview::FResidentImage>,
+    ) -> Option<&ID3D12DescriptorHeap> {
         let source = Arc::downgrade(image);
         self.tables
             .iter()
-            .find(|row| row.image.ptr_eq(&source))
+            .find(|row| row.image.ptr_eq(&source) && row.second.ptr_eq(&Arc::downgrade(second)))
             .map(|row| &row.heap)
     }
 
@@ -72,13 +79,14 @@ impl FPreviewDepth {
         &mut self,
         device: &ID3D12Device,
         image: &Arc<preview::FResidentImage>,
+        second: &Arc<preview::FResidentImage>,
     ) -> Result<(), String> {
-        if self.table(image).is_some() {
+        if self.table(image, second).is_some() {
             return Ok(());
         }
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: 2,
+            NumDescriptors: 4,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 0,
         };
@@ -103,10 +111,20 @@ impl FPreviewDepth {
             device.CreateShaderResourceView(&image.texture.resource, None, h);
             h.ptr += device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
             device.CreateShaderResourceView(&self.resource, Some(&view), h);
+            let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
+            h.ptr += stride;
+            device.CreateShaderResourceView(&second.texture.resource, None, h);
+            h.ptr += stride;
+            device.CreateShaderResourceView(
+                self.scene.as_ref().unwrap_or(&image.texture.resource),
+                None,
+                h,
+            );
             heap
         };
         self.tables.push(FParticleTable {
             image: Arc::downgrade(image),
+            second: Arc::downgrade(second),
             heap,
         });
         Ok(())
@@ -205,6 +223,8 @@ pub(super) struct FMeshPreview {
     frame: Option<FRHIMeshPreview>,
     scratch: Vec<u8>,
     textures: Vec<Option<Arc<preview::FResidentImage>>>,
+    auxiliaries: Vec<Option<Arc<preview::FResidentImage>>>,
+    uniforms: Vec<Option<uniform_buffer::FD3D12UniformBuffer>>,
     resident: Vec<FResidentSection>,
 }
 
@@ -287,6 +307,8 @@ impl FMeshPreview {
             frame: None,
             scratch: Vec::new(),
             textures: Vec::new(),
+            auxiliaries: Vec::new(),
+            uniforms: Vec::new(),
             resident: Vec::new(),
         })
     }
@@ -316,12 +338,18 @@ impl FMeshPreview {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         frame: &FRHIMeshPreview,
+        auxiliary: bool,
     ) -> Result<Vec<Option<Arc<preview::FResidentImage>>>, String> {
         self.resident
             .retain(|entry| entry.source.strong_count() != 0);
         let mut result = Vec::with_capacity(frame.sections.len());
         for (i, section) in frame.sections.iter().enumerate() {
-            let Some(texture) = &section.texture else {
+            let selected = if auxiliary {
+                section.particle.as_ref().and_then(|p| p.second.as_ref())
+            } else {
+                section.texture.as_ref()
+            };
+            let Some(texture) = selected else {
                 result.push(None);
                 continue;
             };
@@ -356,6 +384,8 @@ impl FMeshPreview {
         let Some(frame) = request else {
             self.frame = None;
             self.textures.clear();
+            self.auxiliaries.clear();
+            self.uniforms.clear();
             self.resident
                 .retain(|entry| entry.source.strong_count() != 0);
             self.mesh = None;
@@ -412,10 +442,41 @@ impl FMeshPreview {
             None
         } else {
             Some(
-                self.upload_sections(rhi, &frame)
+                self.upload_sections(rhi, &frame, false)
                     .map_err(|e| format!("Mesh materials: {e}"))?,
             )
         };
+        self.auxiliaries = self
+            .upload_sections(rhi, &frame, true)
+            .map_err(|e| format!("Sprite mask resources: {e}"))?;
+        self.uniforms.clear();
+        for section in frame.sections.iter() {
+            let (distance, atlas) = match section.blend {
+                ERHIMeshBlend::DepthFade { distance, .. } => (Some(distance), false),
+                ERHIMeshBlend::SubUV { fade, .. } => (fade, true),
+                _ => {
+                    self.uniforms.push(None);
+                    continue;
+                }
+            };
+            let mut vectors = vec![[
+                frame.transform[3][2],
+                distance.map_or(0., f32::recip),
+                f32::from(atlas),
+                f32::from(section.particle.is_some()),
+            ]];
+            if let Some(pixel) = &section.particle {
+                pixel
+                    .validate(section.count)
+                    .map_err(|e| format!("Particle program: {e}"))?;
+                vectors.push(frame.rect.map(|v| v as f32));
+                vectors.extend_from_slice(&pixel.constants);
+            }
+            self.uniforms.push(
+                uniform_buffer::FD3D12UniformBuffer::material(rhi, &vectors)
+                    .map_err(|e| format!("Particle uniforms: {e}"))?,
+            );
+        }
         if let Some(depth) = &frame.scene_depth {
             if depth
                 .transform
@@ -466,15 +527,40 @@ impl FMeshPreview {
                 Some(FPreviewDepth::new(device, size).map_err(|e| format!("Resize preview: {e}"))?);
         }
         if let (Some(frame), Some(depth)) = (&self.frame, &mut self.depth) {
-            depth.tables.retain(|row| row.image.strong_count() != 0);
-            for (section, texture) in frame.sections.iter().zip(&self.textures) {
+            if frame
+                .sections
+                .iter()
+                .any(|s| s.particle.as_ref().is_some_and(|p| p.refractive))
+                && depth.scene.is_none()
+            {
+                let target = Presentation::offscreen(device, size)
+                    .map_err(|e| format!("Allocate refraction color: {e}"))?;
+                depth.scene = Some(
+                    target
+                        .current()
+                        .map_err(|e| format!("Bind scene copy: {e}"))?,
+                );
+                depth.tables.clear();
+            }
+            depth
+                .tables
+                .retain(|row| row.image.strong_count() != 0 && row.second.strong_count() != 0);
+            for ((section, texture), (second, uniform)) in frame
+                .sections
+                .iter()
+                .zip(&self.textures)
+                .zip(self.auxiliaries.iter().zip(&self.uniforms))
+            {
                 if matches!(
                     section.blend,
                     ERHIMeshBlend::DepthFade { .. } | ERHIMeshBlend::SubUV { .. }
                 ) {
                     let image = texture.as_ref().ok_or("No soft particle material")?;
+                    if uniform.is_none() {
+                        return Err("Unbound particle parameters".into());
+                    }
                     depth
-                        .bind(device, image)
+                        .bind(device, image, second.as_ref().unwrap_or(image))
                         .map_err(|e| format!("Depth fade texture: {e}"))?;
                 }
             }
@@ -483,7 +569,12 @@ impl FMeshPreview {
     }
 
     /// Restrict the mesh pass to the visible pieces of the editor viewport.
-    pub(super) fn draw(&self, list: &ID3D12GraphicsCommandList, heap: &ID3D12DescriptorHeap) {
+    pub(super) fn draw(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        heap: &ID3D12DescriptorHeap,
+        target: &ID3D12Resource,
+    ) {
         let (Some(frame), Some(mesh), Some(depth), Some((_, srv))) =
             (&self.frame, &self.mesh, &self.depth, &self.white)
         else {
@@ -502,6 +593,39 @@ impl FMeshPreview {
         #[allow(unsafe_code)]
         // SAFETY: The window RTV, matching depth texture and all bound streams survive submission.
         unsafe {
+            let capture = depth.scene.as_ref().filter(|_| {
+                frame
+                    .sections
+                    .iter()
+                    .any(|s| s.particle.as_ref().is_some_and(|p| p.refractive))
+            });
+            if let Some(scene) = capture {
+                FD3D12DynamicRHI::transition(
+                    list,
+                    target,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                );
+                FD3D12DynamicRHI::transition(
+                    list,
+                    scene,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                );
+                list.CopyResource(scene, target);
+                FD3D12DynamicRHI::transition(
+                    list,
+                    scene,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                );
+                FD3D12DynamicRHI::transition(
+                    list,
+                    target,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                );
+            }
             let rtv = heap.GetCPUDescriptorHandleForHeapStart();
             let dsv = depth.dsv.GetCPUDescriptorHandleForHeapStart();
             list.OMSetRenderTargets(1, Some(&rtv), false, Some(&dsv));
@@ -554,7 +678,12 @@ impl FMeshPreview {
                     continue;
                 }
                 let mut sampling = false;
-                for (section, texture) in frame.sections.iter().zip(&self.textures) {
+                for ((section, texture), (second, uniform)) in frame
+                    .sections
+                    .iter()
+                    .zip(&self.textures)
+                    .zip(self.auxiliaries.iter().zip(&self.uniforms))
+                {
                     let soft = matches!(
                         section.blend,
                         ERHIMeshBlend::DepthFade { .. } | ERHIMeshBlend::SubUV { .. }
@@ -581,7 +710,9 @@ impl FMeshPreview {
                         sampling = soft;
                     }
                     let heap = if soft {
-                        let Some(table) = texture.as_ref().and_then(|image| depth.table(image))
+                        let Some(table) = texture
+                            .as_ref()
+                            .and_then(|image| depth.table(image, second.as_ref().unwrap_or(image)))
                         else {
                             debug_assert!(false, "Missing prepared particle SRVs");
                             continue;
@@ -595,24 +726,15 @@ impl FMeshPreview {
                         1,
                         heap.GetGPUDescriptorHandleForHeapStart(),
                     );
-                    let particle_state = |fade: Option<f32>, atlas: bool, translucent: bool| {
-                        let params = [
-                            frame.transform[3][2],
-                            fade.map_or(0., f32::recip),
-                            f32::from(atlas),
-                        ];
-                        list.SetGraphicsRoot32BitConstants(3, 3, params.as_ptr().cast(), 0);
-                        self.fade
-                            .as_ref()
-                            .map(|states| (&states[usize::from(translucent)], 0., 0.))
-                    };
                     let state = match section.blend {
-                        ERHIMeshBlend::DepthFade {
-                            translucent,
-                            distance,
-                        } => particle_state(Some(distance), false, translucent),
-                        ERHIMeshBlend::SubUV { translucent, fade } => {
-                            particle_state(fade, true, translucent)
+                        ERHIMeshBlend::DepthFade { translucent, .. }
+                        | ERHIMeshBlend::SubUV { translucent, .. } => {
+                            if let Some(uniform) = uniform {
+                                uniform.bind(list)
+                            }
+                            self.fade
+                                .as_ref()
+                                .map(|states| (&states[usize::from(translucent)], 0., 0.))
                         }
                         ERHIMeshBlend::Opaque => None,
                         ERHIMeshBlend::Masked(clip) => {
@@ -643,6 +765,14 @@ impl FMeshPreview {
                     list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 0);
                     list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 16);
                 }
+            }
+            if let Some(scene) = capture {
+                FD3D12DynamicRHI::transition(
+                    list,
+                    scene,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                )
             }
         }
     }

@@ -36,13 +36,13 @@ impl FSimpleElementBuffers {
         wrap: bool,
         count: u32,
     ) -> Result<ID3D12RootSignature, String> {
-        Self::element_signature(device, pixel_constants, wrap, count, false)
+        Self::element_signature(device, pixel_constants, wrap, count)
             .map_err(|e| format!("Texture table: {e}"))
     }
 
     /// Expose material texture, scene depth and per-section fade and atlas parameters.
     pub(super) fn particle_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
-        Self::element_signature(device, true, true, 2, true)
+        Self::texture_signature(device, true, true, 4)
             .map_err(|e| format!("Particle signature: {e}"))
     }
 
@@ -52,14 +52,13 @@ impl FSimpleElementBuffers {
         pixel_constants: bool,
         wrap: bool,
         count: u32,
-        fade: bool,
     ) -> Result<ID3D12RootSignature, String> {
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
             NumDescriptors: count,
             ..Default::default()
         };
-        let mut params = [
+        let params = [
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
@@ -101,19 +100,6 @@ impl FSimpleElementBuffers {
                 },
             },
         ];
-        if fade {
-            params[3] = D3D12_ROOT_PARAMETER {
-                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
-                Anonymous: D3D12_ROOT_PARAMETER_0 {
-                    Constants: D3D12_ROOT_CONSTANTS {
-                        ShaderRegister: 1,
-                        RegisterSpace: 0,
-                        Num32BitValues: 3,
-                    },
-                },
-            };
-        }
         let address = if wrap {
             D3D12_TEXTURE_ADDRESS_MODE_WRAP
         } else {

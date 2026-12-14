@@ -133,6 +133,7 @@ impl FNiagaraRendererMeshes {
                 }
             }
             sections.push(FRHIMeshSection {
+                particle: None,
                 first,
                 count: count as u32,
                 texture: Some(mesh.texture.clone()),

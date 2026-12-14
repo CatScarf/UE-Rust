@@ -11,6 +11,7 @@ pub struct FNiagaraWorldManager {
     systems: BTreeMap<String, Arc<UNiagaraSystem>>,
     instances: Vec<(u32, FNiagaraSystemInstance)>,
     next_seed: u32,
+    game_time: f64,
     parents: BTreeMap<u32, (i32, FTransform)>,
     pub ribbons: niagara::FRibbonBatches,
     pub sprites: BTreeMap<String, Vec<niagara::FParticle>>,
@@ -149,6 +150,8 @@ impl FNiagaraWorldManager {
                     velocity_aligned: batch.velocity_aligned,
                     atlas: p.atlas,
                     sub_image: p.sub_image,
+                    dynamic: p.dynamic,
+                    game_time: self.game_time as f32,
                 }));
             }
         }
@@ -157,6 +160,7 @@ impl FNiagaraWorldManager {
 
     /// Publish shared renderer streams only after simulation and event delivery.
     fn collect(&mut self, delta: f64) -> Result<(), String> {
+        self.game_time += delta;
         self.ribbons.values_mut().for_each(Vec::clear);
         for batch in self.sprites.values_mut() {
             batch.clear()

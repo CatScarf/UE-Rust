@@ -40,6 +40,7 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
         .map(|(i, value)| {
             let pixel = [value, value, value, 255];
             rhi::FRHIMeshSection {
+                particle: None,
                 blend: rhi::ERHIMeshBlend::Opaque,
                 first: [0, 3, 6][i],
                 count: if i == 2 { 6 } else { 3 },
@@ -71,6 +72,7 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
                 sections[..2]
                     .iter()
                     .map(|s| rhi::FRHIMeshSection {
+                        particle: None,
                         blend: s.blend,
                         first: s.first,
                         count: s.count,
@@ -177,7 +179,7 @@ fn particle_depth(
             0, 0, 0, 255, 64, 64, 64, 255, 192, 192, 192, 255, 255, 255, 255, 255,
         ]],
     });
-    for (depth, translucent, image) in [
+    for (pass, (depth, translucent, image)) in [
         (3., false, None),
         (4., false, None),
         (5., false, None),
@@ -187,7 +189,13 @@ fn particle_depth(
         (6., true, Some(1.5)),
         (6., true, Some(3.)),
         (5., true, Some(1.5)),
-    ] {
+        (6., true, Some(1.5)),
+        (6., true, Some(1.5)),
+        (6., true, Some(1.5)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut vertices = quad(4.);
         if let Some(index) = image {
             let data = FSimpleElementVertex::sub_uv([2, 2], index)
@@ -198,7 +206,38 @@ fn particle_depth(
                 v.uv = [cell % 2, cell / 2].map(|n| (n as f32 + 0.5) * 0.5);
             }
         }
+        let particle = match pass {
+            9 | 10 => Some(rhi::FRHIParticleMaterial {
+                second: Some(texture.clone()),
+                refractive: false,
+                constants: vec![
+                    [6., 0., 1., 1.],
+                    [6., 0., 0., 0.],
+                    [39., 0., 0., 0.],
+                    [11., 0., 0., 0.],
+                    [11., 0., 1., 1.],
+                    [38., 0., 0., 0.],
+                    [6., 1., 2., 0.],
+                    [6., 4., 3., 0.],
+                    [if pass == 9 { 0.5 } else { 0.75 }, 0., 0., 0.],
+                ],
+            }),
+            11 => Some(rhi::FRHIParticleMaterial {
+                second: None,
+                refractive: true,
+                constants: vec![
+                    [3., 0., 0., 300.],
+                    [0., 1., 2., 3.],
+                    [0.; 4],
+                    [0., 1., 0., 0.],
+                    [38., 0., 0., 0.],
+                    [2., 0., 0., 0.],
+                ],
+            }),
+            _ => None,
+        };
         let section = rhi::FRHIMeshSection {
+            particle,
             first: 0,
             count: 6,
             texture: Some(if image.is_some() {
@@ -236,6 +275,9 @@ fn particle_depth(
         };
         let mut list = FSlateWindowElementList::new(32, 24);
         list.fill(list.bounds, 0x202020);
+        if pass == 11 {
+            list.fill(Rect::new(18, 0, 32, 24), 0xb0b0b0);
+        }
         slate
             .stage_mesh(&list, renderer.backend.as_mut(), Some(request))
             .map_err(|e| format!("Stage particles: {e}"))?;
@@ -258,7 +300,7 @@ fn particle_depth(
     eprintln!("Particle fade samples {samples:?}");
     if samples
         .iter()
-        .zip([32, 32, 160, 255, 144, 32, 128, 255, 80])
+        .zip([32, 32, 160, 255, 144, 32, 128, 255, 80, 64, 96, 176])
         .any(|(a, b)| a.abs_diff(b) > 1)
     {
         return Err(format!("Depth fade response {samples:?}"));

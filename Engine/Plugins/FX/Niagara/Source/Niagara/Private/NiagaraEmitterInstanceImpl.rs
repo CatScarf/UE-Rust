@@ -184,6 +184,8 @@ impl FNiagaraSpriteBurst {
             velocity_aligned: false,
             atlas: [1; 2],
             sub_image: 0.,
+            dynamic: [0.; 4],
+            game_time: age,
         })
     }
 }

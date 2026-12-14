@@ -30,6 +30,8 @@ pub(super) struct FSpriteEmitter {
     pub atlas: [u16; 2],
     pub interpolate: bool,
     pub sub_image: Option<Scalar>,
+    pub orbit: Vec<super::orbit::UParticleModuleOrbit>,
+    pub dynamic: Option<super::parameter::UParticleModuleParameterDynamic>,
     pub acceleration: [f32; 3],
     pub inherit: Vector,
     pub speed_size: Option<([f32; 2], [f32; 2])>,
@@ -48,14 +50,14 @@ pub(super) struct FSphereSpawn {
 }
 
 /// Read an optional flag using its native module default.
-fn flag(tags: &[Tag<'_>], key: &str, default: bool) -> bool {
+pub(super) fn flag(tags: &[Tag<'_>], key: &str, default: bool) -> bool {
     tags.iter()
         .find(|t| t.name == key)
         .map_or(default, |t| t.flags & 16 != 0)
 }
 
 /// Resolve a module distribution while retaining defaults for nonserialized properties.
-fn input<const N: usize>(
+pub(super) fn input<const N: usize>(
     source: &FParticlePackage,
     tags: &[Tag<'_>],
     key: &str,
@@ -145,6 +147,8 @@ impl FSpriteEmitter {
             atlas: [1; 2],
             interpolate: false,
             sub_image: None,
+            orbit: Vec::new(),
+            dynamic: None,
             acceleration: [0.; 3],
             inherit: Vector::constant([0.; 3]),
             sphere: None,
@@ -283,6 +287,16 @@ impl FSpriteEmitter {
             "ParticleModuleAccelerationConstant" => {
                 self.acceleration =
                     vector(tags, "Acceleration").map_err(|e| format!("Acceleration: {e}"))?
+            }
+            "ParticleModuleOrbit" => self.orbit.push(
+                super::orbit::UParticleModuleOrbit::read(source, tags)
+                    .map_err(|e| format!("Orbit: {e}"))?,
+            ),
+            "ParticleModuleParameterDynamic" => {
+                self.dynamic = Some(
+                    super::parameter::UParticleModuleParameterDynamic::read(source, tags)
+                        .map_err(|e| format!("Dynamic parameter: {e}"))?,
+                )
             }
             "ParticleModuleSubUV" => {
                 self.sub_image = Some(

@@ -130,6 +130,7 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
             }
         }
     }
+    ignite(world, &mut runtime).map_err(|e| format!("Wood sphere: {e}"))?;
     steam(content, world, &runtime).map_err(|e| format!("Steam emitter: {e}"))?;
     moving_light(world).map_err(|e| format!("Moving volume light: {e}"))?;
     runtime
@@ -147,6 +148,45 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
     eprintln!(
         "Communication 8 button cycles, 4 battery contacts, 6 pulsing lights, both material slots restored"
     );
+    Ok(())
+}
+
+/// Deliver interface damage and track spawn-only material parameters over successive frames.
+fn ignite(
+    world: &mut UWorld,
+    runtime: &mut ue_engine::blueprint_generated_class::FLevelScriptRuntime<'_>,
+) -> Result<(), String> {
+    use core_uobject::frame::Value;
+    runtime
+        .process_event(
+            76,
+            "Elemental damage",
+            &[Value::Double(1.), Value::Double(0.)],
+        )
+        .map_err(|e| format!("Ignition: {e}"))?;
+    let mut live = std::collections::BTreeMap::new();
+    let mut reused = 0;
+    for i in 0..12 {
+        runtime
+            .tick_world(world, 0.05)
+            .map_err(|e| format!("Fire tick {i}: {e}"))?;
+        for particle in runtime
+            .sprite_batches()
+            .flat_map(|batch| &batch.particles)
+            .filter(|p| p.atlas == [6, 6])
+        {
+            if let Some(old) = live.insert(particle.id, particle.dynamic) {
+                if old[..2] != particle.dynamic[..2] {
+                    return Err("Flame parameters changed after spawn".into());
+                }
+                reused += 1;
+            }
+        }
+    }
+    if reused == 0 || live.values().all(|v| v[1] == 0.) {
+        return Err(format!("No sustained flames: {live:?}"));
+    }
+    eprintln!("Communication flames={} retained={reused}", live.len());
     Ok(())
 }
 
@@ -191,15 +231,29 @@ fn steam(
     effects
         .tick_level(content, level, 0.)
         .map_err(|e| format!("Publish steam: {e}"))?;
-    let particle = effects
+    let steam = effects
         .sprites
         .values()
         .flatten()
         .find(|p| p.atlas == [8, 8] && p.sub_image.fract() > 0. && p.color[3] > 0.)
         .ok_or("No interpolated steam sprite")?;
+    let particle = effects
+        .sprites
+        .values()
+        .flatten()
+        .find(|p| p.atlas == [6, 6] && p.color[3] > 0.)
+        .ok_or("No burning sprites")?;
     let mut view =
         ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 640, 360), 0., 0.3, 1.);
-    view.origin = std::array::from_fn(|i| particle.position[i] - view.forward[i] * 500.);
+    let distance = particle
+        .position
+        .iter()
+        .zip(steam.position)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    view.origin =
+        std::array::from_fn(|i| particle.position[i] - view.forward[i] * distance.max(500.));
     let mut frame = rhi::FRHIMeshBatch::default();
     let mut volume = renderer::FTranslucencyLightingVolume::new(world, &view)
         .map_err(|e| format!("Steam lighting: {e}"))?;
@@ -227,14 +281,86 @@ fn steam(
     {
         return Err("Missing soft SubUV draw".into());
     }
+    let programs: Vec<_> = frame
+        .sections
+        .iter()
+        .filter_map(|s| s.particle.as_ref())
+        .collect();
+    if !programs.iter().any(|p| p.refractive) || !programs.iter().any(|p| p.second.is_some()) {
+        return Err(format!(
+            "Missing heat or flame pixel program: {}",
+            programs.len()
+        ));
+    }
     if volume.resident_cells() == [0; 2] {
         return Err("Steam did not sample the lighting volume".into());
     }
     eprintln!(
-        "Communication steam cells={:?} sprites={} atlas={:?}",
+        "Communication steam cells={:?} sprites={} first texture={:?}",
         volume.resident_cells(),
         frame.vertices.len() / 4,
         frame.sections[0].texture.as_ref().map(|t| t.extent)
     );
+    draw_fire(&view, frame).map_err(|e| format!("Fire readback: {e}"))
+}
+
+/// Isolate the original fire quads so the opaque level and other emitters cannot mask a failed draw.
+fn draw_fire(view: &ue_engine::FSceneView, frame: rhi::FRHIMeshBatch) -> Result<(), String> {
+    let world = UWorld::default();
+    let mut proxy = renderer::FSkeletalMeshSceneProxy::default();
+    let preview = proxy
+        .draw_dynamic(None, &world, view, 10., |batch| {
+            batch.vertices = frame.vertices;
+            for mut section in frame.sections {
+                if section.particle.as_ref().is_none_or(|p| p.second.is_none()) {
+                    continue;
+                }
+                let start = section.first as usize;
+                let end = start + section.count as usize;
+                section.first = u32::try_from(batch.indices.len())
+                    .map_err(|e| format!("Flame indices: {e}"))?;
+                batch.indices.extend_from_slice(&frame.indices[start..end]);
+                batch.sections.push(section);
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("Fire projection: {e}"))?
+        .ok_or("No flame draw")?;
+    let size = (view.rect.width() as u32, view.rect.height() as u32);
+    let shaders = render_core::shader::FShaderMap::load(&ubt::root())
+        .map_err(|e| format!("Sprite shaders: {e}"))?;
+    let backend = d3d12_rhi::FD3D12DynamicRHI::offscreen(size, &shaders)
+        .map_err(|e| format!("Particle device: {e}"))?;
+    let mut renderer = renderer::FSceneRenderer::new(Box::new(backend));
+    let mut slate = slate_rhi_renderer::FSlateRHIRenderer::default();
+    let mut list = slate_core::FSlateWindowElementList::new(view.rect.width(), view.rect.height());
+    list.fill(list.bounds, 0);
+    slate
+        .stage_mesh(&list, renderer.backend.as_mut(), Some(preview))
+        .map_err(|e| format!("Stage fire: {e}"))?;
+    let ui = slate
+        .draw_window(list)
+        .map_err(|e| format!("Particle background: {e}"))?;
+    let bytes = renderer
+        .render_timed(
+            &[],
+            &world,
+            size,
+            ui,
+            true,
+            &mut renderer::FRenderTimings::default(),
+        )
+        .map_err(|e| format!("Submit fire: {e}"))?
+        .ok_or("No particle frame")?;
+    let lit = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[..3] != [0; 3])
+        .count();
+    if lit == 0 || lit == bytes.len() / 4 {
+        return Err(format!("Invalid flame coverage {lit}"));
+    }
+    eprintln!("Communication flames covered {lit} pixels");
     Ok(())
 }

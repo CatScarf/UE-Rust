@@ -124,6 +124,63 @@ impl FSlateFontRenderer {
         ))
     }
 
+    /// Remove the central glyph first, then alternate toward the left and right edges.
+    pub fn middle_ellipsis_range(advances: &[i32], mut excess: i64) -> std::ops::Range<usize> {
+        let center = advances.len() / 2;
+        let mut skip = center..center;
+        for step in 0..advances.len() {
+            if excess <= 0 {
+                break;
+            }
+            let index = if step % 2 == 0 {
+                skip.end += 1;
+                skip.end - 1
+            } else {
+                skip.start -= 1;
+                skip.start
+            };
+            excess -= i64::from(advances[index]);
+        }
+        skip
+    }
+
+    /// Shorten one line using the physical glyph advances of the original run.
+    pub fn middle_ellipsis(text: &str, info: FSlateFontInfo, width: i32) -> Option<String> {
+        if text.contains(['\r', '\n']) || Self::measure(text, info)?.0 <= width {
+            return None;
+        }
+        let font = FCompositeFont::current()?;
+        let size = info.pixels();
+        let marker = '…';
+        let advance = |ch| {
+            (font
+                .face(ch, info.typeface)
+                .metrics(ch, f32::from(size))
+                .advance_width
+                * 4.)
+                .round() as i32
+        };
+        let mut previous = None;
+        let advances: Vec<_> = text
+            .chars()
+            .map(|ch| {
+                let value = Self::kerning(font, previous, ch, size, info.typeface) + advance(ch);
+                previous = Some(ch);
+                value
+            })
+            .collect();
+        let excess = advances.iter().copied().map(i64::from).sum::<i64>()
+            + i64::from(advance(marker))
+            - 4 * i64::from(width);
+        let skip = Self::middle_ellipsis_range(&advances, excess);
+        let byte = |n| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+        Some(format!(
+            "{}{marker}{}",
+            &text[..byte(skip.start)],
+            &text[byte(skip.end)..]
+        ))
+    }
+
     /// Rasterize a coverage mask with its origin relative to the text baseline.
     pub fn rasterize(ch: char, size: u16, typeface: Typeface) -> Result<Glyph, String> {
         let font = FCompositeFont::initialize().map_err(|e| format!("Resolve {ch}: {e}"))?;

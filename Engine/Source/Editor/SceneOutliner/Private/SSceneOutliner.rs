@@ -511,7 +511,16 @@ impl SSceneOutliner<'_> {
             {
                 edit.paint(ui, bounds, label, font, action);
             } else {
-                ui.label(bounds, label, font, if selected { 0xffffff } else { FG });
+                let shortened = match entry.item {
+                    Item::Actor(_) => ui.transform.middle_ellipsis(bounds, label, font),
+                    Item::Folder(_) => None,
+                };
+                ui.label(
+                    bounds,
+                    shortened.as_deref().unwrap_or(label),
+                    font,
+                    if selected { 0xffffff } else { FG },
+                );
             }
             ui.label(
                 Rect::new(type_start + 8, top, right, bottom),

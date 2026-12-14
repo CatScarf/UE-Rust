@@ -36,6 +36,17 @@ impl FSlateLayoutTransform {
         ))
     }
 
+    /// Resolve the overflow budget from both snapped ends of the label slot.
+    pub fn middle_ellipsis(
+        self,
+        bounds: Rect,
+        text: &str,
+        mut info: crate::font::FSlateFontInfo,
+    ) -> Option<String> {
+        info.dpi = self.dpi;
+        crate::font::FSlateFontRenderer::middle_ellipsis(text, info, self.rect(bounds).width())
+    }
+
     /// Map a local pointer distance to the physical font run at the current monitor DPI.
     pub fn character_at_offset(
         self,

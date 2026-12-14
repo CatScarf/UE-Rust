@@ -91,6 +91,21 @@ fn slate_resources() -> Result<(), String> {
     );
     let measure = |s| FSlateFontRenderer::measure(s, regular).map(|m| m.0);
     assert!(measure("WW") > measure("ii"));
+    for dpi in [96, 144, 192] {
+        let transform =
+            slate_core::FSlateLayoutTransform::new(dpi).map_err(|e| format!("Label DPI: {e}"))?;
+        let label = "SM_编辑器静态网格_Cylinder147";
+        let rect = slate_core::Rect::new(3, 0, 95, 20);
+        let short = transform
+            .middle_ellipsis(rect, label, regular)
+            .ok_or("Expected clipped actor label")?;
+        assert!(
+            short.starts_with("SM_") && short.contains('…') && short.ends_with("147"),
+            "{short}"
+        );
+        assert!(transform.middle_ellipsis(rect, &short, regular).is_none());
+        assert!(transform.middle_ellipsis(rect, "短名", regular).is_none());
+    }
     let mono = |s| FSlateFontRenderer::measure(s, FSlateFontInfo::LOG).map(|m| m.0);
     assert_eq!(mono("iiii"), mono("WWWW"));
     check_console_caret();

@@ -50,7 +50,14 @@ fn check(name: &str, run: impl FnOnce()) -> Result<(), String> {
 /// Keep the grouped command hit grid aligned with its measured brush bounds.
 fn toolbar_geometry() {
     use slate::{EToolBarBlock as B, FToolBarStyle, Icon, SCanvas, SMultiBoxWidget};
+    use slate_core::font::FSlateFontRenderer as Font;
     use slate_core::{FSlateLayoutTransform, Point, Rect};
+    assert_eq!(Font::middle_ellipsis_range(&[], 5), 0..0);
+    assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6], 3), 2..3);
+    assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6], 11), 1..3);
+    assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6], 12), 1..4);
+    assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6], 30), 0..4);
+    assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6, 4], 25), 0..5);
     let major = slate::SDockingTabStack::<level_editor::Panel>::MAJOR_DESIRED_HEIGHT;
     for dpi in [96, 120, 144, 168, 192] {
         let Ok(base) = FSlateLayoutTransform::new(dpi) else {

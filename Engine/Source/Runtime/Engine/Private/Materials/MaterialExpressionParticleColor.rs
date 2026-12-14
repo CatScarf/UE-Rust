@@ -137,10 +137,13 @@ impl FParticleSpriteMaterial {
             opacity: 0,
         };
         if !lit
-            && package
-                .exports
-                .iter()
-                .any(|e| package.object(e.class) == Ok("MaterialExpressionDynamicParameter"))
+            && package.exports.iter().any(|e| {
+                matches!(
+                    package.object(e.class),
+                    Ok("MaterialExpressionDynamicParameter"
+                        | "MaterialExpressionReflectionVectorWS")
+                )
+            })
         {
             let scope = super::Scope {
                 bytes,

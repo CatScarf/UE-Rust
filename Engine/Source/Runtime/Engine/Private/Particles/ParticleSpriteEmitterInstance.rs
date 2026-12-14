@@ -41,6 +41,8 @@ struct FSpawn {
 
 #[derive(Default)]
 struct FEmitterInstance {
+    burst_cycle: usize,
+    next_burst: usize,
     fractional: f64,
     serial: u32,
     seed: u32,
@@ -162,19 +164,13 @@ impl FSpawn {
 }
 
 impl FEmitterInstance {
-    /// Advance the emitter's deterministic stream for distribution evaluation.
-    fn random(seed: &mut u32) -> f32 {
-        *seed = seed.wrapping_mul(196314165).wrapping_add(907633515);
-        f32::from_bits(0x3f800000 | (*seed & 0x007fffff)) - 1.
-    }
-
     /// Sample each distribution once at birth, interpolating the parent between simulation steps.
     fn spawn(&mut self, e: &FSpriteEmitter, step: &FStep, time: f64) -> Result<(), String> {
         if self.live.len() >= 65536 {
             return Err("Sprite capacity exceeded".into());
         }
         let phase = (time % f64::from(e.duration)) as f32;
-        let mut random = || Self::random(&mut self.seed);
+        let mut random = || super::modules::FParticleBurst::random(&mut self.seed);
         let [lifetime] = e.lifetime.spawn(phase, &mut random);
         if lifetime <= 0. {
             return Err(format!("Invalid particle lifetime {lifetime}"));
@@ -261,6 +257,11 @@ impl FEmitterInstance {
         step: &FStep,
         out: &mut Vec<FSpriteParticle>,
     ) -> Result<(), String> {
+        if !step.emitting && e.kill_on_deactivate {
+            self.live.clear();
+            out.clear();
+            return Ok(());
+        }
         let duration = f64::from(e.duration);
         if (step.end - step.start) / duration > 4096. {
             return Err("Excessive emitter loop count".into());
@@ -278,17 +279,29 @@ impl FEmitterInstance {
             let start = cycle as f64 * duration;
             let lower = step.start.max(start);
             let upper = step.end.min(start + duration);
+            if self.burst_cycle != cycle {
+                self.burst_cycle = cycle;
+                self.next_burst = 0;
+            }
+            while let Some(burst) = e.bursts.get(self.next_burst) {
+                let time = start + f64::from(burst.time);
+                if time > upper {
+                    break;
+                }
+                self.next_burst += 1;
+                if time < lower {
+                    continue;
+                }
+                let count = burst
+                    .sample(&e.burst_scale, &mut self.seed)
+                    .map_err(|err| format!("Sprite count: {err}"))?;
+                for _ in 0..count {
+                    self.spawn(e, step, time)
+                        .map_err(|err| format!("Sprite burst: {err}"))?;
+                }
+            }
             if upper <= lower {
                 continue;
-            }
-            for burst in &e.bursts {
-                let time = start + duration * f64::from(burst.fraction);
-                if time >= lower && time < upper {
-                    for _ in 0..burst.count {
-                        self.spawn(e, step, time)
-                            .map_err(|err| format!("Sprite burst: {err}"))?
-                    }
-                }
             }
             let phase = (lower - start) as f32;
             let rate = f64::from(e.rate.sample(phase)[0] * e.rate_scale.sample(phase)[0]);
@@ -309,7 +322,7 @@ impl FEmitterInstance {
         self.live
             .retain(|p| step.end - p.time < f64::from(p.lifetime));
         out.clear();
-        let mut random = || Self::random(&mut self.seed);
+        let mut random = || super::modules::FParticleBurst::random(&mut self.seed);
         out.extend(
             self.live
                 .iter_mut()
@@ -349,6 +362,19 @@ impl FPlacedParticleSystem {
             clock: 0.,
             prior: None,
         }
+    }
+
+    /// Keep finite systems alive through their final loop and particle lifetime.
+    pub(super) fn completed(&self, emitting: bool) -> bool {
+        self.template
+            .sprites
+            .iter()
+            .zip(&self.instances)
+            .all(|(e, instance)| {
+                (!emitting
+                    || (e.loops != 0 && self.clock >= f64::from(e.duration) * e.loops as f64))
+                    && instance.live.is_empty()
+            })
     }
 
     /// Simulate after component movement so velocity inheritance sees the current frame.

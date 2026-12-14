@@ -115,9 +115,23 @@ impl FD3D12DynamicRHI {
         image: &mut FD3D12Texture,
         updates: &[FUpdateTextureRegion2D<'_>],
     ) -> Result<(), String> {
+        self.upload_texture_subresources(image, updates, false)
+            .map_err(|e| format!("Upload 2D: {e}"))
+    }
+
+    /// Copy either independent regions or a complete ordered sequence of array subresources.
+    pub(super) fn upload_texture_subresources(
+        &mut self,
+        image: &mut FD3D12Texture,
+        updates: &[FUpdateTextureRegion2D<'_>],
+        cube: bool,
+    ) -> Result<(), String> {
         image
             .check_owner(&self.device)
             .map_err(|e| format!("Texture update: {e}"))?;
+        if cube && updates.len() != usize::from(image.desc.num_mips) * 6 {
+            return Err("Incomplete cube upload".into());
+        }
         if updates.is_empty() {
             return Ok(());
         }
@@ -156,17 +170,24 @@ impl FD3D12DynamicRHI {
             upload.Unmap(0, None);
         }
         self.texture_commands(|list| {
-            for (region, layout) in updates.iter().zip(&footprints) {
+            for (index, (region, layout)) in updates.iter().zip(&footprints).enumerate() {
+                let subresource = if cube { index as u16 } else { region.mip };
                 image.barrier(
                     list,
-                    region.mip,
+                    subresource,
                     D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                     D3D12_RESOURCE_STATE_COPY_DEST,
                 );
-                layout.record(list, image, region.mip, &upload, Some(region.dest_position));
+                layout.record(
+                    list,
+                    image,
+                    subresource,
+                    &upload,
+                    Some(region.dest_position),
+                );
                 image.barrier(
                     list,
-                    region.mip,
+                    subresource,
                     D3D12_RESOURCE_STATE_COPY_DEST,
                     D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
                 );

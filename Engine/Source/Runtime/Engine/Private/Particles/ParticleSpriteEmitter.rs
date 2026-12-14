@@ -12,12 +12,14 @@ pub(super) struct FSpriteEmitter {
     pub material: String,
     pub ribbon: bool,
     pub local: bool,
+    pub kill_on_deactivate: bool,
     pub velocity_aligned: bool,
     pub initial: bool,
     pub duration: f32,
     pub loops: usize,
     pub rate: Scalar,
     pub rate_scale: Scalar,
+    pub burst_scale: Scalar,
     pub bursts: Vec<FParticleBurst>,
     pub lifetime: Scalar,
     pub size: Vector,
@@ -127,6 +129,7 @@ impl FSpriteEmitter {
                 .asset(required, "Material")
                 .map_err(|e| format!("Sprite material: {e}"))?,
             ribbon: kind == "ParticleModuleTypeDataRibbon",
+            kill_on_deactivate: flag(required, "bKillOnDeactivate", false),
             local: flag(required, "bUseLocalSpace", false),
             initial: flag(typed, "bSpawnInitialParticle", false),
             velocity_aligned: false,
@@ -135,6 +138,8 @@ impl FSpriteEmitter {
             rate: input(source, &fields, "Rate", [0.]).map_err(|e| format!("Rate: {e}"))?,
             rate_scale: input(source, &fields, "RateScale", [1.])
                 .map_err(|e| format!("Rate scale: {e}"))?,
+            burst_scale: input(source, &fields, "BurstScale", [1.])
+                .map_err(|e| format!("Sprite burst scale: {e}"))?,
             bursts: Vec::new(),
             lifetime: Scalar::constant([1.]),
             size: Vector::constant([1.; 3]),
@@ -196,34 +201,8 @@ impl FSpriteEmitter {
             return Err("Invalid emitter duration".into());
         }
         if let Some(tag) = fields.iter().find(|f| f.name == "BurstList") {
-            for row in source
-                .rows(tag, "ParticleBurst")
-                .map_err(|e| format!("Sprite bursts: {e}"))?
-            {
-                let mut burst = FParticleBurst {
-                    count: 0,
-                    fraction: 0.,
-                };
-                for f in row {
-                    match f.name.as_str() {
-                        "Count" => {
-                            burst.count = usize::try_from(
-                                source.integer(&f).map_err(|e| format!("Count: {e}"))?,
-                            )
-                            .map_err(|e| format!("Negative burst: {e}"))?
-                        }
-                        "Time" => {
-                            burst.fraction =
-                                source.scalar(&f).map_err(|e| format!("Burst time: {e}"))?
-                        }
-                        _ => {}
-                    }
-                }
-                if burst.count > 65536 || !(0.0..=1.).contains(&burst.fraction) {
-                    return Err("Invalid sprite burst".into());
-                }
-                result.bursts.push(burst);
-            }
+            result.bursts = FParticleBurst::read_list(source, tag)
+                .map_err(|e| format!("Sprite bursts: {e}"))?;
         }
         for id in source
             .references(level, "Modules")

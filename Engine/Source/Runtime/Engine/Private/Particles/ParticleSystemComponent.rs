@@ -23,11 +23,89 @@ pub struct FNiagaraAttachment {
 #[derive(Default)]
 pub(super) struct FParticleSystemSpawns {
     serial: u64,
+    pub(super) fx: crate::particle_system::FFXSystem,
+    pending_attached: Vec<FNiagaraAttachment>,
+    pending: Vec<FParticleSystemSpawn>,
     pub attached: Vec<FNiagaraAttachment>,
     pub frame: Vec<FParticleSystemSpawn>,
 }
 
 impl FParticleSystemSpawns {
+    /// Query both pending and simulated component handles within the same script frame.
+    pub(super) fn emitting(&self, serial: u64) -> Option<bool> {
+        self.pending
+            .iter()
+            .find(|r| r.serial == serial)
+            .map(|r| r.auto_activate)
+            .or_else(|| self.fx.emitting(serial))
+    }
+
+    /// Resolve reflected component methods before and after the first simulation step.
+    pub(super) fn invoke(
+        &mut self,
+        serial: u64,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        let active = self
+            .emitting(serial)
+            .ok_or_else(|| format!("Expired particle component {serial}"))?;
+        let (enabled, reset) = match (name, &*args) {
+            ("IsActive", []) => return Ok(Value::Bool(active)),
+            ("SetActive", [Value::Bool(enabled), Value::Bool(reset)]) => (*enabled, *reset),
+            ("Activate" | "ActivateSystem", [Value::Bool(reset)]) => (true, *reset),
+            ("Deactivate" | "DeactivateSystem", []) => (false, false),
+            ("ToggleActive", []) => (!active, false),
+            ("K2_DestroyComponent", [] | [Value::Object(0)] | [Value::SelfObject]) => {
+                self.pending.retain(|r| r.serial != serial);
+                self.fx.destroy(serial);
+                return Ok(Value::Void);
+            }
+            _ => {
+                let pose =
+                    if let Some(request) = self.pending.iter_mut().find(|r| r.serial == serial) {
+                        &mut request.transform
+                    } else {
+                        self.fx
+                            .transform(serial)
+                            .ok_or("Missing particle transform")?
+                    };
+                return super::scene::FSceneComponentBindings::spatial(
+                    FTransform::identity(),
+                    pose,
+                    name,
+                    args,
+                )
+                .map_err(|e| format!("Particle pose {serial}: {e}"));
+            }
+        };
+        if let Some(request) = self.pending.iter_mut().find(|r| r.serial == serial) {
+            request.auto_activate = enabled;
+        } else {
+            self.fx
+                .activate(serial, enabled, reset)
+                .map_err(|e| format!("Particle activation {serial}: {e}"))?;
+        }
+        Ok(Value::Void)
+    }
+
+    /// Publish external events and tick callbacks together while retaining both allocations.
+    pub(super) fn publish(&mut self) {
+        self.frame.clear();
+        self.attached.clear();
+        std::mem::swap(&mut self.frame, &mut self.pending);
+        std::mem::swap(&mut self.attached, &mut self.pending_attached);
+    }
+
+    /// Discard unpublished events without recycling handles still held by scripts.
+    pub(super) fn reset(&mut self) {
+        self.fx.reset();
+        self.pending.clear();
+        self.pending_attached.clear();
+        self.frame.clear();
+        self.attached.clear();
+    }
+
     /// Preserve the parent reference so the component follows future scene updates.
     pub(super) fn attach(&mut self, package: &FPackage, args: &[Value]) -> Result<Value, String> {
         let [
@@ -62,7 +140,7 @@ impl FParticleSystemSpawns {
             .serial
             .checked_add(1)
             .ok_or("Niagara component handle overflow")?;
-        self.attached.push(FNiagaraAttachment {
+        self.pending_attached.push(FNiagaraAttachment {
             serial: self.serial,
             system: system.into(),
             parent: *parent,
@@ -113,7 +191,7 @@ impl FParticleSystemSpawns {
             .serial
             .checked_add(1)
             .ok_or("Emitter handle overflow")?;
-        self.frame.push(FParticleSystemSpawn {
+        self.pending.push(FParticleSystemSpawn {
             serial: self.serial,
             system: system.to_owned(),
             transform: FTransform {

@@ -82,13 +82,26 @@ impl UTexture2D {
 
     /// Retain the texture sampling color space separately from thumbnail display settings.
     pub fn source_with_gamma(bytes: &[u8]) -> Result<(FObjectThumbnail, bool), String> {
+        Self::material_source(bytes, false)
+            .map(|(image, gamma, _)| (image, gamma))
+            .map_err(|e| format!("Texture export: {e}"))
+    }
+
+    /// Decode layered cube sources only for material paths with a typed cube sampler.
+    pub fn material_source(
+        bytes: &[u8],
+        allow_cube: bool,
+    ) -> Result<(FObjectThumbnail, bool, bool), String> {
         let package = FPackage::read(bytes).map_err(|e| format!("Texture package failed: {e}"))?;
         let asset = package
             .exports
             .iter()
             .find(|e| e.asset)
             .ok_or("Missing texture asset")?;
-        Self::export_source(bytes, &package, asset).map_err(|e| format!("Texture export: {e}"))
+        let cube = allow_cube && package.object(asset.class) == Ok("TextureCube");
+        Self::read_source(bytes, &package, asset, cube)
+            .map(|(image, gamma)| (image, gamma, cube))
+            .map_err(|e| format!("Material image: {e}"))
     }
 
     /// Decode a texture subobject such as a font page in its owning package.
@@ -97,11 +110,17 @@ impl UTexture2D {
         package: &FPackage,
         asset: &core_uobject::resource::FObjectExport,
     ) -> Result<(FObjectThumbnail, bool), String> {
-        if package
-            .object(asset.class)
-            .map_err(|e| format!("Texture class failed: {e}"))?
-            != "Texture2D"
-        {
+        Self::read_source(bytes, package, asset, false).map_err(|e| format!("Texture page: {e}"))
+    }
+
+    /// Validate native texture source dimensions and bulk storage before decoding any pixels.
+    fn read_source(
+        bytes: &[u8],
+        package: &FPackage,
+        asset: &core_uobject::resource::FObjectExport,
+        cube: bool,
+    ) -> Result<(FObjectThumbnail, bool), String> {
+        if !cube && package.object(asset.class) != Ok("Texture2D") {
             return Err("Expected Texture2D asset".into());
         }
         let tags = FPropertyTag::read(bytes, package, asset)
@@ -169,6 +188,19 @@ impl UTexture2D {
         if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
             return Err(format!("Unsupported texture dimensions {width}x{height}"));
         }
+        let height = if cube {
+            if width != height
+                || compression != "TSCF_None"
+                || count("NumSlices").map_err(|e| format!("Cube slices: {e}"))? != Some(6)
+            {
+                return Err(format!(
+                    "Expected six uncompressed square cube faces, got {width}x{height} {compression}"
+                ));
+            }
+            6 * height
+        } else {
+            height
+        };
         let mut compressed = if package.summary.ue5 == 0 {
             Self::legacy_source(bytes, package, asset)
                 .map_err(|e| format!("Legacy texture source: {e}"))?
@@ -185,7 +217,7 @@ impl UTexture2D {
                 for key in ["NumSlices", "NumMips", "NumLayers"] {
                     if count(key)
                         .map_err(|e| format!("Layout: {e}"))?
-                        .is_some_and(|n| n != 1)
+                        .is_some_and(|n| n != if cube && key == "NumSlices" { 6 } else { 1 })
                     {
                         return Err(format!("Expected one texture source {key}"));
                     }

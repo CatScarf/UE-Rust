@@ -337,23 +337,42 @@ pub enum ERHIMeshBlend {
 }
 
 pub struct FRHIParticleMaterial {
-    pub second: Option<std::sync::Arc<FRHIMeshTexture>>,
+    pub auxiliary: Vec<std::sync::Arc<FRHIMeshTexture>>,
+    pub cube: Option<std::sync::Arc<FRHIMeshTexture>>,
     pub constants: Vec<[f32; 4]>,
     pub refractive: bool,
 }
 
 impl FRHIParticleMaterial {
+    /// Reserve spatial inputs only for expressions that consume the billboard basis or camera.
+    pub fn parameter_stride(code: &[[f32; 4]]) -> usize {
+        if code
+            .iter()
+            .any(|row| matches!(row[0] as u8, 40..=43 | 46 | 47))
+        {
+            5
+        } else {
+            1
+        }
+    }
+
     /// Check draw-relative parameter indexing and bound interpreter input sizes.
     pub fn validate(&self, count: u32) -> Result<(), String> {
         let [header, outputs, rest @ ..] = self.constants.as_slice() else {
             return Err("Missing particle material header".into());
         };
         let instructions = header[0] as usize;
-        if !(1..=32).contains(&instructions)
+        let code = rest
+            .get(..instructions)
+            .ok_or("Missing particle instructions")?;
+        let stride = Self::parameter_stride(code);
+        if !(1..=64).contains(&instructions)
+            || ![0., 1.].contains(&(header[2] - if stride > 1 { 2. } else { 0. }))
+            || self.auxiliary.len() > 5
             || instructions as f32 != header[0]
             || self.constants.len() > 1024
             || !count.is_multiple_of(6)
-            || rest.len() != instructions + count as usize / 6
+            || rest.len() != instructions + stride * (count as usize / 6)
         {
             return Err(format!(
                 "Invalid particle layout: {} vectors, {count} indices",
@@ -374,14 +393,13 @@ impl FRHIParticleMaterial {
             };
             let operand = |v| valid(v, slot);
             let supported = match op as u8 {
-                0 | 12 | 29 | 39 => true,
+                0 | 12 | 29 | 39..=41 | 46 | 47 => true,
                 3 => operand(x) && valid(y, 3) && valid(z, 3),
-                4..=7 | 28 | 33 => operand(x) && operand(y),
-                8 | 9 | 21..=25 | 32 => operand(x),
+                4..=7 | 28 | 33 | 45 => operand(x) && operand(y),
+                8 | 9 | 21..=25 | 32 | 42 | 43 => operand(x),
                 10 | 27 | 34 => operand(x) && operand(y) && operand(z),
-                11 | 14 => {
-                    operand(x) && valid(y, 5) && valid(z, 1 + usize::from(self.second.is_some()))
-                }
+                11 | 14 => operand(x) && valid(y, 5) && valid(z, 1 + self.auxiliary.len()),
+                44 => self.cube.is_some() && operand(x) && valid(y, 5),
                 37 => valid(x, 5),
                 38 => valid(x, 4),
                 _ => false,

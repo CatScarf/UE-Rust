@@ -690,6 +690,12 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                                     || actor.data.timelines.contains_key(index)
                             }))
                 }
+                Value::ExternalObject(kind, key) if kind == "ParticleSystemComponent" => {
+                    let serial = key
+                        .parse::<u64>()
+                        .map_err(|e| format!("Particle handle {key}: {e}"))?;
+                    self.particles.emitting(serial).is_some()
+                }
                 Value::SelfObject | Value::ExternalObject(..) => true,
                 _ => false,
             })),
@@ -834,6 +840,17 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         name: &str,
         args: &mut [Value],
     ) -> Result<Value, String> {
+        if let Value::ExternalObject(kind, key) = target
+            && kind == "ParticleSystemComponent"
+        {
+            let serial = key
+                .parse::<u64>()
+                .map_err(|e| format!("Particle handle {key}: {e}"))?;
+            return self
+                .particles
+                .invoke(serial, name, args)
+                .map_err(|e| format!("Particle method {name}: {e}"));
+        }
         if let (Value::ExternalObject(kind, _), "Possess", [pawn]) = (target, name, &*args)
             && kind == "PlayerController"
         {

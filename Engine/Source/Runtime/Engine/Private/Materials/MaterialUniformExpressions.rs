@@ -3,6 +3,7 @@ use super::{FMaterialProgram, UTexture2D};
 type Color = [f32; 3];
 
 pub(super) struct FSourceTexture {
+    pub(super) cube: bool,
     package: String,
     width: usize,
     height: usize,
@@ -16,14 +17,32 @@ impl FSourceTexture {
         [self.width, self.height]
     }
 
-    /// Keep source BGRA bytes and build a transfer table before bilinear interpolation.
-    pub(super) fn decode(package: &str, bytes: &[u8]) -> Result<Self, String> {
-        let (source, srgb) =
-            UTexture2D::source_with_gamma(bytes).map_err(|e| format!("Source texture: {e}"))?;
-        let image =
-            image_wrapper::FImage::decode(&source).map_err(|e| format!("Decode source: {e}"))?;
-        let (width, height) = (image.width, image.height);
-        if width == 0 || height == 0 || width.checked_mul(height) != Some(image.pixels.len()) {
+    /// Preserve the six face slices until each has independently generated its mip chain.
+    pub(super) fn read_image(
+        package: &str,
+        bytes: &[u8],
+        allow_cube: bool,
+    ) -> Result<Self, String> {
+        let (source, srgb, cube) = UTexture2D::material_source(bytes, allow_cube)
+            .map_err(|e| format!("Source texture: {e}"))?;
+        let (width, height) = (source.width, source.height);
+        let pixels = if cube {
+            use ue_core::thumbnail::EThumbnailPayload;
+            match source.encoding {
+                EThumbnailPayload::Bgra8 => source.compressed.as_chunks::<4>().0.to_vec(),
+                EThumbnailPayload::Gray8 => source
+                    .compressed
+                    .into_iter()
+                    .map(|x| [x, x, x, 255])
+                    .collect(),
+                _ => return Err("Encoded cube payload".into()),
+            }
+        } else {
+            image_wrapper::FImage::decode(&source)
+                .map_err(|e| format!("Decode source: {e}"))?
+                .pixels
+        };
+        if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
             return Err(format!("Invalid source {width}x{height}"));
         }
         let linear = std::array::from_fn(|i| {
@@ -37,10 +56,11 @@ impl FSourceTexture {
             }
         });
         Ok(Self {
+            cube,
             package: package.to_owned(),
             width,
             height,
-            pixels: image.pixels,
+            pixels,
             linear,
         })
     }
@@ -54,22 +74,25 @@ impl FSourceTexture {
                 *channel = (self.linear[*channel as usize] * 255.).round() as u8;
             }
         }
-        texture_compressor::FTextureCompressorModule::generate_mip_chain(
-            self.width,
-            self.height,
-            &pixels,
-            false,
-            |_, _, level| {
-                let mut bytes = Vec::with_capacity(level.len() * 4);
-                for &[b, g, r, a] in level {
-                    bytes.extend_from_slice(&[r, g, b, a]);
-                }
-                mips.push(bytes);
-            },
-        )
-        .map_err(|e| format!("Particle texture {}: {e}", self.package))?;
+        let height = if self.cube { self.width } else { self.height };
+        for face in pixels.chunks_exact(self.width * height) {
+            texture_compressor::FTextureCompressorModule::generate_mip_chain(
+                self.width,
+                height,
+                face,
+                false,
+                |_, _, level| {
+                    let mut bytes = Vec::with_capacity(level.len() * 4);
+                    for &[b, g, r, a] in level {
+                        bytes.extend_from_slice(&[r, g, b, a]);
+                    }
+                    mips.push(bytes);
+                },
+            )
+            .map_err(|e| format!("Particle texture {}: {e}", self.package))?;
+        }
         Ok(super::FMaterialTexture {
-            extent: [self.width as u32, self.height as u32],
+            extent: [self.width as u32, height as u32],
             srgb: false,
             mips,
         })

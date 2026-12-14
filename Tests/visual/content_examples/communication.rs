@@ -132,6 +132,7 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
     }
     ignite(world, &mut runtime).map_err(|e| format!("Wood sphere: {e}"))?;
     steam(content, world, &runtime).map_err(|e| format!("Steam emitter: {e}"))?;
+    quench(content, world, &mut runtime).map_err(|e| format!("Quench burning sphere: {e}"))?;
     moving_light(world).map_err(|e| format!("Moving volume light: {e}"))?;
     runtime
         .reset_components(&initial)
@@ -149,6 +150,131 @@ pub fn run(content: &std::path::Path, world: &mut UWorld) -> Result<(), String> 
         "Communication 8 button cycles, 4 battery contacts, 6 pulsing lights, both material slots restored"
     );
     Ok(())
+}
+
+/// Trigger an external damage event between ticks and follow its one-shot effect to destruction.
+fn quench(
+    content: &std::path::Path,
+    world: &mut UWorld,
+    runtime: &mut ue_engine::blueprint_generated_class::FLevelScriptRuntime<'_>,
+) -> Result<(), String> {
+    use core_uobject::frame::Value;
+    runtime
+        .process_event(
+            76,
+            "Elemental damage",
+            &[Value::Double(-1.), Value::Double(1.)],
+        )
+        .map_err(|e| format!("Water damage: {e}"))?;
+    runtime
+        .tick_world(world, 0.)
+        .map_err(|e| format!("Publish puff: {e}"))?;
+    let request = runtime
+        .particle_spawns()
+        .iter()
+        .find(|r| r.system.ends_with("/P_Steam_Puff"))
+        .ok_or("Missing steam request")?;
+    let serial = request.serial;
+    let location = request.transform.translation;
+    if !matches!(runtime.particle_event(serial,"K2_GetComponentLocation",&mut []).map_err(|e|format!("Puff location: {e}"))?,Value::Vector(v) if v==location)
+    {
+        return Err("Mismatched puff transform".into());
+    }
+    let count = runtime
+        .spawned_sprites(serial)
+        .ok_or("Steam expired on activation")?
+        .iter()
+        .map(|b| b.particles.len())
+        .sum::<usize>();
+    if !(4..=10).contains(&count) {
+        return Err(format!("Unexpected puff count {count}"));
+    }
+    runtime
+        .tick_world(world, 0.)
+        .map_err(|e| format!("Paused puff: {e}"))?;
+    if runtime.particle_spawns().iter().any(|r| r.serial == serial)
+        || runtime
+            .spawned_sprites(serial)
+            .ok_or("Lost paused puff")?
+            .iter()
+            .map(|b| b.particles.len())
+            .sum::<usize>()
+            != count
+    {
+        return Err("Replayed puff".into());
+    }
+    for i in 0..32 {
+        runtime
+            .tick_world(world, 0.05)
+            .map_err(|e| format!("Water frame {i}: {e}"))?;
+        if i == 4 {
+            draw_water(content, runtime, count).map_err(|e| format!("Water readback: {e}"))?;
+            runtime
+                .particle_event(serial, "Deactivate", &mut [])
+                .map_err(|e| format!("Deactivate puff: {e}"))?;
+            if !matches!(
+                runtime
+                    .particle_event(serial, "IsActive", &mut [])
+                    .map_err(|e| format!("Puff activity: {e}"))?,
+                Value::Bool(false)
+            ) {
+                return Err("Puff still active".into());
+            }
+        }
+    }
+    if runtime.spawned_sprites(serial).is_some()
+        || runtime.particle_event(serial, "IsActive", &mut []).is_ok()
+    {
+        return Err("Expired puff still registered".into());
+    }
+    Ok(())
+}
+
+/// Draw the water component independently so flame pixels cannot hide a missing material.
+fn draw_water(
+    content: &std::path::Path,
+    runtime: &ue_engine::blueprint_generated_class::FLevelScriptRuntime<'_>,
+    puff: usize,
+) -> Result<(), String> {
+    let mut effects = ue_launch::FNiagaraWorldManager::default();
+    effects
+        .tick_level(content, runtime, 0.)
+        .map_err(|e| format!("Water publication: {e}"))?;
+    effects
+        .sprites
+        .retain(|name, _| name.ends_with("/M_raindrop"));
+    let particle = effects
+        .sprites
+        .values()
+        .flatten()
+        .find(|p| p.color[3] > 0.)
+        .ok_or("No live water droplets")?;
+    let mut view =
+        ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 640, 360), 0., 0.3, 1.);
+    view.origin = std::array::from_fn(|i| particle.position[i] - view.forward[i] * 128.);
+    let mut frame = rhi::FRHIMeshBatch::default();
+    niagara::FNiagaraRendererSprites::default()
+        .append_lit(content, &view, &effects.sprites, &mut frame, |_, _, _| {
+            Err("Unexpected lit droplet".into())
+        })
+        .map_err(|e| format!("Water sprites: {e}"))?;
+    let program = frame
+        .sections
+        .iter()
+        .find_map(|s| s.particle.as_ref())
+        .ok_or("No droplet material")?;
+    let cube = program.cube.as_ref().ok_or("No reflection cube")?;
+    if !program.refractive || program.auxiliary.len() != 3 || cube.levels.len() < 6 {
+        return Err("Incomplete droplet samplers".into());
+    }
+    eprintln!(
+        "Communication water puff={puff} quads={} cube={:?} faces/mips={} code={}",
+        frame.indices.len() / 6,
+        cube.extent,
+        cube.levels.len(),
+        program.constants[0][0]
+    );
+    draw_particles(&view, frame, "water").map_err(|e| format!("Draw droplets: {e}"))
 }
 
 /// Deliver interface damage and track spawn-only material parameters over successive frames.
@@ -286,7 +412,7 @@ fn steam(
         .iter()
         .filter_map(|s| s.particle.as_ref())
         .collect();
-    if !programs.iter().any(|p| p.refractive) || !programs.iter().any(|p| p.second.is_some()) {
+    if !programs.iter().any(|p| p.refractive) || !programs.iter().any(|p| !p.auxiliary.is_empty()) {
         return Err(format!(
             "Missing heat or flame pixel program: {}",
             programs.len()
@@ -301,31 +427,39 @@ fn steam(
         frame.vertices.len() / 4,
         frame.sections[0].texture.as_ref().map(|t| t.extent)
     );
-    draw_fire(&view, frame).map_err(|e| format!("Fire readback: {e}"))
+    draw_particles(&view, frame, "flames").map_err(|e| format!("Fire readback: {e}"))
 }
 
-/// Isolate the original fire quads so the opaque level and other emitters cannot mask a failed draw.
-fn draw_fire(view: &ue_engine::FSceneView, frame: rhi::FRHIMeshBatch) -> Result<(), String> {
+/// Isolate the selected material quads so the opaque level and other emitters cannot mask a failed draw.
+fn draw_particles(
+    view: &ue_engine::FSceneView,
+    frame: rhi::FRHIMeshBatch,
+    label: &str,
+) -> Result<(), String> {
     let world = UWorld::default();
     let mut proxy = renderer::FSkeletalMeshSceneProxy::default();
     let preview = proxy
         .draw_dynamic(None, &world, view, 10., |batch| {
             batch.vertices = frame.vertices;
             for mut section in frame.sections {
-                if section.particle.as_ref().is_none_or(|p| p.second.is_none()) {
+                if section
+                    .particle
+                    .as_ref()
+                    .is_none_or(|p| p.auxiliary.is_empty())
+                {
                     continue;
                 }
                 let start = section.first as usize;
                 let end = start + section.count as usize;
                 section.first = u32::try_from(batch.indices.len())
-                    .map_err(|e| format!("Flame indices: {e}"))?;
+                    .map_err(|e| format!("Particle indices: {e}"))?;
                 batch.indices.extend_from_slice(&frame.indices[start..end]);
                 batch.sections.push(section);
             }
             Ok(())
         })
-        .map_err(|e| format!("Fire projection: {e}"))?
-        .ok_or("No flame draw")?;
+        .map_err(|e| format!("Particle projection: {e}"))?
+        .ok_or("No sprite draw")?;
     let size = (view.rect.width() as u32, view.rect.height() as u32);
     let shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Sprite shaders: {e}"))?;
@@ -337,7 +471,7 @@ fn draw_fire(view: &ue_engine::FSceneView, frame: rhi::FRHIMeshBatch) -> Result<
     list.fill(list.bounds, 0);
     slate
         .stage_mesh(&list, renderer.backend.as_mut(), Some(preview))
-        .map_err(|e| format!("Stage fire: {e}"))?;
+        .map_err(|e| format!("Stage particles: {e}"))?;
     let ui = slate
         .draw_window(list)
         .map_err(|e| format!("Particle background: {e}"))?;
@@ -350,7 +484,7 @@ fn draw_fire(view: &ue_engine::FSceneView, frame: rhi::FRHIMeshBatch) -> Result<
             true,
             &mut renderer::FRenderTimings::default(),
         )
-        .map_err(|e| format!("Submit fire: {e}"))?
+        .map_err(|e| format!("Submit particles: {e}"))?
         .ok_or("No particle frame")?;
     let lit = bytes
         .as_chunks::<4>()
@@ -359,8 +493,8 @@ fn draw_fire(view: &ue_engine::FSceneView, frame: rhi::FRHIMeshBatch) -> Result<
         .filter(|p| p[..3] != [0; 3])
         .count();
     if lit == 0 || lit == bytes.len() / 4 {
-        return Err(format!("Invalid flame coverage {lit}"));
+        return Err(format!("Invalid {label} coverage {lit}"));
     }
-    eprintln!("Communication flames covered {lit} pixels");
+    eprintln!("Communication {label} covered {lit} pixels");
     Ok(())
 }

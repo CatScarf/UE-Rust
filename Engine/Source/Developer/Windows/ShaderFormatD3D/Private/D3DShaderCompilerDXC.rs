@@ -220,6 +220,8 @@ fn particle_depth_fade(module: &mut Vec<u8>) {
 Texture2D<float> ParticleSceneDepth : register(t1);
 Texture2D<float4> ParticleMask : register(t2);
 Texture2D<float4> ParticleBackground : register(t3);
+Texture2D<float4> ParticleImages[4] : register(t4);
+TextureCube<float4> ParticleEnvironment : register(t8);
 cbuffer ParticleDepthParameters : register(b1) {
     float NearDistance; float InverseFadeDistance; float UseSubUV; float EvaluateParticle;
     float4 ParticleRect;
@@ -235,7 +237,8 @@ float2 NextParticleTile(float4 key)
 float4 ParticleSample(uint slot,float2 coord,float2 dx,float2 dy)
 {
     if(slot==0) return InTexture.SampleGrad(InTextureSampler,coord,dx,dy);
-    return ParticleMask.SampleGrad(InTextureSampler,coord,dx,dy);
+    if(slot==1) return ParticleMask.SampleGrad(InTextureSampler,coord,dx,dy);
+    return ParticleImages[min(slot-2u,3u)].SampleGrad(InTextureSampler,coord,dx,dy);
 }
 float3 ParticleChannel(float4 color,uint channel)
 {
@@ -245,10 +248,25 @@ float3 ParticleChannel(float4 color,uint channel)
 float4 EvaluateParticleMaterial(float2 uv,float4 tint,float4 key,float4 pixel,uint face)
 {
     float4 header=ParticleCode[0];
-    uint lengthCode=min((uint)header.x,32u);
+    uint lengthCode=min((uint)header.x,64u);
     uint4 outputs=(uint4)ParticleCode[1];
-    float4 parameters=ParticleCode[2+lengthCode+(face>>1)];
-    float3 values[33];
+    bool spatial=header.z>=2;
+    uint base=2+lengthCode+(spatial?5:1)*(face>>1);
+    float4 parameters=ParticleCode[base];
+    float4 center=0,right=0,down=0;
+    float3 origin=0,axis=0,eye=0;
+    if(spatial){
+        center=ParticleCode[base+1];
+        right=ParticleCode[base+2];
+        down=ParticleCode[base+3];
+        origin=float3(center.w,right.w,down.w);
+        axis=cross(right.xyz,down.xyz);
+        float4 extent=ParticleCode[base+4];
+        float2 offset=(frac(uv*extent.zw)-0.5)*extent.xy;
+        float3 position=center.xyz+right.xyz*offset.x+down.xyz*offset.y;
+        eye=-position*rsqrt(max(dot(position,position),1e-12));
+    }
+    float3 values[65];
     values[0]=0;
     [loop] for(uint n=0;n<lengthCode;++n){
         float4 op=ParticleCode[n+2];
@@ -271,7 +289,7 @@ float4 EvaluateParticleMaterial(float2 uv,float4 tint,float4 key,float4 pixel,ui
             case 14:{
                 float2 dx=ddx(a.xy),dy=ddy(a.xy);
                 float4 texel=ParticleSample(args.z,a.xy,dx,dy);
-                if(header.z>0 && key.w>0 && ParticleCode[2+args.x].x==39)
+                if(((uint)header.z&1)!=0 && key.w>0 && ParticleCode[2+args.x].x==39)
                     texel=lerp(texel,ParticleSample(args.z,a.xy+NextParticleTile(key),dx,dy),key.w);
                 if(kind==14){
                     float2 xy=2*texel.xy-1;
@@ -295,6 +313,23 @@ float4 EvaluateParticleMaterial(float2 uv,float4 tint,float4 key,float4 pixel,ui
             case 37:value=ParticleChannel(tint,args.x);break;
             case 38:value=parameters[min(args.x,3u)];break;
             case 39:value=float3(uv,0);break;
+            case 40:value=center.xyz+origin;break;
+            case 41:value=eye;break;
+            case 42:{
+                float3 normal=a.x*right.xyz+a.y*down.xyz+a.z*axis;
+                value=normal*rsqrt(max(dot(normal,normal),1e-12));
+                break;
+            }
+            case 43:value=reflect(-eye,a);break;
+            case 44:{
+                float3 direction=a.xzy;
+                float4 color=ParticleEnvironment.SampleGrad(InTextureSampler,direction,ddx(direction),ddy(direction));
+                value=ParticleChannel(color,args.y);
+                break;
+            }
+            case 45:value=distance(a,b);break;
+            case 46:value=axis;break;
+            case 47:value=origin;break;
         }
         values[n+1]=value;
     }
@@ -304,7 +339,10 @@ float4 EvaluateParticleMaterial(float2 uv,float4 tint,float4 key,float4 pixel,ui
         float2 slope=normal.xy*rsqrt(max(dot(normal,normal),1e-8));
         float2 extent=ParticleRect.zw-ParticleRect.xy;
         float2 displacement=slope*(values[outputs.w].x-1)*extent;
-        if(all(abs(displacement)<1))discard;
+        if(all(abs(displacement)<1)){
+            if(outputs.x!=0)return result;
+            discard;
+        }
         float2 shifted=pixel.xy+displacement*float2(1,-1)*(0.00046*header.w);
         uint width,height;
         ParticleBackground.GetDimensions(width,height);

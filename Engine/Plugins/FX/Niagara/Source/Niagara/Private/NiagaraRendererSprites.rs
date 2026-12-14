@@ -7,7 +7,8 @@ use ue_engine::{FSceneView, material_compiler::FParticleSpriteMaterial};
 
 struct FSpriteResource {
     material: FParticleSpriteMaterial,
-    second: Option<Arc<FRHIMeshTexture>>,
+    auxiliary: Vec<Arc<FRHIMeshTexture>>,
+    cube: Option<Arc<FRHIMeshTexture>>,
     texture: Arc<FRHIMeshTexture>,
 }
 
@@ -37,10 +38,17 @@ impl FSpriteResource {
             let texture = images
                 .next()
                 .ok_or("Dynamic sprite requires a sampled texture")?;
-            let second = images.next();
+            let auxiliary = images.collect();
+            let cube = pixel.cube.take().map(|texture| {
+                Arc::new(FRHIMeshTexture {
+                    extent: texture.extent,
+                    levels: texture.mips,
+                })
+            });
             return Ok(Self {
                 texture,
-                second,
+                auxiliary,
+                cube,
                 material,
             });
         }
@@ -49,7 +57,8 @@ impl FSpriteResource {
         Ok(Self {
             material,
             texture,
-            second: None,
+            auxiliary: Vec::new(),
+            cube: None,
         })
     }
 
@@ -240,22 +249,37 @@ impl FNiagaraRendererSprites {
             let resource = self.resources.get(name).ok_or("Missing resident sprite")?;
             if let Some(pixel) = &resource.material.pixel {
                 let mut first = u32::try_from(start).map_err(|e| format!("Particle range: {e}"))?;
-                for particles in visible.chunks(1024 - 2 - pixel.instructions.len()) {
+                let stride = rhi::FRHIParticleMaterial::parameter_stride(&pixel.instructions);
+                for particles in visible.chunks((1024 - 2 - pixel.instructions.len()) / stride) {
                     let count = particles.len() as u32 * 6;
                     let mut constants =
-                        Vec::with_capacity(2 + pixel.instructions.len() + particles.len());
+                        Vec::with_capacity(2 + pixel.instructions.len() + stride * particles.len());
                     constants.push([
                         pixel.instructions.len() as f32,
                         particles[0].game_time,
-                        f32::from(pixel.interpolate),
+                        f32::from(pixel.interpolate) + if stride > 1 { 2. } else { 0. },
                         view.focal,
                     ]);
                     constants.push(pixel.outputs);
                     constants.extend_from_slice(&pixel.instructions);
-                    constants.extend(particles.iter().map(|p| p.dynamic));
+                    for particle in particles {
+                        constants.push(particle.dynamic);
+                        if stride == 1 {
+                            continue;
+                        }
+                        let center = std::array::from_fn(|i| particle.position[i] - view.origin[i]);
+                        let (right, down) = Self::tangents(particle, view, center);
+                        for (axis, w) in [center, right, down].into_iter().zip(view.origin) {
+                            constants.push([axis[0], axis[1], axis[2], w]);
+                        }
+                        let [w, h] = particle.size;
+                        let [cols, rows] = particle.atlas.map(f32::from);
+                        constants.push([w, h, cols, rows]);
+                    }
                     let shader = rhi::FRHIParticleMaterial {
                         constants,
-                        second: resource.second.clone(),
+                        auxiliary: resource.auxiliary.clone(),
+                        cube: resource.cube.clone(),
                         refractive: pixel.outputs[3] > 0.,
                     };
                     shader

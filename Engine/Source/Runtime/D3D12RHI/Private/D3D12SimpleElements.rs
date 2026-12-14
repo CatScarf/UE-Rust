@@ -42,7 +42,7 @@ impl FSimpleElementBuffers {
 
     /// Expose material texture, scene depth and per-section fade and atlas parameters.
     pub(super) fn particle_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
-        Self::texture_signature(device, true, true, 4)
+        Self::texture_signature(device, true, true, 9)
             .map_err(|e| format!("Particle signature: {e}"))
     }
 

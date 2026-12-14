@@ -179,6 +179,12 @@ fn particle_depth(
             0, 0, 0, 255, 64, 64, 64, 255, 192, 192, 192, 255, 255, 255, 255, 255,
         ]],
     });
+    let cube = std::sync::Arc::new(rhi::FRHIMeshTexture {
+        extent: [2, 2],
+        levels: (1..=6)
+            .flat_map(|face| [vec![32 * face; 16], vec![32 * face; 4]])
+            .collect(),
+    });
     for (pass, (depth, translucent, image)) in [
         (3., false, None),
         (4., false, None),
@@ -194,6 +200,7 @@ fn particle_depth(
         (6., true, Some(1.5)),
     ]
     .into_iter()
+    .chain(std::iter::repeat_n((6., true, Some(0.)), 6))
     .enumerate()
     {
         let mut vertices = quad(4.);
@@ -208,7 +215,8 @@ fn particle_depth(
         }
         let particle = match pass {
             9 | 10 => Some(rhi::FRHIParticleMaterial {
-                second: Some(texture.clone()),
+                auxiliary: vec![texture.clone()],
+                cube: None,
                 refractive: false,
                 constants: vec![
                     [6., 0., 1., 1.],
@@ -223,7 +231,8 @@ fn particle_depth(
                 ],
             }),
             11 => Some(rhi::FRHIParticleMaterial {
-                second: None,
+                auxiliary: vec![],
+                cube: None,
                 refractive: true,
                 constants: vec![
                     [3., 0., 0., 300.],
@@ -234,6 +243,23 @@ fn particle_depth(
                     [2., 0., 0., 0.],
                 ],
             }),
+            12..=17 => {
+                let face = pass - 12;
+                let mut dir = [0.; 3];
+                dir[[0, 2, 1][face / 2]] = if face.is_multiple_of(2) { 1. } else { -1. };
+                Some(rhi::FRHIParticleMaterial {
+                    cube: Some(cube.clone()),
+                    auxiliary: vec![],
+                    refractive: false,
+                    constants: vec![
+                        [2., 0., 0., 1.],
+                        [2., 0., 0., 0.],
+                        [0., dir[0], dir[1], dir[2]],
+                        [44., 0., 0., 0.],
+                        [0.; 4],
+                    ],
+                })
+            }
             _ => None,
         };
         let section = rhi::FRHIMeshSection {
@@ -300,7 +326,9 @@ fn particle_depth(
     eprintln!("Particle fade samples {samples:?}");
     if samples
         .iter()
-        .zip([32, 32, 160, 255, 144, 32, 128, 255, 80, 64, 96, 176])
+        .zip([
+            32, 32, 160, 255, 144, 32, 128, 255, 80, 64, 96, 176, 32, 64, 96, 128, 160, 192,
+        ])
         .any(|(a, b)| a.abs_diff(b) > 1)
     {
         return Err(format!("Depth fade response {samples:?}"));

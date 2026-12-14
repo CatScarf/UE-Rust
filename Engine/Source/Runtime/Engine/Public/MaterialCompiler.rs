@@ -788,8 +788,8 @@ impl<'a> FMaterialCompiler<'a> {
     /// Count register operands separately from swizzles, texture IDs and literals.
     fn arity(op: f32) -> usize {
         match op as u8 {
-            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 => 1,
-            4..=7 | 28 | 33 => 2,
+            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 => 1,
+            4..=7 | 28 | 33 | 45 => 2,
             10 | 26 | 27 | 34 => 3,
             _ => 0,
         }
@@ -853,8 +853,9 @@ impl<'a> FMaterialCompiler<'a> {
                         let bytes = self
                             .load(path)
                             .map_err(|e| format!("Vertex texture {path}: {e}"))?;
-                        let image = uniform::FSourceTexture::decode(path, &bytes)
-                            .map_err(|e| format!("Source {path}: {e}"))?;
+                        let image =
+                            uniform::FSourceTexture::read_image(path, &bytes, self.sprite_pixel)
+                                .map_err(|e| format!("Source {path}: {e}"))?;
                         images.push(image);
                         image_indices.insert(path, id);
                         id
@@ -1813,6 +1814,35 @@ impl<'a> FMaterialCompiler<'a> {
                     } as f32;
                 }
                 self.push(10, operands)
+            }
+            "CameraPositionWS" if self.sprite_pixel => self.push(47, [0.; 3]),
+            "ParticlePositionWS" if self.sprite_pixel => self.push(40, [0.; 3]),
+            "CameraVectorWS" if self.sprite_pixel => self.push(41, [0.; 3]),
+            "PixelNormalWS" if self.sprite_pixel => {
+                if let Some(index) = self.program.normal_output {
+                    self.push(42, [index as f32, 0., 0.])
+                } else {
+                    self.push(46, [0.; 3])
+                }
+            }
+            "ReflectionVectorWS" if self.sprite_pixel => {
+                let normal = if connected("CustomWorldNormal")
+                    .map_err(|e| format!("Reflection normal link: {e}"))?
+                {
+                    input(self, "CustomWorldNormal").map_err(|e| format!("Custom normal: {e}"))?
+                } else if let Some(index) = self.program.normal_output {
+                    self.push(42, [index as f32, 0., 0.])
+                        .map_err(|e| format!("Shading normal: {e}"))?
+                } else {
+                    self.push(46, [0.; 3])
+                        .map_err(|e| format!("Face normal: {e}"))?
+                };
+                self.push(43, [normal as f32, 0., 0.])
+            }
+            "Distance" if self.sprite_pixel => {
+                let a = input(self, "A").map_err(|e| format!("Distance A: {e}"))?;
+                let b = input(self, "B").map_err(|e| format!("Distance B: {e}"))?;
+                self.push(45, [a as f32, b as f32, 0.])
             }
             "ParticleColor" if self.sprite_pixel && output <= 4 => {
                 self.push(37, [output as f32, 0., 0.])

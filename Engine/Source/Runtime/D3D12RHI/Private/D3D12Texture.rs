@@ -39,6 +39,7 @@ impl FD3D12DynamicRHI {
         &self,
         desc: FRHITextureDesc,
         typeless: bool,
+        slices: u16,
     ) -> Result<FD3D12Texture, String> {
         desc.validate()
             .map_err(|e| format!("Texture allocation: {e}"))?;
@@ -52,7 +53,7 @@ impl FD3D12DynamicRHI {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: u64::from(desc.extent[0]),
             Height: desc.extent[1],
-            DepthOrArraySize: 1,
+            DepthOrArraySize: slices,
             MipLevels: desc.num_mips,
             Format: if typeless {
                 DXGI_FORMAT_R8G8B8A8_TYPELESS
@@ -91,6 +92,42 @@ impl FD3D12DynamicRHI {
         })
     }
 
+    /// Upload six face-major mip chains to a single cube-compatible default heap resource.
+    pub(super) fn create_texture_cube(
+        &mut self,
+        source: &rhi::FRHIMeshTexture,
+    ) -> Result<FD3D12Texture, String> {
+        let [width, height] = source.extent;
+        if width != height || !source.levels.len().is_multiple_of(6) {
+            return Err(format!(
+                "Invalid cube layout {width}x{height} with {} subresources",
+                source.levels.len()
+            ));
+        }
+        let num_mips =
+            u16::try_from(source.levels.len() / 6).map_err(|e| format!("Cube mip count: {e}"))?;
+        let desc = FRHITextureDesc {
+            extent: source.extent,
+            num_mips,
+        };
+        desc.validate()
+            .map_err(|e| format!("Cube descriptor: {e}"))?;
+        let mut updates = Vec::with_capacity(source.levels.len());
+        for (index, data) in source.levels.iter().enumerate() {
+            let mip = (index % usize::from(num_mips)) as u16;
+            let size = desc
+                .mip_extent(mip)
+                .map_err(|e| format!("Cube mip {mip}: {e}"))?;
+            updates.push(FUpdateTextureRegion2D::packed(mip, size, data));
+        }
+        let mut image = self
+            .allocate_texture_2d(desc, false, 6)
+            .map_err(|e| format!("Allocate cube: {e}"))?;
+        self.upload_texture_subresources(&mut image, &updates, true)
+            .map_err(|e| format!("Upload cube: {e}"))?;
+        Ok(image)
+    }
+
     /// Initialize every mip in one upload before exposing a texture to shader reads.
     pub fn create_texture_2d(
         &mut self,
@@ -126,7 +163,7 @@ impl FD3D12DynamicRHI {
             regions.push(region);
         }
         let mut texture = self
-            .allocate_texture_2d(desc, typeless)
+            .allocate_texture_2d(desc, typeless, 1)
             .map_err(|e| format!("Allocate texture chain: {e}"))?;
         self.update_texture_2d(&mut texture, &regions)
             .map_err(|e| format!("Initialize texture: {e}"))?;

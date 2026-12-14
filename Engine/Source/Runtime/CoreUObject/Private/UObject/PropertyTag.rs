@@ -283,6 +283,7 @@ impl<'a> FPropertyTag<'a> {
                     | "MaterialInstanceConstant"
                     | "BodySetup"
                     | "Texture2D"
+                    | "TextureCube"
                     | "Font"
                     | "InputAxisDelegateBinding"
                     | "InputActionDelegateBinding"

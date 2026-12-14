@@ -75,6 +75,55 @@ impl FFXSystem {
         }
         Ok(())
     }
+    /// Resolve a live or dormant component without exposing the implementation to the VM.
+    pub(crate) fn emitting(&self, serial: u64) -> Option<bool> {
+        self.active
+            .iter()
+            .find(|c| c.serial() == serial)
+            .map(UParticleSystemComponent::emitting)
+    }
+
+    /// Change spawning without invalidating the handle returned by gameplay statics.
+    pub(crate) fn activate(
+        &mut self,
+        serial: u64,
+        enabled: bool,
+        reset: bool,
+    ) -> Result<(), String> {
+        let instance = self
+            .active
+            .iter_mut()
+            .find(|c| c.serial() == serial)
+            .ok_or("Expired effect component")?;
+        instance.activate(enabled, reset);
+        Ok(())
+    }
+
+    /// Bind spatial methods directly to the pose consumed by the next simulation.
+    pub(crate) fn transform(&mut self, serial: u64) -> Option<&mut ue_core::transform::FTransform> {
+        self.active
+            .iter_mut()
+            .find(|c| c.serial() == serial)
+            .map(UParticleSystemComponent::transform)
+    }
+
+    /// Unregister component render contributions before releasing its handle.
+    pub(crate) fn destroy(&mut self, serial: u64) {
+        self.active.retain(|c| c.serial() != serial);
+        self.frame.retain(|sample| sample.system != serial);
+    }
+
+    /// Expose active sprite emitters alongside the independent mesh stream.
+    pub(crate) fn sprite_batches(&self) -> impl Iterator<Item = &super::FSpriteBatch> {
+        self.active.iter().flat_map(|component| component.batches())
+    }
+    /// Resolve a component handle without relying on unstable storage indices.
+    pub(crate) fn spawned_sprites(&self, serial: u64) -> Option<&[super::FSpriteBatch]> {
+        self.active
+            .iter()
+            .find(|c| c.serial() == serial)
+            .map(UParticleSystemComponent::batches)
+    }
     /// Report live samples without resimulating when another view draws the scene.
     pub fn particles(&self) -> &[FMeshParticle] {
         &self.frame

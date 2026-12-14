@@ -1,6 +1,9 @@
 use super::{FLevelScriptBindings, FLevelScriptRuntime};
 use crate::particle_system::{FPlacedParticleSystem, FSpriteBatch};
-use core_uobject::{frame::FGeneratedClassData, property::FPropertyTag};
+use core_uobject::{
+    frame::{FGeneratedClassData, Value},
+    property::FPropertyTag,
+};
 
 impl FLevelScriptBindings {
     /// Resolve a component's Cascade system from the most-derived construction template.
@@ -95,8 +98,28 @@ impl FLevelScriptRuntime<'_> {
         Ok(())
     }
 
+    /// Invoke a particle component method using the handle returned by SpawnEmitterAtLocation.
+    pub fn particle_event(
+        &mut self,
+        serial: u64,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        self.particles
+            .invoke(serial, name, args)
+            .map_err(|e| format!("Particle event {name}: {e}"))
+    }
+
+    /// Locate a spawned emitter until its last particle expires.
+    pub fn spawned_sprites(&self, serial: u64) -> Option<&[FSpriteBatch]> {
+        self.particles.fx.spawned_sprites(serial)
+    }
+
     /// Iterate the live emitter batches without transferring particle ownership.
     pub fn sprite_batches(&self) -> impl Iterator<Item = &FSpriteBatch> {
-        self.systems.values().flat_map(|s| s.batches.iter())
+        self.systems
+            .values()
+            .flat_map(|s| s.batches.iter())
+            .chain(self.particles.fx.sprite_batches())
     }
 }

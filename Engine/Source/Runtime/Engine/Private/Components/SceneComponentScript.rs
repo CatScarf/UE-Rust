@@ -330,8 +330,28 @@ impl FSceneComponentBindings {
         name: &str,
         args: &mut [Value],
     ) -> Result<Value, String> {
-        use Value::{Bool, Rotator, Transform, Vector};
         let parent = self.attachment(id);
+        let result = Self::spatial(parent, &mut pose, name, args)
+            .map_err(|e| format!("Component {id}: {e}"))?;
+        if matches!(result, Value::Void) {
+            if let Some(value) = self.effects.get_mut(&id) {
+                value.1 = pose;
+            } else {
+                self.overrides.insert(id, pose);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Share unswept transform operations between actor-owned and transient components.
+    pub(super) fn spatial(
+        parent: FTransform,
+        transform: &mut FTransform,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        use Value::{Bool, Rotator, Transform, Vector};
+        let mut pose = *transform;
         let world = parent.child(pose, [false; 3]);
         match (name, args) {
             ("GetForwardVector", []) => return Ok(Vector(world.rotation.rotate([1., 0., 0.]))),
@@ -417,7 +437,7 @@ impl FSceneComponentBindings {
                     **t
                 };
             }
-            _ => return Err(format!("Unsupported component {id} method {name}")),
+            _ => return Err(format!("Unsupported component method {name}")),
         }
         if !pose
             .translation
@@ -426,13 +446,9 @@ impl FSceneComponentBindings {
             .chain(&pose.rotation.0)
             .all(|v| v.is_finite())
         {
-            return Err(format!("Invalid component {id} pose from {name}"));
+            return Err(format!("Invalid component pose from {name}"));
         }
-        if let Some(value) = self.effects.get_mut(&id) {
-            value.1 = pose
-        } else {
-            self.overrides.insert(id, pose);
-        }
+        *transform = pose;
         Ok(Value::Void)
     }
 }

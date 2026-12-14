@@ -90,7 +90,6 @@ pub struct FLevelScriptRuntime<'a> {
     input: actor_input::FActorInputStack,
     view_mode: Option<crate::EViewModeIndex>,
     templates: &'a crate::particle_system::FParticleTemplates,
-    fx: crate::particle_system::FFXSystem,
     sources: &'a BTreeMap<i32, Vec<FGeneratedClassData>>,
     particles: particles::FParticleSystemSpawns,
     script_materials: crate::mesh::script_material::FScriptMaterials,
@@ -771,7 +770,6 @@ impl FLevelScriptBindings {
             templates: &self.templates,
             placed: &self.placed,
             systems: Default::default(),
-            fx: Default::default(),
             sources: &self.classes,
             particles: Default::default(),
             script_materials: crate::mesh::script_material::FScriptMaterials::open(&self.content)
@@ -849,8 +847,6 @@ impl FLevelScriptRuntime<'_> {
     pub fn tick(&mut self, seconds: f32) -> Result<(), String> {
         self.set_frame_delta(seconds)
             .map_err(|e| format!("Level tick: {e}"))?;
-        self.particles.frame.clear();
-        self.particles.attached.clear();
         self.tick_actors(seconds)
             .map_err(|e| format!("Level actor frame: {e}"))?;
         let mut pending = Vec::new();
@@ -876,7 +872,9 @@ impl FLevelScriptRuntime<'_> {
             .map_err(|e| format!("Moving triggers: {e}"))?;
         self.update_placed(seconds)
             .map_err(|e| format!("Placed particle systems: {e}"))?;
-        self.fx
+        self.particles.publish();
+        self.particles
+            .fx
             .tick(seconds, &self.particles.frame, self.templates)
             .map_err(|e| format!("Level effects: {e}"))?;
         Ok(())
@@ -911,14 +909,12 @@ impl FLevelScriptRuntime<'_> {
         self.frame = 0;
         self.delta_seconds = 0.;
         self.next_component = i32::MAX;
-        self.fx.reset();
         self.systems.clear();
         self.view_mode = None;
         self.touching.clear();
         self.random = 0;
         self.overlaps = Default::default();
-        self.particles.frame.clear();
-        self.particles.attached.clear();
+        self.particles.reset();
         for (&id, actor) in &mut self.actors {
             actor.latent.remove_actions_for_object();
             actor.begun = false;
@@ -988,7 +984,9 @@ impl FLevelScriptRuntime<'_> {
                 .flat_map(|batch| batch.particles.iter().filter_map(|p| p.light)),
         );
         world.mesh_particles.clear();
-        world.mesh_particles.extend_from_slice(self.fx.particles());
+        world
+            .mesh_particles
+            .extend_from_slice(self.particles.fx.particles());
         Ok(updates)
     }
 

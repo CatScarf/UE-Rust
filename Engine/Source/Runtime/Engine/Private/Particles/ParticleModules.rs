@@ -6,7 +6,82 @@ type Vector = FRawDistribution<3>;
 
 pub(super) struct FParticleBurst {
     pub count: usize,
-    pub fraction: f32,
+    pub low: Option<usize>,
+    pub time: f32,
+}
+
+impl FParticleBurst {
+    /// Decode both legacy and tagged burst entries in emitter seconds.
+    pub fn read_list(
+        source: &FParticlePackage<'_>,
+        tag: &FPropertyTag<'_>,
+    ) -> Result<Vec<Self>, String> {
+        let mut bursts = Vec::new();
+        for row in source
+            .rows(tag, "ParticleBurst")
+            .map_err(|e| format!("Burst list: {e}"))?
+        {
+            let mut count = 0;
+            let mut low = -1;
+            let mut time: f32 = 0.;
+            for field in row {
+                match field.name.as_str() {
+                    "Count" => {
+                        count = source
+                            .integer(&field)
+                            .map_err(|e| format!("Burst count: {e}"))?
+                    }
+                    "CountLow" => {
+                        low = source
+                            .integer(&field)
+                            .map_err(|e| format!("Burst minimum: {e}"))?
+                    }
+                    "Time" => {
+                        time = source
+                            .scalar(&field)
+                            .map_err(|e| format!("Burst time: {e}"))?
+                    }
+                    _ => {}
+                }
+            }
+            if !(0..=65536).contains(&count)
+                || low > count
+                || low < -1
+                || time < 0.
+                || !time.is_finite()
+            {
+                return Err(format!("Invalid burst {low}..{count} at {time}"));
+            }
+            bursts.push(Self {
+                count: count as usize,
+                low: usize::try_from(low).ok(),
+                time,
+            });
+        }
+        bursts.sort_by(|a, b| a.time.total_cmp(&b.time));
+        Ok(bursts)
+    }
+
+    /// Draw the inclusive count before applying the module's animated burst multiplier.
+    pub fn sample(&self, scale: &Scalar, seed: &mut u32) -> Result<usize, String> {
+        let mut random = || Self::random(seed);
+        let count = match self.low {
+            Some(low) => low + ((self.count - low + 1) as f32 * random()) as usize,
+            None => self.count,
+        };
+        let [factor] = scale.spawn(self.time, &mut random);
+        let result = (factor * count as f32).ceil();
+        if !result.is_finite() || result > 65536. {
+            return Err(format!("Invalid scaled burst {result}"));
+        }
+        Ok(result.max(0.) as usize)
+    }
+
+    /// Advance the emitter's deterministic stream for distribution evaluation.
+    pub fn random(seed: &mut u32) -> f32 {
+        *seed = seed.wrapping_mul(196314165).wrapping_add(907633515);
+        f32::from_bits(0x3f800000 | (*seed & 0x007fffff)) - 1.
+    }
 }
 
 pub(super) struct UParticleModuleLight {
@@ -68,7 +143,10 @@ pub(super) struct UParticleEmitter {
     pub mesh: String,
     pub material: String,
     pub duration: f32,
+    pub local: bool,
+    pub kill_on_deactivate: bool,
     pub loops: usize,
+    pub burst_scale: Scalar,
     pub bursts: Vec<FParticleBurst>,
     pub lifetime: Scalar,
     pub size: Vector,
@@ -152,7 +230,10 @@ impl UParticleEmitter {
                 .asset(&required, "Material")
                 .map_err(|e| format!("Particle material: {e}"))?,
             duration: 1.,
+            local: super::sprite::flag(&required, "bUseLocalSpace", false),
+            kill_on_deactivate: super::sprite::flag(&required, "bKillOnDeactivate", false),
             loops: 0,
+            burst_scale: Scalar::constant([1.]),
             bursts: Vec::new(),
             lifetime: Scalar::constant([1.]),
             size: Vector::constant([1.; 3]),
@@ -180,7 +261,7 @@ impl UParticleEmitter {
         }
         Ok(Some(result))
     }
-    /// Read loop bounds before translating normalized burst times into seconds.
+    /// Read loop bounds for the mesh emitter.
     fn required(
         &mut self,
         source: &FParticlePackage<'_>,
@@ -207,7 +288,7 @@ impl UParticleEmitter {
         }
         Ok(())
     }
-    /// Translate deterministic Cascade bursts and reject stochastic count ranges.
+    /// Read mesh burst timing and scaling distributions.
     fn spawn(
         &mut self,
         source: &FParticlePackage<'_>,
@@ -220,52 +301,19 @@ impl UParticleEmitter {
                     return Err("Continuous particle emission is unsupported".into());
                 }
             }
-            if tag.name != "BurstList" {
-                continue;
-            }
-            for row in source
-                .rows(tag, "ParticleBurst")
-                .map_err(|e| format!("Burst array: {e}"))?
-            {
-                let mut count = 0;
-                let mut low = -1;
-                let mut fraction = 0.;
-                for field in row {
-                    match field.name.as_str() {
-                        "Count" => {
-                            count = source
-                                .integer(&field)
-                                .map_err(|e| format!("Burst count: {e}"))?
-                        }
-                        "CountLow" => {
-                            low = source
-                                .integer(&field)
-                                .map_err(|e| format!("Burst minimum: {e}"))?
-                        }
-                        "Time" => {
-                            fraction = source
-                                .scalar(&field)
-                                .map_err(|e| format!("Burst time: {e}"))?
-                        }
-                        _ => {}
-                    }
+            match tag.name.as_str() {
+                "BurstScale" => {
+                    self.burst_scale =
+                        Scalar::read(source, tag).map_err(|e| format!("Mesh burst scale: {e}"))?
                 }
-                if !(0..=65536).contains(&count)
-                    || (low >= 0 && count != low)
-                    || !(0.0..=1.0).contains(&fraction)
-                {
-                    return Err(format!(
-                        "Invalid or random burst {low}..{count} at {fraction}"
-                    ));
+                "BurstList" => {
+                    self.bursts = FParticleBurst::read_list(source, tag)
+                        .map_err(|e| format!("Mesh bursts: {e}"))?
                 }
-                self.bursts.push(FParticleBurst {
-                    count: count as usize,
-                    fraction,
-                })
+                _ => {}
             }
         }
-        self.bursts
-            .sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+        self.bursts.retain(|burst| burst.time <= self.duration);
         Ok(())
     }
     /// Resolve enabled update modules from the emitter's ordered module array.

@@ -54,9 +54,21 @@ impl FPreviewDepth {
     }
 }
 
+#[derive(Default)]
+struct FParticleResources {
+    images: Vec<Arc<preview::FResidentImage>>,
+    cube: Option<Arc<FD3D12Texture>>,
+}
+
+struct FResidentCube {
+    source: std::sync::Weak<rhi::FRHIMeshTexture>,
+    resource: Arc<FD3D12Texture>,
+}
+
 struct FParticleTable {
     image: std::sync::Weak<preview::FResidentImage>,
-    second: std::sync::Weak<preview::FResidentImage>,
+    auxiliary: Vec<std::sync::Weak<preview::FResidentImage>>,
+    cube: Option<std::sync::Weak<FD3D12Texture>>,
     heap: ID3D12DescriptorHeap,
 }
 
@@ -65,12 +77,22 @@ impl FPreviewDepth {
     fn table(
         &self,
         image: &Arc<preview::FResidentImage>,
-        second: &Arc<preview::FResidentImage>,
+        resources: &FParticleResources,
     ) -> Option<&ID3D12DescriptorHeap> {
         let source = Arc::downgrade(image);
         self.tables
             .iter()
-            .find(|row| row.image.ptr_eq(&source) && row.second.ptr_eq(&Arc::downgrade(second)))
+            .find(|row| {
+                row.image.ptr_eq(&source)
+                    && row.auxiliary.len() == resources.images.len()
+                    && row
+                        .auxiliary
+                        .iter()
+                        .zip(&resources.images)
+                        .all(|(key, img)| std::ptr::eq(key.as_ptr(), Arc::as_ptr(img)))
+                    && row.cube.as_ref().map(std::sync::Weak::as_ptr)
+                        == resources.cube.as_ref().map(Arc::as_ptr)
+            })
             .map(|row| &row.heap)
     }
 
@@ -79,14 +101,14 @@ impl FPreviewDepth {
         &mut self,
         device: &ID3D12Device,
         image: &Arc<preview::FResidentImage>,
-        second: &Arc<preview::FResidentImage>,
+        resources: &FParticleResources,
     ) -> Result<(), String> {
-        if self.table(image, second).is_some() {
+        if self.table(image, resources).is_some() {
             return Ok(());
         }
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: 4,
+            NumDescriptors: 9,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 0,
         };
@@ -113,18 +135,51 @@ impl FPreviewDepth {
             device.CreateShaderResourceView(&self.resource, Some(&view), h);
             let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
             h.ptr += stride;
-            device.CreateShaderResourceView(&second.texture.resource, None, h);
+            device.CreateShaderResourceView(
+                &resources.images.first().unwrap_or(image).texture.resource,
+                None,
+                h,
+            );
             h.ptr += stride;
             device.CreateShaderResourceView(
                 self.scene.as_ref().unwrap_or(&image.texture.resource),
                 None,
                 h,
             );
+            for slot in 1..5 {
+                h.ptr += stride;
+                device.CreateShaderResourceView(
+                    &resources.images.get(slot).unwrap_or(image).texture.resource,
+                    None,
+                    h,
+                );
+            }
+            h.ptr += stride;
+            let cube_view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                ViewDimension: D3D12_SRV_DIMENSION_TEXTURECUBE,
+                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                    TextureCube: D3D12_TEXCUBE_SRV {
+                        MipLevels: resources
+                            .cube
+                            .as_ref()
+                            .map_or(1, |c| u32::from(c.desc().num_mips)),
+                        ..Default::default()
+                    },
+                },
+            };
+            device.CreateShaderResourceView(
+                resources.cube.as_ref().map(|c| &c.resource),
+                Some(&cube_view),
+                h,
+            );
             heap
         };
         self.tables.push(FParticleTable {
             image: Arc::downgrade(image),
-            second: Arc::downgrade(second),
+            auxiliary: resources.images.iter().map(Arc::downgrade).collect(),
+            cube: resources.cube.as_ref().map(Arc::downgrade),
             heap,
         });
         Ok(())
@@ -223,7 +278,8 @@ pub(super) struct FMeshPreview {
     frame: Option<FRHIMeshPreview>,
     scratch: Vec<u8>,
     textures: Vec<Option<Arc<preview::FResidentImage>>>,
-    auxiliaries: Vec<Option<Arc<preview::FResidentImage>>>,
+    auxiliaries: Vec<FParticleResources>,
+    cubes: Vec<FResidentCube>,
     uniforms: Vec<Option<uniform_buffer::FD3D12UniformBuffer>>,
     resident: Vec<FResidentSection>,
 }
@@ -308,6 +364,7 @@ impl FMeshPreview {
             scratch: Vec::new(),
             textures: Vec::new(),
             auxiliaries: Vec::new(),
+            cubes: Vec::new(),
             uniforms: Vec::new(),
             resident: Vec::new(),
         })
@@ -333,46 +390,83 @@ impl FMeshPreview {
         Ok(())
     }
 
-    /// Share texture uploads among sections referring to the same material.
-    fn upload_sections(
+    /// Retain one upload per shared material texture, independent of its sampler slot.
+    fn resident_image(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        texture: &Arc<rhi::FRHIMeshTexture>,
+    ) -> Result<Arc<preview::FResidentImage>, String> {
+        let source = Arc::downgrade(texture);
+        if let Some(entry) = self
+            .resident
+            .iter()
+            .find(|entry| entry.source.ptr_eq(&source))
+        {
+            return Ok(entry.resource.clone());
+        }
+        let resource = Arc::new(
+            preview::FResidentImage::material(rhi, texture)
+                .map_err(|e| format!("Material image: {e}"))?,
+        );
+        self.resident.push(FResidentSection {
+            source,
+            resource: resource.clone(),
+        });
+        Ok(resource)
+    }
+
+    /// Share complete face arrays across draws that reference the same environment.
+    fn resident_cube(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        texture: &Arc<rhi::FRHIMeshTexture>,
+    ) -> Result<Arc<FD3D12Texture>, String> {
+        let source = Arc::downgrade(texture);
+        if let Some(entry) = self.cubes.iter().find(|entry| entry.source.ptr_eq(&source)) {
+            return Ok(entry.resource.clone());
+        }
+        let resource = Arc::new(
+            rhi.create_texture_cube(texture)
+                .map_err(|e| format!("Material cube: {e}"))?,
+        );
+        self.cubes.push(FResidentCube {
+            source,
+            resource: resource.clone(),
+        });
+        Ok(resource)
+    }
+
+    /// Collect the ordered sampler bindings for all sprite draws before recording commands.
+    fn upload_particle_resources(
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         frame: &FRHIMeshPreview,
-        auxiliary: bool,
-    ) -> Result<Vec<Option<Arc<preview::FResidentImage>>>, String> {
-        self.resident
-            .retain(|entry| entry.source.strong_count() != 0);
-        let mut result = Vec::with_capacity(frame.sections.len());
-        for (i, section) in frame.sections.iter().enumerate() {
-            let selected = if auxiliary {
-                section.particle.as_ref().and_then(|p| p.second.as_ref())
-            } else {
-                section.texture.as_ref()
-            };
-            let Some(texture) = selected else {
-                result.push(None);
-                continue;
-            };
-            let source = Arc::downgrade(texture);
-            if let Some(entry) = self
-                .resident
-                .iter()
-                .find(|entry| entry.source.ptr_eq(&source))
-            {
-                result.push(Some(entry.resource.clone()));
-                continue;
+    ) -> Result<(), String> {
+        self.cubes.retain(|row| row.source.strong_count() != 0);
+        self.resident.retain(|row| row.source.strong_count() != 0);
+        self.auxiliaries.clear();
+        for (index, section) in frame.sections.iter().enumerate() {
+            let mut resources = FParticleResources::default();
+            if let Some(program) = &section.particle {
+                program
+                    .validate(section.count)
+                    .map_err(|e| format!("Particle section {index}: {e}"))?;
+                for image in &program.auxiliary {
+                    resources.images.push(
+                        self.resident_image(rhi, image)
+                            .map_err(|e| format!("Sprite {index}: {e}"))?,
+                    );
+                }
+                if let Some(cube) = &program.cube {
+                    resources.cube = Some(
+                        self.resident_cube(rhi, cube)
+                            .map_err(|e| format!("Sprite environment {index}: {e}"))?,
+                    );
+                }
             }
-            let resource = Arc::new(
-                preview::FResidentImage::material(rhi, texture)
-                    .map_err(|e| format!("Material section {i}: {e}"))?,
-            );
-            self.resident.push(FResidentSection {
-                source,
-                resource: resource.clone(),
-            });
-            result.push(Some(resource));
+            self.auxiliaries.push(resources);
         }
-        Ok(result)
+        Ok(())
     }
 
     /// Reuse resident vertex and index streams across orbit, layout and clip changes.
@@ -442,13 +536,22 @@ impl FMeshPreview {
             None
         } else {
             Some(
-                self.upload_sections(rhi, &frame, false)
+                frame
+                    .sections
+                    .iter()
+                    .map(|section| {
+                        section
+                            .texture
+                            .as_ref()
+                            .map(|image| self.resident_image(rhi, image))
+                            .transpose()
+                    })
+                    .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| format!("Mesh materials: {e}"))?,
             )
         };
-        self.auxiliaries = self
-            .upload_sections(rhi, &frame, true)
-            .map_err(|e| format!("Sprite mask resources: {e}"))?;
+        self.upload_particle_resources(rhi, &frame)
+            .map_err(|e| format!("Sprite samplers: {e}"))?;
         self.uniforms.clear();
         for section in frame.sections.iter() {
             let (distance, atlas) = match section.blend {
@@ -466,9 +569,6 @@ impl FMeshPreview {
                 f32::from(section.particle.is_some()),
             ]];
             if let Some(pixel) = &section.particle {
-                pixel
-                    .validate(section.count)
-                    .map_err(|e| format!("Particle program: {e}"))?;
                 vectors.push(frame.rect.map(|v| v as f32));
                 vectors.extend_from_slice(&pixel.constants);
             }
@@ -542,10 +642,12 @@ impl FMeshPreview {
                 );
                 depth.tables.clear();
             }
-            depth
-                .tables
-                .retain(|row| row.image.strong_count() != 0 && row.second.strong_count() != 0);
-            for ((section, texture), (second, uniform)) in frame
+            depth.tables.retain(|row| {
+                row.image.strong_count() != 0
+                    && row.auxiliary.iter().all(|v| v.strong_count() != 0)
+                    && row.cube.as_ref().is_none_or(|v| v.strong_count() != 0)
+            });
+            for ((section, texture), (resources, uniform)) in frame
                 .sections
                 .iter()
                 .zip(&self.textures)
@@ -560,7 +662,7 @@ impl FMeshPreview {
                         return Err("Unbound particle parameters".into());
                     }
                     depth
-                        .bind(device, image, second.as_ref().unwrap_or(image))
+                        .bind(device, image, resources)
                         .map_err(|e| format!("Depth fade texture: {e}"))?;
                 }
             }
@@ -678,7 +780,7 @@ impl FMeshPreview {
                     continue;
                 }
                 let mut sampling = false;
-                for ((section, texture), (second, uniform)) in frame
+                for ((section, texture), (resources, uniform)) in frame
                     .sections
                     .iter()
                     .zip(&self.textures)
@@ -712,7 +814,7 @@ impl FMeshPreview {
                     let heap = if soft {
                         let Some(table) = texture
                             .as_ref()
-                            .and_then(|image| depth.table(image, second.as_ref().unwrap_or(image)))
+                            .and_then(|image| depth.table(image, resources))
                         else {
                             debug_assert!(false, "Missing prepared particle SRVs");
                             continue;

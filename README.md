@@ -25,21 +25,21 @@ cargo ubt launch editor
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 5.2% | Borderless resizable Win32 window, `WindowsMessageInputDevice` raw mouse packets (`WM_INPUT`), DPI, double-click, capture, UTF-16 input and Unicode clipboard |
 | | `InputCore` / `EnhancedInput` | 4.2% | `Runtime/InputCore` (`WindowsPlatformInput`, side-specific modifiers/wheel) + `Plugins/EnhancedInput` (cross-package contexts, triggers, modifiers, subsystems & Blueprint dispatch) |
-| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 2.6% | `RHIResources`, `D3D12Adapter`, `D3D12Texture` mip chains, `D3D12TextureCopy`/`Transfer` via mounted `CopyTextureCS`, `D3D12UAV` clears, dirty-page `D3D12Buffer` (~2us) & `D3D12Query` timestamps |
+| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 3.6% | Hardware D3D12 `BasePass` GBuffer + shared reversed-Z depth (`D3D12BasePass`, `D3D12RenderTarget`, `D3D12Resolve`), indexed `D3D12Wireframe`, `D3D12HitProxy`, `D3D12SimpleElements`, `D3D12TextureCopy`/`Transfer`, `D3D12Adapter`, `D3D12UAV` and `D3D12Query` |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.9% | In-memory DXC includes & `ShaderMinifier` compiling mounted UE 6 BRDF, Gamma, wide resolve VS, ClearPS & UAV clears, plus material-graph permutations & BLAKE3 cache |
 | | `RenderCore` | 0.8% | Permutation-keyed global shader map (`FGlobalShader`), external ClearPS/UAV clears, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 2.2% | Conservative projected-silhouette tile culling, `SceneViewState` caches, angle-biased self-shadows, retained GPU uploads, D3D12 compute scaling, `stat unit` HUD and exposure-first ACES |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 3.0% | Hardware D3D12 `BasePassRendering` opaque GBuffer + reversed depth, indexed wireframe, depth-tested `HitProxyRendering` & frustum marquee select, conservative tile culling, `SceneViewState`, self-shadows and ACES |
 | | Static/Skeletal Render Geometry & Textures | 0.9% | Native mesh positions, interpolated vertex normals, UV0 gradients, `TextureCompressor` linear mip chains, indexed material slots and Kraken RLE/Huffman decoding |
 | | Material Graph & Material Compilation | 2.0% | Compiles native UE 6 BaseColor/Specular/Roughness/Metallic/Normal/PixelDepth/OneMinus graphs into cached DXC permutations with legacy identity & default resolution |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 11.8% | Shared `SMenuBuilder` searchable menus, dockable `SOutputLogView` (`OutputLogStyle`), resizable `SWidgetDrawer`, Starship `SNumericEntryBox`, `SlateCachedElementData`, `FCompositeFont` and `FAppStyle` SVGs |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 12.1% | `SlateRHIResourceManager` GPU texture previews, `SMenuBuilder` searchable menus, dockable `SOutputLogView`, resizable `SWidgetDrawer`, `SNumericEntryBox`, `SlateCachedElementData`, `FCompositeFont` and `FAppStyle` SVGs |
 | | `LevelEditor` + `UnrealEd` | 11.9% | Full `SHomeScreen` sidebar/project creation/startup prefs, searchable `LevelEditorMenu`, `SActorDetails`, Play In Editor (`PlayLevel`), `EditorActorFolders`, 1/2/3/4-pane viewports and Undo/Redo |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 13.8% | `SDetailsViewBase` section pills/transform channels/reset arrows & `SPropertyEditorAsset` thumbnails, full Content Drawer source groups/toolbar/import, dockable Output Log and Outliner folders |
-| | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
+| | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.5% | D3D12 GPU-composited `STextureEditorViewport` channel preview (`D3D12TexturePreview`), compact material previews and per-pixel sphere shading |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.2% | Native World Partition actors, `PostProcessVolume` per-camera blending, `DirectionalLight`, `PointLight`/`SpotLight`, `SkyAtmosphere`, `ExponentialHeightFog` and `SkyLight` |
 | | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
 | | **Blueprint VM / Kismet** | 2.6% | Loads `UFunction`/`FField`, resolves Blueprint superclass inheritance & cross-package startup graphs, disassembles & executes persistent Kismet bytecode directly from UE 6 `.uasset` packages |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~1.12%** | 231 engine source files / 53,565 lines across Rust and HLSL, with all 6/6 Starship sub-panels 1:1 aligned, D3D12 Texture2D mip chains + `CopyTextureCS`, UE 6 DefaultLit/BRDF/Gamma DXC, Blueprint VM and Chaos PIE/runtime |
+| **Total** | **UE-Rust Overall** | **~1.22%** | 242 engine source files / 56,406 lines across Rust and HLSL, with hardware D3D12 GBuffer BasePass + reversed depth, indexed wireframe, HitProxy frustum select, all 6/6 Starship sub-panels, Blueprint VM and Chaos PIE/runtime |

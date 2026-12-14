@@ -167,5 +167,10 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Editor/GameProjectGeneration/Private/GameProjectUtils.cpp` | Matching Rust stem | GameProjectUtils | Generates new `.uproject` directories from templates directly from the Home Screen UI. |
 | `Runtime/RHI/Private/RHIResources.cpp` | Matching Rust stem | RHIResources | Defines RHI texture mip-chain descriptors and subresource transfer regions. |
 | `Runtime/D3D12RHI/Private/{D3D12TextureCopy,D3D12TextureTransfer}.cpp` | Matching Rust stems | D3D12TextureCopy and D3D12TextureTransfer | Uploads material Texture2D mip chains to default heaps and copies texture regions via mounted UE 6 `CopyTextureCS`. |
+| `Runtime/D3D12RHI/Private/{D3D12HitProxy,D3D12SimpleElements,D3D12TexturePreview,D3D12Wireframe}.cpp` | Matching Rust stems | D3D12 hardware raster passes | Implements depth-tested HitProxy rasterization, simple-element texture previews and indexed wireframe viewports. |
+| `Runtime/D3D12RHI/Private/{D3D12BasePass,D3D12RenderTarget,D3D12Resolve}.cpp` | Matching Rust stems | D3D12 GBuffer BasePass & resolve | Rasterizes opaque GBuffer targets with shared reversed-Z depth and resolves viewport buffers. |
+| `Runtime/Renderer/Private/{HitProxyRendering,BasePassRendering}.cpp` | Matching Rust stems | HitProxyRendering and BasePassRendering | Builds scene draw lists for hardware HitProxy picking, wireframe and opaque GBuffer BasePass rendering. |
+| `Editor/UnrealEd/Private/DragTool_FrustumSelect.cpp` | Matching Rust stem | DragTool_FrustumSelect | Marquee-selects viewport actors using GPU-rasterized depth-tested HitProxy IDs. |
+| `Runtime/SlateRHIRenderer/Private/SlateRHIResourceManager.cpp` | Matching Rust stem | SlateRHIResourceManager | Manages GPU texture resources bound into retained Slate rendering and Texture Editor previews. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

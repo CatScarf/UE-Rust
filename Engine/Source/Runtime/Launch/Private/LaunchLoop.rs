@@ -52,7 +52,7 @@ pub fn run(
                 }
                 return Ok(!options.exit_after_frame);
             }
-            Event::Button(true, x, y, _) => {
+            Event::Button(true, x, y, _) | Event::DoubleClick(x, y, _) => {
                 window
                     .capture()
                     .map_err(|e| format!("Game pointer capture failed: {e}"))?;

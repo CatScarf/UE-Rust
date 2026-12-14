@@ -427,6 +427,7 @@ impl EditorWindow {
             event,
             Event::Blur
                 | Event::Button(..)
+                | Event::DoubleClick(..)
                 | Event::RightButton(..)
                 | Event::MiddleButton(..)
                 | Event::Wheel(..)
@@ -499,12 +500,26 @@ impl EditorWindow {
                         .map_err(|e| format!("Camera release failed: {e}"))?;
                 }
             }
-            Event::Button(..) if self.navigation.is_some() => {}
-            Event::Button(true, x, y, modifiers) => {
+            Event::Button(..) | Event::DoubleClick(..) if self.navigation.is_some() => {}
+            Event::Button(true, x, y, modifiers) | Event::DoubleClick(x, y, modifiers) => {
                 let physical = Point { x, y };
                 let Point { x, y } = transform.local(physical);
                 self.pointer = Point { x, y };
                 let pressed = self.hit_test(physical);
+                if matches!(event, Event::DoubleClick(..))
+                    && let Some(action) = pressed
+                    && self
+                        .editor
+                        .panel(
+                            self.canvas.draw.bounds.width(),
+                            self.canvas.draw.bounds.height(),
+                            Panel::Outliner,
+                        )
+                        .is_some_and(|r| r.contains(self.pointer))
+                    && self.editor.double_click_outliner(action)
+                {
+                    return Ok(true);
+                }
                 let text = pressed.filter(|&action| {
                     self.editor
                         .place_cursor(&self.canvas, action, x, modifiers.shift)

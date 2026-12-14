@@ -641,6 +641,22 @@ pub fn run() -> Result<(), String> {
     editor.execute(Action::Toggle(0));
     editor.execute(Action::Select(0));
     editor.execute(Action::FrameSelection);
+    editor.execute(Action::ToggleMaximize);
+    assert!(editor.double_click_outliner(Action::Select(0)));
+    let panes = editor.views(1920, 1080);
+    assert_eq!(panes.len(), 4);
+    let (center, _) = editor
+        .world
+        .frame_actors([0])
+        .ok_or("Missing actor bounds")?;
+    for pane in panes {
+        let pixel = pane
+            .project(center)
+            .ok_or("Missing double-click projection")?;
+        assert!((pixel.x * 2 - pane.rect.min.x - pane.rect.max.x).abs() <= 2);
+        assert!((pixel.y * 2 - pane.rect.min.y - pane.rect.max.y).abs() <= 2);
+    }
+    editor.execute(Action::ToggleMaximize);
     let view = editor.view(1920, 1080);
     let pixel = view
         .project([100., 200., 40.])
@@ -1702,7 +1718,11 @@ fn folders() -> Result<(), String> {
     assert!(hit(&editor, 120, 2).is_none());
     let open = hit(&editor, 98, 0).ok_or("Missing folder toggle")?;
     assert!(matches!(open, Action::Branch(_)));
-    editor.execute(open);
+    let body = hit(&editor, 120, 0).ok_or("Missing folder label")?;
+    assert!(matches!(body, Action::SelectFolder(_)));
+    editor.execute(body);
+    assert!(hit(&editor, 120, 2).is_none());
+    assert!(editor.double_click_outliner(body));
     assert!(hit(&editor, 120, 2) == Some(Action::Select(0)));
     let visibility = hit(&editor, 16, 0).ok_or("Missing folder eye")?;
     editor.execute(visibility);

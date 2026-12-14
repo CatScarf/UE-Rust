@@ -27,6 +27,7 @@ pub enum Event {
     Paint,
     Pointer(i32, i32),
     PointerLeave,
+    DoubleClick(i32, i32, FModifierKeysState),
     Button(bool, i32, i32, FModifierKeysState),
     RightButton(bool, i32, i32),
     MiddleButton(bool, i32, i32),
@@ -118,17 +119,22 @@ impl FWindowsApplication {
                     tracking = false;
                     Some(Event::PointerLeave)
                 }
+                WM_LBUTTONDBLCLK => Some(Event::DoubleClick(
+                    x,
+                    y,
+                    FModifierKeysState::from_mouse_flags(msg.wParam.0),
+                )),
                 WM_LBUTTONDOWN | WM_LBUTTONUP => Some(Event::Button(
                     msg.message == WM_LBUTTONDOWN,
                     x,
                     y,
                     FModifierKeysState::from_mouse_flags(msg.wParam.0),
                 )),
-                WM_RBUTTONDOWN | WM_RBUTTONUP => {
-                    Some(Event::RightButton(msg.message == WM_RBUTTONDOWN, x, y))
+                WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
+                    Some(Event::RightButton(msg.message != WM_RBUTTONUP, x, y))
                 }
-                WM_MBUTTONDOWN | WM_MBUTTONUP => {
-                    Some(Event::MiddleButton(msg.message == WM_MBUTTONDOWN, x, y))
+                WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_MBUTTONUP => {
+                    Some(Event::MiddleButton(msg.message != WM_MBUTTONUP, x, y))
                 }
                 WM_MOUSEWHEEL if msg.hwnd == self.window.handle() => {
                     let delta = (msg.wParam.0 >> 16) as i16;

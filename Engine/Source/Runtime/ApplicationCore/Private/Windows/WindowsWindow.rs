@@ -43,6 +43,7 @@ impl FWindowsWindow {
             let instance =
                 GetModuleHandleW(None).map_err(|e| format!("Failed to find module: {e}"))?;
             let class = WNDCLASSW {
+                style: CS_DBLCLKS,
                 hInstance: instance.into(),
                 lpszClassName: w!("UERustEditor"),
                 lpfnWndProc: Some(window_proc),

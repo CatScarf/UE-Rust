@@ -1826,7 +1826,7 @@ impl SLevelEditor {
                 self.camera.projection = view;
                 self.reset_view();
             }
-            Action::FrameSelection => self.focus_selection(),
+            Action::FrameSelection => self.focus_selection(false),
             Action::Page(i) => {
                 self.synced_asset = None;
                 self.page = i;
@@ -2120,19 +2120,53 @@ impl SLevelEditor {
         self.select_actor(Some(id));
     }
 
-    /// Fit the combined selection sphere using the current camera rotation and lens.
-    fn focus_selection(&mut self) {
+    /// Route double clicks on the tree body while leaving inline editors and gutters alone.
+    pub fn double_click_outliner(&mut self, action: Action) -> bool {
+        match action {
+            Action::SelectFolder(id) => {
+                self.execute(Action::SelectFolder(id));
+                self.execute(Action::Branch(Item::Folder(id)));
+            }
+            Action::Select(index) => {
+                if self.selected != Some(index) && !self.selection.earlier.contains(&index) {
+                    self.select_actor(Some(index));
+                }
+                self.focus_selection(true);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Frame all level cameras for tree double clicks and only linked views for keyboard focus.
+    fn focus_selection(&mut self, all: bool) {
         let rows = self.selection.earlier.iter().copied().chain(self.selected);
         let Some((center, size)) = self.world.frame_actors(rows) else {
             return;
         };
         let radius = (0.5 * size.iter().map(|axis| axis * axis).sum::<f32>().sqrt()).max(10.);
-        self.camera.offset = [0.; 3];
-        self.camera.controller.reset();
-        if self.camera.projection == ELevelViewportType::Perspective {
-            let half_fov = self.camera.fov_angle.to_radians() * 0.5;
-            let distance = radius * self.camera.aspect.get().max(1.) / half_fov.tan();
-            if let Some(pose) = &mut self.camera.pose {
+        let linked = self.grids.linked_orthographic_viewports
+            && self.camera.projection != ELevelViewportType::Perspective;
+        let minimum = self.grids.minimum_orthographic_zoom;
+        Self::frame_camera(&mut self.camera, center, radius, minimum);
+        for &index in self.panes.config.slots() {
+            let camera = &mut self.panes.cameras[index];
+            if index != self.panes.active
+                && (all || linked && camera.projection != ELevelViewportType::Perspective)
+            {
+                Self::frame_camera(camera, center, radius, minimum);
+            }
+        }
+    }
+
+    /// Fit the combined selection sphere using the camera's own rotation and lens.
+    fn frame_camera(camera: &mut Camera, center: [f32; 3], radius: f32, minimum: f32) {
+        camera.offset = [0.; 3];
+        camera.controller.reset();
+        if camera.projection == ELevelViewportType::Perspective {
+            let half_fov = camera.fov_angle.to_radians() * 0.5;
+            let distance = radius * camera.aspect.get().max(1.) / half_fov.tan();
+            if let Some(pose) = &mut camera.pose {
                 let [pitch, yaw, _] = pose.cam_rotation.map(f32::to_radians);
                 let forward = [
                     pitch.cos() * yaw.cos(),
@@ -2141,11 +2175,11 @@ impl SLevelEditor {
                 ];
                 pose.cam_position = std::array::from_fn(|i| center[i] - forward[i] * distance);
             } else {
-                self.camera.focus = Some((center, distance));
+                camera.focus = Some((center, distance));
             }
         } else {
-            let zoom = (radius * 30.).clamp(self.grids.minimum_orthographic_zoom, 1e25);
-            self.set_ortho(center, 7500. / zoom);
+            let zoom = (radius * 30.).clamp(minimum, 1e25);
+            camera.ortho = Some((center, 7500. / zoom));
         }
     }
 

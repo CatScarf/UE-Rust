@@ -108,5 +108,89 @@ pub fn measure(renderer: &mut FSceneRenderer, size: (u32, u32)) -> Result<(), St
             "Unexpected scene transfer sizes {cold}/{idle}/{moved}/{changed}, block={bytes}, total={total}"
         ));
     }
+    if renderer.backend.supports_base_pass() {
+        indexed(renderer, size, world, view, &slate)
+            .map_err(|e| format!("Indexed residency: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Verify 16-bit index reuse and frustum rejection without re-uploading the grid.
+fn indexed(
+    renderer: &mut FSceneRenderer,
+    size: (u32, u32),
+    mut world: UWorld,
+    mut view: FSceneView,
+    slate: &[u8],
+) -> Result<(), String> {
+    world.partition = Some(Default::default());
+    view.surface_override = Some(ue_engine::material_input::FMaterialInputs {
+        base_color: [0.5; 3],
+        metallic: 0.,
+        roughness: 1.,
+        specular: 0.5,
+    });
+    view.center = [32.; 2];
+    view.focal = 64.;
+    let mut bytes = 0;
+    for (frame, origin) in [
+        [0., -512., 0.],
+        [0., -512., 0.],
+        [0., -12., 0.],
+        [0., -12., 100.],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        view.origin = origin;
+        let mut stats = FRenderTimings::default();
+        renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                &world,
+                size,
+                slate,
+                false,
+                &mut stats,
+            )
+            .map_err(|e| format!("Indexed frame {frame}: {e}"))?;
+        let gpu = renderer
+            .backend
+            .gpu_timings()
+            .ok_or("No geometry profile")?;
+        if !stats.deferred
+            || stats.gbuffer_triangles != 8 * 2048
+            || stats.gbuffer_vertices > 8 * 2048
+        {
+            return Err(format!(
+                "Grid indices lost reuse: {} vertices for {} triangles, {:?}",
+                stats.gbuffer_vertices, stats.gbuffer_triangles, stats.base_pass_fallback
+            ));
+        }
+        if frame == 0 {
+            bytes = gpu.geometry_upload_bytes;
+            let expected = stats.gbuffer_vertices * 56 + stats.gbuffer_triangles * 6;
+            if bytes != expected {
+                return Err(format!("Expected {expected} indexed bytes, copied {bytes}"));
+            }
+        } else if gpu.geometry_upload_bytes != 0 {
+            return Err(format!("Repeated static upload {gpu:?}"));
+        }
+        let visible = stats.raster_triangles;
+        let valid = match frame {
+            0 | 1 => visible == stats.gbuffer_triangles,
+            2 => visible > 0 && visible < 2 * 2048,
+            _ => visible == 0,
+        };
+        if !valid {
+            return Err(format!(
+                "Indexed frame {frame} submitted {visible} triangles"
+            ));
+        }
+        eprintln!(
+            "Scene residency indexed frame={frame} vertices={} visible={visible} draws={} bytes={bytes} transferred={} base={:?}",
+            stats.gbuffer_vertices, stats.raster_draws, gpu.geometry_upload_bytes, gpu.base_pass
+        );
+    }
     Ok(())
 }

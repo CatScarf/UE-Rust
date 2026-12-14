@@ -227,6 +227,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 frame.additional_views,
             )
             .map_err(|e| format!("Scene submission failed: {e}"))?;
+        if let Some(pass) = &mut self.base_pass {
+            pass.complete();
+        }
         for buffer in self.uploads.iter_mut().flatten() {
             buffer.complete();
         }
@@ -326,6 +329,9 @@ impl FD3D12DynamicRHI {
         let (primary, reuse) = primary.unzip();
         let reuse = reuse.unwrap_or_default();
         if clear.is_none() {
+            if let Some(pass) = &self.base_pass {
+                pass.upload_geometry(&list);
+            }
             for (i, buffer) in self.uploads.iter().enumerate().skip(usize::from(reuse)) {
                 buffer
                     .as_ref()
@@ -642,6 +648,11 @@ impl FD3D12DynamicRHI {
                     .is_none()
             {
                 times.base_pass = std::time::Duration::ZERO;
+            }
+            if clear.is_none()
+                && let Some(pass) = &self.base_pass
+            {
+                times.geometry_upload_bytes = pass.upload_bytes();
             }
             if !rasterized && (primary.is_none() || reuse) {
                 times.primary = std::time::Duration::ZERO;

@@ -1,3 +1,5 @@
+#[path = "MeshDrawCommands.rs"]
+mod mesh_draw_commands;
 #[path = "ConvexVolume.rs"]
 mod volume;
 use super::{FSceneView, UWorld, hit_proxy_rendering::FHitProxyMesh};
@@ -16,9 +18,9 @@ struct FDrawKey {
 
 pub(super) struct FDeferredStream {
     keys: Vec<FDrawKey>,
-    ranges: Vec<(u32, u32)>,
+    ranges: Vec<mesh_draw_commands::FMeshDrawCommand>,
     origin: [f32; 3],
-    vertices: std::sync::Arc<Vec<rhi::FGBufferVertex>>,
+    geometry: std::sync::Arc<rhi::FRHIIndexedGeometry>,
 }
 
 impl FDeferredStream {
@@ -234,7 +236,7 @@ pub(super) fn opaque(
     let mut draw_index = 0u32;
     let mut transform = FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]);
     let volume = FConvexVolume::from_projection(transform, view.origin);
-    let mut vertices = Vec::new();
+    let mut vertices = mesh_draw_commands::FMeshDrawCommandBuilder::default();
     let mut draws = Vec::new();
     let mut keys = Vec::new();
     for (i, actor) in world.actors.iter().enumerate() {
@@ -366,7 +368,8 @@ pub(super) fn opaque(
             None
         };
         if let Some(stream) = &cached {
-            let (first, count) = stream.ranges[index];
+            let command = &stream.ranges[index];
+            let (first, count) = command.range();
             if count != 0 {
                 if translucent_distance.is_some() {
                     timings.translucent_triangles += count as usize / 3;
@@ -374,7 +377,7 @@ pub(super) fn opaque(
                 sections.push(rhi::FRHIGBufferSection {
                     selection_depth,
                     translucent_distance,
-                    visible,
+                    spans: command.visible(&volume, stream.origin, visible),
                     first,
                     count,
                     pixel_shader: material.pixel_shader,
@@ -393,7 +396,7 @@ pub(super) fn opaque(
             1. / 255.,
         ];
         vertices
-            .try_reserve(batch.triangles().len() * 3)
+            .reserve(batch.triangles().len())
             .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
         for triangle in batch.triangles() {
             let face = shape.render_faces()[triangle];
@@ -452,10 +455,8 @@ pub(super) fn opaque(
                 });
             }
         }
-        let first = u32::try_from(start).map_err(|e| format!("Primitive {i} start: {e}"))?;
-        let count = u32::try_from(vertices.len() - start)
-            .map_err(|e| format!("Primitive {i} size: {e}"))?;
-        ranges.push((first, count));
+        let command = vertices.command(start, deferred);
+        let (first, count) = command.range();
         if count != 0 {
             if translucent_distance.is_some() {
                 timings.translucent_triangles += count as usize / 3;
@@ -465,30 +466,39 @@ pub(super) fn opaque(
                 translucent_distance,
                 first,
                 count,
-                visible,
+                spans: command.visible(&volume, view.origin, visible),
                 textures: material.textures,
                 pixel_shader: material.pixel_shader,
             });
         }
+        ranges.push(command);
     }
-    let vertices = if let Some(stream) = cached {
+    for section in &sections {
+        timings.raster_draws += section.spans.len();
+        timings.raster_triangles += section
+            .spans
+            .iter()
+            .map(|range| range.len() / 3)
+            .sum::<usize>();
+    }
+    let geometry = if let Some(stream) = cached {
         stream.rebase(view, &mut transform);
-        let vertices = stream.vertices.clone();
+        let vertices = stream.geometry.clone();
         processor.deferred_stream = Some(stream);
         vertices
     } else {
-        let vertices = std::sync::Arc::new(vertices);
+        let vertices = std::sync::Arc::new(vertices.finish());
         if deferred {
             processor.deferred_stream = Some(FDeferredStream {
                 keys,
                 ranges,
                 origin: view.origin,
-                vertices: vertices.clone(),
+                geometry: vertices.clone(),
             });
         }
         vertices
     };
-    if vertices.is_empty() {
+    if geometry.indices.is_empty() {
         return Ok(None);
     }
     if !view.focal.is_finite() || view.focal <= 0. {
@@ -518,7 +528,7 @@ pub(super) fn opaque(
             r.height() as u32,
         ],
         transform,
-        vertices,
+        geometry,
         channel,
     }))
 }

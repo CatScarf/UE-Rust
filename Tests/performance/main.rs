@@ -198,7 +198,10 @@ fn main() -> Result<(), String> {
         .backend
         .gpu_timings()
         .ok_or("Missing idle frame timings")?;
-    if idle_gpu.slate_upload_bytes != 0 || idle_gpu.scene_upload_bytes != 0 {
+    if idle_gpu.slate_upload_bytes != 0
+        || idle_gpu.scene_upload_bytes != 0
+        || idle_gpu.geometry_upload_bytes != 0
+    {
         return Err(format!("Redundant stationary upload: {idle_gpu:?}"));
     }
     if renderer.backend.supports_base_pass() && editor.world.geometry.is_some() {

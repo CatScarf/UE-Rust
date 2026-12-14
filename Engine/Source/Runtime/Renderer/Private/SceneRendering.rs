@@ -27,6 +27,9 @@ use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 #[derive(Default)]
 pub struct FRenderTimings {
     pub gbuffer_triangles: usize,
+    pub gbuffer_vertices: usize,
+    pub raster_triangles: usize,
+    pub raster_draws: usize,
     pub translucent_triangles: usize,
     pub local_lights: usize,
     pub local_light_pairs: usize,
@@ -57,6 +60,12 @@ pub struct FSceneRenderer {
 impl FSceneRenderer {
     /// Choose the shader graph shared by the largest group of visible mesh instances.
     pub fn primary_material(world: &UWorld) -> Result<Option<(FMaterialShader, usize)>, String> {
+        // Mounted raster passes compile their own material graphs and use the generic compute fallback.
+        if world.partition.is_some()
+            && render_core::global::FGlobalShader::external_root().is_some()
+        {
+            return Ok(None);
+        }
         let Some(scene) = &world.geometry else {
             return Ok(None);
         };
@@ -556,6 +565,9 @@ impl FSceneRenderer {
         let begin = std::time::Instant::now();
         let (width, height) = size;
         timings.gbuffer_triangles = 0;
+        timings.gbuffer_vertices = 0;
+        timings.raster_triangles = 0;
+        timings.raster_draws = 0;
         timings.translucent_triangles = 0;
         timings.deferred = false;
         timings.base_pass_fallback = None;
@@ -623,8 +635,11 @@ impl FSceneRenderer {
             .is_some_and(|pass| matches!(pass.channel, rhi::EGBufferChannel::Deferred));
         timings.deferred = deferred;
         timings.gbuffer_views = usize::from(base_pass.is_some());
-        timings.gbuffer_triangles =
-            base_pass.as_ref().map_or(0, |p| p.vertices.len() / 3) - timings.translucent_triangles;
+        timings.gbuffer_vertices = base_pass.as_ref().map_or(0, |p| p.geometry.vertices.len());
+        timings.gbuffer_triangles = base_pass
+            .as_ref()
+            .map_or(0, |p| p.geometry.indices.len() / 3)
+            - timings.translucent_triangles;
         self.upload.reset();
         let mut layout = rhi::FRHISceneLayout::default();
         Self::parameters(
@@ -649,7 +664,8 @@ impl FSceneRenderer {
             };
             if let Some(pass) = &pane {
                 timings.gbuffer_views += 1;
-                timings.gbuffer_triangles += pass.vertices.len() / 3;
+                timings.gbuffer_triangles += pass.geometry.indices.len() / 3;
+                timings.gbuffer_vertices += pass.geometry.vertices.len();
             }
             Self::parameters(
                 (&mut self.upload, &mut layout),

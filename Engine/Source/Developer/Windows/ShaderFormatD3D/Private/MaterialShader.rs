@@ -1,9 +1,77 @@
 use super::{FGlobalShader, compiler_inputs, native};
 use shader_compiler_common::minifier::{self, FShaderDefinitions};
-use std::{fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+struct FMaterialInterface {
+    translated_position: bool,
+    tangent_space: bool,
+    textures: usize,
+}
+
+struct FLinkedMaterial {
+    prefix: Vec<u8>,
+    suffix: Vec<u8>,
+}
+
+struct FCompilerSession {
+    mount: PathBuf,
+    dxc: PathBuf,
+    key: super::FShaderCompilerInput,
+    signatures: BTreeMap<FMaterialInterface, FLinkedMaterial>,
+}
+
+/// Keep immutable compiler inputs and the mounted interfaces for one renderer's shader map.
+#[derive(Default)]
+pub struct FMaterialShaderCompiler {
+    session: Option<FCompilerSession>,
+}
+
+impl FCompilerSession {
+    /// Snapshot the compiler fingerprint and resolve the configured shader mount.
+    fn new() -> Result<Self, String> {
+        let mount = FGlobalShader::external_root()
+            .ok_or("Missing engine shader directory")?
+            .canonicalize()
+            .map_err(|e| format!("Resolve material shader directory: {e}"))?;
+        let (dxc, key) = compiler_inputs().map_err(|e| format!("Identify material DXC: {e}"))?;
+        Ok(Self {
+            mount,
+            dxc,
+            key,
+            signatures: BTreeMap::new(),
+        })
+    }
+
+    /// Reuse the parsed native interface while keeping material expression bodies independent.
+    fn assemble(&mut self, expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
+        let interface = FMaterialInterface {
+            translated_position: expressions.contains("SvPositionToResolvedTranslatedWorld"),
+            tangent_space: expressions.contains("AssembleTangentToWorld("),
+            textures,
+        };
+        let module = match self.signatures.entry(interface) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                link(&self.mount, interface)
+                    .map_err(|e| format!("Link material interface: {e}"))?,
+            ),
+        };
+        let mut source =
+            Vec::with_capacity(module.prefix.len() + expressions.len() + module.suffix.len());
+        source.extend_from_slice(&module.prefix);
+        source.extend_from_slice(expressions.as_bytes());
+        source.extend_from_slice(&module.suffix);
+        Ok(source)
+    }
+}
 
 /// Assemble the generated material interface and unmodified mounted pixel-output entry.
-fn link(mount: &Path, expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
+fn link(mount: &Path, interface: FMaterialInterface) -> Result<FLinkedMaterial, String> {
     let read = |file: &str| -> Result<Vec<u8>, String> {
         let path = native::source_file(mount, &format!("/Engine/Private/{file}.ush"))
             .map_err(|e| format!("Mount {file}: {e}"))?;
@@ -41,7 +109,7 @@ FMaterialView ResolveView(){return View;}
             .conditional("StereoSetupPS", &["FStereoPSInput"])
             .map_err(|e| format!("Link view setup: {e}"))?,
     );
-    if expressions.contains("SvPositionToResolvedTranslatedWorld") {
+    if interface.translated_position {
         source.push(b'\n');
         FShaderDefinitions::parse(&common)
             .map_err(|e| format!("Parse world position: {e}"))?
@@ -95,7 +163,7 @@ FMaterialView ResolveView(){return View;}
             .conditional("GetMaterialRoughness", &["FPixelMaterialInputs"])
             .map_err(|e| format!("Roughness: {e}"))?,
     );
-    if expressions.contains("AssembleTangentToWorld(") {
+    if interface.tangent_space {
         accessors
             .append(
                 &mut source,
@@ -118,7 +186,7 @@ FMaterialView ResolveView(){return View;}
             .conditional("UnpackNormalMap", &["MaterialFloat4"])
             .map_err(|e| format!("Unpack normal: {e}"))?,
     );
-    for index in 0..textures {
+    for index in 0..interface.textures {
         source.extend_from_slice(
             format!("\nTexture2D MaterialTexture{index} : register(t{index});").as_bytes(),
         );
@@ -134,7 +202,8 @@ SamplerState MaterialSampler : register(s0);
 void FPixelShaderInOut_MainPS(FVertexFactoryInterpolantsVSToPS Parameters, inout FPixelShaderIn In, inout FPixelShaderOut Out) {
     FPixelMaterialInputs PixelMaterialInputs=(FPixelMaterialInputs)0;
 "#);
-    source.extend_from_slice(expressions.as_bytes());
+    let prefix = source;
+    let mut source = Vec::new();
     source.extend_from_slice(b"\n}\n");
     let wrapper =
         read("PixelShaderOutputCommon").map_err(|e| format!("Pixel shader wrapper: {e}"))?;
@@ -142,68 +211,86 @@ void FPixelShaderInOut_MainPS(FVertexFactoryInterpolantsVSToPS Parameters, inout
         minifier::standalone_body(&wrapper, &["ShaderOutputCommon.ush"])
             .map_err(|e| format!("MainPS entry: {e}"))?,
     );
-    Ok(source)
+    Ok(FLinkedMaterial {
+        prefix,
+        suffix: source,
+    })
 }
 
-/// Compile a generated material permutation keyed by the mounted dependencies and the DXC binary.
+/// Compile a standalone permutation without retaining its mount.
 pub fn gbuffer_shader(expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
-    let mount = FGlobalShader::external_root()
-        .ok_or("Missing engine shader directory")?
-        .canonicalize()
-        .map_err(|e| format!("Resolve material shader directory: {e}"))?;
-    let source = link(&mount, expressions, textures).map_err(|e| format!("Link GBuffer: {e}"))?;
-    let (dxc, mut key) = compiler_inputs().map_err(|e| format!("Identify DXC: {e}"))?;
-    let mut args = vec![
-        "-HV",
-        "2021",
-        "-T",
-        "ps_6_0",
-        "-E",
-        "MainPS",
-        "-Ges",
-        "-WX",
-        "-DPIXELSHADER=1",
-        "-DMaterialFloat4=float4",
-        "-DMaterialFloat2=float2",
-        "-DMaterialFloat=float",
-        "-DPIXELSHADEROUTPUT_MRT0=1",
-        "-DPIXELSHADEROUTPUT_INTERPOLANTS=1",
-        "-DSUBSTRATE_TOP_LAYER_TYPE=uint",
-        "-DOPTIONAL_OutDepthConservative=",
-        "-DINPUT_POSITION_QUALIFIERS=",
-        "-DOPTIONAL_IsFrontFace=, in bool bIsFrontFace : SV_IsFrontFace",
-    ];
-    if expressions.contains("Out.MRT[3]") {
-        args.extend([
-            "-DPIXELSHADEROUTPUT_MRT1=1",
-            "-DPIXELSHADEROUTPUT_MRT2=1",
-            "-DPIXELSHADEROUTPUT_MRT3=1",
-        ]);
+    FMaterialShaderCompiler::default()
+        .compile(expressions, textures)
+        .map_err(|e| format!("Standalone GBuffer: {e}"))
+}
+
+impl FMaterialShaderCompiler {
+    /// Cache linked signatures within the lifetime of the active material map.
+    pub fn compile(&mut self, expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
+        if self.session.is_none() {
+            self.session =
+                Some(FCompilerSession::new().map_err(|e| format!("Open material compiler: {e}"))?);
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or("No material compiler session")?;
+        let source = session
+            .assemble(expressions, textures)
+            .map_err(|e| format!("Assemble material: {e}"))?;
+        let mut key = session.key.clone();
+        let mut args = vec![
+            "-HV",
+            "2021",
+            "-T",
+            "ps_6_0",
+            "-E",
+            "MainPS",
+            "-Ges",
+            "-WX",
+            "-DPIXELSHADER=1",
+            "-DMaterialFloat4=float4",
+            "-DMaterialFloat2=float2",
+            "-DMaterialFloat=float",
+            "-DPIXELSHADEROUTPUT_MRT0=1",
+            "-DPIXELSHADEROUTPUT_INTERPOLANTS=1",
+            "-DSUBSTRATE_TOP_LAYER_TYPE=uint",
+            "-DOPTIONAL_OutDepthConservative=",
+            "-DINPUT_POSITION_QUALIFIERS=",
+            "-DOPTIONAL_IsFrontFace=, in bool bIsFrontFace : SV_IsFrontFace",
+        ];
+        if expressions.contains("Out.MRT[3]") {
+            args.extend([
+                "-DPIXELSHADEROUTPUT_MRT1=1",
+                "-DPIXELSHADEROUTPUT_MRT2=1",
+                "-DPIXELSHADEROUTPUT_MRT3=1",
+            ]);
+        }
+        args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
+        key.append(&source);
+        for arg in &args {
+            key.append(arg.as_bytes())
+        }
+        let id = key.signature(&[]);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../../Intermediate/Shaders/D3D12/Materials")
+            .join(format!(
+                "{:032x}",
+                u128::from_le_bytes(std::array::from_fn(|i| id[i]))
+            ));
+        let output = dir.join("GBuffer.dxil");
+        if key
+            .matches(&output)
+            .map_err(|e| format!("Check GBuffer: {e}"))?
+        {
+            return fs::read(output).map_err(|e| format!("Read cached GBuffer: {e}"));
+        }
+        let (bytes, _) = native::run(&session.dxc, &session.mount, &source, &args, Vec::new())
+            .map_err(|e| format!("Compile GBuffer: {e}"))?;
+        fs::create_dir_all(&dir).map_err(|e| format!("Create material cache: {e}"))?;
+        fs::write(&output, &bytes).map_err(|e| format!("Write GBuffer: {e}"))?;
+        key.save(&output)
+            .map_err(|e| format!("Save GBuffer key: {e}"))?;
+        Ok(bytes)
     }
-    args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
-    key.append(&source);
-    for arg in &args {
-        key.append(arg.as_bytes())
-    }
-    let id = key.signature(&[]);
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../../Intermediate/Shaders/D3D12/Materials")
-        .join(format!(
-            "{:032x}",
-            u128::from_le_bytes(std::array::from_fn(|i| id[i]))
-        ));
-    let output = dir.join("GBuffer.dxil");
-    if key
-        .matches(&output)
-        .map_err(|e| format!("Check GBuffer: {e}"))?
-    {
-        return fs::read(output).map_err(|e| format!("Read cached GBuffer: {e}"));
-    }
-    let (bytes, _) = native::run(&dxc, &mount, &source, &args, Vec::new())
-        .map_err(|e| format!("Compile GBuffer: {e}"))?;
-    fs::create_dir_all(&dir).map_err(|e| format!("Create material cache: {e}"))?;
-    fs::write(&output, &bytes).map_err(|e| format!("Write GBuffer: {e}"))?;
-    key.save(&output)
-        .map_err(|e| format!("Save GBuffer key: {e}"))?;
-    Ok(bytes)
 }

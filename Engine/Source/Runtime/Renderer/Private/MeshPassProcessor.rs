@@ -259,7 +259,9 @@ impl FMeshMaterialShader {
                     .map_err(|e| format!("Material input {texture}: {e}"))?,
             );
         }
-        let code = shader_format_d3d::gbuffer_shader(&graph.expressions, resources.len())
+        let code = cache
+            .compiler
+            .compile(&graph.expressions, resources.len())
             .map_err(|e| format!("Compile raster material: {e}"))?;
         shader.pixel_shader = Some(Arc::new(rhi::FRHIMaterialShader {
             code,
@@ -302,6 +304,8 @@ type TextureKey = ([u8; 32], [Component; 4]);
 
 #[derive(Default)]
 struct FMaterialTextureCache {
+    #[cfg(windows)]
+    compiler: shader_format_d3d::FMaterialShaderCompiler,
     resources: std::collections::BTreeMap<TextureKey, Weak<FRHIGBufferTexture>>,
 }
 
@@ -395,7 +399,10 @@ impl FMeshPassProcessor {
                     ue_engine::material_compiler::FHLSLMaterialTranslator::encode_normal(
                         "DecodeNormal(Parameters.Normal.xyz)",
                     );
-                let code = shader_format_d3d::gbuffer_shader(&expression, 0)
+                let code = self
+                    .textures
+                    .compiler
+                    .compile(&expression, 0)
                     .map_err(|e| format!("Compile interpolated normals: {e}"))?;
                 self.smooth = Some(Arc::new(rhi::FRHIMaterialShader {
                     code,

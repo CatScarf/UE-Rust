@@ -101,6 +101,7 @@ impl FD3D12QueryHeap {
         };
         Ok(rhi::FGPUTimings {
             scene_upload_bytes,
+            geometry_upload_bytes: 0,
             slate_upload_bytes,
             upload: elapsed(0),
             base_pass: elapsed(1),

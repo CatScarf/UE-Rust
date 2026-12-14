@@ -421,11 +421,13 @@ fn render_map(
         .gpu_timings()
         .ok_or("Missing initial frame profile")?;
     eprintln!(
-        "Map coverage {path} bytes={} textures={} evicted={} cold={} submit={:?}",
+        "Map coverage {path} bytes={} textures={} evicted={} cold={} geometry={} vertices={} submit={:?}",
         stats.scene_bytes,
         stats.resident_textures,
         stats.evicted_mips,
         cold.scene_upload_bytes,
+        cold.geometry_upload_bytes,
+        stats.gbuffer_vertices,
         stats.submission
     );
     let mut moved = pose;
@@ -440,10 +442,13 @@ fn render_map(
         .gpu_timings()
         .ok_or("Missing moved camera profile")?;
     eprintln!(
-        "Map coverage {path} deferred={} raster={} moved={} scene={:?} submit={:?} base={:?} gather={:?} primary={:?}",
+        "Map coverage {path} deferred={} raster={} visible={} draws={} moved={} geometry={} scene={:?} submit={:?} base={:?} gather={:?} primary={:?}",
         stats.deferred,
         stats.gbuffer_triangles,
+        stats.raster_triangles,
+        stats.raster_draws,
         gpu.scene_upload_bytes,
+        gpu.geometry_upload_bytes,
         stats.scene,
         stats.submission,
         gpu.base_pass,
@@ -452,6 +457,10 @@ fn render_map(
     );
     if !stats.deferred
         || stats.gbuffer_triangles == 0
+        || cold.geometry_upload_bytes == 0
+        || gpu.geometry_upload_bytes != 0
+        || stats.gbuffer_vertices >= 3 * (stats.gbuffer_triangles + stats.translucent_triangles)
+        || stats.raster_triangles == 0
         || pixels == second
         || gpu.scene_upload_bytes == 0
         || gpu.scene_upload_bytes >= cold.scene_upload_bytes
@@ -523,11 +532,21 @@ fn render(
             )
             .map_err(|e| format!("Camera {yaw}: {e}"))?
             .ok_or("No welcome readback")?;
+        let gpu = renderer
+            .backend
+            .gpu_timings()
+            .ok_or("Missing welcome GPU counters")?;
+        if (yaw == 0.) != (gpu.geometry_upload_bytes != 0) {
+            return Err(format!("Unexpected geometry transfer at {yaw}: {gpu:?}"));
+        }
         eprintln!(
-            "Welcome yaw={yaw} deferred={} raster={} transparent={} local={} interactions={} bytes={} textures={} shared={} evicted={} lights={}",
+            "Welcome yaw={yaw} deferred={} raster={} transparent={} visible={} geometry={} base={:?} local={} interactions={} bytes={} textures={} shared={} evicted={} lights={}",
             stats.deferred,
             stats.gbuffer_triangles,
             stats.translucent_triangles,
+            stats.raster_triangles,
+            gpu.geometry_upload_bytes,
+            gpu.base_pass,
             stats.local_lights,
             stats.local_light_pairs,
             stats.scene_bytes,

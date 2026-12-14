@@ -122,11 +122,17 @@ pub struct FRHIMaterialShader {
 pub struct FRHIGBufferSection {
     pub selection_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub translucent_distance: Option<f32>,
-    pub visible: bool,
+    pub spans: Vec<std::ops::Range<u32>>,
     pub pixel_shader: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub first: u32,
     pub count: u32,
     pub textures: [Option<std::sync::Arc<FRHIGBufferTexture>>; 2],
+}
+
+#[derive(Default, PartialEq)]
+pub struct FRHIIndexedGeometry {
+    pub vertices: Vec<FGBufferVertex>,
+    pub indices: Vec<u32>,
 }
 
 pub struct FRHIBasePass {
@@ -137,7 +143,7 @@ pub struct FRHIBasePass {
     pub sections: Vec<FRHIGBufferSection>,
     pub rect: [u32; 4],
     pub transform: [[f32; 4]; 4],
-    pub vertices: std::sync::Arc<Vec<FGBufferVertex>>,
+    pub geometry: std::sync::Arc<FRHIIndexedGeometry>,
     pub channel: EGBufferChannel,
 }
 
@@ -165,6 +171,7 @@ pub struct FRHIFrame<'a> {
 #[derive(Debug, Copy, Clone)]
 pub struct FGPUTimings {
     pub scene_upload_bytes: usize,
+    pub geometry_upload_bytes: usize,
     pub slate_upload_bytes: usize,
     pub upload: std::time::Duration,
     pub base_pass: std::time::Duration,

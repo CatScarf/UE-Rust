@@ -49,6 +49,8 @@ mod texture;
 mod texture_copy;
 #[path = "D3D12TextureTransfer.rs"]
 mod transfer;
+#[path = "D3D12VertexBuffer.rs"]
+mod vertex_buffer;
 #[path = "D3D12Wireframe.rs"]
 mod wireframe;
 pub use rhi::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};

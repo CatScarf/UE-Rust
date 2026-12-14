@@ -1,7 +1,8 @@
 use super::render_target::FSceneTextures;
 use super::simple::FSimpleElementBuffers;
+use super::vertex_buffer::{FGeometryUpload, FVertexStream};
 use super::*;
-use rhi::{EGBufferChannel, FGBufferVertex, FRHIBasePass};
+use rhi::{EGBufferChannel, FRHIBasePass};
 
 use std::sync::{Arc, Weak};
 
@@ -23,6 +24,7 @@ pub(super) struct FBasePass {
     resolve: ID3D12PipelineState,
     shared: Option<FSharedResources>,
     views: Vec<Option<FPassView>>,
+    uploads: Vec<FGeometryUpload>,
 }
 
 struct FSharedResources {
@@ -31,19 +33,32 @@ struct FSharedResources {
     quad: FSimpleElementBuffers,
 }
 
-struct FVertexStream {
-    resource: ID3D12Resource,
-    bytes: u32,
-    vertices: Arc<Vec<FGBufferVertex>>,
-}
-
 struct FSection {
-    visible: bool,
+    opaque: bool,
+    spans: Vec<std::ops::Range<u32>>,
     pipeline: Option<FMaterialPipeline>,
     selection: Option<FMaterialPipeline>,
     first: u32,
     count: u32,
     textures: [Option<std::sync::Arc<shader_resource_view::FD3D12ShaderResourceView>>; 2],
+}
+
+impl FSection {
+    /// Only merge draws whose entire index ranges survived culling.
+    fn complete(&self) -> bool {
+        matches!(self.spans.as_slice(),[range] if range.start==self.first&&range.len()==self.count as usize)
+    }
+
+    /// Submit validated visible ranges under the same material state.
+    fn draw(&self, list: &ID3D12GraphicsCommandList) {
+        for range in &self.spans {
+            #[allow(unsafe_code)]
+            // SAFETY: Preparation checked each triangle range against the bound index view.
+            unsafe {
+                list.DrawIndexedInstanced(range.end - range.start, 1, range.start, 0, 0);
+            }
+        }
+    }
 }
 
 struct FPassView {
@@ -57,118 +72,24 @@ struct FPassView {
     transform: [[f32; 4]; 4],
 }
 
-impl FVertexStream {
-    const STRIDE: u32 = 80;
-
-    /// Store position and three independent float4 interpolants in a shared vertex stream.
-    fn new(rhi: &FD3D12DynamicRHI, vertices: &Arc<Vec<FGBufferVertex>>) -> Result<Self, String> {
-        let bytes = u32::try_from(vertices.len())
-            .ok()
-            .and_then(|n| n.checked_mul(Self::STRIDE))
-            .ok_or("GBuffer vertex buffer exceeds D3D12 limits")?;
-        if bytes == 0 || !vertices.len().is_multiple_of(3) {
-            return Err("Invalid GBuffer triangle count".into());
-        }
-        let resource = rhi
-            .buffer(bytes as usize, D3D12_HEAP_TYPE_UPLOAD)
-            .map_err(|e| format!("Allocate GBuffer vertices: {e}"))?;
-        Self::write(&resource, vertices).map_err(|e| format!("Populate GBuffer stream: {e}"))?;
-        Ok(Self {
-            resource,
-            bytes,
-            vertices: Arc::clone(vertices),
-        })
-    }
-
-    /// Pack the five vertex attributes into the input layout consumed by the material vertex shader.
-    fn pack(vertex: &FGBufferVertex) -> [f32; 20] {
-        let [x, y, z] = vertex.position;
-        let [nx, ny, nz] = vertex.normal.map(|v| v * 0.5 + 0.5);
-        let [a, b, c, d] = vertex.properties;
-        let [r, g, blue] = vertex.base_color;
-        let [[u, v], [s, t]] = vertex.coordinates;
-        [
-            x,
-            y,
-            z,
-            1.,
-            nx,
-            ny,
-            nz,
-            vertex.primitive as f32,
-            a,
-            b,
-            c,
-            d,
-            r,
-            g,
-            blue,
-            1.,
-            u,
-            v,
-            s,
-            t,
-        ]
-    }
-
-    /// Stream validated vertices directly to the new upload heap without a second staging buffer.
-    fn write(resource: &ID3D12Resource, vertices: &[FGBufferVertex]) -> Result<(), String> {
-        const {
-            assert!(std::mem::size_of::<[f32; 20]>() == FVertexStream::STRIDE as usize);
-        }
-        let mut address = std::ptr::null_mut();
-        #[allow(unsafe_code)]
-        // SAFETY: The fresh buffer is not in flight and its width covers all packed vertices.
-        unsafe {
-            if resource.GetDesc().Width / u64::from(Self::STRIDE) < vertices.len() as u64 {
-                return Err("Insufficient GBuffer heap capacity".into());
-            }
-            resource
-                .Map(0, Some(&D3D12_RANGE::default()), Some(&mut address))
-                .map_err(|e| format!("Map vertex upload buffer: {e}"))?;
-        }
-        let mut result = Ok(());
-        if address.is_null() {
-            result = Err("Missing GBuffer mapping".into());
-        } else {
-            for (i, vertex) in vertices.iter().enumerate() {
-                let packed = Self::pack(vertex);
-                if !packed.iter().all(|v| v.is_finite()) {
-                    result = Err(format!("Non-finite GBuffer attribute at vertex {i}"));
-                    break;
-                }
-                #[allow(unsafe_code)]
-                // SAFETY: Each index is inside the checked mapping and receives one disjoint record.
-                unsafe {
-                    address.cast::<[f32; 20]>().add(i).write_unaligned(packed);
-                }
-            }
-        }
-        #[allow(unsafe_code)]
-        // SAFETY: The successful map is closed exactly once, including rejected geometry.
-        unsafe {
-            resource.Unmap(0, None);
-        }
-        result
-    }
-
-    /// Bind a single vertex stream across the material sections of all three targets.
-    fn bind(&self, list: &ID3D12GraphicsCommandList) {
-        #[allow(unsafe_code)]
-        // SAFETY: The packed vertex allocation is an exact multiple of the configured stride.
-        unsafe {
-            let vb = D3D12_VERTEX_BUFFER_VIEW {
-                BufferLocation: self.resource.GetGPUVirtualAddress(),
-                SizeInBytes: self.bytes,
-                StrideInBytes: Self::STRIDE,
-            };
-            list.IASetVertexBuffers(0, Some(&[vb]));
-            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        }
-    }
-}
-
 impl FBasePass {
+    /// Schedule the initial copy once even when multiple panes share the same stream.
+    pub(super) fn upload_geometry(&self, list: &ID3D12GraphicsCommandList) {
+        for pending in &self.uploads {
+            pending.record(list);
+        }
+    }
+
+    /// Measure cold geometry traffic separately from the scene parameter uploads.
+    pub(super) fn upload_bytes(&self) -> usize {
+        self.uploads.iter().map(FGeometryUpload::bytes).sum()
+    }
+
+    /// Drop temporary staging allocations after successful presentation.
+    pub(super) fn complete(&mut self) {
+        self.uploads.clear();
+    }
+
     /// Route each material interpolant through the native color mask shader and shared depth.
     pub(super) fn new(device: &ID3D12Device, vs: &[u8], ps: &[u8]) -> Result<Self, String> {
         let root = FSimpleElementBuffers::signature(device, true)
@@ -224,6 +145,7 @@ impl FBasePass {
             resolve,
             shared: None,
             views: Vec::new(),
+            uploads: Vec::new(),
         })
     }
 
@@ -282,25 +204,20 @@ impl FBasePass {
                 quad,
             });
         }
+        let deferred = matches!(pass.channel, EGBufferChannel::Deferred);
+        let compatible = |v: &FPassView| v.stream.matches(&pass.geometry, deferred);
         let cached = previous
             .as_ref()
-            .filter(|old| {
-                Arc::ptr_eq(&old.stream.vertices, &pass.vertices)
-                    || old.stream.vertices == pass.vertices
-            })
-            .or_else(|| {
-                self.views[..index].iter().flatten().find(|v| {
-                    Arc::ptr_eq(&v.stream.vertices, &pass.vertices)
-                        || v.stream.vertices == pass.vertices
-                })
-            });
-        let stream = if let Some(other) = cached {
-            other.stream.clone()
+            .filter(|v| compatible(v))
+            .or_else(|| self.views[..index].iter().flatten().find(|v| compatible(v)));
+        let stream = if let Some(old) = cached {
+            old.stream.clone()
         } else {
-            std::sync::Arc::new(
-                FVertexStream::new(rhi, &pass.vertices)
-                    .map_err(|e| format!("GBuffer vertex stream: {e}"))?,
-            )
+            let upload = FGeometryUpload::new(rhi, pass.geometry.clone(), deferred)
+                .map_err(|e| format!("Create indexed stream: {e}"))?;
+            let stream = upload.stream();
+            self.uploads.push(upload);
+            stream
         };
         let textures = match previous {
             Some(old) if old.textures.color.sizes == [w, h] => old.textures,
@@ -323,7 +240,7 @@ impl FBasePass {
             .filter_map(|(index, section)| {
                 section
                     .translucent_distance
-                    .filter(|_| section.visible)
+                    .filter(|_| !section.spans.is_empty())
                     .map(|d| (index, d))
             })
             .collect();
@@ -356,7 +273,7 @@ impl FBasePass {
         }
         let mut layout = FSimpleElementBuffers::layout();
         layout[1].AlignedByteOffset = 0;
-        layout[2].AlignedByteOffset = 72;
+        layout[2].AlignedByteOffset = if code.attachment >= 3 { 48 } else { 72 };
         layout[3].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         layout[3].AlignedByteOffset = if code.tangent_space { 32 } else { 0 };
         layout[4].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -365,6 +282,19 @@ impl FBasePass {
             .materials
             .table(rhi, &code.resources)
             .map_err(|e| format!("Prepare material textures: {e}"))?;
+        let shared = self.permutations.iter().find_map(|(owner, existing)| {
+            let shader = owner.upgrade()?;
+            (shader.attachment == code.attachment
+                && shader.tangent_space == code.tangent_space
+                && shader.resources.len() == code.resources.len()
+                && shader.code == code.code)
+                .then(|| (existing.root.clone(), existing.state.clone()))
+        });
+        if let Some((root, state)) = shared {
+            let pipeline = FMaterialPipeline { heap, root, state };
+            self.permutations.push((key, pipeline.clone()));
+            return Ok(pipeline);
+        }
         let count =
             u32::try_from(code.resources.len()).map_err(|e| format!("Texture count: {e}"))?;
         let root = if count <= 1 {
@@ -432,6 +362,21 @@ impl FBasePass {
             cursor = cursor
                 .checked_add(section.count)
                 .ok_or("GBuffer section range overflow")?;
+            let mut start = section.first;
+            for span in &section.spans {
+                if span.is_empty()
+                    || span.start < start
+                    || span.end > cursor
+                    || !span.start.is_multiple_of(3)
+                    || !span.end.is_multiple_of(3)
+                {
+                    return Err(format!(
+                        "Invalid indexed draw {span:?} in {}..{cursor}",
+                        section.first
+                    ));
+                }
+                start = span.end;
+            }
             let mut textures = [None, None];
             for (out, binding) in textures.iter_mut().zip(&section.textures) {
                 if let Some(binding) = binding {
@@ -482,14 +427,15 @@ impl FBasePass {
             };
             sections.push(FSection {
                 selection,
-                visible: section.visible && section.translucent_distance.is_none(),
+                opaque: section.translucent_distance.is_none(),
+                spans: section.spans.clone(),
                 pipeline,
                 first: section.first,
                 count: section.count,
                 textures,
             });
         }
-        if cursor as usize != pass.vertices.len() {
+        if cursor as usize != pass.geometry.indices.len() {
             return Err(format!("GBuffer range ends at {cursor}"));
         }
         Ok(sections)
@@ -538,15 +484,18 @@ impl FBasePass {
         };
         let mut cursor = 0;
         while let Some(section) = view.sections.get(cursor) {
-            if !section.visible {
+            if !section.opaque || section.spans.is_empty() {
                 cursor += 1;
                 continue;
             }
             let binding = heap(section);
             let mut count = section.count;
+            let complete = section.complete();
             cursor += 1;
             while let Some(next) = view.sections.get(cursor) {
-                if !next.visible
+                if !complete
+                    || !next.opaque
+                    || !next.complete()
                     || heap(next) != binding
                     || next.pipeline.as_ref().map(|p| &p.state)
                         != section.pipeline.as_ref().map(|p| &p.state)
@@ -574,7 +523,11 @@ impl FBasePass {
                     1,
                     binding.GetGPUDescriptorHandleForHeapStart(),
                 );
-                list.DrawInstanced(count, 1, section.first, 0);
+                if complete {
+                    list.DrawIndexedInstanced(count, 1, section.first, 0, 0);
+                } else {
+                    section.draw(list);
+                }
             }
         }
     }
@@ -648,7 +601,7 @@ impl FBasePass {
             list.SetGraphicsRoot32BitConstants(2, 24, view.camera.as_ptr().cast(), 0);
             list.SetDescriptorHeaps(&[Some(binding.clone())]);
             list.SetGraphicsRootDescriptorTable(1, binding.GetGPUDescriptorHandleForHeapStart());
-            list.DrawInstanced(section.count, 1, section.first, 0);
+            section.draw(list);
         }
     }
 

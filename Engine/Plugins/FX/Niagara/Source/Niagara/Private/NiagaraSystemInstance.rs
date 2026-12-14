@@ -46,11 +46,39 @@ impl FNiagaraSystemInstance {
             .emitters
             .iter()
             .all(|e| self.age >= f64::from(e.burst_time + e.lifetime))
+            && !self
+                .system
+                .stateless
+                .iter()
+                .any(|e| e.alive(self.age as f32))
         {
             self.active = false;
             return !self.auto_destroy;
         }
         true
+    }
+
+    /// Evaluate lightweight emitters directly at the current instance time.
+    pub fn sprites(
+        &self,
+        seed: u32,
+        delta: f32,
+        out: &mut Vec<crate::FParticle>,
+    ) -> Result<(), String> {
+        if self.active {
+            for (i, emitter) in self.system.stateless.iter().enumerate() {
+                emitter
+                    .simulate(
+                        seed.wrapping_add(i as u32),
+                        self.transform,
+                        self.age as f32,
+                        delta,
+                        out,
+                    )
+                    .map_err(|e| format!("Sprite emitter {i}: {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Enumerate live particle batches with the renderer's mesh-space rotation, scale and pivot.

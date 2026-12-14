@@ -1095,6 +1095,7 @@ dependencies = [
  "level-editor",
  "material-editor",
  "movie-scene",
+ "niagara",
  "oodle-data-compression",
  "png 0.18.1",
  "render-core",

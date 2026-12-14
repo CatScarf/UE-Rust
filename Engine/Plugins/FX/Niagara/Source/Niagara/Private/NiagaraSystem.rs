@@ -3,6 +3,9 @@ use ue_core::archive::FArchive;
 
 #[path = "NiagaraEmitter.rs"]
 mod emitter;
+#[path = "Stateless/NiagaraStatelessEmitter.rs"]
+mod stateless;
+pub use stateless::{FParticle, UNiagaraStatelessEmitter};
 #[path = "NiagaraRendererMeshes.rs"]
 mod meshes;
 #[path = "NiagaraParameterStore.rs"]
@@ -14,6 +17,7 @@ pub use emitter::{FMeshRenderer, FVersionedNiagaraEmitterData};
 pub use instance::{FMeshParticle, FNiagaraSystemInstance};
 
 pub struct UNiagaraSystem {
+    pub stateless: Vec<UNiagaraStatelessEmitter>,
     pub emitters: Vec<FVersionedNiagaraEmitterData>,
 }
 
@@ -111,6 +115,7 @@ impl UNiagaraSystem {
             )
             .map_err(|e| format!("Load system: {e}"))?;
         let mut emitters = Vec::new();
+        let mut stateless = Vec::new();
         for h in rows(pkg, &fields, "EmitterHandles", "NiagaraEmitterHandle")
             .map_err(|e| format!("System handles: {e}"))?
         {
@@ -123,6 +128,14 @@ impl UNiagaraSystem {
                 continue;
             }
             let mode = name(pkg, &h, "EmitterMode").map_err(|e| format!("Emitter mode: {e}"))?;
+            if mode.ends_with("::Stateless") {
+                stateless.push(
+                    asset
+                        .stateless(&h)
+                        .map_err(|e| format!("Lightweight emitter: {e}"))?,
+                );
+                continue;
+            }
             if !mode.ends_with("::Standard") {
                 return Err(format!("Unsupported mode {mode}"));
             }
@@ -133,6 +146,9 @@ impl UNiagaraSystem {
                     .map_err(|e| format!("Emitter {label}: {e}"))?,
             );
         }
-        Ok(Self { emitters })
+        Ok(Self {
+            emitters,
+            stateless,
+        })
     }
 }

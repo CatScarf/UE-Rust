@@ -10,6 +10,7 @@ use ue_engine::pawn::controller::FSystemSpawnRequest;
 pub struct FNiagaraWorldManager {
     systems: BTreeMap<String, Arc<UNiagaraSystem>>,
     instances: Vec<FNiagaraSystemInstance>,
+    pub sprites: Vec<niagara::FParticle>,
 }
 
 impl FNiagaraWorldManager {
@@ -53,6 +54,12 @@ impl FNiagaraWorldManager {
                 request.auto_activate,
                 request.auto_destroy,
             ));
+        }
+        self.sprites.clear();
+        for instance in &self.instances {
+            instance
+                .sprites(0, delta as f32, &mut self.sprites)
+                .map_err(|e| format!("Evaluate sprites: {e}"))?;
         }
         Ok(())
     }

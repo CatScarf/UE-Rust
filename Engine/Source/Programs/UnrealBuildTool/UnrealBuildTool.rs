@@ -41,11 +41,17 @@ fn linker(cargo: &Path) -> Option<PathBuf> {
     let bin = cargo
         .parent()?
         .parent()?
-        .join("lib/rustlib/x86_64-pc-windows-msvc/bin");
-    ["rust-lld.exe", "gcc-ld/lld-link.exe"]
-        .into_iter()
-        .map(|name| bin.join(name))
-        .find(|p| p.is_file())
+        .join("lib")
+        .join("rustlib")
+        .join("x86_64-pc-windows-msvc")
+        .join("bin");
+    // Cargo fingerprints the literal linker path, including Windows directory separators.
+    [
+        bin.join("rust-lld.exe"),
+        bin.join("gcc-ld").join("lld-link.exe"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
 }
 
 /// Establish a consistent linker before Cargo builds any shared dependency.

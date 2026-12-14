@@ -7,6 +7,7 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+niagara = { path = "../Engine/Plugins/FX/Niagara/Source/Niagara" }
 rig-vm = { path = "../Engine/Plugins/Runtime/RigVM/Source/RigVM" }
 rhi = { path = "../Engine/Source/Runtime/RHI" }
 movie-scene = { path = "../Engine/Source/Runtime/MovieScene" }

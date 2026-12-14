@@ -18,6 +18,7 @@ path = "Private/Launch.rs"
 test = false
 
 [dependencies]
+ai-module = { path = "../AIModule" }
 input-core = { path = "../InputCore" }
 enhanced-input = { path = "../../../Plugins/EnhancedInput/Source/EnhancedInput" }
 core-uobject = { path = "../CoreUObject" }

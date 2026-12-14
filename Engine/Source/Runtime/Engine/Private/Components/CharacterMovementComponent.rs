@@ -261,7 +261,7 @@ impl UCharacterMovementComponent {
     }
 
     /// Probe a tentative capsule pose without publishing partial movement.
-    fn sweep_at(
+    pub fn sweep_at(
         &self,
         world: &UWorld,
         origin: [f64; 3],
@@ -280,11 +280,11 @@ impl UCharacterMovementComponent {
     }
 
     const FLOOR_MIN: f64 = 1.9;
-    const FLOOR_MAX: f64 = 2.4;
-    const FLOOR_TARGET: f64 = (Self::FLOOR_MIN + Self::FLOOR_MAX) * 0.5;
+    pub const FLOOR_MAX: f64 = 2.4;
+    pub const FLOOR_TARGET: f64 = (Self::FLOOR_MIN + Self::FLOOR_MAX) * 0.5;
 
     /// Reject glancing contacts along a vertical wall when looking for support.
-    fn walkable(&self, hit: chaos::FHit) -> bool {
+    pub fn walkable(&self, hit: chaos::FHit) -> bool {
         hit.normal[2] > 1e-5 && hit.impact_normal[2] >= self.walkable_floor_z
     }
 

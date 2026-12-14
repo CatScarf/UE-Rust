@@ -31,7 +31,14 @@ impl<T: ScriptObject> ScriptObject for UEnhancedInputLibrary<'_, T> {
         self.0.reference_slots(name)
     }
 
-    /// Forward reflected instance fields through the action adapter.
+    /// Forward writes to reflected fields through the action adapter.
+    fn set_property(&mut self, path: &[&str], value: Value) -> Result<(), String> {
+        self.0
+            .set_property(path, value)
+            .map_err(|e| format!("Update {path:?}: {e}"))
+    }
+
+    /// Read the active receiver's field.
     fn property(&self, name: &str) -> Result<Value, String> {
         self.0
             .property(name)

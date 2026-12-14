@@ -26,6 +26,9 @@ impl UKismetMathLibrary {
         match (name, &*args) {
             ("BooleanAND", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a && *b)),
             ("BooleanOR", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a || *b)),
+            ("Less_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Bool(a < b));
+            }
             ("Greater_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
                 return Some(Value::Bool(a > b));
             }

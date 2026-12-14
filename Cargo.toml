@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "Engine/Source/Runtime/AIModule",
+    "Engine/Source/Runtime/NavigationSystem",
     "Engine/Plugins/Experimental/FullBodyIK/Source/PBIK",
     "Engine/Plugins/Animation/ControlRig/Source/ControlRig",
     "Engine/Plugins/Runtime/RigVM/Source/RigVM",

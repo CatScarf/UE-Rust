@@ -400,7 +400,52 @@ impl FSceneView {
         point: FIntPoint,
     ) -> Option<([f64; 3], [f64; 3])> {
         let (origin, ray) = self.cursor_ray(point)?;
-        let (_, depth, [a, b, c]) = self.mesh_hit(world, origin, ray, true)?;
+        let (_, position, normal) = self.surface(world, origin, ray, true)?;
+        Some((position, normal))
+    }
+
+    /// Resolve visibility hits against the runtime geometry without editor selection exclusions.
+    pub fn cursor_hit(
+        &self,
+        world: &UWorld,
+        point: FIntPoint,
+        distance: f64,
+    ) -> Option<crate::pawn::controller::FHitResult> {
+        let (origin, ray) = self.cursor_ray(point)?;
+        let (actor, location, normal) = self.surface(world, origin, ray, false)?;
+        let start = origin.map(f64::from);
+        let length = ray
+            .iter()
+            .map(|x| f64::from(*x).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let end = std::array::from_fn(|i| start[i] + f64::from(ray[i]) * distance / length);
+        let depth = location
+            .iter()
+            .zip(start)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        (depth <= distance).then_some(crate::pawn::controller::FHitResult {
+            actor,
+            location,
+            normal,
+            start,
+            end,
+            depth,
+            time: depth / distance,
+        })
+    }
+
+    /// Intersect an unnormalized projection ray and orient the geometric normal toward its origin.
+    fn surface(
+        &self,
+        world: &UWorld,
+        origin: [f32; 3],
+        ray: [f32; 3],
+        ignore_selected: bool,
+    ) -> Option<(usize, [f64; 3], [f64; 3])> {
+        let (actor, depth, [a, b, c]) = self.mesh_hit(world, origin, ray, ignore_selected)?;
         let mut normal: [f64; 3] = std::array::from_fn(|i| {
             let j = (i + 1) % 3;
             let k = (i + 2) % 3;
@@ -418,6 +463,7 @@ impl FSceneView {
             .sum::<f64>();
         normal = normal.map(|v| if dot > 0. { -v / length } else { v / length });
         Some((
+            actor,
             std::array::from_fn(|i| f64::from(origin[i]) + f64::from(depth) * f64::from(ray[i])),
             normal,
         ))

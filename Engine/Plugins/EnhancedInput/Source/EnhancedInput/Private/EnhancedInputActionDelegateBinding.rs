@@ -141,34 +141,54 @@ impl UEnhancedInputComponent<'_> {
         action: &str,
         instance: FInputActionInstance,
     ) -> Result<usize, String> {
-        let mut count = 0;
-        for delegate in self.delegates {
-            if !delegate.action_name.eq_ignore_ascii_case(action)
-                || delegate.trigger_event != instance.event
-            {
-                continue;
-            }
-            let args = [
-                Value::InputAction(instance.value),
-                Value::Float(instance.elapsed),
-                Value::Float(instance.triggered),
-                Value::Object(delegate.input_action),
-            ];
-            self.frame
-                .process_event(
-                    &self.class,
-                    &delegate.function_name_to_bind,
-                    &args,
-                    &mut UEnhancedInputLibrary(receiver),
-                )
-                .map_err(|e| {
-                    format!(
-                        "Dispatch {action} to {}: {e}",
-                        delegate.function_name_to_bind
-                    )
-                })?;
-            count += 1;
-        }
-        Ok(count)
+        dispatch_bindings(
+            self.delegates,
+            &self.class,
+            &mut self.frame,
+            receiver,
+            action,
+            instance,
+        )
+        .map_err(|e| format!("Pawn input: {e}"))
     }
+}
+
+/// Invoke a controller or pawn's delegates on the same persistent frame as its other events.
+pub(crate) fn dispatch_bindings(
+    delegates: &[FBlueprintEnhancedInputActionBinding],
+    class: &FScriptClass<'_>,
+    frame: &mut ue_engine::latent::FLatentScriptFrame,
+    receiver: &mut impl ScriptObject,
+    action: &str,
+    instance: FInputActionInstance,
+) -> Result<usize, String> {
+    let mut count = 0;
+    for delegate in delegates {
+        if !delegate.action_name.eq_ignore_ascii_case(action)
+            || delegate.trigger_event != instance.event
+        {
+            continue;
+        }
+        let args = [
+            Value::InputAction(instance.value),
+            Value::Float(instance.elapsed),
+            Value::Float(instance.triggered),
+            Value::Object(delegate.input_action),
+        ];
+        frame
+            .process_event(
+                class,
+                &delegate.function_name_to_bind,
+                &args,
+                &mut UEnhancedInputLibrary(receiver),
+            )
+            .map_err(|e| {
+                format!(
+                    "Dispatch {action} to {}: {e}",
+                    delegate.function_name_to_bind
+                )
+            })?;
+        count += 1;
+    }
+    Ok(count)
 }

@@ -1,5 +1,6 @@
 #[path = "LaunchEngineLoop.rs"]
 mod engine_loop;
+pub use ai_module as navigation;
 use core_uobject::package::FPackage;
 pub use engine_loop::load_world;
 use enhanced_input::{
@@ -40,6 +41,9 @@ pub struct FPlayerAssets {
 pub struct FLocalPlayer<'a> {
     components: Vec<UEnhancedInputComponent<'a>>,
     callbacks: usize,
+    pub path: navigation::UPathFollowingComponent,
+    cursor: Option<ue_core::FIntPoint>,
+    projection: Option<ue_engine::FSceneView>,
     controller: FPlayerControllerScript<'a>,
     input: UEnhancedPlayerInput,
     movement: &'a mut UCharacterMovementComponent,
@@ -170,9 +174,6 @@ impl FPlayerAssets {
                 });
             }
         }
-        if classes.is_empty() {
-            return Err("No pawn input bindings in class hierarchy".into());
-        }
         movement.position = position;
         defaults.yaw = rotation[1];
         let meshes = meshes
@@ -228,6 +229,9 @@ impl FPlayerAssets {
             animation,
             components,
             callbacks: 0,
+            path: Default::default(),
+            cursor: None,
+            projection: None,
             controller,
             input: UEnhancedPlayerInput::new(context),
             movement: &mut self.movement,
@@ -304,6 +308,28 @@ impl FLocalPlayer<'_> {
         (self.movement, &self.character, self.callbacks)
     }
 
+    /// Determine whether gameplay needs an absolute cursor instead of relative capture.
+    pub fn show_cursor(&self) -> bool {
+        self.controller.show_cursor()
+    }
+
+    /// Keep the rendered projection for hit tests on the next input frame.
+    pub fn set_view(&mut self, view: &ue_engine::FSceneView) {
+        if self.show_cursor() {
+            self.projection = Some(view.clone())
+        }
+    }
+
+    /// Store the absolute pointer in the coordinate space of the last game view.
+    pub fn pointer(&mut self, point: ue_core::FIntPoint) {
+        self.cursor = Some(point)
+    }
+
+    /// Inspect navigation and effect requests issued by the last controller update.
+    pub fn controller_state(&mut self) -> &ue_engine::pawn::APlayerController {
+        self.controller.player()
+    }
+
     /// Dispatch mouse buttons and transient axes through the active game viewport.
     pub fn viewport_input(
         &mut self,
@@ -311,7 +337,20 @@ impl FLocalPlayer<'_> {
         event: &application_core::Event,
     ) -> Result<bool, String> {
         use application_core::Event;
-        if !viewport.captured() {
+        if self.show_cursor() {
+            match *event {
+                Event::Pointer(x, y)
+                | Event::Button(_, x, y, _)
+                | Event::RightButton(_, x, y)
+                | Event::MiddleButton(_, x, y)
+                | Event::DoubleClick(x, y, _) => self.pointer(ue_core::FIntPoint { x, y }),
+                Event::RawMouse(_) => return Ok(false),
+                _ => {}
+            }
+            if matches!(event, Event::Pointer(..)) {
+                return Ok(true);
+            }
+        } else if !viewport.captured() {
             return Ok(false);
         }
         match *event {
@@ -365,6 +404,7 @@ impl FLocalPlayer<'_> {
 
     /// Drop stale input and elapsed time when the game window loses focus.
     pub fn blur(&mut self) {
+        self.cursor = None;
         self.input.flush_pressed_keys();
         self.last = None;
     }
@@ -383,6 +423,13 @@ impl FLocalPlayer<'_> {
     /// Run one game frame using the supplied simulation time.
     pub fn tick_delta(&mut self, world: &UWorld, dt: f64) -> Result<FLevelViewportInfo, String> {
         let delta = dt as f32;
+        let native = self.controller.player();
+        native.location = self.movement.position;
+        native.systems.clear();
+        native.cursor_hit = self
+            .cursor
+            .zip(self.projection.as_ref())
+            .and_then(|(point, view)| view.cursor_hit(world, point, 100000.));
         if let Some(mappings) = self
             .controller
             .tick(delta)
@@ -404,7 +451,11 @@ impl FLocalPlayer<'_> {
             + self
                 .input
                 .evaluate(dt as f32, |action, instance| {
-                    let mut count = 0;
+                    let native = self.controller.player();
+                    std::mem::swap(&mut native.pawn, &mut self.character.pawn);
+                    let result = self.controller.dispatch(action, instance);
+                    std::mem::swap(&mut self.controller.player().pawn, &mut self.character.pawn);
+                    let mut count = result.map_err(|e| format!("Input {action}: {e}"))?;
                     for component in &mut self.components {
                         count += component
                             .dispatch(&mut self.character, action, instance)
@@ -421,6 +472,18 @@ impl FLocalPlayer<'_> {
         if self.character.use_controller_rotation_yaw {
             self.character.yaw = self.rotation[1]
         }
+        use ue_engine::pawn::controller::ENavigationRequest;
+        for command in self.controller.player().requests.drain(..) {
+            match command {
+                ENavigationRequest::Stop => self.path.abort(),
+                ENavigationRequest::MoveTo(goal) => self
+                    .path
+                    .request(goal)
+                    .map_err(|e| format!("Player path: {e}"))?,
+            }
+        }
+        self.path
+            .tick(world, &mut self.character.pawn, self.movement, dt);
         self.movement.tick_component(world, &mut self.character, dt);
         if let Some(animation) = &mut self.animation {
             animation

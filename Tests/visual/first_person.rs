@@ -68,7 +68,12 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
     let mut previous: Option<Vec<bool>> = None;
     for i in 0..=90 {
         if i == 40 {
-            player.keyboard(87, true)
+            if player.show_cursor() {
+                player.pointer(ue_core::FIntPoint { x: 425, y: 180 });
+                player.keyboard(1, true)
+            } else {
+                player.keyboard(87, true)
+            }
         }
         if player.spring_arm().is_none() && i < 30 {
             player.mouse(0, -16)
@@ -76,6 +81,11 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
         let pose = player
             .tick_delta(&world, 1. / 60.)
             .map_err(|e| format!("Tick pawn {i}: {e}"))?;
+        if player.show_cursor() {
+            let mut projection = FSceneView::orbit(list.bounds, 0., 0., 1.);
+            projection.perspective(pose, player.camera_zoom());
+            player.set_view(&projection);
+        }
         if !matches!(i, 35 | 74 | 90) {
             continue;
         }

@@ -1,0 +1,19 @@
+[package]
+name = "navigation-system"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/NavigationSystem.rs"
+test = false
+doctest = false
+
+[dependencies]
+ue-core = { path = "../Core" }
+ue-engine = { path = "../Engine" }
+
+[lints]
+workspace = true

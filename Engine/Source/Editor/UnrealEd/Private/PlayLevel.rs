@@ -12,7 +12,7 @@ struct FPlaySession<'a, 'w> {
 impl FPlaySession<'_, '_> {
     /// Give the game an unbounded relative pointer until focus changes or Shift+F1.
     fn focus_game(&mut self, editor: &EditorWindow, window: &FWindowsWindow) -> Result<(), String> {
-        if self.viewport.captured() || !window.focused() {
+        if self.player.show_cursor() || self.viewport.captured() || !window.focused() {
             return Ok(());
         }
         let bounds = editor.canvas.draw.bounds;
@@ -68,6 +68,12 @@ impl FPlaySession<'_, '_> {
                 .map_err(|e| format!("PIE advance: {e}"))?;
             let first = editor.editor.play_camera.is_none();
             editor.editor.play_camera = Some(pose);
+            if self.player.show_cursor() {
+                let b = editor.canvas.draw.bounds;
+                let mut view = editor.editor.view(b.width(), b.height());
+                view.perspective(pose, self.player.camera_zoom());
+                self.player.set_view(&view);
+            }
             if first && editor.editor.simulating {
                 editor.editor.enter_simulation()
             }
@@ -150,10 +156,38 @@ impl FPlaySession<'_, '_> {
             self.release()
                 .map_err(|e| format!("Lost game capture: {e}"))?;
         }
-        if self
-            .player
-            .viewport_input(&self.viewport, &event)
-            .map_err(|e| format!("PIE input: {e}"))?
+        if self.player.show_cursor() && !editor.editor.simulating {
+            let (x, y, button) = match event {
+                Event::Button(down, x, y, _) => (x, y, Some(down)),
+                Event::DoubleClick(x, y, _) => (x, y, Some(true)),
+                Event::Pointer(x, y) => (x, y, None),
+                _ => (0, 0, None),
+            };
+            if button.is_some() || matches!(event, Event::Pointer(..)) {
+                let point = editor.canvas.transform.local(Point { x, y });
+                editor.pointer = point;
+                self.player.pointer(point);
+                let b = editor.canvas.draw.bounds;
+                let inside = editor
+                    .editor
+                    .view(b.width(), b.height())
+                    .rect
+                    .contains(point);
+                if let Some(down) = button
+                    && (!down || inside)
+                    && editor.editor.play_state == State::Playing
+                {
+                    self.player.keyboard(1, down);
+                    if inside {
+                        return Ok(true);
+                    }
+                }
+            }
+        } else if !self.player.show_cursor()
+            && self
+                .player
+                .viewport_input(&self.viewport, &event)
+                .map_err(|e| format!("PIE input: {e}"))?
         {
             return Ok(true);
         }

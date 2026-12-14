@@ -1,0 +1,20 @@
+[package]
+name = "ai-module"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/Navigation/PathFollowingComponent.rs"
+test = false
+doctest = false
+
+[dependencies]
+ue-core = { path = "../Core" }
+ue-engine = { path = "../Engine" }
+navigation-system = { path = "../NavigationSystem" }
+
+[lints]
+workspace = true

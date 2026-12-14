@@ -1,5 +1,9 @@
 use core_uobject::frame::{ScriptObject, Value};
 
+#[path = "PlayerController.rs"]
+pub mod controller;
+pub use controller::APlayerController;
+
 #[derive(Clone, Debug)]
 pub struct APawn {
     pub forward: [f64; 3],

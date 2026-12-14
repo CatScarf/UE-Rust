@@ -31,6 +31,13 @@ impl<T: ScriptObject> ScriptObject for UKismetSystemLibrary<'_, T> {
     }
 
     /// Resolve fields in the calling Blueprint.
+    fn set_property(&mut self, path: &[&str], value: Value) -> Result<(), String> {
+        self.object
+            .set_property(path, value)
+            .map_err(|e| format!("Update {path:?}: {e}"))
+    }
+
+    /// Read the active receiver's field.
     fn property(&self, name: &str) -> Result<Value, String> {
         self.object
             .property(name)
@@ -64,6 +71,10 @@ impl<T: ScriptObject> ScriptObject for UKismetSystemLibrary<'_, T> {
                 .map_err(|e| format!("Script array {name}: {e}"));
         }
         let (delay, callback) = match (name, &*args) {
+            ("IsValid", [Value::Object(id)]) => return Ok(Value::Bool(*id != 0)),
+            ("IsValid", [Value::Subsystem(_) | Value::ExternalObject(..) | Value::SelfObject]) => {
+                return Ok(Value::Bool(true));
+            }
             ("Delay" | "RetriggerableDelay", [Value::SelfObject, Value::Float(duration), info]) => {
                 (FDelayAction::Seconds(*duration), info)
             }

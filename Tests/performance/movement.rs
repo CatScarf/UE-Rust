@@ -1,3 +1,6 @@
+#[path = "top_down.rs"]
+mod top_down;
+
 /// Exercise a configured local player's callbacks and scene collision without a window or GPU.
 pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), String> {
     let Some(partition) = &world.partition else {
@@ -11,6 +14,9 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let mut player = assets
         .bind()
         .map_err(|e| format!("Bind benchmark player: {e}"))?;
+    if project.file_stem().is_some_and(|s| s == "TP_TopDownBP") {
+        return top_down::run(world, &mut player).map_err(|e| format!("TopDown: {e}"));
+    }
     if project.file_stem().is_some_and(|s| s == "TP_ThirdPersonBP") {
         return crate::third_person::run(world, &mut player)
             .map_err(|e| format!("Third person: {e}"));

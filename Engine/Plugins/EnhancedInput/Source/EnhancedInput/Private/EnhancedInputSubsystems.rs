@@ -11,9 +11,11 @@ pub struct UEnhancedInputLocalPlayerSubsystem<'a> {
     dirty: bool,
     contexts: Vec<(String, i32)>,
     local: bool,
+    player: ue_engine::pawn::APlayerController,
 }
 
 pub struct FPlayerControllerScript<'a> {
+    delegates: Vec<crate::FBlueprintEnhancedInputActionBinding>,
     class: FScriptClass<'a>,
     frame: ue_engine::latent::FLatentScriptFrame,
     controller: UEnhancedInputLocalPlayerSubsystem<'a>,
@@ -63,17 +65,55 @@ impl<'a> FPlayerControllerScript<'a> {
             dirty: true,
             contexts: Vec::new(),
             local: true,
+            player: Default::default(),
         };
         let mut frame = ue_engine::latent::FLatentScriptFrame::default();
         frame
             .process_event(&class, "ReceiveBeginPlay", &[], &mut controller)
             .map_err(|e| format!("Controller BeginPlay: {e}"))?;
+        let delegates = crate::UEnhancedInputActionDelegateBinding::load(bytes, package)
+            .map_err(|e| format!("Controller delegates: {e}"))?
+            .into_iter()
+            .filter(|b| b.owner == owner)
+            .flat_map(|b| b.bindings)
+            .collect();
         Ok(Self {
+            delegates,
             class,
             frame,
             controller,
             content,
         })
+    }
+
+    /// Return the native state owned by this generated controller.
+    pub fn player(&mut self) -> &mut ue_engine::pawn::APlayerController {
+        &mut self.controller.player
+    }
+
+    /// Resolve cursor visibility after construction and script updates.
+    pub fn show_cursor(&self) -> bool {
+        matches!(
+            self.controller.properties.get("bShowMouseCursor"),
+            Some(Value::Bool(true) | Value::Bit(_, true))
+        )
+    }
+
+    /// Execute controller events before forwarding input to the possessed pawn.
+    pub fn dispatch(
+        &mut self,
+        action: &str,
+        instance: crate::FInputActionInstance,
+    ) -> Result<usize, String> {
+        crate::delegates::dispatch_bindings(
+            &self.delegates,
+            &self.class,
+            &mut self.frame,
+            &mut self.controller,
+            action,
+            instance,
+        )
+        .map_err(|e| format!("Controller action {action}: {e}"))
     }
 
     /// Publish a new mapping table only after the graph changes the active contexts.
@@ -197,7 +237,17 @@ impl UEnhancedInputLocalPlayerSubsystem<'_> {
 }
 
 impl ScriptObject for UEnhancedInputLocalPlayerSubsystem<'_> {
-    const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[];
+    const OUTPUTS: &'static [(&'static str, &'static [usize])] =
+        ue_engine::pawn::APlayerController::OUTPUTS;
+
+    /// Persist generated fields across action events and latent continuations.
+    fn set_property(&mut self, path: &[&str], value: Value) -> Result<(), String> {
+        let [field] = path else {
+            return Err(format!("Unsupported nested field {path:?}"));
+        };
+        self.properties.insert((*field).into(), value);
+        Ok(())
+    }
 
     /// Read a controller property after applying the class default object.
     fn property(&self, name: &str) -> Result<Value, String> {
@@ -271,7 +321,10 @@ impl ScriptObject for UEnhancedInputLocalPlayerSubsystem<'_> {
             (Value::SelfObject, _, _) => self
                 .invoke(name, args)
                 .map_err(|e| format!("Controller {name}: {e}")),
-            _ => Err(format!("Unknown context {target:?}.{name} {args:?}")),
+            _ => self
+                .player
+                .invoke_on(target, name, args)
+                .map_err(|e| format!("Controlled object: {e}")),
         }
     }
 
@@ -306,7 +359,18 @@ impl ScriptObject for UEnhancedInputLocalPlayerSubsystem<'_> {
                 })
             }
 
-            _ => Err(format!("Unknown controller call {name} {args:?}")),
+            ("SpawnSystemAtLocation", [_, system, ..]) => {
+                let path = self
+                    .context_path(system)
+                    .map_err(|e| format!("Niagara reference: {e}"))?;
+                self.player
+                    .spawn_system(path, args)
+                    .map_err(|e| format!("Spawn system: {e}"))
+            }
+            _ => self
+                .player
+                .invoke(name, args)
+                .map_err(|e| format!("Controller native: {e}")),
         }
     }
 }

@@ -41,7 +41,8 @@ pub fn run(
                         .on_focus_lost()
                         .map_err(|e| format!("Runtime focus: {e}"))?;
                 }
-                if !viewport.captured()
+                if !local.show_cursor()
+                    && !viewport.captured()
                     && !options.exit_after_frame
                     && window.focused()
                     && ((capture_on_activate && matches!(event, Event::Paint))
@@ -86,6 +87,7 @@ pub fn run(
                             .tick(&world)
                             .map_err(|e| format!("Game player: {e}"))?;
                         view.perspective(pose, local.camera_zoom());
+                        local.set_view(&view);
                     } else {
                         view.frame(center, extent);
                     }

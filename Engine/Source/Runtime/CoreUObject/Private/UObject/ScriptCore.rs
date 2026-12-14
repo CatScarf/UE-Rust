@@ -361,7 +361,7 @@ impl<'p> FFrame<'p> {
                     .ok_or_else(|| format!("Uninitialized local {name}"))
             }
             (0x0f, [Property(_), Expr(dst), Expr(src)])
-            | (0x14 | 0x5f | 0x60, [Expr(dst), Expr(src)]) => {
+            | (0x0f | 0x14 | 0x5f | 0x60, [Expr(dst), Expr(src)]) => {
                 if let Some(path) = Self::instance_destination(dst)
                     .map_err(|e| format!("Instance assignment: {e}"))?
                 {
@@ -473,6 +473,17 @@ impl<'p> FFrame<'p> {
                     return object
                         .property_on(&receiver, field)
                         .map_err(|e| format!("Context property {field}: {e}"));
+                }
+                if let (0x20, [Operand::Object(index)]) = (target.token, target.operands.as_slice())
+                    && *index < 0
+                    && self
+                        .package
+                        .object(*index)
+                        .is_ok_and(|n| n.starts_with("Default__Kismet") && n.ends_with("Library"))
+                {
+                    return self
+                        .eval(body, object)
+                        .map_err(|e| format!("Static library context: {e}"));
                 }
                 let name = body
                     .call(self.package)

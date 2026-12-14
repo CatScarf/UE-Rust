@@ -1,6 +1,8 @@
 use std::path::Path;
 use ue_engine::{FSceneView, UWorld};
 
+mod blueprint;
+
 const WELCOME: &str = "/Game/Maps/ExampleProjectWelcome";
 
 /// Recognize the packaged example map even when the launcher renames the descriptor.
@@ -37,6 +39,15 @@ pub fn run(project: &Path) -> Result<(), String> {
             editor.world.map_package
         ));
     }
+    blueprint::run(
+        &folder.join("Content"),
+        editor
+            .world
+            .partition
+            .as_ref()
+            .ok_or("No welcome partition")?,
+    )
+    .map_err(|e| format!("Welcome Blueprint: {e}"))?;
     let assets = editor.assets();
     if let Some(level) = editor
         .world

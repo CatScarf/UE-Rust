@@ -271,6 +271,7 @@ impl<'a> FPropertyTag<'a> {
                     | "BodySetup"
                     | "Texture2D"
                     | "Font"
+                    | "CurveFloat"
                     | "TextRenderComponent"
                     | "PointLightComponent"
                     | "SpotLightComponent"

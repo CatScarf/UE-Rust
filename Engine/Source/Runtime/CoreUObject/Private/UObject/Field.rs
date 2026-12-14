@@ -17,6 +17,72 @@ pub struct FSerializedProperty {
 }
 
 impl FSerializedProperty {
+    /// Decode exported UProperty metadata before fields were inlined into UStruct.
+    pub(crate) fn legacy(
+        ar: &mut FArchive<'_>,
+        package: &FPackage,
+        field: &crate::resource::FObjectExport,
+        dim: i32,
+    ) -> Result<Self, String> {
+        let kind = package
+            .object(field.class)
+            .map_err(|e| format!("Field type: {e}"))?;
+        let array_dim = usize::try_from(dim).map_err(|e| format!("Field array dimension: {e}"))?;
+        if array_dim == 0 {
+            return Err("Empty field dimension".into());
+        }
+        let flags = u64::from_le_bytes(
+            ar.take(8)
+                .map_err(|e| format!("Property flags: {e}"))?
+                .try_into()
+                .map_err(|e| format!("Flag width: {e}"))?,
+        );
+        let notify = package
+            .names
+            .resolve(ar)
+            .map_err(|e| format!("RepNotify: {e}"))?;
+        let mut references = Vec::new();
+        let element_size = match kind {
+            "BoolProperty" => {
+                let layout = ar.take(2).map_err(|e| format!("Boolean layout: {e}"))?;
+                usize::from(layout[0])
+            }
+            "IntProperty" | "FloatProperty" => 4,
+            "NameProperty" => 8,
+            "ObjectProperty" | "StructProperty" | "ByteProperty" => {
+                let target = ar
+                    .i32("type")
+                    .map_err(|e| format!("Referenced type: {e}"))?;
+                package
+                    .object(target)
+                    .map_err(|e| format!("Property type index: {e}"))?;
+                references.push(target);
+                match kind {
+                    "ObjectProperty" => 8,
+                    "ByteProperty" => 1,
+                    _ => 0,
+                }
+            }
+            _ => return Err(format!("Unsupported legacy property {kind}")),
+        };
+        if ar.position != field.size as usize {
+            return Err(format!("Unexpected {kind} field extent {}", ar.position));
+        }
+        Ok(Self {
+            kind: kind.into(),
+            name: field.name.clone(),
+            array_dim,
+            element_size,
+            flags,
+            notify,
+            replication_condition: 0,
+            metadata: Vec::new(),
+            references,
+            inner: Vec::new(),
+            bool_layout: None,
+        })
+    }
+
     /// Decode the complete property descriptor, including container element types.
     pub(crate) fn read(
         ar: &mut FArchive<'_>,

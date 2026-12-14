@@ -129,6 +129,13 @@ impl<'a> FScriptClass<'a> {
 }
 
 impl FFrame<'_> {
+    /// Recognize generated event graphs predating FUNC_UbergraphFunction.
+    fn is_graph(&self, function: &UFunction<'_>) -> bool {
+        function.flags & 0x8000 != 0
+            || (self.package.summary.property_version() == 425
+                && function.name.starts_with("ExecuteUbergraph_"))
+    }
+
     /// Restore saved locals while allowing this invocation's arguments to take precedence.
     fn restore(&mut self, id: i32) {
         if let Some(mut fields) = self.persistent.fields.remove(&id) {
@@ -142,7 +149,7 @@ impl FFrame<'_> {
         if self
             .class
             .and_then(|c| c.functions.get(&id))
-            .is_some_and(|(f, _)| f.flags & 0x8000 != 0)
+            .is_some_and(|(f, _)| self.is_graph(f))
         {
             self.persistent
                 .fields
@@ -161,7 +168,7 @@ impl FFrame<'_> {
             .class
             .and_then(|c| c.functions.get(&owner))
             .ok_or_else(|| format!("Missing event graph {owner}"))?;
-        if f.flags & 0x8000 == 0 || !f.properties.iter().any(|p| p.name == name) {
+        if !self.is_graph(f) || !f.properties.iter().any(|p| p.name == name) {
             return Err(format!("Unknown event graph property {}.{name}", f.name));
         }
         self.persistent

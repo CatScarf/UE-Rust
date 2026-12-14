@@ -10,6 +10,84 @@ struct FStructData<'a> {
 }
 
 impl<'a> FStructData<'a> {
+    /// Follow the pre-FField linked child chain, retaining the original parameter order.
+    fn legacy(
+        bytes: &[u8],
+        package: &FPackage,
+        export: &FObjectExport,
+        data: &'a [u8],
+    ) -> Result<Self, String> {
+        let mut ar = FArchive::new(data);
+        let (_, super_index) =
+            Self::legacy_header(&mut ar, package).map_err(|e| format!("Function prefix: {e}"))?;
+        package
+            .object(super_index)
+            .map_err(|e| format!("Superclass: {e}"))?;
+        let mut next = ar
+            .i32("children")
+            .map_err(|e| format!("First field: {e}"))?;
+        let mut children = Vec::new();
+        let mut properties = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        while next != 0 {
+            if !seen.insert(next) {
+                return Err(format!("Cyclic field {next}"));
+            }
+            let slot = usize::try_from(next).map_err(|e| format!("Local field index: {e}"))?;
+            let field = package
+                .exports
+                .get(slot - 1)
+                .ok_or("Invalid field export")?;
+            if field.outer <= 0
+                || package
+                    .exports
+                    .get(field.outer as usize - 1)
+                    .is_none_or(|owner| !std::ptr::eq(owner, export))
+            {
+                return Err(format!("Orphaned field {}", field.name));
+            }
+            children.push(next);
+            let payload = bytes
+                .get(field.offset as usize..)
+                .and_then(|s| s.get(..field.size as usize))
+                .ok_or("Truncated field")?;
+            let mut source = FArchive::new(payload);
+            let (link, dim) = Self::legacy_header(&mut source, package)
+                .map_err(|e| format!("Property {}: {e}", field.name))?;
+            next = link;
+            properties.push(
+                FSerializedProperty::legacy(&mut source, package, field, dim)
+                    .map_err(|e| format!("Read {}: {e}", field.name))?,
+            );
+        }
+        Ok(Self {
+            ar,
+            size: data.len(),
+            super_index,
+            children,
+            properties,
+        })
+    }
+
+    /// Consume the UObject tag stream, optional GUID, UField link and first derived word.
+    fn legacy_header(ar: &mut FArchive<'_>, package: &FPackage) -> Result<(i32, i32), String> {
+        crate::property::FPropertyTag::fields(
+            ar,
+            &package.names,
+            package.summary.property_version(),
+        )
+        .map_err(|e| format!("UObject tags: {e}"))?;
+        if ar.boolean().map_err(|e| format!("Object GUID flag: {e}"))? {
+            ar.guid().map_err(|e| format!("Object GUID: {e}"))?;
+        }
+        Ok((
+            ar.i32("next field")
+                .map_err(|e| format!("Field link: {e}"))?,
+            ar.i32("derived field")
+                .map_err(|e| format!("Field payload: {e}"))?,
+        ))
+    }
+
     /// Decode the UStruct prefix shared by functions and generated classes.
     fn read(bytes: &'a [u8], package: &FPackage, export: &FObjectExport) -> Result<Self, String> {
         let offset = usize::try_from(export.offset).map_err(|e| format!("Struct offset: {e}"))?;
@@ -18,6 +96,10 @@ impl<'a> FStructData<'a> {
             .get(offset..)
             .and_then(|b| b.get(..size))
             .ok_or("Truncated struct export")?;
+        if package.summary.property_version() == 425 {
+            return Self::legacy(bytes, package, export, data)
+                .map_err(|e| format!("Legacy {}: {e}", export.name));
+        }
         let start = usize::try_from(export.script.end)
             .map_err(|e| format!("Tagged property extent: {e}"))?;
         let mut ar = FArchive::new(data);
@@ -181,7 +263,9 @@ impl<'a> UFunction<'a> {
         package: &FPackage,
         export: &FObjectExport,
     ) -> Result<Self, String> {
-        if package.summary.ue5 < 1010 || package.summary.flags & 0x8000_2200 != 0 {
+        if (package.summary.ue5 < 1010 && package.summary.property_version() != 425)
+            || package.summary.flags & 0x8000_2200 != 0
+        {
             return Err("Expected versioned UE editor script data".into());
         }
         let class = package
@@ -218,15 +302,22 @@ impl<'a> UFunction<'a> {
         if flags & 0x40 != 0 {
             ar.take(2).map_err(|e| format!("Replication offset: {e}"))?;
         }
-        let event_graph_function = ar
-            .i32("event graph")
-            .map_err(|e| format!("Event dispatch target: {e}"))?;
-        package
-            .object(event_graph_function)
-            .map_err(|e| format!("Resolve graph: {e}"))?;
-        let event_graph_offset = ar
-            .i32("event offset")
-            .map_err(|e| format!("Graph entry: {e}"))?;
+        let (event_graph_function, event_graph_offset) =
+            if package.summary.property_version() == 425 {
+                (0, 0)
+            } else {
+                let event_graph_function = ar
+                    .i32("event graph")
+                    .map_err(|e| format!("Event dispatch target: {e}"))?;
+                package
+                    .object(event_graph_function)
+                    .map_err(|e| format!("Resolve graph: {e}"))?;
+                let event_graph_offset = ar
+                    .i32("event offset")
+                    .map_err(|e| format!("Graph entry: {e}"))?;
+
+                (event_graph_function, event_graph_offset)
+            };
         if ar.position != size {
             return Err(format!(
                 "Unexpected function tail {} bytes",

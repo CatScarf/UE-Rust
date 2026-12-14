@@ -122,14 +122,20 @@ pub use scene_view::{FMaterialPreview, FSceneView};
 mod actor;
 #[path = "../../Private/ActorEditorUtils.rs"]
 pub mod actor_editor_utils;
+#[path = "../../Private/BlueprintGeneratedClass.rs"]
+pub mod blueprint_generated_class;
 #[path = "../../Private/Character.rs"]
 pub mod character;
 #[path = "../../Private/Components/CharacterMovementComponent.rs"]
 pub mod character_movement;
+#[path = "../../Private/Curves/CurveFloat.rs"]
+pub mod curve_float;
 #[path = "../../Private/GameModeBase.rs"]
 pub mod game_mode_base;
 #[path = "../../Private/Pawn.rs"]
 pub mod pawn;
+#[path = "../../Private/Timeline.rs"]
+pub mod timeline;
 #[path = "../../Private/Collision/WorldCollision.rs"]
 mod world_collision;
 pub use actor::AActor;

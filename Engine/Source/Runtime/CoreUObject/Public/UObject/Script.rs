@@ -219,6 +219,25 @@ impl<'a> Reader<'a, '_> {
                 self.pc += 8;
                 Ok(Operand::Object(i))
             }
+            Kind::Property if self.package.summary.property_version() == 425 => {
+                let index = self.index().map_err(|e| format!("Legacy property: {e}"))?;
+                self.pc += 8;
+                let (owner, path) = if index == 0 {
+                    (0, Vec::new())
+                } else {
+                    let name = self
+                        .package
+                        .object(index)
+                        .map_err(|e| format!("Property name: {e}"))?;
+                    let outer = if index > 0 {
+                        self.package.exports[index as usize - 1].outer
+                    } else {
+                        self.package.imports[index.unsigned_abs() as usize - 1].outer
+                    };
+                    (outer, vec![name.into()])
+                };
+                Ok(Operand::Property(FFieldPath { owner, path }))
+            }
             Kind::Property => {
                 let count = self
                     .ar
@@ -279,8 +298,20 @@ impl<'a> Reader<'a, '_> {
             | 0x5e
             | 0x73 => (&[], None),
             0x0c | 0x1d | 0x1e | 0x5b => (&[B(4)], None),
+            0x0f if self.package.summary.property_version() == 425 => (&[E, E], None),
             0x0f => (&[P, E, E], None),
             0x11 => (&[P, B(1)], None),
+            0x12 | 0x19 | 0x1a if self.package.summary.property_version() == 425 => {
+                for kind in [E, B(4), P, B(1), E] {
+                    let value = self
+                        .operand(kind, depth)
+                        .map_err(|e| format!("Legacy context: {e}"))?;
+                    if !matches!(kind, Kind::Bytes(1)) {
+                        ops.push(value)
+                    }
+                }
+                return Ok(ops);
+            }
             0x12 | 0x19 | 0x1a => (&[E, B(4), P, E], None),
             0x13 | 0x2e | 0x52 | 0x54 | 0x55 => (&[O, E], None),
             0x14 | 0x43 | 0x44 | 0x5c | 0x5f | 0x60 | 0x62 | 0x6b => (&[E, E], None),

@@ -1,0 +1,304 @@
+use crate::curve_float::UCurveFloat;
+use core_uobject::{
+    frame::{FGeneratedClassData, Value},
+    package::FPackage,
+    property::FPropertyTag,
+};
+use std::collections::BTreeMap;
+use ue_core::archive::FArchive;
+
+#[derive(Clone, Debug)]
+pub(crate) struct FScriptDelegate {
+    pub target: i32,
+    pub method: String,
+}
+
+#[derive(Clone, Debug)]
+struct FTimelineFloatTrack {
+    curve: UCurveFloat,
+    property: Option<String>,
+    delegate: Option<FScriptDelegate>,
+}
+
+#[derive(Clone, Debug)]
+pub struct FTimeline {
+    length: f32,
+    rate: f32,
+    position: f32,
+    reverse: bool,
+    playing: bool,
+    looping: bool,
+    owner: i32,
+    direction: Option<String>,
+    floats: Vec<FTimelineFloatTrack>,
+    update: Option<FScriptDelegate>,
+    finished: Option<FScriptDelegate>,
+}
+
+/// Read a finite scalar in serialized timeline units.
+fn scalar(field: &FPropertyTag<'_>) -> Result<f32, String> {
+    let value = f32::from_le_bytes(
+        field
+            .data
+            .try_into()
+            .map_err(|e| format!("Timeline {}: {e}", field.name))?,
+    );
+    if !value.is_finite() {
+        return Err(format!("Invalid {}", field.name));
+    }
+    Ok(value)
+}
+
+/// Resolve optional FNames without treating NAME_None as a property.
+fn field_name(map: &FPackage, field: &FPropertyTag<'_>) -> Result<Option<String>, String> {
+    let name = map
+        .names
+        .resolve(&mut FArchive::new(field.data))
+        .map_err(|e| format!("Name {}: {e}", field.name))?;
+    Ok((name != "None").then_some(name))
+}
+
+impl FScriptDelegate {
+    /// Recover an object and its event name from a serialized dynamic delegate.
+    fn read(map: &FPackage, field: &FPropertyTag<'_>) -> Result<Option<Self>, String> {
+        let mut ar = FArchive::new(field.data);
+        let target = ar
+            .i32("target")
+            .map_err(|e| format!("Delegate {}: {e}", field.name))?;
+        let method = map
+            .names
+            .resolve(&mut ar)
+            .map_err(|e| format!("Delegate function: {e}"))?;
+        if target == 0 || method == "None" {
+            return Ok(None);
+        }
+        map.object(target)
+            .map_err(|e| format!("Delegate {method}: {e}"))?;
+        Ok(Some(Self { target, method }))
+    }
+}
+
+impl FTimelineFloatTrack {
+    /// Link an imported track curve through its generated class package.
+    fn read(
+        map: &FPackage,
+        row: &[FPropertyTag<'_>],
+        class: &FGeneratedClassData,
+    ) -> Result<Self, String> {
+        let mut property = None;
+        let mut delegate = None;
+        let mut curve = None;
+        for field in row {
+            match field.name.as_str() {
+                "FloatCurve" => {
+                    let index = field
+                        .object_index()
+                        .map_err(|e| format!("Curve object: {e}"))?;
+                    let name = map.object(index).map_err(|e| format!("Curve name: {e}"))?;
+                    let mut outer = index;
+                    for _ in 0..=map.imports.len() {
+                        if outer >= 0 {
+                            break;
+                        }
+                        outer = map
+                            .imports
+                            .get(outer.unsigned_abs() as usize - 1)
+                            .ok_or("Missing curve import")?
+                            .outer;
+                        if outer < 0 && map.object(outer) == Ok(class.package_name.as_str()) {
+                            break;
+                        }
+                    }
+                    if map.object(outer) != Ok(class.package_name.as_str()) {
+                        return Err(format!("External timeline curve {name}"));
+                    }
+                    curve = Some(
+                        UCurveFloat::load(class, name)
+                            .map_err(|e| format!("Load float track {name}: {e}"))?,
+                    );
+                }
+                "FloatPropertyName" => {
+                    property =
+                        field_name(map, field).map_err(|e| format!("Float destination: {e}"))?
+                }
+                "InterpFunc" => {
+                    delegate = FScriptDelegate::read(map, field)
+                        .map_err(|e| format!("Float binding: {e}"))?
+                }
+                _ => {}
+            }
+        }
+        Ok(Self {
+            property,
+            delegate,
+            curve: curve.ok_or("Missing float track curve")?,
+        })
+    }
+}
+
+impl FTimeline {
+    /// Restore an instance's tracks and multicast targets from TheTimeline.
+    pub(crate) fn read(
+        map: &FPackage,
+        field: &FPropertyTag<'_>,
+        class: &FGeneratedClassData,
+        owner: i32,
+    ) -> Result<Self, String> {
+        let version = map.summary.property_version();
+        let fields = FPropertyTag::fields(&mut FArchive::new(field.data), &map.names, version)
+            .map_err(|e| format!("Timeline struct: {e}"))?;
+        let mut timeline = Self {
+            length: 5.,
+            rate: 1.,
+            position: 0.,
+            reverse: false,
+            playing: false,
+            looping: false,
+            owner,
+            direction: None,
+            floats: Vec::new(),
+            update: None,
+            finished: None,
+        };
+        let mut last_key = false;
+        for tag in &fields {
+            match tag.name.as_str() {
+                "Length" => timeline.length = scalar(tag).map_err(|e| format!("Length: {e}"))?,
+                "Position" => {
+                    timeline.position = scalar(tag).map_err(|e| format!("Position: {e}"))?
+                }
+                "PlayRate" => timeline.rate = scalar(tag).map_err(|e| format!("Rate: {e}"))?,
+                "bLooping" => timeline.looping = tag.flags & 16 != 0,
+                "bPlaying" => timeline.playing = tag.flags & 16 != 0,
+                "bReversePlayback" => timeline.reverse = tag.flags & 16 != 0,
+                "LengthMode" => {
+                    last_key = field_name(map, tag)
+                        .map_err(|e| format!("Length mode: {e}"))?
+                        .as_deref()
+                        == Some("TL_LastKeyFrame")
+                }
+                "PropertySetObject" => {
+                    timeline.owner = tag
+                        .object_index()
+                        .map_err(|e| format!("Property target: {e}"))?
+                }
+                "DirectionPropertyName" => {
+                    timeline.direction =
+                        field_name(map, tag).map_err(|e| format!("Direction: {e}"))?
+                }
+                "TimelinePostUpdateFunc" => {
+                    timeline.update =
+                        FScriptDelegate::read(map, tag).map_err(|e| format!("Update: {e}"))?
+                }
+                "TimelineFinishedFunc" => {
+                    timeline.finished =
+                        FScriptDelegate::read(map, tag).map_err(|e| format!("Finish: {e}"))?
+                }
+                "InterpFloats" => {
+                    for row in tag
+                        .structures(&map.names, version, "TimelineFloatTrack")
+                        .map_err(|e| format!("Float tracks: {e}"))?
+                    {
+                        timeline.floats.push(
+                            FTimelineFloatTrack::read(map, &row, class)
+                                .map_err(|e| format!("Timeline track: {e}"))?,
+                        );
+                    }
+                }
+                "InterpVectors" | "InterpLinearColors" | "Events"
+                    if !tag.data.starts_with(&[0; 4]) =>
+                {
+                    return Err(format!("Unsupported timeline track {}", tag.name));
+                }
+                _ => {}
+            }
+        }
+        if last_key {
+            timeline.length = timeline
+                .floats
+                .iter()
+                .map(|t| t.curve.end())
+                .fold(0., f32::max)
+        }
+        if timeline.length < 0. || timeline.owner != owner {
+            return Err(format!("Invalid timeline for actor {owner}"));
+        }
+        Ok(timeline)
+    }
+
+    /// Dispatch UTimelineComponent playback and query functions.
+    pub(crate) fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        match (name, args) {
+            ("Play" | "PlayFromStart" | "Reverse" | "ReverseFromEnd", []) => {
+                self.reverse = name.starts_with("Reverse");
+                if name == "PlayFromStart" {
+                    self.position = 0.
+                }
+                if name == "ReverseFromEnd" {
+                    self.position = self.length
+                }
+                self.playing = true;
+            }
+            ("Stop", []) => self.playing = false,
+            ("IsPlaying", []) => return Ok(Value::Bool(self.playing)),
+            ("IsReversing", []) => return Ok(Value::Bool(self.reverse)),
+            ("GetPlaybackPosition", []) => return Ok(Value::Float(self.position)),
+            ("GetTimelineLength", []) => return Ok(Value::Float(self.length)),
+            ("GetPlayRate", []) => return Ok(Value::Float(self.rate)),
+            ("SetPlayRate", [Value::Float(value)]) if value.is_finite() => self.rate = *value,
+            ("SetLooping", [Value::Bool(value)]) => self.looping = *value,
+            ("IsLooping", []) => return Ok(Value::Bool(self.looping)),
+            _ => return Err(format!("Unsupported timeline call {name} {args:?}")),
+        }
+        Ok(Value::Void)
+    }
+
+    /// Advance once and queue post-update before completion, including the last sample.
+    pub(crate) fn tick(
+        &mut self,
+        dt: f32,
+        fields: &mut BTreeMap<String, Value>,
+        calls: &mut Vec<(FScriptDelegate, Vec<Value>)>,
+    ) -> Result<(), String> {
+        if !self.playing {
+            return Ok(());
+        }
+        let delta = dt * self.rate * if self.reverse { -1. } else { 1. };
+        let mut next = self.position + delta;
+        if !next.is_finite() {
+            return Err("Timeline position overflow".into());
+        }
+        let crossed = (delta > 0. && next > self.length) || (delta < 0. && next < 0.);
+        if crossed && self.looping && self.length > 0. {
+            next = next.rem_euclid(self.length);
+            if next == 0. && delta > 0. {
+                next = self.length
+            }
+        } else if crossed {
+            next = next.clamp(0., self.length);
+            self.playing = self.looping;
+        }
+        self.position = next;
+        for track in &self.floats {
+            let sample = Value::Float(track.curve.eval(next));
+            if let Some(binding) = &track.delegate {
+                calls.push((binding.clone(), vec![sample.clone()]))
+            }
+            if let Some(property) = &track.property {
+                fields.insert(property.clone(), sample);
+            }
+        }
+        if let Some(property) = &self.direction {
+            fields.insert(property.clone(), Value::Int(i32::from(self.reverse)));
+        }
+        if let Some(binding) = &self.update {
+            calls.push((binding.clone(), Vec::new()))
+        }
+        if !self.playing
+            && let Some(binding) = &self.finished
+        {
+            calls.push((binding.clone(), Vec::new()))
+        }
+        Ok(())
+    }
+}

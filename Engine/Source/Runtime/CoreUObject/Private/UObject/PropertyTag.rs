@@ -48,26 +48,33 @@ impl<'a> FPropertyTag<'a> {
                 .map_err(|e| format!("Property GUID failed: {e}"))?;
         }
         if flags & 4 != 0 {
-            let ext = ar.take(1).map_err(|e| format!("Missing extension: {e}"))?[0];
-            if ext & !6 != 0 {
-                return Err(format!("Unknown tag extension {ext:#x}"));
-            }
-            if ext & 2 != 0 {
-                ar.take(5)
-                    .map_err(|e| format!("Override data failed: {e}"))?;
-            }
-            if ext & 4 != 0 {
-                ar.boolean()
-                    .map_err(|e| format!("External flag failed: {e}"))?;
-            }
+            Self::extensions(ar).map_err(|e| format!("Tag extensions: {e}"))?;
         }
         Ok((flags, index))
+    }
+
+    /// Decode extensions shared by the transitional and compact tag formats.
+    fn extensions(ar: &mut FArchive<'_>) -> Result<(), String> {
+        let ext = ar.take(1).map_err(|e| format!("Missing extension: {e}"))?[0];
+        if ext & !6 != 0 {
+            return Err(format!("Unknown tag extension {ext:#x}"));
+        }
+        if ext & 2 != 0 {
+            ar.take(5)
+                .map_err(|e| format!("Override data failed: {e}"))?;
+        }
+        if ext & 4 != 0 {
+            ar.boolean()
+                .map_err(|e| format!("External flag failed: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Read a legacy property header including optional array and struct type metadata.
     pub fn legacy(
         ar: &mut FArchive<'_>,
         names: &FNameMap,
+        version: i32,
     ) -> Result<Option<(Self, usize)>, String> {
         let name = names
             .resolve(ar)
@@ -131,6 +138,9 @@ impl<'a> FPropertyTag<'a> {
             ar.guid()
                 .map_err(|e| format!("Missing property GUID: {e}"))?;
         }
+        if version >= 1011 {
+            Self::extensions(ar).map_err(|e| format!("Read {name} extensions: {e}"))?;
+        }
         Ok(Some((
             Self {
                 name,
@@ -151,11 +161,11 @@ impl<'a> FPropertyTag<'a> {
     ) -> Result<Vec<Self>, String> {
         let mut fields = Vec::new();
         if version < 1012 {
-            if !(1004..=1010).contains(&version) {
+            if !(1004..=1011).contains(&version) {
                 return Err(format!("Unsupported legacy tag version {version}"));
             }
             while let Some((mut tag, size)) =
-                Self::legacy(ar, names).map_err(|e| format!("Legacy tag failed: {e}"))?
+                Self::legacy(ar, names, version).map_err(|e| format!("Legacy tag failed: {e}"))?
             {
                 tag.data = ar
                     .take(size)
@@ -207,7 +217,7 @@ impl<'a> FPropertyTag<'a> {
             .count("struct array")
             .map_err(|e| format!("{} count failed: {e}", self.name))?;
         if version < 1012 {
-            let (inner, _) = Self::legacy(&mut data, names)
+            let (inner, _) = Self::legacy(&mut data, names, version)
                 .map_err(|e| format!("{} array header failed: {e}", self.name))?
                 .ok_or("Missing struct array tag")?;
             if inner.types.get(1).map(String::as_str) != Some(kind) {

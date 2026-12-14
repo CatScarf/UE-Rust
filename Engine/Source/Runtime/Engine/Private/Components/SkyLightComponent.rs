@@ -18,13 +18,23 @@ pub struct USkyLightComponent {
 impl USkyLightComponent {
     /// Resolve a sky light root in a native external actor package.
     pub fn read(bytes: &[u8], guid: [u32; 4], owner: usize) -> Result<Self, String> {
-        let fields = crate::AActor::root_fields(bytes, guid, "SkyLight", "SkyLightComponent")
-            .map_err(|e| format!("Sky light root failed: {e}"))?;
-        let mut light = Self::from_fields(&fields, owner)
+        let package = core_uobject::package::FPackage::read(bytes)
+            .map_err(|e| format!("Sky package: {e}"))?;
+        let fields =
+            crate::AActor::root_fields_in(&package, bytes, guid, "SkyLight", "SkyLightComponent")
+                .map_err(|e| format!("Sky light root failed: {e}"))?;
+        Self::from_package(&package, owner, &fields).map_err(|e| format!("Read sky source: {e}"))
+    }
+
+    /// Resolve sky capture settings against an existing level name map.
+    pub(crate) fn from_package(
+        package: &core_uobject::package::FPackage,
+        owner: usize,
+        fields: &[FPropertyTag<'_>],
+    ) -> Result<Self, String> {
+        let mut light = Self::from_fields(fields, owner)
             .map_err(|e| format!("Invalid sky light settings: {e}"))?;
         if let Some(source) = fields.iter().find(|f| f.name == "SourceType") {
-            let package = core_uobject::package::FPackage::read(bytes)
-                .map_err(|e| format!("Sky light names failed: {e}"))?;
             let name = package
                 .names
                 .resolve(&mut ue_core::archive::FArchive::new(source.data))

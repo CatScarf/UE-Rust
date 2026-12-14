@@ -45,7 +45,7 @@ pub fn load_world(
         .ok_or_else(|| format!("Missing game map {package}"))?;
     let mut world = UWorld::bounds(&registry.assets, level)
         .map_err(|e| format!("Map load failed: {e}"))?
-        .ok_or("World Partition descriptors required")?;
+        .ok_or("Map contains no external or embedded actors")?;
     let map_bytes = std::fs::read(&level.path).map_err(|e| format!("Read map {package}: {e}"))?;
     world
         .load_world_settings(&map_bytes, false)

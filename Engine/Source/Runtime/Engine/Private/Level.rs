@@ -1,0 +1,289 @@
+use crate::partition::{FWorldPartitionActorDesc, UWorldPartition};
+use core_uobject::{package::FPackage, property::FPropertyTag, resource::FObjectExport};
+use std::collections::BTreeMap;
+use ue_core::{
+    archive::FArchive,
+    transform::{FQuat, FTransform},
+};
+
+#[derive(Default)]
+pub struct ULevel {
+    pub actor_exports: Vec<i32>,
+    pub meshes: BTreeMap<usize, crate::component::UStaticMeshComponent>,
+}
+
+struct FLevelComponent<'a> {
+    index: i32,
+    fields: Vec<FPropertyTag<'a>>,
+}
+
+impl ULevel {
+    /// Follow the world's serialized persistent level and retain the level's actor order.
+    pub fn read(bytes: &[u8], source: usize) -> Result<UWorldPartition, String> {
+        let package = FPackage::read(bytes).map_err(|e| format!("Read map package: {e}"))?;
+        let (row, world) = package
+            .exports
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.asset && package.object(e.class) == Ok("World"))
+            .ok_or("Missing World asset")?;
+        if package.summary.flags & 0x2000 != 0 || package.summary.ue5 < 1010 {
+            return Err(format!(
+                "Missing versioned world script offsets in {}",
+                world.name
+            ));
+        }
+        let mut data =
+            Self::native(bytes, world).map_err(|e| format!("Read {}: {e}", world.name))?;
+        let index = data
+            .i32("PersistentLevel")
+            .map_err(|e| format!("World level: {e}"))?;
+        let level = Self::export(&package, index).map_err(|e| format!("PersistentLevel: {e}"))?;
+        if package.object(level.class) != Ok("Level") || usize::try_from(level.outer) != Ok(row + 1)
+        {
+            return Err(format!("Invalid level {} in {}", level.name, world.name));
+        }
+        let mut data =
+            Self::native(bytes, level).map_err(|e| format!("Read {}: {e}", level.name))?;
+        let count = data
+            .count("Actors")
+            .map_err(|e| format!("Level actor array: {e}"))?;
+        let mut result = UWorldPartition::default();
+        let mut persistent = Self::default();
+        let mut ids = BTreeMap::new();
+        let mut components = Vec::new();
+        for slot in 0..count {
+            let id = data
+                .i32("Actor")
+                .map_err(|e| format!("Level slot {slot}: {e}"))?;
+            if id == 0 {
+                continue;
+            }
+            let actor =
+                Self::export(&package, id).map_err(|e| format!("Actor slot {slot}: {e}"))?;
+            if actor.outer != index || ids.contains_key(&id) {
+                return Err(format!("Invalid actor {id} at slot {slot}"));
+            }
+            let (desc, root) = Self::actor(bytes, &package, id, actor)
+                .map_err(|e| format!("Read {}: {e}", actor.name))?;
+            ids.insert(id, desc.guid);
+            persistent.actor_exports.push(id);
+            components.push(root);
+            result.actors.push(desc);
+            result.source.push(source);
+        }
+        for (desc, root) in result.actors.iter_mut().zip(&components) {
+            let parent = Self::reference(&root.fields, "AttachParent")
+                .map_err(|e| format!("Attachment of {}: {e}", desc.label))?;
+            if parent != 0 {
+                let component = Self::export(&package, parent)
+                    .map_err(|e| format!("Parent of {}: {e}", desc.label))?;
+                desc.parent = *ids
+                    .get(&component.outer)
+                    .ok_or_else(|| format!("Unknown parent owner of {}", desc.label))?;
+            }
+        }
+        result.transforms = UWorldPartition::resolve(&result.actors)
+            .map_err(|e| format!("Resolve level transforms: {e}"))?;
+        for (i, root) in components.iter().enumerate() {
+            persistent
+                .register(bytes, &package, &mut result, i, root)
+                .map_err(|e| format!("Register {}: {e}", result.actors[i].label))?;
+        }
+        result.persistent_level = Some(persistent);
+        Ok(result)
+    }
+
+    /// Bound native object reads to the export after tagged properties and the optional object GUID.
+    fn native<'a>(bytes: &'a [u8], object: &FObjectExport) -> Result<FArchive<'a>, String> {
+        let range = object
+            .offset
+            .checked_add(object.script.end)
+            .zip(object.offset.checked_add(object.size))
+            .and_then(|(start, end)| bytes.get(start as usize..end as usize))
+            .ok_or("Invalid native export range")?;
+        let mut data = FArchive::new(range);
+        if data
+            .boolean()
+            .map_err(|e| format!("Object GUID marker: {e}"))?
+        {
+            data.guid().map_err(|e| format!("Object GUID: {e}"))?;
+        }
+        Ok(data)
+    }
+
+    /// Validate a signed package index before following a level-owned export.
+    fn export(package: &FPackage, index: i32) -> Result<&FObjectExport, String> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|id| id.checked_sub(1))
+            .and_then(|row| package.exports.get(row))
+            .ok_or_else(|| format!("Invalid local export {index}"))
+    }
+
+    /// Resolve optional object properties with a null default.
+    fn reference(fields: &[FPropertyTag<'_>], name: &str) -> Result<i32, String> {
+        fields.iter().find(|f| f.name == name).map_or(Ok(0), |f| {
+            f.object_index().map_err(|e| format!("Read {name}: {e}"))
+        })
+    }
+
+    /// Decode a large-world coordinate triplet or use the native component default.
+    fn vector(
+        fields: &[FPropertyTag<'_>],
+        name: &str,
+        default: [f64; 3],
+    ) -> Result<[f64; 3], String> {
+        let Some(tag) = fields.iter().find(|f| f.name == name) else {
+            return Ok(default);
+        };
+        let value = FArchive::new(tag.data)
+            .doubles::<3>()
+            .map_err(|e| format!("Read {name}: {e}"))?;
+        if !value.iter().all(|v| v.is_finite()) {
+            return Err(format!("Invalid {name}"));
+        }
+        Ok(value)
+    }
+
+    /// Index each actor by its serialized GUID and decode its owned root exactly once.
+    fn actor<'a>(
+        bytes: &'a [u8],
+        package: &FPackage,
+        id: i32,
+        actor: &FObjectExport,
+    ) -> Result<(FWorldPartitionActorDesc, FLevelComponent<'a>), String> {
+        let tags =
+            FPropertyTag::read(bytes, package, actor).map_err(|e| format!("Actor tags: {e}"))?;
+        let guid = tags
+            .iter()
+            .find(|f| f.name == "ActorGuid")
+            .ok_or("Missing ActorGuid")?;
+        let guid = FArchive::new(guid.data)
+            .guid()
+            .map_err(|e| format!("ActorGuid: {e}"))?;
+        let label = tags
+            .iter()
+            .find(|f| f.name == "ActorLabel")
+            .map(|f| FArchive::new(f.data).string())
+            .transpose()
+            .map_err(|e| format!("ActorLabel: {e}"))?
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| actor.name.clone());
+        let index =
+            Self::reference(&tags, "RootComponent").map_err(|e| format!("Root of {label}: {e}"))?;
+        let fields = if index == 0 {
+            Vec::new()
+        } else {
+            let root = Self::export(package, index).map_err(|e| format!("Root of {label}: {e}"))?;
+            if root.outer != id {
+                return Err(format!("Foreign root {}", root.name));
+            }
+            FPropertyTag::read(bytes, package, root).map_err(|e| format!("Root tags: {e}"))?
+        };
+        let relative = FTransform {
+            translation: Self::vector(&fields, "RelativeLocation", [0.; 3])
+                .map_err(|e| format!("Location: {e}"))?,
+            rotation: FQuat::from_rotator(
+                Self::vector(&fields, "RelativeRotation", [0.; 3])
+                    .map_err(|e| format!("Rotation: {e}"))?,
+            ),
+            scale: Self::vector(&fields, "RelativeScale3D", [1.; 3])
+                .map_err(|e| format!("Scale: {e}"))?,
+        };
+        let absolute = ["bAbsoluteLocation", "bAbsoluteRotation", "bAbsoluteScale"]
+            .map(|name| fields.iter().any(|f| f.name == name && f.flags & 16 != 0));
+        let class = package
+            .object(actor.class)
+            .map_err(|e| format!("Actor class: {e}"))?
+            .to_owned();
+        let desc = FWorldPartitionActorDesc {
+            guid,
+            class,
+            label,
+            relative,
+            editor: None,
+            runtime: None,
+            parent: [0; 4],
+            folder: [0; 4],
+            absolute,
+        };
+        Ok((desc, FLevelComponent { index, fields }))
+    }
+
+    /// Instantiate registered scene components using the shared map name and import tables.
+    fn register(
+        &mut self,
+        bytes: &[u8],
+        package: &FPackage,
+        world: &mut UWorldPartition,
+        i: usize,
+        component: &FLevelComponent<'_>,
+    ) -> Result<(), String> {
+        if component.index == 0 {
+            return Ok(());
+        }
+        let root =
+            Self::export(package, component.index).map_err(|e| format!("Resolve root: {e}"))?;
+        let fields = &component.fields;
+        let actor = &world.actors[i];
+        match package
+            .object(root.class)
+            .map_err(|e| format!("Component class: {e}"))?
+        {
+            "StaticMeshComponent" => {
+                if let Some(mesh) =
+                    crate::component::UStaticMeshComponent::from_fields(package, &root.name, fields)
+                        .map_err(|e| format!("Static mesh: {e}"))?
+                {
+                    self.meshes.insert(i, mesh);
+                }
+            }
+            "DirectionalLightComponent" => world.lights.push(
+                crate::directional_light::UDirectionalLightComponent::from_fields(
+                    fields,
+                    i,
+                    world.transforms[i].rotation,
+                )
+                .map_err(|e| format!("Sun: {e}"))?,
+            ),
+            "SkyLightComponent" => world.sky_lights.push(
+                crate::sky_light::USkyLightComponent::from_package(package, i, fields)
+                    .map_err(|e| format!("Sky light: {e}"))?,
+            ),
+            "PointLightComponent" | "SpotLightComponent" => world.local_lights.push(
+                crate::local_light::ULocalLightComponent::from_package(
+                    package,
+                    i,
+                    &actor.class,
+                    fields,
+                )
+                .map_err(|e| format!("Local light: {e}"))?,
+            ),
+            "ExponentialHeightFogComponent" => world.fogs.push(
+                crate::height_fog::UExponentialHeightFogComponent::from_fields(fields, i)
+                    .map_err(|e| format!("Fog: {e}"))?,
+            ),
+            "SkyAtmosphereComponent" => world.atmospheres.push(
+                crate::sky_atmosphere::USkyAtmosphereComponent::from_fields(fields, i)
+                    .map_err(|e| format!("Atmosphere: {e}"))?,
+            ),
+            "CapsuleComponent" if actor.class == "PlayerStart" => world.capsules.push(
+                crate::capsule::UCapsuleComponent::player_start(i, fields)
+                    .map_err(|e| format!("Spawn capsule: {e}"))?,
+            ),
+            "BrushComponent" if actor.class == "PostProcessVolume" => {
+                world.post_process_volumes.push(
+                    crate::post_process_volume::APostProcessVolume::read(
+                        bytes,
+                        actor,
+                        world.transforms[i],
+                    )
+                    .map_err(|e| format!("Volume: {e}"))?,
+                )
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

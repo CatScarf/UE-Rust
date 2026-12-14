@@ -10,6 +10,7 @@ use ue_core::transform::FTransform;
 
 #[derive(Default)]
 pub struct UWorldPartition {
+    pub persistent_level: Option<crate::level::ULevel>,
     pub actors: Vec<FWorldPartitionActorDesc>,
     pub folders: BTreeMap<Guid, crate::actor_folder::UActorFolder>,
     pub post_process_volumes: Vec<crate::post_process_volume::APostProcessVolume>,

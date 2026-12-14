@@ -155,6 +155,13 @@ impl<'w> EditorWindow<'w> {
         if let Some(mode) = options
             .mode
             .or_else(|| editor.world.partition.as_ref().map(|_| EMeshView::Source))
+            .filter(|mode| {
+                editor
+                    .world
+                    .geometry
+                    .as_ref()
+                    .is_none_or(|scene| scene.mode != *mode)
+            })
         {
             if let Err(e) = editor.toggle_mesh(mode) {
                 if options.mode.is_some() {

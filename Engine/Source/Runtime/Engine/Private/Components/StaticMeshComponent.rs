@@ -2,6 +2,7 @@ use core_uobject::{package::FPackage, property::FPropertyTag};
 use std::{fs, path::Path};
 use ue_core::archive::FArchive;
 
+#[derive(Clone)]
 pub struct UStaticMeshComponent {
     pub root: crate::scene_component::USceneComponent,
     pub mesh: String,
@@ -55,68 +56,78 @@ impl UStaticMeshComponent {
             }
             let props = FPropertyTag::read(&bytes, &package, root)
                 .map_err(|e| format!("Mesh component tags failed: {e}"))?;
-            let Some(mesh) = Self::reference(&props, "StaticMesh")
-                .map_err(|e| format!("Mesh reference failed: {e}"))?
-            else {
-                return Ok(None);
-            };
-            if mesh >= 0 {
-                return Ok(None);
-            }
-            let import = package
-                .imports
-                .get(mesh.unsigned_abs() as usize - 1)
-                .ok_or_else(|| format!("Unknown static mesh import {mesh}"))?;
-            if import.class_name != "StaticMesh" {
-                return Err(format!("Unexpected mesh class {}", import.class_name));
-            }
-            let name = if import.outer == 0 {
-                &import.package
-            } else {
-                package
-                    .object(import.outer)
-                    .map_err(|e| format!("Mesh package failed: {e}"))?
-            };
-            let mut overrides = Vec::new();
-            if let Some(field) = props.iter().find(|p| p.name == "OverrideMaterials") {
-                if field
-                    .types
-                    .get(1)
-                    .is_none_or(|kind| kind != "ObjectProperty")
-                {
-                    return Err("Expected material object references".into());
-                }
-                let mut ar = FArchive::new(field.data);
-                let count = ar
-                    .count("overrides")
-                    .map_err(|e| format!("Override count failed: {e}"))?;
-                if count.checked_mul(4) != Some(field.data.len() - 4) {
-                    return Err("Invalid material array length".into());
-                }
-                for i in 0..count {
-                    let index = ar
-                        .i32("material")
-                        .map_err(|e| format!("Override {i} failed: {e}"))?;
-                    overrides.push(
-                        package
-                            .imported_package(index)
-                            .map_err(|e| format!("Override {i} package failed: {e}"))?
-                            .map(str::to_owned),
-                    );
-                }
-            }
-            return Ok(Some(Self {
-                root: crate::scene_component::USceneComponent::static_mesh_root(
-                    root.name.clone(),
-                    &package,
-                    &props,
-                )
-                .map_err(|e| format!("Read actor root {}: {e}", root.name))?,
-                mesh: name.to_owned(),
-                overrides,
-            }));
+            return Self::from_fields(&package, &root.name, &props)
+                .map_err(|e| format!("Mesh {}: {e}", root.name));
         }
         Ok(None)
+    }
+
+    /// Resolve a mesh using an already decoded component in the owning level package.
+    pub(crate) fn from_fields(
+        package: &FPackage,
+        root: &str,
+        props: &[FPropertyTag<'_>],
+    ) -> Result<Option<Self>, String> {
+        let Some(mesh) = Self::reference(props, "StaticMesh")
+            .map_err(|e| format!("Mesh reference failed: {e}"))?
+        else {
+            return Ok(None);
+        };
+        if mesh >= 0 {
+            return Ok(None);
+        }
+        let import = package
+            .imports
+            .get(mesh.unsigned_abs() as usize - 1)
+            .ok_or_else(|| format!("Unknown static mesh import {mesh}"))?;
+        if import.class_name != "StaticMesh" {
+            return Err(format!("Unexpected mesh class {}", import.class_name));
+        }
+        let name = if import.outer == 0 {
+            &import.package
+        } else {
+            package
+                .object(import.outer)
+                .map_err(|e| format!("Mesh package failed: {e}"))?
+        };
+        let mut overrides = Vec::new();
+        if let Some(field) = props.iter().find(|p| p.name == "OverrideMaterials") {
+            if field
+                .types
+                .get(1)
+                .is_none_or(|kind| kind != "ObjectProperty")
+            {
+                return Err("Expected material object references".into());
+            }
+            let mut ar = FArchive::new(field.data);
+            let count = ar
+                .count("overrides")
+                .map_err(|e| format!("Override count failed: {e}"))?;
+            if count.checked_mul(4) != Some(field.data.len() - 4) {
+                return Err("Invalid material array length".into());
+            }
+            for i in 0..count {
+                let index = ar
+                    .i32("material")
+                    .map_err(|e| format!("Override {i} failed: {e}"))?;
+                overrides.push(
+                    package
+                        .imported_package(index)
+                        .map_err(|e| format!("Override {i} package failed: {e}"))?
+                        .map(str::to_owned),
+                );
+            }
+        }
+        Ok(Some(Self {
+            root: crate::scene_component::USceneComponent::static_mesh_root(
+                root.to_owned(),
+                package,
+                props,
+            )
+            .map_err(|e| format!("Read actor root {root}: {e}"))?,
+            mesh: name.to_owned(),
+            overrides,
+        }))
     }
 
     /// Extract a fixed-width UObject reference or identify an omitted default.

@@ -91,6 +91,8 @@ pub mod box_elem;
 pub mod component;
 #[path = "../PhysicsEngine/ConvexElem.rs"]
 pub mod convex;
+#[path = "../../Private/Level.rs"]
+pub mod level;
 #[path = "../../Private/StaticMesh.rs"]
 pub mod mesh;
 #[path = "../../Private/WorldPartition/WorldPartition.rs"]
@@ -157,7 +159,7 @@ impl UWorld {
         settings
     }
 
-    /// Materialize editor bounds from external actor descriptors without deserializing mesh payloads.
+    /// Load the map actor index from partition descriptors or the persistent level export.
     pub fn bounds(
         assets: &[asset_registry::FAssetData],
         map: &asset_registry::FAssetData,
@@ -165,8 +167,27 @@ impl UWorld {
         if map.class != "World" {
             return Err(format!("{} is not a World", map.name));
         }
-        let partition = partition::UWorldPartition::load(assets, &map.package_name)
-            .map_err(|e| format!("Failed to read {} actors: {e}", map.name))?;
+        let mut partition = if map.package_name.starts_with("/Game/") {
+            partition::UWorldPartition::load(assets, &map.package_name)
+                .map_err(|e| format!("Failed to read {} actors: {e}", map.name))?
+        } else {
+            partition::UWorldPartition::default()
+        };
+        if partition.actors.is_empty()
+            && map
+                .path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("umap"))
+        {
+            let source = assets
+                .iter()
+                .position(|asset| asset.path == map.path)
+                .ok_or_else(|| format!("Map {} missing from registry", map.name))?;
+            let bytes = std::fs::read(&map.path)
+                .map_err(|e| format!("Read {}: {e}", map.path.display()))?;
+            partition = level::ULevel::read(&bytes, source)
+                .map_err(|e| format!("Persistent level {}: {e}", map.name))?;
+        }
         if partition.actors.is_empty() {
             return Ok(None);
         }

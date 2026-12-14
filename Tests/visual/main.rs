@@ -2,6 +2,7 @@ mod audio;
 mod first_person;
 mod gbuffer;
 mod hit_proxy;
+mod level;
 mod navigation;
 mod reference;
 mod skinned_preview;
@@ -1034,6 +1035,7 @@ fn external_clear() -> Result<(), String> {
     navigation::run(&app).map_err(|e| format!("Native navigation failed: {e}"))?;
     if let Some(root) = std::env::var_os("UE_ENGINE_DIR").filter(|p| !p.is_empty()) {
         let content = std::path::PathBuf::from(root).join("Content");
+        level::run(&content).map_err(|e| format!("Persistent level: {e}"))?;
         let basic = content.join("BasicShapes/BasicShapeMaterial_Inst.uasset");
         if basic
             .try_exists()

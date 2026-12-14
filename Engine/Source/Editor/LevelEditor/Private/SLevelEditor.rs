@@ -869,6 +869,28 @@ impl SLevelEditor {
                 Err(e) => tracing::warn!(reason=%e,"Cannot load saved editor camera"),
             }
         }
+        if let (Some(mounts), Some(partition)) = (&self.mounts, &world.partition)
+            && partition
+                .persistent_level
+                .as_ref()
+                .is_some_and(|level| !level.meshes.is_empty())
+        {
+            let scene = ue_engine::mesh::FStaticMeshScene::load(
+                EMeshView::Source,
+                partition,
+                self.assets(),
+                self.default_surface.as_deref(),
+                |name| mounts.resolve(name),
+            )
+            .map_err(|e| format!("Load {} geometry: {e}", asset.name))?;
+            if scene.triangles() > 0 {
+                world
+                    .show_geometry(scene)
+                    .map_err(|e| format!("Display {}: {e}", asset.name))?;
+            } else {
+                tracing::warn!(map=%asset.name,unresolved=?scene.unresolved,"No supported source geometry");
+            }
+        }
         self.sprites = self.load_sprites(&world);
         self.hierarchy = scene_outliner::FActorHierarchy::load(&world);
         self.collapsed = false;
@@ -902,11 +924,7 @@ impl SLevelEditor {
 
     /// Load native source or collision geometry or return to the previous descriptor view.
     pub fn toggle_mesh(&mut self, mode: EMeshView) -> Result<(), String> {
-        let partition = self
-            .world
-            .partition
-            .as_ref()
-            .ok_or("Open a World Partition map first")?;
+        let partition = self.world.partition.as_ref().ok_or("Open a map first")?;
         if self.world.geometry.as_ref().is_some_and(|s| s.mode == mode) {
             self.world
                 .set_runtime_bounds(partition.runtime_bounds)

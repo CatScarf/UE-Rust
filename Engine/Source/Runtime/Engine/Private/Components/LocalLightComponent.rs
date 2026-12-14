@@ -64,8 +64,19 @@ impl ULocalLightComponent {
             .map_err(|e| format!("Local light package: {e}"))?;
         let fields = crate::AActor::root_fields_in(&package, bytes, guid, class, component)
             .map_err(|e| format!("Resolve {component}: {e}"))?;
-        let mut light = Self::from_fields(owner, class == "SpotLight", &fields)
-            .map_err(|e| format!("Decode {component}: {e}"))?;
+        Self::from_package(&package, owner, class, &fields)
+            .map_err(|e| format!("Decode {component}: {e}"))
+    }
+
+    /// Resolve name-valued units against the light's owning package.
+    pub(crate) fn from_package(
+        package: &core_uobject::package::FPackage,
+        owner: usize,
+        class: &str,
+        fields: &[FPropertyTag<'_>],
+    ) -> Result<Self, String> {
+        let mut light = Self::from_fields(owner, class == "SpotLight", fields)
+            .map_err(|e| format!("Decode {class}: {e}"))?;
         for field in fields
             .iter()
             .filter(|f| matches!(f.name.as_str(), "Mobility" | "IntensityUnits"))

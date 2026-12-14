@@ -29,7 +29,7 @@ impl FKConvexElem {
             .count("vertices")
             .map_err(|e| format!("Vertex header failed: {e}"))?;
         if version < 1012 {
-            let (inner, _) = FPropertyTag::legacy(&mut pts, names)
+            let (inner, _) = FPropertyTag::legacy(&mut pts, names, version)
                 .map_err(|e| format!("Point type failed: {e}"))?
                 .ok_or("Missing vertex array inner type")?;
             if inner.types.get(1).map(String::as_str) != Some("Vector") {

@@ -46,9 +46,10 @@ impl UBodySetup {
                     .count("collision shapes")
                     .map_err(|e| format!("Hull count failed: {e}"))?;
                 if package.summary.ue5 < 1012 {
-                    let (inner, _) = FPropertyTag::legacy(&mut data, &package.names)
-                        .map_err(|e| format!("Hull type failed: {e}"))?
-                        .ok_or("Missing shape inner type")?;
+                    let (inner, _) =
+                        FPropertyTag::legacy(&mut data, &package.names, package.summary.ue5)
+                            .map_err(|e| format!("Hull type failed: {e}"))?
+                            .ok_or("Missing shape inner type")?;
                     if inner.types.get(1).map(String::as_str) != Some(kind) {
                         return Err("Unsupported shape array".into());
                     }

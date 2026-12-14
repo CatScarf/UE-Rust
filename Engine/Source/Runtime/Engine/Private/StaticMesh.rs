@@ -398,7 +398,12 @@ impl FStaticMeshScene {
         let mut unresolved = Vec::new();
         for (i, a) in world.actors.iter().enumerate() {
             components.push(None);
-            if a.class != "StaticMeshActor" {
+            if a.class != "StaticMeshActor"
+                && world
+                    .persistent_level
+                    .as_ref()
+                    .is_none_or(|level| !level.meshes.contains_key(&i))
+            {
                 continue;
             }
             let source = world
@@ -406,9 +411,13 @@ impl FStaticMeshScene {
                 .get(i)
                 .and_then(|&j| assets.get(j))
                 .ok_or("Missing actor package")?;
-            let Some(component) = UStaticMeshComponent::read(&source.path, a.guid)
-                .map_err(|e| format!("Actor {} failed: {e}", a.label))?
-            else {
+            let component = if let Some(level) = &world.persistent_level {
+                level.meshes.get(&i).cloned()
+            } else {
+                UStaticMeshComponent::read(&source.path, a.guid)
+                    .map_err(|e| format!("Actor {} failed: {e}", a.label))?
+            };
+            let Some(component) = component else {
                 unresolved.push(a.label.clone());
                 continue;
             };

@@ -1,5 +1,8 @@
+#[path = "ConvexVolume.rs"]
+mod volume;
 use super::{FSceneView, UWorld, hit_proxy_rendering::FHitProxyMesh};
 use ue_engine::{EViewModeIndex, scene_component::EComponentMobility};
+use volume::FConvexVolume;
 
 /// Convert static mesh proxy colors and selection intensity into display-space vertex colors.
 fn wire_color(mobility: EComponentMobility, selected: bool) -> [u8; 4] {
@@ -121,9 +124,10 @@ pub(super) fn opaque(
     view: &FSceneView,
     world: &UWorld,
     processor: &mut super::mesh_pass::FMeshPassProcessor,
+    culled: &mut usize,
 ) -> Result<Option<rhi::FRHIBasePass>, String> {
     use super::mesh_pass::FMeshMaterialShader;
-    processor.begin();
+
     let mut sections = Vec::new();
     use rhi::EGBufferChannel as Channel;
     use ue_engine::ESceneTextureId as Source;
@@ -152,6 +156,8 @@ pub(super) fn opaque(
         Source::Specular => Channel::Specular,
         Source::Roughness => Channel::Roughness,
     };
+    let transform = FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]);
+    let volume = FConvexVolume::from_projection(transform, view.origin);
     let mut vertices = Vec::new();
     for (i, actor) in world.actors.iter().enumerate() {
         if !actor.visible || view.hidden(world, i) {
@@ -160,6 +166,10 @@ pub(super) fn opaque(
         let Some(Some(shape)) = scene.components.get(i) else {
             return Ok(None);
         };
+        if !volume.intersects(shape.center, shape.size) {
+            *culled += 1;
+            continue;
+        }
         for batch in shape.batches(view.surface_override.is_some()) {
             let material = if let Some(inputs) = view.surface_override {
                 FMeshMaterialShader::uniform(inputs)
@@ -242,7 +252,7 @@ pub(super) fn opaque(
             r.width() as u32,
             r.height() as u32,
         ],
-        transform: FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]),
+        transform,
         vertices,
         channel,
     }))

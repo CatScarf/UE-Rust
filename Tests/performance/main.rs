@@ -1,5 +1,6 @@
 mod animation;
 mod audio;
+mod base_pass;
 mod movement;
 mod niagara;
 mod persona;
@@ -191,6 +192,10 @@ fn main() -> Result<(), String> {
         .ok_or("Missing idle frame timings")?;
     if idle_gpu.slate_upload_bytes != 0 || idle_gpu.scene_upload_bytes != 0 {
         return Err(format!("Redundant stationary upload: {idle_gpu:?}"));
+    }
+    if renderer.backend.supports_base_pass() && editor.world.geometry.is_some() {
+        base_pass::measure(&mut renderer, &view, &editor.world, size, idle_ui)
+            .map_err(|e| format!("GBuffer benchmark: {e}"))?;
     }
     let wire = if render_core::global::FGlobalShader::external_root().is_some() {
         Some(

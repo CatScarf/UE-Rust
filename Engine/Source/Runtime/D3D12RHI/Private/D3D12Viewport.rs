@@ -83,6 +83,14 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         }
         for view in frame.additional_views {
             let [l, t, r, b] = view.scissor;
+            if let Some(pass) = &view.base_pass
+                && pass.rect != [l as u32, t as u32, r.abs_diff(l), b.abs_diff(t)]
+            {
+                return Err(format!(
+                    "GBuffer {:?} outside secondary scissor {:?}",
+                    pass.rect, view.scissor
+                ));
+            }
             if l < 0
                 || t < 0
                 || r <= l
@@ -110,10 +118,12 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .map_err(|e| format!("Mesh viewport: {e}"))?;
         }
         if let Some(mut pass) = self.base_pass.take() {
-            let result = pass.prepare(self, frame.base_pass);
+            let result = pass.prepare(self, frame.base_pass, frame.additional_views);
             self.base_pass = Some(pass);
             result.map_err(|e| format!("Prepare native GBuffer: {e}"))?;
-        } else if frame.base_pass.is_some() {
+        } else if frame.base_pass.is_some()
+            || frame.additional_views.iter().any(|v| v.base_pass.is_some())
+        {
             return Err("GBuffer requires native engine shaders".into());
         }
         if let Some(mut pass) = self.wireframe.take() {
@@ -418,11 +428,12 @@ impl FD3D12DynamicRHI {
         let rasterized =
             base_pass.is_some() || wireframe.is_some_and(wireframe::FWireframePass::active);
         if let Some(pass) = base_pass {
-            let (rect, address) = pass
-                .record(&list)
+            pass.record(&list)
                 .map_err(|e| format!("Record GBuffer: {e}"))?;
-            dimensions[..6].copy_from_slice(&rect);
-            source = address;
+            if let Some((rect, address)) = pass.resolve(0) {
+                dimensions[..6].copy_from_slice(&rect);
+                source = address;
+            }
         }
         if let Some(pass) = wireframe {
             pass.record(&list);
@@ -479,8 +490,9 @@ impl FD3D12DynamicRHI {
                 for (index, view) in additional_views.iter().enumerate() {
                     dimensions.fill(0);
                     let mut input = 0;
-                    if let Some((rect, address)) =
-                        wireframe.and_then(|pass| pass.resolve(index + 1))
+                    if let Some((rect, address)) = wireframe
+                        .and_then(|pass| pass.resolve(index + 1))
+                        .or_else(|| base_pass.and_then(|pass| pass.resolve(index + 1)))
                     {
                         dimensions[..6].copy_from_slice(&rect);
                         input = address;

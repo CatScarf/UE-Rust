@@ -23,6 +23,8 @@ use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 #[derive(Default)]
 pub struct FRenderTimings {
     pub gbuffer_triangles: usize,
+    pub gbuffer_views: usize,
+    pub culled_primitives: usize,
     pub scene: std::time::Duration,
     pub submission: std::time::Duration,
     pub scene_bytes: usize,
@@ -461,6 +463,8 @@ impl FSceneRenderer {
         let begin = std::time::Instant::now();
         let (width, height) = size;
         timings.gbuffer_triangles = 0;
+        timings.gbuffer_views = 0;
+        timings.culled_primitives = 0;
         timings.reused_culling = 0;
         timings.rejected_tiles = 0;
         self.states
@@ -498,12 +502,20 @@ impl FSceneRenderer {
             timings.submission = submit.elapsed();
             return Ok(result);
         };
-        let base_pass = if self.hardware_visualization && self.backend.supports_base_pass() {
-            base_pass::opaque(view, world, &mut self.mesh_pass)
-                .map_err(|e| format!("Collect GBuffer primitives: {e}"))?
+        let hardware = self.hardware_visualization && self.backend.supports_base_pass();
+        self.mesh_pass.begin();
+        let base_pass = if hardware {
+            base_pass::opaque(
+                view,
+                world,
+                &mut self.mesh_pass,
+                &mut timings.culled_primitives,
+            )
+            .map_err(|e| format!("Collect GBuffer primitives: {e}"))?
         } else {
             None
         };
+        timings.gbuffer_views = usize::from(base_pass.is_some());
         timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| p.vertices.len() / 3);
         self.upload.reset();
         Self::parameters(
@@ -520,17 +532,33 @@ impl FSceneRenderer {
         for (other, state) in others.iter().zip(&mut self.states[1..]) {
             let r = other.rect;
             let scene_offset = self.upload.bytes().len();
+            let pane = if hardware {
+                base_pass::opaque(
+                    other,
+                    world,
+                    &mut self.mesh_pass,
+                    &mut timings.culled_primitives,
+                )
+                .map_err(|e| format!("Secondary GBuffer at {r:?}: {e}"))?
+            } else {
+                None
+            };
+            if let Some(pass) = &pane {
+                timings.gbuffer_views += 1;
+                timings.gbuffer_triangles += pass.vertices.len() / 3;
+            }
             Self::parameters(
                 &mut self.upload,
                 self.material.as_ref(),
                 state,
                 timings,
-                (other, false),
+                (other, pane.is_some()),
                 world,
                 size,
             )
             .map_err(|e| format!("Prepare secondary scene at {r:?}: {e}"))?;
             additional_views.push(rhi::FRHIView {
+                base_pass: pane,
                 scissor: [r.min.x, r.min.y, r.max.x, r.max.y],
                 scene_offset,
             });
@@ -568,7 +596,8 @@ impl FSceneRenderer {
                     let [x, y] = view.primary_extent();
                     let r = view.rect;
                     let (w, h) = (r.width() as u32, r.height() as u32);
-                    (view.mode != ue_engine::EViewModeIndex::BrushWireframe
+                    (base_pass.is_none()
+                        && view.mode != ue_engine::EViewModeIndex::BrushWireframe
                         && x > 0
                         && y > 0
                         && (probes || (x, y) != (w, h)))

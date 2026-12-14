@@ -11,9 +11,7 @@ pub(super) struct FBasePass {
     scalar: ID3D12PipelineState,
     resolve: ID3D12PipelineState,
     shared: Option<FSharedResources>,
-    textures: Option<FSceneTextures>,
-    stream: Option<FVertexStream>,
-    view: Option<FPassView>,
+    views: Vec<Option<FPassView>>,
 }
 
 struct FSharedResources {
@@ -35,6 +33,8 @@ struct FSection {
 }
 
 struct FPassView {
+    textures: FSceneTextures,
+    stream: std::sync::Arc<FVertexStream>,
     sections: Vec<FSection>,
     rect: [u32; 4],
     channel: EGBufferChannel,
@@ -154,9 +154,7 @@ impl FBasePass {
             scalar,
             resolve,
             shared: None,
-            textures: None,
-            stream: None,
-            view: None,
+            views: Vec::new(),
         })
     }
 
@@ -164,15 +162,33 @@ impl FBasePass {
     pub(super) fn prepare(
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
-        request: Option<&FRHIBasePass>,
+        primary: Option<&FRHIBasePass>,
+        additional: &[rhi::FRHIView],
     ) -> Result<(), String> {
-        self.view = None;
         self.materials.trim();
-        let Some(pass) = request else {
-            self.stream = None;
-            self.textures = None;
-            return Ok(());
-        };
+        self.views.resize_with(1 + additional.len(), || None);
+        let requests =
+            std::iter::once(primary).chain(additional.iter().map(|v| v.base_pass.as_ref()));
+        for (index, request) in requests.enumerate() {
+            let previous = self.views[index].take();
+            if let Some(pass) = request {
+                let prepared = self
+                    .prepare_view(rhi, index, previous, pass)
+                    .map_err(|e| format!("Prepare pane {index}: {e}"))?;
+                self.views[index] = Some(prepared);
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep attachment lifetimes independent while sharing identical geometry between panes.
+    fn prepare_view(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        index: usize,
+        previous: Option<FPassView>,
+        pass: &FRHIBasePass,
+    ) -> Result<FPassView, String> {
         let [l, t, w, h] = pass.rect;
         if w == 0
             || h == 0
@@ -195,35 +211,40 @@ impl FBasePass {
                 quad,
             });
         }
-        if self
-            .textures
+        let cached = previous
             .as_ref()
-            .is_none_or(|t| t.color.sizes != [w, h])
-        {
-            self.textures = Some(
-                FSceneTextures::new(rhi, [w, h]).map_err(|e| format!("GBuffer allocation: {e}"))?,
-            );
-        }
-        if self
-            .stream
-            .as_ref()
-            .is_none_or(|s| s.vertices != pass.vertices)
-        {
-            self.stream = Some(
+            .filter(|old| old.stream.vertices == pass.vertices)
+            .or_else(|| {
+                self.views[..index]
+                    .iter()
+                    .flatten()
+                    .find(|v| v.stream.vertices == pass.vertices)
+            });
+        let stream = if let Some(other) = cached {
+            other.stream.clone()
+        } else {
+            std::sync::Arc::new(
                 FVertexStream::new(rhi, &pass.vertices)
                     .map_err(|e| format!("GBuffer vertex stream: {e}"))?,
-            );
-        }
+            )
+        };
+        let textures = match previous {
+            Some(old) if old.textures.color.sizes == [w, h] => old.textures,
+            _ => {
+                FSceneTextures::new(rhi, [w, h]).map_err(|e| format!("GBuffer allocation: {e}"))?
+            }
+        };
         let sections = self
             .prepare_sections(rhi, pass)
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
-        self.view = Some(FPassView {
+        Ok(FPassView {
+            textures,
+            stream,
             sections,
             rect: pass.rect,
             transform: pass.transform,
             channel: pass.channel,
-        });
-        Ok(())
+        })
     }
 
     /// Validate complete triangle coverage and resolve only the material resources in use.
@@ -265,7 +286,7 @@ impl FBasePass {
 
     /// Distinguish prepared views from ordinary scene submissions.
     pub(super) fn active(&self) -> bool {
-        self.view.is_some()
+        self.views.iter().any(Option::is_some)
     }
 
     /// Bind both eye matrices and the color channel mapping.
@@ -324,14 +345,32 @@ impl FBasePass {
         }
     }
 
-    /// Rasterize only the requested attachment and resolve its selected channel to display color.
-    pub(super) fn record(
+    /// Resolve by original view index so intermediate wireframe and compute panes remain independent.
+    pub(super) fn resolve(&self, index: usize) -> Option<([u32; 6], u64)> {
+        let view = self.views.get(index)?.as_ref()?;
+        let [l, t, w, h] = view.rect;
+        Some(([l, t, w, h, w, h], view.textures.color.address()))
+    }
+
+    /// Submit every active pane before the scene composite reads its output.
+    pub(super) fn record(&self, list: &ID3D12GraphicsCommandList) -> Result<(), String> {
+        for (i, view) in self.views.iter().enumerate() {
+            if let Some(view) = view {
+                self.record_view(list, view)
+                    .map_err(|e| format!("Record pane {i}: {e}"))?
+            }
+        }
+        Ok(())
+    }
+
+    /// Rasterize the requested attachment and resolve the selected channel into this pane.
+    fn record_view(
         &self,
         list: &ID3D12GraphicsCommandList,
-    ) -> Result<([u32; 6], u64), String> {
-        let view = self.view.as_ref().ok_or("GBuffer view missing")?;
-        let textures = self.textures.as_ref().ok_or("GBuffer targets missing")?;
-        let stream = self.stream.as_ref().ok_or("GBuffer geometry missing")?;
+        view: &FPassView,
+    ) -> Result<(), String> {
+        let textures = &view.textures;
+        let stream = &view.stream;
         let shared = self.shared.as_ref().ok_or("GBuffer material missing")?;
         #[allow(unsafe_code)]
         // SAFETY: The descriptor heap, root and live white material survive the frame fence.
@@ -386,7 +425,6 @@ impl FBasePass {
         Self::constants(list, &identity, None);
         textures.sample(list, input, &shared.quad);
         textures.color.finish(list);
-        let [l, t, w, h] = view.rect;
-        Ok(([l, t, w, h, w, h], textures.color.address()))
+        Ok(())
     }
 }

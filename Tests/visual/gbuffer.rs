@@ -1,3 +1,5 @@
+#[path = "view_family.rs"]
+mod family;
 #[path = "static_mesh.rs"]
 mod static_mesh;
 use ue_engine::{ESceneTextureId as Channel, FSceneView, UWorld, material_input, mesh};
@@ -47,6 +49,7 @@ fn scene() -> Result<UWorld, String> {
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
     static_mesh::run(renderer, camera).map_err(|e| format!("Static mesh sections: {e}"))?;
     let mut world = scene().map_err(|e| format!("GBuffer test world: {e}"))?;
+    family::run(renderer, &world, camera).map_err(|e| format!("View family: {e}"))?;
     let mut view = camera.clone();
     view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
     let mut slate = vec![0; 64 * 64 * 4];

@@ -120,6 +120,7 @@ pub struct FRHIBasePass {
 }
 
 pub struct FRHIView {
+    pub base_pass: Option<FRHIBasePass>,
     pub scissor: [i32; 4],
     pub scene_offset: usize,
 }

@@ -3,6 +3,7 @@ use ue_engine::{FSceneView, UWorld};
 
 mod blueprint;
 mod player;
+mod widget;
 
 const WELCOME: &str = "/Game/Maps/ExampleProjectWelcome";
 

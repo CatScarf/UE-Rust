@@ -65,6 +65,58 @@ impl FRichCurveKey {
 }
 
 impl UCurveFloat {
+    /// Read the inline key array of a configured runtime float curve.
+    pub fn from_config(raw: &str) -> Result<Option<Self>, String> {
+        use ue_core::config::FConfigStruct;
+        let curve = FConfigStruct::parse(raw).map_err(|e| format!("Float curve: {e}"))?;
+        if curve.member("ExternalCurve").is_some_and(|v| v != "None") {
+            return Err("External curve needs an asset resolver".into());
+        }
+        let Some(data) = curve.member("EditorCurveData") else {
+            return Ok(None);
+        };
+        let record = FConfigStruct::parse(data).map_err(|e| format!("Curve data: {e}"))?;
+        for mode in ["PreInfinityExtrap", "PostInfinityExtrap"] {
+            if let Some(value) = record.member(mode)
+                && value != "RCCE_Constant"
+            {
+                return Err(format!("Unsupported {mode} {value}"));
+            }
+        }
+        let Some(rows) = record.member("Keys") else {
+            return Ok(None);
+        };
+        let mut keys = Vec::new();
+        for row in FConfigStruct::array(rows).map_err(|e| format!("Curve keys: {e}"))? {
+            let interpolation = match row.member("InterpMode") {
+                None | Some("RCIM_Linear") => 0,
+                Some("RCIM_Constant") => 1,
+                Some("RCIM_Cubic") => 2,
+                Some(mode) => return Err(format!("Unknown key interpolation {mode}")),
+            };
+            let time = row
+                .scalar("Time", 0.)
+                .map_err(|e| format!("Curve time: {e}"))?;
+            if keys.last().is_some_and(|k: &FRichCurveKey| k.time >= time) {
+                return Err(format!("Out of order curve time {time}"));
+            }
+            keys.push(FRichCurveKey {
+                time,
+                interpolation,
+                value: row
+                    .scalar("Value", 0.)
+                    .map_err(|e| format!("Curve value: {e}"))?,
+                arrive: row
+                    .scalar("ArriveTangent", 0.)
+                    .map_err(|e| format!("Curve arrival: {e}"))?,
+                leave: row
+                    .scalar("LeaveTangent", 0.)
+                    .map_err(|e| format!("Curve departure: {e}"))?,
+            });
+        }
+        Ok((!keys.is_empty()).then_some(Self { keys }))
+    }
+
     /// Resolve an embedded CurveFloat subobject owned by a generated class.
     pub fn load(class: &FGeneratedClassData, name: &str) -> Result<Self, String> {
         let package = &class.package;

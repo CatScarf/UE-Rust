@@ -96,6 +96,9 @@ pub fn run(
                     }
                     view.post_process = world.post_process_settings(view.origin, settings);
                     if let Some(local) = &mut player {
+                        local
+                            .draw_hud(&mut list, view.rect)
+                            .map_err(|e| format!("Runtime HUD: {e}"))?;
                         let character = local
                             .draw_character(&world, &view)
                             .map_err(|e| format!("Runtime character: {e}"))?;

@@ -11,6 +11,11 @@ pub(super) struct FSourceTexture {
 }
 
 impl FSourceTexture {
+    /// Return the native sampling resolution for an immutable brush.
+    pub(super) fn extent(&self) -> [usize; 2] {
+        [self.width, self.height]
+    }
+
     /// Keep source BGRA bytes and build a transfer table before bilinear interpolation.
     pub(super) fn decode(package: &str, bytes: &[u8]) -> Result<Self, String> {
         let (source, srgb) =

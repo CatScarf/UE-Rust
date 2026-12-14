@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use ue_core::config::FConfigFile;
+use ue_core::config::{FConfigFile, FConfigStruct};
 
 const SECTION: &str = "/Script/Engine.InputSettings";
 
@@ -58,81 +58,6 @@ pub struct UInputSettings {
     pub fov_scale: Option<f32>,
 }
 
-struct FInputRecord<'a>(BTreeMap<&'a str, &'a str>);
-
-impl<'a> FInputRecord<'a> {
-    /// Split an Unreal config tuple without splitting nested structs or quoted values.
-    fn parse(raw: &'a str) -> Result<Self, String> {
-        let text = raw
-            .trim()
-            .strip_prefix('(')
-            .and_then(|s| s.strip_suffix(')'))
-            .ok_or_else(|| format!("Invalid input tuple {raw}"))?;
-        let mut result = BTreeMap::new();
-        let mut quoted = false;
-        let mut nesting = 0usize;
-        let mut start = 0;
-        for (index, c) in text
-            .char_indices()
-            .chain(std::iter::once((text.len(), ',')))
-        {
-            match c {
-                '"' if !text[..index].ends_with('\\') => quoted = !quoted,
-                _ if quoted => {}
-                '(' => nesting += 1,
-                ')' => nesting = nesting.checked_sub(1).ok_or("Unbalanced input tuple")?,
-                ',' if nesting == 0 => {
-                    let entry = text[start..index].trim();
-                    let (key, value) = entry
-                        .split_once('=')
-                        .ok_or_else(|| format!("Invalid input field {entry}"))?;
-                    result.insert(key.trim(), value.trim().trim_matches('"'));
-                    start = index + 1;
-                }
-                _ => {}
-            }
-        }
-        if quoted || nesting != 0 {
-            return Err(format!("Incomplete input mapping {raw}"));
-        }
-        Ok(Self(result))
-    }
-
-    /// Require a nonempty member for serialized mapping identifiers.
-    fn get(&self, key: &str) -> Result<&'a str, String> {
-        self.0
-            .get(key)
-            .copied()
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| format!("Missing input {key}"))
-    }
-
-    /// Accept native boolean values and omitted false flags.
-    fn flag(&self, key: &str) -> Result<bool, String> {
-        match self.0.get(key).copied() {
-            Some(v) if v.eq_ignore_ascii_case("true") || v == "1" => Ok(true),
-            Some(v) if v.eq_ignore_ascii_case("false") || v == "0" => Ok(false),
-            None => Ok(false),
-            Some(other) => Err(format!("Invalid {key} value {other}")),
-        }
-    }
-
-    /// Parse optional scalar members including the engine's float suffix.
-    fn scalar(&self, key: &str, default: f32) -> Result<f32, String> {
-        let Some(value) = self.0.get(key) else {
-            return Ok(default);
-        };
-        let number = value
-            .trim_end_matches(['f', 'F'])
-            .parse::<f32>()
-            .map_err(|e| format!("Input {key}: {e}"))?;
-        if !number.is_finite() {
-            return Err(format!("Non-finite {key}"));
-        }
-        Ok(number)
-    }
-}
-
 impl UInputSettings {
     /// Load game mappings after config array additions, removals and clears.
     pub fn read(config: &FConfigFile) -> Result<Self, String> {
@@ -159,7 +84,7 @@ impl UInputSettings {
             out.fov_scale = Some(scale);
         }
         for raw in config.repeated(SECTION, "ActionMappings") {
-            let record = FInputRecord::parse(raw).map_err(|e| format!("Action mapping: {e}"))?;
+            let record = FConfigStruct::parse(raw).map_err(|e| format!("Action mapping: {e}"))?;
             let name = record
                 .get("ActionName")
                 .map_err(|e| format!("Action name: {e}"))?;
@@ -187,7 +112,7 @@ impl UInputSettings {
                 .push(chord);
         }
         for raw in config.repeated(SECTION, "AxisMappings") {
-            let record = FInputRecord::parse(raw).map_err(|e| format!("Axis mapping: {e}"))?;
+            let record = FConfigStruct::parse(raw).map_err(|e| format!("Axis mapping: {e}"))?;
             let name = record
                 .get("AxisName")
                 .map_err(|e| format!("Axis name: {e}"))?;
@@ -201,7 +126,7 @@ impl UInputSettings {
                 .push((key.into(), scale));
         }
         for raw in config.repeated(SECTION, "AxisConfig") {
-            let record = FInputRecord::parse(raw).map_err(|e| format!("Axis config: {e}"))?;
+            let record = FConfigStruct::parse(raw).map_err(|e| format!("Axis config: {e}"))?;
             let key = record
                 .get("AxisKeyName")
                 .map_err(|e| format!("Axis key: {e}"))?;
@@ -209,7 +134,7 @@ impl UInputSettings {
                 .get("AxisProperties")
                 .map_err(|e| format!("Axis {key}: {e}"))?;
             let properties =
-                FInputRecord::parse(tuple).map_err(|e| format!("Properties {key}: {e}"))?;
+                FConfigStruct::parse(tuple).map_err(|e| format!("Properties {key}: {e}"))?;
             let props = FInputAxisProperties {
                 dead_zone: properties
                     .scalar("DeadZone", 0.)

@@ -1160,7 +1160,10 @@ name = "umg"
 version = "0.1.0"
 dependencies = [
  "core-uobject",
+ "slate",
+ "slate-core",
  "ue-core",
+ "ue-engine",
 ]
 
 [[package]]

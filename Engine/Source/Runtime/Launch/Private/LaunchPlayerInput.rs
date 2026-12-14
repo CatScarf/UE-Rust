@@ -27,6 +27,7 @@ mod script;
 pub(super) struct FPlayerInputAssets {
     classes: Vec<FGeneratedClassData>,
     settings: UInputSettings,
+    ui: ue_engine::user_interface_settings::UUserInterfaceSettings,
     widgets: BTreeMap<i32, UWidgetBlueprintGeneratedClass>,
     level: FLevelScriptBindings,
     lights: Vec<ULocalLightComponent>,
@@ -35,6 +36,7 @@ pub(super) struct FPlayerInputAssets {
 pub(super) struct FPlayerInputSession<'a> {
     pub controller: APlayerController,
     pub input: UPlayerInput,
+    ui: &'a ue_engine::user_interface_settings::UUserInterfaceSettings,
     component: UInputComponent<'a>,
     state: FPlayerScriptState<'a>,
     begun: bool,
@@ -92,6 +94,8 @@ impl FPlayerInputAssets {
         Ok(Self {
             classes,
             settings,
+            ui: ue_engine::user_interface_settings::UUserInterfaceSettings::load(content)
+                .map_err(|e| format!("Player display: {e}"))?,
             level,
             lights: partition.local_lights.clone(),
             widgets,
@@ -137,6 +141,7 @@ impl FPlayerInputAssets {
             controller: Default::default(),
             state,
             input: UPlayerInput::new(self.settings.clone()),
+            ui: &self.ui,
             component,
             initial,
             begun: false,
@@ -239,6 +244,28 @@ impl FPlayerInputSession<'_> {
             .map_err(|e| format!("Reset scripts: {e}"))?;
         self.publish(world)
             .map_err(|e| format!("Restore scene: {e}"))
+    }
+
+    /// Paint attached player widgets in viewport stacking order.
+    pub fn paint(
+        &self,
+        list: &mut slate_core::FSlateWindowElementList,
+        bounds: slate_core::Rect,
+    ) -> Result<(), String> {
+        let scale = self.ui.dpi_scale(bounds.width(), bounds.height());
+        let mut layers: Vec<_> = self
+            .state
+            .active
+            .values()
+            .filter_map(|w| w.z_order().map(|order| (order, w)))
+            .collect();
+        layers.sort_by_key(|(order, _)| *order);
+        for (order, widget) in layers {
+            widget
+                .paint(list, bounds, scale)
+                .map_err(|e| format!("Player layer {order}: {e}"))?;
+        }
+        Ok(())
     }
 
     /// Read a bound text block from the active widget tree.

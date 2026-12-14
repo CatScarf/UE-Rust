@@ -375,6 +375,7 @@ impl<'w> EditorWindow<'w> {
             .editor
             .mesh_preview(&self.canvas)
             .map_err(|e| format!("Prepare mesh preview: {e}"))?;
+        let mut draw = transform.physical(&mut self.canvas.draw, w, h);
         if mesh.is_none()
             && !self.editor.simulating
             && let Some(player) = player
@@ -384,11 +385,14 @@ impl<'w> EditorWindow<'w> {
                 .find(|v| !v.parallel && v.origin == pose.cam_position)
         {
             view.perspective(pose, player.camera_zoom());
+            player
+                .draw_hud(&mut draw, view.rect)
+                .map_err(|e| format!("PIE HUD: {e}"))?;
             mesh = player
                 .draw_character(&self.editor.world, view)
                 .map_err(|e| format!("PIE character: {e}"))?;
         }
-        let draw = transform.physical(&mut self.canvas.draw, w, h);
+
         self.renderer
             .stage_mesh(&draw, self.scene.backend.as_mut(), mesh)
             .map_err(|e| format!("Submit mesh preview: {e}"))?;

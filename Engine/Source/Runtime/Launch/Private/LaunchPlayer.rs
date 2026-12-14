@@ -417,6 +417,23 @@ impl FLocalPlayer<'_> {
         Ok(())
     }
 
+    /// Place game UI inside the physical bounds of the corresponding scene viewport.
+    pub fn draw_hud(
+        &self,
+        list: &mut slate_core::FSlateWindowElementList,
+        bounds: slate_core::Rect,
+    ) -> Result<(), String> {
+        if let FPlayerRouting::Legacy(p) = &self.routing {
+            let mut layer =
+                slate_core::FSlateWindowElementList::new(list.bounds.width(), list.bounds.height());
+            p.paint(&mut layer, bounds)
+                .map_err(|e| format!("Player HUD: {e}"))?;
+            list.viewport_layer(bounds, layer)
+                .map_err(|e| format!("HUD composition: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Query text from an attached player widget.
     pub fn widget_text(&self, name: &str) -> Option<&str> {
         match &self.routing {

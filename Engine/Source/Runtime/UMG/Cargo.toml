@@ -12,6 +12,9 @@ test = false
 doctest = false
 
 [dependencies]
+ue-engine = { path = "../Engine" }
+slate-core = { path = "../SlateCore" }
+slate = { path = "../Slate" }
 core-uobject = { path = "../CoreUObject" }
 ue-core = { path = "../Core" }
 

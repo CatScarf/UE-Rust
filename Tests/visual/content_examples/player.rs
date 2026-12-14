@@ -29,6 +29,7 @@ pub fn run(
             view.cam_position
         ));
     }
+    super::widget::run(&player).map_err(|e| format!("Player canvas: {e}"))?;
     let lights = |world: &UWorld| {
         world
             .partition

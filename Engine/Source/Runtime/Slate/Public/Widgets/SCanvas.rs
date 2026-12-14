@@ -1,3 +1,5 @@
+#[path = "../../Private/Widgets/Layout/SConstraintCanvas.rs"]
+pub mod constraint_canvas;
 #[path = "../../Private/Framework/MultiBox/SToolBarButtonBlock.rs"]
 mod tools;
 pub use tools::Icon;

@@ -5,6 +5,128 @@ pub struct FConfigFile {
     text: String,
 }
 
+pub struct FConfigStruct<'a>(std::collections::BTreeMap<&'a str, &'a str>);
+
+impl<'a> FConfigStruct<'a> {
+    /// Access optional members without treating a missing property as a malformed value.
+    pub fn member(&self, key: &str) -> Option<&'a str> {
+        self.0.get(key).copied()
+    }
+
+    /// Parse balanced records within an array of exported structs.
+    pub fn array(raw: &'a str) -> Result<Vec<Self>, String> {
+        let body = raw
+            .trim()
+            .strip_prefix('(')
+            .and_then(|v| v.strip_suffix(')'))
+            .ok_or("Expected config array")?;
+        let mut values = Vec::new();
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut start = 0;
+        for (i, c) in body.char_indices() {
+            match c {
+                '"' if !body[..i].ends_with('\\') => quoted = !quoted,
+                _ if quoted => {}
+                '(' => {
+                    if depth == 0 {
+                        start = i
+                    }
+                    depth += 1
+                }
+                ')' => {
+                    depth = depth.checked_sub(1).ok_or("Array parenthesis mismatch")?;
+                    if depth == 0 {
+                        values.push(
+                            Self::parse(&body[start..=i])
+                                .map_err(|e| format!("Config record {}: {e}", values.len()))?,
+                        )
+                    }
+                }
+                _ if depth == 0 && c != ',' && !c.is_whitespace() => {
+                    return Err(format!("Unexpected config array token at {i}"));
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 || quoted {
+            return Err("Unterminated array value".into());
+        }
+        Ok(values)
+    }
+
+    /// Split an Unreal config tuple without splitting nested structs or quoted values.
+    pub fn parse(raw: &'a str) -> Result<Self, String> {
+        let text = raw
+            .trim()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .ok_or_else(|| format!("Invalid config tuple {raw}"))?;
+        let mut result = std::collections::BTreeMap::new();
+        let mut quoted = false;
+        let mut nesting = 0usize;
+        let mut start = 0;
+        for (index, c) in text
+            .char_indices()
+            .chain(std::iter::once((text.len(), ',')))
+        {
+            match c {
+                '"' if !text[..index].ends_with('\\') => quoted = !quoted,
+                _ if quoted => {}
+                '(' => nesting += 1,
+                ')' => nesting = nesting.checked_sub(1).ok_or("Unbalanced config tuple")?,
+                ',' if nesting == 0 => {
+                    let entry = text[start..index].trim();
+                    let (key, value) = entry
+                        .split_once('=')
+                        .ok_or_else(|| format!("Invalid config field {entry}"))?;
+                    result.insert(key.trim(), value.trim().trim_matches('"'));
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        if quoted || nesting != 0 {
+            return Err(format!("Incomplete config mapping {raw}"));
+        }
+        Ok(Self(result))
+    }
+
+    /// Require a nonempty member for serialized mapping identifiers.
+    pub fn get(&self, key: &str) -> Result<&'a str, String> {
+        self.0
+            .get(key)
+            .copied()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("Missing config {key}"))
+    }
+
+    /// Accept native boolean values and omitted false flags.
+    pub fn flag(&self, key: &str) -> Result<bool, String> {
+        match self.0.get(key).copied() {
+            Some(v) if v.eq_ignore_ascii_case("true") || v == "1" => Ok(true),
+            Some(v) if v.eq_ignore_ascii_case("false") || v == "0" => Ok(false),
+            None => Ok(false),
+            Some(other) => Err(format!("Invalid {key} value {other}")),
+        }
+    }
+
+    /// Parse optional scalar members including the engine's float suffix.
+    pub fn scalar(&self, key: &str, default: f32) -> Result<f32, String> {
+        let Some(value) = self.0.get(key) else {
+            return Ok(default);
+        };
+        let number = value
+            .trim_end_matches(['f', 'F'])
+            .parse::<f32>()
+            .map_err(|e| format!("Config {key}: {e}"))?;
+        if !number.is_finite() {
+            return Err(format!("Non-finite {key}"));
+        }
+        Ok(number)
+    }
+}
+
 impl FConfigFile {
     /// Preserve the original UTF-8 representation, BOM, line endings and comments.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {

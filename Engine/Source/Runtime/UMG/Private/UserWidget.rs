@@ -3,6 +3,14 @@ use std::collections::BTreeMap;
 
 #[path = "WidgetBlueprintGeneratedClass.rs"]
 mod generated;
+#[path = "Components/Image.rs"]
+mod image;
+#[path = "Components/CanvasPanel.rs"]
+mod panel;
+#[path = "Components/TextBlock.rs"]
+mod text_block;
+#[path = "Components/Widget.rs"]
+mod widget;
 pub use generated::UWidgetBlueprintGeneratedClass;
 
 struct FWidgetTree<'a> {
@@ -15,6 +23,7 @@ pub struct UUserWidget<'a> {
     frame: FPersistentUberGraphFrame,
     tree: FWidgetTree<'a>,
     z_order: Option<i32>,
+    root: &'a panel::UCanvasPanel,
 }
 
 impl<'a> UUserWidget<'a> {
@@ -24,6 +33,7 @@ impl<'a> UUserWidget<'a> {
         let functions = FScriptClass::load(&data.package, &data.bytes, data.owner)
             .map_err(|e| format!("Link widget {}: {e}", data.package_name))?;
         Ok(Self {
+            root: &class.root,
             class: functions,
             frame: Default::default(),
             tree: FWidgetTree {
@@ -51,6 +61,30 @@ impl<'a> UUserWidget<'a> {
                 .process_event_mut(name, args, &mut self.tree, &mut self.frame)
                 .map_err(|e| format!("Widget {name}: {e}")),
         }
+    }
+
+    /// Query the game viewport layer assigned by AddToViewport.
+    pub fn z_order(&self) -> Option<i32> {
+        self.z_order
+    }
+
+    /// Keep each game layer clipped to the target player viewport.
+    pub fn paint(
+        &self,
+        list: &mut slate_core::FSlateWindowElementList,
+        bounds: slate_core::Rect,
+        scale: f32,
+    ) -> Result<(), String> {
+        if self.z_order.is_none() || bounds.width() <= 0 || bounds.height() <= 0 {
+            return Ok(());
+        }
+        let saved = list.clip;
+        let mut region = bounds;
+        region.clip(saved);
+        list.set_clip(region);
+        let result = self.root.paint(bounds, scale, &self.tree.text, list);
+        list.clip = saved;
+        result.map_err(|e| format!("Widget tree paint: {e}"))
     }
 
     /// Resolve a visible TextBlock in the current viewport.

@@ -12,6 +12,8 @@ pub use translator::FHLSLMaterialTranslator;
 #[path = "../Private/Materials/MaterialExpressions.rs"]
 mod spatial;
 pub use particle::FParticleSpriteMaterial;
+#[path = "../Private/Materials/MaterialUI.rs"]
+mod ui;
 #[path = "../Private/Materials/MaterialUniformExpressions.rs"]
 mod uniform;
 #[path = "../Private/Materials/MaterialVertexShader.rs"]

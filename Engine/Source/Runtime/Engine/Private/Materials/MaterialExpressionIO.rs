@@ -725,7 +725,27 @@ impl FMaterialGraph {
         result.map_err(|e| format!("Vertex color {root}: {e}"))
     }
 
-    /// Walk and validate imported parents once before compiling the requested material attributes.
+    /// Resolve material instance overrides before baking a view-independent Slate brush.
+    pub fn ui_brush(
+        file: &Path,
+        root: &str,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<ue_core::thumbnail::FObjectThumbnail, String> {
+        let (_, _, brush) = Self::load_chain(
+            file,
+            Some(root),
+            resolve,
+            |bytes, package, instances, resolve| {
+                crate::material_compiler::FMaterialCompiler::ui_brush(
+                    bytes, package, instances, resolve,
+                )
+            },
+        )
+        .map_err(|e| format!("Brush parent {root}: {e}"))?;
+        brush.map_err(|e| format!("Brush graph {root}: {e}"))
+    }
+
+    /// Traverse instance parents and compile the resolved root shader.
     fn load_chain<T, R: Fn(&str) -> Result<Option<PathBuf>, String>>(
         file: &Path,
         root: Option<&str>,

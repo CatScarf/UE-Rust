@@ -2,6 +2,7 @@ use core_uobject::{frame::FGeneratedClassData, package::FPackage, property::FPro
 use std::{collections::BTreeMap, path::Path};
 
 pub struct UWidgetBlueprintGeneratedClass {
+    pub(super) root: super::panel::UCanvasPanel,
     pub(super) data: FGeneratedClassData,
     pub(super) variables: BTreeMap<String, i32>,
     pub(super) text: BTreeMap<i32, String>,
@@ -55,6 +56,8 @@ impl UWidgetBlueprintGeneratedClass {
                 text.insert(id, String::new());
             }
         }
+        let root = super::panel::UCanvasPanel::read(content, &package, &bytes, tree)
+            .map_err(|e| format!("Widget layout {path}: {e}"))?;
         let data = FGeneratedClassData {
             package_name: path.into(),
             package,
@@ -62,6 +65,7 @@ impl UWidgetBlueprintGeneratedClass {
             owner: (row + 1) as i32,
         };
         Ok(Self {
+            root,
             data,
             variables,
             text,

@@ -148,6 +148,8 @@ pub mod sphere_component;
 pub mod timeline;
 #[path = "../../Private/TimerManager.rs"]
 pub mod timer_manager;
+#[path = "../../Private/UserInterfaceSettings.rs"]
+pub mod user_interface_settings;
 #[path = "../../Private/Collision/WorldCollision.rs"]
 mod world_collision;
 pub use actor::AActor;

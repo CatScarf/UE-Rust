@@ -142,6 +142,28 @@ impl FSlateWindowElementList {
             .push((self.clip, FSlateDrawElement::Viewport(rect)));
     }
 
+    /// Insert game content immediately above the scene while preserving later editor overlays.
+    pub fn viewport_layer(&mut self, rect: Rect, mut layer: Self) -> Result<(), String> {
+        if layer.elements.is_empty() {
+            return Ok(());
+        }
+        let index = self
+            .elements
+            .iter()
+            .rposition(
+                |(_, element)| matches!(element,FSlateDrawElement::Viewport(view) if *view==rect),
+            )
+            .ok_or("Missing Slate viewport for game layer")?
+            + 1;
+        if let Some((first, _, _)) = &mut self.overlay
+            && *first >= index
+        {
+            *first += layer.elements.len()
+        }
+        self.elements.splice(index..index, layer.elements.drain(..));
+        Ok(())
+    }
+
     /// Submit a masked editor billboard separately from channel-inspection images.
     pub fn sprite(&mut self, rect: Rect, image: std::sync::Arc<FObjectThumbnail>) {
         self.elements

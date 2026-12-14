@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+core-uobject = { path = "../CoreUObject" }
 mesh-description = { path = "../MeshDescription" }
 ue-core = { path = "../Core" }
 

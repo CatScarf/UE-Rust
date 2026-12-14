@@ -220,14 +220,14 @@ impl<'a> FPropertyTag<'a> {
         let count = data
             .count("struct array")
             .map_err(|e| format!("{} count failed: {e}", self.name))?;
-        if version < 1012 {
+        if (500..1012).contains(&version) {
             let (inner, _) = Self::legacy(&mut data, names, version)
                 .map_err(|e| format!("{} array header failed: {e}", self.name))?
                 .ok_or("Missing struct array tag")?;
             if inner.types.get(1).map(String::as_str) != Some(kind) {
                 return Err(format!("Expected legacy {kind} elements"));
             }
-        } else if ty(2) != Some(kind) {
+        } else if version >= 1012 && ty(2) != Some(kind) {
             return Err(format!("Expected {kind} in {}", self.name));
         }
         if count > self.data.len().saturating_sub(data.position) / 8 {
@@ -308,11 +308,7 @@ impl<'a> FPropertyTag<'a> {
             let data = bytes
                 .get(export.offset as usize..end as usize)
                 .ok_or("Missing legacy export payload")?;
-            let tags_version = if version == 0 {
-                package.summary.ue4
-            } else {
-                version
-            };
+            let tags_version = package.summary.property_version();
             return Self::fields(&mut FArchive::new(data), &package.names, tags_version)
                 .map_err(|e| format!("Legacy {class} failed: {e}"));
         }

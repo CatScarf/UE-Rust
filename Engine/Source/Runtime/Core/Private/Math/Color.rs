@@ -31,7 +31,19 @@ impl FLinearColor {
 
     /// Evaluate the Krystek Planckian locus in CIE 1960 UCS at unit luminance.
     pub fn from_temperature(kelvin: f32) -> Self {
-        let t = f64::from(kelvin.clamp(1000., 15000.)) / 1000.;
+        Self::planckian(kelvin.clamp(1000., 15000.))
+    }
+
+    /// Convert material temperatures to radiance with fourth-power intensity scaling.
+    pub fn black_body(kelvin: f32) -> Self {
+        let [r, g, b, _] = Self::planckian(kelvin).0;
+        let intensity = (kelvin / 2500.).powi(4);
+        Self([r * intensity, g * intensity, b * intensity, 1.])
+    }
+
+    /// Project a temperature on the Planckian locus into linear sRGB.
+    fn planckian(kelvin: f32) -> Self {
+        let t = f64::from(kelvin) / 1000.;
         let ratio = |[a, b, c, d, e]: [f64; 5]| (a + t * (b + t * c)) / (1. + t * (d + t * e));
         let u = ratio([
             0.860117757,

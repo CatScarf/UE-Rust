@@ -204,6 +204,7 @@ name = "core-uobject"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "flate2",
  "ue-core",
 ]
 
@@ -634,6 +635,7 @@ dependencies = [
 name = "raw-mesh"
 version = "0.1.0"
 dependencies = [
+ "core-uobject",
  "mesh-description",
  "ue-core",
 ]

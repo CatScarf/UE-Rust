@@ -4,7 +4,7 @@ mod effects;
 mod engine_loop;
 pub use ai_module as navigation;
 use core_uobject::package::FPackage;
-pub use engine_loop::load_world;
+pub use engine_loop::{load_map, load_world};
 use enhanced_input::{
     FPlayerControllerScript, UEnhancedInputActionDelegateBinding, UEnhancedInputComponent,
     UEnhancedPlayerInput,

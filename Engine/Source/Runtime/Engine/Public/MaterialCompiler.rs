@@ -17,6 +17,9 @@ mod uniform;
 pub use spatial::FFirstPersonMaterial;
 pub use uniform::FMaterialVertexColors;
 
+#[path = "../Private/Materials/MaterialInterface.rs"]
+mod interface;
+pub use interface::EBlendMode;
 type Guid = [u32; 4];
 type Resolve<'a> = dyn Fn(&str) -> Result<Option<PathBuf>, String> + 'a;
 type Register = usize;
@@ -43,6 +46,9 @@ pub struct FMaterialProgram {
     pub specular_output: Option<Register>,
     pub normal_output: Option<Register>,
     pub emissive_output: Option<Register>,
+    pub blend: EBlendMode,
+    pub opacity_output: Option<Register>,
+    pub refraction_output: Option<Register>,
     pub world_space_normal: bool,
 }
 
@@ -140,6 +146,8 @@ pub struct FMaterialShader {
     specular: Option<Register>,
     normal: Option<Register>,
     emissive: Option<Register>,
+    opacity: Option<Register>,
+    refraction: Option<Register>,
 }
 
 impl FMaterialShader {
@@ -151,7 +159,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=25) || f32::from(op) != row[0] {
+            if !matches!(op,0..=14|21..=31) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -183,13 +191,15 @@ impl FMaterialShader {
             specular: program.specular_output,
             normal: program.normal_output,
             emissive: program.emissive_output,
+            opacity: program.opacity_output,
+            refraction: program.refraction_output,
         })
     }
 
     /// Emit named HLSL expressions so DXC can eliminate unused channels and derivatives.
     pub fn source(&self) -> String {
         let mut code = String::from(
-            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float3 properties,inout float3 materialNormal,inout float3 emission)\n{\n    float3x3 zero=0;\n",
+            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float3 properties,inout float3 materialNormal,inout float3 emission,inout float2 optics)\n{\n    float3x3 zero=0;\n",
         );
         for (i, &(op, inputs)) in self.expressions.iter().enumerate() {
             let mut args = String::new();
@@ -218,6 +228,12 @@ impl FMaterialShader {
                     "    properties.{channel}=saturate(r{register}[0].x);\n"
                 ));
             }
+        }
+        if let Some(r) = self.opacity {
+            code.push_str(&format!("    optics.x=r{r}[0].x;\n"));
+        }
+        if let Some(r) = self.refraction {
+            code.push_str(&format!("    optics.y=r{r}[0].x;\n"));
         }
         if let Some(r) = self.emissive {
             code.push_str(&format!("    emission=max(r{r}[0],0);\n"));
@@ -348,31 +364,14 @@ impl<'a> FMaterialCompiler<'a> {
         package: &FPackage,
         resolve: &'a Resolve<'a>,
     ) -> Result<Option<(FMaterialVertexColors, f32)>, String> {
-        let asset = package
-            .exports
-            .iter()
-            .find(|e| e.asset)
-            .ok_or("Missing material")?;
-        let tags =
-            Tag::read(bytes, package, asset).map_err(|e| format!("Material settings: {e}"))?;
-        let Some(mode) = tags.iter().find(|t| t.name == "BlendMode") else {
-            return Ok(None);
-        };
-        let mode = package
-            .names
-            .resolve(&mut ue_core::archive::FArchive::new(mode.data))
-            .map_err(|e| format!("Blend mode: {e}"))?;
-        if !mode.ends_with("BLEND_Masked") {
-            return Err(format!("Unsupported mesh blend mode {mode}"));
-        }
-        let clip = if let Some(t) = tags.iter().find(|t| t.name == "OpacityMaskClipValue") {
-            f32::from_le_bytes(
-                t.data
-                    .try_into()
-                    .map_err(|e| format!("Opacity threshold: {e}"))?,
-            )
-        } else {
-            0.3333
+        let clip = match EBlendMode::read(bytes, package)
+            .map_err(|e| format!("Read opacity mode: {e}"))?
+        {
+            EBlendMode::Opaque => return Ok(None),
+            EBlendMode::Masked { clip } => clip,
+            EBlendMode::Translucent | EBlendMode::Additive => {
+                return Err("Blended materials have no binary coverage".into());
+            }
         };
         let fields =
             FMaterialInputs::fields(bytes, package).map_err(|e| format!("Mask fields: {e}"))?;
@@ -456,6 +455,8 @@ impl<'a> FMaterialCompiler<'a> {
     ) -> Result<FMaterialProgram, String> {
         let mut compiler = Self::new(instances, resolve);
         compiler.custom = custom;
+        compiler.program.blend =
+            EBlendMode::read(bytes, package).map_err(|e| format!("Surface policy: {e}"))?;
         let fields = FMaterialInputs::fields(bytes, package)
             .map_err(|e| format!("Material roots failed: {e}"))?;
         let scope = Scope {
@@ -466,6 +467,12 @@ impl<'a> FMaterialCompiler<'a> {
         let mut color = None;
         for field in fields {
             let key = field.name.as_str();
+            if compiler
+                .optical_input(&scope, &field)
+                .map_err(|e| format!("Material optics: {e}"))?
+            {
+                continue;
+            }
             if key == "EmissiveColor" {
                 let pin = Pin::from_package(package, field.data, Some(true))
                     .map_err(|e| format!("Emissive input: {e}"))?;
@@ -490,41 +497,29 @@ impl<'a> FMaterialCompiler<'a> {
                     if Pin::tagged(package) {
                         let pin = Pin::from_package(package, field.data, None)
                             .map_err(|e| format!("Legacy {key}: {e}"))?;
-                        if pin.expression != 0 {
+                        if pin.expression != 0 && key == "Normal" {
+                            compiler
+                                .bind_normal(&scope, pin, None)
+                                .map_err(|e| format!("Tagged normal: {e}"))?;
+                        } else if pin.expression != 0 {
                             return Err(format!("Unsupported connected input {key}"));
                         }
                         continue;
                     }
                     let mut ar = FArchive::new(field.data);
-                    let pin =
-                        Pin::header(&mut ar).map_err(|e| format!("{key} header failed: {e}"))?;
+                    let pin = Pin::package_header(package, &mut ar)
+                        .map_err(|e| format!("{key} header failed: {e}"))?;
                     let constant = ar
                         .boolean()
                         .map_err(|e| format!("{key} constant flag failed: {e}"))?;
                     if key == "Normal" && (pin.expression != 0 || constant) {
-                        let asset = package
-                            .exports
-                            .iter()
-                            .find(|e| e.asset)
-                            .ok_or("Missing normal owner")?;
-                        let props = Tag::read(bytes, package, asset)
-                            .map_err(|e| format!("Normal space: {e}"))?;
-                        compiler.program.world_space_normal = props
-                            .iter()
-                            .any(|f| f.name == "bTangentSpaceNormal" && f.flags & 16 == 0);
-                        let normal = if constant {
-                            let xyz = Value::components(&field.data[ar.position..])
-                                .map_err(|e| format!("Normal constant: {e}"))?;
-                            compiler.push(0, xyz)
-                        } else {
-                            compiler.emit(&scope, pin, 0)
-                        }
-                        .map_err(|e| format!("Material normal: {e}"))?;
-                        if compiler.program.world_space_normal
-                            || compiler.program.instructions[normal] != [0., 0., 0., 1.]
-                        {
-                            compiler.program.normal_output = Some(normal);
-                        }
+                        compiler
+                            .bind_normal(
+                                &scope,
+                                pin,
+                                constant.then_some(&field.data[ar.position..]),
+                            )
+                            .map_err(|e| format!("Native normal: {e}"))?;
                         continue;
                     }
                     if pin.expression != 0
@@ -614,12 +609,44 @@ impl<'a> FMaterialCompiler<'a> {
         fs::read(&file).map_err(|e| format!("Read {} failed: {e}", file.display()))
     }
 
+    /// Resolve normal space on the owning material for both tagged and native graph pins.
+    fn bind_normal(
+        &mut self,
+        scope: &Scope<'_>,
+        pin: Pin,
+        data: Option<&[u8]>,
+    ) -> Result<(), String> {
+        let asset = scope
+            .package
+            .exports
+            .iter()
+            .find(|e| e.asset)
+            .ok_or("Missing normal owner")?;
+        let props = Tag::read(scope.bytes, scope.package, asset)
+            .map_err(|e| format!("Normal space: {e}"))?;
+        self.program.world_space_normal = props
+            .iter()
+            .any(|f| f.name == "bTangentSpaceNormal" && f.flags & 16 == 0);
+        let normal = if let Some(data) = data {
+            let xyz = Value::components(data).map_err(|e| format!("Normal constant: {e}"))?;
+            self.push(0, xyz)
+        } else {
+            self.emit(scope, pin, 0)
+        }
+        .map_err(|e| format!("Material normal: {e}"))?;
+        if self.program.world_space_normal || self.program.instructions[normal] != [0., 0., 0., 1.]
+        {
+            self.program.normal_output = Some(normal);
+        }
+        Ok(())
+    }
+
     /// Count register operands separately from swizzles, texture IDs and literals.
     fn arity(op: f32) -> usize {
         match op as u8 {
-            3 | 8 | 9 | 11 | 14 | 21..=25 => 1,
-            4..=7 => 2,
-            10 => 3,
+            3 | 8 | 9 | 11 | 14 | 21..=25 | 30 | 31 => 1,
+            4..=7 | 28 => 2,
+            10 | 26 | 27 => 3,
             _ => 0,
         }
     }
@@ -638,6 +665,8 @@ impl<'a> FMaterialCompiler<'a> {
             self.program.specular_output,
             self.program.normal_output,
             self.program.emissive_output,
+            self.program.opacity_output,
+            self.program.refraction_output,
         ]
         .into_iter()
         .flatten()
@@ -691,6 +720,8 @@ impl<'a> FMaterialCompiler<'a> {
             }
             self.program.instructions.push(row);
         }
+        self.program.opacity_output = self.program.opacity_output.map(|r| registers[r]);
+        self.program.refraction_output = self.program.refraction_output.map(|r| registers[r]);
         self.program.emissive_output = self.program.emissive_output.map(|r| registers[r]);
         self.program.normal_output = self.program.normal_output.map(|r| registers[r]);
         self.program.color = registers[self.program.color];
@@ -717,6 +748,21 @@ impl<'a> FMaterialCompiler<'a> {
             6 if literal(b) == zero || literal(a) == one => return Some(Folded::Existing(b)),
             10 if a == b || literal(t) == zero => return Some(Folded::Existing(a)),
             10 if literal(t) == one => return Some(Folded::Existing(b)),
+            30 => return Some(Folded::Constant(literal(a)?.map(f32::sin))),
+            31 => return Some(Folded::Constant(literal(a)?.map(f32::cos))),
+            28 => {
+                let x = literal(a)?;
+                let y = literal(b)?;
+                return Some(Folded::Constant([uniform::dot(x, y); 3]));
+            }
+            27 => {
+                let x = literal(a)?;
+                let low = literal(b)?;
+                let high = literal(t)?;
+                return Some(Folded::Constant(std::array::from_fn(|i| {
+                    x[i].max(low[i]).min(high[i])
+                })));
+            }
             3..=10 | 21..=25 => (),
             _ => return None,
         }
@@ -848,7 +894,7 @@ impl<'a> FMaterialCompiler<'a> {
         let ports = |key: &str, kind: &str| {
             Self::field(fields, key)
                 .map_err(|e| format!("Ports failed: {e}"))?
-                .structures(&package.names, package.summary.ue5, kind)
+                .structures(&package.names, package.summary.property_version(), kind)
                 .map_err(|e| format!("{key} array failed: {e}"))
         };
         let outputs = ports("FunctionOutputs", "FunctionExpressionOutput")
@@ -1083,14 +1129,151 @@ impl<'a> FMaterialCompiler<'a> {
                     _ => Err("Unsupported input parameter".into()),
                 }
             }
-            "Constant3Vector" => {
-                let [r, g, b, _] = if let Some(tag) = tags.iter().find(|t| t.name == "Constant") {
+            "Constant3Vector" | "Constant4Vector" => {
+                let [r, g, b, alpha] = if let Some(tag) = tags.iter().find(|t| t.name == "Constant")
+                {
                     Value::components(tag.data)
                         .map_err(|e| format!("Constant3Vector color: {e}"))?
                 } else {
                     [0.; 4]
                 };
+                if pin.mask[0] != 0 && pin.mask[4] != 0 && pin.mask[1..4] == [0; 3] {
+                    return self.push(0, [alpha; 3]);
+                }
                 self.push(0, [r, g, b])
+            }
+            "BlackBody" => {
+                let temperature =
+                    input(self, "Temp").map_err(|e| format!("Black body temperature: {e}"))?;
+                let [op, kelvin, _, _] = self.program.instructions[temperature];
+                if op != 0. {
+                    return Err(
+                        "Varying black body temperature requires a shader evaluation".into(),
+                    );
+                }
+                let [r, g, b, _] = ue_core::color::FLinearColor::black_body(kelvin).0;
+                self.push(0, [r, g, b])
+            }
+            "FeatureLevelSwitch" => {
+                let default =
+                    Self::pin(p, &tags, "Default").map_err(|e| format!("Feature default: {e}"))?;
+                if default.expression == 0 {
+                    return Err("Missing feature level default".into());
+                }
+                const SM6: usize = 4;
+                let mut choice = default;
+                if let Some(field) = tags.iter().find(|t| t.name == "Inputs" && t.index == SM6) {
+                    let pin = Pin::from_package(p, field.data, None)
+                        .map_err(|e| format!("SM6 input: {e}"))?;
+                    if pin.expression != 0 {
+                        choice = pin;
+                    }
+                }
+                self.emit(scope, choice, depth)
+                    .map_err(|e| format!("Feature level: {e}"))
+            }
+            "Time" => {
+                let period = if flag("bOverride_Period") {
+                    let period = scalar("Period", 0.).map_err(|e| format!("Time period: {e}"))?;
+                    if period == 0. {
+                        return self.push(0, [0.; 3]);
+                    }
+                    period.abs()
+                } else {
+                    0.
+                };
+                self.push(29, [f32::from(flag("bIgnorePause")), period, 0.])
+            }
+            "Sine" | "Cosine" => {
+                let mut angle = input(self, "Input").map_err(|e| format!("{kind} angle: {e}"))?;
+                let period = scalar("Period", 1.).map_err(|e| format!("{kind} period: {e}"))?;
+                if period > 0. {
+                    let scale = self
+                        .push(0, [std::f32::consts::TAU / period; 3])
+                        .map_err(|e| format!("{kind} frequency: {e}"))?;
+                    angle = self
+                        .push(6, [angle as f32, scale as f32, 0.])
+                        .map_err(|e| format!("{kind} phase: {e}"))?;
+                }
+                self.push(if kind == "Sine" { 30 } else { 31 }, [angle as f32, 0., 0.])
+            }
+            "Panner" => {
+                let time = if connected("Time").map_err(|e| format!("Panner clock: {e}"))? {
+                    input(self, "Time")
+                } else {
+                    self.push(29, [0.; 3])
+                }
+                .map_err(|e| format!("Panner time: {e}"))?;
+                let speed = if connected("Speed").map_err(|e| format!("Speed input: {e}"))? {
+                    input(self, "Speed")
+                } else {
+                    let x = scalar("SpeedX", 0.).map_err(|e| format!("Panner X: {e}"))?;
+                    let y = scalar("SpeedY", 0.).map_err(|e| format!("Panner Y: {e}"))?;
+                    self.push(0, [x, y, 0.])
+                }
+                .map_err(|e| format!("Panner speed: {e}"))?;
+                let uv =
+                    if connected("Coordinate").map_err(|e| format!("Coordinate input: {e}"))? {
+                        input(self, "Coordinate")
+                    } else {
+                        if tags
+                            .iter()
+                            .any(|t| t.name == "ConstCoordinate" && t.data.iter().any(|&b| b != 0))
+                        {
+                            return Err("Secondary UV set required for panning".into());
+                        }
+                        self.push(12, [1., 1., 0.])
+                    }
+                    .map_err(|e| format!("Panner UV: {e}"))?;
+                let mut offset = self
+                    .push(6, [time as f32, speed as f32, 0.])
+                    .map_err(|e| format!("Panner offset: {e}"))?;
+                if flag("bFractionalPart") {
+                    offset = self
+                        .push(23, [offset as f32, 0., 0.])
+                        .map_err(|e| format!("Panner fractional offset: {e}"))?;
+                }
+                self.push(4, [uv as f32, offset as f32, 0.])
+            }
+            "ConstantBiasScale" => {
+                let value = input(self, "Input").map_err(|e| format!("Bias input: {e}"))?;
+                let bias = scalar("Bias", 1.).map_err(|e| format!("Bias: {e}"))?;
+                let scale = scalar("Scale", 0.5).map_err(|e| format!("Scale: {e}"))?;
+                let bias = self
+                    .push(0, [bias; 3])
+                    .map_err(|e| format!("Bias literal: {e}"))?;
+                let scale = self
+                    .push(0, [scale; 3])
+                    .map_err(|e| format!("Scale literal: {e}"))?;
+                let sum = self
+                    .push(4, [value as f32, bias as f32, 0.])
+                    .map_err(|e| format!("Biased value: {e}"))?;
+                self.push(6, [sum as f32, scale as f32, 0.])
+            }
+            "Desaturation" => {
+                let rgb = input(self, "Input").map_err(|e| format!("Luminance input: {e}"))?;
+                let factors = if let Some(tag) = tags.iter().find(|t| t.name == "LuminanceFactors")
+                {
+                    let [r, g, b, _] = Value::components(tag.data)
+                        .map_err(|e| format!("Luminance factors: {e}"))?;
+                    [r, g, b]
+                } else if p.summary.ue5 == 0 {
+                    [0.3, 0.59, 0.11]
+                } else {
+                    [0.2126, 0.7152, 0.0722]
+                };
+                let weights = self
+                    .push(0, factors)
+                    .map_err(|e| format!("Luminance literal: {e}"))?;
+                let grey = self
+                    .push(28, [rgb as f32, weights as f32, 0.])
+                    .map_err(|e| format!("Grey: {e}"))?;
+                if !connected("Fraction").map_err(|e| format!("Desaturation amount: {e}"))? {
+                    return Ok(grey);
+                }
+                let fraction =
+                    input(self, "Fraction").map_err(|e| format!("Luminance mix: {e}"))?;
+                self.push(10, [rgb as f32, grey as f32, fraction as f32])
             }
             "Constant" => self.push(
                 0,
@@ -1318,20 +1501,48 @@ impl<'a> FMaterialCompiler<'a> {
                 let value = input(self, "Input").map_err(|e| format!("OneMinus operand: {e}"))?;
                 self.push(5, [one as f32, value as f32, 0.])
             }
-            "Abs" | "Saturate" | "Clamp" => {
-                if kind == "Clamp"
-                    && tags.iter().any(|t| {
-                        matches!(
-                            t.name.as_str(),
-                            "Min" | "Max" | "MinDefault" | "MaxDefault" | "ClampMode"
-                        )
-                    })
-                {
-                    return Err("Unsupported clamp limits".into());
-                }
+            "Abs" | "Saturate" => {
                 let a =
                     input(self, "Input").map_err(|e| format!("Unary expression failed: {e}"))?;
                 self.push(if kind == "Abs" { 8 } else { 9 }, [a as f32, 0., 0.])
+            }
+            "Clamp" | "Fresnel" => {
+                let fresnel = kind == "Fresnel";
+                let (keys, fields, defaults) = if fresnel {
+                    (
+                        ["Normal", "ExponentIn", "BaseReflectFractionIn"],
+                        ["", "Exponent", "BaseReflectFraction"],
+                        [0., 5., 0.04],
+                    )
+                } else {
+                    if tags.iter().any(|t| t.name == "ClampMode") {
+                        return Err("Unsupported single-sided clamp".into());
+                    }
+                    (
+                        ["Input", "Min", "Max"],
+                        ["", "MinDefault", "MaxDefault"],
+                        [0., 0., 1.],
+                    )
+                };
+                let mut args = [0.; 3];
+                for (slot, key) in keys.into_iter().enumerate() {
+                    let arg = if connected(key).map_err(|e| format!("{kind} input {key}: {e}"))? {
+                        input(self, key).map_err(|e| format!("Compile {key}: {e}"))?
+                    } else if slot == 0 {
+                        if !fresnel {
+                            return Err("Missing clamp value".into());
+                        }
+                        self.push(2, [0.; 3])
+                            .map_err(|e| format!("Pixel normal: {e}"))?
+                    } else {
+                        let value = scalar(fields[slot], defaults[slot])
+                            .map_err(|e| format!("{kind} default: {e}"))?;
+                        self.push(0, [value; 3])
+                            .map_err(|e| format!("Constant {key}: {e}"))?
+                    };
+                    args[slot] = arg as f32;
+                }
+                self.push(if fresnel { 26 } else { 27 }, args)
             }
             "LinearInterpolate" => {
                 let mut operands = [0.; 3];

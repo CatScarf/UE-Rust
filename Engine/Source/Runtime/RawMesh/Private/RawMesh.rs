@@ -4,38 +4,18 @@ use ue_core::archive::FArchive;
 pub struct FRawMeshBulkData;
 
 impl FRawMeshBulkData {
-    /// Locate an uncompressed legacy source block by its package-relative file offset.
+    /// Borrow raw model data directly and inflate compressed source models on demand.
     pub fn read<'a>(
-        ar: &mut FArchive<'_>,
+        ar: &mut FArchive<'a>,
         bytes: &'a [u8],
         base: usize,
-    ) -> Result<&'a [u8], String> {
-        let flags = ar
-            .i32("bulk flags")
-            .map_err(|e| format!("Raw flags: {e}"))?;
-        let count = ar
-            .count("raw bytes")
-            .map_err(|e| format!("Raw byte count: {e}"))?;
-        let stored = ar
-            .count("stored bytes")
-            .map_err(|e| format!("Raw stored size: {e}"))?;
-        let offset = ar.take(8).map_err(|e| format!("Raw file offset: {e}"))?;
-        let offset = i64::from_le_bytes(
-            offset
-                .try_into()
-                .map_err(|e| format!("Offset width: {e}"))?,
-        );
-        if flags != 1 || count != stored || count == 0 {
-            return Err(format!(
-                "Unsupported raw payload flags={flags:#x} bytes={count}/{stored}"
-            ));
+    ) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+        let model = core_uobject::bulk::FByteBulkData::read(ar, bytes, base, 256 << 20)
+            .map_err(|e| format!("Raw mesh bulk data: {e}"))?;
+        if model.is_empty() {
+            return Err("Empty raw source model".into());
         }
-        let relative = usize::try_from(offset).map_err(|e| format!("Negative bulk offset: {e}"))?;
-        let start = base.checked_add(relative).ok_or("Raw offset overflow")?;
-        let end = start.checked_add(stored).ok_or("Raw size overflow")?;
-        bytes
-            .get(start..end)
-            .ok_or_else(|| format!("Raw mesh {start}..{end} exceeds package"))
+        Ok(model)
     }
 }
 

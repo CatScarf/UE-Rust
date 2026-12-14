@@ -41,6 +41,8 @@ pub struct FSceneRenderer {
     pub backend: Box<dyn FDynamicRHI>,
     states: Vec<FSceneViewState>,
     mesh_pass: mesh_pass::FMeshPassProcessor,
+    start: std::time::Instant,
+    game_time: Option<f32>,
     hardware_visualization: bool,
     upload: FShaderParameters,
     material: Option<FMaterialShader>,
@@ -74,6 +76,8 @@ impl FSceneRenderer {
             upload: Default::default(),
             material: None,
             mesh_pass: Default::default(),
+            start: std::time::Instant::now(),
+            game_time: None,
             hardware_visualization: true,
         }
     }
@@ -81,6 +85,15 @@ impl FSceneRenderer {
     /// Select the programmable reference path when comparing material permutations.
     pub fn set_hardware_visualization(&mut self, enabled: bool) {
         self.hardware_visualization = enabled;
+    }
+
+    /// Supply simulation time for paused, replayed and fixed-step worlds.
+    pub fn set_game_time(&mut self, seconds: Option<f32>) -> Result<(), String> {
+        if seconds.is_some_and(|s| !s.is_finite()) {
+            return Err("Invalid simulation time".into());
+        }
+        self.game_time = seconds;
+        Ok(())
     }
 
     /// Pair the renderer with the material permutation built into the primary pipeline.
@@ -95,7 +108,7 @@ impl FSceneRenderer {
         material: Option<&FMaterialShader>,
         state: &mut FSceneViewState,
         timings: &mut FRenderTimings,
-        (view, opaque): (&FSceneView, bool),
+        (view, opaque, clock): (&FSceneView, bool, [f32; 2]),
         world: &UWorld,
         size: (u32, u32),
     ) -> Result<(), String> {
@@ -247,7 +260,7 @@ impl FSceneRenderer {
         let mut ordered = Vec::new();
         let preview_start = if let Some(program) = view.preview_program.as_deref() {
             let start = offset;
-            offset += 1 + program.instructions.len();
+            offset += program.scene_rows();
             if offset > 16_777_216 {
                 return Err("Preview exceeds shader addressing".into());
             }
@@ -354,7 +367,7 @@ impl FSceneRenderer {
                 let key = std::ptr::from_ref(program);
                 if let std::collections::btree_map::Entry::Vacant(slot) = programs.entry(key) {
                     let start = offset;
-                    offset += 1 + program.instructions.len();
+                    offset += program.scene_rows();
                     if offset > 16_777_216 {
                         return Err("Material upload exceeds shader addressing".into());
                     }
@@ -428,7 +441,7 @@ impl FSceneRenderer {
                 [count as f32, outputs as f32, texture_base as f32],
                 layout.flags(program, compiled) as f32,
             );
-            pool.upload_code(data, program, &layout)
+            pool.upload_code(data, program, &layout, clock)
                 .map_err(|e| format!("Program at {start}: {e}"))?;
         }
         pool.upload(data);
@@ -521,11 +534,14 @@ impl FSceneRenderer {
             return Ok(result);
         };
         let hardware = self.hardware_visualization && self.backend.supports_base_pass();
+        let real_time = self.start.elapsed().as_secs_f32();
+        let clock = [self.game_time.unwrap_or(real_time), real_time];
         self.mesh_pass.begin();
         let base_pass = if hardware {
             base_pass::opaque(
                 view,
                 world,
+                clock,
                 &mut self.mesh_pass,
                 &mut timings.culled_primitives,
             )
@@ -541,7 +557,7 @@ impl FSceneRenderer {
             self.material.as_ref(),
             &mut self.states[0],
             timings,
-            (view, base_pass.is_some()),
+            (view, base_pass.is_some(), clock),
             world,
             size,
         )
@@ -554,6 +570,7 @@ impl FSceneRenderer {
                 base_pass::opaque(
                     other,
                     world,
+                    clock,
                     &mut self.mesh_pass,
                     &mut timings.culled_primitives,
                 )
@@ -570,7 +587,7 @@ impl FSceneRenderer {
                 self.material.as_ref(),
                 state,
                 timings,
-                (other, pane.is_some()),
+                (other, pane.is_some(), clock),
                 world,
                 size,
             )

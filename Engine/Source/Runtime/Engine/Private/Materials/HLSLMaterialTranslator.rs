@@ -39,6 +39,9 @@ impl FHLSLMaterialTranslator {
             2 => live[program.color] = true,
             _ => return Err(format!("Unknown GBuffer attachment {attachment}")),
         }
+        if let Some(mask) = program.opacity_output {
+            live[mask] = true;
+        }
         for (i, &(op, inputs)) in shader.expressions.iter().enumerate().rev() {
             if live[i] {
                 for &r in &inputs[..FMaterialCompiler::arity(op as f32)] {
@@ -112,6 +115,25 @@ impl FHLSLMaterialTranslator {
                     format!("float3(Parameters.UV*float2({x:?},{y:?}),0)")
                 }
                 13 => format!("dot({position},ResolvedView.Forward).xxx"),
+                26 => format!(
+                    "lerp(r{t}.xxx,1,pow(max(abs(1-max(0,dot(r{a},normalize(-({position}))))),1e-4),r{b}.x))"
+                ),
+                29 => {
+                    let seconds = if x == 0. {
+                        "ResolvedView.GameTime"
+                    } else {
+                        "ResolvedView.RealTime"
+                    };
+                    if y > 0. {
+                        format!("fmod({seconds},{y:?}).xxx")
+                    } else {
+                        format!("{seconds}.xxx")
+                    }
+                }
+                30 => format!("sin(r{a})"),
+                31 => format!("cos(r{a})"),
+                28 => format!("dot(r{a},r{b}).xxx"),
+                27 => format!("min(max(r{a},r{b}),r{t})"),
                 _ => return Ok(None),
             };
             result
@@ -119,6 +141,12 @@ impl FHLSLMaterialTranslator {
                 .push_str(&format!("float3 r{i}={expression};\n"));
         }
         let code = &mut result.expressions;
+        if let super::EBlendMode::Masked { clip } = program.blend {
+            let value = program
+                .opacity_output
+                .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
+            code.push_str(&format!("PixelMaterialInputs.OpacityMask={value};\nclip(GetMaterialMaskInputRaw(PixelMaterialInputs)-({clip:?}));\n"));
+        }
         match attachment{
             0=>{
                 let normal=program.normal_output.map_or_else(||"DecodeNormal(Parameters.Normal.xyz)".to_owned(),|r|format!("r{r}"));

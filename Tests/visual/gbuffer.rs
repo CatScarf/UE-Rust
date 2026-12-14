@@ -1,3 +1,5 @@
+#[path = "material_coverage.rs"]
+mod coverage;
 #[path = "view_family.rs"]
 mod family;
 #[path = "material_shader.rs"]
@@ -58,6 +60,7 @@ fn scene_with_basis(
 
 /// Verify depth ownership, attachment format conversions and channel selection on the adapter.
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    coverage::run(renderer, camera).map_err(|e| format!("Material coverage: {e}"))?;
     static_mesh::run(renderer, camera).map_err(|e| format!("Static mesh sections: {e}"))?;
     material_shader::run(renderer, camera).map_err(|e| format!("Generated materials: {e}"))?;
     material_shader::smooth(renderer, camera).map_err(|e| format!("Smooth normals: {e}"))?;

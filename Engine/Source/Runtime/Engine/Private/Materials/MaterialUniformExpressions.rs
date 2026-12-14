@@ -101,6 +101,11 @@ pub(super) fn quantize(op: u8, value: Color) -> Color {
     })
 }
 
+/// Evaluate a scalar three-channel inner product before replicating it across the output.
+pub(super) fn dot(a: Color, b: Color) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 #[derive(Clone)]
 pub(super) enum FExpression {
     Constant(Color),
@@ -111,6 +116,8 @@ pub(super) enum FExpression {
     Absolute(usize),
     Saturate(usize),
     Lerp(usize, usize, usize),
+    Dot(usize, usize),
+    Clamp(usize, usize, usize),
     Sample {
         texture: usize,
         uv: usize,
@@ -140,6 +147,8 @@ impl FExpression {
             21..=25 if a < cursor => Self::Quantize(index, a),
             8 if a < cursor => Self::Absolute(a),
             9 if a < cursor => Self::Saturate(a),
+            28 if a < cursor && b < cursor => Self::Dot(a, b),
+            27 if a < cursor && b < cursor && c < cursor => Self::Clamp(a, b, c),
             10 if a < cursor && b < cursor && c < cursor => Self::Lerp(a, b, c),
             11 | 14 if a < cursor && b <= 4 && c < images => Self::Sample {
                 texture: c,
@@ -173,6 +182,8 @@ impl FExpression {
             Self::Quantize(op, a) => quantize(op, r[a]),
             Self::Absolute(a) => r[a].map(f32::abs),
             Self::Saturate(a) => r[a].map(|x| x.clamp(0., 1.)),
+            Self::Dot(a, b) => [dot(r[a], r[b]); 3],
+            Self::Clamp(a, b, t) => std::array::from_fn(|i| r[a][i].max(r[b][i]).min(r[t][i])),
             Self::Lerp(a, b, t) => std::array::from_fn(|i| r[a][i] + r[t][i] * (r[b][i] - r[a][i])),
             Self::Sample {
                 texture,

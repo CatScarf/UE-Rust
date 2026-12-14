@@ -59,6 +59,14 @@ float3x3 MaterialExpression(uint op,float4 code,uint textures,float3 position,fl
     result[0]=code.yzw;
     if(op==1)result=float3x3(position,dx,dy);
     else if(op==2)result[0]=normal;
+    else if(op==29)result[0]=code.yzw;
+    else if(op==30 || op==31)
+    {
+        result[0]=op==30 ? sin(a[0]) : cos(a[0]);
+        float3 slope=op==30 ? cos(a[0]) : -sin(a[0]);
+        result[1]=a[1]*slope;
+        result[2]=a[2]*slope;
+    }
     else if(op==12)
     {
         [unroll] for(uint d=0;d<3;d++)result[d]=float3(coords[d]*code.yz,0);
@@ -93,6 +101,24 @@ float3x3 MaterialExpression(uint op,float4 code,uint textures,float3 position,fl
             result[1]=a[1]*slope;
             result[2]=a[2]*slope;
         }
+        else if(op==28)
+        {
+            result[0]=dot(a[0],b[0]).xxx;
+            [unroll] for(uint axis=1;axis<3;axis++)
+                result[axis]=(dot(a[axis],b[0])+dot(a[0],b[axis])).xxx;
+        }
+        else if(op==26)
+        {
+            float3 camera=normalize(Scene[0].xyz-position);
+            float facing=abs(1-max(0,dot(a[0],camera)));
+            result[0]=lerp(t[0].xxx,1,pow(max(facing,1e-4),b[0].x));
+        }
+        else if(op==27)
+        {
+            result[0]=min(max(a[0],b[0]),t[0]);
+            [unroll] for(uint d=1;d<3;d++)
+                result[d]=lerp(lerp(b[d],a[d],step(b[0],a[0])),t[d],step(t[0],a[0]));
+        }
         else if(op>=21 && op<=25)
         {
             result[0]=op==21 ? ceil(a[0]) : op==22 ? floor(a[0]) : op==23 ? frac(a[0]) : op==24 ? round(a[0]) : trunc(a[0]);
@@ -123,12 +149,12 @@ float3x3 MaterialExpression(uint op,float4 code,uint textures,float3 position,fl
 #endif
 
 // Propagate position derivatives through material arithmetic before sampling textures.
-float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float3 properties,inout float3 materialNormal,inout float3 emission)
+float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float3 properties,inout float3 materialNormal,inout float3 emission,inout float2 optics)
 {
     uint3 header=(uint3)Scene[base].xyz;
 #ifdef COMPILED_MATERIAL
     [branch] if(((uint)Scene[base].w&1)!=0)
-        return CompiledMaterial(base,header.z,position,normal,dx,dy,coords,properties,materialNormal,emission);
+        return CompiledMaterial(base,header.z,position,normal,dx,dy,coords,properties,materialNormal,emission,optics);
 #endif
     float3x3 values[64];
     [loop] for(uint i=0;i<header.x;i++)
@@ -139,9 +165,9 @@ float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float
         uint destination=encoded>>8;
         uint3 args=(uint3)code.yzw;
         float3x3 a=0,b=0,t=0;
-        if((op>=3 && op<=11) || op==14 || (op>=21 && op<=25))a=values[args.x];
-        if((op>=4 && op<=7) || op==10)b=values[args.y];
-        if(op==10)t=values[args.z];
+        if((op>=3 && op<=11) || op==14 || (op>=21 && op<=28) || op==30 || op==31)a=values[args.x];
+        if((op>=4 && op<=7) || op==10 || op==26 || op==27 || op==28)b=values[args.y];
+        if(op==10 || op==26 || op==27)t=values[args.z];
         values[destination==0 ? i : destination-1]=MaterialExpression(op,code,header.z,position,normal,dx,dy,coords,a,b,t);
     }
     uint roughness=(header.y>>6)&127;
@@ -154,6 +180,9 @@ float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float
     if(normalIndex!=0)materialNormal=values[normalIndex-1][0];
     uint emissionIndex=((uint)Scene[base].w>>16)&127;
     if(emissionIndex!=0)emission=max(values[emissionIndex-1][0],0);
+    uint2 optical=(uint2)OpticalInputs(base).zw;
+    if(optical.x!=0)optics.x=values[optical.x-1][0].x;
+    if(optical.y!=0)optics.y=values[optical.y-1][0].x;
     return values[header.y&63][0];
 }
 
@@ -161,7 +190,17 @@ float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float
 float3 MaterialColor(uint base,float3 position,float3 normal,float2 uv,inout float3 properties,inout float3 materialNormal)
 {
     float3 emission=0;
-    return MaterialColorGrad(base,position,normal,0,0,float3x2(uv,0,0,0,0),properties,materialNormal,emission);
+    float2 optics=1;
+    return MaterialColorGrad(base,position,normal,0,0,float3x2(uv,0,0,0,0),properties,materialNormal,emission,optics);
+}
+
+// Coverage is evaluated before committing either a primary or a shadow intersection.
+bool TestMaterialMask(uint program,float4 optical,float3 position,float3 normal,float2 uv)
+{
+    float3 properties=0,mapped=0,emission=0;
+    float2 optics=1;
+    MaterialColorGrad(program,position,normal,0,0,float3x2(uv,0,0,0,0),properties,mapped,emission,optics);
+    return optics.x>=optical.y;
 }
 
 // Recover the UV tangent frame from the source triangle while preserving mirrored seams.
@@ -254,6 +293,61 @@ uint NextInstance(uint base, uint tileMask, uint chunks, uint count, inout uint 
 
 #include "../Lumen/LumenScreenProbeGather.usf"
 
+// Fold visible transparent sections front to back, preserving opaque coverage and depth.
+float4 CompositeTranslucency(uint primary,uint4 bins,uint count,uint first,float3 origin,float3 ray,float3 invRay,float depth,bool sorted)
+{
+    float4 result=float4(0,0,0,1);
+    float previous=0;
+    uint last=0;
+    [loop] for(uint pass=0;pass<count;pass++)
+    {
+        uint word=0,bits=0;
+        float nearest=depth;
+        uint selected=0;
+        float3 normal=0;
+        float2 coord=0;
+        [loop] while(true)
+        {
+            uint index=NextInstance(primary,0,bins.z,count,word,bits);
+            if(index>=count)break;
+            uint slot=first+5*index;
+            uint program=(uint)Scene[slot+4].y;
+            if(OpticalInputs(program).x<2)continue;
+            float3 candidate;
+            float2 uv;
+            uint face;
+            float t=TraceInstance(origin,ray,invRay,slot,nearest,candidate,uv,face);
+            if(t<=0 || t<previous || (t==previous && slot<=last) || t>=nearest)continue;
+            if(sorted)
+            {
+                nearest=t;
+                selected=slot;
+                normal=candidate;
+                coord=uv;
+            }
+            else
+            {
+                float3 properties=0,mapped=0,emission=0;
+                float2 optics=1;
+                MaterialColorGrad(program,origin+ray*t,candidate,0,0,float3x2(uv,0,0,0,0),properties,mapped,emission,optics);
+                result.rgb+=emission*saturate(optics.x);
+            }
+        }
+        if(selected==0)break;
+        previous=nearest;
+        last=selected;
+        uint material=(uint)Scene[selected+4].y;
+        float3 properties=float3(0.5,0,0.5),mapped=0,emission=0;
+        float2 optics=1;
+        MaterialColorGrad(material,origin+ray*nearest,normal,0,0,float3x2(coord,0,0,0,0),properties,mapped,emission,optics);
+        float alpha=saturate(optics.x);
+        result.rgb+=result.w*alpha*emission;
+        if(OpticalInputs(material).x==3)result.w*=1-alpha;
+        if(result.w==0)break;
+    }
+    return result;
+}
+
 // Shade the closest hit and trace secondary directional shadow rays.
 float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out float depth)
 {
@@ -296,6 +390,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     uint4 bins=(uint4)Scene[end];
     uint2 tile=(uint2)pixel/bins.w;
     uint primary=end+1+(tile.y*bins.x+tile.x)*bins.z;
+    float blend=0;
     uint word=0,bits=0;
     [loop] while(true)
     {
@@ -305,11 +400,20 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         float3 candidate;
         float2 texcoord;
         uint primitive;
+        float policy=OpticalInputs((uint)Scene[i+4].y).x;
+        if(policy>=2)
+        {
+            blend=max(blend,policy);
+            continue;
+        }
         bool track = mesh && Scene[i].w > 0.5;
         float t = TraceInstance(origin,ray,invRay,i,track ? 1e9 : depth,candidate,texcoord,primitive);
         if(track && t>0) selected = i;
         if(t>0 && t<depth) { hit=i; face=primitive; depth=t; faceNormal=candidate; uv=texcoord; }
     }
+    float4 layer=float4(0,0,0,1);
+    [branch] if(blend>=2 && (uint)Scene[3].w==3)
+        layer=CompositeTranslucency(primary,bins,count,first,origin,ray,invRay,depth,blend==3);
     if(selected != 0 && selected != hit) selected |= HIDDEN_SELECTION;
     if(hit==0)
     {
@@ -319,9 +423,9 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         {
             float3 background=AtmosphereView(skyStart,skyRows,ray,true);
             if(hasFog) background=HeightFog(background,fog,ray.z,depth);
-            return FilmDisplay(film,background,pixel);
+            return FilmDisplay(film,background*layer.w+layer.rgb,pixel);
         }
-        if(!parallel) return Sky(ray);
+        if(!parallel) return Sky(ray)*layer.w+LinearToDisplay(layer.rgb);
         return float3(0.12,0.12,0.12);
     }
     float3 p = origin+depth*ray;
@@ -385,7 +489,8 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
             coords[2]=dot(dualU,dy)*du+dot(dualV,dy)*dv;
         }
         float3 mapped=0;
-        surface.rgb=MaterialColorGrad(program,p,normal,dx,dy,coords,properties,mapped,emission);
+        float2 optics=1;
+        surface.rgb=MaterialColorGrad(program,p,normal,dx,dy,coords,properties,mapped,emission,optics);
         normal=MeshMaterialNormal(program,face,mesh && Scene[hit+2].z==5,normal,mapped);
         surface.w=properties.x;
     }
@@ -447,7 +552,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
             }
             color+=DirectSurface(normal,-ray,sun,base,roughness,metallic,specular)*energy;
         }
-        if(mode==3)color+=emission;
+        if(mode==3)color=(color+emission)*layer.w+layer.rgb;
         if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
         float3 display=FilmDisplay(film,color,pixel);
         return lerp(display,ink,outline);
@@ -467,7 +572,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     if(material && mode==3)
     {
         float3 radiance=ShadeSurface(normal,-ray,light,saturate(surface.rgb),surface.w,saturate(properties.y),properties.z,visibility);
-        shaded=LinearToDisplay(radiance*occlusion+emission);
+        shaded=LinearToDisplay((radiance*occlusion+emission)*layer.w+layer.rgb);
     }
     return lerp(shaded,ink,outline);
 }

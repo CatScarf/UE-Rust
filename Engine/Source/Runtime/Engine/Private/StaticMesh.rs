@@ -141,7 +141,7 @@ fn legacy_source(
     let raw = raw_mesh::FRawMeshBulkData::read(&mut ar, bytes, summary.bulk_data_start)
         .map_err(|e| format!("Source model 0: {e}"))?;
     let materials = slots.iter().map(|s| s.imported_name.clone()).collect();
-    let mesh = raw_mesh::FRawMesh::description(raw, materials)
+    let mesh = raw_mesh::FRawMesh::description(&raw, materials)
         .map_err(|e| format!("Legacy source topology: {e}"))?;
     Ok((mesh, slots))
 }

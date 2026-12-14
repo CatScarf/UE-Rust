@@ -26,12 +26,24 @@ float3 VertexInstanceNormal(uint row)
     return float3(components)/127.0;
 }
 
+// The first row following a non-opaque program carries the blend mode and coverage inputs.
+float4 OpticalInputs(uint program)
+{
+    if(program==0 || ((uint)Scene[program].w&0x800000)==0) return 0;
+    return Scene[program+1+(uint)Scene[program].x];
+}
+
+bool TestMaterialMask(uint program,float4 optical,float3 position,float3 normal,float2 uv);
+
 // Traverse a preorder tree with explicit subtree exits for missed or occluded nodes.
 float TraceInstanceImpl(float3 origin, float3 ray, float3 invRay, uint id, float limit, bool anyHit, out float3 normal, out float2 uv, out uint triangleStart)
 {
     triangleStart = 0;
     normal = 0;
     uv = 0;
+    uint program=(uint)Scene[id+4].y;
+    float4 optical=OpticalInputs(program);
+    if(anyHit && optical.x>=2)return -1;
     float entry = HitBox(origin,invRay,id);
     uint3 range = (uint3)Scene[id+2].xyz;
     if(range.y==0) return entry;
@@ -73,16 +85,23 @@ float TraceInstanceImpl(float3 origin, float3 ray, float3 invRay, uint id, float
             float t = dot(e2,q)/det;
             if(t>0.001 && t<nearest)
             {
-                if(anyHit) return t;
-                nearest=t;
-                triangleStart=i;
-                barycentric=float2(u,v);
+                float2 candidateUV=0;
                 if(range.z==5)
                 {
                     float4 ab=Scene[i+3];
-                    uv=ab.xy*(1.0-u-v)+ab.zw*u+Scene[i+4].xy*v;
+                    candidateUV=ab.xy*(1.0-u-v)+ab.zw*u+Scene[i+4].xy*v;
                 }
-                normal=sign(det)*normalize(cross(e1,e2));
+                float3 geometric=sign(det)*normalize(cross(e1,e2));
+                [branch] if(optical.x==1)
+                {
+                    if(!TestMaterialMask(program,optical,origin+t*ray,geometric,candidateUV))continue;
+                }
+                if(anyHit)return t;
+                nearest=t;
+                triangleStart=i;
+                barycentric=float2(u,v);
+                uv=candidateUV;
+                normal=geometric;
             }
         }
         node = stop;

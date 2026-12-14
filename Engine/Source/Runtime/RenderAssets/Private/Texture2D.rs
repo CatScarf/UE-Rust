@@ -23,6 +23,41 @@ impl UTexture2D {
         Ok(source)
     }
 
+    /// Read the original texture source behind legacy UObject and strip metadata.
+    fn legacy_source(
+        bytes: &[u8],
+        package: &FPackage,
+        asset: &core_uobject::resource::FObjectExport,
+    ) -> Result<Vec<u8>, String> {
+        let end = asset
+            .offset
+            .checked_add(asset.size)
+            .ok_or("Texture export overflow")?;
+        let data = bytes
+            .get(asset.offset as usize..end as usize)
+            .ok_or("Missing texture export bytes")?;
+        let mut ar = FArchive::new(data);
+        FPropertyTag::fields(&mut ar, &package.names, package.summary.ue4)
+            .map_err(|e| format!("Texture fields: {e}"))?;
+        if ar
+            .boolean()
+            .map_err(|e| format!("Texture GUID flag: {e}"))?
+        {
+            ar.guid().map_err(|e| format!("Texture GUID: {e}"))?;
+        }
+        if ar.take(2).map_err(|e| format!("Source strip flags: {e}"))?[0] & 1 != 0 {
+            return Err("Texture source stripped from package".into());
+        }
+        core_uobject::bulk::FByteBulkData::read(
+            &mut ar,
+            bytes,
+            package.summary.bulk_data_start,
+            128 << 20,
+        )
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|e| format!("Texture source bytes: {e}"))
+    }
+
     /// Convert linear half-float source channels to the normalized material upload format.
     fn convert_half_rgba(bytes: &mut Vec<u8>) {
         let count = bytes.len() / 8;
@@ -67,7 +102,8 @@ impl UTexture2D {
             .find(|p| p.name == "Source")
             .ok_or("Missing texture source metadata")?;
         let mut input = FArchive::new(source.data);
-        let properties = FPropertyTag::fields(&mut input, &package.names, package.summary.ue5)
+        let version = package.summary.property_version();
+        let properties = FPropertyTag::fields(&mut input, &package.names, version)
             .map_err(|e| format!("Texture source properties failed: {e}"))?;
         let setting = |key: &str| -> Result<String, String> {
             let tag = properties
@@ -81,6 +117,11 @@ impl UTexture2D {
         };
         let compression = if properties.iter().any(|p| p.name == "CompressionFormat") {
             setting("CompressionFormat").map_err(|e| format!("Texture compression failed: {e}"))?
+        } else if properties
+            .iter()
+            .any(|p| p.name == "bPNGCompressed" && p.flags & 16 != 0)
+        {
+            String::from("TSCF_PNG")
         } else {
             String::from("TSCF_None")
         };
@@ -119,17 +160,22 @@ impl UTexture2D {
         if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
             return Err(format!("Unsupported texture dimensions {width}x{height}"));
         }
-        let sources = FEditorBulkData::local_payloads(bytes, &package)
-            .map_err(|e| format!("Texture source failed: {e}"))?;
-        let [source] = sources.as_slice() else {
-            return Err(format!(
-                "Expected one texture source, got {}",
-                sources.len()
-            ));
+        let mut compressed = if package.summary.ue5 == 0 {
+            Self::legacy_source(bytes, &package, asset)
+                .map_err(|e| format!("Legacy texture source: {e}"))?
+        } else {
+            let sources = FEditorBulkData::local_payloads(bytes, &package)
+                .map_err(|e| format!("Texture source failed: {e}"))?;
+            let [source] = sources.as_slice() else {
+                return Err(format!(
+                    "Expected one texture source, got {}",
+                    sources.len()
+                ));
+            };
+            source
+                .decompress(128 << 20)
+                .map_err(|e| format!("Texture data failed: {e}"))?
         };
-        let mut compressed = source
-            .decompress(128 << 20)
-            .map_err(|e| format!("Texture data failed: {e}"))?;
         let encoding = match compression.as_str() {
             "TSCF_PNG" if compressed.starts_with(b"\x89PNG\r\n\x1a\n") => EThumbnailPayload::Png,
             "TSCF_JPEG" if compressed.starts_with(&[0xff, 0xd8]) => EThumbnailPayload::Jpeg,

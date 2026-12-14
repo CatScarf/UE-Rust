@@ -123,6 +123,7 @@ fn geometric_normal([a, b, c]: ue_engine::mesh::Triangle) -> Option<[f32; 3]> {
 pub(super) fn opaque(
     view: &FSceneView,
     world: &UWorld,
+    clock: [f32; 2],
     processor: &mut super::mesh_pass::FMeshPassProcessor,
     culled: &mut usize,
 ) -> Result<Option<rhi::FRHIBasePass>, String> {
@@ -178,6 +179,13 @@ pub(super) fn opaque(
                     return Ok(None);
                 };
                 if let Some(program) = &resource.program {
+                    use ue_engine::material_compiler::EBlendMode;
+                    if matches!(
+                        program.blend,
+                        EBlendMode::Additive | EBlendMode::Translucent
+                    ) {
+                        continue;
+                    }
                     let Some(shader) = processor
                         .material(program, channel)
                         .map_err(|e| format!("Primitive {i} material: {e}"))?
@@ -281,6 +289,7 @@ pub(super) fn opaque(
     inverse[2][3] = transform[3][2].recip();
     Ok(Some(rhi::FRHIBasePass {
         sv_position_to_translated_world: inverse,
+        clock,
         origin: view.origin,
         forward: view.forward,
         sections,
@@ -291,7 +300,7 @@ pub(super) fn opaque(
             r.height() as u32,
         ],
         transform,
-        vertices,
+        vertices: std::sync::Arc::new(vertices),
         channel,
     }))
 }

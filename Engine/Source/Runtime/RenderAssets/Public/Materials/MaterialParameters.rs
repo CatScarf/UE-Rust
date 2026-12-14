@@ -9,6 +9,36 @@ pub struct FMaterialParameterInfo {
 }
 
 impl FMaterialParameterInfo {
+    /// Recover pre-layer global parameter identities from their direct FName property.
+    pub fn from_fields(
+        fields: &[FPropertyTag<'_>],
+        names: &FNameMap,
+        version: i32,
+    ) -> Result<Self, String> {
+        if let Some(tag) = fields.iter().find(|t| t.name == "ParameterInfo") {
+            return Self::read(tag.data, names, version)
+                .map_err(|e| format!("Layer parameter: {e}"));
+        }
+        if version > 522 {
+            return Err("Missing ParameterInfo".into());
+        }
+        let name = fields
+            .iter()
+            .find(|t| t.name == "ParameterName")
+            .ok_or("Missing ParameterName")?;
+        if name.types.first().map(String::as_str) != Some("NameProperty") || name.data.len() != 8 {
+            return Err("Invalid legacy parameter identity".into());
+        }
+        let name = names
+            .resolve(&mut FArchive::new(name.data))
+            .map_err(|e| format!("Legacy parameter: {e}"))?;
+        Ok(Self {
+            name,
+            association: "GlobalParameter".into(),
+            index: -1,
+        })
+    }
+
     /// Decode parameter identity including layer and blend associations.
     pub fn read(data: &[u8], names: &FNameMap, version: i32) -> Result<Self, String> {
         let mut input = FArchive::new(data);

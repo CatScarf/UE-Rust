@@ -163,9 +163,16 @@ impl<'a> FTextureStreamingManager<'a> {
         data: &mut FShaderParameters,
         program: &FMaterialProgram,
         layout: &FMaterialRegisters,
+        clock: [f32; 2],
     ) -> Result<(), String> {
         for (index, &row) in program.instructions.iter().enumerate() {
             let [op, x, y, z] = layout.instruction(index, row);
+            if row[0] == 29. {
+                let seconds = clock[usize::from(x != 0.)];
+                let value = if y > 0. { seconds % y } else { seconds };
+                data.push([op, value, value], value);
+                continue;
+            }
             let value = if matches!(row[0], 11. | 14.) {
                 let key = (std::ptr::from_ref(program), z as usize);
                 let id = self
@@ -177,6 +184,9 @@ impl<'a> FTextureStreamingManager<'a> {
                 z
             };
             data.push([op, x, y], value);
+        }
+        if let Some([kind, clip, opacity, refraction]) = layout.optics(program) {
+            data.push([kind, clip, opacity], refraction);
         }
         Ok(())
     }

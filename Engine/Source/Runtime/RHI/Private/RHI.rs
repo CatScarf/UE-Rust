@@ -120,13 +120,14 @@ pub struct FRHIGBufferSection {
 }
 
 pub struct FRHIBasePass {
+    pub clock: [f32; 2],
     pub sv_position_to_translated_world: [[f32; 4]; 4],
     pub origin: [f32; 3],
     pub forward: [f32; 3],
     pub sections: Vec<FRHIGBufferSection>,
     pub rect: [u32; 4],
     pub transform: [[f32; 4]; 4],
-    pub vertices: Vec<FGBufferVertex>,
+    pub vertices: std::sync::Arc<Vec<FGBufferVertex>>,
     pub channel: EGBufferChannel,
 }
 

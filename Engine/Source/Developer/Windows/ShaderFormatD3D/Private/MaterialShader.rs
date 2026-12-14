@@ -29,7 +29,7 @@ fn link(mount: &Path, expressions: &str, textures: usize) -> Result<Vec<u8>, Str
     }
     source.extend_from_slice(
         br#"
-struct FMaterialView { float3 Origin; float3 Forward; row_major float4x4 SVPositionToTranslatedWorld; };
+struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; };
 cbuffer ViewParameters : register(b0) { FMaterialView View; };
 static FMaterialView ResolvedView;
 FMaterialView ResolveView(){return View;}
@@ -62,7 +62,7 @@ FMaterialView ResolveView(){return View;}
     source.extend_from_slice(
         minifier::texture_sample_2d(&sampling).map_err(|e| format!("Link sampler: {e}"))?,
     );
-    source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; float Metallic; float Specular; float Roughness; };\n");
+    source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; float Metallic; float Specular; float Roughness; float OpacityMask; };\n");
     let template = read("MaterialTemplate").map_err(|e| format!("Material template: {e}"))?;
     let accessors = FShaderDefinitions::parse(&template)
         .map_err(|e| format!("Parse material accessors: {e}"))?;
@@ -70,6 +70,7 @@ FMaterialView ResolveView(){return View;}
         .append(
             &mut source,
             &[
+                ("GetMaterialMaskInputRaw", &["FPixelMaterialInputs"]),
                 ("GetMaterialMetallicRaw", &["FPixelMaterialInputs"]),
                 ("GetMaterialMetallic", &["FPixelMaterialInputs"]),
                 ("GetMaterialSpecularRaw", &["FPixelMaterialInputs"]),

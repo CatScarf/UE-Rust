@@ -38,12 +38,23 @@ pub fn load_world(
     for error in &registry.errors {
         tracing::warn!(%error,"Skipped package");
     }
-    let level = registry
-        .assets
+    let world = load_map(dir, &registry.assets, package, config.as_ref())
+        .map_err(|e| format!("Launch {package}: {e}"))?;
+    Ok((world, settings))
+}
+
+/// Resolve a runtime map against a previously indexed content root.
+pub fn load_map(
+    dir: &Path,
+    assets: &[asset_registry::FAssetData],
+    package: &str,
+    config: Option<&FConfigFile>,
+) -> Result<UWorld, String> {
+    let level = assets
         .iter()
         .find(|a| a.class == "World" && a.package_name == package)
         .ok_or_else(|| format!("Missing game map {package}"))?;
-    let mut world = UWorld::bounds(&registry.assets, level)
+    let mut world = UWorld::bounds(assets, level)
         .map_err(|e| format!("Map load failed: {e}"))?
         .ok_or("Map contains no external or embedded actors")?;
     let map_bytes = std::fs::read(&level.path).map_err(|e| format!("Read map {package}: {e}"))?;
@@ -59,16 +70,22 @@ pub fn load_world(
         .ok_or("Missing runtime partition")?;
     let mounts = ue_core::paths::FContentMounts::read(&dir.join("Content"))
         .map_err(|e| format!("Runtime mounts: {e}"))?;
+    let mut packages = std::collections::BTreeMap::new();
+    for asset in assets {
+        packages
+            .entry(asset.package_name.as_str())
+            .or_insert(&asset.path);
+    }
     let scene = mesh::FStaticMeshScene::load(
         mesh::EMeshView::Source,
         partition,
-        &registry.assets,
-        ue_engine::materials::FMaterialDefaultPaths::load(config.as_ref())
+        assets,
+        ue_engine::materials::FMaterialDefaultPaths::load(config)
             .map_err(|e| format!("Game default material: {e}"))?
             .as_deref(),
         |key| {
-            if let Some(a) = registry.assets.iter().find(|a| a.package_name == key) {
-                return Ok(Some(a.path.clone()));
+            if let Some(&path) = packages.get(key) {
+                return Ok(Some(path.clone()));
             }
             mounts
                 .resolve(key)
@@ -80,5 +97,5 @@ pub fn load_world(
     world
         .show_geometry(scene)
         .map_err(|e| format!("Game scene failed: {e}"))?;
-    Ok((world, settings))
+    Ok(world)
 }

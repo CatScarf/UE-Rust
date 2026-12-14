@@ -34,7 +34,7 @@ struct FSharedResources {
 struct FVertexStream {
     resource: ID3D12Resource,
     bytes: u32,
-    vertices: Vec<FGBufferVertex>,
+    vertices: Arc<Vec<FGBufferVertex>>,
 }
 
 struct FSection {
@@ -58,7 +58,7 @@ impl FVertexStream {
     const STRIDE: u32 = 80;
 
     /// Store position and three independent float4 interpolants in a shared vertex stream.
-    fn new(rhi: &FD3D12DynamicRHI, vertices: &[FGBufferVertex]) -> Result<Self, String> {
+    fn new(rhi: &FD3D12DynamicRHI, vertices: &Arc<Vec<FGBufferVertex>>) -> Result<Self, String> {
         let bytes = u32::try_from(vertices.len())
             .ok()
             .and_then(|n| n.checked_mul(Self::STRIDE))
@@ -66,36 +66,68 @@ impl FVertexStream {
         if bytes == 0 || !vertices.len().is_multiple_of(3) {
             return Err("Invalid GBuffer triangle count".into());
         }
-        let mut data = Vec::with_capacity(bytes as usize);
-        for v in vertices {
-            let normal = v.normal.map(|x| x * 0.5 + 0.5);
-            for x in v
-                .position
-                .into_iter()
-                .chain([1.])
-                .chain(normal)
-                .chain([0.])
-                .chain(v.properties)
-                .chain(v.base_color)
-                .chain([1.])
-                .chain(v.coordinates.into_iter().flatten())
-            {
-                if !x.is_finite() {
-                    return Err("Non-finite GBuffer attribute".into());
-                }
-                data.extend_from_slice(&x.to_le_bytes());
-            }
-        }
         let resource = rhi
-            .buffer(data.len(), D3D12_HEAP_TYPE_UPLOAD)
+            .buffer(bytes as usize, D3D12_HEAP_TYPE_UPLOAD)
             .map_err(|e| format!("Allocate GBuffer vertices: {e}"))?;
-        FD3D12DynamicRHI::upload(&resource, &data, std::slice::from_ref(&(0..data.len())))
-            .map_err(|e| format!("Upload GBuffer vertices: {e}"))?;
+        Self::write(&resource, vertices).map_err(|e| format!("Populate GBuffer stream: {e}"))?;
         Ok(Self {
             resource,
             bytes,
-            vertices: vertices.to_vec(),
+            vertices: Arc::clone(vertices),
         })
+    }
+
+    /// Pack the five vertex attributes into the input layout consumed by the material vertex shader.
+    fn pack(vertex: &FGBufferVertex) -> [f32; 20] {
+        let [x, y, z] = vertex.position;
+        let [nx, ny, nz] = vertex.normal.map(|v| v * 0.5 + 0.5);
+        let [a, b, c, d] = vertex.properties;
+        let [r, g, blue] = vertex.base_color;
+        let [[u, v], [s, t]] = vertex.coordinates;
+        [
+            x, y, z, 1., nx, ny, nz, 0., a, b, c, d, r, g, blue, 1., u, v, s, t,
+        ]
+    }
+
+    /// Stream validated vertices directly to the new upload heap without a second staging buffer.
+    fn write(resource: &ID3D12Resource, vertices: &[FGBufferVertex]) -> Result<(), String> {
+        const {
+            assert!(std::mem::size_of::<[f32; 20]>() == FVertexStream::STRIDE as usize);
+        }
+        let mut address = std::ptr::null_mut();
+        #[allow(unsafe_code)]
+        // SAFETY: The fresh buffer is not in flight and its width covers all packed vertices.
+        unsafe {
+            if resource.GetDesc().Width / u64::from(Self::STRIDE) < vertices.len() as u64 {
+                return Err("Insufficient GBuffer heap capacity".into());
+            }
+            resource
+                .Map(0, Some(&D3D12_RANGE::default()), Some(&mut address))
+                .map_err(|e| format!("Map vertex upload buffer: {e}"))?;
+        }
+        let mut result = Ok(());
+        if address.is_null() {
+            result = Err("Missing GBuffer mapping".into());
+        } else {
+            for (i, vertex) in vertices.iter().enumerate() {
+                let packed = Self::pack(vertex);
+                if !packed.iter().all(|v| v.is_finite()) {
+                    result = Err(format!("Non-finite GBuffer attribute at vertex {i}"));
+                    break;
+                }
+                #[allow(unsafe_code)]
+                // SAFETY: Each index is inside the checked mapping and receives one disjoint record.
+                unsafe {
+                    address.cast::<[f32; 20]>().add(i).write_unaligned(packed);
+                }
+            }
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: The successful map is closed exactly once, including rejected geometry.
+        unsafe {
+            resource.Unmap(0, None);
+        }
+        result
     }
 
     /// Bind a single vertex stream across the material sections of all three targets.
@@ -257,7 +289,7 @@ impl FBasePass {
         let [x, y, z] = pass.origin;
         let [a, b, c] = pass.forward;
         let mut camera = [0.; 24];
-        camera[..8].copy_from_slice(&[x, y, z, 0., a, b, c, 0.]);
+        camera[..8].copy_from_slice(&[x, y, z, pass.clock[0], a, b, c, pass.clock[1]]);
         camera[8..].copy_from_slice(pass.sv_position_to_translated_world.as_flattened());
         Ok(FPassView {
             camera,

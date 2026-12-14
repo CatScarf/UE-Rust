@@ -3,6 +3,25 @@ use ue_core::archive::FArchive;
 
 /// Check a typed editor bulk locator without any fixture packages on disk.
 pub fn bulk() {
+    let mut payload = Vec::new();
+    for header in [0x9e2a83c1u64, 8, 29, 13, 16, 8, 13, 5] {
+        payload.extend(header.to_le_bytes());
+    }
+    payload.extend([
+        120, 156, 75, 76, 74, 78, 73, 77, 75, 207, 0, 0, 14, 0, 3, 37, 120, 156, 203, 204, 202,
+        206, 201, 5, 0, 6, 64, 2, 24,
+    ]);
+    let mut header = 3u32.to_le_bytes().to_vec();
+    header.extend(13u32.to_le_bytes());
+    header.extend((payload.len() as u32).to_le_bytes());
+    header.extend(0u64.to_le_bytes());
+    let decode = |bytes: &[u8]| {
+        core_uobject::bulk::FByteBulkData::read(&mut FArchive::new(&header), bytes, 0, 13)
+            .map(std::borrow::Cow::into_owned)
+    };
+    assert_eq!(decode(&payload), Ok(b"abcdefghijklm".to_vec()));
+    payload.pop();
+    assert!(decode(&payload).is_err());
     let file = super::mesh::package();
     let mut data = 64i32.to_le_bytes().to_vec();
     data.extend([1; 16]);

@@ -28,7 +28,20 @@ impl FExpressionInput {
         fortnite_main: Option<i32>,
     ) -> Result<Self, String> {
         let mut ar = FArchive::new(data);
-        let mut input = Self::header(&mut ar).map_err(|e| format!("Input header failed: {e}"))?;
+        let input = Self::header(&mut ar).map_err(|e| format!("Input header failed: {e}"))?;
+        input
+            .typed(&mut ar, data, color, fortnite_main)
+            .map_err(|e| format!("Typed input: {e}"))
+    }
+
+    /// Decode the constant payload at the end of a versioned pin header.
+    fn typed(
+        mut self,
+        ar: &mut FArchive<'_>,
+        data: &[u8],
+        color: bool,
+        fortnite_main: Option<i32>,
+    ) -> Result<Self, String> {
         let use_constant = ar
             .boolean()
             .map_err(|e| format!("Constant flag failed: {e}"))?;
@@ -45,8 +58,8 @@ impl FExpressionInput {
                 Value::components::<1>(tail).map_err(|e| format!("Scalar input failed: {e}"))?[0],
             )
         };
-        input.constant = use_constant.then_some(value);
-        Ok(input)
+        self.constant = use_constant.then_some(value);
+        Ok(self)
     }
 
     /// Select property-tag serialization from packages predating native expression inputs.
@@ -62,9 +75,13 @@ impl FExpressionInput {
         color: Option<bool>,
     ) -> Result<Self, String> {
         if !Self::tagged(package) {
+            let mut ar = FArchive::new(data);
+            let pin =
+                Self::package_header(package, &mut ar).map_err(|e| format!("Native pin: {e}"))?;
             return match color {
-                Some(rgb) => Self::read_versioned(data, rgb, package.summary.fortnite_main),
-                None => Self::link(data),
+                Some(rgb) => pin.typed(&mut ar, data, rgb, package.summary.fortnite_main),
+                None if ar.position == data.len() => Ok(pin),
+                None => Err("Unexpected data after expression pin".into()),
             }
             .map_err(|e| format!("Native material link: {e}"));
         }
@@ -131,13 +148,33 @@ impl FExpressionInput {
 
     /// Decode the shared package reference, output selector and channel mask.
     pub(crate) fn header(ar: &mut FArchive<'_>) -> Result<Self, String> {
+        Self::decode(ar, true).map_err(|e| format!("Expression header: {e}"))
+    }
+
+    /// Select the serialized pin name representation using the Dev-Framework custom version.
+    pub(crate) fn package_header(
+        package: &FPackage,
+        ar: &mut FArchive<'_>,
+    ) -> Result<Self, String> {
+        const FRAMEWORK: [u32; 4] = [0xcffc743f, 0x43b04480, 0x939114df, 0x171d2073];
+        let named =
+            package.summary.ue5 > 0 || package.summary.custom_version(FRAMEWORK).unwrap_or(0) >= 31;
+        Self::decode(ar, named).map_err(|e| format!("Versioned expression header: {e}"))
+    }
+
+    /// Consume the complete name before reading the five channel masks.
+    fn decode(ar: &mut FArchive<'_>, named: bool) -> Result<Self, String> {
         let expression = ar
             .i32("expression")
             .map_err(|e| format!("Expression index failed: {e}"))?;
         let output = ar
             .i32("output")
             .map_err(|e| format!("Output index failed: {e}"))?;
-        ar.take(8).map_err(|e| format!("Input name failed: {e}"))?;
+        if named {
+            ar.take(8).map_err(|e| format!("Input name failed: {e}"))?;
+        } else {
+            ar.string().map_err(|e| format!("Legacy input name: {e}"))?;
+        }
         let mut mask = [0; 5];
         for item in &mut mask {
             *item = ar
@@ -354,7 +391,8 @@ impl FMaterialInputs {
         if package.summary.ue5 < 1010
             && !props.iter().any(|f| f.name == "EditorOnlyData")
             && props.iter().any(|f| {
-                f.name == "BaseColor" && f.types.get(1).is_some_and(|t| t == "ColorMaterialInput")
+                matches!(f.name.as_str(), "BaseColor" | "EmissiveColor")
+                    && f.types.get(1).is_some_and(|t| t == "ColorMaterialInput")
             })
         {
             return Ok(props);
@@ -558,7 +596,12 @@ impl FMaterialResource {
             return Self::sky(bytes, package, instances)
                 .map_err(|e| format!("Sky material failed: {e}"));
         }
-        match FMaterialInputs::evaluate(bytes, package, instances) {
+        let uniform = if props.iter().any(|tag| tag.name == "BlendMode") {
+            Err("Material needs a blend policy".to_owned())
+        } else {
+            FMaterialInputs::evaluate(bytes, package, instances)
+        };
+        match uniform {
             Ok(inputs) => Ok(Self {
                 inputs,
                 sky_terms: 0,

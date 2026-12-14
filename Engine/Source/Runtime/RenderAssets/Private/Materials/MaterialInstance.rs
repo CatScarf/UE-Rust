@@ -93,7 +93,7 @@ impl UMaterialInstance {
                         .map(str::to_owned);
                     continue;
                 }
-                "StaticParametersRuntime" => {
+                "StaticParametersRuntime" | "StaticParameters" => {
                     instance
                         .read_switches(field, package)
                         .map_err(|e| format!("Static parameters failed: {e}"))?;
@@ -105,7 +105,7 @@ impl UMaterialInstance {
                 _ => continue,
             };
             let elements = field
-                .structures(&package.names, package.summary.ue5, kind)
+                .structures(&package.names, package.summary.property_version(), kind)
                 .map_err(|e| format!("{kind} array failed: {e}"))?;
             for (i, props) in elements.iter().enumerate() {
                 let parameter = Self::parameter(package, props, kind)
@@ -123,7 +123,7 @@ impl UMaterialInstance {
         package: &FPackage,
     ) -> Result<(), String> {
         let mut ar = ue_core::archive::FArchive::new(field.data);
-        let version = package.summary.ue5;
+        let version = package.summary.property_version();
         let fields = FPropertyTag::fields(&mut ar, &package.names, version)
             .map_err(|e| format!("Runtime set failed: {e}"))?;
         if ar.position != field.data.len() {
@@ -148,12 +148,8 @@ impl UMaterialInstance {
                 if !flag("bOverride").map_err(|e| format!("Override flag failed: {e}"))? {
                     continue;
                 }
-                let data = row
-                    .iter()
-                    .find(|p| p.name == "ParameterInfo")
-                    .ok_or_else(|| format!("Missing switch {i} identity"))?;
-                let info = FMaterialParameterInfo::read(data.data, &package.names, version)
-                    .map_err(|e| format!("Switch {i} identity failed: {e}"))?;
+                let info = FMaterialParameterInfo::from_fields(row, &package.names, version)
+                    .map_err(|e| format!("Switch {i} identity: {e}"))?;
                 let value = flag("Value").map_err(|e| format!("Switch {i} value failed: {e}"))?;
                 self.parameters.push(FMaterialOverride {
                     info,
@@ -171,12 +167,12 @@ impl UMaterialInstance {
         kind: &str,
     ) -> Result<FMaterialOverride, String> {
         use FMaterialParameterValue as Value;
-        let field = fields
-            .iter()
-            .find(|f| f.name == "ParameterInfo")
-            .ok_or("Missing ParameterInfo")?;
-        let info = FMaterialParameterInfo::read(field.data, &package.names, package.summary.ue5)
-            .map_err(|e| format!("ParameterInfo failed: {e}"))?;
+        let info = FMaterialParameterInfo::from_fields(
+            fields,
+            &package.names,
+            package.summary.property_version(),
+        )
+        .map_err(|e| format!("ParameterInfo failed: {e}"))?;
         let entry = fields.iter().find(|f| f.name == "ParameterValue");
         let value = match (kind, entry) {
             ("ScalarParameterValue", None) => Value::Scalar(0.),

@@ -5,6 +5,8 @@ pub mod field;
 #[path = "../../Private/UObject/Class.rs"]
 mod function;
 pub use function::UFunction;
+#[path = "../../Private/Serialization/BulkData.rs"]
+pub mod bulk;
 #[path = "../../Private/Serialization/EditorBulkData.rs"]
 pub mod editor_bulk;
 #[path = "../../Private/UObject/ScriptCore.rs"]

@@ -152,7 +152,9 @@ impl FMeshMaterialShader {
         program: &FMaterialProgram,
         attachment: usize,
     ) -> Option<(FMaterialInputs, [Option<Sample>; 2])> {
-        if attachment == 0 && program.normal_output.is_some() {
+        if program.blend != ue_engine::material_compiler::EBlendMode::Opaque
+            || attachment == 0 && program.normal_output.is_some()
+        {
             return None;
         }
         let (base_color, color) = if attachment != 2 {

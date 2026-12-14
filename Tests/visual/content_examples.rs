@@ -14,6 +14,15 @@ pub fn matches_project(path: &Path) -> Result<bool, String> {
 
 /// Open the official content project and compare its startup actors across editor and runtime.
 pub fn run(project: &Path) -> Result<(), String> {
+    let folder = project.parent().ok_or("Missing Content Examples root")?;
+    let mask =
+        folder.join("Content/ExampleContent/Blueprint_Communication/Textures/T_Lightbulb_M.uasset");
+    let bytes = std::fs::read(&mask).map_err(|e| format!("Read {}: {e}", mask.display()))?;
+    let (source, srgb) = ue_engine::materials::texture::UTexture2D::source_with_gamma(&bytes)
+        .map_err(|e| format!("Light bulb mask: {e}"))?;
+    if srgb || source.width != 512 || source.height != 512 {
+        return Err("Invalid light bulb mask metadata".into());
+    }
     let mut editor = level_editor::SLevelEditor::new("Content Examples".into());
     let start = std::time::Instant::now();
     editor
@@ -85,7 +94,7 @@ pub fn run(project: &Path) -> Result<(), String> {
             .toggle_mesh(ue_engine::mesh::EMeshView::Source)
             .map_err(|e| format!("Welcome geometry: {e}"))?;
     }
-    let (mut game, settings) =
+    let (game, settings) =
         ue_launch::load_world(project, None).map_err(|e| format!("Launch welcome: {e}"))?;
     let scene = game.geometry.as_ref().ok_or("No welcome geometry")?;
     let preview = editor.world.geometry.as_ref().ok_or("No editor geometry")?;
@@ -115,9 +124,28 @@ pub fn run(project: &Path) -> Result<(), String> {
         return Err("No visible constructed meshes in welcome scene".into());
     }
     let mut materials = std::collections::BTreeMap::new();
+    let mut masked = 0;
+    let mut additive = 0;
+    use ue_engine::material_compiler::EBlendMode;
     for mesh in scene.components.iter().flatten() {
         for section in mesh.sections() {
             let path = section.material.as_deref().unwrap_or("<missing>");
+            if let Some(Ok(resource)) = &section.surface
+                && let Some(program) = &resource.program
+            {
+                match program.blend {
+                    EBlendMode::Masked { .. } if program.opacity_output.is_some() => {
+                        masked += section.triangles().len()
+                    }
+                    EBlendMode::Additive
+                        if program.opacity_output.is_some()
+                            && program.emissive_output.is_some() =>
+                    {
+                        additive += section.triangles().len()
+                    }
+                    _ => {}
+                }
+            }
             let status = match &section.surface {
                 Some(Ok(surface))
                     if surface
@@ -158,10 +186,60 @@ pub fn run(project: &Path) -> Result<(), String> {
         "Welcome material triangles {ready}/{} emissive={emissive}",
         scene.triangles()
     );
-    if emissive == 0 || ready < scene.triangles() * 99 / 100 {
-        return Err("Missing emissive graph or welcome shader coverage below 99%".into());
+    eprintln!("Welcome blend modes masked={masked} additive={additive}");
+    if masked == 0 || additive == 0 || emissive == 0 || ready != scene.triangles() {
+        return Err("Incomplete welcome material bindings or optical outputs".into());
     }
-    render(&mut game, settings, pose).map_err(|e| format!("Draw welcome: {e}"))?;
+    render(&game, settings, pose).map_err(|e| format!("Draw welcome: {e}"))?;
+    drop(game);
+    let config = ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
+        .map_err(|e| format!("Map config: {e}"))?;
+    for path in [
+        "/Game/Maps/Material/Material_Instances",
+        "/Game/Maps/Blueprint/Blueprint_Communication",
+    ] {
+        let level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
+            .map_err(|e| format!("Load {path}: {e}"))?;
+        let scene = level.geometry.as_ref().ok_or("Missing map geometry")?;
+        let mut missing = std::collections::BTreeMap::new();
+        let mut ready = 0;
+        for mesh in scene.components.iter().flatten() {
+            for section in mesh.sections() {
+                match &section.surface {
+                    Some(Ok(_)) => ready += section.triangles().len(),
+                    Some(Err(e)) => {
+                        *missing.entry(e.as_str()).or_insert(0usize) += section.triangles().len()
+                    }
+                    None => {
+                        *missing.entry("no surface").or_insert(0usize) += section.triangles().len()
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "Map coverage {path} actors={} ready={ready}/{} unresolved={}",
+            level.actors.len(),
+            scene.triangles(),
+            scene.unresolved.len()
+        );
+        for issue in scene.unresolved.iter().take(3) {
+            eprintln!("Map geometry {issue}");
+        }
+        let mut errors: Vec<_> = missing.into_iter().collect();
+        errors.sort_by_key(|row| std::cmp::Reverse(row.1));
+        for (error, count) in errors.iter().take(12) {
+            eprintln!("Map material {count} {error}");
+        }
+        if ready == 0
+            || !scene.unresolved.is_empty()
+            || (path.ends_with("/Material_Instances") && ready != scene.triangles())
+        {
+            return Err(format!(
+                "Incomplete scene bindings on {path}: {ready}/{}",
+                scene.triangles()
+            ));
+        }
+    }
     if !failures.is_empty() {
         return Err(format!(
             "{} maps failed, first: {}",
@@ -174,7 +252,7 @@ pub fn run(project: &Path) -> Result<(), String> {
 
 /// Read back distinct camera views without writing images or modifying project files.
 fn render(
-    world: &mut UWorld,
+    world: &UWorld,
     settings: ue_engine::FPostProcessSettings,
     pose: ue_engine::FLevelViewportInfo,
 ) -> Result<(), String> {
@@ -229,26 +307,6 @@ fn render(
         }
         previous = Some(pixels);
     }
-    let scene = world
-        .geometry
-        .as_ref()
-        .ok_or("Missing geometry for raster pass")?;
-    let mut skipped = 0;
-    for (actor, component) in world.actors.iter_mut().zip(&scene.components) {
-        if actor.visible
-            && component
-                .as_ref()
-                .is_some_and(|mesh| mesh.batches(false).any(|batch| batch.resource().is_none()))
-        {
-            eprintln!(
-                "Welcome excluded {} triangles={}",
-                actor.label,
-                component.as_ref().map_or(0, |m| m.faces().len())
-            );
-            actor.visible = false;
-            skipped += 1;
-        }
-    }
     let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
     view.perspective(pose, 1.);
     view.grid = false;
@@ -274,7 +332,7 @@ fn render(
             .map_err(|e| format!("Opaque {name}: {e}"))?
             .ok_or("Missing GBuffer readback")?;
         eprintln!(
-            "Welcome opaque {name} triangles={} skipped actors={skipped}",
+            "Welcome opaque {name} triangles={}",
             stats.gbuffer_triangles
         );
         if stats.gbuffer_triangles == 0

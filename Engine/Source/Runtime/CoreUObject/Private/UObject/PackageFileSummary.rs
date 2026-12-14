@@ -50,6 +50,11 @@ pub struct FPackageFileSummary {
 }
 
 impl FPackageFileSummary {
+    /// Use the active engine version for tagged structs embedded inside other properties.
+    pub fn property_version(&self) -> i32 {
+        if self.ue5 == 0 { self.ue4 } else { self.ue5 }
+    }
+
     /// Resolve a plugin serialization version without imposing plugin dependencies on CoreUObject.
     pub fn custom_version(&self, id: [u32; 4]) -> Option<i32> {
         self.custom_versions

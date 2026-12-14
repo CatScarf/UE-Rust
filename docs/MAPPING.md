@@ -131,5 +131,11 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Slate/Private/Widgets/Notifications/SPopUpErrorText.cpp` | Matching Rust stem | SPopUpErrorText | Localized Slate inline validation error popups rendered with nine-slice brushes. |
 | `Runtime/CoreUObject/Private/Misc/PackageName.cpp` | Matching Rust stem | FPackageName | Resolves mounted long package names and legacy material identities across engine and project roots. |
 | `Runtime/Slate/Private/Widgets/Views/SExpanderArrow.cpp` | Matching Rust stem | SExpanderArrow | Arranges Scene Outliner tree expander arrows and recursive branch expand/collapse toggles. |
+| `Runtime/D3D12RHI/Private/{D3D12Adapter,D3D12Texture}.cpp` | Matching Rust stems | FD3D12AdapterDesc and FD3D12Texture | Selects high-performance DXGI hardware adapters and manages offscreen D3D12 render targets. |
+| `Developer/ShaderCompilerCommon/Private/ShaderMinifier.cpp` | Matching Rust stem | ShaderMinifier | Preprocesses and strips mounted upstream UE 6 HLSL shaders for DXC compilation. |
+| `Runtime/SlateCore/Public/Rendering/SlateCachedElementData.h` | Matching Rust stem | FSlateCachedElementData | Retains Slate window draw elements across frames and repaints only invalidated regions. |
+| `Runtime/CoreUObject/Private/UObject/{Class,Field,ScriptCore}.cpp` | Matching Rust stems | UFunction, FField and Kismet VM | Loads Blueprint function/field exports and executes decoded Kismet bytecode frames in Rust. |
+| `Runtime/CoreUObject/Public/UObject/Script.h` | Matching Rust stem | EExprToken bytecode decoder | Decodes UE 6 Kismet expressions and validates x64 script jump offsets and call targets. |
+| `Runtime/Engine/Private/Pawn.cpp` | Matching Rust stem | APawn | Receives native movement/look/jump input dispatched from executed Blueprint events. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

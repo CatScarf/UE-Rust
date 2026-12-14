@@ -1933,6 +1933,10 @@ impl SLevelEditor {
             ],
             Self::ACTOR_MENU => &[
                 ("Frame Selected", Action::FrameSelection),
+                ("Hide Selected", Action::HideSelected),
+                ("Show Selected", Action::ShowSelected),
+                ("Show Selected Hierarchy", Action::ShowSelectedHierarchy),
+                ("Show All", Action::ShowAll),
                 ("Duplicate", Action::Duplicate),
                 ("Delete", Action::Remove),
             ],
@@ -1970,6 +1974,24 @@ impl SLevelEditor {
                 }
                 Action::MeshEdges => {
                     FText::localized("UnrealEdViewportToolbar", "ViewMenuMeshEdges", "Mesh edges")
+                }
+                Action::HideSelected => FText::localized(
+                    "UICommands.LevelEditorActions",
+                    "HideSelected",
+                    "Hide Selected",
+                ),
+                Action::ShowSelected => FText::localized(
+                    "UICommands.LevelEditorActions",
+                    "ShowSelected",
+                    "Show Selected",
+                ),
+                Action::ShowSelectedHierarchy => FText::localized(
+                    "UICommands.LevelEditorActions",
+                    "ShowSelectedHierarchy",
+                    "Show Selected Hierarchy",
+                ),
+                Action::ShowAll => {
+                    FText::localized("UICommands.LevelEditorActions", "ShowAll", "Show All")
                 }
                 Action::FrameSelection => FText::localized(
                     "UICommands.EditorViewportCommands",

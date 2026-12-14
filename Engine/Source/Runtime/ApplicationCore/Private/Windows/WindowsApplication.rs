@@ -266,7 +266,7 @@ impl FWindowsApplication {
                 WM_KEYDOWN
                     if shift
                         && !control
-                        && msg.wParam.0 == 0x70
+                        && matches!(msg.wParam.0, 0x70 | 72)
                         && msg.lParam.0 & (1 << 30) == 0 =>
                 {
                     Some(Event::ShiftKey(msg.wParam.0))

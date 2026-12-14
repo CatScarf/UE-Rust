@@ -1566,6 +1566,26 @@ fn sort_outliner() -> Result<(), String> {
     let small = index("Cube2")?;
     let large = index("Cube10")?;
     let child = index("Child")?;
+    e.select_actor(Some(small));
+    e.execute(Action::ToggleSelectedHierarchyVisibility);
+    assert_eq!(e.world.editor_visibility(child), Some(false));
+    assert_eq!(e.world.editor_visibility(large), Some(true));
+    e.execute(Action::ShowSelectedHierarchy);
+    assert_eq!(e.world.editor_visibility(child), Some(true));
+    e.click_viewport(Some(large), true, false);
+    let eye = |i| level_editor::Item::Actor(i);
+    let drag = e.change_eye(eye(small), None);
+    assert_eq!(e.world.editor_visibility(large), Some(false));
+    e.change_eye(eye(child), drag);
+    assert_eq!(e.world.editor_visibility(child), Some(false));
+    e.execute(Action::Undo);
+    assert!(
+        [small, large, child]
+            .into_iter()
+            .all(|i| e.world.editor_visibility(i) == Some(true))
+    );
+    assert!(!e.world.modified);
+    e.select_actor(None);
     let canvas = |e: &SLevelEditor| e.paint(1920, 1080, Point { x: 0, y: 0 });
     let order = |e: &SLevelEditor| -> Result<Vec<usize>, String> {
         let ui = canvas(e);

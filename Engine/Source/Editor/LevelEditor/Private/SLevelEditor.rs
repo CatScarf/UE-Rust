@@ -18,7 +18,7 @@ mod widget;
 pub use viewport_settings::ULevelEditorViewportSettings;
 pub use widget::EWidgetMode;
 
-use scene_outliner::Item;
+pub use scene_outliner::Item;
 use slate::{BACKGROUND, SCanvas};
 use slate_core::{Point, Rect};
 use std::time::{Duration, Instant};
@@ -63,6 +63,11 @@ pub enum Action {
     SelectFolder([u32; 4]),
     Branch(scene_outliner::Item),
     BranchVisibility(scene_outliner::Item),
+    ToggleSelectedHierarchyVisibility,
+    ShowSelectedHierarchy,
+    ShowAll,
+    HideSelected,
+    ShowSelected,
     OutputLog,
     Console,
     ClearCommand,
@@ -1783,6 +1788,51 @@ impl SLevelEditor {
         true
     }
 
+    /// Apply the clicked eye to selected peers and merge subsequent drag targets into the same undo.
+    pub fn change_eye(&mut self, item: Item, drag: Option<bool>) -> Option<bool> {
+        let mut members = match item {
+            Item::Actor(i) => vec![i],
+            _ => self.hierarchy.descendants(item),
+        };
+        let first = *members.first()?;
+        let show = drag.unwrap_or_else(|| {
+            !members
+                .iter()
+                .any(|&i| self.world.editor_visibility(i) == Some(true))
+        });
+        if drag.is_none()
+            && matches!(item, Item::Actor(_))
+            && (self.selected == Some(first) || self.selection.earlier.contains(&first))
+        {
+            members.clone_from(&self.selection.earlier);
+            members.extend(self.selected);
+        }
+        self.transactions
+            .set_editor_visibility(&mut self.world, members, show, drag.is_some());
+        Some(show)
+    }
+
+    /// Resolve the hierarchy toggle from selected roots before expanding attached descendants.
+    fn change_selection_visibility(&mut self, action: Action) {
+        let roots = self.selection.earlier.iter().copied().chain(self.selected);
+        let show = match action {
+            Action::ToggleSelectedHierarchyVisibility => roots
+                .clone()
+                .all(|i| self.world.editor_visibility(i) == Some(false)),
+            Action::HideSelected => false,
+            _ => true,
+        };
+        let members = match action {
+            Action::ShowAll => (0..self.world.actors.len()).collect(),
+            Action::ToggleSelectedHierarchyVisibility | Action::ShowSelectedHierarchy => roots
+                .flat_map(|i| self.hierarchy.descendants(Item::Actor(i)))
+                .collect(),
+            _ => roots.collect(),
+        };
+        self.transactions
+            .set_editor_visibility(&mut self.world, members, show, false);
+    }
+
     /// Resolve commands against the current selection and scene.
     pub fn execute(&mut self, action: Action) {
         self.end_axis();
@@ -1871,16 +1921,13 @@ impl SLevelEditor {
                 self.scroll.reveal = None;
             }
             Action::BranchVisibility(item) => {
-                let members = match item {
-                    Item::Actor(i) => vec![i],
-                    _ => self.hierarchy.descendants(item),
-                };
-                let show = !members
-                    .iter()
-                    .any(|&i| self.world.editor_visibility(i) == Some(true));
-                self.transactions
-                    .set_editor_visibility(&mut self.world, members, show);
+                self.change_eye(item, None);
             }
+            Action::ToggleSelectedHierarchyVisibility
+            | Action::ShowSelectedHierarchy
+            | Action::ShowAll
+            | Action::ShowSelected
+            | Action::HideSelected => self.change_selection_visibility(action),
             Action::Collapse => self.collapsed = !self.collapsed,
             Action::ExpandHierarchy(expanded) => {
                 self.collapsed = !expanded;

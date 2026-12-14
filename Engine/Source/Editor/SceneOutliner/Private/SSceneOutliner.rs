@@ -541,7 +541,12 @@ impl SSceneOutliner<'_> {
             };
             if let Some((shown, action)) = visibility {
                 ui.hit(Rect::new(x, top, gutters[0].max.x, bottom), action);
-                if !compact || !shown || body.contains(ui.pointer) {
+                if !compact
+                    || selected
+                    || !shown
+                    || body.contains(ui.pointer)
+                    || Rect::new(x, top, gutters[0].max.x, bottom).contains(ui.pointer)
+                {
                     Self::eye(ui, center(gutters[0]), mid, shown);
                 }
             }

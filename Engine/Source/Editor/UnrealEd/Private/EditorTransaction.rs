@@ -90,7 +90,13 @@ impl UTransBuffer {
     }
 
     /// Record one reversible editor-only visibility edit across the affected rows.
-    pub fn set_editor_visibility(&mut self, world: &mut UWorld, actors: Vec<usize>, visible: bool) {
+    pub fn set_editor_visibility(
+        &mut self,
+        world: &mut UWorld,
+        actors: Vec<usize>,
+        visible: bool,
+        extend: bool,
+    ) {
         let mut states: std::collections::BTreeMap<_, _> = actors
             .into_iter()
             .filter(|&i| world.editor_visibility(i) == Some(!visible))
@@ -103,7 +109,14 @@ impl UTransBuffer {
         for (&i, state) in &mut states {
             world.exchange_visibility(i, state);
         }
-        self.record(FTransaction::EditorVisibility(states));
+        if extend
+            && self.entries.len() == self.cursor
+            && let Some(FTransaction::EditorVisibility(previous)) = self.entries.last_mut()
+        {
+            previous.append(&mut states);
+        } else {
+            self.record(FTransaction::EditorVisibility(states));
+        }
     }
 
     /// Save the previous slot only if the bookmark actually changes.

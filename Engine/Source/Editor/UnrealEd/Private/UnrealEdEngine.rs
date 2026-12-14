@@ -102,6 +102,7 @@ struct EditorWindow<'w> {
     captured: bool,
     scroll_grab: Option<(Panel, i32)>,
     text_grab: Option<Action>,
+    eye_grab: Option<bool>,
     presented_frames: u64,
     slider: Option<i32>,
     axis: Option<Action>,
@@ -264,6 +265,7 @@ impl<'w> EditorWindow<'w> {
             captured: false,
             scroll_grab: None,
             text_grab: None,
+            eye_grab: None,
             presented_frames: 0,
             slider: None,
             axis: None,
@@ -484,6 +486,7 @@ impl<'w> EditorWindow<'w> {
             self.slider = None;
             self.scroll_grab = None;
             self.text_grab = None;
+            self.eye_grab = None;
             self.dragging = false;
             window
                 .release_capture()
@@ -637,7 +640,8 @@ impl<'w> EditorWindow<'w> {
                     || matches!(
                         action,
                         Some(
-                            Action::Resize(_)
+                            Action::BranchVisibility(_)
+                                | Action::Resize(_)
                                 | Action::ResizeColumn(_)
                                 | Action::Tab(_)
                                 | Action::Orbit
@@ -663,6 +667,9 @@ impl<'w> EditorWindow<'w> {
                     Some(a @ (Action::Resize(_) | Action::ResizeColumn(_) | Action::Tab(_))) => {
                         self.editor
                             .begin_dock(self.canvas.draw.bounds, self.pointer, a)
+                    }
+                    Some(Action::BranchVisibility(item)) => {
+                        self.eye_grab = self.editor.change_eye(item, None);
                     }
                     Some(a @ (Action::Collapse | Action::Branch(_))) => {
                         self.editor
@@ -784,6 +791,7 @@ impl<'w> EditorWindow<'w> {
                 self.slider = None;
                 self.scroll_grab = None;
                 self.text_grab = None;
+                self.eye_grab = None;
                 self.dragging = false;
             }
             Event::PointerLeave => {
@@ -794,6 +802,13 @@ impl<'w> EditorWindow<'w> {
             }
             Event::Pointer(x, y) => {
                 let Point { x, y } = transform.local(Point { x, y });
+                if let Some(visible) = self.eye_grab {
+                    self.pointer = Point { x, y };
+                    if let Some(Action::BranchVisibility(item)) = self.canvas.at(self.pointer) {
+                        self.editor.change_eye(item, Some(visible));
+                    }
+                    return Ok(true);
+                }
                 if let Some(action) = self.text_grab {
                     if x != self.pointer.x {
                         self.editor.place_cursor(&self.canvas, action, x, true);
@@ -917,6 +932,16 @@ impl<'w> EditorWindow<'w> {
             Event::ControlKey(82) if !self.captured && !self.editor.search_key(82) => {
                 self.editor.execute(Action::ToggleRealtime)
             }
+            Event::ControlKey(72) | Event::ShiftKey(72)
+                if !self.captured && !self.editor.search_key(72) =>
+            {
+                self.editor
+                    .execute(if matches!(event, Event::ControlKey(_)) {
+                        Action::ShowAll
+                    } else {
+                        Action::ShowSelectedHierarchy
+                    });
+            }
             Event::ControlKey(_) => {}
             Event::Key(_) | Event::ToggleDrawer if self.axis.is_some() => {}
             Event::ToggleDrawer => {
@@ -960,6 +985,9 @@ impl<'w> EditorWindow<'w> {
                 }));
             }
             Event::Key(90) if !self.captured => self.editor.execute(Action::SnapSurface),
+            Event::Key(72) if !self.captured => self
+                .editor
+                .execute(Action::ToggleSelectedHierarchyVisibility),
             Event::Key(71) if !self.captured => self.editor.execute(Action::GameView),
             Event::Key(70) => self.editor.execute(Action::FrameSelection),
             Event::Key(key @ (107 | 109)) => {
@@ -989,6 +1017,7 @@ impl<'w> EditorWindow<'w> {
                 self.slider = None;
                 self.scroll_grab = None;
                 self.text_grab = None;
+                self.eye_grab = None;
             }
         }
         Ok(true)

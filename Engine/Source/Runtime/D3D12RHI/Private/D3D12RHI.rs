@@ -34,7 +34,6 @@ mod viewport;
 struct FPrimaryViewState {
     rect: [u32; 6],
     probes: bool,
-    scene: Vec<u8>,
 }
 
 pub struct FD3D12DynamicRHI {
@@ -290,8 +289,18 @@ impl FD3D12DynamicRHI {
         out.ok_or_else(|| "Null D3D12 resource".into())
     }
 
-    /// Write only the checked byte range and release the CPU mapping.
-    fn upload(resource: &ID3D12Resource, bytes: &[u8]) -> Result<(), String> {
+    /// Write checked ranges and release the CPU mapping before submission.
+    fn upload(
+        resource: &ID3D12Resource,
+        bytes: &[u8],
+        ranges: &[std::ops::Range<usize>],
+    ) -> Result<(), String> {
+        if ranges
+            .iter()
+            .any(|range| range.is_empty() || range.end > bytes.len())
+        {
+            return Err("Invalid upload range".into());
+        }
         let mut ptr = std::ptr::null_mut();
         #[allow(unsafe_code)]
         // SAFETY: Capacity is checked before copying from a disjoint Rust slice into a fenced upload heap.
@@ -302,7 +311,14 @@ impl FD3D12DynamicRHI {
             resource
                 .Map(0, Some(&D3D12_RANGE::default()), Some(&mut ptr))
                 .map_err(|e| format!("Upload map failed: {e}"))?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
+            for range in ranges {
+                let src = &bytes[range.clone()];
+                std::ptr::copy_nonoverlapping(
+                    src.as_ptr(),
+                    ptr.cast::<u8>().add(range.start),
+                    src.len(),
+                );
+            }
             resource.Unmap(0, None);
         }
         Ok(())

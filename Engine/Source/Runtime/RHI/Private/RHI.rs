@@ -19,6 +19,8 @@ pub struct FRHIFrame<'a> {
 
 #[derive(Debug, Copy, Clone)]
 pub struct FGPUTimings {
+    pub scene_upload_bytes: usize,
+    pub slate_upload_bytes: usize,
     pub upload: std::time::Duration,
     pub gather: std::time::Duration,
     pub filter: std::time::Duration,

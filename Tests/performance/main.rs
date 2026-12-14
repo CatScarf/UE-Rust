@@ -116,6 +116,12 @@ fn main() -> Result<(), String> {
             return Err(format!("Unexpected GPU sample {gpu:?}"));
         }
         if i != 0 {
+            if gpu.slate_upload_bytes != 0
+                || gpu.scene_upload_bytes == 0
+                || gpu.scene_upload_bytes > timings.scene_bytes
+            {
+                return Err(format!("Unexpected camera-only frame {i}: {gpu:?}"));
+            }
             samples[i - 1] = total;
             eprintln!("frame={i} scene={:?} gpu={gpu:?}", timings.scene);
         }

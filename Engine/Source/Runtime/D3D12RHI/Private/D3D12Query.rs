@@ -78,7 +78,10 @@ impl FD3D12QueryHeap {
     }
 
     /// Convert completed direct queue ticks to durations after the frame fence.
-    pub(super) fn timings(&self) -> Result<rhi::FGPUTimings, String> {
+    pub(super) fn timings(
+        &self,
+        [scene_upload_bytes, slate_upload_bytes]: [usize; 2],
+    ) -> Result<rhi::FGPUTimings, String> {
         let mut ptr = std::ptr::null_mut();
         let mut ticks = [0_u64; COUNT as usize];
         #[allow(unsafe_code)]
@@ -97,6 +100,8 @@ impl FD3D12QueryHeap {
             Duration::from_secs_f64((ticks[i + 1] - ticks[i]) as f64 / self.frequency as f64)
         };
         Ok(rhi::FGPUTimings {
+            scene_upload_bytes,
+            slate_upload_bytes,
             upload: elapsed(0),
             gather: elapsed(1),
             filter: elapsed(2),

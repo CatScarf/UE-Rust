@@ -1084,6 +1084,21 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
         .map_err(|e| format!("Draw opaque Slate window: {e}"))?
         .ok_or("Missing Slate capture")?;
     assert_eq!(ui, slate);
+    slate[center] = 120;
+    let patched = renderer
+        .render_timed(&[], &world, (w, h), &slate, true, &mut timings)
+        .map_err(|e| format!("Update one Slate page: {e}"))?
+        .ok_or("Missing incremental Slate capture")?;
+    assert_eq!(patched, slate);
+    let partial = renderer
+        .backend
+        .gpu_timings()
+        .ok_or("Missing incremental upload counters")?;
+    assert_eq!(partial.scene_upload_bytes, 0);
+    assert_eq!(
+        partial.slate_upload_bytes,
+        (slate.len() - (center / 4096) * 4096).min(4096)
+    );
     assert_eq!(timings.scene_bytes, 80);
     let gpu = renderer
         .backend

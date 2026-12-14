@@ -47,16 +47,14 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             self.size = (w, h);
         }
         // Keep the previous target valid only while every compute input is unchanged.
-        let previous = self.previous.take();
-        let reuse = previous.as_ref().is_some_and(|state| {
-            Some(state.rect) == frame.primary_view
+        let unchanged = self
+            .stage_buffer(0, frame.scene)
+            .map_err(|e| format!("Stage scene: {e}"))?;
+        let reuse = self.previous.take().is_some_and(|state| {
+            unchanged
+                && Some(state.rect) == frame.primary_view
                 && state.probes == frame.screen_probes
-                && state.scene == frame.scene
         });
-        if !reuse {
-            self.stage_buffer(0, frame.scene)
-                .map_err(|e| format!("Stage scene: {e}"))?;
-        }
         self.stage_buffer(1, frame.slate)
             .map_err(|e| format!("Stage Slate: {e}"))?;
         if let Some([left, top, width, height, x, y]) = frame.primary_view {
@@ -122,18 +120,13 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 frame.additional_views,
             )
             .map_err(|e| format!("Scene submission failed: {e}"))?;
-        if let Some(rect) = frame.primary_view {
-            let mut scene = previous.map(|state| state.scene).unwrap_or_default();
-            if !reuse {
-                scene.clear();
-                scene.extend_from_slice(frame.scene);
-            }
-            self.previous = Some(FPrimaryViewState {
-                rect,
-                probes: frame.screen_probes,
-                scene,
-            });
+        for buffer in self.uploads.iter_mut().flatten() {
+            buffer.complete();
         }
+        self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
+            rect,
+            probes: frame.screen_probes,
+        });
         Ok(result)
     }
 }
@@ -430,7 +423,13 @@ impl FD3D12DynamicRHI {
         drop(allocator);
         if let Some(q) = &queries {
             let mut times = q
-                .timings()
+                .timings(self.uploads.each_ref().map(|buffer| {
+                    if clear.is_some() {
+                        0
+                    } else {
+                        buffer.as_ref().map_or(0, FD3D12Buffer::transferred)
+                    }
+                }))
                 .map_err(|e| format!("Collect frame timings: {e}"))?;
             if primary.is_none() || reuse {
                 times.primary = std::time::Duration::ZERO;

@@ -137,5 +137,9 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/CoreUObject/Private/UObject/{Class,Field,ScriptCore}.cpp` | Matching Rust stems | UFunction, FField and Kismet VM | Loads Blueprint function/field exports and executes decoded Kismet bytecode frames in Rust. |
 | `Runtime/CoreUObject/Public/UObject/Script.h` | Matching Rust stem | EExprToken bytecode decoder | Decodes UE 6 Kismet expressions and validates x64 script jump offsets and call targets. |
 | `Runtime/Engine/Private/Pawn.cpp` | Matching Rust stem | APawn | Receives native movement/look/jump input dispatched from executed Blueprint events. |
+| `Runtime/CoreUObject/Private/UObject/ScriptClass.cpp` | Matching Rust stem | ScriptClass | Links Blueprint event graph delegates and persistent VM execution frames across inherited classes. |
+| `Plugins/EnhancedInput/Source/EnhancedInput/{Private,Public}/*.cpp` | `Engine/Plugins/EnhancedInput/Source/EnhancedInput/{Private,Public}/*.rs` | Dedicated EnhancedInput plugin crate | Parses native mapping contexts, triggers, modifiers, subsystems and Blueprint delegate bindings. |
+| `Runtime/Engine/Private/{Character,GameModeBase,Components/CharacterMovementComponent}.cpp` | Matching Rust stems under `Engine/Private/` | Gameplay framework | Resolves project GameMode defaults, spawns Characters at PlayerStart and integrates character movement. |
+| `Runtime/Launch/Private/LaunchPlayer.cpp` | Matching Rust stem | LaunchPlayer | Connects live Win32 keyboard/mouse events through EnhancedInput and Blueprint VM to the `UnrealGame` D3D12 viewport. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

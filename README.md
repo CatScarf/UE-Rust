@@ -24,7 +24,7 @@ cargo ubt launch editor
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 4.3% | Native Win32 window, DPI handling, double-click routing, mouse capture, keyboard, UTF-16 input and Unicode clipboard (`WindowsPlatformApplicationMisc`) |
-| | `InputCore` / `EnhancedInput` | 0.0% | Not started |
+| | `InputCore` / `EnhancedInput` | 3.5% | `Engine/Plugins/EnhancedInput` crate: native `InputMappingContext`, `InputModifiers`, `InputTriggers`, `EnhancedPlayerInput`, `EnhancedInputSubsystems` and Blueprint delegate dispatch |
 | RHI & Shader Foundation | `RHI` + `D3D12RHI` | 1.9% | High-performance `D3D12Adapter` selection, `D3D12Texture` offscreen targets, dirty-page `D3D12Buffer` uploads (~2us), `D3D12Query` GPU timestamps and DXGI flip chain |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.4% | DXC virtual includes, `ShaderMinifier`, mounted UE 6 wide resolve VS & ClearPS, material-graph DXC permutations and BLAKE3 cache |
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
@@ -41,12 +41,12 @@ cargo ubt launch editor
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 9.0% | Transactional actor folders with validated inline rename & `SExpanderArrow` recursive toggles, `F2` rename, `SDetailNameArea` pinning, `SSpinBox` math transforms, `STreeView`, `SHeaderRow` and Content Browser sync |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
-| | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
-| | **Blueprint VM / Kismet** | 0.8% | Loads native `UFunction`/`FField` exports, decodes x64 Kismet `EX_*` expressions and executes Blueprint scalar bytecode (`ScriptCore`) in Rust |
+| | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
+| | **Blueprint VM / Kismet** | 2.2% | Loads native `UFunction`/`FField` exports, disassembles & executes persistent Kismet event graphs, `BeginPlay` and latent `AddMappingContext` calls directly from UE 6 `.uasset` packages |
 | | **Verse** | 0.0% | Not started |
-| | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 0.3% | `APawn` native input dispatch wired from Blueprint event invocation (`BP_FirstPersonCharacter`); `ACharacter`, `EnhancedInput`, `GameMode` and PIE in progress |
+| | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 1.5% | `AGameModeBase` project defaults, `APawn`, `ACharacter`, `UCharacterMovementComponent` and `PlayerStart` spawning driving live gameplay movement; PIE pending |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 0.3% | `BodySetup`, `BoxElem`, and `ConvexElem` geometry decoding; dynamics & character movement pending |
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.68%** | 186 engine source files / 38,052 lines across Rust and HLSL, with Blueprint VM execution, RTX 2080 D3D12 ~14.8ms moving views, `SlateCachedElementData`, DXC PBR materials, Lumen probes and Starship Slate UI |
+| **Total** | **UE-Rust Overall** | **~0.75%** | 198 engine source files / 40,590 lines across Rust and HLSL, with live playable Blueprint + `EnhancedInput` + `CharacterMovementComponent` execution in `UnrealGame`, RTX 2080 ~14.8ms D3D12, Lumen probes and Starship Slate UI |

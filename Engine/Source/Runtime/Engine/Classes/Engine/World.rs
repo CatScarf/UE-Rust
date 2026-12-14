@@ -58,6 +58,8 @@ mod actor;
 pub mod actor_editor_utils;
 #[path = "../../Private/Character.rs"]
 pub mod character;
+#[path = "../../Private/GameModeBase.rs"]
+pub mod game_mode_base;
 #[path = "../../Private/Pawn.rs"]
 pub mod pawn;
 pub use actor::AActor;

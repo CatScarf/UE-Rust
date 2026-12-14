@@ -19,6 +19,8 @@ cargo ubt test [--unit|--integration|--visual]\ncargo ubt test --performance [PR
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
+cargo ubt inspect PROJECT.uproject --keys CONTEXT KEY VALUE [KEY VALUE ...]
+cargo ubt inspect PACKAGE --bytecode FUNCTION
 cargo ubt inspect PACKAGE --keys CONTEXT KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PACKAGE --input ACTION EVENT VALUE [ACTION EVENT VALUE ...]
 cargo ubt inspect PACKAGE --invoke FUNCTION [ARGS...]
@@ -99,7 +101,7 @@ impl Mode {
             ]
             | ["inspect", _, "--input" | "--keys", _, _, _, ..]
             | ["inspect", _, "--invoke", _, ..]
-            | ["inspect", _, "--world" | "--text", _]
+            | ["inspect", _, "--world" | "--text" | "--bytecode", _]
             | ["inspect", _]
             | ["inspect", _, "--save-as", _]
             | [

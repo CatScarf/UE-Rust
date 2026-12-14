@@ -37,6 +37,31 @@ impl FExpression<'_> {
         }
     }
 
+    /// Print nested expressions with VM offsets and resolved package references.
+    pub fn disassemble(&self, package: &FPackage) -> Result<String, String> {
+        let mut out = format!("{:04x}:{:02x}", self.offset, self.token);
+        for op in &self.operands {
+            let value = match op {
+                Operand::Expr(expr) => format!(
+                    "({})",
+                    expr.disassemble(package)
+                        .map_err(|e| format!("Operand at {}: {e}", self.offset))?
+                ),
+                Operand::Object(i) => format!(
+                    "{}#{i}",
+                    package.object(*i).map_err(|e| format!("Object {i}: {e}"))?
+                ),
+                Operand::Property(p) => format!("{}@{}", p.path.join("."), p.owner),
+                Operand::Bytes(bytes) => format!("{bytes:02x?}"),
+                Operand::Name(name) => name.clone(),
+                Operand::Target(offset) => format!("->{offset:04x}"),
+            };
+            out.push(' ');
+            out.push_str(&value);
+        }
+        Ok(out)
+    }
+
     /// Resolve direct, virtual and delegate calls against the owning package.
     pub fn call<'p>(&'p self, pkg: &'p FPackage) -> Result<Option<&'p str>, String> {
         match (self.token, self.operands.first()) {

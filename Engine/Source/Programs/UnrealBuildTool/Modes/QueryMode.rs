@@ -64,7 +64,7 @@ fn material(path: &Path) -> crate::Outcome<()> {
 }
 
 /// Inspect linked function signatures and stored script ranges without executing the package.
-fn blueprint(path: &Path) -> crate::Outcome<()> {
+fn blueprint(path: &Path, disassemble: Option<&str>) -> crate::Outcome<()> {
     let bytes = std::fs::read(path).map_err(|e| format!("Read Blueprint: {e}"))?;
     let package = core_uobject::package::FPackage::read(&bytes)
         .map_err(|e| format!("Read Blueprint tables: {e}"))?;
@@ -82,6 +82,18 @@ fn blueprint(path: &Path) -> crate::Outcome<()> {
         let script = f
             .bytecode(&package)
             .map_err(|e| format!("Decode {}: {e}", f.name))?;
+        if let Some(method) = disassemble {
+            if !f.name.eq_ignore_ascii_case(method) {
+                continue;
+            }
+            for stmt in &script.statements {
+                eprintln!(
+                    "{}",
+                    stmt.disassemble(&package)
+                        .map_err(|e| format!("Disassemble {method}: {e}"))?
+                );
+            }
+        }
         let mut calls = std::collections::BTreeSet::new();
         let mut nodes = 0usize;
         for statement in &script.statements {
@@ -121,6 +133,11 @@ fn blueprint(path: &Path) -> crate::Outcome<()> {
             f.event_graph_offset
         );
         functions += 1;
+    }
+    if functions == 0
+        && let Some(method) = disassemble
+    {
+        return Err(format!("No function {method}"));
     }
     eprintln!("Loaded {functions} UFunction exports");
     Ok(())
@@ -229,11 +246,42 @@ fn input_value(action: &str, raw: &str) -> crate::Outcome<[f64; 3]> {
 /// Dispatch serialized delegates from action events or physical key changes.
 fn input(path: &Path, sequence: &[String], mapped: bool) -> crate::Outcome<()> {
     use enhanced_input::{FInputActionInstance, UEnhancedInputActionDelegateBinding};
-    let bytes = std::fs::read(path).map_err(|e| format!("Read input package: {e}"))?;
+    let mut expected = None;
+    let file = if path
+        .extension()
+        .is_some_and(|v| v.eq_ignore_ascii_case("uproject"))
+    {
+        FProjectDescriptor::read(path).map_err(|e| format!("Input project: {e}"))?;
+        let root = path.parent().ok_or("No project directory")?;
+        let content = root.join("Content");
+        let config = ue_core::config::FConfigFile::read(&root.join("Config/DefaultEngine.ini"))
+            .map_err(|e| format!("Project config: {e}"))?;
+        let game = ue_engine::game_mode_base::AGameModeBase::load(&content, &config)
+            .map_err(|e| format!("Project game mode: {e}"))?;
+        eprintln!(
+            "Mode={} controller={} pawn={}",
+            game.class.name, game.player_controller_class.name, game.default_pawn_class.name
+        );
+        let pawn = game
+            .default_pawn_class
+            .file(&content)
+            .map_err(|e| format!("Pawn path: {e}"))?;
+        expected = Some(game.default_pawn_class);
+        pawn
+    } else {
+        path.to_owned()
+    };
+    let bytes =
+        std::fs::read(&file).map_err(|e| format!("Read input package {}: {e}", file.display()))?;
     let package =
         core_uobject::package::FPackage::read(&bytes).map_err(|e| format!("Input tables: {e}"))?;
-    let delegates = UEnhancedInputActionDelegateBinding::load(&bytes, &package)
+    let owner = expected
+        .map(|c| c.index(&package))
+        .transpose()
+        .map_err(|e| format!("Configured pawn: {e}"))?;
+    let mut delegates = UEnhancedInputActionDelegateBinding::load(&bytes, &package)
         .map_err(|e| format!("Load input delegates: {e}"))?;
+    delegates.retain(|d| owner.is_none_or(|id| id == d.owner));
     let [binding] = delegates.as_slice() else {
         return Err(format!(
             "Expected one input class, found {}",
@@ -330,6 +378,10 @@ fn input(path: &Path, sequence: &[String], mapped: bool) -> crate::Outcome<()> {
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
+    if args.get(1).is_some_and(|s| s == "--bytecode") {
+        return blueprint(path, args.get(2).map(String::as_str))
+            .map_err(|e| format!("Bytecode {}: {e}", path.display()));
+    }
     if let Some(mode @ ("--input" | "--keys")) = args.get(1).map(String::as_str) {
         return input(path, &args[2..], mode == "--keys")
             .map_err(|e| format!("Input package {}: {e}", path.display()));
@@ -381,7 +433,7 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
         return Err("Expected a .locres resource".into());
     }
     if args.get(1).is_some_and(|s| s == "--blueprint") {
-        return blueprint(path).map_err(|e| format!("Inspect {}: {e}", path.display()));
+        return blueprint(path, None).map_err(|e| format!("Inspect {}: {e}", path.display()));
     }
     if args.get(1).is_some_and(|s| s == "--material") {
         return material(path).map_err(|e| format!("Inspect material {}: {e}", path.display()));

@@ -1,0 +1,91 @@
+use super::*;
+
+pub(super) struct FHierarchicalZBuffer {
+    pipeline: ID3D12PipelineState,
+    buffer: Option<ID3D12Resource>,
+    bytes: usize,
+}
+
+impl FHierarchicalZBuffer {
+    /// Create a reduction pipeline sharing the deferred texture table.
+    pub(super) fn new(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        code: &[u8],
+    ) -> Result<Self, String> {
+        let pipeline = uav::compute_pso(device, root, code)
+            .map_err(|e| format!("Create HZB compute state: {e}"))?;
+        Ok(Self {
+            pipeline,
+            buffer: None,
+            bytes: 0,
+        })
+    }
+
+    /// Count the packed min/max depth pairs including odd final rows and columns.
+    pub(super) fn storage(mut size: [u32; 2]) -> Result<usize, String> {
+        if size.contains(&0) {
+            return Err(format!("Empty HZB viewport {size:?}"));
+        }
+        let mut bytes = 0usize;
+        for level in 1..=4 {
+            size = size.map(|v| v.div_ceil(2));
+            bytes = (size[0] as usize)
+                .checked_mul(size[1] as usize)
+                .and_then(|n| n.checked_mul(size_of::<[f32; 2]>()))
+                .and_then(|n| bytes.checked_add(n))
+                .ok_or_else(|| format!("HZB storage overflow at level {level}"))?;
+        }
+        Ok(bytes)
+    }
+
+    /// Keep the allocation across smaller viewports.
+    pub(super) fn needs_storage(&self, size: usize) -> bool {
+        self.bytes < size
+    }
+
+    /// Replace the previous allocation after the submission fence.
+    pub(super) fn install(&mut self, buffer: ID3D12Resource, bytes: usize) {
+        self.buffer = Some(buffer);
+        self.bytes = bytes;
+    }
+
+    /// Publish a synchronized depth range atlas to the screen probe trace.
+    pub(super) fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        dimensions: &[u32; 8],
+    ) -> Result<(), String> {
+        let buffer = self.buffer.as_ref().ok_or("Missing HZB allocation")?;
+        let width = dimensions[2];
+        let height = dimensions[3];
+        let bytes =
+            Self::storage([width, height]).map_err(|e| format!("Validate HZB range: {e}"))?;
+        if bytes > self.bytes {
+            return Err(format!("HZB needs {bytes} bytes, allocated {}", self.bytes));
+        }
+        FD3D12DynamicRHI::transition(
+            list,
+            buffer,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The retained buffer covers every dispatched cell and survives until the frame fence.
+        unsafe {
+            let address = buffer.GetGPUVirtualAddress();
+            list.SetPipelineState(&self.pipeline);
+            list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+            list.SetComputeRootUnorderedAccessView(5, address);
+            list.Dispatch(width.div_ceil(16), height.div_ceil(16), 1);
+            FD3D12DynamicRHI::transition(
+                list,
+                buffer,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+            list.SetComputeRootShaderResourceView(6, address);
+        }
+        Ok(())
+    }
+}

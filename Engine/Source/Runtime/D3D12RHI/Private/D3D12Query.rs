@@ -1,7 +1,7 @@
 use super::*;
 use std::time::Duration;
 
-const COUNT: u32 = 7;
+const COUNT: u32 = 8;
 const BYTES: usize = COUNT as usize * size_of::<u64>();
 
 pub(super) struct FD3D12QueryHeap {
@@ -103,11 +103,12 @@ impl FD3D12QueryHeap {
             scene_upload_bytes,
             slate_upload_bytes,
             upload: elapsed(0),
-            gather: elapsed(1),
-            filter: elapsed(2),
-            primary: elapsed(3),
-            composite: elapsed(4),
-            readback: elapsed(5),
+            base_pass: elapsed(1),
+            gather: elapsed(2),
+            filter: elapsed(3),
+            primary: elapsed(4),
+            composite: elapsed(5),
+            readback: elapsed(6),
         })
     }
 }

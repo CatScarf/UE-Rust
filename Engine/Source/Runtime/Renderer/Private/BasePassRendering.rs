@@ -208,8 +208,7 @@ pub(super) fn opaque(
         || view.mesh_edges
         || view.material_preview.is_some()
         || view.preview_program.is_some()
-        || view.selected.is_some()
-        || !view.additional_selected.is_empty()
+        || (!deferred && (view.selected.is_some() || !view.additional_selected.is_empty()))
         || r.width() <= 0
         || r.height() <= 0
         || r.min.x < 0
@@ -271,10 +270,12 @@ pub(super) fn opaque(
                 };
                 if let Some(program) = &resource.program {
                     use ue_engine::material_compiler::EBlendMode;
-                    if matches!(
-                        program.blend,
-                        EBlendMode::Additive | EBlendMode::Translucent
-                    ) {
+                    if !deferred
+                        && matches!(
+                            program.blend,
+                            EBlendMode::Additive | EBlendMode::Translucent
+                        )
+                    {
                         continue;
                     }
                     let Some(shader) = processor
@@ -334,10 +335,45 @@ pub(super) fn opaque(
     for (index, (i, batch, primitive, mut material, tangent_space, visible)) in
         draws.into_iter().enumerate()
     {
+        let selection_depth = if deferred && visible && view.is_selected(i) {
+            let source = if view.surface_override.is_some() {
+                None
+            } else {
+                batch.resource().and_then(|r| r.program.as_ref())
+            };
+            Some(
+                processor
+                    .selection_depth(source)
+                    .map_err(|e| format!("Selection primitive {primitive}: {e}"))?,
+            )
+        } else {
+            None
+        };
+        let translucent_distance = if material
+            .pixel_shader
+            .as_ref()
+            .is_some_and(|s| s.attachment == 4)
+        {
+            let (center, _) = batch.bounds().unwrap_or_else(|| batch.mesh.render_bounds());
+            Some(
+                center
+                    .iter()
+                    .zip(view.origin)
+                    .map(|(v, o)| (v - o) * (v - o))
+                    .sum::<f32>(),
+            )
+        } else {
+            None
+        };
         if let Some(stream) = &cached {
             let (first, count) = stream.ranges[index];
             if count != 0 {
+                if translucent_distance.is_some() {
+                    timings.translucent_triangles += count as usize / 3;
+                }
                 sections.push(rhi::FRHIGBufferSection {
+                    selection_depth,
+                    translucent_distance,
                     visible,
                     first,
                     count,
@@ -421,7 +457,12 @@ pub(super) fn opaque(
             .map_err(|e| format!("Primitive {i} size: {e}"))?;
         ranges.push((first, count));
         if count != 0 {
+            if translucent_distance.is_some() {
+                timings.translucent_triangles += count as usize / 3;
+            }
             sections.push(rhi::FRHIGBufferSection {
+                selection_depth,
+                translucent_distance,
                 first,
                 count,
                 visible,

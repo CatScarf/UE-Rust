@@ -120,6 +120,8 @@ pub struct FRHIMaterialShader {
 }
 
 pub struct FRHIGBufferSection {
+    pub selection_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
+    pub translucent_distance: Option<f32>,
     pub visible: bool,
     pub pixel_shader: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub first: u32,
@@ -165,6 +167,7 @@ pub struct FGPUTimings {
     pub scene_upload_bytes: usize,
     pub slate_upload_bytes: usize,
     pub upload: std::time::Duration,
+    pub base_pass: std::time::Duration,
     pub gather: std::time::Duration,
     pub filter: std::time::Duration,
     pub primary: std::time::Duration,

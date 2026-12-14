@@ -156,7 +156,7 @@ impl FMeshMaterialShader {
         program: &FMaterialProgram,
         attachment: usize,
     ) -> Option<(FMaterialInputs, [Option<Sample>; 2])> {
-        if attachment == 3
+        if attachment >= 3
             || program.blend != ue_engine::material_compiler::EBlendMode::Opaque
             || attachment == 0 && program.normal_output.is_some()
             || attachment == 2 && program.ambient_occlusion.is_some()
@@ -352,6 +352,7 @@ pub(super) struct FMeshPassProcessor {
     smooth: Option<Arc<rhi::FRHIMaterialShader>>,
     materials: std::collections::BTreeMap<(usize, usize), FMaterialEntry>,
     pub(super) deferred_stream: Option<super::base_pass::FDeferredStream>,
+    selection: Option<Arc<rhi::FRHIMaterialShader>>,
     constants: std::collections::BTreeMap<[u32; 6], FMeshMaterialShader>,
 }
 
@@ -424,7 +425,55 @@ impl FMeshPassProcessor {
         program: &Arc<FMaterialProgram>,
         channel: Channel,
     ) -> Result<Option<FMeshMaterialShader>, String> {
-        let attachment = channel.attachment();
+        let attachment = if matches!(channel, Channel::Deferred)
+            && matches!(
+                program.blend,
+                ue_engine::material_compiler::EBlendMode::Additive
+                    | ue_engine::material_compiler::EBlendMode::Translucent
+            ) {
+            4
+        } else {
+            channel.attachment()
+        };
+        self.permutation(program, attachment)
+            .map_err(|e| format!("Material pass {attachment}: {e}"))
+    }
+
+    /// Share a depth-only shader across opaque selections and preserve coverage for cutouts.
+    pub fn selection_depth(
+        &mut self,
+        program: Option<&Arc<FMaterialProgram>>,
+    ) -> Result<Arc<rhi::FRHIMaterialShader>, String> {
+        if let Some(source) = program
+            && source.opacity_output.is_some()
+        {
+            return self
+                .permutation(source, 5)
+                .map_err(|e| format!("Selection material: {e}"))?
+                .and_then(|s| s.pixel_shader)
+                .ok_or_else(|| "Missing selection coverage shader".into());
+        }
+        if let Some(shader) = &self.selection {
+            return Ok(shader.clone());
+        }
+        let program = FMaterialProgram {
+            instructions: vec![[0.; 4]],
+            ..Default::default()
+        };
+        let shader = FMeshMaterialShader::build(&program, 5, &mut self.textures)
+            .map_err(|e| format!("Selection depth shader: {e}"))?
+            .and_then(|s| s.pixel_shader)
+            .ok_or("Missing opaque selection shader")?;
+        self.selection = Some(shader.clone());
+        Ok(shader)
+    }
+
+    /// Cache independent base, selection and translucent permutations of each live graph.
+    fn permutation(
+        &mut self,
+        program: &Arc<FMaterialProgram>,
+        attachment: usize,
+    ) -> Result<Option<FMeshMaterialShader>, String> {
         let key = (Arc::as_ptr(program) as usize, attachment);
         if let Some(entry) = self.materials.get(&key) {
             return Ok(entry.shader.clone());

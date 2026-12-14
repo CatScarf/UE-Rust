@@ -60,8 +60,64 @@ fn scene_with_basis(
     Ok(world)
 }
 
+/// Keep depth-tested and occluded outlines in the deferred pass during selection changes.
+fn selection(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    let mut world = scene().map_err(|e| format!("Selection fixture: {e}"))?;
+    world.partition = Some(Default::default());
+    let mut view = camera.clone();
+    view.mode = ue_engine::EViewModeIndex::Lit;
+    view.post_process.lumen_gi = false;
+    view.grid = false;
+    view.origin = [0., -200., 0.];
+    view.focal = 80.;
+    let mut samples = Vec::new();
+    for selected in [None, Some(0), Some(1), None] {
+        view.selected = selected;
+        let mut stats = renderer::FRenderTimings::default();
+        let image = renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                &world,
+                (64, 64),
+                &[0; 64 * 64 * 4],
+                true,
+                &mut stats,
+            )
+            .map_err(|e| format!("Render selection {selected:?}: {e}"))?
+            .ok_or("Missing outline readback")?;
+        if !stats.deferred || stats.gbuffer_triangles != 2 {
+            return Err(format!(
+                "Selection {selected:?} changed base pass: {:?}",
+                stats.base_pass_fallback
+            ));
+        }
+        let reds = image
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[2])
+            .collect::<Vec<_>>();
+        samples.push(reds);
+    }
+    let peak = |i: usize| samples[i].iter().copied().max().unwrap_or_default();
+    let center = 32 * 64 + 32;
+    if samples[0] != samples[3]
+        || peak(1) <= peak(2)
+        || peak(2) <= peak(0)
+        || samples[1][center] != samples[0][center]
+    {
+        return Err(format!(
+            "Unexpected selection visibility {:?}, center {}",
+            [peak(0), peak(1), peak(2), peak(3)],
+            samples[1][center]
+        ));
+    }
+    Ok(())
+}
+
 /// Verify depth ownership, attachment format conversions and channel selection on the adapter.
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    selection(renderer, camera).map_err(|e| format!("Deferred outline: {e}"))?;
     local_lights::run(renderer, camera).map_err(|e| format!("Local lights: {e}"))?;
     coverage::run(renderer, camera).map_err(|e| format!("Material coverage: {e}"))?;
     static_mesh::run(renderer, camera).map_err(|e| format!("Static mesh sections: {e}"))?;

@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
-    images: [ID3D12Resource; 6],
+    images: [ID3D12Resource; 8],
     _depth: ID3D12Resource,
     rtv: ID3D12DescriptorHeap,
     dsv: ID3D12DescriptorHeap,
@@ -13,13 +13,18 @@ pub(super) struct FSceneTextures {
 
 impl FSceneTextures {
     pub(super) const DEFERRED: [usize; 4] = [4, 1, 2, 5];
-    pub(super) const FORMATS: [DXGI_FORMAT; 6] = [
+    pub(super) const SAMPLED: [usize; 6] = [4, 1, 2, 5, 6, 7];
+    pub(super) const SELECTION: usize = 7;
+    pub(super) const TRANSLUCENCY: usize = 6;
+    pub(super) const FORMATS: [DXGI_FORMAT; 8] = [
         DXGI_FORMAT_R10G10B10A2_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
         DXGI_FORMAT_R32G32B32A32_FLOAT,
         DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R32_FLOAT,
     ];
 
     /// Allow display-encoded targets to be sampled without applying a second gamma conversion.
@@ -91,7 +96,7 @@ impl FSceneTextures {
         };
         let rtv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            6,
+            8,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
@@ -103,12 +108,20 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            8,
+            10,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
-        let [a, b, c, display, normal_id, emissive_depth] =
-            Self::FORMATS.map(|format| Self::image(device, size, format));
+        let [
+            a,
+            b,
+            c,
+            display,
+            normal_id,
+            emissive_depth,
+            translucency,
+            selection,
+        ] = Self::FORMATS.map(|format| Self::image(device, size, format));
         let images = [
             a.map_err(|e| format!("GBuffer A: {e}"))?,
             b.map_err(|e| format!("GBuffer B: {e}"))?,
@@ -116,6 +129,8 @@ impl FSceneTextures {
             display.map_err(|e| format!("Display conversion: {e}"))?,
             normal_id.map_err(|e| format!("Deferred normal and primitive: {e}"))?,
             emissive_depth.map_err(|e| format!("Deferred emission and depth: {e}"))?,
+            translucency.map_err(|e| format!("Deferred translucency: {e}"))?,
+            selection.map_err(|e| format!("Editor selection depth: {e}"))?,
         ];
         #[allow(unsafe_code)]
         // SAFETY: All resources and their typed descriptor slots belong to this device.
@@ -175,7 +190,7 @@ impl FSceneTextures {
                 if index < 4 {
                     device.CreateShaderResourceView(resource, Some(&srv), handle);
                 }
-                if let Some(slot) = Self::DEFERRED.iter().position(|&i| i == index) {
+                if let Some(slot) = Self::SAMPLED.iter().position(|&i| i == index) {
                     handle.ptr = self.srv.GetCPUDescriptorHandleForHeapStart().ptr
                         + (4 + slot) * self.srv_stride as usize;
                     let mut linear = srv;
@@ -246,6 +261,31 @@ impl FSceneTextures {
         }
     }
 
+    /// Reuse the depth allocation after the last pass that reads opaque visibility.
+    pub(super) fn bind_selection(&self, list: &ID3D12GraphicsCommandList) {
+        let target = self.target(Self::SELECTION);
+        #[allow(unsafe_code)]
+        // SAFETY: The opaque depth has already been exported to the scene textures.
+        unsafe {
+            let depth = self.dsv.GetCPUDescriptorHandleForHeapStart();
+            list.OMSetRenderTargets(1, Some(&target), false, Some(&depth));
+            list.ClearRenderTargetView(target, &[0.; 4], None);
+            list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 0., 0, &[]);
+        }
+    }
+
+    /// Preserve opaque depth and accumulate radiance with remaining light transmission in alpha.
+    pub(super) fn bind_translucency(&self, list: &ID3D12GraphicsCommandList) {
+        let target = self.target(Self::TRANSLUCENCY);
+        #[allow(unsafe_code)]
+        // SAFETY: Both views share the BasePass extent and remain alive through command execution.
+        unsafe {
+            let depth = self.dsv.GetCPUDescriptorHandleForHeapStart();
+            list.OMSetRenderTargets(1, Some(&target), false, Some(&depth));
+            list.ClearRenderTargetView(target, &[0., 0., 0., 1.], None);
+        }
+    }
+
     /// Make the attachments shader-readable for one deferred dispatch and restore them afterwards.
     pub(super) fn transition_deferred(&self, list: &ID3D12GraphicsCommandList, read: bool) {
         let mut before = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -253,18 +293,20 @@ impl FSceneTextures {
         if !read {
             std::mem::swap(&mut before, &mut after);
         }
-        for index in Self::DEFERRED {
+        for index in Self::SAMPLED {
             FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
         }
-        if read {
-            #[allow(unsafe_code)]
-            // SAFETY: Slots four through seven hold the retained MRT shader views for root table seven.
-            unsafe {
-                let mut handle = self.srv.GetGPUDescriptorHandleForHeapStart();
-                handle.ptr += 4 * self.srv_stride;
-                list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
-                list.SetComputeRootDescriptorTable(7, handle);
-            }
+    }
+
+    /// Rebind retained shader views after switching compute signatures.
+    pub(super) fn sample_deferred(&self, list: &ID3D12GraphicsCommandList) {
+        #[allow(unsafe_code)]
+        // SAFETY: Slots four through nine hold the retained MRT shader views for root table seven.
+        unsafe {
+            let mut handle = self.srv.GetGPUDescriptorHandleForHeapStart();
+            handle.ptr += 4 * self.srv_stride;
+            list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
+            list.SetComputeRootDescriptorTable(7, handle);
         }
     }
 

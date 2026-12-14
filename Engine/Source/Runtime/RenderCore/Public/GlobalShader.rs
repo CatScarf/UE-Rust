@@ -18,6 +18,22 @@ impl FGlobalShader {
         }
     }
 
+    /// Build a closest and furthest depth hierarchy from the deferred viewport.
+    pub fn hzb() -> Self {
+        Self {
+            entry: "BuildHZBCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Load screen probe origins from the same hardware depth winners as deferred shading.
+    pub fn deferred_probes() -> Self {
+        Self {
+            entry: "TraceScreenProbesCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Enumerate the fullscreen scene pass stages.
     pub fn scene() -> [Self; 5] {
         let source = "/Engine/Private/RayTracing/RayTracingDebug.usf";

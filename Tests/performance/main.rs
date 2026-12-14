@@ -154,7 +154,8 @@ fn main() -> Result<(), String> {
             .backend
             .gpu_timings()
             .ok_or("Missing GPU query results")?;
-        let total = gpu.upload + gpu.gather + gpu.filter + gpu.primary + gpu.composite;
+        let total =
+            gpu.upload + gpu.base_pass + gpu.gather + gpu.filter + gpu.primary + gpu.composite;
         if total.is_zero() || gpu.composite.is_zero() || !gpu.readback.is_zero() {
             return Err(format!("Unexpected GPU sample {gpu:?}"));
         }

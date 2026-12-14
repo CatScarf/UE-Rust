@@ -107,11 +107,27 @@ pub(super) fn run(
         return Err(format!("Additive material wrote depth: {rgb:?}"));
     }
     view.mode = EViewModeIndex::Lit;
-    let (lit, _) =
+    view.post_process.lumen_gi = false;
+    world.partition = Some(Default::default());
+    let rear = world
+        .geometry
+        .as_mut()
+        .and_then(|s| s.components.get_mut(1))
+        .and_then(Option::as_mut)
+        .and_then(|m| m.surface.as_mut())
+        .ok_or("Missing rear material")?
+        .as_mut()
+        .map_err(|e| format!("Invalid rear material: {e}"))?;
+    rear.program = Some(std::sync::Arc::new(FMaterialProgram {
+        instructions: vec![[0., 1., 0., 0.]],
+        emissive_output: Some(0),
+        ..Default::default()
+    }));
+    let (lit, count) =
         center(renderer, &view, &world).map_err(|e| format!("Read additive light: {e}"))?;
     world.actors[0].visible = false;
     let (back, _) = center(renderer, &view, &world).map_err(|e| format!("Read background: {e}"))?;
-    if lit[2] <= back[2] || lit[0].abs_diff(back[0]) > 2 {
+    if count != 1 || back[0] == 0 || lit[2] <= back[2] || lit[0].abs_diff(back[0]) > 2 {
         return Err(format!("Invalid additive blend {back:?} -> {lit:?}"));
     }
     world.actors[0].visible = true;
@@ -121,6 +137,21 @@ pub(super) fn run(
         center(renderer, &view, &world).map_err(|e| format!("Alpha compositing: {e}"))?;
     if mixed[0] >= back[0] || mixed[2] <= back[2] {
         return Err(format!("Invalid transmission {back:?} -> {mixed:?}"));
+    }
+    let scene = world
+        .geometry
+        .as_mut()
+        .ok_or("Missing translucent test geometry")?;
+    let (near, far) = scene.components.split_at_mut(1);
+    let foreground = near[0].as_mut().ok_or("Missing foreground")?;
+    let background = far[0].as_mut().ok_or("Missing background")?;
+    std::mem::swap(&mut foreground.surface, &mut background.surface);
+    let (occluded, count) =
+        center(renderer, &view, &world).map_err(|e| format!("Occluded transmission: {e}"))?;
+    if count != 1 || occluded != back {
+        return Err(format!(
+            "Opaque depth leaked background {occluded:?} vs {back:?}"
+        ));
     }
     Ok(())
 }
@@ -167,6 +198,7 @@ fn emissive_bounce(
     let mut world = super::scene().map_err(|e| format!("Bounce scene: {e}"))?;
     let mut view = camera.clone();
     view.mode = EViewModeIndex::Lit;
+    world.partition = Some(Default::default());
     view.post_process.lumen_gi = true;
     view.origin = [0., -200., 0.];
     let plane = ue_engine::mesh::FMeshDescription {
@@ -214,8 +246,13 @@ fn emissive_bounce(
             emissive_output: Some(1),
             ..Default::default()
         }));
-        let (rgb, _) = center(renderer, &view, &world)
+        let (rgb, triangles) = center(renderer, &view, &world)
             .map_err(|e| format!("Indirect lighting power {power}: {e}"))?;
+        if triangles != 3 {
+            return Err(format!(
+                "Expected three deferred probe triangles, got {triangles}"
+            ));
+        }
         reds.push(rgb[0]);
     }
     if reds[0] != reds[2] || reds[1] <= reds[0] {

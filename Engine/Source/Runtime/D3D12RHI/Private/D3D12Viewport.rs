@@ -167,6 +167,20 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     frame.primary_view
                 ));
             }
+            if frame.screen_probes && deferred {
+                let size = hzb::FHierarchicalZBuffer::storage([width, height])
+                    .map_err(|e| format!("Depth hierarchy extent: {e}"))?;
+                if self.depth_hierarchy.needs_storage(size) {
+                    let storage = self
+                        .allocate_buffer(
+                            size,
+                            D3D12_HEAP_TYPE_DEFAULT,
+                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        )
+                        .map_err(|e| format!("Allocate depth ranges: {e}"))?;
+                    self.depth_hierarchy.install(storage, size);
+                }
+            }
             if frame.screen_probes {
                 let size = x.div_ceil(16) as usize * y.div_ceil(16) as usize * (6 + 2 * 64) * 8;
                 if self
@@ -351,6 +365,17 @@ impl FD3D12DynamicRHI {
                     list.SetPipelineState(&self.primary_pipeline);
                     list.SetComputeRootSignature(&self.root);
                     list.SetComputeRootShaderResourceView(0, scene.device.GetGPUVirtualAddress());
+                    let deferred = if let Some(pass) = self.base_pass.as_ref()
+                        && let Some(textures) = pass.deferred()
+                    {
+                        pass.record_deferred(&list)
+                            .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
+                        textures.transition_deferred(&list, true);
+                        Some(textures)
+                    } else {
+                        None
+                    };
+                    stamp();
                     if screen_probes {
                         let (pair, _) = self.probes.as_ref().ok_or("No allocated probe atlas")?;
                         let atlas = &pair[0];
@@ -360,7 +385,20 @@ impl FD3D12DynamicRHI {
                             D3D12_RESOURCE_STATE_COMMON,
                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                         );
-                        list.SetPipelineState(&self.probe_pipeline);
+                        if let Some(textures) = deferred {
+                            list.SetComputeRootSignature(&self.deferred_root);
+                            list.SetComputeRootShaderResourceView(
+                                0,
+                                scene.device.GetGPUVirtualAddress(),
+                            );
+                            textures.sample_deferred(&list);
+                            self.depth_hierarchy
+                                .record(&list, &dimensions)
+                                .map_err(|e| format!("Build depth hierarchy: {e}"))?;
+                            list.SetPipelineState(&self.deferred_probe_pipeline);
+                        } else {
+                            list.SetPipelineState(&self.probe_pipeline);
+                        }
                         dimensions[6] = 16;
                         list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                         list.SetComputeRootUnorderedAccessView(5, atlas.GetGPUVirtualAddress());
@@ -372,6 +410,11 @@ impl FD3D12DynamicRHI {
                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                         );
                         stamp();
+                        list.SetComputeRootSignature(&self.root);
+                        list.SetComputeRootShaderResourceView(
+                            0,
+                            scene.device.GetGPUVirtualAddress(),
+                        );
                         list.SetPipelineState(&self.filter_pipeline);
                         for pass in 0..3 {
                             let read = &pair[pass % 2];
@@ -411,11 +454,7 @@ impl FD3D12DynamicRHI {
                     }
                     list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                     stamp();
-                    if let Some(pass) = self.base_pass.as_ref()
-                        && let Some(textures) = pass.deferred()
-                    {
-                        pass.record_deferred(&list)
-                            .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
+                    if let Some(textures) = deferred {
                         list.SetPipelineState(&self.deferred_pipeline);
                         list.SetComputeRootSignature(&self.deferred_root);
                         let scene_address = scene.device.GetGPUVirtualAddress();
@@ -432,7 +471,7 @@ impl FD3D12DynamicRHI {
                         };
                         list.SetComputeRootShaderResourceView(6, input);
                         list.SetComputeRootUnorderedAccessView(5, source);
-                        textures.transition_deferred(&list, true);
+                        textures.sample_deferred(&list);
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
                         textures.transition_deferred(&list, false);
                     } else {
@@ -450,6 +489,7 @@ impl FD3D12DynamicRHI {
             }
         }
         if primary.is_none() || reuse {
+            stamp();
             stamp();
             stamp();
         }
@@ -593,6 +633,16 @@ impl FD3D12DynamicRHI {
                     }
                 }))
                 .map_err(|e| format!("Collect frame timings: {e}"))?;
+            if primary.is_none()
+                || reuse
+                || self
+                    .base_pass
+                    .as_ref()
+                    .and_then(base_pass::FBasePass::deferred)
+                    .is_none()
+            {
+                times.base_pass = std::time::Duration::ZERO;
+            }
             if !rasterized && (primary.is_none() || reuse) {
                 times.primary = std::time::Duration::ZERO;
             }

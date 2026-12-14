@@ -27,6 +27,8 @@ mod base_pass;
 mod commands;
 #[path = "D3D12HitProxy.rs"]
 mod hit_proxy;
+#[path = "D3D12HZB.rs"]
+mod hzb;
 #[path = "D3D12MeshPreview.rs"]
 mod mesh_preview;
 #[path = "D3D12TexturePreview.rs"]
@@ -76,6 +78,8 @@ pub struct FD3D12DynamicRHI {
     primary_pipeline: ID3D12PipelineState,
     deferred_root: ID3D12RootSignature,
     deferred_pipeline: ID3D12PipelineState,
+    deferred_probe_pipeline: ID3D12PipelineState,
+    depth_hierarchy: hzb::FHierarchicalZBuffer,
     probe_pipeline: ID3D12PipelineState,
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 2], usize)>,
@@ -179,9 +183,14 @@ impl FD3D12DynamicRHI {
         let primary_pipeline =
             make_compute(&shaders.compute).map_err(|e| format!("Primary scene PSO failed: {e}"))?;
         #[allow(unsafe_code)]
-        // SAFETY: The deferred DXIL container embeds the scene signature extended by four MRT views.
+        // SAFETY: The deferred DXIL container embeds the scene signature extended by the scene texture table.
         let deferred_root = unsafe { device.CreateRootSignature(0, &shaders.deferred) }
             .map_err(|e| format!("Deferred root: {e}"))?;
+        let depth_hierarchy = hzb::FHierarchicalZBuffer::new(&device, &deferred_root, &shaders.hzb)
+            .map_err(|e| format!("Depth hierarchy: {e}"))?;
+        let deferred_probe_pipeline =
+            uav::compute_pso(&device, &deferred_root, &shaders.deferred_probes)
+                .map_err(|e| format!("Deferred probe pipeline: {e}"))?;
         let deferred_pipeline = uav::compute_pso(&device, &deferred_root, &shaders.deferred)
             .map_err(|e| format!("Deferred lighting pipeline: {e}"))?;
         let base_pass = shaders
@@ -255,6 +264,8 @@ impl FD3D12DynamicRHI {
             primary_pipeline,
             deferred_root,
             deferred_pipeline,
+            deferred_probe_pipeline,
+            depth_hierarchy,
             probe_pipeline,
             filter_pipeline,
             probes: None,

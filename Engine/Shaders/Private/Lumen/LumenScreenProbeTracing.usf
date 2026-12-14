@@ -1,0 +1,83 @@
+// Project a world-space direction into a line whose parameter is distance in screen pixels.
+bool ProjectProbeRay(float3 origin,float3 direction,out float3 start,out float3 slope)
+{
+    float3 relative=origin-Scene[0].xyz;
+    float depth=dot(relative,Scene[3].xyz);
+    float rate=dot(direction,Scene[3].xyz);
+    float2 viewXY=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
+    float2 stepXY=float2(dot(direction,Scene[1].xyz),-dot(direction,Scene[2].xyz));
+    float focal=Scene[0].w;
+    float2 center=float2(Scene[1].w,Scene[2].w)-ViewMin;
+    float invDepth=rcp(max(depth,1e-5));
+    start=float3(center+viewXY*(focal*invDepth),invDepth);
+    float2 derivative=(stepXY-viewXY*(rate*invDepth))*focal;
+    float scale=max(abs(derivative.x),abs(derivative.y));
+    slope=float3(derivative,-rate*invDepth)/max(scale,1e-6);
+    return depth>0 && scale>1e-5 && all(start.xy>=0) && all(start.xy<ViewExtent);
+}
+
+// Intersect a perspective-correct ray interval with the next hierarchical cell boundary.
+float NextCell(float2 pixel,float2 slope,uint level)
+{
+    float width=(float)(1u<<level);
+    float2 boundary=(floor(pixel/width)+step(0,slope))*width;
+    float2 distance=abs(boundary-pixel)/max(abs(slope),1e-8);
+    if(abs(slope.x)<1e-8)distance.x=1e9;
+    if(abs(slope.y)<1e-8)distance.y=1e9;
+    return min(distance.x,distance.y);
+}
+
+// Reject screen-space ambiguity at silhouettes, back faces and hidden depth layers.
+bool TraceProbeScreen(float3 origin,float3 direction,out int3 at,out float travel,out float3 normal,out uint primitive)
+{
+    at=0;
+    travel=0;
+    normal=0;
+    primitive=0;
+    float3 start,slope;
+    if(!ProjectProbeRay(origin,direction,start,slope))return false;
+    float walked=1.0;
+    uint level=1;
+    [loop] for(uint stepIndex=0;stepIndex<48;stepIndex++)
+    {
+        float3 cursor=start+walked*slope;
+        if(cursor.z<=0 || any(cursor.xy<0) || any(cursor.xy>=ViewExtent))return false;
+        float advance=NextCell(cursor.xy,slope.xy,level);
+        float next=cursor.z+advance*slope.z;
+        if(next<=0)return false;
+        float2 span=rcp(float2(cursor.z,next));
+        float2 bounds;
+        if(level>0)
+        {
+            bounds=asfloat(SceneInput[HierarchyAddress((uint2)cursor.xy,level)]);
+        }
+        else
+        {
+            at=int3((uint2)cursor.xy,0);
+            bounds=SceneColorDepth.Load(at).ww;
+        }
+        float thickness=bounds.x*max(1.0/1024,1.0/Scene[0].w);
+        if(bounds.y>0 && max(span.x,span.y)>=bounds.x-thickness && min(span.x,span.y)<=bounds.y+thickness)
+        {
+            if(level>0)
+            {
+                level--;
+                continue;
+            }
+            float4 value=GBufferA.Load(at);
+            if(value.w<=0 || value.w>Scene[4].x)return false;
+            normal=normalize(value.xyz*2-1);
+            float2 delta=float2(ViewMin+at.xy)+0.5-float2(Scene[1].w,Scene[2].w);
+            float3 axis=Scene[3].xyz+(Scene[1].xyz*delta.x-Scene[2].xyz*delta.y)/Scene[0].w;
+            if(dot(normal,axis)>0)normal=-normal;
+            if(dot(normal,direction)>=0)return false;
+            travel=dot(Scene[0].xyz-origin+axis*bounds.x,direction);
+            if(travel<=thickness)return false;
+            primitive=(uint)value.w-1;
+            return true;
+        }
+        walked+=advance+0.001;
+        level=min(4u,level+1);
+    }
+    return false;
+}

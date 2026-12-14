@@ -1,0 +1,50 @@
+// Pack four levels with independent ceil-rounded row pitches for non-power-of-two viewports.
+uint HierarchyAddress(uint2 pixel,uint level)
+{
+    uint2 size=(ViewExtent+1)>>1;
+    uint offset=0;
+    [unroll] for(uint i=1;i<4;i++)
+    {
+        if(level>i)
+        {
+            offset+=size.x*size.y;
+            size=(size+1)>>1;
+        }
+    }
+    uint2 cell=pixel>>level;
+    return offset+cell.y*size.x+cell.x;
+}
+
+groupshared float2 DepthRange[256];
+
+// Collect the nearest and furthest linear depth on one synchronized tile.
+float2 ReduceDepth(uint lane,uint stride)
+{
+    float2 a=DepthRange[lane];
+    float2 b=DepthRange[lane+stride];
+    float2 c=DepthRange[lane+stride*16];
+    float2 d=DepthRange[lane+stride*17];
+    return float2(min(min(a.x,b.x),min(c.x,d.x)),max(max(a.y,b.y),max(c.y,d.y)));
+}
+
+// Reduce four depth levels without a global barrier or a per-mip descriptor change.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(16,16,1)]
+void BuildHZBCS(uint3 id:SV_DispatchThreadID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
+{
+    bool valid=all(id.xy<ViewExtent);
+    float depth=valid?SceneColorDepth.Load(int3(id.xy,0)).w:0;
+    DepthRange[lane]=depth>0?depth.xx:float2(1e9,0);
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for(uint level=1;level<=4;level++)
+    {
+        uint mask=(1u<<level)-1;
+        if(((local.x|local.y)&mask)==0)
+        {
+            float2 range=ReduceDepth(lane,1u<<(level-1));
+            DepthRange[lane]=range;
+            if(valid)SceneOutput[HierarchyAddress(id.xy,level)]=asuint(range);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}

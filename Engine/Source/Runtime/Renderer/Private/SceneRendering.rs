@@ -27,6 +27,7 @@ use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 #[derive(Default)]
 pub struct FRenderTimings {
     pub gbuffer_triangles: usize,
+    pub translucent_triangles: usize,
     pub local_lights: usize,
     pub local_light_pairs: usize,
     pub gbuffer_views: usize,
@@ -555,6 +556,7 @@ impl FSceneRenderer {
         let begin = std::time::Instant::now();
         let (width, height) = size;
         timings.gbuffer_triangles = 0;
+        timings.translucent_triangles = 0;
         timings.deferred = false;
         timings.base_pass_fallback = None;
         timings.local_lights = 0;
@@ -621,7 +623,8 @@ impl FSceneRenderer {
             .is_some_and(|pass| matches!(pass.channel, rhi::EGBufferChannel::Deferred));
         timings.deferred = deferred;
         timings.gbuffer_views = usize::from(base_pass.is_some());
-        timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| p.vertices.len() / 3);
+        timings.gbuffer_triangles =
+            base_pass.as_ref().map_or(0, |p| p.vertices.len() / 3) - timings.translucent_triangles;
         self.upload.reset();
         let mut layout = rhi::FRHISceneLayout::default();
         Self::parameters(

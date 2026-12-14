@@ -1,9 +1,13 @@
-#include "RayTracing/RayTracingDebug.usf"
-
+#define DEFERRED_SCREEN_PROBES 1
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=6))"
+Texture2D<float> EditorPrimitivesDepth : register(t8);
+Texture2D<float4> Translucency : register(t7);
 Texture2D<float4> GBufferA : register(t3);
 Texture2D<float4> GBufferB : register(t4);
 Texture2D<float4> GBufferC : register(t5);
 Texture2D<float4> SceneColorDepth : register(t6);
+
+#include "RayTracing/RayTracingDebug.usf"
 
 struct FDeferredSurface
 {
@@ -115,16 +119,16 @@ float3 DeferredScene(uint2 coord,float2 pixel)
     else if(skyRows>0)color=AtmosphereView(header+1,skyRows,ray,true);
     if((uint)Scene[3].w==3)
     {
-        float3 invRay=(step(0.0,ray)*2-1)/max(abs(ray),1e-7);
-        float4 layer=CompositeTranslucency(primary,bins,count,first,Scene[0].xyz,ray,invRay,depth,true);
-        color=color*layer.w+layer.rgb;
+        float4 layer=Translucency.Load(at);
+        color=color*layer.a+layer.rgb;
     }
     if(environment%9!=0)color=HeightFog(color,fog,ray.z,depth);
-    return ApplyEditorGrid(pixel,depth,FilmDisplay(film,color,pixel));
+    float3 display=ApplyEditorGrid(pixel,depth,FilmDisplay(film,color,pixel));
+    return DeferredSelectionOutline(display,coord,pixel,hdr.w);
 }
 
 // Consume hardware GBuffer attachments at the scaled primary extent.
-[RootSignature(SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=4))")]
+[RootSignature(DEFERRED_ROOT)]
 [numthreads(8,8,1)]
 void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
 {

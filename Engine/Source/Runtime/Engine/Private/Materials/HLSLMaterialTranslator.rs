@@ -58,6 +58,12 @@ impl FHLSLMaterialTranslator {
                     live[output] = true;
                 }
             }
+            5 => {}
+            4 => {
+                if let Some(emission) = program.emissive_output {
+                    live[emission] = true;
+                }
+            }
             _ => return Err(format!("Unknown GBuffer attachment {attachment}")),
         }
         if let Some(mask) = program.opacity_output {
@@ -86,7 +92,7 @@ impl FHLSLMaterialTranslator {
             if ![x, y, z].iter().all(|v| v.is_finite()) {
                 return Err(format!("Invalid expression {i}"));
             }
-            let position = if result.tangent_space || attachment == 3 {
+            let position = if result.tangent_space || attachment >= 3 {
                 "SvPositionToResolvedTranslatedWorld(In.SvPosition)"
             } else {
                 "Parameters.Position.xyz"
@@ -162,11 +168,38 @@ impl FHLSLMaterialTranslator {
                 .push_str(&format!("float3 r{i}={expression};\n"));
         }
         let code = &mut result.expressions;
+        if attachment == 4 {
+            let color = program
+                .emissive_output
+                .map_or_else(|| "float3(0,0,0)".to_owned(), |r| format!("r{r}"));
+            let opacity = program
+                .opacity_output
+                .map_or_else(|| "1.0".to_owned(), |r| format!("saturate(r{r}.x)"));
+            let coverage = match program.blend {
+                super::EBlendMode::Additive => "0.0",
+                super::EBlendMode::Translucent => "coverage",
+                _ => return Err("Opaque surface in translucent shader".to_owned()),
+            };
+            code.push_str(&format!(
+                "float coverage={opacity};\nOut.MRT[0]=float4({color}*coverage,{coverage});\n"
+            ));
+            return Ok(Some(result));
+        }
         if let super::EBlendMode::Masked { clip } = program.blend {
             let value = program
                 .opacity_output
                 .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
             code.push_str(&format!("PixelMaterialInputs.OpacityMask={value};\nclip(GetMaterialMaskInputRaw(PixelMaterialInputs)-({clip:?}));\n"));
+        }
+        if attachment == 5 {
+            if matches!(
+                program.blend,
+                super::EBlendMode::Translucent | super::EBlendMode::Additive
+            ) && let Some(r) = program.opacity_output
+            {
+                code.push_str(&format!("if(r{r}.x<=0)discard;\n"));
+            }
+            code.push_str("float editorDepth=dot(SvPositionToResolvedTranslatedWorld(In.SvPosition),ResolvedView.Forward);\nOut.MRT[0]=float4(editorDepth,0,0,0);\n");
         }
         if matches!(attachment, 0 | 3) {
             let normal = program.normal_output.map_or_else(

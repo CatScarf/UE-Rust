@@ -40,6 +40,7 @@ struct FVertexStream {
 struct FSection {
     visible: bool,
     pipeline: Option<FMaterialPipeline>,
+    selection: Option<FMaterialPipeline>,
     first: u32,
     count: u32,
     textures: [Option<std::sync::Arc<shader_resource_view::FD3D12ShaderResourceView>>; 2],
@@ -50,6 +51,7 @@ struct FPassView {
     textures: FSceneTextures,
     stream: std::sync::Arc<FVertexStream>,
     sections: Vec<FSection>,
+    translucent: Vec<(usize, f32)>,
     rect: [u32; 4],
     channel: EGBufferChannel,
     transform: [[f32; 4]; 4],
@@ -314,7 +316,20 @@ impl FBasePass {
         let mut camera = [0.; 24];
         camera[..8].copy_from_slice(&[x, y, z, pass.clock[0], a, b, c, pass.clock[1]]);
         camera[8..].copy_from_slice(pass.sv_position_to_translated_world.as_flattened());
+        let mut translucent: Vec<_> = pass
+            .sections
+            .iter()
+            .enumerate()
+            .filter_map(|(index, section)| {
+                section
+                    .translucent_distance
+                    .filter(|_| section.visible)
+                    .map(|d| (index, d))
+            })
+            .collect();
+        translucent.sort_by(|a, b| b.1.total_cmp(&a.1));
         Ok(FPassView {
+            translucent,
             camera,
             textures,
             stream,
@@ -368,7 +383,17 @@ impl FBasePass {
                     pInputElementDescs: layout.as_ptr(),
                     NumElements: layout.len() as u32,
                 };
-                if code.attachment == 3 {
+                if code.attachment == 5 {
+                    desc.RTVFormats[0] = FSceneTextures::FORMATS[FSceneTextures::SELECTION];
+                } else if code.attachment == 4 {
+                    desc.RTVFormats[0] = FSceneTextures::FORMATS[FSceneTextures::TRANSLUCENCY];
+                    let blend = &mut desc.BlendState.RenderTarget[0];
+                    blend.BlendEnable = TRUE;
+                    blend.SrcBlend = D3D12_BLEND_ONE;
+                    blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+                    blend.SrcBlendAlpha = D3D12_BLEND_ZERO;
+                    blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+                } else if code.attachment == 3 {
                     desc.NumRenderTargets = 4;
                     for (i, index) in FSceneTextures::DEFERRED.into_iter().enumerate() {
                         desc.RTVFormats[i] = FSceneTextures::FORMATS[index];
@@ -378,7 +403,11 @@ impl FBasePass {
                 }
                 desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
                 desc.DepthStencilState.DepthEnable = TRUE;
-                desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+                desc.DepthStencilState.DepthWriteMask = if code.attachment == 4 {
+                    D3D12_DEPTH_WRITE_MASK_ZERO
+                } else {
+                    D3D12_DEPTH_WRITE_MASK_ALL
+                };
                 desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
             },
         )
@@ -414,7 +443,20 @@ impl FBasePass {
                 }
             }
             let pipeline = if let Some(code) = &section.pixel_shader {
-                if code.attachment != pass.channel.attachment() {
+                let expected = match section.translucent_distance {
+                    Some(d)
+                        if d.is_finite()
+                            && d >= 0.
+                            && matches!(pass.channel, EGBufferChannel::Deferred) =>
+                    {
+                        4
+                    }
+                    Some(_) => {
+                        return Err(format!("Invalid translucent section at {}", section.first));
+                    }
+                    None => pass.channel.attachment(),
+                };
+                if code.attachment != expected {
                     return Err("Material permutation requested on another attachment".into());
                 }
                 Some(
@@ -424,8 +466,23 @@ impl FBasePass {
             } else {
                 None
             };
+            let selection = if let Some(code) = &section.selection_depth {
+                if code.attachment != 5 || !matches!(pass.channel, EGBufferChannel::Deferred) {
+                    return Err(format!(
+                        "Invalid selection permutation at {}",
+                        section.first
+                    ));
+                }
+                Some(
+                    self.material_pipeline(rhi, code)
+                        .map_err(|e| format!("Selection section {}: {e}", section.first))?,
+                )
+            } else {
+                None
+            };
             sections.push(FSection {
-                visible: section.visible,
+                selection,
+                visible: section.visible && section.translucent_distance.is_none(),
                 pipeline,
                 first: section.first,
                 count: section.count,
@@ -555,7 +612,44 @@ impl FBasePass {
         view.stream.bind(list);
         view.textures.bind_deferred(list);
         self.draw_sections(list, view, 0, &shared.srv, &self.geometry[0]);
+        view.textures.bind_translucency(list);
+        for &(index, _) in &view.translucent {
+            let section = &view.sections[index];
+            let pso = section
+                .pipeline
+                .as_ref()
+                .ok_or("Missing translucent material PSO")?;
+            Self::draw_material(list, view, section, pso, &shared.srv);
+        }
+        view.textures.bind_selection(list);
+        for section in &view.sections {
+            if let Some(pso) = &section.selection {
+                Self::draw_material(list, view, section, pso, &shared.srv);
+            }
+        }
         Ok(())
+    }
+
+    /// Bind the graph-specific SRVs and draw a range from the shared geometry stream.
+    fn draw_material(
+        list: &ID3D12GraphicsCommandList,
+        view: &FPassView,
+        section: &FSection,
+        pso: &FMaterialPipeline,
+        white: &ID3D12DescriptorHeap,
+    ) {
+        let binding = pso.heap.as_ref().unwrap_or(white);
+        #[allow(unsafe_code)]
+        // SAFETY: The preparation pass validates each section range and retains its material table.
+        unsafe {
+            list.SetGraphicsRootSignature(&pso.root);
+            Self::constants(list, &view.transform, None);
+            list.SetPipelineState(&pso.state);
+            list.SetGraphicsRoot32BitConstants(2, 24, view.camera.as_ptr().cast(), 0);
+            list.SetDescriptorHeaps(&[Some(binding.clone())]);
+            list.SetGraphicsRootDescriptorTable(1, binding.GetGPUDescriptorHandleForHeapStart());
+            list.DrawInstanced(section.count, 1, section.first, 0);
+        }
     }
 
     /// Submit every active pane before the scene composite reads its output.

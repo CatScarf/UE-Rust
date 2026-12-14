@@ -440,12 +440,14 @@ fn render_map(
         .gpu_timings()
         .ok_or("Missing moved camera profile")?;
     eprintln!(
-        "Map coverage {path} deferred={} raster={} moved={} scene={:?} submit={:?} primary={:?}",
+        "Map coverage {path} deferred={} raster={} moved={} scene={:?} submit={:?} base={:?} gather={:?} primary={:?}",
         stats.deferred,
         stats.gbuffer_triangles,
         gpu.scene_upload_bytes,
         stats.scene,
         stats.submission,
+        gpu.base_pass,
+        gpu.gather,
         gpu.primary
     );
     if !stats.deferred
@@ -522,9 +524,10 @@ fn render(
             .map_err(|e| format!("Camera {yaw}: {e}"))?
             .ok_or("No welcome readback")?;
         eprintln!(
-            "Welcome yaw={yaw} deferred={} raster={} local={} interactions={} bytes={} textures={} shared={} evicted={} lights={}",
+            "Welcome yaw={yaw} deferred={} raster={} transparent={} local={} interactions={} bytes={} textures={} shared={} evicted={} lights={}",
             stats.deferred,
             stats.gbuffer_triangles,
+            stats.translucent_triangles,
             stats.local_lights,
             stats.local_light_pairs,
             stats.scene_bytes,
@@ -533,7 +536,16 @@ fn render(
             stats.evicted_mips,
             world.partition.as_ref().map_or(0, |p| p.lights.len())
         );
-        if !stats.deferred || stats.gbuffer_triangles == 0 {
+        if !stats.deferred
+            || stats.gbuffer_triangles == 0
+            || stats.translucent_triangles == 0
+            || stats.gbuffer_triangles + stats.translucent_triangles
+                != world
+                    .geometry
+                    .as_ref()
+                    .ok_or("Missing welcome mesh scene")?
+                    .triangles()
+        {
             return Err(format!(
                 "Welcome yaw {yaw} missing hardware base pass for {:?}: {:?}",
                 view.mode, stats.base_pass_fallback

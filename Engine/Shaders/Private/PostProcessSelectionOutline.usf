@@ -1,6 +1,28 @@
 // Instance offsets fit in 24 bits, leaving the top bit for visibility.
 static const uint HIDDEN_SELECTION = 0x80000000u;
 
+#ifdef DEFERRED_SCREEN_PROBES
+// Compare the nearest selected surface against opaque depth after matching its half precision.
+float3 DeferredSelectionOutline(float3 color,uint2 coord,float2 pixel,float opaqueDepth)
+{
+    float selected=EditorPrimitivesDepth.Load(int3(coord,0));
+    if(selected<=0)return color;
+    uint2 radius=max(1u,(ViewExtent+PrimaryExtent-1)/PrimaryExtent);
+    int2 offsets[4]={int2(radius.x,0),int2(0,radius.y),-int2(radius.x,0),-int2(0,radius.y)};
+    bool edge=false;
+    [unroll] for(uint i=0;i<4;i++)
+    {
+        int2 neighbor=clamp(int2(coord)+offsets[i],0,int2(ViewExtent)-1);
+        edge=edge || EditorPrimitivesDepth.Load(int3(neighbor,0))<=0;
+    }
+    if(!edge)return color;
+    bool hidden=opaqueDepth>0 && f16tof32(f32tof16(selected))>opaqueDepth;
+    uint2 cell=uint2(pixel*0.5);
+    float alpha=hidden?(((cell.x^cell.y)&1u)?0.68:0.2):1;
+    return lerp(color,float3(1,0.55,0.035),alpha);
+}
+#endif
+
 // Query selection coverage at a neighboring sample without evaluating its material.
 bool CoversSelection(uint instance, float2 pixel)
 {

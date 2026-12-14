@@ -417,7 +417,8 @@ impl<'w> EditorWindow<'w> {
             )
             .map_err(|e| format!("Render failed: {e}"))?;
         if let Some(gpu) = self.scene.backend.gpu_timings() {
-            let render_time = gpu.upload + gpu.gather + gpu.filter + gpu.primary + gpu.composite;
+            let render_time =
+                gpu.upload + gpu.base_pass + gpu.gather + gpu.filter + gpu.primary + gpu.composite;
             self.editor
                 .unit_stats
                 .record(start.elapsed(), timings.scene, render_time);

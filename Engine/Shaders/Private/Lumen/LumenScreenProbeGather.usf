@@ -1,3 +1,8 @@
+#ifdef DEFERRED_SCREEN_PROBES
+#include "../HZB.usf"
+#include "LumenScreenProbeTracing.usf"
+#endif
+
 static const uint ProbeHeaderSize=6;
 groupshared float ProbeRoughness;
 groupshared float4 ProbeReflection[64];
@@ -74,7 +79,23 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     float3 p,n;
     float2 uv;
     uint face;
+#ifdef DEFERRED_SCREEN_PROBES
+    int3 texel;
+    uint primitive;
+    float distance;
+    bool screen=TraceProbeScreen(origin,direction,texel,distance,n,primitive);
+    uint hit;
+    if(screen)
+    {
+        hit=begin+5*primitive;
+        p=origin+distance*direction;
+        uv=0;
+        face=0;
+    }
+    else hit=ProbeHit(begin,end,origin,direction,p,n,uv,face);
+#else
     uint hit=ProbeHit(begin,end,origin,direction,p,n,uv,face);
+#endif
     if(hit==0)return 0;
     travel=length(p-origin);
     if(Scene[hit+4].w==0)return 0;
@@ -84,6 +105,17 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     bool mappedNormal=program!=0 && ((uint)Scene[program].w&254)!=0;
     float3 emission=0;
     bool evaluate=program!=0 && (mappedNormal || ((uint)Scene[program].w&0x7f0000)!=0);
+#ifdef DEFERRED_SCREEN_PROBES
+    if(screen)
+    {
+        float4 albedo=GBufferC.Load(texel);
+        base=albedo.xyz*albedo.a;
+        properties=GBufferB.Load(texel).zxy;
+        emission=SceneColorDepth.Load(texel).rgb;
+        evaluate=true;
+    }
+    else
+#endif
     if(evaluate)
     {
         float3 mapped=0;
@@ -148,7 +180,11 @@ float3 ProbeSky(uint header,float3 ray)
 }
 
 // Trace independent diffuse paths before filtering neighboring probe directions.
+#ifdef DEFERRED_SCREEN_PROBES
+[RootSignature(DEFERRED_ROOT)]
+#else
 [RootSignature(SCENE_ROOT)]
+#endif
 [numthreads(8,8,1)]
 void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
 {
@@ -163,6 +199,18 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
         float2 pixel=ViewMin+coord*ViewExtent/PrimaryExtent;
         float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
         float3 ray=normalize(Scene[3].xyz+delta.x*Scene[1].xyz+delta.y*Scene[2].xyz);
+#ifdef DEFERRED_SCREEN_PROBES
+        int3 at=int3(min((uint2)(pixel-ViewMin),ViewExtent-1),0);
+        float4 normalId=GBufferA.Load(at);
+        float depth=SceneColorDepth.Load(at).w;
+        float2 center=ViewMin+at.xy+0.5;
+        float2 offset=float2(center.x-Scene[1].w,Scene[2].w-center.y)/Scene[0].w;
+        float3 axis=Scene[3].xyz+offset.x*Scene[1].xyz+offset.y*Scene[2].xyz;
+        ProbePosition=Scene[0].xyz+depth*axis;
+        ProbeNormal=normalId.w>0?normalize(normalId.xyz*2-1):0;
+        if(dot(axis,ProbeNormal)>0)ProbeNormal=-ProbeNormal;
+        ProbeRoughness=normalId.w>0?GBufferB.Load(at).z:1;
+#else
         float2 uv;
         uint face;
         uint hit=ProbeHit(first,end,Scene[0].xyz,ray,ProbePosition,ProbeNormal,uv,face);
@@ -176,6 +224,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
             ProbeRoughness=properties.x;
             ProbeNormal=MeshMaterialNormal(program,face,Scene[hit+2].z==5,ProbeNormal,mapped);
         }
+#endif
     }
     GroupMemoryBarrierWithGroupSync();
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;

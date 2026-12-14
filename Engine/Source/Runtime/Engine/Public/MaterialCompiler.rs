@@ -22,6 +22,8 @@ pub struct FMaterialProgram {
     pub color: Register,
     pub roughness_output: Option<Register>,
     pub metallic_output: Option<Register>,
+    pub normal_output: Option<Register>,
+    pub world_space_normal: bool,
 }
 
 /// Identify shader code independently of uniform values and texture bindings.
@@ -31,6 +33,7 @@ pub struct FMaterialShader {
     color: usize,
     roughness: Option<Register>,
     metallic: Option<Register>,
+    normal: Option<Register>,
 }
 
 impl FMaterialShader {
@@ -42,7 +45,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if op > 13 || f32::from(op) != row[0] {
+            if op > 14 || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -54,7 +57,7 @@ impl FMaterialShader {
                 inputs[i] = register;
             }
             // Swizzles and texture output pins are structural channel selections.
-            if op == 3 || op == 11 {
+            if matches!(op, 3 | 11 | 14) {
                 let limit = if op == 3 { 2 } else { 4 };
                 for slot in 1..=if op == 3 { 2 } else { 1 } {
                     let channel = row[slot + 1] as usize;
@@ -71,13 +74,14 @@ impl FMaterialShader {
             color: program.color,
             roughness: program.roughness_output,
             metallic: program.metallic_output,
+            normal: program.normal_output,
         })
     }
 
     /// Emit named HLSL expressions so DXC can eliminate unused channels and derivatives.
     pub fn source(&self) -> String {
         let mut code = String::from(
-            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float2 properties)\n{\n    float3x3 zero=0;\n",
+            "float3 CompiledMaterial(uint base,uint textures,float3 position,float3 normal,float3 dx,float3 dy,float3x2 coords,inout float2 properties,inout float3 materialNormal)\n{\n    float3x3 zero=0;\n",
         );
         for (i, &(op, inputs)) in self.expressions.iter().enumerate() {
             let mut args = String::new();
@@ -91,7 +95,7 @@ impl FMaterialShader {
             let row = i + 1;
             let params = match op {
                 3 => format!("float4(0,0,{},{})", inputs[1], inputs[2]),
-                11 => format!("float4(0,0,{},Scene[base+{row}].w)", inputs[1]),
+                11 | 14 => format!("float4(0,0,{},Scene[base+{row}].w)", inputs[1]),
                 _ => format!("Scene[base+{row}]"),
             };
             code.push_str(&format!("    float3x3 r{i}=MaterialExpression({op},{params},textures,position,normal,dx,dy,coords{args});\n"));
@@ -102,6 +106,9 @@ impl FMaterialShader {
                     "    properties.{channel}=saturate(r{register}[0].x);\n"
                 ));
             }
+        }
+        if let Some(r) = self.normal {
+            code.push_str(&format!("    materialNormal=r{r}[0];\n"));
         }
         code.push_str(&format!("    return r{}[0];\n}}\n", self.color));
         code
@@ -114,10 +121,14 @@ impl FMaterialProgram {
         let count = self.instructions.len();
         if count > 64
             || self.color >= count
-            || [self.roughness_output, self.metallic_output]
-                .into_iter()
-                .flatten()
-                .any(|r| r >= count)
+            || [
+                self.roughness_output,
+                self.metallic_output,
+                self.normal_output,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|r| r >= count)
         {
             return None;
         }
@@ -227,6 +238,32 @@ impl<'a> FMaterialCompiler<'a> {
                     let constant = ar
                         .boolean()
                         .map_err(|e| format!("{key} constant flag failed: {e}"))?;
+                    if key == "Normal" && (pin.expression != 0 || constant) {
+                        let asset = package
+                            .exports
+                            .iter()
+                            .find(|e| e.asset)
+                            .ok_or("Missing normal owner")?;
+                        let props = Tag::read(bytes, package, asset)
+                            .map_err(|e| format!("Normal space: {e}"))?;
+                        compiler.program.world_space_normal = props
+                            .iter()
+                            .any(|f| f.name == "bTangentSpaceNormal" && f.flags & 16 == 0);
+                        let normal = if constant {
+                            let xyz = Value::components(&field.data[ar.position..])
+                                .map_err(|e| format!("Normal constant: {e}"))?;
+                            compiler.push(0, xyz)
+                        } else {
+                            compiler.emit(&scope, pin, 0)
+                        }
+                        .map_err(|e| format!("Material normal: {e}"))?;
+                        if compiler.program.world_space_normal
+                            || compiler.program.instructions[normal] != [0., 0., 0., 1.]
+                        {
+                            compiler.program.normal_output = Some(normal);
+                        }
+                        continue;
+                    }
                     if pin.expression != 0
                         || (constant && !Self::neutral(key, &field.data[ar.position..]))
                     {
@@ -307,7 +344,7 @@ impl<'a> FMaterialCompiler<'a> {
     /// Count register operands separately from swizzles, texture IDs and literals.
     fn arity(op: f32) -> usize {
         match op as u8 {
-            3 | 8 | 9 | 11 => 1,
+            3 | 8 | 9 | 11 | 14 => 1,
             4..=7 => 2,
             10 => 3,
             _ => 0,
@@ -319,9 +356,13 @@ impl<'a> FMaterialCompiler<'a> {
         let code = std::mem::take(&mut self.program.instructions);
         let mut live = vec![false; code.len()];
         live[self.program.color] = true;
-        for r in [self.program.roughness_output, self.program.metallic_output]
-            .into_iter()
-            .flatten()
+        for r in [
+            self.program.roughness_output,
+            self.program.metallic_output,
+            self.program.normal_output,
+        ]
+        .into_iter()
+        .flatten()
         {
             live[r] = true;
         }
@@ -348,7 +389,7 @@ impl<'a> FMaterialCompiler<'a> {
             for operand in &mut row[1..1 + arity] {
                 *operand = registers[*operand as usize] as f32;
             }
-            if row[0] == 11. {
+            if row[0] == 11. || row[0] == 14. {
                 let path = paths
                     .get(&(row[3] as usize))
                     .ok_or("Missing material texture binding")?;
@@ -359,6 +400,7 @@ impl<'a> FMaterialCompiler<'a> {
             }
             self.program.instructions.push(row);
         }
+        self.program.normal_output = self.program.normal_output.map(|r| registers[r]);
         self.program.color = registers[self.program.color];
         self.program.roughness_output = self.program.roughness_output.map(|r| registers[r]);
         self.program.metallic_output = self.program.metallic_output.map(|r| registers[r]);
@@ -692,6 +734,15 @@ impl<'a> FMaterialCompiler<'a> {
                     _ => Err("Unsupported input parameter".into()),
                 }
             }
+            "Constant3Vector" => {
+                let [r, g, b, _] = if let Some(tag) = tags.iter().find(|t| t.name == "Constant") {
+                    Value::components(tag.data)
+                        .map_err(|e| format!("Constant3Vector color: {e}"))?
+                } else {
+                    [0.; 4]
+                };
+                self.push(0, [r, g, b])
+            }
             "Constant" => self.push(
                 0,
                 [scalar("R", 0.).map_err(|e| format!("Constant failed: {e}"))?; 3],
@@ -819,7 +870,18 @@ impl<'a> FMaterialCompiler<'a> {
                 };
                 let next = self.textures.len();
                 let id = *self.textures.entry(path.to_owned()).or_insert(next);
-                self.push(11, [uv as f32, output as f32, id as f32])
+                let normal = if let Some(tag) = tags.iter().find(|t| t.name == "SamplerType") {
+                    p.names
+                        .resolve(&mut FArchive::new(tag.data))
+                        .map_err(|e| format!("Texture sampler type: {e}"))?
+                        == "SAMPLERTYPE_Normal"
+                } else {
+                    false
+                };
+                self.push(
+                    if normal { 14 } else { 11 },
+                    [uv as f32, output as f32, id as f32],
+                )
             }
             _ => Err(format!("Unsupported material expression {kind}")),
         }

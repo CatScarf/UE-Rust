@@ -347,7 +347,9 @@ impl FSceneRenderer {
             };
             data.push(
                 [count as f32, outputs as f32, (start + 1 + count) as f32],
-                f32::from(compiled),
+                (u32::from(compiled)
+                    | (program.normal_output.map_or(0, |r| r as u32 + 1) << 1)
+                    | (u32::from(program.world_space_normal) << 8)) as f32,
             );
             for &[a, b, c, d] in program.instructions.iter().chain(&program.textures) {
                 data.push([a, b, c], d);

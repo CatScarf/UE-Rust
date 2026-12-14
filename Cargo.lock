@@ -954,6 +954,7 @@ dependencies = [
  "render-core",
  "renderer",
  "shader-compiler-common",
+ "shader-format-d3d",
  "slate",
  "slate-core",
  "slate-rhi-renderer",

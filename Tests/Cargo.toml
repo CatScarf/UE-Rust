@@ -18,6 +18,7 @@ application-core = { path = "../Engine/Source/Runtime/ApplicationCore", optional
 d3d12-rhi = { path = "../Engine/Source/Runtime/D3D12RHI", optional = true }
 renderer = { path = "../Engine/Source/Runtime/Renderer" }
 render-core = { path = "../Engine/Source/Runtime/RenderCore" }
+shader-format-d3d = { path = "../Engine/Source/Developer/Windows/ShaderFormatD3D" }
 shader-compiler-common = { path = "../Engine/Source/Developer/ShaderCompilerCommon" }
 material-editor = { path = "../Engine/Source/Editor/MaterialEditor" }
 game-project-generation = { path = "../Engine/Source/Editor/GameProjectGeneration" }

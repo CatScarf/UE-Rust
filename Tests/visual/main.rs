@@ -873,7 +873,7 @@ fn rounded() -> Result<(), String> {
 }
 /// Verify every red byte from two distinct upstream floating-point clear values.
 fn external_clear() -> Result<(), String> {
-    let shaders = render_core::shader::FShaderMap::load(&ubt::root())
+    let mut shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Shader load failed: {e}"))?;
     let app = application_core::FWindowsApplication::with_title("UE-Rust | Shader validation")
         .map_err(|e| format!("Test window failed: {e}"))?;
@@ -882,6 +882,32 @@ fn external_clear() -> Result<(), String> {
         .size()
         .map_err(|e| format!("Window dimensions failed: {e}"))?;
     navigation::run(&app).map_err(|e| format!("Native navigation failed: {e}"))?;
+    if let Some(root) = std::env::var_os("UE_ENGINE_DIR").filter(|p| !p.is_empty()) {
+        let content = std::path::PathBuf::from(root).join("Content");
+        let grid = ue_engine::material_input::FMaterialGraph::load(
+            &content.join("EngineMaterials/WorldGridMaterial.uasset"),
+            |name| {
+                ue_core::paths::FPaths::engine_asset(&content, name)
+                    .map_err(|e| format!("Find grid dependency {name}: {e}"))
+            },
+        )
+        .map_err(|e| format!("Read grid asset: {e}"))?
+        .surface
+        .map_err(|e| format!("Compile default material: {e}"))?;
+        let program = grid.program.as_ref().ok_or("No grid material program")?;
+        assert!(program.normal_output.is_some() && program.roughness_output.is_some());
+        assert!(program.instructions.iter().any(|r| r[0] == 14.));
+        let shader = ue_engine::material_compiler::FMaterialShader::translate(program)
+            .map_err(|e| format!("Translate world grid: {e}"))?;
+        shaders.compute = shader_format_d3d::material_shader(&ubt::root(), &shader.source())
+            .map_err(|e| format!("Build world grid permutation: {e}"))?;
+        let backend = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
+            .map_err(|e| format!("Grid pipeline: {e}"))?;
+        compare_grid(backend, w, h, grid, shader)
+            .map_err(|e| format!("World grid rendering: {e}"))?;
+        shaders = render_core::shader::FShaderMap::load(&ubt::root())
+            .map_err(|e| format!("Reload global shaders: {e}"))?;
+    }
     let mut device = d3d12_rhi::FD3D12DynamicRHI::new(&app.window, &shaders)
         .map_err(|e| format!("Clear PSO failed: {e}"))?;
     for red in [37_u8, 193] {
@@ -904,6 +930,82 @@ fn external_clear() -> Result<(), String> {
         eprintln!("ClearPS verified {w}x{h} red={red}");
     }
     staged_scene(device, w, h).map_err(|e| format!("Staged scene buffers: {e}"))
+}
+
+/// Compare the mounted engine grid in both evaluation paths on the same D3D12 device.
+fn compare_grid(
+    device: d3d12_rhi::FD3D12DynamicRHI,
+    w: u32,
+    h: u32,
+    grid: ue_engine::material_input::FMaterialResource,
+    shader: ue_engine::material_compiler::FMaterialShader,
+) -> Result<(), String> {
+    let mut renderer = renderer::FSceneRenderer::new(Box::new(device));
+    let mut world = ue_engine::UWorld::default();
+    use ue_engine::mesh;
+    world.spawn_box("Grid probe", [50., 0., 50.], [202., 1., 202.]);
+    let triangle = mesh::FMeshDescription {
+        positions: vec![[-51., 0., -51.], [151., 0., -51.], [-51., 0., 151.]],
+        triangles: vec![[0, 1, 2]],
+        normals: vec![],
+        materials: vec![],
+        uv0: vec![[[0., 0.], [2., 0.], [0., 2.]]],
+    };
+    let transform = ue_core::transform::FTransform {
+        translation: [0.; 3],
+        rotation: ue_core::transform::FQuat::from_rotator([0.; 3]),
+        scale: [1.; 3],
+    };
+    let mut component = mesh::FStaticMeshInstance::source("Grid".into(), &triangle, transform)
+        .map_err(|e| format!("Build grid UV plane: {e}"))?;
+    component.surface = Some(Ok(grid));
+    world.geometry = Some(mesh::FStaticMeshScene {
+        mode: mesh::EMeshView::Source,
+        components: vec![Some(component)],
+        unresolved: vec![],
+    });
+    let mut view = ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 64, 64), 0., 0., 1.);
+    view.center = [32., 32.];
+    view.focal = 768.;
+    view.grid = false;
+
+    view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
+    let mut slate = vec![255; (w * h * 4) as usize];
+    for line in slate.chunks_exact_mut(w as usize * 4).take(64) {
+        line[..64 * 4].fill(0);
+    }
+    use ue_engine::ESceneTextureId as Channel;
+    for channel in [Channel::BaseColor, Channel::Roughness, Channel::WorldNormal] {
+        view.buffer = channel;
+        renderer = renderer.with_material(None);
+        let read = |r: &mut renderer::FSceneRenderer| {
+            r.render(&view, &world, (w, h), &slate, true)
+                .map_err(|e| format!("Read {channel:?}: {e}"))?
+                .ok_or_else(|| "Missing grid readback".to_owned())
+        };
+        let dynamic = read(&mut renderer).map_err(|e| format!("Dynamic grid: {e}"))?;
+        renderer = renderer.with_material(Some(shader.clone()));
+        let compiled = read(&mut renderer).map_err(|e| format!("Compiled grid: {e}"))?;
+        assert!(
+            dynamic
+                .iter()
+                .zip(&compiled)
+                .all(|(&a, &b)| a.abs_diff(b) <= 1),
+            "Grid mismatch for {channel:?}"
+        );
+        assert!(
+            compiled
+                .chunks_exact(w as usize * 4)
+                .take(64)
+                .any(|row| row[..256]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[..3] != compiled[..3])),
+            "Uniform grid {channel:?}"
+        );
+    }
+    Ok(())
 }
 
 /// Exercise independent shader buffer updates through growth, reuse and shrinkage.
@@ -1199,6 +1301,34 @@ fn staged_scene(device: d3d12_rhi::FD3D12DynamicRHI, w: u32, h: u32) -> Result<(
             .as_mut()
             .ok_or("Missing UV scene")?
             .components[0] = Some(component);
+        for (world_space_normal, expected) in [(false, [128_u8, 128, 255]), (true, [128, 255, 128])]
+        {
+            let mut program = ue_engine::material_compiler::FMaterialProgram {
+                instructions: vec![[12., 1., 1., 0.], [14., 0., 0., 0.]],
+                color: 0,
+                normal_output: Some(1),
+                world_space_normal,
+                ..Default::default()
+            };
+            let texel = if world_space_normal {
+                [0, 255, 128, 255]
+            } else {
+                [0, 128, 255, 255]
+            };
+            program
+                .append_texture(1, 1, &[texel], false)
+                .map_err(|e| format!("Normal map fixture: {e}"))?;
+            view.preview_program = Some(std::sync::Arc::new(program));
+            let frame = renderer
+                .render(&view, &world, (w, h), &slate, true)
+                .map_err(|e| format!("Sample normal map: {e}"))?
+                .ok_or("Missing normal map frame")?;
+            let pixel = &frame[center..center + 3];
+            assert!(
+                pixel.iter().zip(expected).all(|(&x, y)| x.abs_diff(y) <= 2),
+                "Normal map {pixel:?}"
+            );
+        }
         view.buffer = Channel::BaseColor;
         view.preview_program = Some(std::sync::Arc::new(
             ue_engine::material_compiler::FMaterialProgram {

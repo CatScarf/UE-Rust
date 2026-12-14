@@ -6,7 +6,7 @@ groupshared float3 ProbeNormal;
 groupshared float4 ProbeSamples[64];
 
 // Find the nearest opaque surface for either a probe center or a diffuse ray.
-uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 position,out float3 normal,out float2 texcoord)
+uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 position,out float3 normal,out float2 texcoord,out uint face)
 {
     float3 inverse=(step(0.0,direction)*2-1)/max(abs(direction),1e-7);
     float distanceToHit=1e9;
@@ -14,6 +14,7 @@ uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 posi
     normal=0;
     position=0;
     texcoord=0;
+    face=0;
     [loop] for(uint id=begin;id<end;id+=5)
     {
         float3 candidate;
@@ -23,6 +24,7 @@ uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 posi
         if(t>0 && t<distanceToHit)
         {
             hit=id;
+            face=primitiveIndex;
             distanceToHit=t;
             normal=candidate;
             texcoord=uv;
@@ -47,10 +49,21 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
     travel=1e9;
     float3 p,n;
     float2 uv;
-    uint hit=ProbeHit(begin,end,ProbePosition+ProbeNormal*0.025,direction,p,n,uv);
+    uint face;
+    uint hit=ProbeHit(begin,end,ProbePosition+ProbeNormal*0.025,direction,p,n,uv,face);
     if(hit==0)return 0;
     travel=length(p-ProbePosition);
     if(Scene[hit+4].w==0)return 0;
+    uint program=(uint)Scene[hit+4].y;
+    float3 base=Scene[hit+3].rgb;
+    float2 properties=float2(Scene[hit+3].w,Scene[hit+4].x);
+    bool mappedNormal=program!=0 && ((uint)Scene[program].w&254)!=0;
+    if(mappedNormal)
+    {
+        float3 mapped=0;
+        base=MaterialColor(program,p,n,uv,properties,mapped);
+        n=MeshMaterialNormal(program,face,Scene[hit+2].z==5,n,mapped);
+    }
     float3 illumination=0;
     [loop] for(uint k=lights;k<begin;k+=2)
     {
@@ -72,10 +85,11 @@ float3 BounceRadiance(uint lights,uint begin,uint end,float3 direction,out float
         illumination+=gain*Scene[k+1].rgb;
     }
     if(!any(illumination))return 0;
-    uint program=(uint)Scene[hit+4].y;
-    float3 base=Scene[hit+3].rgb;
-    float2 properties=float2(Scene[hit+3].w,Scene[hit+4].x);
-    if(program!=0)base=MaterialColor(program,p,n,uv,properties);
+    if(program!=0 && !mappedNormal)
+    {
+        float3 unused=0;
+        base=MaterialColor(program,p,n,uv,properties,unused);
+    }
     return illumination*saturate(base)*(1-saturate(properties.y))/3.14159265;
 }
 
@@ -126,8 +140,18 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
         float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
         float3 ray=normalize(Scene[3].xyz+delta.x*Scene[1].xyz+delta.y*Scene[2].xyz);
         float2 uv;
-        uint hit=ProbeHit(first,end,Scene[0].xyz,ray,ProbePosition,ProbeNormal,uv);
+        uint face;
+        uint hit=ProbeHit(first,end,Scene[0].xyz,ray,ProbePosition,ProbeNormal,uv,face);
         ProbeRoughness=hit!=0 && Scene[hit+4].w>0 ? saturate(Scene[hit+3].w) : 1;
+        uint program=hit!=0 ? (uint)Scene[hit+4].y : 0;
+        if(program!=0 && (((uint)Scene[program].y&8128)!=0 || ((uint)Scene[program].w&254)!=0))
+        {
+            float2 properties=float2(ProbeRoughness,Scene[hit+4].x);
+            float3 mapped=0;
+            MaterialColor(program,ProbePosition,ProbeNormal,uv,properties,mapped);
+            ProbeRoughness=properties.x;
+            ProbeNormal=MeshMaterialNormal(program,face,Scene[hit+2].z==5,ProbeNormal,mapped);
+        }
     }
     GroupMemoryBarrierWithGroupSync();
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;

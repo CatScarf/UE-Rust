@@ -171,7 +171,7 @@ pub(super) fn opaque(
             continue;
         }
         for batch in shape.batches(view.surface_override.is_some()) {
-            let material = if let Some(inputs) = view.surface_override {
+            let mut material = if let Some(inputs) = view.surface_override {
                 FMeshMaterialShader::uniform(inputs)
             } else {
                 let Some(resource) = batch.resource() else {
@@ -189,6 +189,10 @@ pub(super) fn opaque(
                     FMeshMaterialShader::uniform(resource.inputs)
                 }
             };
+            let tangent_space = material
+                .pixel_shader
+                .as_ref()
+                .is_some_and(|code| code.tangent_space);
             let inputs = material.inputs;
             let start = vertices.len();
             let properties = [
@@ -205,6 +209,14 @@ pub(super) fn opaque(
                 let Some(flat) = geometric_normal(face) else {
                     continue;
                 };
+                let tangent = if tangent_space {
+                    let Some(frame) = shape.tangent_frame(triangle) else {
+                        return Ok(None);
+                    };
+                    Some(frame)
+                } else {
+                    None
+                };
                 let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
                 let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
                 // Varying normals need the material shader's per-pixel normalization after interpolation.
@@ -212,7 +224,13 @@ pub(super) fn opaque(
                     && matches!(channel, Channel::WorldNormal)
                     && (normals[0] != normals[1] || normals[1] != normals[2])
                 {
-                    return Ok(None);
+                    let Some(shader) = processor
+                        .smooth_normals()
+                        .map_err(|e| format!("Primitive {i} normals: {e}"))?
+                    else {
+                        return Ok(None);
+                    };
+                    material.pixel_shader = Some(shader);
                 }
                 for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
                     let Some(coordinates) = material.coordinates(
@@ -227,7 +245,8 @@ pub(super) fn opaque(
                         coordinates,
                         position: std::array::from_fn(|axis| position[axis] - view.origin[axis]),
                         normal,
-                        properties,
+                        // A translated normal pass does not consume uniform surface properties.
+                        properties: tangent.map_or(properties, |basis| basis[corner]),
                         base_color: inputs.base_color,
                     });
                 }

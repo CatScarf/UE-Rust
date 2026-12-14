@@ -19,6 +19,7 @@ fn scene() -> Result<UWorld, String> {
         polygon_groups: vec![1, 0, 1, 0],
         materials: vec!["ImportedRight".into(), "ImportedLeft".into()],
         normals: vec![],
+        tangents: Vec::new(),
         uv0: vec![],
     };
     let pose = FTransform {

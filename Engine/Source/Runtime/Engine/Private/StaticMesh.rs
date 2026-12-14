@@ -12,6 +12,7 @@ use std::{array, collections::BTreeMap, fs, path::PathBuf};
 use ue_core::transform::FTransform;
 
 pub type Triangle = [[f32; 3]; 3];
+pub type FTangentTriangle = [[f32; 4]; 3];
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum EMeshView {
@@ -100,6 +101,8 @@ pub struct FStaticMeshInstance {
     pub size: [f32; 3],
     pub(crate) faces: Vec<Triangle>,
     local_normals: Vec<Triangle>,
+    local_tangents: Vec<FTangentTriangle>,
+    tangents: Vec<FTangentTriangle>,
     normals: Vec<Triangle>,
     reference_pose: Option<(FTransform, Vec<Triangle>)>,
     pub(crate) tree: geometry_core::TMeshAABBTree3,
@@ -174,26 +177,59 @@ impl FStaticMeshInstance {
         data
     }
 
-    /// Remove axis lengths from the local vertex factory basis while retaining reflections.
-    fn world_normals(source: &[Triangle], pose: FTransform) -> Vec<Triangle> {
-        let signs = pose
-            .scale
-            .map(|s| if s.abs() < 1e-8 { 0. } else { s.signum() });
+    /// Expose complete per-corner tangent frames only when all source axes are usable.
+    pub fn tangent_frame(&self, triangle: usize) -> Option<FTangentTriangle> {
+        let frame = *self.tangents.get(triangle)?;
+        let normals = self.normals.get(triangle)?;
+        for ([x, y, z, w], [a, b, c]) in frame.into_iter().zip(*normals) {
+            let cross = [b * z - c * y, c * x - a * z, a * y - b * x];
+            if w.abs() != 1. || cross.iter().map(|v| v * v).sum::<f32>() < 1e-8 {
+                return None;
+            }
+        }
+        Some(frame)
+    }
+
+    /// Apply the instance determinant to handedness when a mirrored axis flips the basis.
+    fn world_tangents(source: &[FTangentTriangle], pose: FTransform) -> Vec<FTangentTriangle> {
+        let signs = Self::axis_signs(pose);
+        let determinant = signs.into_iter().product::<f64>() as f32;
         source
             .iter()
             .map(|face| {
-                face.map(|normal| {
-                    let n = pose
-                        .rotation
-                        .rotate(array::from_fn(|i| f64::from(normal[i]) * signs[i]));
-                    let length = n.iter().map(|v| v * v).sum::<f64>().sqrt();
-                    if length > 1e-12 {
-                        n.map(|v| (v / length) as f32)
-                    } else {
-                        [0.; 3]
-                    }
+                face.map(|[x, y, z, w]| {
+                    let [x, y, z] = Self::world_direction([x, y, z], pose, signs);
+                    [x, y, z, w * determinant]
                 })
             })
+            .collect()
+    }
+
+    /// Keep only non-degenerate signed axes from the instance transform.
+    fn axis_signs(pose: FTransform) -> [f64; 3] {
+        pose.scale
+            .map(|s| if s.abs() < 1e-8 { 0. } else { s.signum() })
+    }
+
+    /// Rotate a signed local direction and guard degenerate vertex data.
+    fn world_direction(direction: [f32; 3], pose: FTransform, signs: [f64; 3]) -> [f32; 3] {
+        let n = pose
+            .rotation
+            .rotate(array::from_fn(|i| f64::from(direction[i]) * signs[i]));
+        let length = n.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if length > 1e-12 {
+            n.map(|v| (v / length) as f32)
+        } else {
+            [0.; 3]
+        }
+    }
+
+    /// Remove axis lengths from the local vertex factory basis while retaining reflections.
+    fn world_normals(source: &[Triangle], pose: FTransform) -> Vec<Triangle> {
+        let signs = Self::axis_signs(pose);
+        source
+            .iter()
+            .map(|face| face.map(|n| Self::world_direction(n, pose, signs)))
             .collect()
     }
 
@@ -247,6 +283,7 @@ impl FStaticMeshInstance {
         self.tree = geometry_core::TMeshAABBTree3::build(&faces);
         self.faces = faces;
         self.normals = Self::world_normals(&self.local_normals, next);
+        self.tangents = Self::world_tangents(&self.local_tangents, next);
         Ok(())
     }
 
@@ -262,6 +299,7 @@ impl FStaticMeshInstance {
                 && mesh.polygon_groups.len() != mesh.triangles.len())
             || (mesh.materials.len() > 1 && mesh.polygon_groups.is_empty())
             || (!mesh.normals.is_empty() && mesh.normals.len() != mesh.triangles.len())
+            || (!mesh.tangents.is_empty() && mesh.tangents.len() != mesh.triangles.len())
             || (!mesh.uv0.is_empty() && mesh.uv0.len() != mesh.triangles.len())
         {
             return Err("Invalid source mesh channel counts".into());
@@ -307,6 +345,8 @@ impl FStaticMeshInstance {
             static_materials: Vec::new(),
             surface: None,
             local_normals: mesh.normals.clone(),
+            local_tangents: mesh.tangents.clone(),
+            tangents: Self::world_tangents(&mesh.tangents, t),
             normals: Self::world_normals(&mesh.normals, t),
             uv0: mesh.uv0.clone(),
             slots: mesh.materials.clone(),
@@ -366,6 +406,8 @@ impl FStaticMeshInstance {
             static_materials: Vec::new(),
             surface: None,
             local_normals: Vec::new(),
+            local_tangents: Vec::new(),
+            tangents: Vec::new(),
             normals: Vec::new(),
             uv0: Vec::new(),
             slots: Vec::new(),

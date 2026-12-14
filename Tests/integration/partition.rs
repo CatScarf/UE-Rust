@@ -1076,6 +1076,7 @@ fn check_slot_picker(editor: &mut SLevelEditor) -> Result<(), String> {
         materials: vec!["Trim".into()],
         polygon_groups: vec![0],
         normals: vec![],
+        tangents: Vec::new(),
         uv0: vec![],
     };
     let mut shape = mesh::FStaticMeshInstance::source("/Game/Local".into(), &description, pose)
@@ -1547,6 +1548,7 @@ fn surface_drag(e: &mut SLevelEditor, dx: i32) -> Result<(), String> {
         positions: vec![[60., 160., 0.], [140., 160., 40.], [100., 240., 20.]],
         triangles: vec![[0, 1, 2]],
         normals: Vec::new(),
+        tangents: Vec::new(),
         uv0: Vec::new(),
         materials: Vec::new(),
         polygon_groups: Vec::new(),

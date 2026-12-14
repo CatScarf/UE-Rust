@@ -255,6 +255,7 @@ impl FMeshMaterialShader {
             code,
             resources,
             attachment,
+            tangent_space: graph.tangent_space,
         }));
         Ok(Some(shader))
     }
@@ -296,10 +297,38 @@ struct FMaterialEntry {
 
 #[derive(Default)]
 pub(super) struct FMeshPassProcessor {
+    #[cfg(windows)]
+    smooth: Option<Arc<rhi::FRHIMaterialShader>>,
     materials: std::collections::BTreeMap<(usize, usize), FMaterialEntry>,
 }
 
 impl FMeshPassProcessor {
+    /// Share one texture-free normal permutation for all smooth static meshes.
+    pub fn smooth_normals(&mut self) -> Result<Option<Arc<rhi::FRHIMaterialShader>>, String> {
+        #[cfg(windows)]
+        {
+            if self.smooth.is_none()
+                && render_core::global::FGlobalShader::external_root().is_some()
+            {
+                let expression =
+                    ue_engine::material_compiler::FHLSLMaterialTranslator::encode_normal(
+                        "DecodeNormal(Parameters.Normal.xyz)",
+                    );
+                let code = shader_format_d3d::gbuffer_shader(&expression, 0)
+                    .map_err(|e| format!("Compile interpolated normals: {e}"))?;
+                self.smooth = Some(Arc::new(rhi::FRHIMaterialShader {
+                    code,
+                    resources: Vec::new(),
+                    attachment: Channel::WorldNormal.attachment(),
+                    tangent_space: false,
+                }));
+            }
+            Ok(self.smooth.clone())
+        }
+        #[cfg(not(windows))]
+        Ok(None)
+    }
+
     /// Release cached mappings when the owning material is unloaded or replaced.
     pub fn begin(&mut self) {
         self.materials

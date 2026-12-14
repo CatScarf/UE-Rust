@@ -106,6 +106,7 @@ pub struct FRHIGBufferTexture {
 }
 
 pub struct FRHIMaterialShader {
+    pub tangent_space: bool,
     pub attachment: usize,
     pub code: Vec<u8>,
     pub resources: Vec<std::sync::Arc<FRHIGBufferTexture>>,

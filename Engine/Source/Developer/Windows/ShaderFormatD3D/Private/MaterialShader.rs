@@ -76,6 +76,14 @@ FMaterialView ResolveView(){return View;}
             .conditional("GetMaterialRoughness", &["FPixelMaterialInputs"])
             .map_err(|e| format!("Roughness: {e}"))?,
     );
+    if expressions.contains("AssembleTangentToWorld(") {
+        accessors
+            .append(
+                &mut source,
+                &[("AssembleTangentToWorld", &["half3", "half4"])],
+            )
+            .map_err(|e| format!("Link tangent basis: {e}"))?;
+    }
     let deferred = read("DeferredShadingCommon").map_err(|e| format!("Deferred functions: {e}"))?;
     FShaderDefinitions::parse(&deferred)
         .map_err(|e| format!("Parse normal helpers: {e}"))?

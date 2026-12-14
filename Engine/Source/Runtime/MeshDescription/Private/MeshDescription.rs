@@ -62,6 +62,7 @@ pub struct FMeshDescription {
     pub positions: Vec<[f32; 3]>,
     pub triangles: Vec<[usize; 3]>,
     pub normals: Vec<[[f32; 3]; 3]>,
+    pub tangents: Vec<[[f32; 4]; 3]>,
     pub uv0: Vec<[[f32; 2]; 3]>,
     pub materials: Vec<String>,
     pub polygon_groups: Vec<usize>,
@@ -106,6 +107,16 @@ impl FMeshDescription {
             .field("VertexIndex")
             .map_err(|e| format!("Vertex references failed: {e}"))?;
         let normal = instances.attrs.get("Normal").filter(|a| a.first.is_some());
+        let tangent = instances
+            .attrs
+            .get("Tangent")
+            .filter(|a| a.first.is_some())
+            .zip(
+                instances
+                    .attrs
+                    .get("BinormalSign")
+                    .filter(|a| a.first.is_some()),
+            );
         let uv = instances
             .attrs
             .get("TextureCoordinate")
@@ -131,6 +142,7 @@ impl FMeshDescription {
         }
         let mut triangles = Vec::new();
         let mut normals = Vec::new();
+        let mut tangents = Vec::new();
         let mut uv0 = Vec::new();
         for i in 0..faces.count {
             let row = corners
@@ -138,6 +150,7 @@ impl FMeshDescription {
                 .map_err(|e| format!("Triangle {i} failed: {e}"))?;
             let mut indices = [0; 3];
             let mut directions = [[0.; 3]; 3];
+            let mut basis = [[0.; 4]; 3];
             let mut tex = [[0.; 2]; 3];
             for (j, word) in row.as_chunks::<4>().0.iter().enumerate() {
                 let index = u32::from_le_bytes(*word) as usize;
@@ -152,6 +165,15 @@ impl FMeshDescription {
                     directions[j] = channel
                         .vector::<3>(1, index)
                         .map_err(|e| format!("Vertex instance normal {index}: {e}"))?;
+                }
+                if let Some((axis, sign)) = tangent {
+                    let [x, y, z] = axis
+                        .vector::<3>(1, index)
+                        .map_err(|e| format!("Vertex instance tangent {index}: {e}"))?;
+                    let [w] = sign
+                        .vector::<1>(3, index)
+                        .map_err(|e| format!("Vertex instance binormal sign {index}: {e}"))?;
+                    basis[j] = [x, y, z, w];
                 }
                 if let Some(channel) = uv {
                     tex[j] = channel
@@ -170,6 +192,9 @@ impl FMeshDescription {
             }
             polygon_groups.push(index);
             triangles.push(indices);
+            if tangent.is_some() {
+                tangents.push(basis);
+            }
             if normal.is_some() {
                 normals.push(directions);
             }
@@ -195,6 +220,7 @@ impl FMeshDescription {
             positions,
             triangles,
             normals,
+            tangents,
             uv0,
             materials,
         })

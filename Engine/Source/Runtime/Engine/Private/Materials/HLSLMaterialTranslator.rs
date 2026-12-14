@@ -4,9 +4,15 @@ pub struct FHLSLMaterialTranslator {
     pub expressions: String,
     pub textures: Vec<usize>,
     pub uses_uv: bool,
+    pub tangent_space: bool,
 }
 
 impl FHLSLMaterialTranslator {
+    /// Encode the normalized interpolated result in the deferred normal attachment.
+    pub fn encode_normal(normal: &str) -> String {
+        format!("Out.MRT[0]=float4(EncodeNormal(normalize({normal})),0);\n")
+    }
+
     /// Walk backwards from the requested attachment, ignoring expressions used only by other passes.
     pub fn gbuffer(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
         let shader = FMaterialShader::translate(program)
@@ -20,9 +26,6 @@ impl FHLSLMaterialTranslator {
         match attachment {
             0 => {
                 if let Some(normal) = program.normal_output {
-                    if !program.world_space_normal {
-                        return Ok(None);
-                    }
                     live[normal] = true;
                 }
             }
@@ -47,6 +50,9 @@ impl FHLSLMaterialTranslator {
             expressions: String::new(),
             textures: Vec::new(),
             uses_uv: false,
+            tangent_space: attachment == 0
+                && program.normal_output.is_some()
+                && !program.world_space_normal,
         };
         for (i, &(op, [a, b, t])) in shader.expressions.iter().enumerate() {
             if !live[i] {
@@ -55,6 +61,10 @@ impl FHLSLMaterialTranslator {
             let [_, x, y, z] = program.instructions[i];
             if ![x, y, z].iter().all(|v| v.is_finite()) {
                 return Err(format!("Invalid expression {i}"));
+            }
+            // Tangent frames and translated positions share the second interpolator.
+            if result.tangent_space && matches!(op, 1 | 13) {
+                return Ok(None);
             }
             let expression = match op {
                 0 => format!("float3({x:?},{y:?},{z:?})"),
@@ -106,7 +116,10 @@ impl FHLSLMaterialTranslator {
         match attachment{
             0=>{
                 let normal=program.normal_output.map_or_else(||"DecodeNormal(Parameters.Normal.xyz)".to_owned(),|r|format!("r{r}"));
-                code.push_str(&format!("Out.MRT[0]=float4(EncodeNormal(normalize({normal})),0);\n"));
+                let normal=if result.tangent_space{
+                    format!("mul({normal}, AssembleTangentToWorld(Parameters.Position.xyz, float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)))")
+                }else{normal};
+                code.push_str(&Self::encode_normal(&normal));
             }
             1=>{
                 for (field,index,value) in outputs{

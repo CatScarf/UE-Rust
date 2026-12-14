@@ -129,3 +129,121 @@ pub(super) fn run(
     );
     Ok(())
 }
+
+/// Require per-pixel normalization at a point where three distinct corner normals interpolate.
+pub(super) fn smooth(
+    renderer: &mut renderer::FSceneRenderer,
+    camera: &FSceneView,
+) -> Result<(), String> {
+    let world = super::scene_with_basis(
+        None,
+        Some([[-0.8, -0.6, 0.], [0.8, -0.6, 0.], [0., -1., 0.]]),
+    )
+    .map_err(|e| format!("Smooth triangle: {e}"))?;
+    let mut view = camera.clone();
+    view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
+    view.buffer = Channel::WorldNormal;
+    view.center = [32.5, 32.5];
+    let mut stats = renderer::FRenderTimings::default();
+    let pixels = renderer
+        .render_timed(
+            &[view],
+            &world,
+            (64, 64),
+            &[0; 64 * 64 * 4],
+            true,
+            &mut stats,
+        )
+        .map_err(|e| format!("Draw smooth normals: {e}"))?
+        .ok_or("Missing smooth readback")?;
+    let i = 4 * (32 * 64 + 32);
+    let rgb = [pixels[i + 2], pixels[i + 1], pixels[i]];
+    if stats.gbuffer_triangles != 2
+        || rgb
+            .iter()
+            .zip([128, 0, 128])
+            .any(|(x, y)| x.abs_diff(y) > 1)
+    {
+        return Err(format!(
+            "Interpolated center: {rgb:?}, triangles {}",
+            stats.gbuffer_triangles
+        ));
+    }
+    Ok(())
+}
+
+/// Compare the native tangent transform against mirrored and reversed UV bases.
+pub(super) fn tangent(
+    renderer: &mut renderer::FSceneRenderer,
+    camera: &FSceneView,
+) -> Result<(), String> {
+    use ue_core::transform::{FQuat, FTransform};
+    let mut view = camera.clone();
+    view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
+    view.buffer = Channel::WorldNormal;
+    let mut program = FMaterialProgram::default();
+    let texture = program
+        .append_texture(1, 1, &[[128, 255, 128, 255]], false)
+        .map_err(|e| format!("Import normal map: {e}"))?;
+    program.instructions = vec![[12., 1., 1., 0.], [14., 0., 0., texture as f32]];
+    program.normal_output = Some(1);
+    program.world_space_normal = false;
+    let program = std::sync::Arc::new(program);
+    for (sign, mirror, blue) in [(1., 1., 255u8), (-1., 1., 0), (1., -1., 255)] {
+        let mut world = super::scene_with_basis(Some([1., 0., 0., sign]), Some([[0., -1., 0.]; 3]))
+            .map_err(|e| format!("Create triangle basis: {e}"))?;
+        let mesh = world
+            .geometry
+            .as_mut()
+            .and_then(|s| s.components.first_mut())
+            .and_then(Option::as_mut)
+            .ok_or("Missing tangent mesh")?;
+        let pose = FTransform {
+            rotation: FQuat::from_rotator([0.; 3]),
+            translation: [0.; 3],
+            scale: [1.; 3],
+        };
+        mesh.transform(
+            pose,
+            FTransform {
+                scale: [mirror, 1., 1.],
+                ..pose
+            },
+        )
+        .map_err(|e| format!("Reflect tangent axes: {e}"))?;
+        let basis = mesh.tangent_frame(0).ok_or("Lost transformed basis")?;
+        assert_eq!(basis[0][3], sign * mirror as f32);
+        mesh.surface
+            .as_mut()
+            .ok_or("Missing surface")?
+            .as_mut()
+            .map_err(|e| format!("Read surface: {e}"))?
+            .program = Some(program.clone());
+        let mut stats = renderer::FRenderTimings::default();
+        let pixels = renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                &world,
+                (64, 64),
+                &[0; 64 * 64 * 4],
+                true,
+                &mut stats,
+            )
+            .map_err(|e| format!("Draw tangent frame: {e}"))?
+            .ok_or("Missing tangent readback")?;
+        let i = 4 * (32 * 64 + 32);
+        let rgb = [pixels[i + 2], pixels[i + 1], pixels[i]];
+        if stats.gbuffer_triangles != 2
+            || rgb
+                .iter()
+                .zip([128, 128, blue])
+                .any(|(x, y)| x.abs_diff(y) > 2)
+        {
+            return Err(format!(
+                "Tangent sign={sign} mirror={mirror}: {rgb:?}, triangles {}",
+                stats.gbuffer_triangles
+            ));
+        }
+    }
+    Ok(())
+}

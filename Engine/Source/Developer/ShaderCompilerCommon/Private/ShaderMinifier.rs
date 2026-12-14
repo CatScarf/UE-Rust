@@ -257,6 +257,8 @@ impl<'a> FShaderDefinitions<'a> {
                         | "half"
                         | "half2"
                         | "half3"
+                        | "half3x3"
+                        | "float3x3"
                         | "half4"
                         | "MaterialFloat4"
                 )

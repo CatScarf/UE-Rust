@@ -285,7 +285,7 @@ impl FBasePass {
         layout[1].AlignedByteOffset = 0;
         layout[2].AlignedByteOffset = 72;
         layout[3].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-        layout[3].AlignedByteOffset = 0;
+        layout[3].AlignedByteOffset = if code.tangent_space { 32 } else { 0 };
         layout[4].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         layout[4].AlignedByteOffset = 16;
         let heap = self

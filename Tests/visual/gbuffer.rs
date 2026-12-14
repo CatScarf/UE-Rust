@@ -8,6 +8,14 @@ use ue_engine::{ESceneTextureId as Channel, FSceneView, UWorld, material_input, 
 
 /// Place two constant-material triangles at distinct distances from the editor camera.
 fn scene() -> Result<UWorld, String> {
+    scene_with_basis(None, None)
+}
+
+/// Supply explicit imported tangent axes for normal-map readback.
+fn scene_with_basis(
+    basis: Option<[f32; 4]>,
+    normals: Option<mesh::Triangle>,
+) -> Result<UWorld, String> {
     let mut world = UWorld::default();
     let mut components = Vec::new();
     for (name, y, color) in [("Near", 0., [0.25, 0.5, 1.]), ("Far", 100., [1., 0., 0.])] {
@@ -15,7 +23,8 @@ fn scene() -> Result<UWorld, String> {
         let description = mesh::FMeshDescription {
             positions: vec![[-60., y, -60.], [60., y, -60.], [0., y, 60.]],
             triangles: vec![[0, 1, 2]],
-            normals: vec![],
+            normals: normals.into_iter().collect(),
+            tangents: basis.map(|t| vec![[t; 3]]).unwrap_or_default(),
             materials: vec![],
             polygon_groups: vec![],
             uv0: vec![[[0.125, 0.25]; 3]],
@@ -51,6 +60,8 @@ fn scene() -> Result<UWorld, String> {
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
     static_mesh::run(renderer, camera).map_err(|e| format!("Static mesh sections: {e}"))?;
     material_shader::run(renderer, camera).map_err(|e| format!("Generated materials: {e}"))?;
+    material_shader::smooth(renderer, camera).map_err(|e| format!("Smooth normals: {e}"))?;
+    material_shader::tangent(renderer, camera).map_err(|e| format!("Tangent normals: {e}"))?;
     let mut world = scene().map_err(|e| format!("GBuffer test world: {e}"))?;
     family::run(renderer, &world, camera).map_err(|e| format!("View family: {e}"))?;
     let mut view = camera.clone();

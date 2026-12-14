@@ -43,15 +43,17 @@ impl SDetailNameArea {
             right: 3,
             ..Default::default()
         };
-        let brush = slate_core::app_style::FAppStyle::actor_icon(kind);
+        let key = slate_core::app_style::FAppStyle::actor_icon_key(kind);
+        let brush = slate_core::app_style::FAppStyle::brush(key);
         let extent = brush.as_ref().map_or(0, |b| b.size);
         let mut class_icon = Slot::auto(extent, extent);
         class_icon.vertical = Align::Center;
         let cells = SHorizontalBox::on_arrange_children(area, &[class_icon, label, button]);
         if let Some(brush) = brush {
+            let tint = ui.icon_highlight(cells[0], slate::Icon::Class(key), FG);
             ui.draw.elements.push((
                 ui.draw.clip,
-                slate_core::FSlateDrawElement::Brush(cells[0], brush, FG),
+                slate_core::FSlateDrawElement::Brush(cells[0], brush, tint),
             ));
         }
         let font = FSlateFontInfo {

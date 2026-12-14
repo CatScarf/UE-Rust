@@ -229,7 +229,12 @@ impl FActorHierarchy {
                             .partition
                             .as_ref()
                             .map_or("Box", |p| p.actors[i].class.as_str());
-                        format!("{} {kind}", world.actors[i].label).to_lowercase()
+                        format!(
+                            "{} {kind} {}",
+                            world.actors[i].label,
+                            slate_core::FText::class_name(kind)
+                        )
+                        .to_lowercase()
                     }
                 }
                 Item::Folder(guid) => {

@@ -22,9 +22,24 @@ impl FTextLocalizationManager {
         if let Some(engine) = std::env::var_os("UE_ENGINE_DIR").filter(|s| !s.is_empty()) {
             let root = Path::new(&engine).join("Content/Localization");
             if editor {
-                manager
-                    .load(&root, "Editor")
-                    .map_err(|e| format!("Editor localization failed: {e}"))?;
+                let config = Path::new(&engine).join("Config");
+                let mut properties = true;
+                for layer in ["BaseEngine.ini", "BaseEditorSettings.ini"] {
+                    let settings = crate::config::FConfigFile::optional(&config.join(layer))
+                        .map_err(|e| format!("Load localization settings from {layer}: {e}"))?;
+                    if let Some(enabled) = settings.and_then(|ini| {
+                        ini.get_bool("Internationalization", "ShouldUseLocalizedPropertyNames")
+                    }) {
+                        properties = enabled;
+                    }
+                }
+                for target in ["Editor", "ToolTips", "Category", "PropertyNames"] {
+                    if target != "PropertyNames" || properties {
+                        manager
+                            .load(&root, target)
+                            .map_err(|e| format!("{target} localization failed: {e}"))?;
+                    }
+                }
             }
             manager
                 .load(&root, "Engine")

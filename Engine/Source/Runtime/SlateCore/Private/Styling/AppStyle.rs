@@ -688,10 +688,19 @@ impl FAppStyle {
         ],
     };
 
+    /// Retain the registered key so a class legend can reuse the exact row brush.
+    pub fn actor_icon_key(kind: &str) -> &'static str {
+        let name = kind.rsplit('.').next().unwrap_or(kind);
+        Self::STARSHIP
+            .brushes
+            .iter()
+            .find(|(key, _, _)| key.strip_prefix("ClassIcon.") == Some(name))
+            .map_or("ClassIcon.Actor", |entry| entry.0)
+    }
+
     /// Resolve the most specific registered actor icon with the base class as fallback.
     pub fn actor_icon(kind: &str) -> Option<FSlateVectorImageBrush> {
-        let name = kind.rsplit('.').next().unwrap_or(kind);
-        Self::brush(&format!("ClassIcon.{name}")).or_else(|| Self::brush("ClassIcon.Actor"))
+        Self::brush(Self::actor_icon_key(kind))
     }
 
     /// Look up the active Starship brush for a Slate style key.

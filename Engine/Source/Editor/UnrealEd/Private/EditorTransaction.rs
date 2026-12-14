@@ -8,8 +8,102 @@ type Labels = std::collections::BTreeMap<usize, String>;
 #[path = "EditorActorFolders.rs"]
 mod folders;
 
+#[derive(Clone, PartialEq)]
+enum FLightValue {
+    Local(ULocalLightComponent),
+    Directional(f32),
+    Sky(f32),
+}
+
+#[derive(Clone, PartialEq)]
+struct FLightEdit {
+    owner: usize,
+    value: FLightValue,
+}
+
+impl FLightEdit {
+    /// Snapshot only the state affected by a scalar edit.
+    fn capture(world: &UWorld, owner: usize) -> Option<Self> {
+        let p = world.partition.as_ref()?;
+        let value = if let Some(light) = p.local_lights.iter().find(|l| l.owner == owner) {
+            FLightValue::Local(light.clone())
+        } else if let Some(light) = p.lights.iter().find(|l| l.owner == owner) {
+            FLightValue::Directional(light.intensity)
+        } else {
+            FLightValue::Sky(p.sky_lights.iter().find(|l| l.owner == owner)?.intensity)
+        };
+        Some(Self { owner, value })
+    }
+
+    /// Read the scalar corresponding to a Details row.
+    fn scalar(&self, property: usize) -> Option<f32> {
+        match &self.value {
+            FLightValue::Local(light) => light.scalar(property),
+            FLightValue::Directional(value) | FLightValue::Sky(value) => {
+                (property == 0).then_some(*value)
+            }
+        }
+    }
+
+    /// Preserve coupled local light properties while accepting finite intensity edits.
+    fn set_scalar(&mut self, property: usize, value: f32) -> Result<(), String> {
+        match &mut self.value {
+            FLightValue::Local(light) => light
+                .set_scalar(property, value)
+                .map_err(|e| format!("Edit local component: {e}")),
+            FLightValue::Directional(intensity) | FLightValue::Sky(intensity)
+                if property == 0 && value.is_finite() =>
+            {
+                *intensity = value;
+                Ok(())
+            }
+            _ => Err(format!(
+                "Invalid light property {property} or value {value}"
+            )),
+        }
+    }
+
+    /// Exchange with the original component type without overwriting a separately edited transform.
+    fn exchange(&mut self, world: &mut UWorld) -> Result<(), String> {
+        let owner = self.owner;
+        let p = world
+            .partition
+            .as_mut()
+            .ok_or_else(|| format!("Missing partition for light {owner}"))?;
+        let missing = || format!("Missing edited light on actor {owner}");
+        match &mut self.value {
+            FLightValue::Local(light) => std::mem::swap(
+                light,
+                p.local_lights
+                    .iter_mut()
+                    .find(|l| l.owner == owner)
+                    .ok_or_else(missing)?,
+            ),
+            FLightValue::Directional(value) => std::mem::swap(
+                value,
+                &mut p
+                    .lights
+                    .iter_mut()
+                    .find(|l| l.owner == owner)
+                    .ok_or_else(missing)?
+                    .intensity,
+            ),
+            FLightValue::Sky(value) => std::mem::swap(
+                value,
+                &mut p
+                    .sky_lights
+                    .iter_mut()
+                    .find(|l| l.owner == owner)
+                    .ok_or_else(missing)?
+                    .intensity,
+            ),
+        }
+        Ok(())
+    }
+}
+
 enum FTransaction {
-    LocalLight(ULocalLightComponent),
+    Light(FLightEdit),
     EditorVisibility(std::collections::BTreeMap<usize, bool>),
     Folder(folders::FolderEdit),
     Rename(Labels),
@@ -21,7 +115,7 @@ enum FTransaction {
 #[derive(Default)]
 pub struct UTransBuffer {
     pending: Poses,
-    pending_light: Option<ULocalLightComponent>,
+    pending_light: Option<FLightEdit>,
     pub dirty_folders: std::collections::BTreeMap<[u32; 4], usize>,
     pub dirty_actors: std::collections::BTreeMap<usize, usize>,
     entries: Vec<FTransaction>,
@@ -64,13 +158,9 @@ impl UTransBuffer {
         }
     }
 
-    /// Find the live component by stable actor index.
-    fn light(world: &mut UWorld, owner: usize) -> Result<&mut ULocalLightComponent, String> {
-        world
-            .partition
-            .as_mut()
-            .and_then(|p| p.local_lights.iter_mut().find(|l| l.owner == owner))
-            .ok_or_else(|| format!("Missing local light on actor {owner}"))
+    /// Seed numeric entry from the same snapshot used by undo and drag.
+    pub fn light_scalar(world: &UWorld, owner: usize, property: usize) -> Option<f32> {
+        FLightEdit::capture(world, owner)?.scalar(property)
     }
 
     /// Sample a drag relative to its start so reversing a cone adjustment restores both angles.
@@ -82,8 +172,9 @@ impl UTransBuffer {
         value: f32,
         dragging: bool,
     ) -> Result<(), String> {
-        let target = Self::light(world, owner).map_err(|e| format!("Edit light: {e}"))?;
-        let mut next = self.pending_light.as_ref().unwrap_or(target).clone();
+        let target = FLightEdit::capture(world, owner)
+            .ok_or_else(|| format!("Missing light on actor {owner}"))?;
+        let mut next = self.pending_light.as_ref().unwrap_or(&target).clone();
         if next.owner != owner {
             return Err(format!("Light edit moved from {} to {owner}", next.owner));
         }
@@ -92,7 +183,8 @@ impl UTransBuffer {
                 .scalar(property)
                 .ok_or_else(|| format!("Missing drag property {property}"))?;
             if value == 0. {
-                *target = next;
+                next.exchange(world)
+                    .map_err(|e| format!("Restore light gesture: {e}"))?;
                 return Ok(());
             }
             match property {
@@ -106,12 +198,13 @@ impl UTransBuffer {
         };
         next.set_scalar(property, value)
             .map_err(|e| format!("Set light {owner}: {e}"))?;
-        if next != *target {
+        if next != target {
+            next.exchange(world)
+                .map_err(|e| format!("Update light gesture: {e}"))?;
             if self.pending_light.is_none() {
-                self.pending_light = Some(target.clone());
+                self.pending_light = Some(next);
                 *self.dirty_actors.entry(owner).or_default() += 1;
             }
-            *target = next;
             world.modified = true;
         }
         Ok(())
@@ -120,10 +213,10 @@ impl UTransBuffer {
     /// Record one undo entry per gesture without consuming redo for stationary drags.
     pub fn end(&mut self, world: &mut UWorld) {
         if let Some(before) = self.pending_light.take() {
-            if Self::light(world, before.owner).is_ok_and(|after| *after == before) {
+            if FLightEdit::capture(world, before.owner).is_some_and(|after| after == before) {
                 Self::release(&mut self.dirty_actors, before.owner);
             } else {
-                self.record(FTransaction::LocalLight(before));
+                self.record(FTransaction::Light(before));
             }
             world.modified = self.unsaved_packages() != 0;
         }
@@ -293,7 +386,7 @@ impl UTransBuffer {
         };
         Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
         let affected = match change {
-            FTransaction::LocalLight(light) => Some(vec![light.owner]),
+            FTransaction::Light(light) => Some(vec![light.owner]),
             FTransaction::EditorVisibility(_) => Some(Vec::new()),
             FTransaction::Folder(edit) => {
                 if redo {
@@ -327,9 +420,10 @@ impl UTransBuffer {
 
     /// Restore an in-progress transform without truncating the redo branch.
     pub fn cancel(&mut self, world: &mut UWorld) -> Result<(), String> {
-        if let Some(before) = &self.pending_light {
-            *Self::light(world, before.owner).map_err(|e| format!("Cancel light drag: {e}"))? =
-                before.clone();
+        if let Some(before) = &mut self.pending_light {
+            before
+                .exchange(world)
+                .map_err(|e| format!("Cancel light drag: {e}"))?;
             Self::release(&mut self.dirty_actors, before.owner);
             self.pending_light = None;
             world.modified = self.unsaved_packages() != 0;
@@ -348,10 +442,10 @@ impl UTransBuffer {
     /// Swap the saved state with its live counterpart, including derived bounds.
     fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
         match change {
-            FTransaction::LocalLight(saved) => {
-                let live =
-                    Self::light(world, saved.owner).map_err(|e| format!("Restore light: {e}"))?;
-                std::mem::swap(live, saved);
+            FTransaction::Light(saved) => {
+                saved
+                    .exchange(world)
+                    .map_err(|e| format!("Restore light: {e}"))?;
             }
             FTransaction::EditorVisibility(states) => {
                 for (&i, state) in states {

@@ -27,6 +27,86 @@ pub enum EDetailCategory {
 }
 use EDetailCategory as Category;
 
+impl EDetailCategory {
+    /// Keep native property identities, fallback labels and visual row indices together.
+    fn fields(self) -> &'static [(&'static str, &'static str)] {
+        const VISIBLE: (&str, &str) = ("SceneComponent:bVisible", "Visible");
+        const INTENSITY: (&str, &str) = ("LightComponentBase:Intensity", "Intensity");
+        const RADIUS: (&str, &str) = (
+            "LocalLightComponent:AttenuationRadius",
+            "Attenuation Radius",
+        );
+        const SOURCE: (&str, &str) = ("PointLightComponent:SourceRadius", "Source Radius");
+        const LENGTH: (&str, &str) = ("PointLightComponent:SourceLength", "Source Length");
+        match self {
+            Self::WorldTransform => &[
+                ("LocationLabel", "Location"),
+                ("RotationLabel", "Rotation"),
+                ("ScaleLabel", "Scale"),
+            ],
+            Self::Bounds => &[("Center", "Center"), ("Size", "Size"), VISIBLE],
+            Self::SkyLight => &[
+                ("LightComponentBase:Intensity", "Intensity Scale"),
+                ("SkyLightComponent:bRealTimeCapture", "Real Time Capture"),
+                ("SkyLightComponent:SourceType", "Source"),
+                VISIBLE,
+            ],
+            Self::Fog => &[
+                ("ExponentialHeightFogComponent:FogDensity", "Fog Density"),
+                (
+                    "ExponentialHeightFogComponent:FogHeightFalloff",
+                    "Fog Height Falloff",
+                ),
+                (
+                    "ExponentialHeightFogComponent:FogMaxOpacity",
+                    "Fog Max Opacity",
+                ),
+                VISIBLE,
+            ],
+            Self::Atmosphere => &[
+                ("SkyAtmosphereComponent:BottomRadius", "Ground Radius"),
+                (
+                    "SkyAtmosphereComponent:AtmosphereHeight",
+                    "Atmosphere Height",
+                ),
+                ("SkyAtmosphereComponent:MieAnisotropy", "Mie Anisotropy"),
+                VISIBLE,
+            ],
+            Self::PointLight => &[INTENSITY, RADIUS, SOURCE, LENGTH, VISIBLE],
+            Self::SpotLight => &[
+                INTENSITY,
+                RADIUS,
+                SOURCE,
+                LENGTH,
+                ("SpotLightComponent:InnerConeAngle", "Inner Cone Angle"),
+                ("SpotLightComponent:OuterConeAngle", "Outer Cone Angle"),
+                VISIBLE,
+            ],
+            Self::DirectionalLight => &[
+                INTENSITY,
+                ("Direction", "Direction"),
+                ("LightComponentBase:CastShadows", "Cast Shadows"),
+                VISIBLE,
+            ],
+            Self::Mesh => &[(
+                "StaticMeshComponent:StaticMesh",
+                "Static Mesh Triangles Material Slots",
+            )],
+            _ => &[],
+        }
+    }
+
+    /// Resolve the label used for both search and painting.
+    fn label(self, index: usize) -> &'static str {
+        let (key, fallback) = self.fields()[index];
+        if self == Self::WorldTransform {
+            FText::localized("FComponentTransformDetails", key, fallback)
+        } else {
+            FText::display_name(key, fallback)
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FDetailExpansion {
     collapsed: std::collections::BTreeSet<Category>,
@@ -83,67 +163,23 @@ impl FDetailLayout {
         if words.is_empty() {
             return;
         }
-        let ns = "FComponentTransformDetails";
         self.sections.retain_mut(|(key, title, height)| {
-            let labels: &[&str] = match *key {
-                Category::WorldTransform => &[
-                    FText::localized(ns, "LocationLabel", "Location"),
-                    FText::localized(ns, "RotationLabel", "Rotation"),
-                    FText::localized(ns, "ScaleLabel", "Scale"),
-                ],
-                _ => &[],
-            };
-            let fields: &[&str] = match *key {
-                Category::WorldTransform => &["Location", "Rotation", "Scale"],
-                Category::Bounds => &["Center", "Size", "Visible"],
-                Category::SkyLight => {
-                    &["Intensity Scale", "Real Time Capture", "Source", "Visible"]
-                }
-                Category::Fog => &[
-                    "Fog Density",
-                    "Fog Height Falloff",
-                    "Fog Max Opacity",
-                    "Visible",
-                ],
-                Category::Atmosphere => &[
-                    "Ground Radius",
-                    "Atmosphere Height",
-                    "Mie Anisotropy",
-                    "Visible",
-                ],
-                Category::PointLight => &[
-                    "Intensity",
-                    "Attenuation Radius",
-                    "Source Radius",
-                    "Source Length",
-                    "Visible",
-                ],
-                Category::SpotLight => &[
-                    "Intensity",
-                    "Attenuation Radius",
-                    "Source Radius",
-                    "Source Length",
-                    "Inner Cone Angle",
-                    "Outer Cone Angle",
-                    "Visible",
-                ],
-                Category::DirectionalLight => {
-                    &["Intensity", "Direction", "Cast Shadows", "Visible"]
-                }
-                Category::Mesh => &["Static Mesh Triangles Material Slots"],
-                _ => return true,
-            };
+            let fields = key.fields();
+            if fields.is_empty() {
+                return true;
+            }
             let rows: Vec<_> = fields
                 .iter()
                 .enumerate()
-                .filter_map(|(index, field)| {
-                    let label = labels.get(index).copied().unwrap_or_default();
+                .filter_map(|(index, (native, field))| {
+                    let label = key.label(index);
                     let category = if *key == Category::WorldTransform {
                         "World Transform"
                     } else {
                         ""
                     };
-                    let candidate = format!("{category} {title} {field} {label}").to_lowercase();
+                    let candidate =
+                        format!("{category} {title} {native} {field} {label}").to_lowercase();
                     words
                         .iter()
                         .all(|word| candidate.contains(word))
@@ -279,29 +315,41 @@ impl<A: Copy> SDetailsView<'_, A> {
             } else {
                 "Editor"
             };
-            let (kind, title) = if p.sky_lights.iter().any(|s| s.owner == index) {
-                (Category::SkyLight, "Sky Light".to_string())
+            let kind = if p.sky_lights.iter().any(|s| s.owner == index) {
+                Category::SkyLight
             } else if p.fogs.iter().any(|s| s.owner == index) {
-                (Category::Fog, "Exponential Height Fog".to_string())
+                Category::Fog
             } else if p.atmospheres.iter().any(|s| s.owner == index) {
-                (Category::Atmosphere, "Sky Atmosphere".to_string())
+                Category::Atmosphere
             } else if let Some(light) = p.local_lights.iter().find(|l| l.owner == index) {
                 if light.cone_angles.is_some() {
-                    (Category::SpotLight, "Spot Light".to_owned())
+                    Category::SpotLight
                 } else {
-                    (Category::PointLight, "Point Light".to_owned())
+                    Category::PointLight
                 }
             } else if p.lights.iter().any(|s| s.owner == index) {
-                (Category::DirectionalLight, "Directional Light".to_string())
+                Category::DirectionalLight
             } else {
-                (Category::Bounds, format!("{label} Bounds   (cm)"))
+                Category::Bounds
             };
-
             layout.properties = Some(kind);
-            let rows = match kind {
-                Category::SpotLight => 7,
-                Category::PointLight => 5,
-                _ => 4,
+            let rows = if kind == Category::Bounds {
+                4
+            } else {
+                kind.fields().len() as i32
+            };
+            let title = match kind {
+                Category::Fog => {
+                    FText::display_name("ExponentialHeightFog", "Exponential Height Fog").to_owned()
+                }
+                Category::Atmosphere => {
+                    FText::display_name("SkyAtmosphere", "Sky Atmosphere").to_owned()
+                }
+                Category::Bounds => format!(
+                    "{label} {}   (cm)",
+                    FText::by_key("UObjectCategory", "Bounds", "Bounds")
+                ),
+                _ => FText::by_key("UObjectCategory", "Light", "Light").to_owned(),
             };
             add(kind, title, 16 + 26 * rows);
             if kind == Category::Bounds
@@ -416,16 +464,26 @@ impl<A: Copy> SDetailsView<'_, A> {
     }
     /// Render visibility as a check box with a separate background and checked brush.
     fn visibility(ui: &mut SCanvas<A>, r: Rect, checked: bool, action: A) {
-        use slate_core::style::FStyleColors as Style;
         ui.hit(r, action);
         let mut box_slot = Slot::auto(18, 18);
         box_slot.vertical = Align::Center;
         box_slot.padding.right = 4;
         let cells = SHorizontalBox::on_arrange_children(r, &[box_slot, Slot::fill(1)]);
-        let bounds = cells[0];
+        Self::check_box(ui, cells[0], checked, r.contains(ui.pointer));
+        ui.label(
+            cells[1],
+            FText::display_name("SceneComponent:bVisible", "Visible"),
+            FSlateFontInfo::SMALL,
+            FG,
+        );
+    }
+
+    /// Paint the check mark independently of the row's input binding.
+    fn check_box(ui: &mut SCanvas<A>, bounds: Rect, checked: bool, hovered: bool) {
+        use slate_core::style::FStyleColors as Style;
         ui.draw.rounded(
             bounds,
-            if r.contains(ui.pointer) {
+            if hovered {
                 Style::HOVER
             } else {
                 Style::OUTLINE
@@ -442,12 +500,6 @@ impl<A: Copy> SDetailsView<'_, A> {
                 Style::PRIMARY,
             );
         }
-        ui.label(
-            cells[1],
-            FText::by_key("UObjectDisplayNames", "SceneComponent:bVisible", "Visible"),
-            FSlateFontInfo::SMALL,
-            FG,
-        );
     }
 
     /// Expose each coordinate as a pair of incremental transform actions.
@@ -697,7 +749,7 @@ impl<A: Copy> SDetailsView<'_, A> {
         };
         ui.label(
             FMargin::symmetric(6, 0).inset(Rect::new(x, y, r.max.x, y + layout.heading)),
-            class,
+            FText::class_name(class),
             FSlateFontInfo::NORMAL,
             MUTED,
         );
@@ -707,7 +759,6 @@ impl<A: Copy> SDetailsView<'_, A> {
             |c| c.components[index].is_some(),
         );
         let (scrub, lock) = controls;
-        let ns = "FComponentTransformDetails";
         let [pitch, yaw, roll] = t.rotation.rotator();
         let editable = self.geometry.is_some_and(|scene| {
             (drawable || p.has_sprite(index))
@@ -728,17 +779,11 @@ impl<A: Copy> SDetailsView<'_, A> {
             }
         }
         let fields = [
-            (
-                FText::localized(ns, "LocationLabel", "Location"),
-                t.translation,
-            ),
-            (
-                FText::localized(ns, "RotationLabel", "Rotation"),
-                [roll, pitch, yaw],
-            ),
-            (FText::localized(ns, "ScaleLabel", "Scale"), t.scale),
-            ("Center", actor.location.map(f64::from)),
-            ("Size", actor.size.map(f64::from)),
+            (Category::WorldTransform.label(0), t.translation),
+            (Category::WorldTransform.label(1), [roll, pitch, yaw]),
+            (Category::WorldTransform.label(2), t.scale),
+            (Category::Bounds.label(0), actor.location.map(f64::from)),
+            (Category::Bounds.label(1), actor.size.map(f64::from)),
         ];
         for (i, (key, values)) in fields.into_iter().enumerate() {
             let top = if i < 3 {
@@ -917,115 +962,120 @@ impl<A: Copy> SDetailsView<'_, A> {
             return;
         };
         let Some(key) = kind else { return };
-        if let Some(light) = p.local_lights.iter().find(|l| l.owner == index) {
-            let fields = [
-                ("Intensity", light.units.symbol()),
-                ("Attenuation Radius", "cm"),
-                ("Source Radius", "cm"),
-                ("Source Length", "cm"),
-                ("Inner Cone Angle", "°"),
-                ("Outer Cone Angle", "°"),
-            ];
-            let count = if light.cone_angles.is_some() { 6 } else { 4 };
-            if let Some(row) = layout.row(key, count) {
-                let top = y + 4 + 26 * row;
-                Self::visibility(
-                    ui,
-                    Rect::new(x + 10, top, x + 185, top + 26),
-                    light.visible,
-                    toggle(index),
-                );
-            }
-            for (field, (label, unit)) in fields.into_iter().take(count).enumerate() {
-                let Some(row) = layout.row(key, field) else {
-                    continue;
-                };
-                let Some(value) = light.scalar(field) else {
-                    continue;
-                };
-                let top = y + 4 + 26 * row;
-                let split = x + r.width() / 2;
-                let cell = Rect::new(split, top, r.max.x - 6, top + 22);
-                ui.label(
-                    Rect::new(x + 10, top, split, top + 22),
-                    label,
-                    FSlateFontInfo::NORMAL,
-                    FG,
-                );
-                if cell.width() < 18 {
-                    continue;
-                }
-                let action = (cell.max.y <= r.max.y).then(|| scrub(3, field));
-                let edit = self
-                    .numeric
-                    .and_then(|(row, index, spin)| (row == 3 && index == field).then_some(spin));
-                slate::SNumericEntryBox {
-                    action,
-                    edit,
-                    axis: None,
-                }
-                .paint(ui, cell, &format!("{value:.2} {unit}"));
-            }
-            return;
-        }
-        let (values, visible) = if let Some(light) = p.sky_lights.iter().find(|l| l.owner == index)
-        {
+        let local = p.local_lights.iter().find(|l| l.owner == index);
+        let (values, visible) = if let Some(light) = local {
+            let units = [light.units.symbol(), "cm", "cm", "cm", "°", "°"];
+            let values = units
+                .iter()
+                .enumerate()
+                .filter_map(|(field, unit)| light.scalar(field).map(|v| format!("{v:.2} {unit}")))
+                .collect::<Vec<_>>();
+            (values, light.visible)
+        } else if let Some(light) = p.sky_lights.iter().find(|l| l.owner == index) {
+            let source = if light.captured_scene {
+                FText::display_name("ESkyLightSourceType::SLS_CapturedScene", "Captured Scene")
+            } else {
+                FText::display_name(
+                    "ESkyLightSourceType::SLS_SpecifiedCubemap",
+                    "Specified Cubemap",
+                )
+            };
             (
-                [
-                    format!("Intensity Scale    {:.2}", light.intensity),
-                    format!("Real Time Capture    {}", light.real_time_capture),
-                    if light.captured_scene {
-                        "Source    Captured Scene"
-                    } else {
-                        "Source    Specified Cubemap"
-                    }
-                    .into(),
+                vec![
+                    format!("{:.2}", light.intensity),
+                    String::new(),
+                    source.to_owned(),
                 ],
                 light.visible,
             )
         } else if let Some(fog) = p.fogs.iter().find(|s| s.owner == index) {
             (
-                [
-                    format!("Fog Density    {:.4}", fog.density),
-                    format!("Fog Height Falloff    {:.3}", fog.falloff),
-                    format!("Fog Max Opacity    {:.3}", fog.opacity),
+                vec![
+                    format!("{:.4}", fog.density),
+                    format!("{:.3}", fog.falloff),
+                    format!("{:.3}", fog.opacity),
                 ],
                 fog.visible,
             )
         } else if let Some(sky) = p.atmospheres.iter().find(|s| s.owner == index) {
             (
-                [
-                    format!("Ground Radius    {:.2} km", sky.bottom_radius),
-                    format!("Atmosphere Height    {:.2} km", sky.atmosphere_height),
-                    format!("Mie Anisotropy    {:.3}", sky.anisotropy),
+                vec![
+                    format!("{:.2} km", sky.bottom_radius),
+                    format!("{:.2} km", sky.atmosphere_height),
+                    format!("{:.3}", sky.anisotropy),
                 ],
                 sky.visible,
             )
         } else if let Some(light) = p.lights.iter().find(|l| l.owner == index) {
             (
-                [
-                    format!("Intensity    {:.2} lux", light.intensity),
-                    format!("Direction    {:.2?}", light.direction),
-                    format!("Cast Shadows    {}", light.cast_shadows),
+                vec![
+                    format!("{:.2} lux", light.intensity),
+                    format!("{:.2?}", light.direction),
+                    String::new(),
                 ],
                 light.visible,
             )
         } else {
             return;
         };
-        for (field, value) in values.into_iter().enumerate() {
-            if let Some(row) = layout.row(key, field) {
-                ui.draw.text(x + 16, y + 23 + row * 26, value, 14, FG);
-            }
-        }
-        if let Some(row) = layout.row(key, 3) {
-            let top = y + 4 + row * 26;
+        if let Some(row) = layout.row(key, values.len()) {
+            let top = y + 4 + 26 * row;
             Self::visibility(
                 ui,
                 Rect::new(x + 10, top, x + 185, top + 26),
                 visible,
                 toggle(index),
             );
+        }
+        for (field, value) in values.into_iter().enumerate() {
+            let Some(row) = layout.row(key, field) else {
+                continue;
+            };
+            let top = y + 4 + 26 * row;
+            let line = FMargin::symmetric(6, 0).inset(Rect::new(x, top, r.max.x, top + 22));
+            let cells = SHorizontalBox::on_arrange_children(line, &[Slot::fill(1), Slot::fill(1)]);
+            ui.label(cells[0], key.label(field), FSlateFontInfo::SMALL, FG);
+            let cell = cells[1];
+            if cell.width() < 18 {
+                continue;
+            }
+            let checked = match (key, field) {
+                (Category::SkyLight, 1) => p
+                    .sky_lights
+                    .iter()
+                    .find(|l| l.owner == index)
+                    .map(|l| l.real_time_capture),
+                (Category::DirectionalLight, 2) => p
+                    .lights
+                    .iter()
+                    .find(|l| l.owner == index)
+                    .map(|l| l.cast_shadows),
+                _ => None,
+            };
+            if let Some(checked) = checked {
+                let mut slot = Slot::auto(18, 18);
+                slot.vertical = Align::Center;
+                slot.horizontal = Align::Start;
+                Self::check_box(ui, slot.arrange(cell), checked, false);
+            } else if key == Category::SkyLight && field == 2
+                || key == Category::DirectionalLight && field == 1
+            {
+                ui.label(cell, &value, FSlateFontInfo::SMALL, FG);
+            } else {
+                let editable = local.is_some()
+                    || (field == 0
+                        && matches!(key, Category::DirectionalLight | Category::SkyLight));
+                let action = (editable && cell.max.y <= r.max.y).then(|| scrub(3, field));
+                let edit = self.numeric.and_then(|(row, index, spin)| {
+                    (editable && row == 3 && index == field).then_some(spin)
+                });
+                slate::SNumericEntryBox {
+                    action,
+                    edit,
+                    axis: None,
+                }
+                .paint(ui, cell, &value);
+            }
         }
     }
 }

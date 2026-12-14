@@ -32,6 +32,17 @@ impl<'a> FText<'a> {
             .map_or(fallback, |entry| &entry.translation)
     }
 
+    /// Resolve a reflected field or class without translating instance labels.
+    pub fn display_name(key: &'a str, fallback: &'a str) -> &'a str {
+        Self::by_key("UObjectDisplayNames", key, fallback)
+    }
+
+    /// Strip the script package from a native actor type before looking up its display name.
+    pub fn class_name(path: &'a str) -> &'a str {
+        let name = path.rsplit('.').next().unwrap_or(path);
+        Self::display_name(name, name)
+    }
+
     /// Resolve a stable text identity without translating dynamic user data.
     pub fn localized(namespace: &'a str, key: &'a str, source: &'a str) -> &'a str {
         let text = Self {

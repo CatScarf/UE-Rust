@@ -255,7 +255,8 @@ impl SStatusBar {
             }
             let color = if hover || active { 0xffffff } else { FG };
             let children = SHorizontalBox::on_arrange_children(padding.inset(r), &row);
-            let mut image = |slot: Rect, brush| {
+            let image_tint = ui.icon_highlight(children[0], icon, color);
+            let mut image = |slot: Rect, brush, color| {
                 ui.icon(
                     slot.min.x + slot.width() / 2,
                     slot.min.y + slot.height() / 2,
@@ -263,9 +264,9 @@ impl SStatusBar {
                     color,
                 )
             };
-            image(children[0], icon);
+            image(children[0], icon, image_tint);
             if let Some(&arrow) = children.get(2) {
-                image(arrow, Icon::ComboArrow);
+                image(arrow, Icon::ComboArrow, color);
             }
             ui.label(children[1], title, normal, color);
             ui.draw.set_clip(saved);
@@ -326,6 +327,11 @@ impl SStatusBar {
                             .rounded(r, slate_core::style::FStyleColors::HOVER, 4);
                     }
                 }
+                let image_tint = ui.icon_highlight(rects[0], icon, tint);
+                if matches!(icon, Icon::TraceStatus) {
+                    ui.icon_highlight(rects[3], Icon::TraceCenter, FG);
+                    ui.icon_highlight(rects[4], Icon::TraceSnapshot, FG);
+                }
                 let mut image = |index: usize, brush, color| {
                     let cell = rects[index];
                     ui.icon(
@@ -335,7 +341,7 @@ impl SStatusBar {
                         color,
                     );
                 };
-                image(0, icon, tint);
+                image(0, icon, image_tint);
                 if menu {
                     image(2, Icon::ComboArrow, tint);
                 }

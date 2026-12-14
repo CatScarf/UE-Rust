@@ -4,6 +4,7 @@ use slate_core::{Color, Rect, style::FStyleColors as Style};
 #[derive(Clone, Copy)]
 pub enum Icon {
     AppIcon,
+    Class(&'static str),
     Check,
     TabClose,
     UnhideTabWell,
@@ -175,6 +176,7 @@ impl<A: Copy> SCanvas<A> {
     pub(super) fn brush(&mut self, x: i32, y: i32, icon: Icon, c: Color, size: Option<i32>) {
         let key = match icon {
             Icon::AppIcon => "AppIcon",
+            Icon::Class(key) => key,
             Icon::Check => "CheckBox.Checked",
             Icon::UnhideTabWell => "Docking.UnhideTabwellButton",
             Icon::Viewports => "LevelEditor.Tabs.Viewports",

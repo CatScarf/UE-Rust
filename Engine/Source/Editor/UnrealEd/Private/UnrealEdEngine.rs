@@ -100,6 +100,7 @@ struct EditorWindow<'w> {
     pointer: Point,
     dragging: bool,
     captured: bool,
+    console_key: bool,
     scroll_grab: Option<(Panel, i32)>,
     text_grab: Option<Action>,
     eye_grab: Option<bool>,
@@ -263,6 +264,7 @@ impl<'w> EditorWindow<'w> {
             middle_tab: None,
             movement: None,
             captured: false,
+            console_key: false,
             scroll_grab: None,
             text_grab: None,
             eye_grab: None,
@@ -941,6 +943,13 @@ impl<'w> EditorWindow<'w> {
                     self.editor.execute(Action::Drawer);
                 }
             }
+            Event::Key(0xc0)
+                if !self.captured && !self.editor.preview && self.navigation.is_none() =>
+            {
+                self.console_key = self.editor.cycle_console();
+            }
+            Event::KeyUp(0xc0) => self.console_key = false,
+            Event::Character('`' | '~') if self.console_key => {}
             Event::Character(_) if self.navigation.is_some() => {}
             Event::Character(ch) => self.editor.character(ch),
             Event::Key(key) | Event::KeyUp(key)
@@ -992,10 +1001,16 @@ impl<'w> EditorWindow<'w> {
             }
             Event::Key(46) => self.editor.execute(Action::Remove),
             Event::Key(122) => self.editor.execute(Action::Preview),
+            Event::AltKey(0xc0)
+                if !self.captured && !self.editor.preview && !self.editor.home.active =>
+            {
+                self.editor.execute(Action::OutputLog)
+            }
             Event::AltKey(83) if !self.captured => self.editor.execute(Action::Simulate),
             Event::AltKey(80) if !self.captured => self.editor.execute(self.editor.repeat_play()),
             Event::RawMouse(_) | Event::ShiftKey(_) | Event::AltKey(_) | Event::Key(_) => {}
             Event::Blur => {
+                self.console_key = false;
                 self.editor.blur();
                 self.anchor = None;
                 self.dragging = false;

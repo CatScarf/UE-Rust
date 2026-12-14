@@ -1404,6 +1404,27 @@ impl SLevelEditor {
         true
     }
 
+    /// Cycle between the command field, its log drawer and the viewport.
+    pub fn cycle_console(&mut self) -> bool {
+        if self.menu.is_some()
+            || self.name_edit.input.focused
+            || self.numeric.input.focused
+            || self.actor_search.input.focused
+            || self.detail_search.focused
+            || self.paths.search.focused
+            || self.search.focused
+        {
+            return false;
+        }
+        let toggle = self.status_bar.log.input.focused || self.status_bar.log.open;
+        self.execute(if toggle {
+            Action::OutputLog
+        } else {
+            Action::Console
+        });
+        true
+    }
+
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
         if self.name_edit.input.focused {
@@ -3083,11 +3104,7 @@ impl SLevelEditor {
         };
         if field == 3
             && others.is_empty()
-            && let Some(value) = partition
-                .local_lights
-                .iter()
-                .find(|l| l.owner == index)
-                .and_then(|l| l.scalar(axis))
+            && let Some(value) = transaction::UTransBuffer::light_scalar(&self.world, index, axis)
         {
             self.numeric.enter(f64::from(value));
             self.numeric_target = Some((vec![index], field, axis));

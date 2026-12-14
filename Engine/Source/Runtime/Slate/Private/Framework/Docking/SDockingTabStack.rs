@@ -49,6 +49,7 @@ impl<T: SDockTab> SDockingTabStack<T> {
         };
         let saved = ui.draw.clip;
         ui.draw.set_clip(r);
+        let tint = ui.icon_highlight(r, crate::Icon::UnhideTabWell, tint);
         ui.icon(
             r.min.x + brush.size / 2,
             r.min.y + brush.size / 2,
@@ -165,11 +166,12 @@ impl<T: SDockTab> SDockingTabStack<T> {
         if active || r.contains(ui.pointer) {
             ui.draw.rounded(r, if active { PANEL } else { HEADER }, 4);
         }
+        let tint = ui.icon_highlight(r, icon, if active { 0xffffff } else { FG });
         ui.brush(
             r.min.x + r.width() / 2,
             r.min.y + r.height() / 2,
             icon,
-            if active { 0xffffff } else { FG },
+            tint,
             Some(Self::ICON_SIZE),
         );
     }
@@ -209,6 +211,7 @@ impl<T: SDockTab> SDockingTabStack<T> {
         image.padding = FMargin::symmetric(Self::ICON_BORDER, Self::ICON_BORDER);
         image.padding.right += 5;
         let slots = SHorizontalBox::on_arrange_children(content, &[image, Slot::fill(1)]);
+        let tint = ui.icon_highlight(slots[0], icon, tint);
         ui.icon(
             slots[0].min.x + slots[0].width() / 2,
             slots[0].min.y + slots[0].height() / 2,
@@ -323,7 +326,8 @@ impl<T: SDockTab> SDockingTabStack<T> {
             let (icon, title) = tab.label();
             let tint = if active { FG } else { MUTED };
             ui.draw.set_clip(rect);
-            ui.icon(cells[0].min.x + 8, cells[0].min.y + 8, icon, tint);
+            let image_tint = ui.icon_highlight(cells[0], icon, tint);
+            ui.icon(cells[0].min.x + 8, cells[0].min.y + 8, icon, image_tint);
             ui.label(
                 cells[1],
                 title,
@@ -333,15 +337,12 @@ impl<T: SDockTab> SDockingTabStack<T> {
             if active || hover {
                 let close_rect = cells[2];
                 ui.hit(close_rect, close(tab));
+                let tint = ui.icon_highlight(close_rect, crate::Icon::TabClose, FG);
                 ui.icon(
                     close_rect.min.x + 8,
                     close_rect.min.y + 8,
                     crate::Icon::TabClose,
-                    if close_rect.contains(ui.pointer) {
-                        0xffffff
-                    } else {
-                        FG
-                    },
+                    tint,
                 );
             }
             ui.draw.set_clip(r);

@@ -71,6 +71,147 @@ impl SLevelEditor {
         let main = "LevelEditorToolBar";
         let outliner = "SSceneOutliner";
         let (ns, key, title, help, chord) = match tip.icon {
+            Icon::Class(key) => {
+                let name = key.strip_prefix("ClassIcon.").unwrap_or(key);
+                let title = FText::class_name(name);
+                let help = FText::by_key("UObjectShortTooltips", name, "");
+                let help = if help.is_empty() {
+                    let full = FText::by_key("UObjectToolTips", name, name);
+                    full.split_once("\n\n")
+                        .or_else(|| full.split_once("\r\n\r\n"))
+                        .map_or(full, |(first, _)| first)
+                        .trim()
+                } else {
+                    help
+                };
+                tip.paint(ui, title, if title == help { "" } else { help });
+                return;
+            }
+            Icon::ContentBrowser if tip.owner == Some(Action::Drawer) => {
+                let name = FText::by_key(
+                    "StatusBar",
+                    "StatusBar_ContentBrowserButton",
+                    "Content Drawer",
+                );
+                let help = FText::by_key(
+                    "StatusBar",
+                    "StatusBar_ContentBrowserDrawerToolTip",
+                    "Browse project content ({0}).",
+                )
+                .replace("{0}", "Ctrl+Space");
+                tip.paint(ui, name, &help);
+                return;
+            }
+            Icon::OutputLog => {
+                let name = FText::by_key("StatusBar", "StatusBar_OutputLogButton", "Output Log");
+                let help = FText::by_key(
+                    "StatusBar",
+                    "StatusBar_OutputLogButtonTip",
+                    "Cycle through the command box and log ({0}) or toggle the log directly ({1}).",
+                )
+                .replace("{0}", "`")
+                .replace("{1}", "Alt+`");
+                tip.paint(ui, name, &help);
+                return;
+            }
+            Icon::Terminal => (
+                "SOutputLog",
+                "ConsoleCommandExecutorDisplayName",
+                "Cmd",
+                "Enter an editor console command.",
+                "`",
+            ),
+            Icon::Diagnostics => (
+                "EditorPerformance",
+                "Diagnostics",
+                "Diagnostics",
+                "Inspect editor platform and rendering information.",
+                "",
+            ),
+            Icon::AssetStatus(false) => (
+                "UnsavedAssetsTracker",
+                "All_Saved",
+                "All Saved",
+                "No unsaved asset changes.",
+                "",
+            ),
+            Icon::AssetStatus(true) => (
+                "UnsavedAssetsTracker",
+                "UnsavedAssetsLabel",
+                "Unsaved Assets",
+                "Some assets have pending changes.",
+                "",
+            ),
+            Icon::TraceStatus | Icon::TraceCenter => (
+                "InsightsEditor",
+                "Trace",
+                "Trace",
+                "Unreal Insights tracing status.",
+                "",
+            ),
+            Icon::TraceSnapshot => (
+                "InsightsEditor",
+                "TraceSnapshot",
+                "Trace Snapshot",
+                "A snapshot of the trace buffer.",
+                "",
+            ),
+            Icon::ZenBackground(_) => (
+                "ZenStatusBar",
+                "ZenStatusBarName",
+                "Zen Server",
+                "Local derived data cache service status.",
+                "",
+            ),
+            Icon::Branch => (
+                "SourceControlCommands",
+                "SourceControlStatus_Error_Off",
+                "Revision Control",
+                "Revision control connection status.",
+                "",
+            ),
+            Icon::TabClose => (
+                "DockTabStack",
+                "CloseTab",
+                "Close",
+                "Close the current tab.",
+                "",
+            ),
+            Icon::UnhideTabWell => (
+                "DockTabStack",
+                "UnhideTabWellToolTip",
+                "Show Tabs",
+                "Restore the hidden tab strip.",
+                "",
+            ),
+            Icon::Home => (
+                "LevelEditor",
+                "HomeTabTitle",
+                "Home",
+                "Return to the editor home screen.",
+                "",
+            ),
+            Icon::Outliner => (
+                "LevelEditor",
+                "SceneOutlinerTabTitle",
+                "Outliner",
+                "Find and select actors in the current world.",
+                "",
+            ),
+            Icon::Details => (
+                "LevelEditor",
+                "DetailsTabTitle",
+                "Details",
+                "Inspect and edit the selected objects.",
+                "",
+            ),
+            Icon::Viewports => (
+                "LevelViewportTypes",
+                "LevelEditorViewport",
+                "Viewport 1",
+                "Navigate the current level.",
+                "",
+            ),
             Icon::PropertyLock(_) => (
                 "SDetailsView",
                 "LockSelectionButton",
@@ -459,6 +600,18 @@ impl SLevelEditor {
             format!("{name}   {chord}")
         };
         let description = match tip.icon {
+            Icon::TabClose => FText::by_key(ns, "CloseTabTooltip", help),
+            Icon::Details => FText::by_key(
+                "LevelEditorTabs",
+                "LevelEditorSelectionDetailsTooltip",
+                help,
+            ),
+            Icon::Outliner => FText::by_key(
+                "LevelEditorTabs",
+                "LevelEditorSceneOutlinerTooltipText",
+                help,
+            ),
+            Icon::Lock(_) => FText::by_key(ns, "PreserveScaleRatioToolTip", help),
             Icon::NewFolder => FText::by_key(outliner, "CreateFolderToolTip", help),
             Icon::Unpinned => FText::by_key(ns, "SceneOutlinerForceLoadColumnToolTip", help),
             Icon::Eye | Icon::Hidden if tip.owner != Some(Action::Menu(8)) => {

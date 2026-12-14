@@ -80,7 +80,9 @@ impl SSceneOutliner<'_> {
                     return None;
                 };
                 let actor = &self.world.actors[i];
-                let label = format!("{} {}", actor.label, self.kind(i)).to_lowercase();
+                let kind = self.kind(i);
+                let label =
+                    format!("{} {kind} {}", actor.label, FText::class_name(kind)).to_lowercase();
                 (self.world.editor_visibility(i) != Some(false)
                     && (!self.selected_only || self.is_selected(i))
                     && (!self.drawable_only || self.world.has_bounds(i))
@@ -93,7 +95,8 @@ impl SSceneOutliner<'_> {
     /// Resolve native actor class brushes and use the common actor style for unregistered subclasses.
     fn class_icon<A: Copy>(ui: &mut SCanvas<A>, kind: &str, x: i32, y: i32) {
         use slate_core::app_style::FAppStyle;
-        let brush = FAppStyle::actor_icon(kind);
+        let key = FAppStyle::actor_icon_key(kind);
+        let brush = FAppStyle::brush(key);
         if let Some(brush) = brush {
             let half = brush.size / 2;
             let bounds = Rect::new(
@@ -102,9 +105,10 @@ impl SSceneOutliner<'_> {
                 x - half + brush.size,
                 y - half + brush.size,
             );
+            let tint = ui.icon_highlight(bounds, slate::Icon::Class(key), FG);
             ui.draw.elements.push((
                 ui.draw.clip,
-                slate_core::FSlateDrawElement::Brush(bounds, brush, FG),
+                slate_core::FSlateDrawElement::Brush(bounds, brush, tint),
             ));
         }
     }
@@ -499,7 +503,7 @@ impl SSceneOutliner<'_> {
                     ui.draw.set_clip(row_clip);
                     (
                         actor.label.as_str(),
-                        kind,
+                        FText::class_name(kind),
                         self.world.editor_visibility(i).map(|v| (v, toggle(i))),
                     )
                 }

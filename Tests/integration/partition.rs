@@ -171,6 +171,7 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
     partition.actors[0].class = "DirectionalLight".into();
     let light = UDirectionalLightComponent::from_fields(&[], 0, partition.transforms[0].rotation)
         .map_err(|e| format!("Create sprite light: {e}"))?;
+    let original_intensity = light.intensity;
     partition.lights.push(light);
     editor.begin_axis();
     editor.scrub(1, 2, 90);
@@ -190,12 +191,49 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
     assert_eq!(direction(&editor), Ok([-1., 0., 0.]));
     editor.execute(Action::Redo);
     assert_eq!(direction(&editor), Ok(rotated));
+    editor.scrub(3, 0, 3);
+    editor.end_axis();
+    let intensity =
+        |editor: &SLevelEditor| Some(editor.world.partition.as_ref()?.lights.first()?.intensity);
+    assert_eq!(intensity(&editor), Some(original_intensity + 3.));
+    editor.execute(Action::Undo);
+    assert_eq!(intensity(&editor), Some(original_intensity));
+    assert_eq!(direction(&editor), Ok(rotated));
     let p = editor
         .world
         .partition
         .as_mut()
         .ok_or("Missing light partition")?;
     p.lights.clear();
+    let sky = ue_engine::sky_light::USkyLightComponent::from_fields(&[], 0)
+        .map_err(|e| format!("Create editable sky light: {e}"))?;
+    let original_sky = sky.intensity;
+    p.sky_lights.push(sky);
+    editor.edit_number(3, 0);
+    for ch in "2.5".chars() {
+        editor.character(ch);
+    }
+    editor.blur();
+    let sky_intensity = |editor: &SLevelEditor| {
+        Some(
+            editor
+                .world
+                .partition
+                .as_ref()?
+                .sky_lights
+                .first()?
+                .intensity,
+        )
+    };
+    assert_eq!(sky_intensity(&editor), Some(2.5));
+    editor.execute(Action::Undo);
+    assert_eq!(sky_intensity(&editor), Some(original_sky));
+    let p = editor
+        .world
+        .partition
+        .as_mut()
+        .ok_or("Missing sky partition")?;
+    p.sky_lights.clear();
     p.local_lights.push(
         ue_engine::local_light::ULocalLightComponent::from_fields(0, true, &[])
             .map_err(|e| format!("Create editable spotlight: {e}"))?,
@@ -221,6 +259,12 @@ fn sprite_transform(mut world: ue_engine::UWorld) -> Result<(), String> {
     assert_eq!(angles(&editor), Some([60., 60.]));
     editor.execute(Action::Undo);
     assert_eq!(angles(&editor), Some([0., 44.]));
+    for focused in [true, true, false] {
+        assert!(editor.cycle_console());
+        assert_eq!(editor.editing(Action::Console), focused);
+    }
+    editor.execute(Action::DetailSearch);
+    assert!(!editor.cycle_console());
     Ok(())
 }
 

@@ -10,6 +10,10 @@ mod bookmark;
 pub mod capsule;
 #[path = "../../Private/UnrealClient.rs"]
 pub mod client;
+#[path = "../../Private/KismetArrayLibrary.rs"]
+mod kismet_array;
+#[path = "../../Private/KismetMathLibrary.rs"]
+mod kismet_math;
 #[path = "../../Private/Slate/SceneViewport.rs"]
 mod scene_viewport;
 pub use scene_viewport::{FCameraInput, FSceneViewport};

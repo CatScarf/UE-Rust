@@ -5,6 +5,10 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+#[path = "ScriptArray.rs"]
+mod arrays;
+pub use arrays::FScriptArray;
+
 #[path = "ScriptClass.rs"]
 mod linked;
 pub use linked::{FGeneratedClassData, FPersistentUberGraphFrame, FScriptClass};
@@ -12,6 +16,7 @@ pub use linked::{FGeneratedClassData, FPersistentUberGraphFrame, FScriptClass};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Void,
+    Array(FScriptArray),
     Object(i32),
     ExternalObject(String, String),
     SelfObject,
@@ -39,6 +44,11 @@ pub trait ScriptObject {
             .find_map(|(key, slots)| (*key == name).then_some(*slots))
             .unwrap_or_default()
     }
+    /// Identify native arguments that carry an input value and receive edits.
+    fn reference_slots(&self, _name: &str) -> &'static [usize] {
+        &[]
+    }
+
     /// Read a reflected field from the current receiver.
     fn property(&self, name: &str) -> Result<Value, String> {
         Err(format!("Unknown instance property {name}"))
@@ -70,6 +80,7 @@ pub struct FFrame<'p> {
     class: Option<&'p FScriptClass<'p>>,
     depth: usize,
     persistent: FPersistentUberGraphFrame,
+    array_defaults: BTreeMap<String, FScriptArray>,
 }
 
 impl<'p> FFrame<'p> {
@@ -81,7 +92,15 @@ impl<'p> FFrame<'p> {
     ) -> Result<Self, String> {
         let mut locals = BTreeMap::new();
         let mut inputs = args.iter();
+        let mut array_defaults = BTreeMap::new();
         for p in &function.properties {
+            if p.kind == "ArrayProperty" {
+                let inner = p
+                    .inner
+                    .first()
+                    .ok_or_else(|| format!("Missing inner type of {}", p.name))?;
+                array_defaults.insert(p.name.clone(), FScriptArray::empty(&inner.kind));
+            }
             if p.is_parameter() && p.flags & 0x400 == 0 {
                 let value = inputs
                     .next()
@@ -91,7 +110,11 @@ impl<'p> FFrame<'p> {
                 }
                 if !matches!(
                     (p.kind.as_str(), value),
-                    ("IntProperty", Value::Int(_))
+                    (
+                        "IntProperty" | "ByteProperty" | "EnumProperty",
+                        Value::Int(_)
+                    ) | ("ArrayProperty", Value::Array(_))
+                        | ("NameProperty", Value::Name(_))
                         | ("FloatProperty", Value::Float(_))
                         | ("DoubleProperty", Value::Double(_))
                         | ("BoolProperty", Value::Bool(_))
@@ -122,6 +145,7 @@ impl<'p> FFrame<'p> {
             class: None,
             depth: 0,
             persistent: Default::default(),
+            array_defaults,
         })
     }
 
@@ -131,6 +155,9 @@ impl<'p> FFrame<'p> {
         script: &FScript<'_>,
         object: &mut impl ScriptObject,
     ) -> Result<Value, String> {
+        for (name, default) in std::mem::take(&mut self.array_defaults) {
+            self.locals.entry(name).or_insert(Value::Array(default));
+        }
         loop {
             let pc = self.code;
             let expr = script
@@ -227,6 +254,41 @@ impl<'p> FFrame<'p> {
             .map_err(|err| format!("Expression at {}: {err}", e.offset))?;
         match (e.token, e.operands.as_slice()) {
             (0x0b | 0x50 | 0x5a | 0x5e, []) => Ok(Value::Void),
+            (0x31, [Expr(dest), values @ ..]) => self
+                .set_array(dest, values, object)
+                .map_err(|e| format!("Array assignment: {e}")),
+            (0x65, [Property(_), Bytes(count), values @ ..]) => self
+                .array_const(count, values, object)
+                .map_err(|e| format!("Make array: {e}")),
+            (0x6b, [Expr(_), Expr(_)]) => {
+                let addr = self
+                    .address(e, object)
+                    .map_err(|err| format!("Array reference: {err}"))?;
+                self.read_address(&addr)
+                    .map_err(|err| format!("Read array reference: {err}"))
+            }
+            (0x69, [Bytes(_), Operand::Target(_), Expr(index), arms @ ..]) => {
+                let key = self
+                    .eval(index, object)
+                    .map_err(|e| format!("Switch index: {e}"))?;
+                let mut pending = arms;
+                while let [Expr(case), Operand::Target(_), Expr(result), tail @ ..] = pending {
+                    let value = self
+                        .eval(case, object)
+                        .map_err(|e| format!("Case key: {e}"))?;
+                    if key.identical(&value) {
+                        return self
+                            .eval(result, object)
+                            .map_err(|e| format!("Selected case: {e}"));
+                    }
+                    pending = tail;
+                }
+                let [Expr(default)] = pending else {
+                    return Err("Missing switch default".into());
+                };
+                self.eval(default, object)
+                    .map_err(|e| format!("Switch default: {e}"))
+            }
             (0x00 | 0x48, [Property(p)]) => {
                 let name = p.path.first().ok_or("Empty local property path")?;
                 self.locals
@@ -236,14 +298,14 @@ impl<'p> FFrame<'p> {
             }
             (0x0f, [Property(_), Expr(dst), Expr(src)])
             | (0x14 | 0x5f | 0x60, [Expr(dst), Expr(src)]) => {
-                let (0x00 | 0x48, [Property(p)]) = (dst.token, dst.operands.as_slice()) else {
-                    return Err(format!("Unsupported destination at {}", dst.offset));
-                };
-                let name = p.path.first().ok_or("Missing destination property")?;
+                let addr = self
+                    .address(dst, object)
+                    .map_err(|e| format!("Assignment destination: {e}"))?;
                 let value = self
                     .eval(src, object)
-                    .map_err(|err| format!("Assign {name}: {err}"))?;
-                self.locals.insert(name.clone(), value);
+                    .map_err(|err| format!("Assign {}: {err}", addr.name))?;
+                self.store_at(addr, value)
+                    .map_err(|e| format!("Commit assignment: {e}"))?;
                 Ok(Value::Void)
             }
             (0x64, [Property(p), Expr(value)]) => {
@@ -377,35 +439,50 @@ impl<'p> FFrame<'p> {
                     Some(Operand::Object(i)) => Some(*i),
                     _ => None,
                 };
-                let out = object.output_slots(name);
-                let script_outputs = self.script_outputs(name, index);
                 let mut destinations = Vec::new();
                 let mut args = Vec::new();
                 for (i, p) in params.iter().enumerate() {
                     let Expr(arg) = p else {
                         return Err(format!("Invalid argument {i} of {name}"));
                     };
-                    if out.contains(&i) || script_outputs.contains(&i) {
-                        let (0x00 | 0x48, [Property(p)]) = (arg.token, arg.operands.as_slice())
-                        else {
-                            return Err(format!("Expected local output {i} for {name}"));
-                        };
-                        destinations.push((i, p.path.first().ok_or("Missing output path")?));
-                        args.push(Value::Void);
+                    let mode = self.parameter_mode(name, index, i, object);
+                    if let Some(read) = mode {
+                        let addr = self
+                            .address(arg, object)
+                            .map_err(|e| format!("{name} argument {i} address: {e}"))?;
+                        args.push(if read {
+                            self.read_address(&addr)
+                                .map_err(|e| format!("{name} argument {i}: {e}"))?
+                        } else {
+                            Value::Void
+                        });
+                        destinations.push((i, addr, read));
+                    } else {
+                        args.push(
+                            self.eval(arg, object)
+                                .map_err(|e| format!("{name} argument {i}: {e}"))?,
+                        );
+                    }
+                }
+                // Release the frame's share only after evaluating all aliased inputs.
+                for (i, addr, read) in &destinations {
+                    if *read
+                        && addr.index.is_none()
+                        && matches!(args[*i], Value::Array(_))
+                        && let Some(current @ Value::Array(_)) = self.locals.remove(&addr.name)
+                    {
+                        args[*i] = current;
+                    }
+                }
+                let result = self.dispatch(object, name, index, &mut args);
+                for (i, addr, read) in destinations {
+                    if result.is_err() && !read {
                         continue;
                     }
-                    args.push(
-                        self.eval(arg, object)
-                            .map_err(|e| format!("{name} argument {i}: {e}"))?,
-                    );
+                    self.store_at(addr, std::mem::replace(&mut args[i], Value::Void))
+                        .map_err(|e| format!("Return {name} pin {i}: {e}"))?;
                 }
-                let result = self
-                    .dispatch(object, name, index, &mut args)
-                    .map_err(|err| format!("Invoke {name}: {err}"))?;
-                for (i, key) in destinations {
-                    self.locals.insert(key.clone(), args[i].clone());
-                }
-                Ok(result)
+                result.map_err(|err| format!("Invoke {name}: {err}"))
             }
             _ => Err(format!(
                 "Unsupported VM expression {:#04x} at {}",

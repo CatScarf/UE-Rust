@@ -26,6 +26,35 @@ pub struct UEnhancedInputLibrary<'a, T>(pub &'a mut T);
 impl<T: ScriptObject> ScriptObject for UEnhancedInputLibrary<'_, T> {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = T::OUTPUTS;
 
+    /// Preserve the receiver's writable arguments when dispatching input delegates.
+    fn reference_slots(&self, name: &str) -> &'static [usize] {
+        self.0.reference_slots(name)
+    }
+
+    /// Forward reflected instance fields through the action adapter.
+    fn property(&self, name: &str) -> Result<Value, String> {
+        self.0
+            .property(name)
+            .map_err(|e| format!("Input property {name}: {e}"))
+    }
+
+    /// Keep plugin conversions on self and pass explicit contexts to the receiver.
+    fn invoke_on(
+        &mut self,
+        target: &Value,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        if *target == Value::SelfObject {
+            return self
+                .invoke(name, args)
+                .map_err(|e| format!("Input call {name}: {e}"));
+        }
+        self.0
+            .invoke_on(target, name, args)
+            .map_err(|e| format!("Input context {name}: {e}"))
+    }
+
     /// Convert action values in the plugin before forwarding unrelated methods to the receiver.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
         match (name, &mut *args) {

@@ -356,6 +356,15 @@ impl<'a> Reader<'a, '_> {
                             .map_err(|e| format!("Switch operand: {e}"))?,
                     );
                 }
+                if !matches!(ops.get(1),Some(Operand::Target(end)) if *end==self.pc) {
+                    return Err(format!("Invalid switch end, expected {}", self.pc));
+                }
+                for arm in ops[3..].as_chunks::<3>().0 {
+                    if !matches!(arm,[Operand::Expr(_),Operand::Target(next),Operand::Expr(value)] if *next==value.end)
+                    {
+                        return Err("Switch target does not follow case value".into());
+                    }
+                }
                 return Ok(ops);
             }
             _ => return Err(format!("Unsupported expression {token:#04x}")),

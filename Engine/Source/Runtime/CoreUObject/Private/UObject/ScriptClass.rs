@@ -172,25 +172,30 @@ impl FFrame<'_> {
         Ok(())
     }
 
-    /// Find writable script parameters using CPF_OutParm and CPF_ReferenceParm.
-    pub(super) fn script_outputs(&self, name: &str, index: Option<i32>) -> Vec<usize> {
-        let Some(class) = self.class else {
-            return Vec::new();
-        };
-        let Some(id) = index.or_else(|| class.names.get(&name.to_ascii_lowercase()).copied())
-        else {
-            return Vec::new();
-        };
-        let Some((function, _)) = class.functions.get(&id) else {
-            return Vec::new();
-        };
-        function
-            .properties
-            .iter()
-            .filter(|p| p.is_parameter() && p.flags & 0x400 == 0)
-            .enumerate()
-            .filter_map(|(i, p)| (p.flags & 0x08000100 == 0x100).then_some(i))
-            .collect()
+    /// Return whether a writable argument needs its incoming value.
+    pub(super) fn parameter_mode(
+        &self,
+        name: &str,
+        index: Option<i32>,
+        slot: usize,
+        object: &impl ScriptObject,
+    ) -> Option<bool> {
+        let target = self.class.and_then(|class| {
+            let id = index.or_else(|| class.names.get(&name.to_ascii_lowercase()).copied())?;
+            class.functions.get(&id)
+        });
+        if let Some((function, _)) = target {
+            let p = function
+                .properties
+                .iter()
+                .filter(|p| p.is_parameter() && p.flags & 0x400 == 0)
+                .nth(slot)?;
+            return (p.flags & 0x102 == 0x100).then_some(p.flags & 0x08000000 != 0);
+        }
+        if object.reference_slots(name).contains(&slot) {
+            return Some(true);
+        }
+        object.output_slots(name).contains(&slot).then_some(false)
     }
 
     /// Select direct or virtual script dispatch before invoking the receiver's native bindings.

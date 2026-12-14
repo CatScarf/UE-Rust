@@ -46,9 +46,20 @@ impl APawn {
 }
 
 impl ScriptObject for APawn {
-    const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[];
+    const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[("Array_Get", &[2])];
+    /// Recognize mutable Kismet library arguments.
+    fn reference_slots(&self, name: &str) -> &'static [usize] {
+        crate::kismet_array::UKismetArrayLibrary::references(name)
+    }
     /// Route reflected native calls to the controlled pawn without invoking engine binaries.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
+        if name.starts_with("Array_") {
+            return crate::kismet_array::UKismetArrayLibrary::invoke(name, args)
+                .map_err(|e| format!("Pawn library: {e}"));
+        }
+        if let Some(value) = crate::kismet_math::UKismetMathLibrary::integer(name, args) {
+            return Ok(value);
+        }
         match (name, &*args) {
             ("GetActorForwardVector", []) => Ok(Value::Vector(self.forward)),
             ("GetActorRightVector", []) => Ok(Value::Vector(self.right)),

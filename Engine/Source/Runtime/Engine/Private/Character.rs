@@ -163,7 +163,13 @@ impl ACharacter {
 }
 
 impl ScriptObject for ACharacter {
-    const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[("BreakVector2D", &[1, 2])];
+    const OUTPUTS: &'static [(&'static str, &'static [usize])] =
+        &[("BreakVector2D", &[1, 2]), ("Array_Get", &[2])];
+
+    /// Inherit mutable arguments from pawn library bindings.
+    fn reference_slots(&self, name: &str) -> &'static [usize] {
+        self.pawn.reference_slots(name)
+    }
 
     /// Bind character input and inherited pawn methods.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {

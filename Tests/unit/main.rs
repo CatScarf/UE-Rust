@@ -5,6 +5,7 @@ mod compression;
 mod culling;
 mod enhanced_input;
 mod light;
+mod script_array;
 
 /// Cover native resolution budgets, aspect ratios and layered user preferences.
 fn screen_percentage() -> Result<(), String> {
@@ -478,6 +479,7 @@ pub fn run() -> Result<(), String> {
         assert!(FArchive::new(&i32::MIN.to_le_bytes()).string().is_err());
     })
     .map_err(|e| format!("Archive bounds: {e}"))?;
+    check("Blueprint arrays", script_array::execute).map_err(|e| format!("Array graph: {e}"))?;
     check("Blueprint bytecode", || {
         let Ok(pkg) = core_uobject::package::FPackage::read(&empty_package()) else {
             panic!("Invalid package fixture")

@@ -34,6 +34,9 @@ impl Value {
     /// Promote well-known native structs and keep user-defined fields in serialized order.
     pub(super) fn struct_value(kind: &str, values: Vec<Self>) -> Self {
         match (kind, values.as_slice()) {
+            ("Vector2D", [Self::Float(x), Self::Float(y)]) => {
+                Self::Vector2([f64::from(*x), f64::from(*y)])
+            }
             ("Vector2D", [Self::Double(x), Self::Double(y)]) => Self::Vector2([*x, *y]),
             ("Vector" | "Vector3d", [Self::Double(x), Self::Double(y), Self::Double(z)]) => {
                 Self::Vector([*x, *y, *z])

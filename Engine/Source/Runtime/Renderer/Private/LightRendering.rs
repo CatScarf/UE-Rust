@@ -79,7 +79,12 @@ impl FLocalLightSceneProxy {
                 shadow_sharpen: light.shadow_sharpen.clamp(0., 1.),
             });
         }
-        for light in world.mesh_particles.iter().filter_map(|p| p.light) {
+        for light in world
+            .mesh_particles
+            .iter()
+            .filter_map(|p| p.light)
+            .chain(world.sprite_lights.iter().copied())
+        {
             if !light
                 .position
                 .iter()

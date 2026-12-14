@@ -19,7 +19,10 @@ pub(super) struct UParticleModuleLight {
 
 impl UParticleModuleLight {
     /// Load the payload shared by transient simple lights.
-    fn read(source: &FParticlePackage<'_>, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
+    pub(super) fn read(
+        source: &FParticlePackage<'_>,
+        fields: &[FPropertyTag<'_>],
+    ) -> Result<Self, String> {
         let mut light = Self {
             color: Vector::constant([1.; 3]),
             brightness: Scalar::constant([1.]),
@@ -78,7 +81,11 @@ pub(super) struct UParticleEmitter {
 
 impl UParticleEmitter {
     /// Bind the enabled highest detail level and its required, spawn and type-data modules.
-    pub(super) fn load(source: &FParticlePackage<'_>, index: i32) -> Result<Option<Self>, String> {
+    pub(super) fn load(
+        source: &FParticlePackage<'_>,
+        index: i32,
+        sprites: &mut Vec<super::sprite::FSpriteEmitter>,
+    ) -> Result<Option<Self>, String> {
         let (kind, emitter) = source
             .fields(index)
             .map_err(|e| format!("Emitter object: {e}"))?;
@@ -114,8 +121,27 @@ impl UParticleEmitter {
         };
         let required = module("RequiredModule", "ParticleModuleRequired")
             .map_err(|e| format!("Required module: {e}"))?;
-        let mesh = module("TypeDataModule", "ParticleModuleTypeDataMesh")
-            .map_err(|e| format!("Mesh module: {e}"))?;
+        let type_id = level
+            .iter()
+            .find(|t| t.name == "TypeDataModule")
+            .map(|t| t.object_index())
+            .transpose()
+            .map_err(|e| format!("Emitter type: {e}"))?
+            .unwrap_or(0);
+        let (kind, mesh) = if type_id == 0 {
+            ("", Vec::new())
+        } else {
+            source
+                .fields(type_id)
+                .map_err(|e| format!("Type module: {e}"))?
+        };
+        if kind != "ParticleModuleTypeDataMesh" {
+            sprites.push(
+                super::sprite::FSpriteEmitter::load(source, &level, &required, kind, &mesh)
+                    .map_err(|e| format!("Sprite emitter: {e}"))?,
+            );
+            return Ok(None);
+        }
         let spawn = module("SpawnModule", "ParticleModuleSpawn")
             .map_err(|e| format!("Spawn module: {e}"))?;
         let mut result = Self {

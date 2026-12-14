@@ -8,7 +8,7 @@ enum EInterpCurveMode {
     Cubic,
 }
 
-struct FInterpCurvePoint<const N: usize> {
+pub(super) struct FInterpCurvePoint<const N: usize> {
     time: f32,
     value: [f32; N],
     arrive: [f32; N],
@@ -18,7 +18,7 @@ struct FInterpCurvePoint<const N: usize> {
 
 impl<const N: usize> FInterpCurvePoint<N> {
     /// Read a scalar or a vector stored in the asset's original precision.
-    fn channels(tag: &FPropertyTag<'_>) -> Result<[f32; N], String> {
+    pub(super) fn channels(tag: &FPropertyTag<'_>) -> Result<[f32; N], String> {
         let mut values = [0.; N];
         match tag.data.len() {
             len if len == N * 4 => {
@@ -104,6 +104,7 @@ impl<const N: usize> FInterpCurvePoint<N> {
 
 pub(super) struct FRawDistribution<const N: usize> {
     constant: [f32; N],
+    maximum: Option<[f32; N]>,
     points: Vec<FInterpCurvePoint<N>>,
 }
 
@@ -112,6 +113,7 @@ impl<const N: usize> FRawDistribution<N> {
     pub(super) fn constant(value: [f32; N]) -> Self {
         Self {
             constant: value,
+            maximum: None,
             points: Vec::new(),
         }
     }
@@ -139,6 +141,20 @@ impl<const N: usize> FRawDistribution<N> {
                     .map_err(|e| format!("Constant {index}: {e}"))?
                     .unwrap_or([0.; N]);
                 Ok(Self::constant(values))
+            }
+            (1, "DistributionFloatUniform") | (3, "DistributionVectorUniform") => {
+                let bound = |key: &str| {
+                    fields
+                        .iter()
+                        .find(|t| t.name == key)
+                        .map(FInterpCurvePoint::channels)
+                        .transpose()
+                        .map(|v| v.unwrap_or([0.; N]))
+                        .map_err(|e| format!("Uniform {key}: {e}"))
+                };
+                let mut result = Self::constant(bound("Min").map_err(|e| format!("Minimum: {e}"))?);
+                result.maximum = Some(bound("Max").map_err(|e| format!("Maximum: {e}"))?);
+                Ok(result)
             }
             (1, "DistributionFloatConstantCurve") | (3, "DistributionVectorConstantCurve") => {
                 let curve = fields
@@ -177,9 +193,19 @@ impl<const N: usize> FRawDistribution<N> {
             )),
         }
     }
+    /// Draw uniform channels at spawn time while preserving authored curve interpolation.
+    pub(super) fn spawn(&self, time: f32, random: &mut impl FnMut() -> f32) -> [f32; N] {
+        if let Some(max) = self.maximum {
+            return std::array::from_fn(|i| {
+                self.constant[i] + random() * (max[i] - self.constant[i])
+            });
+        }
+        self.sample(time)
+    }
+
     /// Distinguish a fixed spawn rate from a curve that starts at zero.
     pub(super) fn is_constant(&self, value: f32) -> bool {
-        self.points.is_empty() && self.constant == [value; N]
+        self.maximum.is_none() && self.points.is_empty() && self.constant == [value; N]
     }
     /// Sample with endpoint clamping and right-hand selection at duplicate keys.
     pub(super) fn sample(&self, time: f32) -> [f32; N] {

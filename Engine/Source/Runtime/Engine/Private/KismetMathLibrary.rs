@@ -26,6 +26,17 @@ impl UKismetMathLibrary {
         match (name, &*args) {
             ("BooleanAND", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a && *b)),
             ("BooleanOR", [Value::Bool(a), Value::Bool(b)]) => return Some(Value::Bool(*a || *b)),
+            ("Subtract_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Double(a - b));
+            }
+            ("NormalizeToRange", [Value::Double(x), Value::Double(low), Value::Double(high)]) => {
+                let v = if low == high {
+                    if x < low { 0. } else { 1. }
+                } else {
+                    (x - low.min(*high)) / (high - low).abs()
+                };
+                return Some(Value::Double(v));
+            }
             ("Add_DoubleDouble", [Value::Double(a), Value::Double(b)]) => {
                 return Some(Value::Double(a + b));
             }
@@ -50,6 +61,15 @@ impl UKismetMathLibrary {
                 } else {
                     a / b
                 }));
+            }
+            ("Multiply_VectorFloat", [Value::Vector(v), Value::Float(s)]) => {
+                return Some(Value::Vector(v.map(|x| x * f64::from(*s))));
+            }
+            ("Multiply_Vector2DFloat", [Value::Vector2(v), Value::Float(s)]) => {
+                return Some(Value::Vector2(v.map(|x| x * f64::from(*s))));
+            }
+            ("Lerp", [Value::Float(a), Value::Float(b), Value::Float(t)]) => {
+                return Some(Value::Float(a + (b - a) * t));
             }
             ("Lerp", [Value::Double(a), Value::Double(b), Value::Double(t)]) => {
                 return Some(Value::Double(a + (b - a) * t));

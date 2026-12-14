@@ -10,7 +10,12 @@ mod instances;
 mod mesh;
 #[path = "ParticleModules.rs"]
 mod modules;
+#[path = "ParticleSpriteEmitter.rs"]
+mod sprite;
+#[path = "ParticleSpriteEmitterInstance.rs"]
+mod sprite_instance;
 pub use mesh::FParticleMeshRenderData;
+pub use sprite_instance::{FPlacedParticleSystem, FSpriteBatch, FSpriteParticle};
 #[path = "FXSystem.rs"]
 mod system;
 pub use instances::{FMeshParticle, FParticleLight};
@@ -127,11 +132,12 @@ impl<'a> FParticlePackage<'a> {
 
 pub struct UParticleSystem {
     emitters: Vec<UParticleEmitter>,
+    sprites: Vec<sprite::FSpriteEmitter>,
     render_data: Vec<std::sync::Arc<FParticleMeshRenderData>>,
 }
 
 impl UParticleSystem {
-    /// Load all enabled mesh emitters from the original game package.
+    /// Load enabled mesh, ribbon and sprite emitters from the original game package.
     pub fn load(content: &Path, path: &str) -> Result<Self, String> {
         let file = ue_core::paths::FPaths::game_asset(content, path)
             .map_err(|e| format!("Resolve particle system {path}: {e}"))?
@@ -151,12 +157,13 @@ impl UParticleSystem {
         let fields = FPropertyTag::read(&bytes, &package, asset)
             .map_err(|e| format!("System {path}: {e}"))?;
         let mut emitters = Vec::new();
+        let mut sprites = Vec::new();
         for index in source
             .references(&fields, "Emitters")
             .map_err(|e| format!("System {path} emitters: {e}"))?
         {
             if index != 0
-                && let Some(emitter) = UParticleEmitter::load(&source, index)
+                && let Some(emitter) = UParticleEmitter::load(&source, index, &mut sprites)
                     .map_err(|e| format!("Emitter {index} in {path}: {e}"))?
             {
                 emitters.push(emitter)
@@ -172,6 +179,7 @@ impl UParticleSystem {
             .map_err(|e| format!("Render resources for {path}: {e}"))?;
         Ok(Self {
             emitters,
+            sprites,
             render_data,
         })
     }

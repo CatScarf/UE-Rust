@@ -1,4 +1,5 @@
 use super::{FStaticMeshInstance, FTangentTriangle, Triangle, scene_proxy::FDisplacedMesh};
+use crate::spline_mesh_component::USplineMeshComponent;
 use std::collections::BTreeMap;
 use ue_core::transform::FTransform;
 
@@ -7,6 +8,7 @@ pub(super) struct FComponentMotion {
     normals: Vec<Triangle>,
     tangents: Vec<FTangentTriangle>,
     poses: BTreeMap<i32, FTransform>,
+    splines: BTreeMap<i32, USplineMeshComponent>,
 }
 
 impl FComponentMotion {
@@ -115,11 +117,14 @@ impl FStaticMeshInstance {
         &mut self,
         parent: FTransform,
         poses: &BTreeMap<i32, FTransform>,
+        splines: &BTreeMap<i32, USplineMeshComponent>,
     ) -> Result<(), String> {
         if self
             .motion
             .as_ref()
-            .map_or(poses.is_empty(), |old| old.matches(poses))
+            .map_or(poses.is_empty() && splines.is_empty(), |old| {
+                old.matches(poses) && old.splines == *splines
+            })
         {
             return Ok(());
         }
@@ -129,6 +134,7 @@ impl FStaticMeshInstance {
                 normals: self.normals.clone(),
                 tangents: self.tangents.clone(),
                 poses: BTreeMap::new(),
+                splines: BTreeMap::new(),
             })
         });
         let mut frame = FComponentMotion {
@@ -136,6 +142,7 @@ impl FStaticMeshInstance {
             normals: base.normals.clone(),
             tangents: base.tangents.clone(),
             poses: BTreeMap::new(),
+            splines: BTreeMap::new(),
         };
         let body = self.collision.as_mut().ok_or("No component ranges")?;
         for (&component, &pose) in poses {
@@ -145,6 +152,25 @@ impl FStaticMeshInstance {
             frame
                 .reproject(range.start, range.end, parent, source, pose)
                 .map_err(|e| format!("Reproject component {component}: {e}"))?;
+        }
+        for (&id, params) in splines {
+            let source = self
+                .spline_sources
+                .get(&id)
+                .ok_or_else(|| format!("No original spline mesh {id}"))?;
+            let (range, initial) = body
+                .component(id)
+                .ok_or_else(|| format!("Missing spline interval {id}"))?;
+            let pose = poses.get(&id).copied().unwrap_or(initial);
+            let faces = frame
+                .faces
+                .get_mut(range.clone())
+                .ok_or("Spline faces out of bounds")?;
+            let normals = frame.normals.get_mut(range.clone()).unwrap_or_default();
+            let tangents = frame.tangents.get_mut(range).unwrap_or_default();
+            source
+                .apply(params, parent, pose, faces, normals, tangents)
+                .map_err(|e| format!("Spline {id}: {e}"))?;
         }
         let (center, size) = frame.bounds();
         let displaced = FDisplacedMesh::build(
@@ -160,6 +186,7 @@ impl FStaticMeshInstance {
         body.animate(parent, poses)
             .map_err(|e| format!("Component collision: {e}"))?;
         base.poses.clone_from(poses);
+        base.splines.clone_from(splines);
         self.center = center;
         self.size = size;
         self.faces = frame.faces;
@@ -173,7 +200,7 @@ impl FStaticMeshInstance {
             section.invalidate()
         }
         self.position_revision = self.position_revision.wrapping_add(1);
-        if poses.is_empty() {
+        if poses.is_empty() && splines.is_empty() {
             self.motion = None
         }
         Ok(())

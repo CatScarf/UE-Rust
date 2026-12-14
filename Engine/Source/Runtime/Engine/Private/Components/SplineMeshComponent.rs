@@ -2,7 +2,7 @@ use crate::spline_component::components;
 use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use ue_core::{archive::FArchive, transform::FVector};
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct FSplineMeshParams {
     pub(crate) pos: [Option<FVector>; 2],
     pub(crate) tangent: [Option<FVector>; 2],
@@ -11,7 +11,7 @@ pub struct FSplineMeshParams {
     pub(crate) roll: [Option<f64>; 2],
 }
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct USplineMeshComponent {
     pub(crate) params: FSplineMeshParams,
     pub(crate) axis: Option<usize>,

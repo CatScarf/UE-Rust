@@ -17,6 +17,8 @@ mod scene_proxy;
 mod sections;
 #[path = "StaticMeshSourceData.rs"]
 mod source_data;
+#[path = "Components/SplineMeshComponentMotion.rs"]
+mod spline_motion;
 #[path = "Components/TextRenderComponentMotion.rs"]
 mod text_motion;
 pub use material_instance::FMaterialUpdateContext;
@@ -217,6 +219,7 @@ pub struct FStaticMeshInstance {
     normals: Vec<Triangle>,
     labels: Vec<text_motion::FTextSection>,
     motion: Option<Box<motion::FComponentMotion>>,
+    spline_sources: BTreeMap<i32, spline_motion::FSplineMeshSource>,
     reference_pose: Option<(FTransform, Vec<Triangle>)>,
     pub(crate) tree: geometry_core::TMeshAABBTree3,
     pub(crate) collision: Option<Box<crate::static_mesh_collision::FStaticMeshCollision>>,
@@ -518,6 +521,7 @@ impl FStaticMeshInstance {
             faces,
             labels,
             motion: None,
+            spline_sources: Default::default(),
             reference_pose: None,
             collision: None,
             root: None,
@@ -585,6 +589,7 @@ impl FStaticMeshInstance {
             faces,
             labels: Vec::new(),
             motion: None,
+            spline_sources: Default::default(),
             reference_pose: None,
             collision: None,
             root: None,
@@ -720,6 +725,7 @@ impl FStaticMeshScene {
             };
             let combined;
             let mut collision = FStaticMeshCollision::default();
+            let mut spline_sources = BTreeMap::new();
             let mut custom_rows = Vec::new();
             let labels = world
                 .persistent_level
@@ -794,6 +800,13 @@ impl FStaticMeshScene {
                             deformed = desc
                                 .deform(mesh)
                                 .map_err(|e| format!("Deform {}: {e}", child.name))?;
+                            spline_sources.insert(
+                                child.export,
+                                spline_motion::FSplineMeshSource {
+                                    component: params,
+                                    mesh: mesh.clone(),
+                                },
+                            );
                             &deformed
                         } else {
                             mesh
@@ -959,6 +972,7 @@ impl FStaticMeshScene {
                         .refit(*transform)
                         .map_err(|e| format!("Collision pose {}: {e}", a.label))?;
                     instance.collision = Some(Box::new(collision));
+                    instance.spline_sources = spline_sources;
                     for section in &mut instance.sections {
                         section.dynamic_material = section
                             .material_index

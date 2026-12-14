@@ -34,7 +34,7 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     if path == overview::MAP {
         overview::run(content, &mut world).map_err(|e| format!("Overview events: {e}"))?
     } else {
-        splines::run(&world).map_err(|e| format!("Spline components: {e}"))?
+        splines::run(content, &mut world).map_err(|e| format!("Spline components: {e}"))?
     }
     check_bindings(&world, path).map_err(|e| format!("Map geometry: {e}"))?;
     let bytes = std::fs::read(map).map_err(|e| format!("Read saved camera: {e}"))?;
@@ -333,7 +333,8 @@ pub fn run(project: &Path) -> Result<(), String> {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
         if path == splines::MAP {
-            splines::run(&level).map_err(|e| format!("Spline example: {e}"))?
+            splines::run(&folder.join("Content"), &mut level)
+                .map_err(|e| format!("Spline example: {e}"))?
         }
         if path == overview::MAP {
             overview::run(&folder.join("Content"), &mut level)

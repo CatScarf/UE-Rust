@@ -11,7 +11,7 @@ pub(crate) type FDynamicSlots = BTreeMap<String, BTreeMap<usize, i32>>;
 #[derive(Default)]
 pub struct ULevel {
     pub(crate) dynamic_materials: BTreeMap<usize, FDynamicSlots>,
-    pub splines: BTreeMap<i32, crate::spline_component::USplineComponent>,
+    pub splines: BTreeMap<i32, std::sync::Arc<crate::spline_component::USplineComponent>>,
     pub actor_exports: Vec<i32>,
     pub attached: BTreeMap<usize, Vec<crate::instanced_static_mesh::FLevelMeshComponent>>,
     pub text: BTreeMap<usize, Vec<crate::text_render::UTextRenderComponent>>,
@@ -184,7 +184,7 @@ impl ULevel {
                     })();
                     match spline {
                         Ok(value) => {
-                            persistent.splines.insert(index, value);
+                            persistent.splines.insert(index, std::sync::Arc::new(value));
                         }
                         Err(e) => persistent
                             .component_errors

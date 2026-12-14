@@ -8,8 +8,10 @@ pub(super) struct FSceneComponentBindings {
     pub slot: usize,
     labels: BTreeMap<i32, String>,
     text: BTreeMap<String, String>,
-    parent: FTransform,
+    pub(super) parent: FTransform,
+    pub(super) splines: super::spline_script::FSplineBindings,
     initial: BTreeMap<i32, FTransform>,
+    effects: BTreeMap<i32, (FTransform, FTransform)>,
     overrides: BTreeMap<i32, FTransform>,
 }
 
@@ -24,6 +26,7 @@ impl FSceneComponentBindings {
             .get(slot)
             .ok_or("Missing component owner transform")?;
         let mut initial = BTreeMap::new();
+        let mut splines = super::spline_script::FSplineBindings::default();
         if let Some(components) = partition
             .persistent_level
             .as_ref()
@@ -34,6 +37,9 @@ impl FSceneComponentBindings {
                     && let [pose] = item.instances.as_slice()
                 {
                     initial.insert(item.export, *pose);
+                    if let Some(params) = &item.spline {
+                        splines.bind_mesh(item.export, params)
+                    }
                 }
             }
         }
@@ -43,8 +49,14 @@ impl FSceneComponentBindings {
             text: Default::default(),
             parent,
             initial,
+            effects: Default::default(),
+            splines,
             overrides: BTreeMap::new(),
         })
+    }
+    /// Keep non-mesh transform channels outside the mesh collision interval map.
+    pub(super) fn bind_effect(&mut self, id: i32, pose: FTransform) {
+        self.effects.insert(id, (pose, pose));
     }
     /// Preserve the map component identity independently from the Blueprint field name.
     pub(super) fn bind_text(&mut self, id: i32, name: &str) {
@@ -82,11 +94,16 @@ impl FSceneComponentBindings {
         self.overrides
             .get(&id)
             .or_else(|| self.initial.get(&id))
+            .or_else(|| self.effects.get(&id).map(|v| &v.1))
             .map(|pose| self.parent.child(*pose, [false; 3]))
     }
     /// Return scripted transforms to the original component poses on EndPlay.
     pub(super) fn reset(&mut self) {
         self.overrides.clear();
+        self.splines.reset();
+        for (initial, current) in self.effects.values_mut() {
+            *current = *initial
+        }
         self.text.clear();
     }
     /// Send one combined pose per actor to the renderer and physics scene.
@@ -99,7 +116,7 @@ impl FSceneComponentBindings {
                 mesh.update_text(self.parent, &self.text)
                     .map_err(|e| format!("Actor {} labels: {e}", self.slot))?;
             }
-            mesh.update_components(self.parent, &self.overrides)
+            mesh.update_components(self.parent, &self.overrides, &self.splines.published)
                 .map_err(|e| format!("Actor {} geometry: {e}", self.slot))?
         } else if !self.overrides.is_empty() || !self.text.is_empty() {
             return Err(format!(
@@ -116,6 +133,9 @@ impl FSceneComponentBindings {
         name: &str,
         args: &mut [Value],
     ) -> Option<Result<Value, String>> {
+        if let Some(result) = self.splines.invoke(id, name, args) {
+            return Some(result);
+        }
         if self.labels.contains_key(&id) {
             return Some(match (name, &*args) {
                 ("K2_SetText" | "SetText", [Value::String(value)]) => self
@@ -124,6 +144,9 @@ impl FSceneComponentBindings {
                     .map_err(|e| format!("Set component text: {e}")),
                 _ => Err(format!("Unsupported text method {name} {args:?}")),
             });
+        }
+        if let Some(&(_, pose)) = self.effects.get(&id) {
+            return Some(self.call(id, pose, name, args));
         }
         let initial = *self.initial.get(&id)?;
         let pose = self.overrides.get(&id).copied().unwrap_or(initial);
@@ -247,7 +270,11 @@ impl FSceneComponentBindings {
         {
             return Err(format!("Invalid component {id} pose from {name}"));
         }
-        self.overrides.insert(id, pose);
+        if let Some(value) = self.effects.get_mut(&id) {
+            value.1 = pose
+        } else {
+            self.overrides.insert(id, pose);
+        }
         Ok(Value::Void)
     }
 }

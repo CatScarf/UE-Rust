@@ -27,8 +27,12 @@ pub use shape::FOverlapShape;
 mod actor_tick;
 #[path = "Particles/ParticleSystemComponent.rs"]
 mod particles;
+#[path = "Particles/ParticleSystemComponentBinding.rs"]
+mod placed;
 #[path = "Components/SceneComponentScript.rs"]
 mod scene;
+#[path = "Components/SplineComponentScript.rs"]
+mod spline_script;
 pub use particles::{FNiagaraAttachment, FParticleSystemSpawn};
 #[path = "Collision/WorldCollisionScript.rs"]
 mod trace;
@@ -37,6 +41,7 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
+    placed: BTreeMap<i32, (i32, String)>,
     shapes: Vec<FOverlapShape>,
     templates: BTreeMap<String, std::sync::Arc<crate::particle_system::UParticleSystem>>,
     profiles: Option<crate::collision_profile::UCollisionProfile>,
@@ -68,6 +73,8 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    placed: &'a BTreeMap<i32, (i32, String)>,
+    systems: BTreeMap<i32, crate::particle_system::FPlacedParticleSystem>,
     frame: u64,
     shapes: &'a [FOverlapShape],
     touching: std::collections::BTreeSet<(i32, u64)>,
@@ -334,6 +341,14 @@ impl FLevelScriptBindings {
                         .map_err(|e| format!("Class of {}: {e}", item.name))?;
                     if owners.contains_key(&target) && kind.ends_with("_C") {
                         pending.push(target);
+                    } else if item.outer == id && kind == "SplineComponent" {
+                        if let Some(curve) = partition
+                            .persistent_level
+                            .as_ref()
+                            .and_then(|l| l.splines.get(&target))
+                        {
+                            instance.scene.splines.bind(target, curve.clone());
+                        }
                     } else if item.outer == id && kind == "TextRenderComponent" {
                         instance.scene.bind_text(target, &item.name);
                     } else if item.outer == id && kind == "SphereComponent" {
@@ -359,6 +374,38 @@ impl FLevelScriptBindings {
                             FOverlapShape::load(bytes, &map, layers, target, transform, &profiles)
                                 .map_err(|e| format!("Bind shape {target}: {e}"))?;
                         linked.shapes.push(shape);
+                    } else if item.outer == id && kind == "ParticleSystemComponent" {
+                        let fields = FPropertyTag::read(bytes, &map, item)
+                            .map_err(|e| format!("Particle fields {}: {e}", item.name))?;
+                        let root = ULevel::reference(
+                            &FPropertyTag::read(bytes, &map, actor)
+                                .map_err(|e| format!("Emitter actor: {e}"))?,
+                            "RootComponent",
+                        )
+                        .map_err(|e| format!("Emitter root: {e}"))?;
+                        let pose = if target == root {
+                            ue_core::transform::FTransform::identity()
+                        } else {
+                            crate::instanced_static_mesh::FLevelMeshComponent::attachment(
+                                bytes,
+                                &map,
+                                item,
+                                root,
+                                instance.scene.parent,
+                                &fields,
+                            )
+                            .map_err(|e| format!("Emitter attachment: {e}"))?
+                        };
+                        instance.scene.bind_effect(target, pose);
+                        let layers = linked.classes.get(&class).ok_or("Missing emitter class")?;
+                        if !fields
+                            .iter()
+                            .any(|t| t.name == "bAutoActivate" && t.flags & 16 == 0)
+                            && let Some(template) = Self::particle_template(layers, &field.name)
+                                .map_err(|e| format!("Effect {}: {e}", item.name))?
+                        {
+                            linked.placed.insert(target, (id, template));
+                        }
                     } else if item.outer == id && kind == "TimelineComponent" {
                         let tags = FPropertyTag::read(bytes, &map, item)
                             .map_err(|e| format!("Timeline {}: {e}", item.name))?;
@@ -615,6 +662,8 @@ impl FLevelScriptBindings {
             input: Default::default(),
             view_mode: None,
             templates: &self.templates,
+            placed: &self.placed,
+            systems: Default::default(),
             fx: Default::default(),
             sources: &self.classes,
             particles: Default::default(),
@@ -702,6 +751,8 @@ impl FLevelScriptRuntime<'_> {
             self.process_event(delegate.target, &delegate.method, &args)
                 .map_err(|e| format!("Timeline callback: {e}"))?;
         }
+        self.update_placed(seconds)
+            .map_err(|e| format!("Placed particle systems: {e}"))?;
         self.fx
             .tick(seconds, &self.particles.frame, self.templates)
             .map_err(|e| format!("Level effects: {e}"))?;
@@ -735,6 +786,7 @@ impl FLevelScriptRuntime<'_> {
         }
         self.input = Default::default();
         self.fx.reset();
+        self.systems.clear();
         self.view_mode = None;
         self.touching.clear();
         self.particles.frame.clear();
@@ -794,6 +846,11 @@ impl FLevelScriptRuntime<'_> {
             live.attenuation_radius = light.attenuation_radius;
             live.visible = light.visible;
         }
+        world.sprite_lights.clear();
+        world.sprite_lights.extend(
+            self.sprite_batches()
+                .flat_map(|batch| batch.particles.iter().filter_map(|p| p.light)),
+        );
         world.mesh_particles.clear();
         world.mesh_particles.extend_from_slice(self.fx.particles());
         Ok(updates)

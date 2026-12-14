@@ -1,0 +1,304 @@
+use super::{FParticleLight, UParticleSystem, sprite::FSpriteEmitter};
+use std::sync::Arc;
+use ue_core::transform::FTransform;
+
+#[derive(Clone, Copy)]
+pub struct FSpriteParticle {
+    pub id: u32,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub size: [f32; 2],
+    pub color: [f32; 4],
+    pub age: f32,
+    pub lifetime: f32,
+    pub rotation: f32,
+    pub light: Option<FParticleLight>,
+}
+
+pub struct FSpriteBatch {
+    pub material: String,
+    pub ribbon: bool,
+    pub velocity_aligned: bool,
+    pub depth_collision: bool,
+    pub particles: Vec<FSpriteParticle>,
+}
+
+struct FSpawn {
+    id: u32,
+    time: f64,
+    lifetime: f32,
+    origin: [f32; 3],
+    velocity: [f32; 3],
+    size: [f32; 3],
+    spin: f32,
+}
+
+#[derive(Default)]
+struct FEmitterInstance {
+    fractional: f64,
+    serial: u32,
+    seed: u32,
+    live: Vec<FSpawn>,
+}
+
+pub struct FPlacedParticleSystem {
+    template: Arc<UParticleSystem>,
+    instances: Vec<FEmitterInstance>,
+    pub batches: Vec<FSpriteBatch>,
+    clock: f64,
+    prior: Option<FTransform>,
+}
+
+struct FStep {
+    start: f64,
+    end: f64,
+    from: [f32; 3],
+    to: [f32; 3],
+    velocity: [f32; 3],
+}
+
+impl FSpawn {
+    /// Evaluate a world-space particle or follow the current local emitter origin.
+    fn evaluate(&self, e: &FSpriteEmitter, step: &FStep) -> FSpriteParticle {
+        let age = (step.end - self.time) as f32;
+        let t = (age / self.lifetime).clamp(0., 1.);
+        let position = std::array::from_fn(|i| {
+            let base = self.origin[i] + if e.local { step.to[i] } else { 0. };
+            base + age * (self.velocity[i] + 0.5 * e.acceleration[i] * age)
+        });
+        let velocity = std::array::from_fn(|i| self.velocity[i] + age * e.acceleration[i]);
+        let scale = e.size_scale.sample(t);
+        let mut size = std::array::from_fn(|i| self.size[i] * scale[i]);
+        if !e.velocity_aligned && !e.ribbon {
+            size[1] = size[0]
+        }
+        if let Some((factor, limit)) = e.speed_size {
+            let speed = velocity.iter().map(|v| v * v).sum::<f32>().sqrt();
+            for i in 0..2 {
+                size[i] *= (1. + speed * factor[i]).min(limit[i]);
+            }
+        }
+        let [r, g, b] = e.color.sample(t);
+        let [a] = e.alpha.sample(t);
+        let color = [r, g, b, a];
+        let light = e.light.as_ref().map(|light| {
+            let tint = light.color.sample(t);
+            let brightness = light.brightness.sample(t)[0];
+            let radius = light.radius.sample(t)[0] * 0.5 * (size[0].abs() + size[1].abs());
+            let exponent = if light.inverse_squared {
+                -1.
+            } else {
+                light.exponent.sample(t)[0]
+            };
+            FParticleLight {
+                position,
+                radius,
+                exponent,
+                color: std::array::from_fn(|i| color[i] * tint[i] * brightness * a),
+            }
+        });
+        FSpriteParticle {
+            id: self.id,
+            age,
+            lifetime: self.lifetime,
+            position,
+            velocity,
+            size,
+            color,
+            rotation: self.spin * age * 360.,
+            light,
+        }
+    }
+}
+
+impl FEmitterInstance {
+    /// Sample each distribution once at birth, interpolating the parent between simulation steps.
+    fn spawn(&mut self, e: &FSpriteEmitter, step: &FStep, time: f64) -> Result<(), String> {
+        if self.live.len() >= 65536 {
+            return Err("Sprite capacity exceeded".into());
+        }
+        let phase = (time % f64::from(e.duration)) as f32;
+        let mut random = || {
+            self.seed = self.seed.wrapping_mul(196314165).wrapping_add(907633515);
+            f32::from_bits(0x3f800000 | (self.seed & 0x007fffff)) - 1.
+        };
+        let [lifetime] = e.lifetime.spawn(phase, &mut random);
+        if lifetime <= 0. {
+            return Err(format!("Invalid particle lifetime {lifetime}"));
+        }
+        let size = e.size.spawn(phase, &mut random);
+        let [spin] = e.rotation_rate.spawn(phase, &mut random);
+        let factor = e.inherit.sample(phase);
+        let f = if step.end > step.start {
+            ((time - step.start) / (step.end - step.start)) as f32
+        } else {
+            1.
+        };
+        let mut origin = if e.local {
+            [0.; 3]
+        } else {
+            std::array::from_fn(|i| step.from[i] + f * (step.to[i] - step.from[i]))
+        };
+        let mut velocity = std::array::from_fn(|i| step.velocity[i] * factor[i]);
+        if let Some(sphere) = &e.sphere {
+            let v: [f32; 3] =
+                std::array::from_fn(|i| match (sphere.positive[i], sphere.negative[i]) {
+                    (true, true) => random() * 2. - 1.,
+                    (true, false) => random(),
+                    (false, true) => -random(),
+                    _ => 0.,
+                });
+            let len = v
+                .iter()
+                .map(|x| x * x)
+                .sum::<f32>()
+                .sqrt()
+                .max(f32::EPSILON);
+            let radius =
+                sphere.radius.sample(phase)[0] / if sphere.surface { len } else { len.max(1.) };
+            let speed = sphere.speed.sample(phase)[0];
+            let center = sphere.center.sample(phase);
+            for i in 0..3 {
+                origin[i] += center[i] + v[i] * radius;
+                velocity[i] += v[i] * radius * speed;
+            }
+        }
+        self.serial = self.serial.wrapping_add(1);
+        self.live.push(FSpawn {
+            id: self.serial,
+            time,
+            lifetime,
+            origin,
+            velocity,
+            size,
+            spin,
+        });
+        Ok(())
+    }
+
+    /// Advance continuous and burst schedules across every crossed emitter loop.
+    fn tick(
+        &mut self,
+        e: &FSpriteEmitter,
+        step: &FStep,
+        out: &mut Vec<FSpriteParticle>,
+    ) -> Result<(), String> {
+        let duration = f64::from(e.duration);
+        if (step.end - step.start) / duration > 4096. {
+            return Err("Excessive emitter loop count".into());
+        }
+        if e.initial && self.serial == 0 {
+            self.spawn(e, step, step.start)
+                .map_err(|err| format!("Initial ribbon point: {err}"))?
+        }
+        for cycle in
+            (step.start / duration).floor() as usize..=(step.end / duration).floor() as usize
+        {
+            if e.loops != 0 && cycle >= e.loops {
+                break;
+            }
+            let start = cycle as f64 * duration;
+            let lower = step.start.max(start);
+            let upper = step.end.min(start + duration);
+            if upper <= lower {
+                continue;
+            }
+            for burst in &e.bursts {
+                let time = start + duration * f64::from(burst.fraction);
+                if time >= lower && time < upper {
+                    for _ in 0..burst.count {
+                        self.spawn(e, step, time)
+                            .map_err(|err| format!("Sprite burst: {err}"))?
+                    }
+                }
+            }
+            let phase = (lower - start) as f32;
+            let rate = f64::from(e.rate.sample(phase)[0] * e.rate_scale.sample(phase)[0]);
+            if !rate.is_finite() || rate < 0. {
+                return Err(format!("Invalid rate {rate}"));
+            }
+            let amount = self.fractional + (upper - lower) * rate;
+            if amount > 65536. {
+                return Err("Excessive sprite rate".into());
+            }
+            for n in 1..=amount.floor() as u32 {
+                let time = lower + (f64::from(n) - self.fractional) / rate;
+                self.spawn(e, step, time)
+                    .map_err(|err| format!("Rate spawn {n}: {err}"))?
+            }
+            self.fractional = amount.fract();
+        }
+        self.live
+            .retain(|p| step.end - p.time < f64::from(p.lifetime));
+        out.clear();
+        out.extend(self.live.iter().map(|p| p.evaluate(e, step)));
+        Ok(())
+    }
+}
+
+impl FPlacedParticleSystem {
+    /// Share immutable module data while isolating per-component spawn histories.
+    pub fn new(template: Arc<UParticleSystem>, seed: u32) -> Self {
+        let instances = template
+            .sprites
+            .iter()
+            .enumerate()
+            .map(|(i, _)| FEmitterInstance {
+                seed: seed.wrapping_add(i as u32),
+                ..Default::default()
+            })
+            .collect();
+        let batches = template
+            .sprites
+            .iter()
+            .map(|e| FSpriteBatch {
+                material: e.material.clone(),
+                ribbon: e.ribbon,
+                velocity_aligned: e.velocity_aligned,
+                depth_collision: e.collision,
+                particles: Vec::new(),
+            })
+            .collect();
+        Self {
+            template,
+            instances,
+            batches,
+            clock: 0.,
+            prior: None,
+        }
+    }
+
+    /// Simulate after component movement so velocity inheritance sees the current frame.
+    pub fn tick(&mut self, delta: f32, pose: FTransform) -> Result<(), String> {
+        if !delta.is_finite() || delta < 0. {
+            return Err(format!("Invalid effect delta {delta}"));
+        }
+        let from = self.prior.unwrap_or(pose).translation.map(|x| x as f32);
+        let to = pose.translation.map(|x| x as f32);
+        let velocity = if delta > 0. {
+            std::array::from_fn(|i| (to[i] - from[i]) / delta)
+        } else {
+            [0.; 3]
+        };
+        let step = FStep {
+            start: self.clock,
+            end: self.clock + f64::from(delta),
+            from,
+            to,
+            velocity,
+        };
+        for ((instance, template), batch) in self
+            .instances
+            .iter_mut()
+            .zip(&self.template.sprites)
+            .zip(&mut self.batches)
+        {
+            instance
+                .tick(template, &step, &mut batch.particles)
+                .map_err(|e| format!("Emitter {}: {e}", batch.material))?
+        }
+        self.clock = step.end;
+        self.prior = Some(pose);
+        Ok(())
+    }
+}

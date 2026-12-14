@@ -335,6 +335,14 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                     .set_enabled(self.id, actor.data.input.priority, name == "EnableInput");
                 Ok(Value::Void)
             }
+            ("GetTransform" | "GetActorTransform", []) => Ok(Value::Transform(Box::new(
+                self.actors
+                    .get(&self.id)
+                    .ok_or("Missing transform owner")?
+                    .data
+                    .scene
+                    .parent,
+            ))),
             ("K2_GetActorRotation", []) => Ok(Value::Rotator(
                 self.actors
                     .get(&self.id)

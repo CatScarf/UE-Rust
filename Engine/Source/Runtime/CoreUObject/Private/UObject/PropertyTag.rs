@@ -267,7 +267,10 @@ impl<'a> FPropertyTag<'a> {
             || class.starts_with("DistributionVector")
             || matches!(
                 class,
-                "ParticleSystem" | "ParticleSpriteEmitter" | "ParticleLODLevel"
+                "ParticleSystem"
+                    | "ParticleSpriteEmitter"
+                    | "ParticleLODLevel"
+                    | "ParticleSystemComponent"
             )
             || class.starts_with("MaterialExpression")
             || class.ends_with("_C")

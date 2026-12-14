@@ -771,6 +771,9 @@ impl<'w> EditorWindow<'w> {
                         }
                         self.axis = Some(axis);
                     }
+                    Some(Action::PropertyAsset(i)) if matches!(event, Event::DoubleClick(..)) => {
+                        self.editor.execute(Action::Asset(i))
+                    }
                     Some(Action::FolderTile(i)) if matches!(event, Event::DoubleClick(..)) => {
                         self.editor.open_browser_folder(i)
                     }

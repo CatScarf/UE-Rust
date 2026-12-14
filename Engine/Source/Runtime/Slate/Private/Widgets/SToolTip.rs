@@ -39,7 +39,7 @@ impl<A: Copy> SCanvas<A> {
     }
 
     /// Retain the widget's localized caption only for the hovered icon.
-    pub(crate) fn captioned_highlight(
+    pub fn captioned_highlight(
         &mut self,
         slot: Rect,
         icon: Icon,

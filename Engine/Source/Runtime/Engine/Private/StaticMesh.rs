@@ -47,6 +47,7 @@ pub struct FStaticMeshInstance {
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
     uv0: Vec<[[f32; 2]; 3]>,
     pub slots: Vec<String>,
+    pub static_materials: Vec<FStaticMaterial>,
     pub material: Option<String>,
     pub surface: Option<Result<FMaterialResource, String>>,
     pub package: String,
@@ -226,6 +227,7 @@ impl FStaticMeshInstance {
             faces,
             reference_pose: None,
             material: None,
+            static_materials: Vec::new(),
             surface: None,
             local_normals: mesh.normals.clone(),
             normals: Self::world_normals(&mesh.normals, t),
@@ -277,6 +279,7 @@ impl FStaticMeshInstance {
             faces,
             reference_pose: None,
             material: None,
+            static_materials: Vec::new(),
             surface: None,
             local_normals: Vec::new(),
             normals: Vec::new(),
@@ -375,6 +378,16 @@ impl FStaticMeshScene {
                 Geometry::Source(mesh, slots) => {
                     let mut instance = FStaticMeshInstance::source(name, mesh, *transform)
                         .map_err(|e| format!("Source transform failed: {e}"))?;
+                    instance.static_materials.clone_from(slots);
+                    for (slot, replacement) in instance
+                        .static_materials
+                        .iter_mut()
+                        .zip(&component.overrides)
+                    {
+                        if let Some(path) = replacement {
+                            slot.interface = Some(path.clone());
+                        }
+                    }
                     if let Some(material) = FStaticMaterial::shared_surface(
                         slots,
                         &component.overrides,

@@ -476,7 +476,11 @@ pub fn run() -> Result<(), String> {
     editor.set_content(
         "Example".into(),
         FAssetRegistry {
-            assets: vec![external, asset("/Game/Demo", "World")],
+            assets: vec![
+                external,
+                asset("/Game/Demo", "World"),
+                asset("/Game/Local", "StaticMesh"),
+            ],
             errors: vec![],
         },
         None,
@@ -1109,7 +1113,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .min;
     use level_editor::EDetailCategory as Category;
     let transform = Action::DetailCategory(Category::WorldTransform);
-    let bounds = Action::DetailCategory(Category::Bounds);
+    let rendering = Action::DetailCategory(Category::Rendering);
     let mesh = Action::DetailCategory(Category::Mesh);
     let initial = editor.paint(1920, 1080, field);
     let header = initial
@@ -1124,6 +1128,20 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert!(hover.icon_tip().is_some_and(|t| t.owner == Some(transform)));
     assert!(hover.at(arrow) == Some(transform));
     let original = initial.anchor(mesh).ok_or("Missing static mesh category")?;
+    let id = editor
+        .assets()
+        .iter()
+        .position(|a| a.package_name == "/Game/Local")
+        .ok_or("Missing mesh package")?;
+    let reference = Action::PropertyAsset(id);
+    let preview = initial.anchor(reference).ok_or("Missing mesh preview")?;
+    let hovered = editor.paint(1920, 1080, preview.min);
+    assert!(
+        hovered
+            .icon_tip()
+            .is_some_and(|tip| tip.owner == Some(reference))
+    );
+    assert!(hovered.at(preview.min) == Some(reference));
     check_detail_scroll(editor).map_err(|e| format!("Inspector scrolling: {e}"))?;
     let visible = initial
         .anchor(Action::Toggle(0))
@@ -1133,7 +1151,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     let collapsed = editor.paint(1920, 1080, field);
     assert!(collapsed.anchor(Action::Scrub(0, 0)).is_none());
     assert!(collapsed.anchor(Action::PreserveScaleRatio).is_none());
-    assert!(collapsed.at(field) == Some(bounds));
+    assert!(collapsed.at(field) == Some(mesh));
     let search = collapsed
         .anchor(Action::DetailSearch)
         .ok_or("Missing search field")?;
@@ -1145,7 +1163,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     let results = editor.paint(1920, 1080, field);
     assert!(results.at(field) == Some(Action::Scrub(2, 0)));
     assert!(results.anchor(Action::Scrub(0, 0)).is_none());
-    assert!(results.anchor(bounds).is_none());
+    assert!(results.anchor(rendering).is_none());
     assert!(results.anchor(mesh).is_none());
     assert!(results.anchor(Action::PreserveScaleRatio).is_some());
     let original_size = editor.world.actors[0].size;
@@ -1161,19 +1179,19 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     editor.execute(Action::DetailSearch);
     assert!(editor.search_key(27));
     assert!(!editor.search_key(27));
-    assert!(editor.paint(1920, 1080, field).at(field) == Some(bounds));
-    editor.execute(bounds);
+    assert!(editor.paint(1920, 1080, field).at(field) == Some(mesh));
+    editor.execute(mesh);
     let compact = editor.paint(1920, 1080, field);
     assert!(compact.at(visible.min) != Some(Action::Toggle(0)));
-    let compact_mesh = compact
-        .anchor(mesh)
-        .ok_or("Lost mesh while folding bounds")?;
-    assert_eq!(compact_mesh.min.y, header.max.y + header.height());
+    let compact_rendering = compact
+        .anchor(rendering)
+        .ok_or("Lost rendering while folding mesh")?;
+    assert_eq!(compact_rendering.min.y, header.max.y + header.height());
     editor.execute(transform);
     let partial = editor.paint(1920, 1080, field);
     assert!(partial.at(visible.min) != Some(Action::Toggle(0)));
     assert!(partial.at(field) == Some(Action::Scrub(0, 0)));
-    editor.execute(bounds);
+    editor.execute(mesh);
     let restored = editor.paint(1920, 1080, field);
     assert_eq!(restored.anchor(mesh), Some(original));
     assert!(restored.at(visible.min) == Some(Action::Toggle(0)));

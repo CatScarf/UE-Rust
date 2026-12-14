@@ -1,3 +1,5 @@
+#[path = "UserInterface/PropertyEditor/SPropertyEditorAsset.rs"]
+mod asset_field;
 #[path = "SDetailNameArea.rs"]
 mod name_area;
 use slate::{FG, HEADER, MUTED, RECESSED, SCanvas};
@@ -24,6 +26,7 @@ pub enum EDetailCategory {
     SpotLight,
     Bounds,
     Mesh,
+    Materials,
 }
 use EDetailCategory as Category;
 
@@ -88,10 +91,9 @@ impl EDetailCategory {
                 ("LightComponentBase:CastShadows", "Cast Shadows"),
                 VISIBLE,
             ],
-            Self::Mesh => &[(
-                "StaticMeshComponent:StaticMesh",
-                "Static Mesh Triangles Material Slots",
-            )],
+            Self::Mesh => &[("StaticMeshComponent:StaticMesh", "Static Mesh")],
+            Self::Materials => &[("MeshComponent:OverrideMaterials", "Materials")],
+            Self::Rendering => &[VISIBLE],
             _ => &[],
         }
     }
@@ -189,7 +191,7 @@ impl FDetailLayout {
             if rows.is_empty() {
                 return false;
             }
-            if *key != Category::Mesh {
+            if !matches!(*key, Category::Mesh | Category::Materials) {
                 if let Some(size) = height {
                     let count = rows.len() as i32;
                     *size = match *key {
@@ -239,6 +241,9 @@ pub struct SDetailsView<'a, A> {
     pub search_actions: [A; 2],
     pub expansion: &'a FDetailExpansion,
     pub toggle_category: fn(Category) -> A,
+    pub assets: &'a [asset_registry::FAssetData],
+    pub package_indices: &'a std::collections::HashMap<String, usize>,
+    pub property_asset: fn(usize) -> A,
     pub preserve_scale_ratio: bool,
     pub geometry: Option<&'a ue_engine::mesh::FStaticMeshScene>,
     pub partition: Option<&'a ue_engine::partition::UWorldPartition>,
@@ -304,6 +309,31 @@ impl<A: Copy> SDetailsView<'_, A> {
                 layout.filter(self.search.text());
                 return layout;
             }
+            if let Some(mesh) = self
+                .geometry
+                .and_then(|scene| scene.components[index].as_ref())
+            {
+                layout.properties = Some(Category::Rendering);
+                add(
+                    Category::Mesh,
+                    FText::by_key("UObjectCategory", "StaticMesh", "Static Mesh").into(),
+                    asset_field::ROW_HEIGHT,
+                );
+                if !mesh.static_materials.is_empty() {
+                    add(
+                        Category::Materials,
+                        FText::by_key("UObjectCategory", "Materials", "Materials").into(),
+                        asset_field::ROW_HEIGHT * mesh.static_materials.len() as i32,
+                    );
+                }
+                add(
+                    Category::Rendering,
+                    FText::by_key("UObjectCategory", "Rendering", "Rendering").into(),
+                    16 + 26,
+                );
+                layout.filter(self.search.text());
+                return layout;
+            }
             let label = if let Some(s) = self.geometry {
                 if s.mode == EMeshView::Source {
                     "Source"
@@ -352,33 +382,6 @@ impl<A: Copy> SDetailsView<'_, A> {
                 _ => FText::by_key("UObjectCategory", "Light", "Light").to_owned(),
             };
             add(kind, title, 16 + 26 * rows);
-            if kind == Category::Bounds
-                && let Some(scene) = self.geometry
-                && let Some(mesh) = &scene.components[index]
-            {
-                let title = if scene.mode == EMeshView::Source {
-                    "Mesh Description"
-                } else {
-                    "Simple Collision"
-                };
-                let height = if mesh.surface.as_ref().is_some_and(Result::is_err) {
-                    150
-                } else if mesh.surface.is_some() {
-                    127
-                } else if mesh.material.is_some() {
-                    104
-                } else if !mesh.slots.is_empty() {
-                    81
-                } else {
-                    58
-                };
-                layout.path = self.path_lines(&mesh.package, width);
-                add(
-                    Category::Mesh,
-                    title.into(),
-                    height + 20 * layout.path.len().saturating_sub(1) as i32,
-                );
-            }
             layout.filter(self.search.text());
         } else if self.actor.is_some() {
             layout.heading = 46;
@@ -862,6 +865,56 @@ impl<A: Copy> SDetailsView<'_, A> {
                 .paint(ui, cell, &value);
             }
         }
+        if kind == Some(Category::Rendering) {
+            if let Some(mesh) = self
+                .geometry
+                .and_then(|scene| scene.components[index].as_ref())
+            {
+                if let Some(top) = layout.body(Category::Mesh) {
+                    self.paint_reference(
+                        ui,
+                        r,
+                        top,
+                        Category::Mesh.label(0),
+                        Some(&mesh.package),
+                        "StaticMesh",
+                    );
+                }
+                if let Some(top) = layout.body(Category::Materials) {
+                    for (i, slot) in mesh.static_materials.iter().enumerate() {
+                        let y = top + i as i32 * asset_field::ROW_HEIGHT;
+                        if y >= ui.draw.clip.max.y {
+                            break;
+                        }
+                        if y + asset_field::ROW_HEIGHT <= ui.draw.clip.min.y {
+                            continue;
+                        }
+                        let name = if slot.name.is_empty() {
+                            format!("[{i}]")
+                        } else {
+                            format!("[{i}] {}", slot.name)
+                        };
+                        self.paint_reference(
+                            ui,
+                            r,
+                            y,
+                            &name,
+                            slot.interface.as_deref(),
+                            "MaterialInterface",
+                        );
+                    }
+                }
+            }
+            if let Some(y) = properties {
+                Self::visibility(
+                    ui,
+                    Rect::new(x + 10, y + 8, r.max.x, y + 34),
+                    actor.visible,
+                    toggle(index),
+                );
+            }
+            return;
+        }
         if kind == Some(Category::Bounds) {
             if let Some(y) = properties {
                 if self
@@ -885,73 +938,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                         .text(x + 16, y + 102, "No drawable bounds", 14, MUTED);
                 }
             }
-            if let Some(mesh) = self
-                .geometry
-                .and_then(|scene| scene.components[index].as_ref())
-                && let Some(y) = layout.body(Category::Mesh)
-            {
-                layout.paint_path(ui, y + 9);
-                let y = y + 20 * layout.path.len().saturating_sub(1) as i32;
-                ui.draw.text(
-                    x + 16,
-                    y + 49,
-                    format!("{} triangles", mesh.faces().len()),
-                    14,
-                    0x8ce0d5,
-                );
-                if !mesh.slots.is_empty() {
-                    ui.draw.text(
-                        x + 16,
-                        y + 72,
-                        format!("Material slots    {}", mesh.slots.join(", ")),
-                        14,
-                        FG,
-                    );
-                }
-                if let Some(path) = &mesh.material {
-                    ui.draw.text(
-                        x + 16,
-                        y + 95,
-                        path.rsplit('/').next().unwrap_or(path),
-                        14,
-                        FG,
-                    );
-                    if let Some(surface) = &mesh.surface {
-                        match surface {
-                            Ok(m) if m.program.is_some() => ui.draw.text(
-                                x + 16,
-                                y + 117,
-                                format!(
-                                    "{} material instructions",
-                                    m.program.as_ref().map_or(0, |p| p.instructions.len())
-                                ),
-                                13,
-                                0x8ce0d5,
-                            ),
-                            Ok(m) => ui.draw.text(
-                                x + 16,
-                                y + 117,
-                                format!(
-                                    "Roughness {:.3}    Metallic {:.3}",
-                                    m.inputs.roughness, m.inputs.metallic
-                                ),
-                                13,
-                                0x8ce0d5,
-                            ),
-                            Err(message) => {
-                                ui.draw.text(x + 16, y + 117, "UV checker", 13, 0xe9b457);
-                                ui.draw.text(
-                                    x + 16,
-                                    y + 138,
-                                    message.rsplit(": ").next().unwrap_or(message),
-                                    13,
-                                    MUTED,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+
             return;
         }
         let Some(y) = properties else {

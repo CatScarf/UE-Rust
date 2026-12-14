@@ -72,7 +72,7 @@ impl SLevelEditor {
         let outliner = "SSceneOutliner";
         let (ns, key, title, help, chord) = match tip.icon {
             Icon::Asset(_) => {
-                if let Some(Action::Asset(index)) = tip.owner
+                if let Some(Action::Asset(index) | Action::PropertyAsset(index)) = tip.owner
                     && let Some(asset) = self.assets().get(index)
                 {
                     let description = format!(

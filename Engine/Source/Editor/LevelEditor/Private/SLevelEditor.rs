@@ -187,6 +187,7 @@ pub enum Action {
     BrowseLevel,
     Asset(usize),
     FolderTile(usize),
+    PropertyAsset(usize),
     Shapes(bool),
 }
 
@@ -283,6 +284,7 @@ pub struct SLevelEditor {
     mounts: Option<game_project_generation::UTemplateProjectDefs>,
     default_surface: Option<String>,
     registry: asset_registry::FAssetRegistry,
+    package_indices: std::collections::HashMap<String, usize>,
     asset: Option<usize>,
     browser: FContentBrowserState,
     other_browser: Option<FContentBrowserState>,
@@ -362,6 +364,7 @@ impl SLevelEditor {
             mounts: None,
             default_surface: None,
             registry: Default::default(),
+            package_indices: Default::default(),
             asset: None,
             browser: FContentBrowserState {
                 shapes: true,
@@ -567,6 +570,12 @@ impl SLevelEditor {
         self.status_bar.content_open = false;
         self.other_browser = None;
         self.browser.paths = content_browser::SPathView::new(&registry.assets);
+        self.package_indices = registry
+            .assets
+            .iter()
+            .enumerate()
+            .map(|(index, asset)| (asset.package_name.to_ascii_lowercase(), index))
+            .collect();
         self.registry = registry;
         self.browser.search = Default::default();
         self.refilter();
@@ -960,6 +969,9 @@ impl SLevelEditor {
                 &self.detail_expansion
             },
             toggle_category: Action::DetailCategory,
+            assets: self.assets(),
+            package_indices: &self.package_indices,
+            property_asset: Action::PropertyAsset,
             offset: self.detail_offset,
             scroll_action: Action::ScrollBar(Panel::Details),
             preserve_scale_ratio: self.preserve_scale_ratio,
@@ -2479,7 +2491,7 @@ impl SLevelEditor {
                 self.hierarchy.sort(&self.world, column);
                 self.scroll = Default::default();
             }
-            Action::ScrollBar(_) => {}
+            Action::ScrollBar(_) | Action::PropertyAsset(_) => {}
             Action::ActorName => self.name_edit.selected = true,
             Action::OutlinerName => {}
             Action::LockDetails => self.toggle_details_lock(),

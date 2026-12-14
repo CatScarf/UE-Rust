@@ -172,7 +172,7 @@ impl SStatusBar {
         let mut console = Slot::auto(size.x, size.y);
         console.padding.right = 2 + 6 + 1;
         slots.push(console);
-        let mut status = Slot::fill(1);
+        let mut status = Slot::fill_content(measure(message) + 2 * (6 + 5), Self::HEIGHT, 1., 1.);
         status.padding = FMargin::symmetric(1, 0);
         slots.push(status);
 
@@ -180,12 +180,11 @@ impl SStatusBar {
         let mut tools = Vec::new();
         let mut widgets = Vec::new();
         let mut dividers = Vec::new();
+        let mut sections = Vec::new();
         if project.is_some() {
-            let remaining = bounds.width() - SHorizontalBox::compute_desired_size(&slots).x;
-            let mut strip = Slot::auto(0, Self::HEIGHT);
+            let mut strip = Slot::fill_content(0, Self::HEIGHT, 0., 0.01);
             strip.padding = FMargin::symmetric(1, 0);
             for group in [0..1, 1..2, 2..3, 3..5] {
-                let previous = (tools.len(), widgets.len(), dividers.len());
                 for index in group {
                     if matches!(info[index].0, Icon::AssetStatus(_)) && self.compiler_available {
                         // The Compile section precedes SourceControl even with no loaded game modules.
@@ -206,12 +205,7 @@ impl SStatusBar {
                 let width = SHorizontalBox::compute_desired_size(&tools).x
                     + style.background.left
                     + style.background.right;
-                if width + strip.padding.left + strip.padding.right > remaining {
-                    tools.truncate(previous.0);
-                    widgets.truncate(previous.1);
-                    dividers.truncate(previous.2);
-                    break;
-                }
+                sections.push((width, tools.len(), widgets.len(), dividers.len()));
                 strip.desired.x = width;
             }
             if !tools.is_empty() {
@@ -220,10 +214,15 @@ impl SStatusBar {
         } else if !summary.is_empty() {
             slots.push(Slot::auto(measure(summary) + 12, Self::HEIGHT));
         }
-        let overflow = SHorizontalBox::compute_desired_size(&slots).x - (bounds.width());
-        if overflow > 0 {
-            slots[3].desired.x = (size.x - overflow).max(0);
-        }
+        let fixed = SHorizontalBox::compute_desired_size(&slots).x
+            - status.desired.x
+            - if project.is_some() {
+                slots.get(5).map_or(0, |s| s.desired.x)
+            } else {
+                0
+            };
+        let overflow = (fixed - bounds.width()).max(0);
+        slots[3].desired.x = (size.x - overflow).max(0);
         let cells = SHorizontalBox::on_arrange_children(bounds, &slots);
         for &r in &cells[..2] {
             ui.draw.fill(r, PANEL);
@@ -297,6 +296,14 @@ impl SStatusBar {
                 ui.draw.set_clip(saved);
                 return;
             };
+            let (_, tool_count, widget_count, divider_count) = sections
+                .into_iter()
+                .rev()
+                .find(|s| s.0 <= strip.width())
+                .unwrap_or_default();
+            tools.truncate(tool_count);
+            widgets.truncate(widget_count);
+            dividers.truncate(divider_count);
             ui.draw.fill(strip, PANEL);
             let children =
                 SHorizontalBox::on_arrange_children(style.background.inset(strip), &tools);

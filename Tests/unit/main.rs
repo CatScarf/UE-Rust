@@ -512,6 +512,27 @@ pub fn run() -> Result<(), String> {
         let small = SHorizontalBox::on_arrange_children(Rect::new(0, 0, 20, 12), &slots);
         assert_eq!(small[1].width(), 0);
         assert_eq!(small[2].width(), 0);
+        let weighted = [
+            Slot::fill_content(100, 100, 1., 1.),
+            Slot::fill_content(200, 200, 0., 0.01),
+        ];
+        let row =
+            |width| SHorizontalBox::on_arrange_children(Rect::new(0, 0, width, 24), &weighted);
+        assert_eq!(row(450)[0].width(), 250);
+        assert_eq!(row(249)[0].width(), 50);
+        assert_eq!(row(249)[1].width(), 199);
+        assert_eq!(row(75)[0].width(), 0);
+        assert_eq!(row(75)[1].width(), 75);
+        let limits = [
+            Slot::fill_content(0, 20, 1., 1.).constrained(10, 30),
+            Slot::fill_content(0, 20, 1., 1.),
+        ];
+        let grown = SVerticalBox::on_arrange_children(Rect::new(0, 0, 20, 90), &limits);
+        assert_eq!(grown[0].height(), 30);
+        assert_eq!(grown[1].height(), 60);
+        let shrunk = SVerticalBox::on_arrange_children(Rect::new(0, 0, 20, 12), &limits);
+        assert_eq!(shrunk[0].height(), 10);
+        assert_eq!(shrunk[1].height(), 2);
     })
     .map_err(|e| format!("Slot layout: {e}"))?;
     check("registry dependency boundary", registry).map_err(|e| format!("Registry reader: {e}"))?;

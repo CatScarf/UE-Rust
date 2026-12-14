@@ -46,6 +46,7 @@ impl EDetailCategory {
                 ("LocationLabel", "Location"),
                 ("RotationLabel", "Rotation"),
                 ("ScaleLabel", "Scale"),
+                ("SceneComponent:Mobility", "Mobility"),
             ],
             Self::Bounds => &[("Center", "Center"), ("Size", "Size"), VISIBLE],
             Self::SkyLight => &[
@@ -101,7 +102,7 @@ impl EDetailCategory {
     /// Resolve the label used for both search and painting.
     fn label(self, index: usize) -> &'static str {
         let (key, fallback) = self.fields()[index];
-        if self == Self::WorldTransform {
+        if self == Self::WorldTransform && index < 3 {
             FText::localized("FComponentTransformDetails", key, fallback)
         } else {
             FText::display_name(key, fallback)
@@ -127,6 +128,7 @@ struct FDetailLayout {
     path: Vec<String>,
     rect: Rect,
     heading: i32,
+    mobility: bool,
     sections: Vec<(Category, String, Option<i32>)>,
     properties: Option<Category>,
     filtered_rows: std::collections::BTreeMap<Category, Vec<usize>>,
@@ -166,7 +168,11 @@ impl FDetailLayout {
             return;
         }
         self.sections.retain_mut(|(key, title, height)| {
-            let fields = key.fields();
+            let fields = if *key == Category::WorldTransform && !self.mobility {
+                &key.fields()[..3]
+            } else {
+                key.fields()
+            };
             if fields.is_empty() {
                 return true;
             }
@@ -243,6 +249,9 @@ pub struct SDetailsView<'a, A> {
     pub toggle_category: fn(Category) -> A,
     pub assets: &'a [asset_registry::FAssetData],
     pub package_indices: &'a std::collections::HashMap<String, usize>,
+    pub root: Option<&'a ue_engine::scene_component::USceneComponent>,
+    pub tree: (bool, A),
+    pub mobility: fn(ue_engine::scene_component::EComponentMobility) -> A,
     pub property_asset: fn(usize) -> A,
     pub preserve_scale_ratio: bool,
     pub geometry: Option<&'a ue_engine::mesh::FStaticMeshScene>,
@@ -299,11 +308,16 @@ impl<A: Copy> SDetailsView<'_, A> {
         } else if let Some((index, _)) = self.actor
             && let Some(p) = self.partition
         {
-            layout.heading = 2 * 22;
+            layout.mobility = self.root.is_some();
+            layout.heading = if layout.mobility && !self.tree.0 {
+                22
+            } else {
+                2 * 22
+            };
             add(
                 Category::WorldTransform,
                 FText::localized("ActorDetails", "TransformCommonCategory", "Transform").into(),
-                2 + 3 * 25,
+                2 + (3 + i32::from(layout.mobility)) * 25,
             );
             if !self.earlier.is_empty() {
                 layout.filter(self.search.text());
@@ -746,17 +760,34 @@ impl<A: Copy> SDetailsView<'_, A> {
         } else {
             "Actor"
         };
-        ui.label(
-            FMargin::symmetric(6, 0).inset(Rect::new(x, y, r.max.x, y + layout.heading)),
-            FText::class_name(class),
-            FSlateFontInfo::NORMAL,
-            MUTED,
-        );
+        if let Some(root) = self.root {
+            self.component_tree(
+                ui,
+                Rect::new(x, y, r.max.x, y + layout.heading),
+                class,
+                &actor.label,
+                &root.name,
+            );
+        } else {
+            ui.label(
+                FMargin::symmetric(6, 0).inset(Rect::new(x, y, r.max.x, y + layout.heading)),
+                FText::class_name(class),
+                FSlateFontInfo::NORMAL,
+                MUTED,
+            );
+        }
         let transform = layout.body(Category::WorldTransform);
         let drawable = self.geometry.map_or_else(
             || actor.size.iter().all(|&v| v > 0.),
             |c| c.components[index].is_some(),
         );
+        if let Some(root) = self.root
+            && let Some(y) = transform
+            && let Some(row) = layout.row(Category::WorldTransform, 3)
+        {
+            let top = y + 2 + row * 25;
+            self.mobility_row(ui, Rect::new(x, top, r.max.x, top + 22), root.mobility);
+        }
         let (scrub, lock) = controls;
         let [pitch, yaw, roll] = t.rotation.rotator();
         let editable = self.geometry.is_some_and(|scene| {

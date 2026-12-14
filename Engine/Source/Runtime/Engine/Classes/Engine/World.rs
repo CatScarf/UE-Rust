@@ -59,6 +59,8 @@ pub mod partition;
 pub mod post_process_volume;
 #[path = "../../Private/Scene.rs"]
 mod scene;
+#[path = "../Components/SceneComponent.rs"]
+pub mod scene_component;
 #[path = "../../Public/ShowFlags.rs"]
 mod show_flags;
 pub use show_flags::FEngineShowFlags;
@@ -88,6 +90,7 @@ pub struct UWorld {
     hidden_editor: std::collections::BTreeSet<usize>,
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
+    pub roots: std::collections::BTreeMap<usize, scene_component::USceneComponent>,
     pub settings: AWorldSettings,
     pub map_name: Option<String>,
     pub map_package: Option<String>,
@@ -170,7 +173,7 @@ impl UWorld {
     }
 
     /// Display only decoded triangles with their own broad-phase extents.
-    pub fn show_geometry(&mut self, scene: mesh::FStaticMeshScene) -> Result<(), String> {
+    pub fn show_geometry(&mut self, mut scene: mesh::FStaticMeshScene) -> Result<(), String> {
         if self.partition.is_none() || scene.components.len() != self.actors.len() {
             return Err("Geometry rows do not match the current map".into());
         }
@@ -183,6 +186,11 @@ impl UWorld {
                     .first()
                     .map_or("No mesh references", String::as_str)
             ));
+        }
+        for (index, instance) in scene.components.iter_mut().enumerate() {
+            if let Some(root) = instance.as_mut().and_then(|mesh| mesh.root.take()) {
+                self.roots.entry(index).or_insert(root);
+            }
         }
         for (a, component) in self.actors.iter_mut().zip(&scene.components) {
             if let Some(shape) = component {

@@ -109,6 +109,8 @@ pub enum Action {
     ScrollBar(Panel),
     SortOutliner(EOutlinerColumn),
     DetailCategory(EDetailCategory),
+    Mobility(ue_engine::scene_component::EComponentMobility),
+    ToggleComponentTree,
     PreserveScaleRatio,
     Drawer,
     ContentDrawer,
@@ -234,6 +236,7 @@ pub struct SLevelEditor {
     name_edit: slate::SInlineEditableTextBlock,
     rename_targets: Vec<usize>,
     rename_row: Option<Item>,
+    component_tree_collapsed: bool,
     detail_expansion: property_editor::FDetailExpansion,
     preserve_scale_ratio: bool,
     pub numeric: slate::SSpinBox,
@@ -317,6 +320,7 @@ impl SLevelEditor {
             name_edit: Default::default(),
             rename_targets: Vec::new(),
             rename_row: None,
+            component_tree_collapsed: false,
             detail_expansion: Default::default(),
             preserve_scale_ratio: false,
             transactions: Default::default(),
@@ -974,6 +978,11 @@ impl SLevelEditor {
             property_asset: Action::PropertyAsset,
             offset: self.detail_offset,
             scroll_action: Action::ScrollBar(Panel::Details),
+            root: active
+                .filter(|_| earlier.is_empty())
+                .and_then(|i| self.world.roots.get(&i)),
+            tree: (!self.component_tree_collapsed, Action::ToggleComponentTree),
+            mobility: Action::Mobility,
             preserve_scale_ratio: self.preserve_scale_ratio,
             geometry: self.world.geometry.as_ref(),
             partition: self.world.partition.as_ref(),
@@ -2299,6 +2308,17 @@ impl SLevelEditor {
                 if self.browser.paths.apply(cmd) {
                     self.browser.shapes = false;
                     self.refilter();
+                }
+            }
+            Action::ToggleComponentTree => {
+                self.component_tree_collapsed = !self.component_tree_collapsed;
+                self.detail_offset = 0;
+            }
+            Action::Mobility(value) => {
+                if let (Some(i), []) = self.detail_selection()
+                    && let Err(e) = self.transactions.set_mobility(&mut self.world, i, value)
+                {
+                    self.error = Some(format!("Set component mobility: {e}"));
                 }
             }
             Action::Toggle(i) => {

@@ -1076,8 +1076,13 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .as_ref()
         .ok_or("Missing partition")?
         .transforms[0];
-    let mesh = FStaticMeshInstance::build("/Game/Local".into(), &body, transform)
+    let mut mesh = FStaticMeshInstance::build("/Game/Local".into(), &body, transform)
         .map_err(|e| format!("Build failed: {e}"))?;
+    use ue_engine::scene_component::{EComponentMobility as Mobility, USceneComponent};
+    mesh.as_mut().ok_or("Missing test mesh")?.root = Some(USceneComponent {
+        name: "MeshRoot".into(),
+        mobility: Mobility::Static,
+    });
     let scene = FStaticMeshScene {
         mode: ue_engine::mesh::EMeshView::Collision,
         components: vec![mesh],
@@ -1128,6 +1133,22 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     assert!(hover.icon_tip().is_some_and(|t| t.owner == Some(transform)));
     assert!(hover.at(arrow) == Some(transform));
     let original = initial.anchor(mesh).ok_or("Missing static mesh category")?;
+    let mobility = Action::Mobility(Mobility::Movable);
+    let button = initial.anchor(mobility).ok_or("Missing mobility control")?;
+    editor.execute(initial.at(button.min).ok_or("Missing mobility binding")?);
+    assert_eq!(editor.world.roots[&0].mobility, Mobility::Movable);
+    editor.execute(Action::Undo);
+    assert_eq!(editor.world.roots[&0].mobility, Mobility::Static);
+    editor.execute(Action::Redo);
+    assert_eq!(editor.world.roots[&0].mobility, Mobility::Movable);
+    editor.execute(Action::Undo);
+    editor.execute(Action::ToggleComponentTree);
+    let folded = editor
+        .paint(1920, 1080, field)
+        .anchor(transform)
+        .ok_or("Missing folded component tree")?;
+    assert!(folded.min.y < header.min.y);
+    editor.execute(Action::ToggleComponentTree);
     let id = editor
         .assets()
         .iter()

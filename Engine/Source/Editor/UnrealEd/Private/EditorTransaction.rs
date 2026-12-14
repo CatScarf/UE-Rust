@@ -1,4 +1,5 @@
 use ue_core::transform::FTransform;
+use ue_engine::scene_component::EComponentMobility;
 use ue_engine::{UBookMark, UWorld, local_light::ULocalLightComponent};
 
 type Poses = std::collections::BTreeMap<usize, FTransform>;
@@ -103,6 +104,7 @@ impl FLightEdit {
 }
 
 enum FTransaction {
+    Mobility(usize, EComponentMobility),
     Light(FLightEdit),
     EditorVisibility(std::collections::BTreeMap<usize, bool>),
     Folder(folders::FolderEdit),
@@ -127,6 +129,26 @@ impl UTransBuffer {
     /// Count the level package once alongside each modified external actor.
     pub fn unsaved_packages(&self) -> usize {
         self.dirty_actors.len() + self.dirty_folders.len() + usize::from(self.map_edits > 0)
+    }
+
+    /// Record one root mobility edit independent of the active mesh visualization.
+    pub fn set_mobility(
+        &mut self,
+        world: &mut UWorld,
+        index: usize,
+        value: EComponentMobility,
+    ) -> Result<(), String> {
+        let root = world
+            .roots
+            .get_mut(&index)
+            .ok_or_else(|| format!("Missing scene component for actor {index}"))?;
+        if root.mobility != value {
+            let previous = std::mem::replace(&mut root.mobility, value);
+            self.record(FTransaction::Mobility(index, previous));
+            *self.dirty_actors.entry(index).or_default() += 1;
+            world.modified = true;
+        }
+        Ok(())
     }
 
     /// Retrieve the gesture origin without copying mesh data.
@@ -386,6 +408,7 @@ impl UTransBuffer {
         };
         Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
         let affected = match change {
+            FTransaction::Mobility(i, _) => Some(vec![*i]),
             FTransaction::Light(light) => Some(vec![light.owner]),
             FTransaction::EditorVisibility(_) => Some(Vec::new()),
             FTransaction::Folder(edit) => {
@@ -442,6 +465,13 @@ impl UTransBuffer {
     /// Swap the saved state with its live counterpart, including derived bounds.
     fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
         match change {
+            FTransaction::Mobility(i, saved) => {
+                let root = world
+                    .roots
+                    .get_mut(i)
+                    .ok_or_else(|| format!("Restore mobility: missing root for actor {i}"))?;
+                std::mem::swap(&mut root.mobility, saved);
+            }
             FTransaction::Light(saved) => {
                 saved
                     .exchange(world)

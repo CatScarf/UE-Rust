@@ -192,6 +192,11 @@ impl FAppStyle {
                 16,
             ),
             (
+                "ClassIcon.StaticMeshComponent",
+                "Editor/Slate/Starship/AssetIcons/StaticMesh_16.svg",
+                16,
+            ),
+            (
                 "ClassIcon.StaticMeshActor",
                 "Editor/Slate/Starship/AssetIcons/StaticMeshActor_16.svg",
                 16,

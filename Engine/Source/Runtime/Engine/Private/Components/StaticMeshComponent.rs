@@ -3,6 +3,7 @@ use std::{fs, path::Path};
 use ue_core::archive::FArchive;
 
 pub struct UStaticMeshComponent {
+    pub root: crate::scene_component::USceneComponent,
     pub mesh: String,
     pub overrides: Vec<Option<String>>,
 }
@@ -105,6 +106,12 @@ impl UStaticMeshComponent {
                 }
             }
             return Ok(Some(Self {
+                root: crate::scene_component::USceneComponent::static_mesh_root(
+                    root.name.clone(),
+                    &package,
+                    &props,
+                )
+                .map_err(|e| format!("Read actor root {}: {e}", root.name))?,
                 mesh: name.to_owned(),
                 overrides,
             }));

@@ -46,6 +46,7 @@ impl Geometry {
 pub struct FStaticMeshInstance {
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
     uv0: Vec<[[f32; 2]; 3]>,
+    pub root: Option<crate::scene_component::USceneComponent>,
     pub slots: Vec<String>,
     pub static_materials: Vec<FStaticMaterial>,
     pub material: Option<String>,
@@ -226,6 +227,7 @@ impl FStaticMeshInstance {
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             reference_pose: None,
+            root: None,
             material: None,
             static_materials: Vec::new(),
             surface: None,
@@ -278,6 +280,7 @@ impl FStaticMeshInstance {
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             reference_pose: None,
+            root: None,
             material: None,
             static_materials: Vec::new(),
             surface: None,
@@ -410,6 +413,9 @@ impl FStaticMeshScene {
                 }
             }
             .map_err(|e| format!("{} geometry failed: {e}", a.label))?;
+            if let Some(instance) = &mut components[i] {
+                instance.root = Some(component.root);
+            }
         }
         Ok(Self {
             mode,

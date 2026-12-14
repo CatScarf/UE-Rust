@@ -3,6 +3,107 @@ use slate_core::font::FSlateFontInfo;
 use slate_core::layout::{Align, FMargin, SHorizontalBox, SVerticalBox, Slot};
 use slate_core::{FText, Rect, style::FStyleColors};
 
+impl<A: Copy> super::SDetailsView<'_, A> {
+    /// Arrange the selected actor and its serialized static mesh root with the same class brushes as the Outliner.
+    pub(super) fn component_tree(
+        &self,
+        ui: &mut SCanvas<A>,
+        area: Rect,
+        class: &str,
+        actor: &str,
+        component: &str,
+    ) {
+        let (expanded, action) = self.tree;
+        let height = if expanded {
+            area.height() / 2
+        } else {
+            area.height()
+        };
+        let row = Rect::new(area.min.x, area.min.y, area.max.x, area.min.y + height);
+        ui.draw.rounded(row, FStyleColors::SELECT, 4);
+        let arrow = slate::SExpanderArrow {
+            depth: 0,
+            indent: 0,
+        }
+        .slot();
+        let mut image = Slot::auto(16, 16);
+        image.vertical = Align::Center;
+        image.padding.right = 4;
+        let slots = [arrow, image, Slot::fill(1)];
+        let cells = SHorizontalBox::on_arrange_children(row, &slots);
+        let (button, icon, label) = (cells[0], cells[1], cells[2]);
+        slate::SExpanderArrow::paint(ui, button, expanded, true, action, actor);
+        let key = slate_core::app_style::FAppStyle::actor_icon_key(class);
+        ui.captioned_icon(icon, slate::Icon::Class(key), FG, actor);
+        ui.label(label, actor, FSlateFontInfo::NORMAL, FG);
+        if expanded {
+            let child = Rect::new(icon.min.x, row.max.y, area.max.x, area.max.y);
+            let children = SHorizontalBox::on_arrange_children(child, &slots);
+            let (icon, label) = (children[1], children[2]);
+            ui.captioned_icon(
+                icon,
+                slate::Icon::Class("ClassIcon.StaticMeshComponent"),
+                FG,
+                component,
+            );
+            ui.label(label, component, FSlateFontInfo::SMALL, FG);
+        }
+    }
+
+    /// Bind the three localized mobility choices to the inspected root.
+    pub(super) fn mobility_row(
+        &self,
+        ui: &mut SCanvas<A>,
+        row: Rect,
+        current: ue_engine::scene_component::EComponentMobility,
+    ) {
+        use ue_engine::scene_component::EComponentMobility as Mobility;
+        let mut visible = row;
+        visible.clip(ui.draw.clip);
+        if visible.height() <= 0 || visible.width() <= 0 {
+            return;
+        }
+        let thirds = Slot::fill(1);
+        let cells =
+            SHorizontalBox::on_arrange_children(row, &[Slot::fill(3), thirds, thirds, thirds]);
+        ui.label(
+            FMargin::symmetric(6, 0).inset(cells[0]),
+            super::Category::WorldTransform.label(3),
+            FSlateFontInfo::SMALL,
+            FG,
+        );
+        for (cell, (value, name)) in cells[1..].iter().zip([
+            (Mobility::Static, "Static"),
+            (Mobility::Stationary, "Stationary"),
+            (Mobility::Movable, "Movable"),
+        ]) {
+            let label = FText::by_key("MobilityCustomization", name, name);
+            let active = current == value;
+            let bounds = FMargin::symmetric(1, 1).inset(*cell);
+            ui.hit(bounds, (self.mobility)(value));
+            ui.draw.rounded(
+                bounds,
+                if active {
+                    FStyleColors::PRIMARY
+                } else if bounds.contains(ui.pointer) {
+                    FStyleColors::HOVER
+                } else {
+                    FStyleColors::INPUT
+                },
+                3,
+            );
+            let font = FSlateFontInfo::SMALL;
+            let width = ui
+                .transform
+                .measure(label, font)
+                .map_or(bounds.width(), |m| m.0);
+            let mut text = bounds;
+            text.min.x += ((bounds.width() - width) / 2).max(0);
+            ui.label(text, label, font, FG);
+        }
+    }
+}
+
 pub(super) struct SDetailNameArea;
 
 impl SDetailNameArea {

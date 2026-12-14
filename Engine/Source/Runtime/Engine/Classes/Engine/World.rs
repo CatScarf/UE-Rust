@@ -4,6 +4,8 @@ pub mod actor_folder;
 pub mod arrow;
 #[path = "../../Private/Components/BillboardComponent.rs"]
 pub mod billboard;
+#[path = "../../Private/Animation/BonePose.rs"]
+pub mod bone_pose;
 #[path = "BookMark.rs"]
 mod bookmark;
 #[path = "../../Private/Components/CapsuleComponent.rs"]
@@ -16,8 +18,14 @@ mod kismet_array;
 mod kismet_math;
 #[path = "../../Private/LatentActionManager.rs"]
 pub mod latent;
+#[path = "../../Private/Animation/ReferenceSkeleton.rs"]
+pub mod reference_skeleton;
 #[path = "../../Private/Slate/SceneViewport.rs"]
 mod scene_viewport;
+#[path = "../../Private/SkeletalMesh.rs"]
+pub mod skeletal_mesh;
+#[path = "../../Private/Animation/Skeleton.rs"]
+pub mod skeleton;
 pub use scene_viewport::{FCameraInput, FSceneViewport};
 #[path = "../../Private/LegacyScreenPercentageDriver.rs"]
 pub mod screen_percentage;

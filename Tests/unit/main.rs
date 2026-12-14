@@ -6,6 +6,7 @@ mod culling;
 mod enhanced_input;
 mod latent;
 mod light;
+mod reference_skeleton;
 mod script_array;
 mod script_math;
 
@@ -234,6 +235,7 @@ fn stacked_geometry() {
 pub fn run() -> Result<(), String> {
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
+    reference_skeleton::run().map_err(|e| format!("Reference hierarchy: {e}"))?;
     latent::run().map_err(|e| format!("Latent actions: {e}"))?;
     enhanced_input::run().map_err(|e| format!("Enhanced input: {e}"))?;
     let parse = |args: &str| {

@@ -1,3 +1,4 @@
+mod animation;
 mod movement;
 mod wireframe;
 use renderer::{FRenderTimings, FSceneRenderer};
@@ -71,6 +72,7 @@ fn main() -> Result<(), String> {
     let mut shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Load shader map: {e}"))?;
     if let Some(path) = &project {
+        animation::run(path).map_err(|e| format!("Animation benchmark: {e}"))?;
         movement::run(&editor.world, path).map_err(|e| format!("Movement benchmark: {e}"))?;
     }
     let material = FSceneRenderer::primary_material(&editor.world)

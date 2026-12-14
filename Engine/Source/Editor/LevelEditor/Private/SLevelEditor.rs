@@ -2124,6 +2124,29 @@ impl SLevelEditor {
         self.select_actor(Some(id));
     }
 
+    /// Apply Shift to descendants and Control to the other selected tree rows.
+    pub fn click_expander(&mut self, action: Action, shift: bool, control: bool) {
+        match action {
+            Action::Collapse if shift => self.execute(Action::ExpandHierarchy(self.collapsed)),
+            Action::Branch(item) if control || shift => {
+                let mut selected = Vec::new();
+                if control && !shift {
+                    selected.extend(
+                        self.selection
+                            .earlier
+                            .iter()
+                            .copied()
+                            .chain(self.selected)
+                            .map(Item::Actor),
+                    );
+                }
+                self.hierarchy.expand_click(item, shift, &selected);
+                self.scroll.reveal = None;
+            }
+            _ => self.execute(action),
+        }
+    }
+
     /// Route double clicks on the tree body while leaving inline editors and gutters alone.
     pub fn double_click_outliner(&mut self, action: Action) -> bool {
         match action {

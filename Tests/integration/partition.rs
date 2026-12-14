@@ -1729,6 +1729,12 @@ fn folders() -> Result<(), String> {
     assert!(!editor.world.actors[0].visible);
     editor.execute(visibility);
     assert!(editor.world.actors[0].visible);
+    editor.click_expander(open, true, false);
+    editor.execute(open);
+    assert!(hit(&editor, 120, 2).is_none());
+    editor.execute(open);
+    editor.click_expander(open, true, false);
+    assert!(hit(&editor, 120, 2) == Some(Action::Select(0)));
     editor.execute(open);
     editor.execute(Action::OutlinerSearch);
     for ch in "TestCube".chars() {

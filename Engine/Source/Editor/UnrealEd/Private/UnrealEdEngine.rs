@@ -576,6 +576,10 @@ impl EditorWindow {
                         self.editor
                             .begin_dock(self.canvas.draw.bounds, self.pointer, a)
                     }
+                    Some(a @ (Action::Collapse | Action::Branch(_))) => {
+                        self.editor
+                            .click_expander(a, modifiers.shift, modifiers.control);
+                    }
                     Some(Action::Select(i)) if modifiers.control || modifiers.shift => {
                         if self
                             .editor

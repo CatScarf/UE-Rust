@@ -160,6 +160,27 @@ impl FActorHierarchy {
         }
     }
 
+    /// Apply a branch toggle to either its full subtree or the other selected rows.
+    pub fn expand_click(&mut self, item: Item, recursive: bool, selected: &[Item]) {
+        let expand = self.collapsed.contains(&item);
+        let mut stack = vec![item];
+        if !recursive && selected.contains(&item) {
+            stack.extend(selected.iter().copied().filter(|&other| other != item));
+        }
+        while let Some(node) = stack.pop() {
+            if let Some(children) = self.children.get(&Some(node)) {
+                if expand {
+                    self.collapsed.remove(&node);
+                } else {
+                    self.collapsed.insert(node);
+                }
+                if recursive {
+                    stack.extend(children.iter().copied());
+                }
+            }
+        }
+    }
+
     /// List attached and nested actors independently of expansion state.
     pub fn descendants(&self, item: Item) -> Vec<usize> {
         let mut stack = vec![item];

@@ -109,6 +109,26 @@ impl SSceneOutliner<'_> {
         }
     }
 
+    /// Arrange the primary column with the tree metrics shared by world, folder and actor labels.
+    fn primary(column: Rect, depth: i32, actor: bool) -> [Rect; 3] {
+        let mut arrow = slate::SExpanderArrow { depth, indent: 12 }.slot();
+        arrow.padding.left += 6;
+        let mut icon = Slot::auto(16, 16);
+        icon.vertical = slate_core::layout::Align::Center;
+        icon.padding = FMargin {
+            left: 0,
+            top: 1,
+            right: 6,
+            bottom: 1,
+        };
+        let mut text = Slot::fill(1);
+        if !actor {
+            text.padding = FMargin::symmetric(0, 2);
+        }
+        let cells = SHorizontalBox::on_arrange_children(column, &[arrow, icon, text]);
+        [cells[0], cells[1], cells[2]]
+    }
+
     /// Alternate by the tree index so partial scrolling preserves each row's brush.
     fn row_color(index: usize, selected: bool, hovered: bool) -> slate_core::Color {
         if selected {
@@ -371,23 +391,20 @@ impl SSceneOutliner<'_> {
             ui.hit(root, actions.collapse);
             ui.draw
                 .fill(root, Self::row_color(0, false, root.contains(ui.pointer)));
+            let [arrow, icon, label] =
+                Self::primary(Rect::new(left, root.min.y, divider, root.max.y), 0, false);
+            slate::SExpanderArrow::paint(ui, arrow, !self.collapsed, false, actions.collapse);
             ui.icon(
-                x + pad + 15,
-                start_y - row_height / 2,
-                slate::Icon::TreeArrow(!self.collapsed),
+                center(icon),
+                icon.min.y + icon.height() / 2,
+                slate::Icon::Map,
                 FG,
             );
-            ui.icon(x + pad + 31, start_y - row_height / 2, slate::Icon::Map, FG);
             let name = format!(
                 "{title} {}",
                 FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
             );
-            ui.label(
-                Rect::new(x + pad + 44, root.min.y, divider, start_y),
-                &name,
-                font,
-                FG,
-            );
+            ui.label(label, &name, font, FG);
             if extra {
                 ui.label(
                     Rect::new(type_start + 8, root.min.y, right, start_y),
@@ -461,14 +478,23 @@ impl SSceneOutliner<'_> {
                     );
                 }
             }
-            let indent = x + if compact { pad + 42 } else { 58 } + entry.depth.min(12) * 14;
-            let icon = indent.min(divider - 22).max(x + 49);
+            let [arrow, image, bounds] = Self::primary(
+                Rect::new(left, top, divider, bottom),
+                entry.depth + 1,
+                matches!(entry.item, Item::Actor(_)),
+            );
+            let icon = center(image);
+            let row_clip = ui.draw.clip;
+            let mut primary_clip = row_clip;
+            primary_clip.max.x = primary_clip.max.x.min(divider);
             let (label, kind, visibility) = match entry.item {
                 Item::Actor(i) => {
                     let actor = &self.world.actors[i];
                     ui.hit(body, select(i));
                     let kind = self.kind(i);
+                    ui.draw.set_clip(primary_clip);
                     Self::class_icon(ui, kind, icon, mid);
+                    ui.draw.set_clip(row_clip);
                     (
                         actor.label.as_str(),
                         kind,
@@ -485,12 +511,14 @@ impl SSceneOutliner<'_> {
                         continue;
                     };
                     ui.hit(body, (actions.select_folder)(guid));
+                    ui.draw.set_clip(primary_clip);
                     ui.icon(
                         icon,
                         mid,
                         slate::Icon::TreeFolder(entry.open),
                         if entry.open { 0xdca95a } else { 0xb98945 },
                     );
+                    ui.draw.set_clip(row_clip);
                     let mut actors = self
                         .hierarchy
                         .descendants(entry.item)
@@ -519,13 +547,16 @@ impl SSceneOutliner<'_> {
                 }
             }
             if entry.branch {
-                ui.hit(
-                    Rect::new(icon - 26, top, icon - 8, bottom),
+                ui.draw.set_clip(primary_clip);
+                slate::SExpanderArrow::paint(
+                    ui,
+                    arrow,
+                    entry.open,
+                    selected,
                     branch[0](entry.item),
                 );
-                ui.icon(icon - 16, mid, slate::Icon::TreeArrow(entry.open), FG);
+                ui.draw.set_clip(row_clip);
             }
-            let bounds = Rect::new(icon + 12, top, divider, bottom);
             if let Some((i, edit, action)) = actions.rename
                 && entry.item == i
             {

@@ -197,6 +197,16 @@ impl FAppStyle {
                 16,
             ),
             (
+                "TreeArrow_Collapsed_Hovered",
+                "Slate/Starship/Common/caret-right.svg",
+                16,
+            ),
+            (
+                "TreeArrow_Expanded_Hovered",
+                "Slate/Starship/Common/caret-down.svg",
+                16,
+            ),
+            (
                 "TreeArrow_Collapsed",
                 "Slate/Starship/Common/caret-right.svg",
                 16,
@@ -666,6 +676,10 @@ impl FAppStyle {
     /// Look up the active Starship brush for a Slate style key.
     pub fn brush(key: &str) -> Option<FSlateVectorImageBrush> {
         let mut brush = Self::STARSHIP.get(key)?;
+        if matches!(key, "TreeArrow_Collapsed" | "TreeArrow_Expanded") {
+            let [b, g, r, _] = crate::style::FStyleColors::FOREGROUND.to_le_bytes();
+            brush.tint = [r, g, b, 255];
+        }
         if key == "ErrorReporting.Box" {
             brush.box_margin = 3;
         }

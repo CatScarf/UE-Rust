@@ -1,6 +1,9 @@
 #[path = "../../Private/Framework/MultiBox/SToolBarButtonBlock.rs"]
 mod tools;
 pub use tools::Icon;
+#[path = "../../Private/Widgets/Views/SExpanderArrow.rs"]
+mod expander;
+pub use expander::SExpanderArrow;
 #[path = "../../Private/Widgets/Input/SComboButton.rs"]
 mod combo_button;
 #[path = "../../Private/Widgets/Input/SMenuAnchor.rs"]

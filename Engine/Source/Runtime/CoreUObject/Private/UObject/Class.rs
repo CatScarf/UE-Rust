@@ -16,6 +16,12 @@ pub struct UFunction<'a> {
 }
 
 impl<'a> UFunction<'a> {
+    /// Decode serialized expressions using the package that owns the referenced fields.
+    pub fn bytecode(&self, package: &FPackage) -> Result<crate::script::FScript<'a>, String> {
+        crate::script::FScript::load(self, package)
+            .map_err(|e| format!("Decode {}: {e}", self.name))
+    }
+
     /// Read native UFunction data following the tagged UObject property range in an editor export.
     pub fn read(
         bytes: &'a [u8],

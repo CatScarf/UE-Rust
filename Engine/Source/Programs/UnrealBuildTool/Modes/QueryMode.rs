@@ -79,6 +79,25 @@ fn blueprint(path: &Path) -> crate::Outcome<()> {
         }
         let f = core_uobject::UFunction::read(&bytes, &package, export)
             .map_err(|e| format!("Read function {}: {e}", export.name))?;
+        let script = f
+            .bytecode(&package)
+            .map_err(|e| format!("Decode {}: {e}", f.name))?;
+        let mut calls = std::collections::BTreeSet::new();
+        let mut nodes = 0usize;
+        for statement in &script.statements {
+            let mut status = Ok(());
+            statement.visit(&mut |expr| {
+                nodes += 1;
+                match expr.call(&package) {
+                    Ok(Some(name)) => {
+                        calls.insert(name);
+                    }
+                    Ok(None) => {}
+                    Err(e) => status = Err(e),
+                }
+            });
+            status.map_err(|e| format!("Resolve calls in {}: {e}", f.name))?;
+        }
         let owner = package
             .object(f.owner)
             .map_err(|e| format!("Function owner: {e}"))?;
@@ -92,7 +111,7 @@ fn blueprint(path: &Path) -> crate::Outcome<()> {
             .map(|p| format!("{} {}", p.kind, p.name))
             .collect::<Vec<_>>();
         eprintln!(
-            "{owner}.{}({}) fields={} flags={:#x} script={}/{} graph={graph}@{}",
+            "{owner}.{}({}) fields={} flags={:#x} script={}/{} graph={graph}@{} expressions={nodes} calls={calls:?}",
             f.name,
             params.join(", "),
             f.properties.len(),

@@ -21,6 +21,14 @@ impl<'a> FArchive<'a> {
         Ok(())
     }
 
+    /// Inspect the next byte without consuming a variable-length record delimiter.
+    pub fn peek(&self) -> Result<u8, String> {
+        self.bytes
+            .get(self.position)
+            .copied()
+            .ok_or_else(|| format!("End of archive at {}", self.position))
+    }
+
     /// Consume a bounded byte range without allocating.
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self

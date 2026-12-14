@@ -462,6 +462,31 @@ pub fn run() -> Result<(), String> {
         assert!(FArchive::new(&i32::MIN.to_le_bytes()).string().is_err());
     })
     .map_err(|e| format!("Archive bounds: {e}"))?;
+    check("Blueprint bytecode", || {
+        let Ok(pkg) = core_uobject::package::FPackage::read(&empty_package()) else {
+            panic!("Invalid package fixture")
+        };
+        let mut f = core_uobject::UFunction {
+            name: "Branch".into(),
+            owner: 0,
+            super_function: 0,
+            children: Vec::new(),
+            properties: Vec::new(),
+            script: &[0x07, 6, 0, 0, 0, 0x27, 0x04, 0x20, 0, 0, 0, 0, 0x53],
+            bytecode_size: 17,
+            flags: 0,
+            event_graph_function: 0,
+            event_graph_offset: 0,
+        };
+        let Ok(code) = f.bytecode(&pkg) else {
+            panic!("Missing script")
+        };
+        assert_eq!(code.statement(16).map(|e| e.storage.start), Some(12));
+        f.script = &[0x06, 2, 0, 0, 0, 0x53];
+        f.bytecode_size = 6;
+        assert!(f.bytecode(&pkg).is_err());
+    })
+    .map_err(|e| format!("Script offsets: {e}"))?;
     check("package access and hash", package_access).map_err(|e| format!("Package checks: {e}"))?;
     check("descriptor", || {
         use ue_projects::FProjectDescriptor;
@@ -710,9 +735,8 @@ pub fn run() -> Result<(), String> {
     })
 }
 
-/// Exercise fixed-width edits against an independently hashed, empty resource table.
-fn package_access() {
-    use core_uobject::{package::FPackage, save::FSavePackage};
+/// Construct an independently hashed editor package without any imported objects.
+fn empty_package() -> Vec<u8> {
     let mut bytes = vec![0u8; 260];
     for (offset, value) in [
         (0, 0x9e2a83c1u32),
@@ -726,6 +750,13 @@ fn package_access() {
     }
     let digest = blake3::hash(&bytes);
     bytes[24..44].copy_from_slice(&digest.as_bytes()[..20]);
+    bytes
+}
+
+/// Exercise fixed-width edits against an independently hashed, empty resource table.
+fn package_access() {
+    use core_uobject::{package::FPackage, save::FSavePackage};
+    let mut bytes = empty_package();
     let original = bytes.clone();
     assert!(FSavePackage::set_private(&mut bytes, true).is_ok());
     assert_eq!(FPackage::read(&bytes).map(|p| p.summary.flags), Ok(0x800));

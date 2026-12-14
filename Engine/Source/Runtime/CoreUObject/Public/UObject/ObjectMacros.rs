@@ -17,6 +17,8 @@ pub mod property;
 pub mod resource;
 #[path = "../../Private/UObject/SavePackage2.rs"]
 pub mod save;
+#[path = "Script.rs"]
+pub mod script;
 #[path = "../../Private/UObject/PackageTrailer.rs"]
 pub mod trailer;
 pub use class::{FProperty, StaticClass, StaticStruct, UClass, UStruct};

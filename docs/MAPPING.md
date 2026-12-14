@@ -149,5 +149,6 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Runtime/Engine/Private/Components/LocalLightComponent.cpp` | Matching Rust stem | ULocalLightComponent | Loads World Partition point and spot light properties, mobility and photometric attenuation parameters. |
 | `Runtime/Engine/Private/Lights/LightUnitConversion.cpp` | Matching Rust stem | FLightUnitConversion | Converts point and spot light intensities across Candelas, Lumens and Unitless photometric scales. |
 | `Runtime/Engine/Private/PrimitiveDrawingUtils.cpp` | Matching Rust stem | PrimitiveDrawingUtils | Draws wireframe attenuation spheres and spot cones for selected local lights in editor viewports. |
+| `Runtime/Engine/Classes/GameFramework/WorldSettings.h` | Matching Rust stem | AWorldSettings | Reads persistent level map GameMode overrides and world gravity settings from `.umap` exports. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

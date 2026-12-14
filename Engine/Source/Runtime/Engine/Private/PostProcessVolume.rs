@@ -173,6 +173,12 @@ fn scalar(tag: &FPropertyTag<'_>) -> Result<f32, String> {
 #[derive(Default, Debug)]
 pub struct FPostProcessOverrides {
     pub lumen_gi: Option<bool>,
+    pub reflection_method: Option<crate::EReflectionMethod>,
+    pub lumen_reflections_screen_traces: Option<bool>,
+    pub lumen_max_roughness_to_trace_reflections: Option<f32>,
+    pub screen_space_reflection_intensity: Option<f32>,
+    pub screen_space_reflection_max_roughness: Option<f32>,
+    pub screen_space_reflection_quality: Option<f32>,
     pub film_slope: Option<f32>,
     pub film_toe: Option<f32>,
     pub film_shoulder: Option<f32>,
@@ -197,6 +203,30 @@ impl FPostProcessOverrides {
                 continue;
             }
             let value = fields.iter().find(|p| p.name == key);
+            if key == "ReflectionMethod" {
+                let method = if let Some(field) = value {
+                    let name = package
+                        .names
+                        .resolve(&mut FArchive::new(field.data))
+                        .map_err(|e| format!("Read reflection method name: {e}"))?;
+                    crate::EReflectionMethod::parse(&name)
+                        .map_err(|e| format!("Volume reflection override: {e}"))?
+                } else {
+                    defaults.reflection_method
+                };
+                values.reflection_method = Some(method);
+                continue;
+            }
+            if key == "LumenReflectionsScreenTraces" {
+                values.lumen_reflections_screen_traces = Some(
+                    value
+                        .map(flag)
+                        .transpose()
+                        .map_err(|e| format!("Read reflection screen traces: {e}"))?
+                        .unwrap_or(defaults.lumen_reflections_screen_traces),
+                );
+                continue;
+            }
             if key == "DynamicGlobalIlluminationMethod" {
                 values.lumen_gi = Some(if let Some(field) = value {
                     let name = package
@@ -210,6 +240,22 @@ impl FPostProcessOverrides {
                 continue;
             }
             let (dest, default) = match key {
+                "LumenMaxRoughnessToTraceReflections" => (
+                    &mut values.lumen_max_roughness_to_trace_reflections,
+                    defaults.lumen_max_roughness_to_trace_reflections,
+                ),
+                "ScreenSpaceReflectionIntensity" => (
+                    &mut values.screen_space_reflection_intensity,
+                    defaults.screen_space_reflection_intensity,
+                ),
+                "ScreenSpaceReflectionMaxRoughness" => (
+                    &mut values.screen_space_reflection_max_roughness,
+                    defaults.screen_space_reflection_max_roughness,
+                ),
+                "ScreenSpaceReflectionQuality" => (
+                    &mut values.screen_space_reflection_quality,
+                    defaults.screen_space_reflection_quality,
+                ),
                 "FilmSlope" => (&mut values.film_slope, defaults.film_slope),
                 "FilmToe" => (&mut values.film_toe, defaults.film_toe),
                 "FilmShoulder" => (&mut values.film_shoulder, defaults.film_shoulder),
@@ -239,7 +285,29 @@ impl FPostProcessOverrides {
         if let Some(lumen) = self.lumen_gi {
             settings.lumen_gi = lumen;
         }
+        if let Some(method) = self.reflection_method {
+            settings.reflection_method = method;
+        }
+        if let Some(enabled) = self.lumen_reflections_screen_traces {
+            settings.lumen_reflections_screen_traces = enabled;
+        }
         for (target, source) in [
+            (
+                &mut settings.lumen_max_roughness_to_trace_reflections,
+                self.lumen_max_roughness_to_trace_reflections,
+            ),
+            (
+                &mut settings.screen_space_reflection_intensity,
+                self.screen_space_reflection_intensity,
+            ),
+            (
+                &mut settings.screen_space_reflection_max_roughness,
+                self.screen_space_reflection_max_roughness,
+            ),
+            (
+                &mut settings.screen_space_reflection_quality,
+                self.screen_space_reflection_quality,
+            ),
             (&mut settings.film_slope, self.film_slope),
             (&mut settings.film_toe, self.film_toe),
             (&mut settings.film_shoulder, self.film_shoulder),

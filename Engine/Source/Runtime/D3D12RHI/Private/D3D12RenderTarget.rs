@@ -3,7 +3,10 @@ use super::*;
 pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
     images: [ID3D12Resource; 8],
-    _depth: ID3D12Resource,
+    depth: ID3D12Resource,
+    pub(super) near_clip: f32,
+    selection_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
+    _selection_depth: ID3D12Resource,
     rtv: ID3D12DescriptorHeap,
     dsv: ID3D12DescriptorHeap,
     srv: ID3D12DescriptorHeap,
@@ -80,8 +83,11 @@ impl FSceneTextures {
         let device = &rhi.device;
         let color = resolve::FPackedSceneColor::new(rhi, size)
             .map_err(|e| format!("GBuffer scene color: {e}"))?;
-        let depth = hit_proxy::FSelectionTargets::depth(device, size)
-            .map_err(|e| format!("GBuffer depth: {e}"))?;
+        let selection_depth = hit_proxy::FSelectionTargets::depth(device, size)
+            .map_err(|e| format!("Editor depth: {e}"))?;
+        let depth =
+            hit_proxy::FSelectionTargets::depth_texture(device, size, DXGI_FORMAT_R32_TYPELESS)
+                .map_err(|e| format!("GBuffer depth: {e}"))?;
         let heap = |kind, count, flags| -> Result<ID3D12DescriptorHeap, String> {
             let desc = D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
@@ -102,13 +108,13 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
         let dsv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-            1,
+            2,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            10,
+            11,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -118,7 +124,7 @@ impl FSceneTextures {
             c,
             display,
             normal_id,
-            emissive_depth,
+            emissive,
             translucency,
             selection,
         ] = Self::FORMATS.map(|format| Self::image(device, size, format));
@@ -128,24 +134,37 @@ impl FSceneTextures {
             c.map_err(|e| format!("GBuffer C: {e}"))?,
             display.map_err(|e| format!("Display conversion: {e}"))?,
             normal_id.map_err(|e| format!("Deferred normal and primitive: {e}"))?,
-            emissive_depth.map_err(|e| format!("Deferred emission and depth: {e}"))?,
+            emissive.map_err(|e| format!("Deferred emission: {e}"))?,
             translucency.map_err(|e| format!("Deferred translucency: {e}"))?,
             selection.map_err(|e| format!("Editor selection depth: {e}"))?,
         ];
         #[allow(unsafe_code)]
         // SAFETY: All resources and their typed descriptor slots belong to this device.
-        let (rtv_stride, srv_stride) = unsafe {
-            device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
+        let (rtv_stride, srv_stride, selection_dsv) = unsafe {
+            let mut slot = dsv.GetCPUDescriptorHandleForHeapStart();
+            let depth_view = D3D12_DEPTH_STENCIL_VIEW_DESC {
+                Format: DXGI_FORMAT_D32_FLOAT,
+                ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
+            device.CreateDepthStencilView(&depth, Some(&depth_view), slot);
+            slot.ptr +=
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) as usize;
+            device.CreateDepthStencilView(&selection_depth, None, slot);
             (
                 device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize,
                 device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
                     as u64,
+                slot,
             )
         };
         let result = Self {
             color,
             images,
-            _depth: depth,
+            depth,
+            near_clip: 0.,
+            selection_dsv,
+            _selection_depth: selection_depth,
             rtv,
             dsv,
             srv,
@@ -158,6 +177,24 @@ impl FSceneTextures {
 
     /// Use linear shader views for packed normal, material and display-encoded samples.
     fn init_views(&self, device: &ID3D12Device) {
+        let depth_view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The last descriptor aliases the depth allocation through its compatible float view.
+        unsafe {
+            let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
+            slot.ptr += (4 + Self::SAMPLED.len()) * self.srv_stride as usize;
+            device.CreateShaderResourceView(&self.depth, Some(&depth_view), slot);
+        }
         for (index, resource) in self.images.iter().enumerate() {
             let format = Self::FORMATS[index];
             let rtv = D3D12_RENDER_TARGET_VIEW_DESC {
@@ -261,13 +298,13 @@ impl FSceneTextures {
         }
     }
 
-    /// Reuse the depth allocation after the last pass that reads opaque visibility.
+    /// Render selected geometry independently of visible opaque depth.
     pub(super) fn bind_selection(&self, list: &ID3D12GraphicsCommandList) {
         let target = self.target(Self::SELECTION);
         #[allow(unsafe_code)]
-        // SAFETY: The opaque depth has already been exported to the scene textures.
+        // SAFETY: The selection DSV and RTV have identical extents and independent storage.
         unsafe {
-            let depth = self.dsv.GetCPUDescriptorHandleForHeapStart();
+            let depth = self.selection_dsv;
             list.OMSetRenderTargets(1, Some(&target), false, Some(&depth));
             list.ClearRenderTargetView(target, &[0.; 4], None);
             list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 0., 0, &[]);
@@ -293,6 +330,12 @@ impl FSceneTextures {
         if !read {
             std::mem::swap(&mut before, &mut after);
         }
+        let (from, to) = if read {
+            (D3D12_RESOURCE_STATE_DEPTH_WRITE, after)
+        } else {
+            (before, D3D12_RESOURCE_STATE_DEPTH_WRITE)
+        };
+        FD3D12DynamicRHI::transition(list, &self.depth, from, to);
         for index in Self::SAMPLED {
             FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
         }
@@ -301,12 +344,13 @@ impl FSceneTextures {
     /// Rebind retained shader views after switching compute signatures.
     pub(super) fn sample_deferred(&self, list: &ID3D12GraphicsCommandList) {
         #[allow(unsafe_code)]
-        // SAFETY: Slots four through nine hold the retained MRT shader views for root table seven.
+        // SAFETY: Slots four through ten hold the retained MRT shader views for root table seven.
         unsafe {
             let mut handle = self.srv.GetGPUDescriptorHandleForHeapStart();
             handle.ptr += 4 * self.srv_stride;
             list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
             list.SetComputeRootDescriptorTable(7, handle);
+            list.SetComputeRoot32BitConstant(10, self.near_clip.to_bits(), 0);
         }
     }
 

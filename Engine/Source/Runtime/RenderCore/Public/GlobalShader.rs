@@ -18,6 +18,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Resolve screen reflections against the current frame's linear lighting.
+    pub fn reflections() -> Self {
+        Self {
+            entry: "LumenReflectionTracingCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Build a closest and furthest depth hierarchy from the deferred viewport.
     pub fn hzb() -> Self {
         Self {

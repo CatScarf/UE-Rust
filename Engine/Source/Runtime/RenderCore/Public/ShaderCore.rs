@@ -10,6 +10,7 @@ pub struct FShaderMap {
     pub deferred: Vec<u8>,
     pub deferred_probes: Vec<u8>,
     pub hzb: Vec<u8>,
+    pub reflections: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
     pub color_mask: Option<Vec<u8>>,
     pub masked: Option<Vec<u8>>,
@@ -41,6 +42,8 @@ impl FShaderMap {
             vs
         };
         Ok(Self {
+            reflections: load(FGlobalShader::reflections())
+                .map_err(|e| format!("Reflection tracing shader: {e}"))?,
             hzb: load(FGlobalShader::hzb()).map_err(|e| format!("Hierarchy shader: {e}"))?,
             deferred_probes: load(FGlobalShader::deferred_probes())
                 .map_err(|e| format!("Deferred probe shader: {e}"))?,

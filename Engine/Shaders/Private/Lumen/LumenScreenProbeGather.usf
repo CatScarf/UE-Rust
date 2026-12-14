@@ -83,7 +83,7 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     int3 texel;
     uint primitive;
     float distance;
-    bool screen=TraceProbeScreen(origin,direction,texel,distance,n,primitive);
+    bool screen=TraceProbeScreen(origin,direction,48,max(1.0/1024,1.0/Scene[0].w),texel,distance,n,primitive);
     uint hit;
     if(screen)
     {
@@ -111,7 +111,7 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
         float4 albedo=GBufferC.Load(texel);
         base=albedo.xyz*albedo.a;
         properties=GBufferB.Load(texel).zxy;
-        emission=SceneColorDepth.Load(texel).rgb;
+        emission=SceneEmission.Load(texel).rgb;
         evaluate=true;
     }
     else
@@ -202,7 +202,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint3 local:SV_GroupThreadID,uint
 #ifdef DEFERRED_SCREEN_PROBES
         int3 at=int3(min((uint2)(pixel-ViewMin),ViewExtent-1),0);
         float4 normalId=GBufferA.Load(at);
-        float depth=SceneColorDepth.Load(at).w;
+        float depth=SceneViewDepth(at);
         float2 center=ViewMin+at.xy+0.5;
         float2 offset=float2(center.x-Scene[1].w,Scene[2].w-center.y)/Scene[0].w;
         float3 axis=Scene[3].xyz+offset.x*Scene[1].xyz+offset.y*Scene[2].xyz;

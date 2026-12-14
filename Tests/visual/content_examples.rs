@@ -442,7 +442,7 @@ fn render_map(
         .gpu_timings()
         .ok_or("Missing moved camera profile")?;
     eprintln!(
-        "Map coverage {path} deferred={} raster={} visible={} draws={} moved={} geometry={} scene={:?} submit={:?} base={:?} gather={:?} primary={:?}",
+        "Map coverage {path} deferred={} raster={} visible={} draws={} moved={} geometry={} scene={:?} submit={:?} base={:?} gather={:?} primary={:?} reflections={:?}",
         stats.deferred,
         stats.gbuffer_triangles,
         stats.raster_triangles,
@@ -453,7 +453,8 @@ fn render_map(
         stats.submission,
         gpu.base_pass,
         gpu.gather,
-        gpu.primary
+        gpu.primary,
+        gpu.reflections
     );
     if !stats.deferred
         || stats.gbuffer_triangles == 0
@@ -536,17 +537,25 @@ fn render(
             .backend
             .gpu_timings()
             .ok_or("Missing welcome GPU counters")?;
+        if view.post_process.reflection_method == ue_engine::EReflectionMethod::Lumen
+            && view.post_process.lumen_reflections_screen_traces
+            && view.post_process.lumen_max_roughness_to_trace_reflections > 0.
+            && gpu.reflections.is_zero()
+        {
+            return Err(format!("Welcome {yaw} omitted enabled reflection pass"));
+        }
         if (yaw == 0.) != (gpu.geometry_upload_bytes != 0) {
             return Err(format!("Unexpected geometry transfer at {yaw}: {gpu:?}"));
         }
         eprintln!(
-            "Welcome yaw={yaw} deferred={} raster={} transparent={} visible={} geometry={} base={:?} local={} interactions={} bytes={} textures={} shared={} evicted={} lights={}",
+            "Welcome yaw={yaw} deferred={} raster={} transparent={} visible={} geometry={} base={:?} reflections={:?} local={} interactions={} bytes={} textures={} shared={} evicted={} lights={}",
             stats.deferred,
             stats.gbuffer_triangles,
             stats.translucent_triangles,
             stats.raster_triangles,
             gpu.geometry_upload_bytes,
             gpu.base_pass,
+            gpu.reflections,
             stats.local_lights,
             stats.local_light_pairs,
             stats.scene_bytes,

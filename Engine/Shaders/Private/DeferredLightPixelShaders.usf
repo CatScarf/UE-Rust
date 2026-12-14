@@ -1,11 +1,28 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=6))"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=4,b3), RootConstants(num32BitConstants=1,b4)"
+StructuredBuffer<uint2> ReflectionSceneColor:register(t10);
+Texture2D<float> SceneDepthTexture:register(t9);
+cbuffer DepthConversion:register(b4){float NearClip;};
+
+// Reconstruct linear forward distance from the native infinite reversed-Z projection.
+float SceneViewDepth(int3 at)
+{
+    float deviceZ=SceneDepthTexture.Load(at);
+    return deviceZ>0?NearClip/deviceZ:0;
+}
+cbuffer ReflectionSettings:register(b3)
+{
+    float ReflectionMaxRoughness;
+    float ReflectionFadeLength;
+    float ReflectionIntensity;
+    uint ReflectionIterations;
+};
 Texture2D<float> EditorPrimitivesDepth : register(t8);
 Texture2D<float4> Translucency : register(t7);
 Texture2D<float4> GBufferA : register(t3);
 Texture2D<float4> GBufferB : register(t4);
 Texture2D<float4> GBufferC : register(t5);
-Texture2D<float4> SceneColorDepth : register(t6);
+Texture2D<float4> SceneEmission : register(t6);
 
 #include "RayTracing/RayTracingDebug.usf"
 
@@ -50,8 +67,9 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
 }
 
 // Integrate screen probes and sky irradiance before applying material occlusion.
-float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uint film,bool sky)
+float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uint film,bool sky,out float3 specular)
 {
+    specular=0;
     float3 diffuse=s.base*(1-s.metallic);
     float3 lighting=sky?diffuse*SkyDiffuse(film-9,s.normal):0;
     if(ProbeSpacing>0)
@@ -60,7 +78,7 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
         float4 irradiance=GatherIndirect(pixel,s.position,s.normal,depth,reflection);
         float3 f0=MaterialF0(s.base,s.metallic,s.specular);
         lighting=lighting*(1-irradiance.a)+diffuse*irradiance.rgb;
-        lighting+=reflection*EnvBRDFApprox(f0,s.roughness,dot(s.normal,v));
+        specular=reflection*EnvBRDFApprox(f0,s.roughness,dot(s.normal,v))*s.occlusion;
     }
     return lighting*s.occlusion;
 }
@@ -87,8 +105,9 @@ float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,ui
 }
 
 // Shade the rasterized opaque layer and composite transparent sections in front of its depth.
-float3 DeferredScene(uint2 coord,float2 pixel)
+float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
 {
+    specular=0;
     uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint skyRows=(uint)Scene[header].z;
     uint environment=(uint)Scene[header].w;
@@ -105,18 +124,33 @@ float3 DeferredScene(uint2 coord,float2 pixel)
     float3 ray=normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
     int3 at=int3(coord,0);
     float4 normalId=GBufferA.Load(at);
-    float4 hdr=SceneColorDepth.Load(at);
+    float4 hdr=SceneEmission.Load(at);
     float depth=1e9;
     float3 color=0;
     if(normalId.w>0 && normalId.w<=count)
     {
-        depth=hdr.w/max(1e-6,dot(ray,Scene[3].xyz));
+        depth=SceneViewDepth(at)/max(1e-6,dot(ray,Scene[3].xyz));
         FDeferredSurface surface=LoadDeferredSurface(at,Scene[0].xyz+ray*depth,normalId,hdr.rgb);
         if(dot(surface.normal,ray)>0)surface.normal=-surface.normal;
-        color=DeferredIndirect(surface,pixel,depth,-ray,film,environment>=9);
+        color=DeferredIndirect(surface,pixel,depth,-ray,film,environment>=9,specular);
         color+=DeferredDirect(surface,-ray,lights,localStart,first,primary,bins)+surface.emission;
     }
     else if(skyRows>0)color=AtmosphereView(header+1,skyRows,ray,true);
+    return color;
+}
+
+// Apply transmission, atmospheric extinction and display conversion once after reflection resolve.
+float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color)
+{
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint environment=(uint)Scene[header].w;
+    uint fog=header+1+(uint)Scene[header].z;
+    uint film=fog+environment;
+    int3 at=int3(coord,0);
+    float viewDepth=SceneViewDepth(at);
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float3 ray=normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
+    float depth=viewDepth>0?viewDepth/max(1e-6,dot(ray,Scene[3].xyz)):1e9;
     if((uint)Scene[3].w==3)
     {
         float4 layer=Translucency.Load(at);
@@ -124,7 +158,15 @@ float3 DeferredScene(uint2 coord,float2 pixel)
     }
     if(environment%9!=0)color=HeightFog(color,fog,ray.z,depth);
     float3 display=ApplyEditorGrid(pixel,depth,FilmDisplay(film,color,pixel));
-    return DeferredSelectionOutline(display,coord,pixel,hdr.w);
+    return DeferredSelectionOutline(display,coord,pixel,SceneDepthTexture.Load(at));
+}
+
+
+// Preserve signed scene-linear RGB over the representable half-float range.
+uint2 EncodeSceneColor(float3 color)
+{
+    uint3 encoded=f32tof16(clamp(color,-65504,65504));
+    return uint2(encoded.x|(encoded.y<<16),encoded.z);
 }
 
 // Consume hardware GBuffer attachments at the scaled primary extent.
@@ -135,6 +177,15 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
     if(any(id.xy>=PrimaryExtent))return;
     float2 pixel=ViewMin+(float2(id.xy)+0.5)*ViewExtent/PrimaryExtent;
     uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
-    uint3 encoded=f32tof16(DeferredScene(coord,pixel));
-    SceneOutput[id.y*PrimaryExtent.x+id.x]=uint2(encoded.x|(encoded.y<<16),encoded.z);
+    uint index=id.y*PrimaryExtent.x+id.x;
+    float3 specular;
+    float3 sceneColor=DeferredScene(coord,pixel,specular);
+    if(ReflectionIterations>0)
+    {
+        SceneOutput[index*2]=EncodeSceneColor(sceneColor);
+        SceneOutput[index*2+1]=EncodeSceneColor(specular);
+    }
+    else SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,sceneColor+specular));
 }
+
+#include "Lumen/LumenReflectionTracing.usf"

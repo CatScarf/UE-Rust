@@ -116,7 +116,7 @@ pub mod text_render;
 pub use show_flags::FEngineShowFlags;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;
-pub use scene::FPostProcessSettings;
+pub use scene::{EReflectionMethod, FPostProcessSettings};
 pub use scene_view::{FMaterialPreview, FSceneView};
 #[path = "../GameFramework/Actor.rs"]
 mod actor;

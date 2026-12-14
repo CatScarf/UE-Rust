@@ -1,0 +1,81 @@
+// Decode either the opaque lighting plane or its probe-based specular contribution.
+float3 ReadLighting(uint index,uint plane)
+{
+    uint2 bits=ReflectionSceneColor[2*index+plane];
+    return f16tof32(uint3(bits.x&65535,bits.x>>16,bits.y));
+}
+
+// Reject samples from a different depth layer before filtering a glossy footprint.
+float3 FilterReflection(int3 hit,float distanceToHit,float roughness)
+{
+    float depth=SceneViewDepth(hit);
+    float2 center=(hit.xy+0.5)*PrimaryExtent/ViewExtent-0.5;
+    float radius=roughness*roughness*distanceToHit*Scene[0].w/max(depth,1e-5);
+    float2 scale=(float2)PrimaryExtent/ViewExtent;
+    float3 color=0;
+    float weight=0;
+    [unroll] for(int y=-1;y<=1;y++)
+    {
+        [unroll] for(int x=-1;x<=1;x++)
+        {
+            float2 offset=float2(x,y);
+            int2 samplePixel=int2(round(center+offset*radius*scale));
+            if(any(samplePixel<0)||any(samplePixel>=int2(PrimaryExtent)))continue;
+            uint2 full=min((uint2)((samplePixel+0.5)*ViewExtent/PrimaryExtent),ViewExtent-1);
+            float test=SceneViewDepth(int3(full,0));
+            if(test<=0)continue;
+            float separation=abs(test-depth)/max(depth*0.005,roughness*roughness*distanceToHit);
+            float w=exp2(-dot(offset,offset)-separation*separation);
+            uint index=samplePixel.y*PrimaryExtent.x+samplePixel.x;
+            color+=(ReadLighting(index,0)+ReadLighting(index,1))*w;
+            weight+=w;
+        }
+    }
+    return color/max(weight,1e-6);
+}
+
+// Prefer resolved screen hits where their angular footprint fits within the reflection lobe.
+float3 ScreenSpecular(uint2 coord,float3 fallback)
+{
+    int3 at=int3(coord,0);
+    float4 normalId=GBufferA.Load(at);
+    if(normalId.w<=0)return fallback;
+    float3 material=GBufferB.Load(at).xyz;
+    float roughness=material.z;
+    float blend=saturate((ReflectionMaxRoughness-roughness)/max(ReflectionFadeLength,1e-5));
+    if(blend<=0)return fallback;
+    float4 albedo=GBufferC.Load(at);
+    float3 f0=MaterialF0(albedo.xyz,material.x,material.y);
+    float depth=SceneViewDepth(at);
+    float2 pixel=ViewMin+coord+0.5;
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y;
+    float3 v=-normalize(axis);
+    float3 n=normalize(normalId.xyz*2-1);
+    if(dot(n,v)<0)n=-n;
+    float3 direction=reflect(-v,n);
+    float3 origin=Scene[0].xyz+depth*axis;
+    float3 biased=ShadowOrigin(origin,n,direction);
+    int3 hit;
+    float travel;
+    float3 normal;
+    uint primitive;
+    if(!TraceProbeScreen(biased,direction,ReflectionIterations,0.005,hit,travel,normal,primitive))return fallback;
+    float3 incoming=FilterReflection(hit,travel,roughness);
+    float3 brdf=EnvBRDFApprox(f0,roughness,saturate(dot(n,v)));
+    return lerp(fallback,incoming*brdf*albedo.a,blend*ReflectionIntensity);
+}
+
+// Read the previous lighting dispatch without sampling the output currently being written.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    uint index=id.y*PrimaryExtent.x+id.x;
+    float2 pixel=ViewMin+(id.xy+0.5)*ViewExtent/PrimaryExtent;
+    uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
+    float3 indirect=ScreenSpecular(coord,ReadLighting(index,1));
+    float3 color=ReadLighting(index,0)+indirect;
+    SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color));
+}

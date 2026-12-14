@@ -154,8 +154,13 @@ fn main() -> Result<(), String> {
             .backend
             .gpu_timings()
             .ok_or("Missing GPU query results")?;
-        let total =
-            gpu.upload + gpu.base_pass + gpu.gather + gpu.filter + gpu.primary + gpu.composite;
+        let total = gpu.upload
+            + gpu.base_pass
+            + gpu.gather
+            + gpu.filter
+            + gpu.primary
+            + gpu.reflections
+            + gpu.composite;
         if total.is_zero() || gpu.composite.is_zero() || !gpu.readback.is_zero() {
             return Err(format!("Unexpected GPU sample {gpu:?}"));
         }
@@ -198,6 +203,11 @@ fn main() -> Result<(), String> {
         .backend
         .gpu_timings()
         .ok_or("Missing idle frame timings")?;
+    if !idle_gpu.reflections.is_zero() {
+        return Err(format!(
+            "Stationary view repeated reflection trace: {idle_gpu:?}"
+        ));
+    }
     if idle_gpu.slate_upload_bytes != 0
         || idle_gpu.scene_upload_bytes != 0
         || idle_gpu.geometry_upload_bytes != 0

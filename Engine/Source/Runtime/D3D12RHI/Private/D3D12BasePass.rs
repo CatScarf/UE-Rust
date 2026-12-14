@@ -219,12 +219,13 @@ impl FBasePass {
             self.uploads.push(upload);
             stream
         };
-        let textures = match previous {
+        let mut textures = match previous {
             Some(old) if old.textures.color.sizes == [w, h] => old.textures,
             _ => {
                 FSceneTextures::new(rhi, [w, h]).map_err(|e| format!("GBuffer allocation: {e}"))?
             }
         };
+        textures.near_clip = pass.transform[3][2];
         let sections = self
             .prepare_sections(rhi, pass)
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;

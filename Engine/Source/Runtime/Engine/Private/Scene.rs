@@ -1,6 +1,32 @@
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EReflectionMethod {
+    None,
+    #[default]
+    Lumen,
+    ScreenSpace,
+}
+
+impl EReflectionMethod {
+    /// Resolve either the project integer or the enum name stored in a package.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.rsplit("::").next() {
+            Some("0" | "None") => Ok(Self::None),
+            Some("1" | "Lumen") => Ok(Self::Lumen),
+            Some("2" | "ScreenSpace") => Ok(Self::ScreenSpace),
+            _ => Err(format!("Unknown reflection method {value}")),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FPostProcessSettings {
     pub lumen_gi: bool,
+    pub reflection_method: EReflectionMethod,
+    pub lumen_reflections_screen_traces: bool,
+    pub lumen_max_roughness_to_trace_reflections: f32,
+    pub screen_space_reflection_intensity: f32,
+    pub screen_space_reflection_max_roughness: f32,
+    pub screen_space_reflection_quality: f32,
     pub expand_gamut: f32,
     pub blue_correction: f32,
     pub vignette_intensity: f32,
@@ -17,6 +43,12 @@ impl Default for FPostProcessSettings {
     fn default() -> Self {
         Self {
             lumen_gi: false,
+            reflection_method: EReflectionMethod::default(),
+            lumen_reflections_screen_traces: true,
+            lumen_max_roughness_to_trace_reflections: 0.4,
+            screen_space_reflection_intensity: 100.,
+            screen_space_reflection_max_roughness: 0.6,
+            screen_space_reflection_quality: 50.,
             expand_gamut: 1.,
             blue_correction: 0.6,
             vignette_intensity: 0.4,
@@ -65,6 +97,13 @@ impl FPostProcessSettings {
                     ));
                 }
             };
+        }
+        if let Some(value) = config
+            .values("/Script/Engine.RendererSettings", "r.ReflectionMethod")
+            .last()
+        {
+            settings.reflection_method = EReflectionMethod::parse(value)
+                .map_err(|e| format!("Read r.ReflectionMethod: {e}"))?;
         }
         Ok(settings)
     }

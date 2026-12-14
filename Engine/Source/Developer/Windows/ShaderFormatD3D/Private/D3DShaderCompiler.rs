@@ -113,6 +113,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::deferred(),
         FGlobalShader::deferred_probes(),
         FGlobalShader::hzb(),
+        FGlobalShader::reflections(),
     ]) {
         if external.is_some() && shader.profile.starts_with("vs_") {
             continue;
@@ -221,6 +222,8 @@ fn compile_stage(
         .map_err(|e| format!("Selection shader failed: {e}"))?;
     let filter = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeFiltering.usf")
         .map_err(|e| format!("Probe filter include failed: {e}"))?;
+    let reflection = resolve(root, "/Engine/Private/Lumen/LumenReflectionTracing.usf")
+        .map_err(|e| format!("Resolve reflection shader: {e}"))?;
     let hzb =
         resolve(root, "/Engine/Private/HZB.usf").map_err(|e| format!("Hierarchy include: {e}"))?;
     let tracing = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeTracing.usf")
@@ -258,8 +261,19 @@ fn compile_stage(
         key.append(define.as_bytes());
     }
     for input in [
-        &source, &scene, &common, &material, &brdf, &selection, &tonemap, &probes, &filter, &hzb,
-        &tracing, &lighting,
+        &source,
+        &scene,
+        &common,
+        &material,
+        &brdf,
+        &selection,
+        &tonemap,
+        &probes,
+        &filter,
+        &hzb,
+        &reflection,
+        &tracing,
+        &lighting,
     ] {
         key.file(input)
             .map_err(|e| format!("Failed to fingerprint {}: {e}", shader.entry))?;

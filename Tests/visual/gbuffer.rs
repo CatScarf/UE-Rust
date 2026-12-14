@@ -4,6 +4,8 @@ mod coverage;
 mod family;
 #[path = "local_lights.rs"]
 mod local_lights;
+#[path = "lumen_reflections.rs"]
+mod lumen_reflections;
 #[path = "material_shader.rs"]
 mod material_shader;
 #[path = "static_mesh.rs"]
@@ -117,6 +119,7 @@ fn selection(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Re
 
 /// Verify depth ownership, attachment format conversions and channel selection on the adapter.
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    lumen_reflections::run(renderer, camera).map_err(|e| format!("Screen reflections: {e}"))?;
     selection(renderer, camera).map_err(|e| format!("Deferred outline: {e}"))?;
     local_lights::run(renderer, camera).map_err(|e| format!("Local lights: {e}"))?;
     coverage::run(renderer, camera).map_err(|e| format!("Material coverage: {e}"))?;

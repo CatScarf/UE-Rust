@@ -33,7 +33,7 @@ float2 ReduceDepth(uint lane,uint stride)
 void BuildHZBCS(uint3 id:SV_DispatchThreadID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
 {
     bool valid=all(id.xy<ViewExtent);
-    float depth=valid?SceneColorDepth.Load(int3(id.xy,0)).w:0;
+    float depth=valid?SceneViewDepth(int3(id.xy,0)):0;
     DepthRange[lane]=depth>0?depth.xx:float2(1e9,0);
     GroupMemoryBarrierWithGroupSync();
     [unroll] for(uint level=1;level<=4;level++)

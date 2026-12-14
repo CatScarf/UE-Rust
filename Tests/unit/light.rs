@@ -5,7 +5,7 @@ use ue_engine::directional_light::UDirectionalLightComponent;
 /// Verify a monotonic response, neutral middle gray and a one-stop exposure change.
 pub fn film() {
     let Ok(config) = ue_core::config::FConfigFile::parse(
-        b"[/Script/Engine.RendererSettings]\nr.DefaultFeature.AutoExposure.Bias=0.0\nr.DynamicGlobalIlluminationMethod=1\n",
+        b"[/Script/Engine.RendererSettings]\nr.DefaultFeature.AutoExposure.Bias=0.0\nr.DynamicGlobalIlluminationMethod=1\nr.ReflectionMethod=2\n",
     ) else {
         panic!("Valid renderer settings rejected")
     };
@@ -13,6 +13,10 @@ pub fn film() {
         panic!("Valid exposure rejected")
     };
     assert!(settings.lumen_gi);
+    assert_eq!(
+        settings.reflection_method,
+        ue_engine::EReflectionMethod::ScreenSpace
+    );
     use ue_engine::post_process_volume::{
         APostProcessVolume, FPostProcessOverrides, FVolumeBounds,
     };
@@ -25,6 +29,9 @@ pub fn film() {
         }),
         overrides: FPostProcessOverrides {
             auto_exposure_bias: Some(2.),
+            reflection_method: Some(ue_engine::EReflectionMethod::Lumen),
+            lumen_max_roughness_to_trace_reflections: Some(0.8),
+            lumen_reflections_screen_traces: Some(false),
             ..Default::default()
         },
         ..Default::default()
@@ -32,6 +39,9 @@ pub fn film() {
     let mut view = settings;
     volume.apply([60., 0., 0.], &mut view);
     assert_eq!(view.auto_exposure_bias, 1.);
+    assert_eq!(view.reflection_method, ue_engine::EReflectionMethod::Lumen);
+    assert!(!view.lumen_reflections_screen_traces);
+    assert!((view.lumen_max_roughness_to_trace_reflections - 0.6).abs() < 1e-6);
     volume.unbound = true;
     volume.apply([600., 0., 0.], &mut view);
     assert_eq!(view.auto_exposure_bias, 2.);

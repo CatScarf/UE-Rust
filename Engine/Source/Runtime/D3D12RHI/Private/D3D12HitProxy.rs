@@ -104,9 +104,16 @@ impl FHitProxyPipeline {
 
 impl FSelectionTargets {
     /// Create a matching single-sample D32 surface for the selection rectangle.
-    pub(super) fn depth(
+    pub(super) fn depth(device: &ID3D12Device, size: [u32; 2]) -> Result<ID3D12Resource, String> {
+        Self::depth_texture(device, size, DXGI_FORMAT_D32_FLOAT)
+            .map_err(|e| format!("Allocate selection depth: {e}"))
+    }
+
+    /// Allocate typeless storage when a depth surface will also be sampled as R32_FLOAT.
+    pub(super) fn depth_texture(
         device: &ID3D12Device,
         [width, height]: [u32; 2],
+        format: DXGI_FORMAT,
     ) -> Result<ID3D12Resource, String> {
         let props = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,
@@ -120,7 +127,7 @@ impl FSelectionTargets {
             Height: height,
             DepthOrArraySize: 1,
             MipLevels: 1,
-            Format: DXGI_FORMAT_D32_FLOAT,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,

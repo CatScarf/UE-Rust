@@ -28,7 +28,7 @@ float NextCell(float2 pixel,float2 slope,uint level)
 }
 
 // Reject screen-space ambiguity at silhouettes, back faces and hidden depth layers.
-bool TraceProbeScreen(float3 origin,float3 direction,out int3 at,out float travel,out float3 normal,out uint primitive)
+bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float relativeThickness,out int3 at,out float travel,out float3 normal,out uint primitive)
 {
     at=0;
     travel=0;
@@ -38,7 +38,7 @@ bool TraceProbeScreen(float3 origin,float3 direction,out int3 at,out float trave
     if(!ProjectProbeRay(origin,direction,start,slope))return false;
     float walked=1.0;
     uint level=1;
-    [loop] for(uint stepIndex=0;stepIndex<48;stepIndex++)
+    [loop] for(uint stepIndex=0;stepIndex<maxIterations;stepIndex++)
     {
         float3 cursor=start+walked*slope;
         if(cursor.z<=0 || any(cursor.xy<0) || any(cursor.xy>=ViewExtent))return false;
@@ -54,9 +54,9 @@ bool TraceProbeScreen(float3 origin,float3 direction,out int3 at,out float trave
         else
         {
             at=int3((uint2)cursor.xy,0);
-            bounds=SceneColorDepth.Load(at).ww;
+            bounds=SceneViewDepth(at).xx;
         }
-        float thickness=bounds.x*max(1.0/1024,1.0/Scene[0].w);
+        float thickness=bounds.x*relativeThickness;
         if(bounds.y>0 && max(span.x,span.y)>=bounds.x-thickness && min(span.x,span.y)<=bounds.y+thickness)
         {
             if(level>0)

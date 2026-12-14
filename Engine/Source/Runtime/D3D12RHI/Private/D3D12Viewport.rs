@@ -146,6 +146,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             unchanged
                 && Some(state.rect) == frame.primary_view
                 && state.probes == frame.screen_probes
+                && state.reflections == frame.reflections
                 && state.deferred == deferred
         });
         self.stage_buffer(1, frame.slate)
@@ -167,7 +168,20 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     frame.primary_view
                 ));
             }
-            if frame.screen_probes && deferred {
+            self.reflections
+                .configure(frame.reflections, [x, y])
+                .map_err(|e| format!("Configure reflections: {e}"))?;
+            if let Some(bytes) = self.reflections.missing_storage() {
+                let resource = self
+                    .allocate_buffer(
+                        bytes,
+                        D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    )
+                    .map_err(|e| format!("Allocate reflection radiance: {e}"))?;
+                self.reflections.install(resource, bytes);
+            }
+            if (frame.screen_probes || self.reflections.active()) && deferred {
                 let size = hzb::FHierarchicalZBuffer::storage([width, height])
                     .map_err(|e| format!("Depth hierarchy extent: {e}"))?;
                 if self.depth_hierarchy.needs_storage(size) {
@@ -236,6 +250,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
             rect,
             probes: frame.screen_probes,
+            reflections: frame.reflections,
             deferred,
         });
         Ok(result)
@@ -476,13 +491,34 @@ impl FD3D12DynamicRHI {
                             scene_address
                         };
                         list.SetComputeRootShaderResourceView(6, input);
-                        list.SetComputeRootUnorderedAccessView(5, source);
                         textures.sample_deferred(&list);
+                        if self.reflections.active() && !screen_probes {
+                            self.depth_hierarchy
+                                .record(&list, &dimensions)
+                                .map_err(|e| format!("Reflection depth: {e}"))?;
+                            list.SetPipelineState(&self.deferred_pipeline);
+                            list.SetComputeRootShaderResourceView(6, input);
+                        }
+                        self.reflections
+                            .begin(&list, source)
+                            .map_err(|e| format!("Begin linear lighting: {e}"))?;
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                        stamp();
+                        if self.reflections.active() {
+                            self.depth_hierarchy
+                                .bind(&list)
+                                .map_err(|e| format!("Reflection trace inputs: {e}"))?;
+                            self.reflections
+                                .resolve(&list, source)
+                                .map_err(|e| format!("Resolve linear radiance: {e}"))?;
+                        }
+                        stamp();
                         textures.transition_deferred(&list, false);
                     } else {
                         list.SetComputeRootUnorderedAccessView(5, source);
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                        stamp();
+                        stamp();
                     }
                     list.SetPipelineState(pipeline);
                 }
@@ -495,6 +531,8 @@ impl FD3D12DynamicRHI {
             }
         }
         if primary.is_none() || reuse {
+            stamp();
+            stamp();
             stamp();
             stamp();
             stamp();
@@ -660,6 +698,9 @@ impl FD3D12DynamicRHI {
             if primary.is_none() || reuse || !screen_probes {
                 times.gather = std::time::Duration::ZERO;
                 times.filter = std::time::Duration::ZERO;
+            }
+            if primary.is_none() || reuse || !self.reflections.active() {
+                times.reflections = std::time::Duration::ZERO;
             }
             if !capture {
                 times.readback = std::time::Duration::ZERO;

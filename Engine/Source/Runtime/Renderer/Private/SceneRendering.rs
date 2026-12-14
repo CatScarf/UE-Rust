@@ -12,6 +12,8 @@ pub use rhi::FRHIMeshPreview;
 pub use skeletal_mesh::FSkeletalMeshSceneProxy;
 #[path = "HitProxyRendering.rs"]
 mod hit_proxy_rendering;
+#[path = "Lumen/LumenReflections.rs"]
+mod lumen_reflections;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
 #[path = "SceneViewState.rs"]
@@ -606,6 +608,7 @@ impl FSceneRenderer {
                     width,
                     height,
                     screen_probes: false,
+                    reflections: None,
                     primary_view: None,
                     additional_views: &[],
                     wireframes: &[],
@@ -636,10 +639,9 @@ impl FSceneRenderer {
         timings.deferred = deferred;
         timings.gbuffer_views = usize::from(base_pass.is_some());
         timings.gbuffer_vertices = base_pass.as_ref().map_or(0, |p| p.geometry.vertices.len());
-        timings.gbuffer_triangles = base_pass
-            .as_ref()
-            .map_or(0, |p| p.geometry.indices.len() / 3)
-            - timings.translucent_triangles;
+        timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| {
+            p.geometry.indices.len() / 3 - timings.translucent_triangles
+        });
         self.upload.reset();
         let mut layout = rhi::FRHISceneLayout::default();
         Self::parameters(
@@ -722,6 +724,7 @@ impl FSceneRenderer {
                 width,
                 height,
                 screen_probes: probes,
+                reflections: lumen_reflections::parameters(view, deferred),
                 primary_view: {
                     let [x, y] = view.primary_extent();
                     let r = view.rect;

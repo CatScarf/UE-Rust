@@ -1,0 +1,152 @@
+use renderer::{FRenderTimings, FSceneRenderer};
+use ue_engine::material_compiler::FMaterialProgram;
+use ue_engine::material_input::{FMaterialInputs, FMaterialResource};
+use ue_engine::{EReflectionMethod, FSceneView, UWorld, mesh};
+
+/// Construct a tilted conductor and a red emissive card in the reflected direction.
+fn scene() -> Result<UWorld, String> {
+    let mut world = UWorld::default();
+    world.partition = Some(Default::default());
+    let mut components = Vec::new();
+    for (name, edge, metal) in [
+        (
+            "Mirror",
+            [[-12., -12. * 3f32.sqrt()], [12., 12. * 3f32.sqrt()]],
+            true,
+        ),
+        ("Emitter", [[18., 25.], [76., 25.]], false),
+    ] {
+        let [[x0, y0], [x1, y1]] = edge;
+        let quad = mesh::FMeshDescription {
+            positions: vec![[x0, y0, -48.], [x1, y1, -48.], [x1, y1, 48.], [x0, y0, 48.]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            normals: vec![],
+            tangents: vec![],
+            uv0: vec![],
+            materials: vec![],
+            polygon_groups: vec![],
+        };
+        let mut shape = mesh::FStaticMeshInstance::source(
+            name.into(),
+            &quad,
+            ue_core::transform::FTransform::identity(),
+        )
+        .map_err(|e| format!("Build {name} card: {e}"))?;
+        world.spawn_box(name, shape.center, shape.size.map(|s| s.max(1.)));
+        shape.surface = Some(Ok(FMaterialResource {
+            inputs: FMaterialInputs {
+                base_color: [1.; 3],
+                metallic: f32::from(metal),
+                roughness: 0.02,
+                specular: 0.5,
+            },
+            sky_terms: 0,
+            program: (!metal).then(|| {
+                std::sync::Arc::new(FMaterialProgram {
+                    instructions: vec![[0., 2., 0., 0.]],
+                    emissive_output: Some(0),
+                    ..Default::default()
+                })
+            }),
+        }));
+        components.push(Some(shape));
+    }
+    world.geometry = Some(mesh::FStaticMeshScene {
+        mode: mesh::EMeshView::Source,
+        components,
+        unresolved: vec![],
+    });
+    Ok(world)
+}
+
+/// Read the center of the mirror while holding all scene lights and probe GI disabled.
+fn sample(
+    renderer: &mut FSceneRenderer,
+    world: &UWorld,
+    view: &FSceneView,
+) -> Result<[u8; 3], String> {
+    let mut stats = FRenderTimings::default();
+    let frame = renderer
+        .render_timed(
+            std::slice::from_ref(view),
+            world,
+            (64, 64),
+            &[0; 64 * 64 * 4],
+            true,
+            &mut stats,
+        )
+        .map_err(|e| format!("Render mirror: {e}"))?
+        .ok_or("No reflection readback")?;
+    if !stats.deferred || stats.raster_triangles != 4 {
+        return Err(format!(
+            "Missing reflection cards: {:?}",
+            stats.base_pass_fallback
+        ));
+    }
+    let i = 4 * (32 * 64 + 32);
+    Ok([frame[i + 2], frame[i + 1], frame[i]])
+}
+
+/// Invalidate stationary output when only reflection settings change.
+pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    let mut world = scene().map_err(|e| format!("Reflection geometry: {e}"))?;
+    let mut view = camera.clone();
+    view.origin = [0., -200., 0.];
+    view.center = [32.5, 32.5];
+    view.focal = 96.;
+    view.grid = false;
+    view.mode = ue_engine::EViewModeIndex::Lit;
+    view.post_process.lumen_gi = false;
+    let mut pixels = Vec::new();
+    for (method, limit, enabled) in [
+        (EReflectionMethod::None, 0.4, true),
+        (EReflectionMethod::Lumen, 0.4, true),
+        (EReflectionMethod::Lumen, 0.01, true),
+        (EReflectionMethod::Lumen, 0.4, false),
+        (EReflectionMethod::ScreenSpace, 0.4, false),
+    ] {
+        view.post_process.reflection_method = method;
+        view.post_process.lumen_max_roughness_to_trace_reflections = limit;
+        view.post_process.lumen_reflections_screen_traces = enabled;
+        let color = sample(renderer, &world, &view)
+            .map_err(|e| format!("Trace {method:?} with roughness {limit}: {e}"))?;
+        pixels.push(color);
+    }
+    eprintln!("Reflection samples {pixels:?}");
+    if pixels[1][0] <= pixels[0][0]
+        || pixels[1][0] <= pixels[1][1]
+        || pixels[2] != pixels[0]
+        || pixels[3] != pixels[0]
+        || pixels[4] != pixels[1]
+    {
+        return Err(format!("Invalid reflected color {pixels:?}"));
+    }
+    view.post_process.reflection_method = EReflectionMethod::Lumen;
+    view.post_process.lumen_reflections_screen_traces = true;
+    view.resolution_fraction = Some(0.75);
+    view.origin[1] = -210.;
+    let moved =
+        sample(renderer, &world, &view).map_err(|e| format!("Scaled viewport reflection: {e}"))?;
+    if moved[0] <= moved[1] {
+        return Err(format!("Lost scaled reflection {moved:?}"));
+    }
+    let geometry = world.geometry.as_mut().ok_or("No mirror geometry")?;
+    let mut transform = ue_core::transform::FTransform::identity();
+    transform.scale = [512.; 3];
+    for (actor, instance) in world.actors.iter_mut().zip(&mut geometry.components) {
+        let shape = instance.as_mut().ok_or("Missing mirror card")?;
+        shape
+            .transform(ue_core::transform::FTransform::identity(), transform)
+            .map_err(|e| format!("Scale mirror scene: {e}"))?;
+        actor.location = shape.center;
+        actor.size = shape.size.map(|x| x.max(1.));
+    }
+    view.origin[1] *= 512.;
+    let distant =
+        sample(renderer, &world, &view).map_err(|e| format!("Long-range scene depth: {e}"))?;
+    eprintln!("Reflection samples scaled={moved:?} distant={distant:?}");
+    if distant[0] <= distant[1] {
+        return Err(format!("Lost long-range reflection {distant:?}"));
+    }
+    Ok(())
+}

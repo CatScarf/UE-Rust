@@ -50,6 +50,17 @@ impl FHierarchicalZBuffer {
         self.bytes = bytes;
     }
 
+    /// Rebind the hierarchy after the spatial filter replaces the scene input.
+    pub(super) fn bind(&self, list: &ID3D12GraphicsCommandList) -> Result<(), String> {
+        let buffer = self.buffer.as_ref().ok_or("Missing depth hierarchy")?;
+        #[allow(unsafe_code)]
+        // SAFETY: The build dispatch transitioned the entire range to non-pixel shader access.
+        unsafe {
+            list.SetComputeRootShaderResourceView(6, buffer.GetGPUVirtualAddress());
+        }
+        Ok(())
+    }
+
     /// Publish a synchronized depth range atlas to the screen probe trace.
     pub(super) fn record(
         &self,

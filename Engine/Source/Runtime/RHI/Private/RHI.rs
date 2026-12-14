@@ -153,10 +153,19 @@ pub struct FRHIView {
     pub scene_offset: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIReflectionParameters {
+    pub max_roughness: f32,
+    pub fade_length: f32,
+    pub intensity: f32,
+    pub iterations: u32,
+}
+
 pub struct FRHIFrame<'a> {
     pub width: u32,
     pub height: u32,
     pub screen_probes: bool,
+    pub reflections: Option<FRHIReflectionParameters>,
     pub primary_view: Option<[u32; 6]>,
     pub additional_views: &'a [FRHIView],
     pub wireframes: &'a [FRHIWireframe],
@@ -178,6 +187,7 @@ pub struct FGPUTimings {
     pub gather: std::time::Duration,
     pub filter: std::time::Duration,
     pub primary: std::time::Duration,
+    pub reflections: std::time::Duration,
     pub composite: std::time::Duration,
     pub readback: std::time::Duration,
 }

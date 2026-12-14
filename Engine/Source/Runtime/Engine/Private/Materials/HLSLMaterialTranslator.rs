@@ -199,7 +199,7 @@ impl FHLSLMaterialTranslator {
             {
                 code.push_str(&format!("if(r{r}.x<=0)discard;\n"));
             }
-            code.push_str("float editorDepth=dot(SvPositionToResolvedTranslatedWorld(In.SvPosition),ResolvedView.Forward);\nOut.MRT[0]=float4(editorDepth,0,0,0);\n");
+            code.push_str("Out.MRT[0]=float4(In.SvPosition.z,0,0,0);\n");
         }
         if matches!(attachment, 0 | 3) {
             let normal = program.normal_output.map_or_else(
@@ -241,7 +241,7 @@ impl FHLSLMaterialTranslator {
             let emissive = program
                 .emissive_output
                 .map_or_else(|| "float3(0,0,0)".into(), |r| format!("r{r}"));
-            code.push_str(&format!("Out.MRT[3]=float4({emissive},dot(SvPositionToResolvedTranslatedWorld(In.SvPosition),ResolvedView.Forward));\n"));
+            code.push_str(&format!("Out.MRT[3]=float4({emissive},1);\n"));
         }
         Ok(Some(result))
     }

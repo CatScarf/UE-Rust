@@ -35,6 +35,8 @@ mod mesh_preview;
 mod preview;
 #[path = "D3D12Query.rs"]
 mod query;
+#[path = "D3D12LumenReflections.rs"]
+mod reflections;
 #[path = "D3D12RenderTarget.rs"]
 mod render_target;
 #[path = "D3D12Resolve.rs"]
@@ -65,6 +67,7 @@ struct FPrimaryViewState {
     deferred: bool,
     rect: [u32; 6],
     probes: bool,
+    reflections: Option<rhi::FRHIReflectionParameters>,
 }
 
 pub struct FD3D12DynamicRHI {
@@ -82,6 +85,7 @@ pub struct FD3D12DynamicRHI {
     deferred_pipeline: ID3D12PipelineState,
     deferred_probe_pipeline: ID3D12PipelineState,
     depth_hierarchy: hzb::FHierarchicalZBuffer,
+    reflections: reflections::FReflectionPass,
     probe_pipeline: ID3D12PipelineState,
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 2], usize)>,
@@ -188,6 +192,9 @@ impl FD3D12DynamicRHI {
         // SAFETY: The deferred DXIL container embeds the scene signature extended by the scene texture table.
         let deferred_root = unsafe { device.CreateRootSignature(0, &shaders.deferred) }
             .map_err(|e| format!("Deferred root: {e}"))?;
+        let reflections =
+            reflections::FReflectionPass::new(&device, &deferred_root, &shaders.reflections)
+                .map_err(|e| format!("Reflection pipeline: {e}"))?;
         let depth_hierarchy = hzb::FHierarchicalZBuffer::new(&device, &deferred_root, &shaders.hzb)
             .map_err(|e| format!("Depth hierarchy: {e}"))?;
         let deferred_probe_pipeline =
@@ -268,6 +275,7 @@ impl FD3D12DynamicRHI {
             deferred_pipeline,
             deferred_probe_pipeline,
             depth_hierarchy,
+            reflections,
             probe_pipeline,
             filter_pipeline,
             probes: None,

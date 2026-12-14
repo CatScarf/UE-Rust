@@ -307,7 +307,12 @@ impl<'w> EditorWindow<'w> {
     }
 
     /// Submit one native frame and save the GPU readback when requested.
-    fn render(&mut self, window: &FWindowsWindow, options: &mut Options) -> Result<bool, String> {
+    fn render(
+        &mut self,
+        window: &FWindowsWindow,
+        options: &mut Options,
+        player: Option<&mut ue_launch::FLocalPlayer<'_>>,
+    ) -> Result<bool, String> {
         let (w, h) = window
             .size()
             .map_err(|e| format!("Failed to query target size: {e}"))?;
@@ -344,10 +349,33 @@ impl<'w> EditorWindow<'w> {
             tool.paint(&mut self.canvas, self.pointer);
         }
         let transform = self.canvas.transform;
-        let mesh = self
+        let mut views = self.editor.views(width, height);
+        for view in &mut views {
+            view.rect = transform.rect(view.rect);
+            self.editor.configure_resolution(view, transform.scale());
+            view.center = view.center.map(|x| x * transform.scale());
+            view.focal *= transform.scale();
+            if let Some(preview) = &mut view.material_preview {
+                preview.rect = transform.rect(preview.rect);
+            }
+        }
+        let mut mesh = self
             .editor
             .mesh_preview(&self.canvas)
             .map_err(|e| format!("Prepare mesh preview: {e}"))?;
+        if mesh.is_none()
+            && !self.editor.simulating
+            && let Some(player) = player
+            && let Some(pose) = self.editor.play_camera
+            && let Some(view) = views
+                .iter_mut()
+                .find(|v| !v.parallel && v.origin == pose.cam_position)
+        {
+            view.perspective(pose, player.camera_zoom());
+            mesh = player
+                .draw_character(&self.editor.world, view)
+                .map_err(|e| format!("PIE character: {e}"))?;
+        }
         let draw = transform.physical(&mut self.canvas.draw, w, h);
         self.renderer
             .stage_mesh(&draw, self.scene.backend.as_mut(), mesh)
@@ -361,16 +389,6 @@ impl<'w> EditorWindow<'w> {
             )
             .map_err(|e| format!("Slate draw failed: {e}"))?;
         let slate_time = start.elapsed();
-        let mut views = self.editor.views(width, height);
-        for view in &mut views {
-            view.rect = transform.rect(view.rect);
-            self.editor.configure_resolution(view, transform.scale());
-            view.center = view.center.map(|x| x * transform.scale());
-            view.focal *= transform.scale();
-            if let Some(preview) = &mut view.material_preview {
-                preview.rect = transform.rect(preview.rect);
-            }
-        }
         self.scene
             .backend
             .set_gpu_timing(self.editor.unit_stats.enabled);
@@ -587,7 +605,7 @@ impl<'w> EditorWindow<'w> {
                         .tick_animation(now, window.focused())
                         .map_err(|e| format!("Advance preview: {e}"))?;
                 let keep = self
-                    .render(window, options)
+                    .render(window, options, None)
                     .map_err(|e| format!("Viewport repaint failed: {e}"))?;
                 if keep
                     && (moving || pending || (self.editor.realtime() && window.focused()))

@@ -69,6 +69,7 @@ impl FPositionVertexBuffer {
 }
 
 pub struct FStaticMeshInstance {
+    position_revision: u64,
     positions: std::sync::OnceLock<Result<FPositionVertexBuffer, String>>,
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
     uv0: Vec<[[f32; 2]; 3]>,
@@ -171,6 +172,11 @@ impl FStaticMeshInstance {
             .collect()
     }
 
+    /// Identify changes that invalidate cached hardware depth geometry.
+    pub fn position_revision(&self) -> u64 {
+        self.position_revision
+    }
+
     /// Refit world-space triangles and picking bounds after a viewport transform.
     pub fn transform(&mut self, old: FTransform, next: FTransform) -> Result<(), String> {
         if self.faces.is_empty() || old.scale.iter().any(|v| v.abs() < 1e-8) {
@@ -209,6 +215,7 @@ impl FStaticMeshInstance {
         self.size = array::from_fn(|i| high[i] - low[i]);
         self.packed.take();
         self.positions.take();
+        self.position_revision = self.position_revision.wrapping_add(1);
         self.tree = geometry_core::TMeshAABBTree3::build(&faces);
         self.faces = faces;
         self.normals = Self::world_normals(&self.local_normals, next);
@@ -259,6 +266,7 @@ impl FStaticMeshInstance {
             center,
             size,
             packed: Default::default(),
+            position_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
@@ -313,6 +321,7 @@ impl FStaticMeshInstance {
             center,
             size,
             packed: Default::default(),
+            position_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,

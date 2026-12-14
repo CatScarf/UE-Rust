@@ -80,11 +80,20 @@ pub fn run(
                         let pose = local
                             .tick(&world)
                             .map_err(|e| format!("Game player: {e}"))?;
-                        view.perspective(pose, 1.);
+                        view.perspective(pose, local.camera_zoom());
                     } else {
                         view.frame(center, extent);
                     }
                     view.post_process = world.post_process_settings(view.origin, settings);
+                    if let Some(local) = &mut player {
+                        let character = local
+                            .draw_character(&world, &view)
+                            .map_err(|e| format!("Runtime character: {e}"))?;
+                        scene
+                            .backend
+                            .set_mesh_preview(character)
+                            .map_err(|e| format!("Stage runtime mesh: {e}"))?;
+                    }
                     let ui = slate
                         .draw(&list)
                         .map_err(|e| format!("Runtime viewport failed: {e}"))?;

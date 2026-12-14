@@ -29,6 +29,7 @@ struct FMeshTemplate {
     mesh: Option<FGameClass>,
     class: Option<FGameClass>,
     relative: FTransform,
+    first_person: bool,
     owner_no_see: bool,
     only_owner_see: bool,
     blueprint: bool,
@@ -43,6 +44,7 @@ impl Default for FMeshTemplate {
             mesh: None,
             class: None,
             relative: FTransform::identity(),
+            first_person: false,
             owner_no_see: false,
             only_owner_see: false,
             blueprint: true,
@@ -123,6 +125,11 @@ impl FMeshTemplate {
                     } else {
                         self.mesh = value
                     }
+                }
+                "FirstPersonPrimitiveType" => {
+                    self.first_person = name(&field, pkg)
+                        .map_err(|e| format!("First-person primitive: {e}"))?
+                        .ends_with("::FirstPerson")
                 }
                 "AnimationMode" => {
                     self.blueprint = name(&field, pkg)
@@ -330,6 +337,11 @@ pub struct FCharacterMeshAssets {
     children: Vec<(FMeshTemplate, USkeletalMesh, FAnimNodeCopyPoseFromMesh)>,
 }
 
+pub type FSkeletalRenderModel = (
+    crate::skeletal_mesh_model::FSkeletalMeshModel,
+    Vec<Option<[f32; 3]>>,
+);
+
 pub struct USkeletalMeshComponent<'a> {
     template: &'a FMeshTemplate,
     pub mesh: &'a USkeletalMesh,
@@ -346,6 +358,68 @@ impl<'a> USkeletalMeshComponent<'a> {
             pose: FCSPose::new(&mesh.reference_skeleton),
             world: template.relative,
         }
+    }
+
+    /// Return the mounted package backing the component's render data.
+    pub fn mesh_asset(&self) -> Option<&FGameClass> {
+        self.template.mesh.as_ref()
+    }
+
+    /// Apply owner lens correction only to first-person primitives.
+    pub fn first_person(&self) -> bool {
+        self.template.first_person
+    }
+
+    /// Read imported LODs only when a game view requests geometry for this component.
+    pub fn render_model(&self, content: &Path) -> Result<FSkeletalRenderModel, String> {
+        use crate::material_input::FMaterialGraph;
+        let asset = self.mesh_asset().ok_or("Missing component mesh import")?;
+        let (bytes, pkg) =
+            package(content, &asset.package).map_err(|e| format!("Render package: {e}"))?;
+        let model = crate::skeletal_mesh_model::FSkeletalMeshModel::read(&bytes, &pkg)
+            .map_err(|e| format!("LOD {}: {e}", self.mesh.name))?;
+        if model.mesh.name != self.mesh.name
+            || model.mesh.reference_skeleton.raw_count() != self.mesh.reference_skeleton.raw_count()
+        {
+            return Err(format!("Mesh {} changed after binding", self.mesh.name));
+        }
+        let resolve = |path: &str| {
+            if !path.starts_with("/Game/") {
+                return Ok(None);
+            }
+            let file = FGameClass {
+                package: path.into(),
+                name: String::new(),
+            }
+            .file(content)
+            .map_err(|e| format!("Surface path: {e}"))?;
+            Ok(Some(file))
+        };
+        let mut colors = Vec::new();
+        for slot in &model.mesh.materials {
+            let mut color = None;
+            if slot.material < 0
+                && let Some(path) = pkg
+                    .imported_package(slot.material)
+                    .map_err(|e| format!("Material reference: {e}"))?
+                && let Some(file) =
+                    resolve(path).map_err(|e: String| format!("Material location: {e}"))?
+            {
+                match FMaterialGraph::load_mounted(&file, Some(path), resolve)
+                    .and_then(|graph| graph.surface)
+                {
+                    Ok(resource) if resource.program.is_none() => {
+                        color = Some(resource.inputs.base_color)
+                    }
+                    Ok(_) => tracing::debug!(path, "Dynamic surface uses imported vertex colors"),
+                    Err(error) => {
+                        tracing::warn!(path,%error,"Using imported skeletal mesh vertex colors")
+                    }
+                }
+            }
+            colors.push(color);
+        }
+        Ok((model, colors))
     }
 
     /// Apply the component visibility flags for the current view owner.

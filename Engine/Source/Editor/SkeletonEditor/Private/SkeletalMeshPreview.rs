@@ -167,6 +167,7 @@ impl FSkeletalMeshPreview {
             .translation;
         let transform = viewport.mesh_projection(rect, self.center, self.radius, target);
         Ok(FRHIMeshPreview {
+            scene_depth: None,
             rect: [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
             regions: Vec::new(),
             transform,

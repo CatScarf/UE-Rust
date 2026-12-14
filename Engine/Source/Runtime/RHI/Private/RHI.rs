@@ -116,8 +116,17 @@ pub struct FGPUTimings {
     pub readback: std::time::Duration,
 }
 
+/// Reusable opaque scene geometry for a hardware mesh depth prepass.
+#[derive(Clone)]
+pub struct FRHIMeshDepth {
+    pub vertices: std::sync::Arc<[FSimpleElementVertex]>,
+    pub indices: std::sync::Arc<[u32]>,
+    pub transform: [[f32; 4]; 4],
+}
+
 /// A posed indexed surface with its own projection and unobscured window regions.
 pub struct FRHIMeshPreview {
+    pub scene_depth: Option<FRHIMeshDepth>,
     pub rect: [i32; 4],
     pub regions: Vec<[i32; 4]>,
     pub vertices: std::sync::Arc<[FSimpleElementVertex]>,

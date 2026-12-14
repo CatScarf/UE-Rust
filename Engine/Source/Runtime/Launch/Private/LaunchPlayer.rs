@@ -22,6 +22,7 @@ pub struct FPlayerAssets {
     classes: Vec<FInputClass>,
     controllers: Vec<core_uobject::frame::FGeneratedClassData>,
     content: std::path::PathBuf,
+    near_clip: f32,
     movement: UCharacterMovementComponent,
     rotation: [f64; 3],
     defaults: ACharacter,
@@ -37,6 +38,9 @@ pub struct FLocalPlayer<'a> {
     rotation: [f64; 3],
     character: ACharacter,
     animation: Option<FCharacterAnimation<'a>>,
+    proxy: Option<renderer::FSkeletalMeshSceneProxy>,
+    content: &'a Path,
+    near_clip: f32,
     last: Option<std::time::Instant>,
 }
 
@@ -61,6 +65,17 @@ impl FPlayerAssets {
             .map_err(|e| format!("Game mode: {e}"))?;
         let mut assets = Self::spawn(&content, &game, world, start)
             .map_err(|e| format!("Player startup: {e}"))?;
+        if let Some(value) = config
+            .values("/Script/Engine.Engine", "NearClipPlane")
+            .last()
+        {
+            assets.near_clip = value
+                .parse()
+                .map_err(|e| format!("NearClipPlane {value}: {e}"))?;
+            if !assets.near_clip.is_finite() || assets.near_clip <= 0. {
+                return Err(format!("Invalid NearClipPlane {value}"));
+            }
+        }
         assets.movement.gravity_z = world
             .settings
             .gravity_z(&config)
@@ -151,6 +166,7 @@ impl FPlayerAssets {
             classes,
             controllers,
             content: content.to_owned(),
+            near_clip: 10.,
             movement,
             rotation,
             defaults,
@@ -184,6 +200,9 @@ impl FPlayerAssets {
             .transpose()
             .map_err(|e| format!("Bind character animation: {e}"))?;
         Ok(FLocalPlayer {
+            proxy: None,
+            content: &self.content,
+            near_clip: self.near_clip,
             animation,
             components,
             callbacks: 0,
@@ -198,6 +217,35 @@ impl FPlayerAssets {
 }
 
 impl FLocalPlayer<'_> {
+    /// Apply the possessed camera's horizontal field of view to the final physical viewport.
+    pub fn camera_zoom(&self) -> f32 {
+        self.animation
+            .as_ref()
+            .and_then(|a| a.components().find_map(|m| m.camera()))
+            .map_or(1., |c| (c.field_of_view.to_radians() * 0.5).tan().recip())
+    }
+
+    /// Create render resources lazily so headless movement ticks only produce bone transforms.
+    pub fn draw_character(
+        &mut self,
+        world: &UWorld,
+        view: &ue_engine::FSceneView,
+    ) -> Result<Option<renderer::FRHIMeshPreview>, String> {
+        let Some(animation) = &self.animation else {
+            return Ok(None);
+        };
+        if self.proxy.is_none() {
+            self.proxy = Some(
+                renderer::FSkeletalMeshSceneProxy::new(animation, self.content)
+                    .map_err(|e| format!("Create character proxy: {e}"))?,
+            );
+        }
+        let proxy = self.proxy.as_mut().ok_or("Missing character scene proxy")?;
+        proxy
+            .draw(animation, world, view, self.near_clip)
+            .map_err(|e| format!("Draw local character: {e}"))
+    }
+
     /// Inspect posed character components after the latest movement update.
     pub fn animation(&self) -> Option<&FCharacterAnimation<'_>> {
         self.animation.as_ref()

@@ -33,7 +33,7 @@ fn wire_color(mobility: EComponentMobility, selected: bool) -> [u8; 4] {
 }
 
 /// Build one camera-independent indexed stream per visible wireframe pane.
-fn collect(view: &FSceneView, world: &UWorld) -> Result<FHitProxyMesh, String> {
+pub(super) fn collect(view: &FSceneView, world: &UWorld) -> Result<FHitProxyMesh, String> {
     let mut mesh = FHitProxyMesh::default();
     for (i, actor) in world.actors.iter().enumerate() {
         if !actor.visible || view.hidden(world, i) {

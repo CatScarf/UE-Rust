@@ -11,7 +11,7 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let mut player = assets
         .bind()
         .map_err(|e| format!("Bind benchmark player: {e}"))?;
-    let begin = std::time::Instant::now();
+    let mut elapsed = std::time::Duration::ZERO;
     let mut landings = 0;
     let mut callbacks = 0;
     let mut peak = player.movement_state().0.position[2];
@@ -40,9 +40,37 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
             _ => {}
         }
         let falling = player.movement_state().1.falling;
+        let start = std::time::Instant::now();
         let view = player
             .tick_delta(world, 1. / 60.)
             .map_err(|e| format!("Player frame {i}: {e}"))?;
+        elapsed += start.elapsed();
+        if template && matches!(i, 90 | 150) {
+            let render = std::time::Instant::now();
+            let rect = slate_core::Rect::new(0, 0, 640, 360);
+            let mut camera = ue_engine::FSceneView::orbit(rect, 0., 0., 1.);
+            camera.perspective(view, player.camera_zoom());
+            let draw = player
+                .draw_character(world, &camera)
+                .map_err(|e| format!("Player render {i}: {e}"))?
+                .ok_or("No owner draw")?;
+            if draw.vertices.is_empty()
+                || draw.indices.is_empty()
+                || draw.scene_depth.is_none()
+                || draw
+                    .vertices
+                    .iter()
+                    .any(|v| !v.position.iter().all(|p| p.is_finite()))
+            {
+                return Err(format!("Invalid owner geometry at {i}"));
+            }
+            eprintln!(
+                "Movement owner vertices={} triangles={} frame={i} prepare={:?}",
+                draw.vertices.len(),
+                draw.indices.len() / 3,
+                render.elapsed()
+            );
+        }
         let (movement, character, dispatched) = player.movement_state();
         callbacks += dispatched;
         if template {
@@ -103,7 +131,7 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let movement = player.movement_state().0;
     eprintln!(
         "Movement per frame {:?}, callbacks={callbacks} landings={landings} ground={ground:?} peak={peak:.2} end={:?}",
-        begin.elapsed() / 240,
+        elapsed / 240,
         movement.position
     );
     if !movement

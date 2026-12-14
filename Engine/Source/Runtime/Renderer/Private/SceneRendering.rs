@@ -1,5 +1,9 @@
 #[path = "BasePassRendering.rs"]
 mod base_pass;
+#[path = "SkeletalMeshRendering.rs"]
+mod skeletal_mesh;
+pub use rhi::FRHIMeshPreview;
+pub use skeletal_mesh::FSkeletalMeshSceneProxy;
 #[path = "HitProxyRendering.rs"]
 mod hit_proxy_rendering;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]

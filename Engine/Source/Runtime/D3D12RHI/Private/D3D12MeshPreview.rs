@@ -38,6 +38,8 @@ impl FPreviewDepth {
 pub(super) struct FMeshPreview {
     root: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
+    depth_only: ID3D12PipelineState,
+    occluders: Option<FSimpleElementBuffers>,
     white: Option<(FD3D12Texture, ID3D12DescriptorHeap)>,
     depth: Option<FPreviewDepth>,
     mesh: Option<FSimpleElementBuffers>,
@@ -51,22 +53,27 @@ impl FMeshPreview {
         let root = FSimpleElementBuffers::signature(device, true)
             .map_err(|e| format!("Mesh signature: {e}"))?;
         let elements = FSimpleElementBuffers::layout();
-        let pipeline = FD3D12DynamicRHI::graphics_pipeline(device, &root, vertex, pixel, |desc| {
-            desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
-                pInputElementDescs: elements.as_ptr(),
-                NumElements: elements.len() as u32,
-            };
-            desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-            desc.DepthStencilState.DepthEnable = TRUE;
-            desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-            desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-            desc.BlendState.RenderTarget[0].RenderTargetWriteMask = 7;
-        })
-        .map_err(|e| format!("Mesh preview pipeline: {e}"))?;
+        let create = |mask| {
+            FD3D12DynamicRHI::graphics_pipeline(device, &root, vertex, pixel, |desc| {
+                desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
+                    pInputElementDescs: elements.as_ptr(),
+                    NumElements: elements.len() as u32,
+                };
+                desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+                desc.DepthStencilState.DepthEnable = TRUE;
+                desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+                desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+                desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+                desc.BlendState.RenderTarget[0].RenderTargetWriteMask = mask;
+            })
+        };
+        let depth_only = create(0).map_err(|e| format!("Mesh depth pipeline: {e}"))?;
+        let pipeline = create(7).map_err(|e| format!("Mesh preview pipeline: {e}"))?;
         Ok(Self {
             root,
             pipeline,
+            depth_only,
+            occluders: None,
             white: None,
             depth: None,
             mesh: None,
@@ -84,6 +91,7 @@ impl FMeshPreview {
         let Some(frame) = request else {
             self.frame = None;
             self.mesh = None;
+            self.occluders = None;
             self.depth = None;
             return Ok(());
         };
@@ -98,6 +106,33 @@ impl FMeshPreview {
                 .any(|n| !n.is_finite())
         {
             return Err("Invalid skeletal preview geometry".into());
+        }
+        if let Some(depth) = &frame.scene_depth {
+            if !depth.indices.len().is_multiple_of(3)
+                || depth
+                    .transform
+                    .as_flattened()
+                    .iter()
+                    .any(|v| !v.is_finite())
+            {
+                return Err("Invalid scene depth geometry".into());
+            }
+            let same = self
+                .frame
+                .as_ref()
+                .and_then(|f| f.scene_depth.as_ref())
+                .is_some_and(|old| {
+                    Arc::ptr_eq(&old.indices, &depth.indices)
+                        && Arc::ptr_eq(&old.vertices, &depth.vertices)
+                });
+            if !same || self.occluders.is_none() {
+                self.occluders = Some(
+                    FSimpleElementBuffers::new(rhi, &depth.vertices, &depth.indices)
+                        .map_err(|e| format!("Depth geometry: {e}"))?,
+                );
+            }
+        } else {
+            self.occluders = None
         }
         if self.white.is_none() {
             self.white = Some(
@@ -139,7 +174,12 @@ impl FMeshPreview {
         else {
             return;
         };
-        if frame.regions.is_empty() {
+        if frame.regions.is_empty()
+            || frame.rect[2] <= 0
+            || frame.rect[3] <= 0
+            || frame.rect[0] >= depth.size.0 as i32
+            || frame.rect[1] >= depth.size.1 as i32
+        {
             return;
         }
         let [x, y, u, v] = frame.rect;
@@ -159,13 +199,25 @@ impl FMeshPreview {
                 MaxDepth: 1.,
                 ..Default::default()
             }]);
-            list.SetPipelineState(&self.pipeline);
             list.SetGraphicsRootSignature(&self.root);
-            list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 0);
-            list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 16);
             list.SetDescriptorHeaps(&[Some(srv.clone())]);
             list.SetGraphicsRootDescriptorTable(1, srv.GetGPUDescriptorHandleForHeapStart());
             list.SetGraphicsRoot32BitConstants(2, 20, weights.as_ptr().cast(), 0);
+            if let (Some(geometry), Some(scene)) = (&self.occluders, &frame.scene_depth) {
+                list.SetPipelineState(&self.depth_only);
+                list.SetGraphicsRoot32BitConstants(0, 16, scene.transform.as_ptr().cast(), 0);
+                list.SetGraphicsRoot32BitConstants(0, 16, scene.transform.as_ptr().cast(), 16);
+                list.RSSetScissorRects(&[RECT {
+                    left: x.max(0),
+                    top: y.max(0),
+                    right: u.min(depth.size.0 as i32),
+                    bottom: v.min(depth.size.1 as i32),
+                }]);
+                geometry.draw(list);
+            }
+            list.SetPipelineState(&self.pipeline);
+            list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstants(0, 16, frame.transform.as_ptr().cast(), 16);
             for &[left, top, right, bottom] in &frame.regions {
                 let left = left.max(x).max(0);
                 let top = top.max(y).max(0);

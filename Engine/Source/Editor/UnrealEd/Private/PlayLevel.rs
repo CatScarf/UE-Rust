@@ -76,7 +76,7 @@ impl FPlaySession<'_, '_> {
             }
         }
         let keep = editor
-            .render(window, options)
+            .render(window, options, Some(&mut self.player))
             .map_err(|e| format!("PIE render: {e}"))?;
         if keep
             && (state == State::Playing || flying)

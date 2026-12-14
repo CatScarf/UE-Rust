@@ -21,12 +21,23 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
     }
     let vertices: std::sync::Arc<[_]> = vertices.into();
     let indices: std::sync::Arc<[u32]> = [0, 1, 2, 1, 3, 2, 4, 5, 6, 5, 7, 6].into();
-    for enabled in [true, false] {
+    let mut blockers = vertices[..4].to_vec();
+    for v in &mut blockers {
+        v.position[0] = v.position[0] * 0.5 - 0.5;
+        v.position[2] = 0.95;
+    }
+    let depth = rhi::FRHIMeshDepth {
+        vertices: blockers.into(),
+        indices: indices[..6].into(),
+        transform: std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1. } else { 0. })),
+    };
+    for (enabled, occluded) in [(true, false), (true, true), (true, true), (false, false)] {
         let mut list = FSlateWindowElementList::new(32, 24);
         list.fill(list.bounds, 0x181818);
         list.fill(Rect::new(4, 4, 28, 20), 0x303030);
         list.fill(Rect::new(16, 8, 30, 14), 0x909090);
         let request = enabled.then(|| FRHIMeshPreview {
+            scene_depth: occluded.then(|| depth.clone()),
             rect: [4, 4, 28, 20],
             regions: Vec::new(),
             vertices: vertices.clone(),
@@ -56,6 +67,7 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
             for x in 0..32 {
                 let offset = (y * 32 + x) * 4;
                 let mesh = enabled
+                    && (!occluded || x >= 16)
                     && (4..28).contains(&x)
                     && (4..20).contains(&y)
                     && !((16..30).contains(&x) && (8..14).contains(&y));

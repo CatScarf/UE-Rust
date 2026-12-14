@@ -156,7 +156,7 @@ impl FSlateRHIRenderer {
             let anchor = list
                 .elements
                 .iter()
-                .position(|(_, e)| matches!(e,Draw::Box(r,_) if *r==view));
+                .position(|(_, e)| matches!(e,Draw::Box(r,_)|Draw::Viewport(r) if *r==view));
             let mut regions = Vec::new();
             if let Some(index) = anchor {
                 let mut visible = view;

@@ -1,5 +1,8 @@
+#[path = "LevelEditorContentBrowser.rs"]
+mod browser;
 #[path = "LevelEditor.rs"]
 mod layout;
+pub use content_browser::{AssetSort, BrowserAction, BrowserMenu, PathAction};
 pub use layout::{EViewportConfig, Panel};
 pub use property_editor::EDetailCategory;
 pub use scene_outliner::EOutlinerColumn;
@@ -189,6 +192,7 @@ pub enum Action {
     BrowseLevel,
     Asset(usize),
     FolderTile(usize),
+    Browser(BrowserAction),
     PropertyAsset(usize),
     Shapes(bool),
 }
@@ -212,6 +216,7 @@ struct EditingSession {
 
 #[derive(Default, Clone)]
 struct FContentBrowserState {
+    config: content_browser::FContentBrowserConfig,
     view: content_browser::SAssetView,
     offset: i32,
     synced_asset: Option<usize>,
@@ -573,6 +578,8 @@ impl SLevelEditor {
         self.default_surface = None;
         self.status_bar.content_open = false;
         self.other_browser = None;
+        self.browser = Default::default();
+        self.browser.config.index(&registry.assets);
         self.browser.paths = content_browser::SPathView::new(&registry.assets);
         self.package_indices = registry
             .assets
@@ -1219,18 +1226,15 @@ impl SLevelEditor {
 
     /// Rebuild the result list only when the registry or query changes.
     fn refilter(&mut self) {
-        self.browser.synced_asset = None;
-        self.browser.offset = 0;
-        self.browser.folder = None;
-        self.browser.filtered = content_browser::FAssetView::filter(
-            self.assets(),
-            self.browser.search.text(),
-            &self.browser.paths,
-        );
+        self.browser.refresh(&self.registry.assets);
     }
 
     /// Select the current level package without activating it or changing the editing session.
     fn browse_level(&mut self) -> Result<(), String> {
+        if self.browser.config.locked {
+            return Ok(());
+        }
+        self.browser.config.class_filter = None;
         let package = self
             .world
             .map_package
@@ -1383,6 +1387,21 @@ impl SLevelEditor {
     /// Route Content Browser wheel events through the active dock geometry.
     pub fn scroll_content(&mut self, bounds: Rect, p: Point, delta: i32) {
         use content_browser::BrowserWheel;
+        if let Some(menu) = self.browser.config.popup {
+            let config = &mut self.browser.config;
+            let count = match menu {
+                BrowserMenu::Filter => config.classes.len() + 1,
+                BrowserMenu::History => config.history.len(),
+                BrowserMenu::Paths(i) => self.browser.paths.subfolders(i).count(),
+                _ => 0,
+            };
+            let visible = ((bounds.height() - 8) / 24).max(1) as usize;
+            config.menu_scroll = config
+                .menu_scroll
+                .saturating_add_signed(delta as isize)
+                .min(count.saturating_sub(visible));
+            return;
+        }
         let browser = content_browser::SContentBrowser {
             bounds,
             view: self.browser.view,
@@ -1482,6 +1501,9 @@ impl SLevelEditor {
 
     /// Send text input to the focused field.
     pub fn character(&mut self, ch: char) {
+        if self.browser.config.input.insert(ch) {
+            return;
+        }
         if self.name_edit.input.insert(ch) {
             return;
         }
@@ -1517,6 +1539,7 @@ impl SLevelEditor {
             &mut self.status_bar.log.input,
             &mut self.actor_search.input,
             &mut self.detail_search,
+            &mut self.browser.config.input,
             &mut self.browser.paths.search,
             &mut self.browser.search,
         ];
@@ -1587,6 +1610,8 @@ impl SLevelEditor {
             if edit(&mut self.detail_search) {
                 self.details_changed();
             }
+        } else if self.browser.config.input.focused {
+            edit(&mut self.browser.config.input);
         } else if self.browser.paths.search.focused {
             if edit(&mut self.browser.paths.search) {
                 self.browser.paths.filter_updated();
@@ -1608,6 +1633,7 @@ impl SLevelEditor {
             || self.numeric.input.focused
             || self.actor_search.input.focused
             || self.detail_search.focused
+            || self.browser.config.input.focused
             || self.browser.paths.search.focused
             || self.browser.search.focused
         {
@@ -1624,6 +1650,18 @@ impl SLevelEditor {
 
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
+        if key == 27 && self.browser.config.popup.is_some() {
+            self.execute(Action::Browser(BrowserAction::Dismiss));
+            return true;
+        }
+        if self.browser.config.input.focused {
+            if key == 13 {
+                self.execute(Action::Browser(BrowserAction::Accept));
+            } else {
+                self.browser.config.input.key(key);
+            }
+            return true;
+        }
         if key == 27 && self.status_bar.content_open {
             self.set_content_drawer(false);
             return true;
@@ -1695,6 +1733,9 @@ impl SLevelEditor {
         if !self.browser.search.focused {
             return key == 113 && self.rename_outliner();
         }
+        if key == 13 {
+            self.browser.config.remember(self.browser.search.text());
+        }
         if self.browser.search.key(key) {
             self.refilter();
         }
@@ -1703,6 +1744,7 @@ impl SLevelEditor {
 
     /// Release keyboard focus while preserving the current query.
     pub fn blur(&mut self) {
+        self.browser.config.input.commit();
         self.name_edit.selected = false;
         self.finish_rename(true);
         self.commit_number(false);
@@ -1967,6 +2009,7 @@ impl SLevelEditor {
     pub fn editing(&self, action: Action) -> bool {
         match action {
             Action::Console => self.status_bar.log.input.focused,
+            Action::Browser(BrowserAction::Edit) => self.browser.config.input.focused,
             Action::Search => self.browser.search.focused,
             Action::Path(content_browser::PathAction::Search) => self.browser.paths.search.focused,
             Action::OutlinerSearch => self.actor_search.input.focused,
@@ -1992,6 +2035,7 @@ impl SLevelEditor {
                 &mut self.name_edit.input
             }
             Action::Console => &mut self.status_bar.log.input,
+            Action::Browser(BrowserAction::Edit) => &mut self.browser.config.input,
             Action::Search => &mut self.browser.search,
             Action::Path(content_browser::PathAction::Search) => &mut self.browser.paths.search,
             Action::OutlinerSearch => &mut self.actor_search.input,
@@ -2062,6 +2106,7 @@ impl SLevelEditor {
                 | Action::Search
                 | Action::ClearSearch
                 | Action::FolderTile(_)
+                | Action::Browser(_)
                 | Action::Path(_)
                 | Action::ScrollBar(Panel::Content)
                 | Action::Shapes(_)
@@ -2069,6 +2114,9 @@ impl SLevelEditor {
                 | Action::ResizeDrawer
         ) {
             self.set_content_drawer(false);
+        }
+        if !matches!(action, Action::Browser(_)) {
+            self.browser.config.popup = None;
         }
         self.actor_search.open = action == Action::OutlinerHistory && !self.actor_search.open;
         self.menu_pending = None;
@@ -2304,7 +2352,13 @@ impl SLevelEditor {
                 }
                 self.browser.shapes = shapes;
             }
+            Action::Browser(cmd) => self.browser_command(cmd),
             Action::Path(cmd) => {
+                self.browser.config.project_closed = false;
+                if matches!(cmd, PathAction::Visit(_) | PathAction::History(_)) {
+                    self.browser.config.all_closed = false;
+                    self.browser.config.content_closed = false;
+                }
                 if self.browser.paths.apply(cmd) {
                     self.browser.shapes = false;
                     self.refilter();
@@ -3522,6 +3576,7 @@ impl SLevelEditor {
         if let Some(project) = &self.project {
             let data = content_browser::FAssetView {
                 paths: &state.paths,
+                config: &state.config,
                 project,
                 search: &state.search,
                 filtered: &state.filtered,
@@ -3543,6 +3598,7 @@ impl SLevelEditor {
                 ui,
                 data,
                 content_browser::BrowserCommands {
+                    browser: Action::Browser,
                     select: Action::Asset,
                     folder: Action::FolderTile,
                     scroll: Action::ScrollBar(Panel::Content),

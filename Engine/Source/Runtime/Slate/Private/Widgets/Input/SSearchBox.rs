@@ -303,9 +303,10 @@ impl SSearchBox {
             let mut clip = text;
             clip.clip(visible);
             ui.draw.set_clip(clip);
-            if self.value.is_empty() && !self.focused {
+            if self.value.is_empty() && (!self.focused || history.is_some()) {
                 ui.label(text, placeholder, font, FStyleColors::HOVER);
-            } else {
+            }
+            if self.focused || !self.value.is_empty() {
                 self.paint_run(ui, text, font, focus);
             }
         }

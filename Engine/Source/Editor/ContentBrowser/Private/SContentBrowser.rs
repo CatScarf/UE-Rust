@@ -1,3 +1,8 @@
+#[path = "ContentBrowserConfig.rs"]
+mod config;
+#[path = "Menus/ContentBrowserMenus.rs"]
+mod menus;
+pub use config::{AssetSort, BrowserAction, BrowserMenu, FContentBrowserConfig};
 #[path = "SAssetView.rs"]
 mod asset;
 #[path = "HistoryManager.rs"]
@@ -11,6 +16,7 @@ pub use path::{PathAction, SPathView};
 use slate::{ACCENT, FG, HEADER, MUTED, SCanvas};
 use slate_core::{Point, Rect};
 pub struct BrowserCommands<A> {
+    pub browser: fn(BrowserAction) -> A,
     pub select: fn(usize) -> A,
     pub folder: fn(usize) -> A,
     pub scroll: A,
@@ -112,10 +118,12 @@ impl SContentBrowser {
 impl SContentBrowser {
     /// Apply Slate wheel units to the visible grid independently of the source tree.
     pub fn wheel(&self, p: Point, bar: slate::SScrollBar, delta: i32) -> BrowserWheel {
-        if p.x < self.bounds.min.x + 215 {
+        if p.x < self.asset_panel().min.x {
             return BrowserWheel::Tree(PathAction::Scroll(
                 delta,
-                ((self.bounds.height() - 124) / 23).max(1) as usize,
+                ((self.bounds.height() - 3 * (menus::BUTTON + 2 * menus::GAP) - 2 - 2 * path::ROW)
+                    / path::ROW)
+                    .max(1) as usize,
             ));
         }
         let step = (delta as f32 * slate::SScrollBar::WHEEL_STEP).round() as i32;
@@ -124,10 +132,11 @@ impl SContentBrowser {
 
     /// Exclude the path tree, toolbar and asset count from the tile viewport.
     pub fn asset_area(&self) -> Rect {
-        let mut r = self.bounds;
-        r.min.x += 225;
-        r.min.y += 43;
-        r.max.y -= 26;
+        let mut r = self.asset_panel();
+        r.min.x += 2;
+        r.max.x -= 2;
+        r.min.y += menus::TOOLBAR + menus::BUTTON + menus::GAP;
+        r.max.y -= menus::FOOTER;
         r
     }
 
@@ -161,155 +170,125 @@ impl SContentBrowser {
         slate::SScrollBar::vertical(area, extent, requested)
     }
 
-    /// Reserve the measured dock command at the trailing edge of the drawer toolbar.
-    fn drawer_dock_button<A: Copy>(ui: &mut SCanvas<A>, r: Rect, dock: Option<A>) -> i32 {
-        let Some(action) = dock else { return r.max.x };
-        let title = slate_core::FText::by_key("ContentBrowser", "DockInLayout", "Dock in Layout");
-        let font = slate_core::font::FSlateFontInfo::NORMAL;
-        let label = ui.transform.measure(title, font).map_or(0, |m| m.0);
-        let width = 16 + 2 * 4 + label + 2 * 4;
-        let left = r.max.x - width;
-        if left < r.min.x + 164 {
-            return r.max.x;
+    /// Allocate the legacy path view width and leave room for one tile in narrow docks.
+    fn asset_panel(&self) -> Rect {
+        let mut panel = self.bounds;
+        if !self.view.sources_hidden {
+            let space = panel.width() - self.view.stride().0 - slate::SScrollBar::SLOT_WIDTH;
+            panel.min.x += 230.min(space.max(0)) + 2;
         }
-        let bounds = Rect::new(left, r.min.y + 9, r.max.x, r.min.y + 35);
-        ui.tool(bounds, slate::Icon::Layout, title, action, false, false);
-        left
+        panel
     }
 
-    /// Arrange the visible tile rows and share the path controls with the shape palette.
-    pub fn project<A: Copy>(
+    /// Arrange the sources, native toolbar, virtualized asset rows and status line in one view.
+    pub fn project<A: Copy + PartialEq>(
         &self,
         ui: &mut SCanvas<A>,
         view: FAssetView<'_>,
         commands: BrowserCommands<A>,
     ) {
+        let r = self.bounds;
+        let saved = ui.draw.clip;
+        ui.draw.set_clip(r);
+        if view.shapes {
+            ui.tool(
+                Rect::new(r.min.x + 6, r.min.y + 96, r.min.x + 210, r.min.y + 120),
+                slate::Icon::Folder,
+                view.project,
+                (commands.shapes)(false),
+                false,
+                false,
+            );
+            ui.draw.set_clip(saved);
+            return;
+        }
+        if commands.dock.is_none() {
+            ui.draw.fill(r, slate::PANEL);
+        }
+        let panel = self.asset_panel();
+        if !self.view.sources_hidden {
+            let tree = Rect::new(r.min.x, r.min.y, panel.min.x - 2, r.max.y);
+            view.paths.sources(ui, tree, &view, &commands);
+            ui.draw.fill(
+                Rect::new(tree.max.x, r.min.y, panel.min.x, r.max.y),
+                slate::RECESSED,
+            );
+        }
+        self.toolbar(ui, &view, &commands);
         let BrowserCommands {
             select,
             folder,
             scroll,
-            shapes,
-            search,
-            navigate,
-            dock,
+            ..
         } = commands;
-        let r = self.bounds;
-        let left = r.min.x - 5;
-        let y = r.min.y;
-        ui.draw.set_clip(r);
-        if !view.shapes {
-            if dock.is_none() {
-                ui.draw.fill(r, slate::PANEL);
-            }
-
-            ui.draw.fill(
-                Rect::new(left + 10, y + 42, left + 216, r.max.y - 4),
-                slate::RECESSED,
+        let cols = self.columns();
+        let (width, height) = self.view.stride();
+        let bar = self.scrollbar(view.filtered, view.synced, view.offset);
+        let start = (bar.offset / height) as usize * cols;
+        let inset = bar.offset % height;
+        let rows = (bar.track.height().max(0) + inset + height - 1) / height;
+        let stop = (start + rows as usize * cols).min(view.filtered.len());
+        let mut viewport = self.asset_area();
+        viewport.max.x = bar.track.min.x;
+        viewport.clip(r);
+        ui.draw.set_clip(viewport);
+        if view.filtered.is_empty() {
+            ui.draw.text(
+                viewport.min.x + menus::GAP,
+                viewport.min.y + menus::BUTTON,
+                "No matches",
+                14,
+                MUTED,
             );
-
-            let cols = self.columns();
-            let (width, height) = self.view.stride();
-            let end = Self::drawer_dock_button(ui, r, dock);
-            let bar = self.scrollbar(view.filtered, view.synced, view.offset);
-            let start = (bar.offset / height) as usize * cols;
-            let inset = bar.offset % height;
-            let rows = (bar.track.height().max(0) + inset + height - 1) / height;
-            let stop = (start + rows as usize * cols).min(view.filtered.len());
-            let field = (end - 510).max(left + 12);
-            if field > left + 110 {
-                view.paths
-                    .trail(ui, Rect::new(left + 12, y + 9, field - 5, y + 35), navigate);
-            }
-            let box_left = if field > left + 110 { field } else { left + 12 };
-            view.search.paint(
-                ui,
-                Rect::new(box_left, y + 9, end - 8, y + 35),
-                &view.paths.asset_hint(),
-                search[0],
-                search[1],
+        }
+        for (n, &item) in view.filtered[start.min(stop)..stop].iter().enumerate() {
+            let x = viewport.min.x + menus::GAP + (n % cols) as i32 * width;
+            let top = viewport.min.y - inset + (n / cols) as i32 * height;
+            let dimension = self.view.dimension();
+            let tile = Rect::new(
+                x,
+                top,
+                x + dimension,
+                top + dimension + self.view.label_height(),
             );
-            let mut viewport = self.asset_area();
-            viewport.max.x = bar.track.min.x;
-            viewport.clip(r);
-            ui.draw.set_clip(viewport);
-            if view.filtered.is_empty() {
-                ui.draw.text(left + 234, y + 69, "No matches", 14, MUTED);
-            }
-            for (n, &item) in view.filtered[start.min(stop)..stop].iter().enumerate() {
-                let x = left + 232 + (n % cols) as i32 * width;
-                let top = viewport.min.y - inset + (n / cols) as i32 * height;
-                let dimension = self.view.dimension();
-                let tile = Rect::new(
-                    x,
-                    top,
-                    x + dimension,
-                    top + dimension + self.view.label_height(),
-                );
-                let active = view.selected == Some(item);
-                match item {
-                    FAssetViewItem::Asset(i) => widgets::SAssetTileItem {
-                        tile,
-                        view: self.view,
-                        asset: &view.assets[i],
-                        active,
-                    }
-                    .paint(ui, select(i)),
-                    FAssetViewItem::Folder(i) => {
-                        if let Some((name, _)) = view.paths.destination(PathAction::Visit(i)) {
-                            widgets::SAssetTileItem::paint_folder(
-                                ui,
-                                tile,
-                                self.view,
-                                name,
-                                active,
-                                folder(i),
-                            );
-                        }
+            let active = view.selected == Some(item);
+            match item {
+                FAssetViewItem::Asset(i) => widgets::SAssetTileItem {
+                    tile,
+                    view: self.view,
+                    asset: &view.assets[i],
+                    active,
+                }
+                .paint(ui, select(i)),
+                FAssetViewItem::Folder(i) => {
+                    if let Some((name, _)) = view.paths.destination(PathAction::Visit(i)) {
+                        widgets::SAssetTileItem::paint_folder(
+                            ui,
+                            tile,
+                            self.view,
+                            name,
+                            active,
+                            folder(i),
+                        );
                     }
                 }
             }
-            ui.draw.set_clip(r);
-            bar.paint(ui, scroll);
-            ui.label(
-                Rect::new(viewport.min.x, viewport.max.y, r.max.x, r.max.y),
-                &view.count_text(),
-                slate_core::font::FSlateFontInfo::NORMAL,
-                FG,
-            );
         }
-        if view.shapes {
-            Self::drawer_dock_button(ui, r, dock);
-        } else {
-            ui.button(
-                Rect::new(left + 11, y + 73, left + 215, y + 96),
-                "     Basic Shapes",
-                shapes(true),
-                false,
-            );
-        }
-        ui.tool(
-            Rect::new(left + 11, y + 97, left + 215, y + 120),
-            slate::Icon::Folder,
-            view.project,
-            shapes(false),
-            !view.shapes && view.paths.prefix().is_empty(),
-            false,
+        ui.draw.set_clip(r);
+        bar.paint(ui, scroll);
+        ui.label(
+            Rect::new(
+                viewport.min.x + menus::GAP,
+                viewport.max.y,
+                r.max.x,
+                r.max.y,
+            ),
+            &view.count_text(),
+            slate_core::font::FSlateFontInfo::NORMAL,
+            FG,
         );
-        let slot = Rect::new(left + 11, y + 73, left + 39, y + 96);
-        let tint = ui.icon_highlight(slot, slate::Icon::Box, FG);
-        ui.icon(left + 25, y + 84, slate::Icon::Box, tint);
-        view.paths.search.paint(
-            ui,
-            Rect::new(left + 12, y + 44, left + 214, y + 70),
-            slate_core::FText::localized("ContentBrowser", "SearchPathsHint", "Search Paths"),
-            navigate(PathAction::Search),
-            navigate(PathAction::ClearSearch),
-        );
-        view.paths.paint(
-            ui,
-            Rect::new(left + 13, y + 120, left + 215, r.max.y - 4),
-            navigate,
-        );
-        ui.draw.set_clip(ui.draw.bounds);
+
+        self.popup(ui, &view, &commands);
+        ui.draw.set_clip(saved);
     }
 }

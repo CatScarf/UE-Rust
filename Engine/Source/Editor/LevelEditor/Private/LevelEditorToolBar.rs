@@ -64,6 +64,66 @@ impl SLevelEditor {
 
     /// Resolve the legend from the control actually painted, including disabled and split buttons.
     pub(super) fn paint_icon_tip(&self, ui: &mut Canvas, tip: slate::SToolTip<Action>) {
+        use content_browser::{BrowserAction as Cmd, BrowserMenu as Menu};
+        if let Some(Action::Browser(command)) = tip.owner {
+            let (key, title, help) = match command {
+                Cmd::Menu(Menu::Add) => (
+                    "AddAssetButton",
+                    "Add",
+                    "Create a folder or add the current source to favorites.",
+                ),
+                Cmd::Menu(Menu::Import) => (
+                    "Import",
+                    "Import",
+                    "Import a native package into this folder.",
+                ),
+                Cmd::Menu(Menu::Filter) => (
+                    "Filters",
+                    "Filters",
+                    "Filter the current folder by asset type.",
+                ),
+                Cmd::Menu(Menu::Sort) => ("Sort", "Sort", "Choose an asset sort order."),
+                Cmd::Menu(Menu::Settings) => {
+                    ("Settings", "Settings", "Configure sources and folders.")
+                }
+                Cmd::Menu(Menu::History) => (
+                    "SearchHistory",
+                    "Search History",
+                    "Reuse a recent asset search.",
+                ),
+                Cmd::Menu(Menu::Paths(_)) => ("Path", "Path", "Browse child folders."),
+                Cmd::Fab => ("Fab", "Fab", "Open Fab in your browser."),
+                Cmd::Lock => {
+                    tip.paint(
+                        ui,
+                        FText::by_key("ContentBrowser", "Lock", "Lock"),
+                        FText::by_key(
+                            "ContentBrowser",
+                            "LockToggleTooltip",
+                            "Ignore Find in Content Browser requests.",
+                        ),
+                    );
+                    return;
+                }
+                Cmd::SaveCollection => (
+                    "Collections",
+                    "Collections",
+                    "Keep the current folder and filters as a dynamic collection.",
+                ),
+                _ => return,
+            };
+            let ns = if key == "Import" {
+                "ContentBrowserAssetDataSource"
+            } else {
+                "ContentBrowser"
+            };
+            tip.paint(
+                ui,
+                FText::by_key(ns, key, title),
+                FText::by_key(ns, &format!("{key}Tooltip"), help),
+            );
+            return;
+        }
         let viewport = "UICommands.EditorViewportCommands";
         let play = "UICommands.PlayWorld";
         let level = "UICommands.LevelEditorActions";
@@ -71,6 +131,18 @@ impl SLevelEditor {
         let main = "LevelEditorToolBar";
         let outliner = "SSceneOutliner";
         let (ns, key, title, help, chord) = match tip.icon {
+            Icon::SaveAll => {
+                tip.paint(
+                    ui,
+                    FText::by_key("ContentBrowser", "SaveAll", "Save All"),
+                    FText::by_key(
+                        "ContentBrowser",
+                        "SaveDirtyPackagesTooltip",
+                        "Save all modified assets.",
+                    ),
+                );
+                return;
+            }
             Icon::Asset(_) => {
                 if let Some(Action::Asset(index) | Action::PropertyAsset(index)) = tip.owner
                     && let Some(asset) = self.assets().get(index)

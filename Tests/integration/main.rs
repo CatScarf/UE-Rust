@@ -129,7 +129,16 @@ fn browser() -> Result<(), String> {
             .at(p)
             .ok_or_else(|| format!("No action at {x},{y}"))
     };
-    let search = hit(&editor, 1100, 825).map_err(|e| format!("Search field: {e}"))?;
+    let search_slot = editor
+        .paint(1920, 1080, Default::default())
+        .anchor(Action::Search)
+        .ok_or("Missing asset search")?;
+    let search = hit(
+        &editor,
+        search_slot.min.x + search_slot.width() / 2,
+        search_slot.min.y + search_slot.height() / 2,
+    )
+    .map_err(|e| format!("Search field: {e}"))?;
     assert!(search == Action::Search);
     editor.execute(search);
     for c in "world /GAME/map11🦀".chars() {
@@ -169,7 +178,15 @@ fn browser() -> Result<(), String> {
     editor.execute(Action::Asset(11));
     editor.execute(Action::New);
     assert_eq!(editor.assets().len(), 12);
-    let shapes = hit(&editor, 45, 890).map_err(|e| format!("Shapes: {e}"))?;
+    editor.execute(Action::Browser(level_editor::BrowserAction::Menu(
+        level_editor::BrowserMenu::Add,
+    )));
+    let slot = editor
+        .paint(1920, 1080, Default::default())
+        .anchor(Action::Shapes(true))
+        .ok_or("Missing shapes menu")?;
+    let shapes =
+        hit(&editor, slot.min.x + 1, slot.min.y + 1).map_err(|e| format!("Shapes: {e}"))?;
     assert!(shapes == Action::Shapes(true));
     editor.execute(shapes);
     assert!(hit(&editor, 250, 900).map_err(|e| format!("Cube: {e}"))? == Action::Spawn(0));

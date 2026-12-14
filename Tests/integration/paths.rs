@@ -1,4 +1,4 @@
-use level_editor::{Action, Panel, SLevelEditor};
+use level_editor::{Action, BrowserAction, Panel, PathAction, SLevelEditor};
 use ue_core::FIntPoint as Point;
 
 /// Resolve a browser widget inside its live dock.
@@ -8,8 +8,18 @@ fn hit(e: &SLevelEditor, x: i32, y: i32) -> Option<Action> {
 }
 
 /// Navigate by clicking visible path controls.
-fn click(e: &mut SLevelEditor, x: i32, y: i32) -> Result<(), String> {
-    let action = hit(e, x, y).ok_or_else(|| format!("No browser command at {x},{y}"))?;
+fn click(e: &mut SLevelEditor, action: Action) -> Result<(), String> {
+    let frame = e.paint(1920, 1080, Point::default());
+    let slot = frame
+        .anchor(action)
+        .ok_or("Browser command is not visible")?;
+    let p = Point {
+        x: slot.min.x + slot.width() / 2,
+        y: slot.min.y + slot.height() / 2,
+    };
+    if frame.at(p) != Some(action) {
+        return Err("Browser command is covered".into());
+    }
     e.execute(action);
     Ok(())
 }
@@ -135,51 +145,62 @@ pub fn run() -> Result<(), String> {
     assert!(tiles(&e).is_empty());
     e.open_browser_folder(1);
     assert_eq!(tiles(&e), [1]);
-    click(&mut e, 89, 982).map_err(|e| format!("Wood folder: {e}"))?;
+    click(&mut e, Action::Path(PathAction::Visit(3))).map_err(|e| format!("Wood folder: {e}"))?;
     assert_eq!(tiles(&e), [3]);
-    click(&mut e, 25, 826).map_err(|e| format!("Back: {e}"))?;
+    click(&mut e, Action::Path(PathAction::History(-1))).map_err(|e| format!("Back: {e}"))?;
     assert_eq!(tiles(&e), [1]);
-    click(&mut e, 56, 826).map_err(|e| format!("Forward: {e}"))?;
+    click(&mut e, Action::Path(PathAction::History(1))).map_err(|e| format!("Forward: {e}"))?;
     assert_eq!(tiles(&e), [3]);
-    click(&mut e, 93, 826).map_err(|e| format!("Root breadcrumb: {e}"))?;
+    click(&mut e, Action::Path(PathAction::Visit(0)))
+        .map_err(|e| format!("Root breadcrumb: {e}"))?;
     assert!(tiles(&e).is_empty());
-    click(&mut e, 25, 826).map_err(|e| format!("Return to Wood: {e}"))?;
-    click(&mut e, 92, 936).map_err(|e| format!("New branch: {e}"))?;
-    assert!(hit(&e, 56, 826).is_none());
-    click(&mut e, 1100, 825).map_err(|e| format!("Scoped search: {e}"))?;
+    click(&mut e, Action::Path(PathAction::History(-1)))
+        .map_err(|e| format!("Return to Wood: {e}"))?;
+    click(&mut e, Action::Path(PathAction::Visit(1))).map_err(|e| format!("New branch: {e}"))?;
+    assert!(
+        e.paint(1920, 1080, bounds.min)
+            .anchor(Action::Path(PathAction::History(1)))
+            .is_none()
+    );
+    click(&mut e, Action::Search).map_err(|e| format!("Scoped search: {e}"))?;
     for ch in "trim".chars() {
         e.character(ch);
     }
     assert_eq!(tiles(&e), [4]);
     e.execute(Action::ClearSearch);
-    click(&mut e, 21, 936).map_err(|e| format!("Collapse Art: {e}"))?;
-    click(&mut e, 86, 959).map_err(|e| format!("Artistic: {e}"))?;
+    click(&mut e, Action::Path(PathAction::Expand(1))).map_err(|e| format!("Collapse Art: {e}"))?;
+    click(&mut e, Action::Path(PathAction::Visit(5))).map_err(|e| format!("Artistic: {e}"))?;
     assert_eq!(tiles(&e), [0]);
     e.scroll_content(content, Point { x: 60, y: 960 }, 80);
-    click(&mut e, 80, 1029).map_err(|e| format!("Last path: {e}"))?;
+    click(&mut e, Action::Path(PathAction::Visit(12))).map_err(|e| format!("Last path: {e}"))?;
     assert_eq!(tiles(&e), [11]);
-    click(&mut e, 80, bounds.min.y + 80).map_err(|e| format!("Focus path filter: {e}"))?;
+    click(&mut e, Action::Path(PathAction::Search))
+        .map_err(|e| format!("Focus path filter: {e}"))?;
     for ch in "WoOd trim".chars() {
         e.character(ch);
     }
     assert_eq!(tiles(&e), [11]);
     let filtered = e.paint(1920, 1080, bounds.min);
-    for row in 0..3 {
-        let p = Point {
-            x: 98,
-            y: bounds.min.y + 155 + row * 23,
-        };
-        assert!(matches!(filtered.at(p), Some(Action::Path(_))));
+    for id in [1, 3, 4] {
+        assert!(
+            filtered
+                .anchor(Action::Path(PathAction::Visit(id)))
+                .is_some()
+        );
     }
     assert!(
         filtered
-            .at(Point {
-                x: 98,
-                y: bounds.min.y + 224
-            })
+            .anchor(Action::Path(PathAction::Visit(2)))
             .is_none()
     );
     assert!(e.search_key(27));
     assert_eq!(tiles(&e), [11]);
+    e.execute(Action::Browser(BrowserAction::SaveCollection));
+    e.execute(Action::Path(PathAction::Visit(0)));
+    e.execute(Action::Browser(BrowserAction::Collection(0)));
+    assert_eq!(tiles(&e), [11]);
+    e.execute(Action::Path(PathAction::Visit(0)));
+    e.execute(Action::Browser(BrowserAction::Filter(Some(0))));
+    assert!(!tiles(&e).is_empty());
     Ok(())
 }

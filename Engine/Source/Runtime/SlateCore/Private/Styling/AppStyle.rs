@@ -572,6 +572,25 @@ impl FAppStyle {
                 "Slate/Starship/Common/folder-closed.svg",
                 16,
             ),
+            ("Fab.Logo", "Plugins/Fab/Resources/FabLogo.svg", 16),
+            ("Icons.Import", "Slate/Starship/Common/import.svg", 16),
+            (
+                "Icons.PlusCircle",
+                "Slate/Starship/Common/plus-circle.svg",
+                16,
+            ),
+            ("Icons.SortDown", "Slate/Starship/Common/SortDown.svg", 16),
+            ("Icons.SortUp", "Slate/Starship/Common/SortUp.svg", 16),
+            (
+                "Icons.ChevronRight",
+                "Slate/Starship/Common/chevron-right.svg",
+                16,
+            ),
+            (
+                "MainFrame.SaveAll",
+                "Editor/Slate/Starship/Common/SaveAll.svg",
+                16,
+            ),
             ("Icons.Plus", "Slate/Starship/Common/plus.svg", 16),
             (
                 "Icons.Delete",

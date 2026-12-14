@@ -2,12 +2,17 @@
 pub struct SAssetView {
     size: usize,
     zoom: f32,
+    pub sources_hidden: bool,
 }
 
 impl Default for SAssetView {
     /// Start in the medium thumbnail band at its minimum magnification.
     fn default() -> Self {
-        Self { size: 2, zoom: 0. }
+        Self {
+            size: 2,
+            zoom: 0.,
+            sources_hidden: false,
+        }
     }
 }
 
@@ -67,6 +72,7 @@ pub enum FAssetViewItem {
 
 pub struct FAssetView<'a> {
     pub paths: &'a crate::SPathView,
+    pub config: &'a crate::FContentBrowserConfig,
     pub filtered: &'a [FAssetViewItem],
     pub search: &'a slate::SSearchBox,
     pub project: &'a str,
@@ -104,11 +110,12 @@ impl FAssetView<'_> {
         assets: &[asset_registry::FAssetData],
         query: &str,
         paths: &crate::SPathView,
+        recursive: bool,
     ) -> Vec<FAssetViewItem> {
         let query = query.to_lowercase();
         let terms = query.split_whitespace().collect::<Vec<_>>();
         let mut items = Vec::new();
-        if terms.is_empty() {
+        if terms.is_empty() && !recursive {
             items.extend(paths.children().map(FAssetViewItem::Folder));
         }
         let prefix = match paths.prefix() {
@@ -122,7 +129,7 @@ impl FAssetView<'_> {
             if !crate::SPathView::visible_package(relative) {
                 continue;
             }
-            if terms.is_empty() {
+            if terms.is_empty() && !recursive {
                 if relative.contains('/') {
                     continue;
                 }

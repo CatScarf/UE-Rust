@@ -48,6 +48,7 @@ impl SAssetTileItem<'_> {
             ui.draw.rounded(frame, Style::HOVER, 4);
             ui.hover_icon(frame, slate::Icon::FolderTile, Style::ACCENT_FOLDER);
         }
+        let frame = slate_core::layout::FMargin::symmetric(5, 5).inset(frame);
         if let Some(shadow) = FAppStyle::brush("ContentBrowser.FolderItem.DropShadow") {
             ui.draw.elements.push((
                 clip,
@@ -66,7 +67,7 @@ impl SAssetTileItem<'_> {
         if view.label_height() > 0 {
             let font = FSlateFontInfo::NORMAL;
             let lines = slate::FSlateTextBlockLayout::wrap(name, tile.width(), ui.transform, font);
-            let mut top = frame.max.y + 4;
+            let mut top = tile.min.y + view.dimension() + 4;
             for line in lines.into_iter().take(view.name_lines()) {
                 let (width, height, _) = ui.transform.measure(line, font).unwrap_or((
                     tile.width(),

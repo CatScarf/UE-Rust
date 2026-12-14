@@ -3749,6 +3749,7 @@ impl SLevelEditor {
             }
         } else if self.show_tooltips
             && let Some(tip) = ui.icon_tip()
+            && !ui.paint_icon_caption(tip)
         {
             self.paint_icon_tip(ui, tip);
         }

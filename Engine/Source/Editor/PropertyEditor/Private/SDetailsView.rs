@@ -440,26 +440,22 @@ impl<A: Copy> SDetailsView<'_, A> {
             return;
         }
         ui.hit(r, (self.toggle_category)(key));
-        ui.draw.fill(
-            r,
-            if r.contains(ui.pointer) {
-                slate_core::style::FStyleColors::HOVER
-            } else {
-                HEADER
-            },
-        );
         let mut arrow = Slot::auto(16, 16);
         arrow.padding.left = 2;
         arrow.vertical = Align::Center;
         let mut text = Slot::fill(1);
         text.padding.left = 4;
         let cells = SHorizontalBox::on_arrange_children(r, &[arrow, text]);
-        ui.icon(
-            cells[0].min.x + 8,
-            cells[0].min.y + 8,
-            slate::Icon::TreeArrow(expanded),
-            FG,
+        let over_caption = r.contains(ui.pointer) && !cells[0].contains(ui.pointer);
+        ui.draw.fill(
+            r,
+            if over_caption {
+                slate_core::style::FStyleColors::HOVER
+            } else {
+                HEADER
+            },
         );
+        ui.captioned_icon(cells[0], slate::Icon::TreeArrow(expanded), FG, title);
         ui.label(cells[1], title, FSlateFontInfo::SMALL_BOLD, FG);
     }
     /// Render visibility as a check box with a separate background and checked brush.

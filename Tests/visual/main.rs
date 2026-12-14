@@ -127,6 +127,19 @@ fn tooltip() -> Result<(), String> {
         .map_err(|e| format!("Render icon legend: {e}"))?;
     ui.hit(ui.draw.bounds, 2);
     assert!(ui.icon_tip().is_none());
+    let mut row = slate::SCanvas::new(260, 120, Point { x: 10, y: 12 });
+    row.tool(
+        Rect::new(0, 0, 180, 26),
+        slate::Icon::Folder,
+        "Content",
+        1u8,
+        false,
+        false,
+    );
+    let icon = row.icon_tip().ok_or("Missing labeled tool legend")?;
+    assert!(icon.anchor.width() < 180);
+    assert!(row.draw.elements.iter().any(|(_,e)| matches!(e,slate_core::FSlateDrawElement::RoundedBox(r,_,radius) if r.width()==icon.anchor.width() && *radius>0)));
+    assert_eq!(row.at(Point { x: 125, y: 12 }), Some(1));
     Ok(())
 }
 

@@ -24,6 +24,7 @@ impl SExpanderArrow {
         expanded: bool,
         selected: bool,
         action: A,
+        label: &str,
     ) {
         let key = match (expanded, cell.contains(ui.pointer)) {
             (true, true) => "TreeArrow_Expanded_Hovered",
@@ -43,6 +44,7 @@ impl SExpanderArrow {
             } else {
                 FStyleColors::FOREGROUND
             };
+            let tint = ui.captioned_highlight(cell, crate::Icon::TreeArrow(expanded), tint, label);
             ui.draw
                 .elements
                 .push((ui.draw.clip, FSlateDrawElement::Brush(rect, brush, tint)));

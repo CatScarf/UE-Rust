@@ -1116,6 +1116,13 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .anchor(transform)
         .ok_or("Missing world transform header")?;
     assert!(initial.at(header.min) == Some(transform));
+    let arrow = ue_core::FIntPoint {
+        x: header.min.x + 10,
+        y: header.min.y + header.height() / 2,
+    };
+    let hover = editor.paint(1920, 1080, arrow);
+    assert!(hover.icon_tip().is_some_and(|t| t.owner == Some(transform)));
+    assert!(hover.at(arrow) == Some(transform));
     let original = initial.anchor(mesh).ok_or("Missing static mesh category")?;
     check_detail_scroll(editor).map_err(|e| format!("Inspector scrolling: {e}"))?;
     let visible = initial

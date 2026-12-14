@@ -399,13 +399,15 @@ impl SSceneOutliner<'_> {
                 .fill(root, Self::row_color(0, false, root.contains(ui.pointer)));
             let [arrow, icon, label] =
                 Self::primary(Rect::new(left, root.min.y, divider, root.max.y), 0, false);
-            slate::SExpanderArrow::paint(ui, arrow, !self.collapsed, false, actions.collapse);
-            ui.icon(
-                center(icon),
-                icon.min.y + icon.height() / 2,
-                slate::Icon::Map,
-                FG,
+            slate::SExpanderArrow::paint(
+                ui,
+                arrow,
+                !self.collapsed,
+                false,
+                actions.collapse,
+                title,
             );
+            ui.captioned_icon(icon, slate::Icon::Map, FG, title);
             let name = format!(
                 "{title} {}",
                 FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
@@ -467,23 +469,6 @@ impl SSceneOutliner<'_> {
                 body,
                 Self::row_color(index + 1, selected, body.contains(ui.pointer)),
             );
-            if extra && let Some(p) = &self.world.partition {
-                let badge = match entry.item {
-                    Item::Actor(i) => p.source.get(i).map(|_| self.dirty_actors.contains_key(&i)),
-                    Item::Folder(guid) => p
-                        .folders
-                        .contains_key(&guid)
-                        .then_some(self.dirty_folders.contains_key(&guid)),
-                };
-                if let Some(dirty) = badge {
-                    ui.icon(
-                        center(gutters[1]),
-                        mid,
-                        slate::Icon::PackageBadge(dirty),
-                        FG,
-                    );
-                }
-            }
             let [arrow, image, bounds] = Self::primary(
                 Rect::new(left, top, divider, bottom),
                 entry.depth + 1,
@@ -518,7 +503,12 @@ impl SSceneOutliner<'_> {
                     };
                     ui.hit(body, (actions.select_folder)(guid));
                     ui.draw.set_clip(primary_clip);
-                    ui.icon(icon, mid, slate::Icon::TreeFolder(entry.open), 0xffffff);
+                    ui.captioned_icon(
+                        image,
+                        slate::Icon::TreeFolder(entry.open),
+                        0xffffff,
+                        &folder.label,
+                    );
                     ui.draw.set_clip(row_clip);
                     let mut actors = self
                         .hierarchy
@@ -541,6 +531,21 @@ impl SSceneOutliner<'_> {
                     )
                 }
             };
+            if extra && let Some(p) = &self.world.partition {
+                let badge = match entry.item {
+                    Item::Actor(i) => p.source.get(i).map(|_| self.dirty_actors.contains_key(&i)),
+                    Item::Folder(guid) => p
+                        .folders
+                        .contains_key(&guid)
+                        .then_some(self.dirty_folders.contains_key(&guid)),
+                };
+                if let Some(dirty) = badge {
+                    let slot = Rect::new(gutters[1].min.x, top, gutters[1].max.x, bottom);
+                    let badge = slate::Icon::PackageBadge(dirty);
+                    let tint = ui.icon_highlight(slot, badge, FG);
+                    ui.icon(center(slot), mid, badge, tint);
+                }
+            }
             if let Some((shown, action)) = visibility {
                 ui.hit(Rect::new(x, top, gutters[0].max.x, bottom), action);
                 if !compact
@@ -560,6 +565,7 @@ impl SSceneOutliner<'_> {
                     entry.open,
                     selected,
                     branch[0](entry.item),
+                    label,
                 );
                 ui.draw.set_clip(row_clip);
             }

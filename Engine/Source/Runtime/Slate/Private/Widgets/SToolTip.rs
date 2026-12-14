@@ -27,6 +27,7 @@ impl<A: Copy> SCanvas<A> {
     pub fn hover_icon(&mut self, mut anchor: Rect, icon: Icon, tint: Color) {
         anchor.clip(self.draw.clip);
         if anchor.contains(self.pointer) {
+            self.icon_caption = None;
             self.hovered_icon = Some(SToolTip {
                 icon,
                 anchor,
@@ -35,6 +36,42 @@ impl<A: Copy> SCanvas<A> {
                 hit_count: self.hits.len(),
             });
         }
+    }
+
+    /// Retain the widget's localized caption only for the hovered icon.
+    pub(crate) fn captioned_highlight(
+        &mut self,
+        slot: Rect,
+        icon: Icon,
+        tint: Color,
+        caption: &str,
+    ) -> Color {
+        let color = self.icon_highlight(slot, icon, tint);
+        if slot.contains(self.pointer) && self.draw.clip.contains(self.pointer) {
+            self.icon_caption = Some(caption.to_owned());
+        }
+        color
+    }
+
+    /// Center a named widget brush inside its interactive slot.
+    pub fn captioned_icon(&mut self, slot: Rect, icon: Icon, tint: Color, caption: &str) {
+        let color = self.captioned_highlight(slot, icon, tint, caption);
+        self.icon(
+            slot.min.x + slot.width() / 2,
+            slot.min.y + slot.height() / 2,
+            icon,
+            color,
+        );
+    }
+
+    /// Draw the owning widget's label without duplicating its lookup in the editor.
+    pub fn paint_icon_caption(&mut self, tip: SToolTip<A>) -> bool {
+        let Some(label) = self.icon_caption.take() else {
+            return false;
+        };
+        tip.paint(self, &label, "");
+        self.icon_caption = Some(label);
+        true
     }
 
     /// Highlight a visible billboard behind its artwork and repeat the original image in the legend.

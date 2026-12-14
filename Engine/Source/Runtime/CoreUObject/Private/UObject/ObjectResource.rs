@@ -95,6 +95,8 @@ impl FObjectImport {
 #[derive(Debug)]
 pub struct FObjectExport {
     pub class: i32,
+    pub super_index: i32,
+    pub template_index: i32,
     pub outer: i32,
     pub name: String,
     pub offset: u64,
@@ -129,8 +131,12 @@ impl FObjectExport {
             let class = ar
                 .i32("class")
                 .map_err(|e| format!("Export {i} class: {e}"))?;
-            ar.take(8)
-                .map_err(|e| format!("Export {i} super and template: {e}"))?;
+            let super_index = ar
+                .i32("super")
+                .map_err(|e| format!("Export {i} super: {e}"))?;
+            let template_index = ar
+                .i32("template")
+                .map_err(|e| format!("Export {i} template: {e}"))?;
             let outer = ar
                 .i32("outer")
                 .map_err(|e| format!("Export {i} outer: {e}"))?;
@@ -164,6 +170,8 @@ impl FObjectExport {
             };
             rows.push(Self {
                 class,
+                super_index,
+                template_index,
                 outer,
                 name,
                 offset,

@@ -292,6 +292,8 @@ pub fn graph() {
     legacy.extend([0; 8]);
     legacy.extend([1, 2, 3, 4]);
     package.exports.push(FObjectExport {
+        super_index: 0,
+        template_index: 0,
         class: -1,
         outer: 0,
         name: "Old".into(),
@@ -343,6 +345,8 @@ pub fn graph() {
         bytes.extend([0; 8]);
         let size = bytes.len() as u64 - offset;
         package.exports.push(FObjectExport {
+            super_index: 0,
+            template_index: 0,
             class: -(i as i32) - 1,
             outer: 0,
             name: format!("Node{i}"),
@@ -393,6 +397,8 @@ pub fn graph() {
     let size = data.len() as u64;
     let graph_exports = std::mem::take(&mut package.exports);
     package.exports = vec![FObjectExport {
+        super_index: 0,
+        template_index: 0,
         class: -4,
         outer: 0,
         name: "Instance".into(),
@@ -426,6 +432,8 @@ pub fn graph() {
         bytes.extend([0; 8]);
         let size = bytes.len() as u64 - offset;
         package.exports.push(FObjectExport {
+            super_index: 0,
+            template_index: 0,
             class,
             outer: 0,
             name: format!("Route{class}"),
@@ -474,6 +482,8 @@ pub fn graph() {
         bytes.extend([0; 8]);
         let size = bytes.len() as u64 - offset;
         package.exports.push(FObjectExport {
+            super_index: 0,
+            template_index: 0,
             class,
             outer: 0,
             name: format!("Source{class}"),

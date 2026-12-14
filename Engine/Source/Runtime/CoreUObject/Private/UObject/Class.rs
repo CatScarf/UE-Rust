@@ -69,6 +69,18 @@ impl<'a> FStructData<'a> {
 }
 
 impl FPackage {
+    /// Resolve the class default object within the exporting package.
+    pub fn class_default_object(&self, owner: i32) -> Result<&FObjectExport, String> {
+        let name = self
+            .object(owner)
+            .map_err(|e| format!("Default object owner: {e}"))?;
+        let expected = format!("Default__{name}");
+        self.exports
+            .iter()
+            .find(|e| e.outer == 0 && e.class == owner && e.name.eq_ignore_ascii_case(&expected))
+            .ok_or_else(|| format!("Missing {expected}"))
+    }
+
     /// Initialize declared Blueprint scalars before applying the serialized class default object.
     pub fn class_defaults(
         &self,
@@ -104,10 +116,8 @@ impl FPackage {
             fields.insert(field.name, value);
         }
         let cdo = self
-            .exports
-            .iter()
-            .find(|e| e.outer == 0 && e.class == owner && e.name.starts_with("Default__"))
-            .ok_or("Missing class default object")?;
+            .class_default_object(owner)
+            .map_err(|e| format!("Class defaults: {e}"))?;
         for tag in crate::property::FPropertyTag::read(bytes, self, cdo)
             .map_err(|e| format!("Read {}: {e}", cdo.name))?
         {

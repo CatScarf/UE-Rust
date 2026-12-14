@@ -234,7 +234,10 @@ impl<'a> FPropertyTag<'a> {
 
     /// Read a signed reference to a native exported or imported object.
     pub fn object_index(&self) -> Result<i32, String> {
-        if self.types.first().map(String::as_str) != Some("ObjectProperty") || self.data.len() != 4
+        if !matches!(
+            self.types.first().map(String::as_str),
+            Some("ObjectProperty" | "ClassProperty")
+        ) || self.data.len() != 4
         {
             return Err(format!("Expected an object reference in {}", self.name));
         }

@@ -53,6 +53,63 @@ impl FGameClass {
         Ok((bytes, package, id))
     }
 
+    /// Resolve an imported or package-local class using its owning object table.
+    pub fn reference(&self, package: &FPackage, index: i32) -> Result<Self, String> {
+        let path = if index > 0 {
+            &self.package
+        } else {
+            package
+                .imported_package(index)
+                .map_err(|e| format!("Class import {index}: {e}"))?
+                .ok_or("Explicit null class")?
+        };
+        let name = package
+            .object(index)
+            .map_err(|e| format!("Class name {index}: {e}"))?;
+        Ok(Self {
+            package: path.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Visit generated defaults from the selected class toward its native superclass.
+    pub fn visit_defaults(
+        &self,
+        content: &Path,
+        mut visit: impl FnMut(&Self, &[u8], &FPackage, i32) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut current = self.clone();
+        while !current.package.starts_with("/Script/") {
+            let key = (
+                current.package.to_ascii_lowercase(),
+                current.name.to_ascii_lowercase(),
+            );
+            if !seen.insert(key) {
+                return Err(format!(
+                    "Cyclic class inheritance at {}.{}",
+                    current.package, current.name
+                ));
+            }
+            let (bytes, package, owner) = current
+                .load(content)
+                .map_err(|e| format!("Class {}.{}: {e}", current.package, current.name))?;
+            if visit(&current, &bytes, &package, owner)
+                .map_err(|e| format!("Defaults for {}: {e}", current.name))?
+            {
+                break;
+            }
+            let parent = package.exports[owner as usize - 1].super_index;
+            if parent == 0 {
+                break;
+            }
+            current = current
+                .reference(&package, parent)
+                .map_err(|e| format!("Parent of {}: {e}", current.name))?;
+        }
+        Ok(())
+    }
+
     /// Locate a generated class by its fully resolved top-level object name.
     pub fn index(&self, package: &FPackage) -> Result<i32, String> {
         for (i, e) in package.exports.iter().enumerate() {
@@ -139,40 +196,41 @@ impl AGameModeBase {
     ) -> Result<Self, String> {
         let class =
             Self::class_for_map(config, world).map_err(|e| format!("Choose game class: {e}"))?;
-        let (bytes, package, owner) = class
-            .load(content)
-            .map_err(|e| format!("Game mode {}: {e}", class.name))?;
-        let default = format!("Default__{}", class.name);
-        let export = package
-            .exports
-            .iter()
-            .find(|e| e.outer == 0 && e.class == owner && e.name.eq_ignore_ascii_case(&default))
-            .ok_or_else(|| format!("Missing {default}"))?;
-        let fields = FPropertyTag::read(&bytes, &package, export)
-            .map_err(|e| format!("Read {default}: {e}"))?;
-        let resolve = |key: &str| -> Result<FGameClass, String> {
-            let field = fields
-                .iter()
-                .find(|f| f.name == key)
-                .ok_or_else(|| format!("Missing explicit {key} on {default}"))?;
-            let id = field
-                .object_index()
-                .map_err(|e| format!("{key} reference: {e}"))?;
-            let path = package
-                .imported_package(id)
-                .map_err(|e| format!("Import for {key}: {e}"))?
-                .ok_or_else(|| format!("Null {key}"))?;
-            let name = package.object(id).map_err(|e| format!("{key} name: {e}"))?;
-            Ok(FGameClass {
-                package: path.into(),
-                name: name.into(),
+        let mut controller = None;
+        let mut pawn = None;
+        class
+            .visit_defaults(content, |current, bytes, package, owner| {
+                let default = package
+                    .class_default_object(owner)
+                    .map_err(|e| format!("Game mode object: {e}"))?;
+                let fields = FPropertyTag::read(bytes, package, default)
+                    .map_err(|e| format!("Read {}: {e}", default.name))?;
+                for (name, slot) in [
+                    ("PlayerControllerClass", &mut controller),
+                    ("DefaultPawnClass", &mut pawn),
+                ] {
+                    if slot.is_none()
+                        && let Some(field) = fields.iter().find(|f| f.name == name)
+                    {
+                        let index = field
+                            .object_index()
+                            .map_err(|e| format!("{name} reference: {e}"))?;
+                        *slot = Some(
+                            current
+                                .reference(package, index)
+                                .map_err(|e| format!("Resolve {name}: {e}"))?,
+                        );
+                    }
+                }
+                Ok(controller.is_some() && pawn.is_some())
             })
-        };
+            .map_err(|e| format!("Game mode inheritance: {e}"))?;
         Ok(Self {
+            player_controller_class: controller
+                .ok_or_else(|| format!("No Blueprint PlayerControllerClass for {}", class.name))?,
+            default_pawn_class: pawn
+                .ok_or_else(|| format!("No Blueprint DefaultPawnClass for {}", class.name))?,
             class,
-            player_controller_class: resolve("PlayerControllerClass")
-                .map_err(|e| format!("Controller: {e}"))?,
-            default_pawn_class: resolve("DefaultPawnClass").map_err(|e| format!("Pawn: {e}"))?,
         })
     }
 }

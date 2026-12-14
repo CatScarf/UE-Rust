@@ -89,15 +89,18 @@ pub fn run(
                         local
                             .publish(&mut world)
                             .map_err(|e| format!("Game publication: {e}"))?;
-                        view.perspective(pose, local.camera_zoom());
+                        view.post_process =
+                            world.post_process_settings(pose.cam_position, settings);
+                        local.configure_view(&mut view, pose);
                         local.set_view(&view);
                     } else {
                         view.frame(center, extent);
+                        view.post_process = world.post_process_settings(view.origin, settings);
                     }
-                    view.post_process = world.post_process_settings(view.origin, settings);
                     if let Some(local) = &mut player {
+                        let viewport = list.bounds;
                         local
-                            .draw_hud(&mut list, view.rect)
+                            .draw_hud(&mut list, viewport)
                             .map_err(|e| format!("Runtime HUD: {e}"))?;
                         let character = local
                             .draw_character(&world, &view)

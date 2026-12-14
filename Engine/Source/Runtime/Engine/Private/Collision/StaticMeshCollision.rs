@@ -173,6 +173,31 @@ impl FStaticMeshCollision {
         best
     }
 
+    /// Collect penetration normals from the same shape set used for character movement.
+    pub fn overlaps(
+        &self,
+        render: chaos::FTriangleMeshImplicitObject<'_>,
+        capsule: chaos::FCapsule,
+        origin: [f64; 3],
+        contacts: &mut Vec<chaos::FMTDResult>,
+    ) {
+        let simple = chaos::FTriangleMeshImplicitObject {
+            tree: &self.tree,
+            faces: &self.faces,
+        };
+        for (mesh, spans) in [(simple, &self.simple), (render, &self.source)] {
+            if spans.is_empty() {
+                continue;
+            }
+            mesh.overlap_filtered(
+                capsule,
+                origin,
+                |index| Self::span(spans, index).is_some_and(|s| s.accepts("Pawn", false)),
+                |contact| contacts.push(contact),
+            );
+        }
+    }
+
     /// Test the pawn capsule against only primitives configured to block its channel.
     pub fn sweep(
         &self,

@@ -44,6 +44,7 @@ pub struct FPlayerAssets {
     controllers: Vec<core_uobject::frame::FGeneratedClassData>,
     content: std::path::PathBuf,
     near_clip: f32,
+    aspect_axis: ue_engine::camera_stack_types::EAspectRatioAxisConstraint,
     spring_arm: Option<USpringArmComponent>,
     camera_manager: APlayerCameraManager,
     movement: UCharacterMovementComponent,
@@ -69,6 +70,7 @@ pub struct FLocalPlayer<'a> {
     proxy: Option<renderer::FSkeletalMeshSceneProxy>,
     content: &'a Path,
     near_clip: f32,
+    aspect_axis: ue_engine::camera_stack_types::EAspectRatioAxisConstraint,
     spring_arm: Option<USpringArmComponent>,
     camera_manager: APlayerCameraManager,
     last: Option<std::time::Instant>,
@@ -106,6 +108,9 @@ impl FPlayerAssets {
                 return Err(format!("Invalid NearClipPlane {value}"));
             }
         }
+        assets.aspect_axis =
+            ue_engine::camera_stack_types::EAspectRatioAxisConstraint::read(&config)
+                .map_err(|e| format!("Player projection settings: {e}"))?;
         assets.movement.gravity_z = world
             .settings
             .gravity_z(&config)
@@ -124,23 +129,6 @@ impl FPlayerAssets {
         world: &UWorld,
         start: Option<FLevelViewportInfo>,
     ) -> Result<Self, String> {
-        let (position, rotation) = if let Some(view) = start {
-            (
-                view.cam_position.map(f64::from),
-                view.cam_rotation.map(f64::from),
-            )
-        } else {
-            let partition = world.partition.as_ref().ok_or("Missing player partition")?;
-            let start = partition
-                .capsules
-                .first()
-                .ok_or("No PlayerStart in this world")?;
-            let pose = partition
-                .transforms
-                .get(start.owner)
-                .ok_or("Missing PlayerStart transform")?;
-            (pose.translation, pose.rotation.rotator())
-        };
         let controllers = game
             .player_controller_class
             .hierarchy(content)
@@ -217,7 +205,24 @@ impl FPlayerAssets {
         } else {
             None
         };
-        movement.position = position;
+        let (position, rotation) = if let Some(view) = start {
+            (
+                view.cam_position.map(f64::from),
+                view.cam_rotation.map(f64::from),
+            )
+        } else {
+            let start = game
+                .choose_player_start(world, &movement)
+                .map_err(|e| format!("Choose start: {e}"))?;
+            (start.translation, start.rotation.rotator())
+        };
+        if start.is_none() {
+            movement
+                .spawn_at(world, position)
+                .map_err(|e| format!("Possess player start: {e}"))?;
+        } else {
+            movement.position = position;
+        }
         defaults.yaw = rotation[1];
         let meshes = meshes
             .load(content)
@@ -230,6 +235,7 @@ impl FPlayerAssets {
             controllers,
             content: content.to_owned(),
             near_clip: 10.,
+            aspect_axis: Default::default(),
             spring_arm,
             camera_manager,
             movement,
@@ -280,6 +286,7 @@ impl FPlayerAssets {
             proxy: None,
             content: &self.content,
             near_clip: self.near_clip,
+            aspect_axis: self.aspect_axis,
             spring_arm: self.spring_arm.clone(),
             camera_manager: self.camera_manager,
             animation,
@@ -311,11 +318,8 @@ impl FLocalPlayer<'_> {
         self.spring_arm.as_ref()
     }
 
-    /// Apply the possessed camera's horizontal field of view to the final physical viewport.
-    pub fn camera_zoom(&self) -> f32 {
-        if let FPlayerRouting::Legacy(session) = &self.routing {
-            return (session.fov().to_radians() * 0.5).tan().recip();
-        }
+    /// Resolve the lens in the same order as the camera transform.
+    pub fn camera(&self) -> Option<&ue_engine::camera_component::UCameraComponent> {
         self.spring_arm
             .as_ref()
             .map(|arm| &arm.camera)
@@ -324,7 +328,26 @@ impl FLocalPlayer<'_> {
                     .as_ref()
                     .and_then(|a| a.components().find_map(|m| m.camera()))
             })
+            .or_else(|| match &self.routing {
+                FPlayerRouting::Legacy(session) => session.camera(),
+                _ => None,
+            })
+    }
+
+    /// Return the unadjusted horizontal projection scale for authored camera previews.
+    pub fn camera_zoom(&self) -> f32 {
+        self.camera()
             .map_or(1., |c| (c.field_of_view.to_radians() * 0.5).tan().recip())
+    }
+
+    /// Apply the active lens to both viewport rendering and input deprojection.
+    pub fn configure_view(&self, view: &mut ue_engine::FSceneView, pose: FLevelViewportInfo) {
+        ue_engine::camera_stack_types::FMinimalViewInfo {
+            pose,
+            camera: self.camera(),
+            axis: self.aspect_axis,
+        }
+        .apply(view);
     }
 
     /// Resolve the player mesh and immutable surface textures before starting the frame clock.
@@ -423,14 +446,33 @@ impl FLocalPlayer<'_> {
         list: &mut slate_core::FSlateWindowElementList,
         bounds: slate_core::Rect,
     ) -> Result<(), String> {
+        let mut layer =
+            slate_core::FSlateWindowElementList::new(list.bounds.width(), list.bounds.height());
+        if let Some(camera) = self.camera()
+            && camera.constrain_aspect_ratio
+        {
+            use slate_core::Rect;
+            let frame = ue_engine::camera_stack_types::FMinimalViewInfo::constrain(
+                bounds,
+                camera.aspect_ratio,
+            );
+            for bar in [
+                Rect::new(bounds.min.x, bounds.min.y, bounds.max.x, frame.min.y),
+                Rect::new(bounds.min.x, frame.max.y, bounds.max.x, bounds.max.y),
+                Rect::new(bounds.min.x, frame.min.y, frame.min.x, frame.max.y),
+                Rect::new(frame.max.x, frame.min.y, bounds.max.x, frame.max.y),
+            ] {
+                if bar.width() > 0 && bar.height() > 0 {
+                    layer.fill(bar, 0xff000000)
+                }
+            }
+        }
         if let FPlayerRouting::Legacy(p) = &self.routing {
-            let mut layer =
-                slate_core::FSlateWindowElementList::new(list.bounds.width(), list.bounds.height());
             p.paint(&mut layer, bounds)
                 .map_err(|e| format!("Player HUD: {e}"))?;
-            list.viewport_layer(bounds, layer)
-                .map_err(|e| format!("HUD composition: {e}"))?;
         }
+        list.viewport_layer(bounds, layer)
+            .map_err(|e| format!("HUD composition: {e}"))?;
         Ok(())
     }
 
@@ -657,12 +699,9 @@ impl FLocalPlayer<'_> {
             }
         }
         if let FPlayerRouting::Legacy(p) = &self.routing
-            && let Some(origin) = p.origin(self.movement.position, self.character.yaw)
+            && let Some(view) = p.view(self.movement.position, self.character.yaw, self.rotation)
         {
-            return Ok(FLevelViewportInfo {
-                cam_position: origin.map(|v| v as f32),
-                cam_rotation: self.rotation.map(|v| v as f32),
-            });
+            return Ok(view);
         }
         let mut location = self.movement.position;
         location[2] += self

@@ -514,6 +514,18 @@ impl UCharacterMovementComponent {
         character.yaw = (character.yaw + delta.clamp(-rate, rate)).rem_euclid(360.);
     }
 
+    /// Place the initialized character capsule at a non-encroaching player start.
+    pub fn spawn_at(&mut self, world: &UWorld, position: [f64; 3]) -> Result<(), String> {
+        let capsule = chaos::FCapsule {
+            radius: self.radius,
+            half_height: self.half_height,
+        };
+        self.position = world
+            .find_teleport_spot(capsule, position, false)
+            .ok_or_else(|| format!("No free spawn for {capsule:?} at {position:?}"))?;
+        Ok(())
+    }
+
     /// Capture the movement properties visible to the animation event graph.
     pub fn animation_snapshot(
         &self,

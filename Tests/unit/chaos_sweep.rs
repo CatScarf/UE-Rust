@@ -45,6 +45,16 @@ pub fn run() -> Result<(), String> {
     let hull = chaos::convex_builder::build(&points).map_err(|e| format!("Box hull: {e}"))?;
     assert_eq!(hull.len(), 12);
     assert!(hull.iter().flatten().all(|&index| index < 8));
+    let mut adjustment = [0.; 3];
+    mesh.overlap_filtered(
+        capsule,
+        [0., 0., 1.75],
+        |id| id == 0,
+        |contact| {
+            contact.resolve(&mut adjustment);
+        },
+    );
+    assert!((adjustment[2] - 0.25).abs() < 1e-6);
     let ground = mesh
         .sweep_geom(capsule, [0., 0., 8.], [0., 0., -1.], 10.)
         .ok_or("Missing floor")?;

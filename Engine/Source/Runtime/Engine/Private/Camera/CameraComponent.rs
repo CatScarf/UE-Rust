@@ -14,6 +14,12 @@ pub struct UCameraComponent {
     relative: FTransform,
     use_pawn_control_rotation: bool,
     pub field_of_view: f32,
+    pub aspect_ratio: f32,
+    pub constrain_aspect_ratio: bool,
+    pub axis_constraint: Option<crate::camera_stack_types::EAspectRatioAxisConstraint>,
+    pub post_process_blend_weight: f32,
+    pub post_process: crate::post_process_volume::FPostProcessOverrides,
+    pub overscan: f32,
     pub first_person_field_of_view: Option<f32>,
     pub first_person_scale: Option<f32>,
 }
@@ -93,7 +99,7 @@ impl UCameraComponent {
                 .filter(|s| s != "None");
             let settings = FPropertyTag::read(bytes, pkg, component)
                 .map_err(|e| format!("Camera defaults: {e}"))?;
-            if let Some(camera) = Self::read(socket, &settings)
+            if let Some(camera) = Self::read(pkg, socket, &settings)
                 .map_err(|e| format!("Camera {}: {e}", component.name))?
             {
                 return Ok(Some(camera));
@@ -103,10 +109,21 @@ impl UCameraComponent {
     }
 
     /// Apply native camera defaults and optional first-person projection settings.
-    fn read(socket: Option<String>, settings: &[FPropertyTag<'_>]) -> Result<Option<Self>, String> {
+    pub fn read(
+        package: &FPackage,
+        socket: Option<String>,
+        settings: &[FPropertyTag<'_>],
+    ) -> Result<Option<Self>, String> {
         let mut relative = FTransform::identity();
         let mut use_pawn_control_rotation = false;
         let mut field_of_view = 90.;
+        let mut aspect_ratio = 1.777778;
+        let mut constrain_aspect_ratio = false;
+        let mut axis_constraint = None;
+        let mut override_axis = false;
+        let mut overscan = 0.;
+        let mut post_process_blend_weight = 1.;
+        let mut post_process = crate::post_process_volume::FPostProcessOverrides::default();
         let mut first_fov = None;
         let mut scale = None;
         let mut enable_fov = false;
@@ -116,6 +133,39 @@ impl UCameraComponent {
             match field.name.as_str() {
                 "bAutoActivate" if !flag => return Ok(None),
                 "bUsePawnControlRotation" => use_pawn_control_rotation = flag,
+                "AspectRatio" => {
+                    aspect_ratio = scalar(field).map_err(|e| format!("Camera aspect: {e}"))?
+                }
+                "bConstrainAspectRatio" => constrain_aspect_ratio = flag,
+                "bOverrideAspectRatioAxisConstraint" => override_axis = flag,
+                "AspectRatioAxisConstraint" => {
+                    let axis = package
+                        .names
+                        .resolve(&mut FArchive::new(field.data))
+                        .map_err(|e| format!("Read camera axis: {e}"))?;
+                    axis_constraint = Some(
+                        crate::camera_stack_types::EAspectRatioAxisConstraint::parse(&axis)
+                            .map_err(|e| format!("Camera axis: {e}"))?,
+                    );
+                }
+                "Overscan" => {
+                    overscan = scalar(field).map_err(|e| format!("Camera overscan: {e}"))?
+                }
+                "PostProcessBlendWeight" => {
+                    post_process_blend_weight =
+                        scalar(field).map_err(|e| format!("Camera blend: {e}"))?
+                }
+                "PostProcessSettings" => {
+                    let tags = FPropertyTag::fields(
+                        &mut FArchive::new(field.data),
+                        &package.names,
+                        package.summary.property_version(),
+                    )
+                    .map_err(|e| format!("Camera post process: {e}"))?;
+                    post_process =
+                        crate::post_process_volume::FPostProcessOverrides::read(package, &tags)
+                            .map_err(|e| format!("Lens settings: {e}"))?;
+                }
                 "bEnableFirstPersonFieldOfView" => enable_fov = flag,
                 "bEnableFirstPersonScale" => enable_scale = flag,
                 "FieldOfView" => field_of_view = scalar(field).map_err(|e| format!("Lens: {e}"))?,
@@ -140,7 +190,18 @@ impl UCameraComponent {
                 _ => {}
             }
         }
+        if !(field_of_view > 0. && field_of_view < 180. && aspect_ratio > 0. && overscan >= 0.) {
+            return Err(format!(
+                "Invalid lens {field_of_view}/{aspect_ratio}/{overscan}"
+            ));
+        }
         Ok(Some(Self {
+            aspect_ratio,
+            constrain_aspect_ratio,
+            axis_constraint: if override_axis { axis_constraint } else { None },
+            post_process_blend_weight,
+            post_process,
+            overscan,
             socket,
             relative,
             use_pawn_control_rotation,
@@ -180,7 +241,7 @@ impl UCameraComponent {
     }
 
     /// Compose inherited camera location and optional pawn control rotation.
-    fn attached_view(&self, anchor: FTransform, control: [f64; 3]) -> FLevelViewportInfo {
+    pub fn attached_view(&self, anchor: FTransform, control: [f64; 3]) -> FLevelViewportInfo {
         let world = anchor.child(self.relative, [false; 3]);
         let rotation = if self.use_pawn_control_rotation {
             control

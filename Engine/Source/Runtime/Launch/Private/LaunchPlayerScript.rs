@@ -10,6 +10,7 @@ pub(super) struct FPlayerReceiver<'a, 'b> {
     pub movement: &'a mut UCharacterMovementComponent,
     pub world: &'a ue_engine::UWorld,
     pub camera: FVector,
+    pub camera_rotation: FVector,
     pub scaled: bool,
 }
 
@@ -208,7 +209,7 @@ impl ScriptObject for FPlayerReceiver<'_, '_> {
         {
             return match name {
                 "K2_GetActorLocation" => Ok(Value::Vector(self.camera)),
-                "K2_GetActorRotation" => Ok(Value::Rotator(self.character.pawn.control_rotation)),
+                "K2_GetActorRotation" => Ok(Value::Rotator(self.camera_rotation)),
                 _ => Err(format!("Unsupported camera call {name}")),
             };
         }
@@ -240,13 +241,15 @@ impl ScriptObject for FPlayerReceiver<'_, '_> {
                 .invoke(name, args)
                 .map_err(|e| format!("Timeline {id}: {e}"));
         }
-        if self.state.camera.is_some_and(|(camera, _)| camera == id) {
+        if let Some((index, camera)) = &mut self.state.camera
+            && *index == id
+        {
             match (name, &*args) {
-                ("SetFieldOfView", [Value::Float(fov)]) if (0.0..180.).contains(fov) => {
-                    self.state.fov = *fov
+                ("SetFieldOfView", [Value::Float(fov)]) if *fov > 0. && *fov < 180. => {
+                    camera.field_of_view = *fov
                 }
-                ("SetPostProcessBlendWeight", [Value::Float(weight)]) => {
-                    self.state.blend_weight = *weight
+                ("SetPostProcessBlendWeight", [Value::Float(weight)]) if weight.is_finite() => {
+                    camera.post_process_blend_weight = *weight
                 }
                 _ => return Err(format!("Invalid camera method {name}")),
             }

@@ -384,9 +384,10 @@ impl<'w> EditorWindow<'w> {
                 .iter_mut()
                 .find(|v| !v.parallel && v.origin == pose.cam_position)
         {
-            view.perspective(pose, player.camera_zoom());
+            let viewport = view.rect;
+            player.configure_view(view, pose);
             player
-                .draw_hud(&mut draw, view.rect)
+                .draw_hud(&mut draw, viewport)
                 .map_err(|e| format!("PIE HUD: {e}"))?;
             mesh = player
                 .draw_character(&self.editor.world, view)

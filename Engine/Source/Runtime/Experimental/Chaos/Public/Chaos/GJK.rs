@@ -125,6 +125,51 @@ impl Simplex {
     }
 }
 
+/// Compute the separating distance from a stationary capsule axis to one triangle.
+pub(crate) fn overlap(capsule: FCapsule, origin: V, face: [V; 3]) -> Option<crate::FMTDResult> {
+    let axis = capsule.half_height - capsule.radius;
+    let mut simplex = Simplex::default();
+    let mut closest = sub(origin, face[0]);
+    let mut previous = f64::INFINITY;
+    for _ in 0..32 {
+        let distance = dot(closest, closest).sqrt();
+        if distance < 1e-10 {
+            let side = sub(origin, face[0]);
+            let normal = contact(0., side, face).impact_normal;
+            let depth = capsule.radius + axis * normal[2].abs() - dot(side, normal).abs();
+            return (depth > 1e-6).then_some(crate::FMTDResult {
+                direction: normal,
+                distance: depth,
+            });
+        }
+        let direction = closest.map(|v| v / distance);
+        let mut vertex = face[0];
+        for &candidate in &face[1..] {
+            if dot(candidate, direction) > dot(vertex, direction) {
+                vertex = candidate
+            }
+        }
+        let mut support = sub(origin, vertex);
+        support[2] -= axis.copysign(direction[2]);
+        let lower = dot(support, direction);
+        if lower >= capsule.radius - 1e-6 {
+            return None;
+        }
+        if distance - lower < 1e-9 || previous - distance < 1e-10 {
+            let depth = capsule.radius - distance;
+            return (depth > 1e-6).then_some(crate::FMTDResult {
+                direction,
+                distance: depth,
+            });
+        }
+        previous = distance;
+        simplex.points[simplex.count] = support;
+        simplex.count += 1;
+        closest = simplex.reduce();
+    }
+    None
+}
+
 /// Cast the capsule axis against a triangle with its radius as the separating margin.
 pub(crate) fn raycast(
     capsule: FCapsule,

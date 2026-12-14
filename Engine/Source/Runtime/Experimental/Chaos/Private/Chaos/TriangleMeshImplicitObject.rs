@@ -2,6 +2,9 @@
 pub mod convex_builder;
 #[path = "../../Public/Chaos/GJK.rs"]
 mod gjk;
+#[path = "Collision/MTD.rs"]
+mod mtd;
+pub use mtd::FMTDResult;
 #[path = "TriangleMeshRaycast.rs"]
 mod raycast;
 

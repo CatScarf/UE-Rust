@@ -170,7 +170,7 @@ fn scalar(tag: &FPropertyTag<'_>) -> Result<f32, String> {
     Ok(value)
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct FPostProcessOverrides {
     pub lumen_gi: Option<bool>,
     pub lumen_final_gather_quality: Option<f32>,
@@ -193,7 +193,7 @@ pub struct FPostProcessOverrides {
 
 impl FPostProcessOverrides {
     /// Preserve enabled overrides even when the serialized value equals the struct default.
-    fn read(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
+    pub(crate) fn read(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
         let mut values = Self::default();
         let defaults = FPostProcessSettings::default();
         for tag in fields {
@@ -286,7 +286,11 @@ impl FPostProcessOverrides {
     }
 
     /// Interpolate numeric overrides and replace discrete choices at positive weight.
-    fn blend(&self, settings: &mut FPostProcessSettings, weight: f32) {
+    pub(crate) fn blend(&self, settings: &mut FPostProcessSettings, weight: f32) {
+        if weight <= 0. {
+            return;
+        }
+        let weight = weight.min(1.);
         if let Some(lumen) = self.lumen_gi {
             settings.lumen_gi = lumen;
         }

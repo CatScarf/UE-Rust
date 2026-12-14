@@ -2,7 +2,7 @@ use crate::{
     input_delegate_binding::EInputEvent,
     input_settings::{FInputChord, UInputSettings},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 struct FMouseSample {
@@ -37,7 +37,7 @@ impl FMouseSample {
 
 pub struct UPlayerInput {
     pub settings: UInputSettings,
-    held: BTreeSet<String>,
+    held: BTreeMap<String, FInputChord>,
     edges: Vec<(FInputChord, EInputEvent)>,
     axes: BTreeMap<String, f32>,
     mouse: [f32; 2],
@@ -53,7 +53,7 @@ impl UPlayerInput {
     pub fn new(settings: UInputSettings) -> Self {
         Self {
             settings,
-            held: BTreeSet::new(),
+            held: BTreeMap::new(),
             edges: Vec::new(),
             axes: BTreeMap::new(),
             mouse: [0.; 2],
@@ -67,28 +67,31 @@ impl UPlayerInput {
 
     /// Record the modifier state at the time of the event rather than at dispatch.
     pub fn input_key(&mut self, key: &str, down: bool) {
-        let edge = if down {
-            if self.held.insert(key.to_owned()) {
-                EInputEvent::Pressed
-            } else {
-                EInputEvent::Repeat
+        if !down {
+            if let Some(chord) = self.held.remove(key) {
+                self.edges.push((chord, EInputEvent::Released));
             }
-        } else if self.held.remove(key) {
-            EInputEvent::Released
-        } else {
             return;
+        }
+        if let Some(pressed) = self.held.get(key) {
+            self.edges.push((pressed.clone(), EInputEvent::Repeat));
+            return;
+        }
+        let held = |left: &str, right: &str| {
+            key == left
+                || key == right
+                || self.held.contains_key(left)
+                || self.held.contains_key(right)
         };
-        let held = |left: &str, right: &str| self.held.contains(left) || self.held.contains(right);
-        self.edges.push((
-            FInputChord {
-                key: key.into(),
-                shift: held("LeftShift", "RightShift"),
-                ctrl: held("LeftControl", "RightControl"),
-                alt: held("LeftAlt", "RightAlt"),
-                cmd: held("LeftCommand", "RightCommand"),
-            },
-            edge,
-        ))
+        let chord = FInputChord {
+            key: key.into(),
+            shift: held("LeftShift", "RightShift"),
+            ctrl: held("LeftControl", "RightControl"),
+            alt: held("LeftAlt", "RightAlt"),
+            cmd: held("LeftCommand", "RightCommand"),
+        };
+        self.held.insert(key.into(), chord.clone());
+        self.edges.push((chord, EInputEvent::Pressed));
     }
 
     /// Accumulate all relative packets delivered before the next input tick.
@@ -103,10 +106,11 @@ impl UPlayerInput {
         self.axes.insert(key.into(), value);
     }
 
-    /// Drop outstanding presses and transient packets on loss of focus.
+    /// Simulate key releases before clearing transient input on loss of focus.
     pub fn flush_pressed_keys(&mut self) {
-        self.edges.clear();
-        self.held.clear();
+        for chord in std::mem::take(&mut self.held).into_values() {
+            self.edges.push((chord, EInputEvent::Released));
+        }
         self.axes.clear();
         self.mouse = [0.; 2];
         self.samples = 0;
@@ -161,7 +165,7 @@ impl UPlayerInput {
                 let sample = match self.axes.get(key) {
                     Some(raw) if matches!(key.as_str(), "MouseX" | "MouseY") => *raw,
                     Some(raw) => self.massage(key, *raw),
-                    None => f32::from(u8::from(self.held.contains(key))),
+                    None => f32::from(u8::from(self.held.contains_key(key))),
                 };
                 value += sample * scale;
             }

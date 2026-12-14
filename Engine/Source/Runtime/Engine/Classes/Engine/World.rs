@@ -20,6 +20,8 @@ pub mod bone_pose;
 mod bookmark;
 #[path = "../../Private/Camera/CameraComponent.rs"]
 pub mod camera_component;
+#[path = "../../Private/Camera/CameraStackTypes.rs"]
+pub mod camera_stack_types;
 #[path = "../../Private/Components/CapsuleComponent.rs"]
 pub mod capsule;
 #[path = "../../Private/UnrealClient.rs"]
@@ -103,6 +105,8 @@ pub mod font;
 pub mod instanced_static_mesh;
 #[path = "../../Private/Level.rs"]
 pub mod level;
+#[path = "../../Private/LevelActor.rs"]
+mod level_actor;
 #[path = "../../Private/StaticMesh.rs"]
 pub mod mesh;
 #[path = "../../Private/WorldPartition/WorldPartition.rs"]

@@ -51,10 +51,8 @@ struct FPlayerScriptState<'a> {
     active: BTreeMap<i32, UUserWidget<'a>>,
     timelines: BTreeMap<i32, FTimeline>,
     timers: FTimerManager,
-    camera: Option<(i32, FVector)>,
+    camera: Option<(i32, ue_engine::camera_component::UCameraComponent)>,
     mesh_offset: FVector,
-    fov: f32,
-    blend_weight: f32,
     noise: Vec<(FVector, f32, f32)>,
 }
 
@@ -130,8 +128,6 @@ impl FPlayerInputAssets {
             timers: FTimerManager::default(),
             camera: None,
             mesh_offset: [0.; 3],
-            fov: 90.,
-            blend_weight: 1.,
             noise: Vec::new(),
         };
         state
@@ -187,26 +183,19 @@ impl FPlayerScriptState<'_> {
                 self.timelines.insert(id, timeline);
                 self.properties.insert(key, Value::Object(id));
             } else {
-                let mut offset = [0.; 3];
-                for field in &fields {
-                    if field.name == "RelativeLocation" {
-                        offset = FArchive::new(field.data)
-                            .doubles::<3>()
-                            .map_err(|e| format!("Offset {}: {e}", item.name))?
-                    }
-                    if kind == "CameraComponent" && field.name == "FieldOfView" {
-                        self.fov = f32::from_le_bytes(
-                            field
-                                .data
-                                .try_into()
-                                .map_err(|e| format!("Camera FOV: {e}"))?,
-                        )
-                    }
-                }
                 if kind == "CameraComponent" {
-                    self.camera = Some((id, offset))
-                } else if self.properties.get("Mesh") == Some(&Value::Object(id)) {
-                    self.mesh_offset = offset
+                    if let Some(camera) =
+                        ue_engine::camera_component::UCameraComponent::read(package, None, &fields)
+                            .map_err(|e| format!("Pawn camera {}: {e}", item.name))?
+                    {
+                        self.camera = Some((id, camera));
+                    }
+                } else if self.properties.get("Mesh") == Some(&Value::Object(id))
+                    && let Some(field) = fields.iter().find(|f| f.name == "RelativeLocation")
+                {
+                    self.mesh_offset = FArchive::new(field.data)
+                        .doubles::<3>()
+                        .map_err(|e| format!("Mesh offset {}: {e}", item.name))?;
                 }
             }
         }
@@ -215,16 +204,24 @@ impl FPlayerScriptState<'_> {
 }
 
 impl FPlayerInputSession<'_> {
-    /// Use the authored camera relative to the pawn's facing direction.
-    pub fn origin(&self, position: FVector, yaw: f64) -> Option<FVector> {
-        let (_, offset) = self.state.camera?;
-        let offset = FQuat::from_rotator([0., yaw, 0.]).rotate(offset);
-        Some(std::array::from_fn(|i| position[i] + offset[i]))
+    /// Return the active camera instance after script updates.
+    pub fn camera(&self) -> Option<&ue_engine::camera_component::UCameraComponent> {
+        self.state.camera.as_ref().map(|(_, camera)| camera)
     }
 
-    /// Read the FOV after timeline-driven changes.
-    pub fn fov(&self) -> f32 {
-        self.state.fov
+    /// Compose the camera with its pawn's live world pose.
+    pub fn view(
+        &self,
+        position: FVector,
+        yaw: f64,
+        control: FVector,
+    ) -> Option<ue_engine::FLevelViewportInfo> {
+        let pose = ue_core::transform::FTransform {
+            translation: position,
+            rotation: FQuat::from_rotator([0., yaw, 0.]),
+            scale: [1.; 3],
+        };
+        Some(self.camera()?.attached_view(pose, control))
     }
 
     /// Publish live component state into the game render scene.
@@ -284,12 +281,19 @@ impl FPlayerInputSession<'_> {
         movement: &mut UCharacterMovementComponent,
         dt: f32,
     ) -> Result<usize, String> {
-        let camera = self
-            .origin(movement.position, character.yaw)
-            .unwrap_or(movement.position);
+        let view = self.view(
+            movement.position,
+            character.yaw,
+            character.pawn.control_rotation,
+        );
+        let camera = view.map_or(movement.position, |pose| pose.cam_position.map(f64::from));
+        let camera_rotation = view.map_or(character.pawn.control_rotation, |pose| {
+            pose.cam_rotation.map(f64::from)
+        });
+        let fov = self.camera().map_or(90., |c| c.field_of_view);
         self.state.noise.clear();
         self.input
-            .process_input(dt, self.state.fov)
+            .process_input(dt, fov)
             .map_err(|e| format!("Legacy axes: {e}"))?;
         let mut receiver = script::FPlayerReceiver {
             world,
@@ -297,6 +301,7 @@ impl FPlayerInputSession<'_> {
             character,
             movement,
             camera,
+            camera_rotation,
             scaled: self.input.settings.legacy_scales,
         };
         if !self.begun {

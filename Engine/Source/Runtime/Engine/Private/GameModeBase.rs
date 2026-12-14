@@ -144,6 +144,57 @@ pub struct AGameModeBase {
 }
 
 impl AGameModeBase {
+    /// Prefer unoccupied player starts over positions requiring a penetration adjustment.
+    pub fn choose_player_start(
+        &self,
+        world: &crate::UWorld,
+        movement: &crate::character_movement::UCharacterMovementComponent,
+    ) -> Result<ue_core::transform::FTransform, String> {
+        let partition = world.partition.as_ref().ok_or("Missing player partition")?;
+        let capsule = chaos::FCapsule {
+            radius: movement.radius,
+            half_height: movement.half_height,
+        };
+        let mut clear = Vec::new();
+        let mut adjusted = Vec::new();
+        for start in &partition.capsules {
+            let pose = *partition
+                .transforms
+                .get(start.owner)
+                .ok_or_else(|| format!("Missing start transform {}", start.owner))?;
+            if partition
+                .actors
+                .get(start.owner)
+                .is_some_and(|a| a.class == "PlayerStartPIE")
+            {
+                return Ok(pose);
+            }
+            if world
+                .encroaching_blocking_geometry(capsule, pose.translation)
+                .is_none()
+            {
+                clear.push(pose);
+            } else if world
+                .find_teleport_spot(capsule, pose.translation, false)
+                .is_some()
+            {
+                adjusted.push(pose);
+            }
+        }
+        let choices = if clear.is_empty() { adjusted } else { clear };
+        if choices.is_empty() {
+            return Err(format!(
+                "No available PlayerStart for {}",
+                self.default_pawn_class.name
+            ));
+        }
+        use std::hash::BuildHasher;
+        let random =
+            std::collections::hash_map::RandomState::new().hash_one(&self.default_pawn_class.name);
+        let index = ((u128::from(random) * choices.len() as u128) >> 64) as usize;
+        Ok(choices[index])
+    }
+
     /// Resolve the world override, configured map prefix or global client mode in priority order.
     pub fn class_for_map(
         config: &FConfigFile,

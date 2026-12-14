@@ -75,7 +75,7 @@ impl FPlaySession<'_, '_> {
             if self.player.show_cursor() {
                 let b = editor.canvas.draw.bounds;
                 let mut view = editor.editor.view(b.width(), b.height());
-                view.perspective(pose, self.player.camera_zoom());
+                self.player.configure_view(&mut view, pose);
                 self.player.set_view(&view);
             }
             if first && editor.editor.simulating {

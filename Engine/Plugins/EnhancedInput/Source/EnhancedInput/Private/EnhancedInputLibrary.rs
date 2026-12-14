@@ -1,6 +1,9 @@
 use core_uobject::frame::{ScriptObject, Value};
 #[path = "InputMappingContext.rs"]
 mod context;
+#[path = "EnhancedInputSubsystems.rs"]
+mod subsystems;
+pub use subsystems::UEnhancedInputLocalPlayerSubsystem;
 #[path = "InputModifiers.rs"]
 mod modifiers;
 #[path = "EnhancedPlayerInput.rs"]

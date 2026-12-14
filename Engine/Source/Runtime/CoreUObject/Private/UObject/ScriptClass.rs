@@ -114,6 +114,27 @@ impl FFrame<'_> {
         Ok(())
     }
 
+    /// Find writable script parameters using CPF_OutParm and CPF_ReferenceParm.
+    pub(super) fn script_outputs(&self, name: &str, index: Option<i32>) -> Vec<usize> {
+        let Some(class) = self.class else {
+            return Vec::new();
+        };
+        let Some(id) = index.or_else(|| class.names.get(&name.to_ascii_lowercase()).copied())
+        else {
+            return Vec::new();
+        };
+        let Some((function, _)) = class.functions.get(&id) else {
+            return Vec::new();
+        };
+        function
+            .properties
+            .iter()
+            .filter(|p| p.is_parameter() && p.flags & 0x400 == 0)
+            .enumerate()
+            .filter_map(|(i, p)| (p.flags & 0x08000100 == 0x100).then_some(i))
+            .collect()
+    }
+
     /// Select direct or virtual script dispatch before invoking the receiver's native bindings.
     pub(super) fn dispatch(
         &mut self,
@@ -148,6 +169,22 @@ impl FFrame<'_> {
         child.persistent = std::mem::take(&mut self.persistent);
         child.restore(id);
         let value = child.execute(script, object);
+        if value.is_ok() {
+            for (p, arg) in function
+                .properties
+                .iter()
+                .filter(|p| p.is_parameter() && p.flags & 0x400 == 0)
+                .zip(args)
+            {
+                if p.flags & 0x100 != 0 {
+                    *arg = child
+                        .locals
+                        .get(&p.name)
+                        .cloned()
+                        .ok_or_else(|| format!("Unassigned output {name}.{}", p.name))?;
+                }
+            }
+        }
         child.save(id);
         self.remaining = child.remaining;
         self.persistent = child.persistent;

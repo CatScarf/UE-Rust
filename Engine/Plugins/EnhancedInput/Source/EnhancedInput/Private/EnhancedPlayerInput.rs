@@ -26,10 +26,44 @@ impl UEnhancedPlayerInput {
         }
     }
 
+    /// Release held keys when the owning game viewport loses focus.
+    pub fn flush_pressed_keys(&mut self) {
+        self.keys.fill([0.; 3]);
+    }
+
+    /// Accumulate raw mouse axes and their paired vector until the next input tick.
+    fn mouse_delta(&mut self, key: &str, value: [f64; 3]) -> bool {
+        let (x, y) = match key {
+            "MouseX" => (value[0], 0.),
+            "MouseY" => (0., value[0]),
+            _ => (value[0], value[1]),
+        };
+        let mut mapped = false;
+        for (mapping, v) in self.context.mappings.iter().zip(&mut self.keys) {
+            match mapping.key.as_str() {
+                "MouseX" if key != "MouseY" => v[0] += x,
+                "MouseY" if key != "MouseX" => v[0] += y,
+                "Mouse2D" => {
+                    v[0] += x;
+                    v[1] += y;
+                }
+                _ => continue,
+            }
+            mapped = true;
+        }
+        mapped
+    }
+
     /// Update every mapping bound to this physical key.
     pub fn input_key(&mut self, key: &str, value: [f64; 3]) -> bool {
+        if let Some(axis) = ["MouseX", "MouseY", "Mouse2D"]
+            .into_iter()
+            .find(|axis| axis.eq_ignore_ascii_case(key))
+        {
+            return self.mouse_delta(axis, value);
+        }
         let mut mapped = false;
-        for (mapping, v) in self.context.mappings.iter_mut().zip(&mut self.keys) {
+        for (mapping, v) in self.context.mappings.iter().zip(&mut self.keys) {
             if mapping.key.eq_ignore_ascii_case(key) {
                 *v = value;
                 mapped = true;
@@ -65,9 +99,16 @@ impl UEnhancedPlayerInput {
             state.value = [0.; 3];
             state.current = State::None
         }
-        for (mapping, key) in self.context.mappings.iter_mut().zip(&self.keys) {
+        for (mapping, key) in self.context.mappings.iter_mut().zip(&mut self.keys) {
             let action = &self.context.actions[mapping.action];
-            let mut value = *key;
+            let mut value = if matches!(
+                mapping.key.as_str(),
+                "Mouse2D" | "MouseX" | "MouseY" | "MouseWheelAxis"
+            ) {
+                std::mem::take(key)
+            } else {
+                *key
+            };
             value[action.dimensions.max(1)..].fill(0.);
             for modifier in &mapping.modifiers {
                 value = modifier.modify_raw(value, action.dimensions)

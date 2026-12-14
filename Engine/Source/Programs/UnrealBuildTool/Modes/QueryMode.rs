@@ -244,9 +244,10 @@ fn input_value(action: &str, raw: &str) -> crate::Outcome<[f64; 3]> {
 }
 
 /// Dispatch serialized delegates from action events or physical key changes.
-fn input(path: &Path, sequence: &[String], mapped: bool) -> crate::Outcome<()> {
+fn input(path: &Path, sequence: &[String], mode: &str) -> crate::Outcome<()> {
     use enhanced_input::{FInputActionInstance, UEnhancedInputActionDelegateBinding};
     let mut expected = None;
+    let mut startup = None;
     let file = if path
         .extension()
         .is_some_and(|v| v.eq_ignore_ascii_case("uproject"))
@@ -266,6 +267,26 @@ fn input(path: &Path, sequence: &[String], mapped: bool) -> crate::Outcome<()> {
             .default_pawn_class
             .file(&content)
             .map_err(|e| format!("Pawn path: {e}"))?;
+        if mode == "--play-input" {
+            let controller = game
+                .player_controller_class
+                .file(&content)
+                .map_err(|e| format!("Controller path: {e}"))?;
+            let bytes = std::fs::read(&controller)
+                .map_err(|e| format!("Read {}: {e}", controller.display()))?;
+            let package = core_uobject::package::FPackage::read(&bytes)
+                .map_err(|e| format!("Controller tables: {e}"))?;
+            let owner = game
+                .player_controller_class
+                .index(&package)
+                .map_err(|e| format!("Controller class: {e}"))?;
+            startup = Some(
+                enhanced_input::UEnhancedInputLocalPlayerSubsystem::startup(
+                    &content, &bytes, &package, owner,
+                )
+                .map_err(|e| format!("Controller startup: {e}"))?,
+            );
+        }
         expected = Some(game.default_pawn_class);
         pawn
     } else {
@@ -293,16 +314,22 @@ fn input(path: &Path, sequence: &[String], mapped: bool) -> crate::Outcome<()> {
         .map_err(|e| format!("Bind input: {e}"))?;
     let mut character = ue_engine::character::ACharacter::default();
     character.pawn.local_player = true;
-    if mapped {
-        let (file, keys) = sequence
-            .split_first()
-            .ok_or_else(|| "Missing mapping context".to_owned())?;
+    if mode != "--input" {
+        let (context, keys) = if mode == "--play-input" {
+            (startup.ok_or("Expected a game project")?, sequence)
+        } else {
+            let (file, keys) = sequence.split_first().ok_or("Missing mapping context")?;
+            (
+                enhanced_input::UInputMappingContext::load(Path::new(file))
+                    .map_err(|e| format!("Context {file}: {e}"))?,
+                keys,
+            )
+        };
         let (pairs, rest) = keys.as_chunks::<2>();
         if !rest.is_empty() || pairs.is_empty() {
             return Err("Expected KEY VALUE pairs".into());
         }
-        let context = enhanced_input::UInputMappingContext::load(Path::new(file))
-            .map_err(|e| format!("Context {file}: {e}"))?;
+
         eprintln!(
             "{} mappings, {} actions",
             context.mappings.len(),
@@ -382,8 +409,8 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
         return blueprint(path, args.get(2).map(String::as_str))
             .map_err(|e| format!("Bytecode {}: {e}", path.display()));
     }
-    if let Some(mode @ ("--input" | "--keys")) = args.get(1).map(String::as_str) {
-        return input(path, &args[2..], mode == "--keys")
+    if let Some(mode @ ("--input" | "--keys" | "--play-input")) = args.get(1).map(String::as_str) {
+        return input(path, &args[2..], mode)
             .map_err(|e| format!("Input package {}: {e}", path.display()));
     }
     if args.get(1).is_some_and(|s| s == "--invoke") {

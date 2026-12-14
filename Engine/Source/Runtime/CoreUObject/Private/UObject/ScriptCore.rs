@@ -14,6 +14,10 @@ pub enum Value {
     Void,
     Object(i32),
     SelfObject,
+    Subsystem(i32),
+    Struct(String, Vec<Value>),
+    Bit(String, bool),
+    Name(String),
     Int(i32),
     Float(f32),
     Double(f64),
@@ -33,6 +37,24 @@ pub trait ScriptObject {
             .iter()
             .find_map(|(key, slots)| (*key == name).then_some(*slots))
             .unwrap_or_default()
+    }
+    /// Read a reflected field from the current receiver.
+    fn property(&self, name: &str) -> Result<Value, String> {
+        Err(format!("Unknown instance property {name}"))
+    }
+    /// Resolve an explicit context separately from the current script object.
+    fn invoke_on(
+        &mut self,
+        target: &Value,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        if *target == Value::SelfObject {
+            return self
+                .invoke(name, args)
+                .map_err(|e| format!("Self call {name}: {e}"));
+        }
+        Err(format!("Unsupported receiver {target:?} for {name}"))
     }
     /// Dispatch a fully evaluated parameter list.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String>;
@@ -63,6 +85,9 @@ impl<'p> FFrame<'p> {
                 let value = inputs
                     .next()
                     .ok_or_else(|| format!("Missing parameter {}", p.name))?;
+                if p.flags & 0x08000100 == 0x100 && *value == Value::Void {
+                    continue;
+                }
                 if !matches!(
                     (p.kind.as_str(), value),
                     ("IntProperty", Value::Int(_))
@@ -226,8 +251,93 @@ impl<'p> FFrame<'p> {
                     .map_err(|e| format!("Store graph variable: {e}"))?;
                 Ok(Value::Void)
             }
+            (0x01, [Property(p)]) => {
+                let name = p.path.first().ok_or("Missing instance field")?;
+                object
+                    .property(name)
+                    .map_err(|e| format!("Instance {name}: {e}"))
+            }
+            (0x11, [Property(p), Bytes([value])]) => Ok(Value::Bit(
+                p.path.first().ok_or("Missing bit name")?.clone(),
+                *value != 0,
+            )),
+            (0x1f, [Bytes(bytes)]) => {
+                let literal = bytes.strip_suffix(&[0]).ok_or("Unterminated string")?;
+                Ok(Value::String(
+                    std::str::from_utf8(literal)
+                        .map_err(|e| format!("String constant: {e}"))?
+                        .to_owned(),
+                ))
+            }
+            (0x34, [Bytes(bytes)]) => {
+                let literal = bytes
+                    .strip_suffix(&[0, 0])
+                    .ok_or("Unterminated wide string")?;
+                let (pairs, rest) = literal.as_chunks::<2>();
+                if !rest.is_empty() {
+                    return Err("Odd wide string length".into());
+                }
+                let units = pairs
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
+                    .collect::<Vec<_>>();
+                Ok(Value::String(
+                    String::from_utf16(&units).map_err(|e| format!("Wide constant: {e}"))?,
+                ))
+            }
+            (0x21, [Operand::Name(name)]) => Ok(Value::Name(name.clone())),
+            (0x2f, [Operand::Object(index), Bytes(_), values @ ..]) => {
+                let kind = self
+                    .package
+                    .object(*index)
+                    .map_err(|e| format!("Struct type {index}: {e}"))?;
+                let mut fields = Vec::with_capacity(values.len());
+                for operand in values {
+                    let Expr(field) = operand else {
+                        return Err(format!("Invalid {kind} field"));
+                    };
+                    fields.push(
+                        self.eval(field, object)
+                            .map_err(|e| format!("Struct {kind}: {e}"))?,
+                    );
+                }
+                Ok(Value::Struct(kind.to_owned(), fields))
+            }
+            (0x51, [Expr(value)]) => self
+                .eval(value, object)
+                .map_err(|e| format!("Interface context: {e}")),
+            (0x19 | 0x1a, [Expr(target), Bytes(_), Property(_), Expr(body)]) => {
+                let receiver = self
+                    .eval(target, object)
+                    .map_err(|err| format!("Context at {}: {err}", e.offset))?;
+                if receiver == Value::Object(0) {
+                    return if e.token == 0x1a {
+                        Ok(Value::Void)
+                    } else {
+                        Err(format!("Null context at {}", e.offset))
+                    };
+                }
+                let name = body
+                    .call(self.package)
+                    .map_err(|e| format!("Context method: {e}"))?
+                    .ok_or("Expected context call")?;
+                let mut args = Vec::new();
+                for arg in body.operands.iter().skip(1) {
+                    let Expr(param) = arg else {
+                        return Err(format!("Invalid {name} argument"));
+                    };
+                    args.push(
+                        self.eval(param, object)
+                            .map_err(|e| format!("Context argument {name}: {e}"))?,
+                    );
+                }
+                object
+                    .invoke_on(&receiver, name, &mut args)
+                    .map_err(|e| format!("Receiver of {name}: {e}"))
+            }
             (0x17, []) => Ok(Value::SelfObject),
-            (0x1d, [Bytes(b)]) => Ok(Value::Int(i32::from_le_bytes(
+            (0x1d | 0x5b, [Bytes(b)]) => Ok(Value::Int(i32::from_le_bytes(
                 (*b).try_into().map_err(|e| format!("Integer: {e}"))?,
             ))),
             (0x1e, [Bytes(b)]) => Ok(Value::Float(f32::from_le_bytes(
@@ -264,13 +374,14 @@ impl<'p> FFrame<'p> {
                     _ => None,
                 };
                 let out = object.output_slots(name);
+                let script_outputs = self.script_outputs(name, index);
                 let mut destinations = Vec::new();
                 let mut args = Vec::new();
                 for (i, p) in params.iter().enumerate() {
                     let Expr(arg) = p else {
                         return Err(format!("Invalid argument {i} of {name}"));
                     };
-                    if out.contains(&i) {
+                    if out.contains(&i) || script_outputs.contains(&i) {
                         let (0x00 | 0x48, [Property(p)]) = (arg.token, arg.operands.as_slice())
                         else {
                             return Err(format!("Expected local output {i} for {name}"));

@@ -19,6 +19,7 @@ cargo ubt test [--unit|--integration|--visual]\ncargo ubt test --performance [PR
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
+cargo ubt inspect PROJECT.uproject --play-input KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PROJECT.uproject --keys CONTEXT KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PACKAGE --bytecode FUNCTION
 cargo ubt inspect PACKAGE --keys CONTEXT KEY VALUE [KEY VALUE ...]
@@ -99,6 +100,7 @@ impl Mode {
                 _,
                 "--properties" | "--payloads" | "--material" | "--blueprint",
             ]
+            | ["inspect", _, "--play-input", _, _, ..]
             | ["inspect", _, "--input" | "--keys", _, _, _, ..]
             | ["inspect", _, "--invoke", _, ..]
             | ["inspect", _, "--world" | "--text" | "--bytecode", _]

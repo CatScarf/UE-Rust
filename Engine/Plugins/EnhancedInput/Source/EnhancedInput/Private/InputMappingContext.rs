@@ -12,6 +12,7 @@ pub struct UInputAction {
     pub package: String,
     pub dimensions: usize,
     pub cumulative: bool,
+    pub consume_input: bool,
     pub modifiers: Vec<UInputModifier>,
     pub triggers: Vec<crate::UInputTrigger>,
 }
@@ -104,6 +105,10 @@ impl UInputAction {
             package: path.to_owned(),
             dimensions,
             cumulative,
+            consume_input: tags
+                .iter()
+                .find(|t| t.name == "bConsumeInput")
+                .is_none_or(|t| t.flags & 0x10 != 0),
             triggers: crate::UInputTrigger::load(&bytes, &package, &tags)
                 .map_err(|e| format!("Action {asset}: {e}"))?,
             modifiers: UInputModifier::chain(&bytes, &package, &tags)

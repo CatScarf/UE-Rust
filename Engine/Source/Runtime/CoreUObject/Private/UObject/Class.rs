@@ -1,6 +1,149 @@
 use crate::{field::FSerializedProperty, package::FPackage, resource::FObjectExport};
 use ue_core::archive::FArchive;
 
+struct FStructData<'a> {
+    ar: FArchive<'a>,
+    size: usize,
+    super_index: i32,
+    children: Vec<i32>,
+    properties: Vec<FSerializedProperty>,
+}
+
+impl<'a> FStructData<'a> {
+    /// Decode the UStruct prefix shared by functions and generated classes.
+    fn read(bytes: &'a [u8], package: &FPackage, export: &FObjectExport) -> Result<Self, String> {
+        let offset = usize::try_from(export.offset).map_err(|e| format!("Struct offset: {e}"))?;
+        let size = usize::try_from(export.size).map_err(|e| format!("Struct size: {e}"))?;
+        let data = bytes
+            .get(offset..)
+            .and_then(|b| b.get(..size))
+            .ok_or("Truncated struct export")?;
+        let start = usize::try_from(export.script.end)
+            .map_err(|e| format!("Tagged property extent: {e}"))?;
+        let mut ar = FArchive::new(data);
+        ar.seek(start)
+            .map_err(|e| format!("Skip tagged data: {e}"))?;
+        if ar
+            .boolean()
+            .map_err(|e| format!("Struct GUID marker: {e}"))?
+        {
+            ar.guid().map_err(|e| format!("Struct GUID: {e}"))?;
+        }
+        let super_index = ar
+            .i32("super struct")
+            .map_err(|e| format!("Read superclass: {e}"))?;
+        package
+            .object(super_index)
+            .map_err(|e| format!("Resolve super struct: {e}"))?;
+        let count = ar
+            .count("child count")
+            .map_err(|e| format!("Child table: {e}"))?;
+        let mut children = Vec::new();
+        for i in 0..count {
+            let index = ar
+                .i32("child index")
+                .map_err(|e| format!("Child {i}: {e}"))?;
+            package
+                .object(index)
+                .map_err(|e| format!("Resolve child {i}: {e}"))?;
+            children.push(index);
+        }
+        let count = ar
+            .count("property count")
+            .map_err(|e| format!("Struct fields: {e}"))?;
+        let mut properties = Vec::new();
+        for i in 0..count {
+            properties.push(
+                FSerializedProperty::read(&mut ar, package, 0)
+                    .map_err(|e| format!("Field {i}/{count} at {}: {e}", ar.position))?,
+            );
+        }
+        Ok(Self {
+            ar,
+            size,
+            super_index,
+            children,
+            properties,
+        })
+    }
+}
+
+impl FPackage {
+    /// Initialize declared Blueprint scalars before applying the serialized class default object.
+    pub fn class_defaults(
+        &self,
+        bytes: &[u8],
+        owner: i32,
+    ) -> Result<std::collections::BTreeMap<String, crate::frame::Value>, String> {
+        use crate::frame::Value;
+        let index = usize::try_from(owner)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .ok_or_else(|| format!("Invalid class index {owner}"))?;
+        let export = self.exports.get(index).ok_or("Missing class export")?;
+        if self
+            .object(export.class)
+            .map_err(|e| format!("Class kind: {e}"))?
+            != "BlueprintGeneratedClass"
+        {
+            return Err(format!("Expected a generated class at {owner}"));
+        }
+        let data = FStructData::read(bytes, self, export)
+            .map_err(|e| format!("Class fields of {}: {e}", export.name))?;
+        let mut fields = std::collections::BTreeMap::new();
+        for field in data.properties {
+            let value = match field.kind.as_str() {
+                "BoolProperty" => Value::Bool(false),
+                "ObjectProperty" | "ClassProperty" => Value::Object(0),
+                "IntProperty" => Value::Int(0),
+                "FloatProperty" => Value::Float(0.),
+                "DoubleProperty" => Value::Double(0.),
+                "StrProperty" => Value::String(String::new()),
+                _ => continue,
+            };
+            fields.insert(field.name, value);
+        }
+        let cdo = self
+            .exports
+            .iter()
+            .find(|e| e.outer == 0 && e.class == owner && e.name.starts_with("Default__"))
+            .ok_or("Missing class default object")?;
+        for tag in crate::property::FPropertyTag::read(bytes, self, cdo)
+            .map_err(|e| format!("Read {}: {e}", cdo.name))?
+        {
+            let mut ar = FArchive::new(tag.data);
+            let value = match tag.types.first().map(String::as_str) {
+                Some("BoolProperty") => Value::Bool(tag.flags & 0x10 != 0),
+                Some("ObjectProperty" | "ClassProperty") => Value::Object(
+                    ar.i32(&tag.name)
+                        .map_err(|e| format!("Default object: {e}"))?,
+                ),
+                Some("IntProperty") => Value::Int(
+                    ar.i32(&tag.name)
+                        .map_err(|e| format!("Default integer: {e}"))?,
+                ),
+                Some("FloatProperty") => Value::Float(f32::from_le_bytes(
+                    tag.data
+                        .try_into()
+                        .map_err(|e| format!("Float {}: {e}", tag.name))?,
+                )),
+                Some("DoubleProperty") => Value::Double(f64::from_le_bytes(
+                    tag.data
+                        .try_into()
+                        .map_err(|e| format!("Double {}: {e}", tag.name))?,
+                )),
+                Some("StrProperty") => Value::String(
+                    ar.string()
+                        .map_err(|e| format!("Default string {}: {e}", tag.name))?,
+                ),
+                _ => continue,
+            };
+            fields.insert(tag.name, value);
+        }
+        Ok(fields)
+    }
+}
+
 #[derive(Debug)]
 pub struct UFunction<'a> {
     pub name: String,
@@ -37,52 +180,14 @@ impl<'a> UFunction<'a> {
         if class != "Function" {
             return Err(format!("Expected Function, found {class}"));
         }
-        let offset = usize::try_from(export.offset).map_err(|e| format!("Function offset: {e}"))?;
-        let size = usize::try_from(export.size).map_err(|e| format!("Function size: {e}"))?;
-        let data = bytes
-            .get(offset..)
-            .and_then(|b| b.get(..size))
-            .ok_or("Truncated function export")?;
-        let start = usize::try_from(export.script.end)
-            .map_err(|e| format!("Tagged property extent: {e}"))?;
-        let mut ar = FArchive::new(data);
-        ar.seek(start)
-            .map_err(|e| format!("Skip tagged data: {e}"))?;
-        if ar
-            .boolean()
-            .map_err(|e| format!("Function GUID marker: {e}"))?
-        {
-            ar.guid().map_err(|e| format!("Function GUID: {e}"))?;
-        }
-        let super_function = ar
-            .i32("super function")
-            .map_err(|e| format!("Read superclass: {e}"))?;
-        package
-            .object(super_function)
-            .map_err(|e| format!("Resolve super function: {e}"))?;
-        let count = ar
-            .count("child count")
-            .map_err(|e| format!("Child table: {e}"))?;
-        let mut children = Vec::new();
-        for i in 0..count {
-            let index = ar
-                .i32("child index")
-                .map_err(|e| format!("Child {i}: {e}"))?;
-            package
-                .object(index)
-                .map_err(|e| format!("Resolve child {i}: {e}"))?;
-            children.push(index);
-        }
-        let count = ar
-            .count("property count")
-            .map_err(|e| format!("Function fields: {e}"))?;
-        let mut properties = Vec::new();
-        for i in 0..count {
-            properties.push(
-                FSerializedProperty::read(&mut ar, package, 0)
-                    .map_err(|e| format!("Field {i}/{count} at {}: {e}", ar.position))?,
-            );
-        }
+        let FStructData {
+            mut ar,
+            size,
+            super_index: super_function,
+            children,
+            properties,
+        } = FStructData::read(bytes, package, export)
+            .map_err(|e| format!("Function {}: {e}", export.name))?;
         let bytecode_size = ar
             .count("bytecode size")
             .map_err(|e| format!("VM size: {e}"))?;

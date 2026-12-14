@@ -9,6 +9,7 @@ pub fn run() -> Result<(), String> {
         package: "/Game/Move".into(),
         dimensions: 2,
         cumulative: false,
+        consume_input: true,
         modifiers: vec![],
         triggers: vec![],
     });

@@ -133,10 +133,25 @@ impl FActorReceiver<'_, '_> {
         let layer = self
             .layer(id, name)
             .ok_or_else(|| format!("No generated method {id}.{name}"))?;
+        self.dispatch_layer(id, layer, name, args)
+            .map_err(|e| format!("Class layer {layer}: {e}"))
+    }
+
+    /// Enter a specific class implementation while retaining each layer's persistent locals.
+    fn dispatch_layer(
+        &mut self,
+        id: i32,
+        layer: usize,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
         if self.stack.len() >= 48 || self.stack.contains(&(id, layer)) {
             return Err(format!("Reentrant class event {id}.{name}"));
         }
         let actor = self.actors.get_mut(&id).ok_or("Missing actor")?;
+        if actor.destroyed {
+            return Err(format!("Removed actor {id}"));
+        }
         let class = &self.classes[&actor.data.class][layer];
         let mut persistent = std::mem::take(&mut actor.frames[layer]);
         let previous = std::mem::replace(&mut self.id, id);
@@ -148,7 +163,47 @@ impl FActorReceiver<'_, '_> {
             .get_mut(&id)
             .ok_or("Expired event owner")?
             .frames[layer] = persistent;
-        result.map_err(|e| format!("Actor {id}.{name}: {e}"))
+        let result = result.map_err(|e| format!("Actor {id}.{name}: {e}"))?;
+        if !self.stack.iter().any(|&(owner, _)| owner == id) && !self.actors[&id].flushing {
+            self.flush_callbacks(id)
+                .map_err(|e| format!("Callbacks on {id}: {e}"))?
+        }
+        Ok(result)
+    }
+
+    /// Drain seek events once the active ubergraph has returned its persistent locals.
+    fn flush_callbacks(&mut self, id: i32) -> Result<(), String> {
+        if self.actors[&id].callbacks.is_empty() {
+            return Ok(());
+        }
+        self.actors
+            .get_mut(&id)
+            .ok_or("Missing callback owner")?
+            .flushing = true;
+        let result = self.drain_callbacks(id);
+        let actor = self.actors.get_mut(&id).ok_or("Missing timeline owner")?;
+        actor.flushing = false;
+        actor.callbacks.clear();
+        result.map_err(|e| format!("Timeline events: {e}"))
+    }
+
+    /// Bound cascaded seeks so a graph cannot recurse through its own update indefinitely.
+    fn drain_callbacks(&mut self, id: i32) -> Result<(), String> {
+        let mut budget = 4096usize;
+        loop {
+            let actor = self.actors.get_mut(&id).ok_or("Missing event owner")?;
+            if actor.callbacks.is_empty() || actor.destroyed {
+                return Ok(());
+            }
+            let pending = std::mem::take(&mut actor.callbacks);
+            budget = budget
+                .checked_sub(pending.len())
+                .ok_or("Timeline callback budget exceeded")?;
+            for (binding, mut args) in pending {
+                self.dispatch(binding.target, &binding.method, &mut args)
+                    .map_err(|e| format!("Seek {}: {e}", binding.method))?;
+            }
+        }
     }
 
     /// Search most-derived first, leaving final calls local to their original package.
@@ -158,6 +213,121 @@ impl FActorReceiver<'_, '_> {
             .get(&actor.data.class)?
             .iter()
             .rposition(|class| class.implements(name))
+    }
+
+    /// Route the historical and current PrintString pin layouts to the game viewport and log.
+    fn print_string(&mut self, args: &[Value]) -> Result<Value, String> {
+        let [
+            _,
+            Value::String(text),
+            Value::Bool(screen),
+            Value::Bool(log),
+            color,
+            extra @ ..,
+        ] = args
+        else {
+            return Err(format!("PrintString pins {args:?}"));
+        };
+        let (duration, key) = match extra {
+            [] => (2., None),
+            [Value::Float(d)] => (*d, None),
+            [Value::Float(d), Value::Name(key)] => (*d, (key != "None").then(|| key.clone())),
+            _ => return Err(format!("PrintString options {extra:?}")),
+        };
+        if *log {
+            tracing::info!(actor = self.id, "{text}")
+        }
+        if *screen {
+            let color = Self::color(color).map_err(|e| format!("PrintString color: {e}"))?;
+            if !duration.is_finite() {
+                return Err("Invalid display duration".into());
+            }
+            if key.is_some() {
+                self.input.messages.retain(|m| m.key != key)
+            }
+            self.input
+                .messages
+                .push(super::actor_input::FScreenMessage {
+                    text: text.clone(),
+                    color,
+                    key,
+                    remaining: if duration < 0. { 2. } else { duration },
+                });
+        }
+        Ok(Value::Void)
+    }
+
+    /// Deliver signed generic damage to a linked actor or queue it for the local pawn VM.
+    fn apply_damage(
+        &mut self,
+        target: &Value,
+        amount: f32,
+        instigator: &Value,
+        causer: &Value,
+        kind: &Value,
+    ) -> Result<Value, String> {
+        if !amount.is_finite() {
+            return Err("Nonfinite damage".into());
+        }
+        if amount == 0. || matches!(target, Value::Object(0)) {
+            return Ok(Value::Float(0.));
+        }
+        let damage_type = match kind {
+            Value::Object(0) => {
+                Value::ExternalObject("DamageType".into(), "Default__DamageType".into())
+            }
+            Value::Object(index) if *index < 0 => {
+                let class = self
+                    .active_package()
+                    .ok_or("No damage context")?
+                    .object(*index)
+                    .map_err(|e| format!("Damage type: {e}"))?;
+                Value::ExternalObject(class.to_owned(), format!("Default__{class}"))
+            }
+            Value::ExternalObject(..) => kind.clone(),
+            _ => return Err(format!("Invalid damage type {kind:?}")),
+        };
+        let mut event = [
+            Value::Float(amount),
+            damage_type,
+            instigator.clone(),
+            causer.clone(),
+        ];
+        match target {
+            Value::ExternalObject(_, key) if key == "DefaultPawn" => self.input.damage.push(event),
+            Value::Object(id) if self.actors.get(id).is_some_and(|a| !a.destroyed) => {
+                if self.layer(*id, "ReceiveAnyDamage").is_some() {
+                    self.dispatch(*id, "ReceiveAnyDamage", &mut event)
+                        .map_err(|e| format!("Damage actor {id}: {e}"))?;
+                }
+                let mut values = vec![Value::Object(*id)];
+                values.extend(event);
+                let previous = std::mem::replace(&mut self.id, *id);
+                let result = self.broadcast("OnTakeAnyDamage", &values);
+                self.id = previous;
+                result.map_err(|e| format!("Damage listeners: {e}"))?;
+            }
+            _ => return Err(format!("Unresolved damage recipient {target:?}")),
+        }
+        Ok(Value::Float(amount))
+    }
+
+    /// Tear down gameplay callbacks without moving the active Blueprint stack frame.
+    fn destroy_actor(&mut self) -> Result<Value, String> {
+        let actor = self
+            .actors
+            .get_mut(&self.id)
+            .ok_or("Missing destruction target")?;
+        actor.destroyed = true;
+        actor.latent.remove_actions_for_object();
+        actor.callbacks.clear();
+        actor.data.tick.enabled = false;
+        self.input
+            .set_enabled(self.id, actor.data.input.priority, false);
+        if self.input.controlled == Some(self.id) {
+            self.input.controlled = None
+        }
+        Ok(Value::Void)
     }
 
     /// Require a complete finite FLinearColor before writing a native field.
@@ -246,6 +416,7 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         ("K2_SetActorTransform", &[2]),
         ("K2_AddActorLocalRotation", &[2]),
         ("BreakRotator", &[1, 2, 3]),
+        ("BreakRot", &[1, 2, 3]),
         ("GetOverlappingActors", &[0]),
         ("GetAllActorsOfClass", &[2]),
         ("Array_Get", &[2]),
@@ -295,6 +466,34 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 || (key == "DefaultPawn" && matches!(class, "Character" | "Pawn" | "Actor"))),
             _ => Ok(false),
         }
+    }
+
+    /// Route final superclass calls to the declared implementation, bypassing virtual lookup.
+    fn invoke_import(
+        &mut self,
+        owner: &str,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        if let Some(&(id, active)) = self.stack.last()
+            && id == self.id
+            && let Some(actor) = self.actors.get(&id)
+            && let Some(layers) = self.sources.get(&actor.data.class)
+            && let Some(index) = layers
+                .iter()
+                .take(active)
+                .position(|layer| layer.package.object(layer.owner) == Ok(owner))
+        {
+            let layer = (0..=index)
+                .rev()
+                .find(|&i| self.classes[&actor.data.class][i].implements(name))
+                .ok_or_else(|| format!("Missing parent {owner}.{name}"))?;
+            return self
+                .dispatch_layer(id, layer, name, args)
+                .map_err(|e| format!("Super {owner}.{name}: {e}"));
+        }
+        self.invoke(name, args)
+            .map_err(|e| format!("Native {owner}.{name}: {e}"))
     }
 
     /// Select the receiving object's override instead of the caller's definition.
@@ -364,6 +563,13 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         let actor = self.actors.get(&self.id).ok_or("Missing delegate owner")?;
         if let Some(listeners) = actor.data.delegates.get(field).cloned() {
             for binding in listeners.iter().rev() {
+                if self
+                    .actors
+                    .get(&binding.target)
+                    .is_some_and(|a| a.destroyed)
+                {
+                    continue;
+                }
                 self.dispatch(binding.target, &binding.method, &mut args.to_vec())
                     .map_err(|e| format!("Listener {}: {e}", binding.method))?;
             }
@@ -493,6 +699,14 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .map_err(|e| format!("Actor array operation: {e}"));
         }
         if let Some(value) = crate::kismet_math::UKismetMathLibrary::invoke(name, args) {
+            if matches!(
+                name,
+                "VSize" | "VSizeSquared" | "VSizeXY" | "VSizeXYSquared" | "Dot_VectorVector"
+            ) && self.active_package().is_some_and(|p| p.summary.ue5 < 1004)
+                && let Value::Double(v) = value
+            {
+                return Ok(Value::Float(v as f32));
+            }
             return Ok(value);
         }
         if matches!(name, "SpawnEmitterAtLocation" | "SpawnSystemAttached") {
@@ -515,6 +729,15 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .map_err(|e| format!("Spawn emitter: {e}"));
         }
         match (name, args) {
+            ("ApplyDamage", [target, Value::Float(amount), instigator, causer, kind]) => self
+                .apply_damage(target, *amount, instigator, causer, kind)
+                .map_err(|e| format!("Apply damage: {e}")),
+            ("PrintString", args) => self
+                .print_string(args)
+                .map_err(|e| format!("Debug message: {e}")),
+            ("K2_DestroyActor", []) => self
+                .destroy_actor()
+                .map_err(|e| format!("Destroy actor: {e}")),
             ("SetActorTickEnabled", [Value::Bool(enabled)]) => {
                 self.actors
                     .get_mut(&self.id)
@@ -682,7 +905,8 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                     .is_some_and(|pkg| pkg.object(*index).is_ok()),
                 Value::Object(index) => {
                     *index > 0
-                        && (self.actors.contains_key(index)
+                        && !self.actors.values().any(|a| a.removed.contains(index))
+                        && (self.actors.get(index).is_some_and(|a| !a.destroyed)
                             || self.lights.contains_key(index)
                             || self.materials.contains_key(index)
                             || self.actors.values().any(|actor| {
@@ -867,9 +1091,49 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             *y = Value::Float(self.input.delta[1]);
             return Ok(Value::Void);
         }
+        if let Value::ExternalObject(kind, key) = target
+            && name == "K2_GetActorLocation"
+            && args.is_empty()
+        {
+            let pawn = if key == "DefaultPawn" {
+                0
+            } else if kind == "Character" {
+                key.parse::<u64>()
+                    .map_err(|e| format!("Pawn handle: {e}"))?
+            } else {
+                return Err(format!("Unknown actor {kind}"));
+            };
+            return self
+                .input
+                .pawn_centers
+                .get(&pawn)
+                .copied()
+                .map(Value::Vector)
+                .ok_or_else(|| format!("Missing pawn {pawn} position"));
+        }
         let Value::Object(id) = *target else {
             return Err(format!("Unknown {name} target {target:?}"));
         };
+        if name == "K2_DestroyComponent"
+            && matches!(&*args, [Value::SelfObject] | [Value::Object(0)] | [])
+        {
+            let owner = self
+                .actors
+                .get_mut(&self.id)
+                .ok_or("Missing component owner")?;
+            if id <= 0
+                || !owner
+                    .data
+                    .fields
+                    .values()
+                    .any(|v| matches!(v,Value::Object(key) if *key==id))
+            {
+                return Err(format!("Unknown component {id}"));
+            }
+            owner.removed.insert(id);
+            owner.data.timelines.remove(&id);
+            return Ok(Value::Void);
+        }
         if let ("GetOverlappingActors", [output, Value::Object(filter)]) = (name, &mut *args) {
             let mut values = core_uobject::frame::FScriptArray::empty("ObjectProperty");
             let class = if *filter == 0 {
@@ -898,11 +1162,15 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             *output = Value::Array(values);
             return Ok(Value::Void);
         }
+        if self.actors.get(&id).is_some_and(|a| a.destroyed) {
+            return Err(format!("Expired actor {id}.{name}"));
+        }
         if self.actors.contains_key(&id) {
             if self.layer(id, name).is_none()
                 && matches!(
                     name,
                     "K2_SetActorTransform"
+                        | "K2_DestroyActor"
                         | "GetTransform"
                         | "GetActorTransform"
                         | "K2_GetActorLocation"
@@ -958,11 +1226,15 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         {
             return result.map_err(|e| format!("Scene component {id}: {e}"));
         }
-        if let Some(timeline) = self
-            .actors
-            .get_mut(&self.id)
-            .and_then(|actor| actor.data.timelines.get_mut(&id))
+        if let Some(actor) = self.actors.get_mut(&self.id)
+            && let Some(timeline) = actor.data.timelines.get_mut(&id)
         {
+            if matches!(name, "SetPlaybackPosition" | "SetNewTime") {
+                timeline
+                    .seek(name, args, &mut actor.data.fields, &mut actor.callbacks)
+                    .map_err(|e| format!("Seek timeline {id}: {e}"))?;
+                return Ok(Value::Void);
+            }
             return timeline
                 .invoke(name, args)
                 .map_err(|e| format!("Timeline {id}: {e}"));

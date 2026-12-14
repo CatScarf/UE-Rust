@@ -293,6 +293,20 @@ impl FFrame<'_> {
             if index.is_some_and(|i| i > 0) {
                 return Err(format!("Unlinked local function {name}"));
             }
+            if let Some(import) = index
+                .filter(|i| *i < 0)
+                .and_then(|i| self.package.imports.get(i.unsigned_abs() as usize - 1))
+                && import.outer != 0
+                && import.class_name == "Function"
+            {
+                let owner = self
+                    .package
+                    .object(import.outer)
+                    .map_err(|e| format!("Import owner of {name}: {e}"))?;
+                return object
+                    .invoke_import(owner, name, args)
+                    .map_err(|e| format!("Imported call {owner}.{name}: {e}"));
+            }
             return object
                 .invoke(name, args)
                 .map_err(|e| format!("Native {name}: {e}"));

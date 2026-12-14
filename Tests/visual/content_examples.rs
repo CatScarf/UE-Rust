@@ -1,6 +1,7 @@
 use std::path::Path;
 use ue_engine::{FSceneView, UWorld};
 
+mod advanced;
 mod blueprint;
 mod camera;
 mod communication;
@@ -10,6 +11,7 @@ mod splines;
 /// Load the requested example directly for isolated event playback.
 pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let path = match map.file_name().and_then(|s| s.to_str()) {
+        Some("Blueprint_Advanced.umap") => advanced::MAP,
         Some("Blueprint_Communication.umap") => communication::MAP,
         Some("Blueprint_Overview.umap") => overview::MAP,
         Some("Blueprint_Splines.umap") => splines::MAP,
@@ -33,7 +35,9 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let (mut world, settings) =
         ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(path))
             .map_err(|e| format!("Open {path}: {e}"))?;
-    if path == communication::MAP {
+    if path == advanced::MAP {
+        advanced::run(content, &mut world).map_err(|e| format!("Advanced: {e}"))?
+    } else if path == communication::MAP {
         communication::run(content, &mut world).map_err(|e| format!("Communication: {e}"))?
     } else if path == overview::MAP {
         overview::run(content, &mut world).map_err(|e| format!("Overview events: {e}"))?
@@ -329,6 +333,7 @@ pub fn run(project: &Path) -> Result<(), String> {
     let config = ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
         .map_err(|e| format!("Map config: {e}"))?;
     for path in [
+        advanced::MAP,
         overview::MAP,
         splines::MAP,
         "/Game/Maps/Material/Material_Instances",
@@ -336,6 +341,10 @@ pub fn run(project: &Path) -> Result<(), String> {
     ] {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
+        if path == advanced::MAP {
+            advanced::run(&folder.join("Content"), &mut level)
+                .map_err(|e| format!("Advanced scripts: {e}"))?
+        }
         if path == splines::MAP {
             splines::run(&folder.join("Content"), &mut level)
                 .map_err(|e| format!("Spline example: {e}"))?

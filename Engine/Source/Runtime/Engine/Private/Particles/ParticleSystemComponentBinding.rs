@@ -53,6 +53,10 @@ impl FLevelScriptRuntime<'_> {
     /// Update independent instances after all timeline callbacks have finished.
     pub(super) fn update_placed(&mut self, dt: f32) -> Result<(), String> {
         for (&id, (owner, path)) in self.placed {
+            if !self.component_alive(*owner, id) {
+                self.systems.remove(&id);
+                continue;
+            }
             let scene = &mut self
                 .actors
                 .get_mut(owner)

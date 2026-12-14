@@ -31,7 +31,12 @@ impl FLevelScriptRuntime<'_> {
     pub(super) fn refresh_overlaps(&mut self, notify: bool) -> Result<(), String> {
         let mut next = FComponentOverlaps::default();
         let mut boxes = Vec::new();
-        for (i, shape) in self.shapes.iter().enumerate().filter(|(_, s)| s.dynamic) {
+        for (i, shape) in self
+            .shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.dynamic && self.component_alive(s.actor, s.component))
+        {
             let scene = &self
                 .actors
                 .get(&shape.actor)
@@ -91,6 +96,9 @@ impl FLevelScriptRuntime<'_> {
     /// Dispatch a component overlap using placed actor and primitive export references.
     fn component_event(&mut self, index: usize, other: usize, begin: bool) -> Result<(), String> {
         let shape = &self.shapes[index];
+        if !self.component_alive(shape.actor, shape.component) {
+            return Ok(());
+        }
         let other = &self.shapes[other];
         let listeners = if begin { &shape.begin } else { &shape.end };
         if listeners.is_empty() {
@@ -137,8 +145,13 @@ impl FLevelScriptRuntime<'_> {
         {
             return Err(format!("Invalid pawn {pawn} capsule"));
         }
+        self.input.pawn_centers.insert(pawn, center);
         let mut changes = Vec::new();
         for (index, shape) in self.shapes.iter().enumerate() {
+            if !self.component_alive(shape.actor, shape.component) {
+                self.touching.remove(&(shape.component, pawn));
+                continue;
+            }
             let touching = shape.overlaps_capsule(center, radius, half_height);
             if self.touching.contains(&(shape.component, pawn)) != touching {
                 changes.push((index, touching))
@@ -159,12 +172,16 @@ impl FLevelScriptRuntime<'_> {
                     .map_err(|e| format!("End pawn {pawn} overlap: {e}"))?
             }
         }
+        self.input.pawn_centers.remove(&pawn);
         Ok(())
     }
 
     /// Supply the reflected begin or end signature for an unswept contact.
     fn notify(&mut self, index: usize, pawn: u64, begin: bool) -> Result<(), String> {
         let shape = self.shapes.get(index).ok_or("Missing trigger component")?;
+        if !self.component_alive(shape.actor, shape.component) {
+            return Ok(());
+        }
         let key = (shape.component, pawn);
         let delegates = if begin {
             self.touching.insert(key);

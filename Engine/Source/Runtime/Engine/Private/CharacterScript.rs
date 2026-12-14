@@ -98,6 +98,7 @@ impl FLevelScriptRuntime<'_> {
         character: &mut ACharacter,
         movement: &mut UCharacterMovementComponent,
     ) {
+        self.input.pawn_centers.insert(0, movement.position);
         if let Some(speed) = self.input.max_walk_speed.take() {
             movement.max_walk_speed = speed
         }
@@ -137,7 +138,7 @@ impl FLevelScriptRuntime<'_> {
     pub fn tick_world(&mut self, world: &crate::UWorld, seconds: f32) -> Result<(), String> {
         self.set_frame_delta(seconds)
             .map_err(|e| format!("Physics delta: {e}"))?;
-        for actor in self.actors.values_mut() {
+        for actor in self.actors.values_mut().filter(|actor| !actor.destroyed) {
             if let Some(body) = &mut actor.data.character {
                 body.advance(world, &mut actor.data.scene.parent, seconds);
             }

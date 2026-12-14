@@ -22,7 +22,7 @@ impl FLevelScriptRuntime<'_> {
         let ids: Vec<_> = self
             .actors
             .iter()
-            .filter_map(|(&id, actor)| (!actor.begun).then_some(id))
+            .filter_map(|(&id, actor)| (!actor.begun && !actor.destroyed).then_some(id))
             .collect();
         for id in ids {
             let actor = self.actors.get_mut(&id).ok_or("Lost startup actor")?;
@@ -41,6 +41,13 @@ impl FLevelScriptRuntime<'_> {
         Ok(())
     }
 
+    /// Check actor lifetime and component removal before routing overlaps or traces.
+    pub fn component_alive(&self, id: i32, component: i32) -> bool {
+        self.actors
+            .get(&id)
+            .is_some_and(|actor| !actor.destroyed && !actor.removed.contains(&component))
+    }
+
     /// Count outstanding links without exposing mutable callback storage.
     pub fn pending_latent_actions(&self, id: i32) -> Option<usize> {
         self.actors.get(&id).map(|a| a.latent.pending_count())
@@ -51,7 +58,7 @@ impl FLevelScriptRuntime<'_> {
         self.frame = self.frame.checked_add(1).ok_or("World frame overflow")?;
         for i in 0..self.ticks.len() {
             let actor = self.ticks[i];
-            if !self.actors[&actor].data.tick.enabled {
+            if self.actors[&actor].destroyed || !self.actors[&actor].data.tick.enabled {
                 continue;
             }
             self.process_event(actor, "ReceiveTick", &[Value::Float(seconds)])

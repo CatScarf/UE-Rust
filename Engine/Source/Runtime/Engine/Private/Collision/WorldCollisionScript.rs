@@ -83,7 +83,9 @@ impl FLevelScriptRuntime<'_> {
         self.spheres
             .values()
             .filter(|sphere| {
-                accept(sphere.actor) && sphere.response(channel) == ECollisionResponse::Block
+                self.component_alive(sphere.actor, sphere.component)
+                    && accept(sphere.actor)
+                    && sphere.response(channel) == ECollisionResponse::Block
             })
             .filter_map(|sphere| {
                 let (result, initial_overlap) = sphere.trace(start, end)?;

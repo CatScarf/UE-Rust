@@ -4,7 +4,8 @@ pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
     pub(super) shadow: Option<shadow_depth::FShadowDepthAtlas>,
     images: [ID3D12Resource; 9],
-    depth: ID3D12Resource,
+    pub(super) depth: ID3D12Resource,
+    translucent_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
     pub(super) near_clip: f32,
     selection_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
     _selection_depth: ID3D12Resource,
@@ -111,7 +112,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
         let dsv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-            2,
+            3,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
@@ -145,7 +146,7 @@ impl FSceneTextures {
         ];
         #[allow(unsafe_code)]
         // SAFETY: All resources and their typed descriptor slots belong to this device.
-        let (rtv_stride, srv_stride, selection_dsv) = unsafe {
+        let (rtv_stride, srv_stride, selection_dsv, translucent_dsv) = unsafe {
             let mut slot = dsv.GetCPUDescriptorHandleForHeapStart();
             let depth_view = D3D12_DEPTH_STENCIL_VIEW_DESC {
                 Format: DXGI_FORMAT_D32_FLOAT,
@@ -156,10 +157,19 @@ impl FSceneTextures {
             slot.ptr +=
                 device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) as usize;
             device.CreateDepthStencilView(&selection_depth, None, slot);
+            let selection = slot;
+            slot.ptr +=
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) as usize;
+            let read_only = D3D12_DEPTH_STENCIL_VIEW_DESC {
+                Flags: D3D12_DSV_FLAG_READ_ONLY_DEPTH,
+                ..depth_view
+            };
+            device.CreateDepthStencilView(&depth, Some(&read_only), slot);
             (
                 device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize,
                 device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
                     as u64,
+                selection,
                 slot,
             )
         };
@@ -170,6 +180,7 @@ impl FSceneTextures {
             depth,
             near_clip: 0.,
             selection_dsv,
+            translucent_dsv,
             _selection_depth: selection_depth,
             rtv,
             dsv,
@@ -181,9 +192,9 @@ impl FSceneTextures {
         Ok(result)
     }
 
-    /// Use linear shader views for packed normal, material and display-encoded samples.
-    fn init_views(&self, device: &ID3D12Device) {
-        let depth_view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+    /// Expose reversed-Z samples without changing the depth allocation.
+    pub(super) fn depth_view() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+        D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R32_FLOAT,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
             Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -193,7 +204,12 @@ impl FSceneTextures {
                     ..Default::default()
                 },
             },
-        };
+        }
+    }
+
+    /// Use linear shader views for packed normal, material and display-encoded samples.
+    fn init_views(&self, device: &ID3D12Device) {
+        let depth_view = Self::depth_view();
         #[allow(unsafe_code)]
         // SAFETY: The last descriptor aliases the depth allocation through its compatible float view.
         unsafe {
@@ -358,13 +374,32 @@ impl FSceneTextures {
     /// Preserve opaque depth and accumulate radiance with remaining light transmission in alpha.
     pub(super) fn bind_translucency(&self, list: &ID3D12GraphicsCommandList) {
         let target = self.target(Self::TRANSLUCENCY);
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.depth,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+            Self::TRANSLUCENT_DEPTH,
+        );
         #[allow(unsafe_code)]
         // SAFETY: Both views share the BasePass extent and remain alive through command execution.
         unsafe {
-            let depth = self.dsv.GetCPUDescriptorHandleForHeapStart();
-            list.OMSetRenderTargets(1, Some(&target), false, Some(&depth));
+            list.OMSetRenderTargets(1, Some(&target), false, Some(&self.translucent_dsv));
             list.ClearRenderTargetView(target, &[0., 0., 0., 1.], None);
         }
+    }
+
+    const TRANSLUCENT_DEPTH: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
+        D3D12_RESOURCE_STATE_DEPTH_READ.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0,
+    );
+
+    /// Restore the depth state expected by deferred resolve and the next frame.
+    pub(super) fn finish_translucency(&self, list: &ID3D12GraphicsCommandList) {
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.depth,
+            Self::TRANSLUCENT_DEPTH,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+        );
     }
 
     /// Make the attachments shader-readable for one deferred dispatch and restore them afterwards.

@@ -81,9 +81,14 @@ impl FHLSLMaterialTranslator {
             expressions: String::new(),
             textures: Vec::new(),
             uses_uv: false,
-            tangent_space: matches!(attachment, 0 | 3)
-                && program.normal_output.is_some()
-                && !program.world_space_normal,
+            tangent_space: shader
+                .expressions
+                .iter()
+                .zip(&live)
+                .any(|((op, _), used)| *used && *op == 48)
+                || matches!(attachment, 0 | 3)
+                    && program.normal_output.is_some()
+                    && !program.world_space_normal,
         };
         for (i, &(op, [a, b, t])) in shader.expressions.iter().enumerate() {
             if !live[i] {
@@ -169,6 +174,20 @@ impl FHLSLMaterialTranslator {
                 35 => format!(
                     "r{a}.x*normalize(ResolvedView.SVPositionToTranslatedWorld[0].xyz)-r{a}.y*normalize(ResolvedView.SVPositionToTranslatedWorld[1].xyz)+r{a}.z*ResolvedView.Forward"
                 ),
+                34 => format!("saturate((1-length(r{a})/max(r{b}.x,1e-5))/max(1-r{t}.x,1e-5)).xxx"),
+                43 => format!("reflect(normalize({position}),normalize(r{a}))"),
+                48 => format!(
+                    "mul(AssembleTangentToWorld(Parameters.Position.xyz,float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)),r{a})"
+                ),
+                49 if attachment == 4 => {
+                    result.expressions.push_str(&format!(
+                        "float deviceZ{i}=OpaqueDepth.Load(int3(In.SvPosition.xy,0));\n"
+                    ));
+                    format!(
+                        "r{a}*(deviceZ{i}>0?saturate(dot(SvPositionToResolvedTranslatedWorld(float4(In.SvPosition.xy,deviceZ{i},1))-({position}),ResolvedView.Forward)/max(r{b}.x,1e-5)):1)"
+                    )
+                }
+                50 => format!("sqrt(r{a})"),
                 33 => format!("pow(max(r{a},0.0),r{b})"),
                 28 => format!("dot(r{a},r{b}).xxx"),
                 27 => format!("min(max(r{a},r{b}),r{t})"),

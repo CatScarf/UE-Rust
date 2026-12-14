@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, path::Path};
 
 #[path = "ActorInput.rs"]
 mod actor_input;
+pub use actor_input::FScreenMessage;
 #[path = "ActorScript.rs"]
 mod actor_script;
 #[path = "CharacterScript.rs"]
@@ -70,6 +71,10 @@ struct FActorBinding {
 }
 
 struct FScriptActor {
+    destroyed: bool,
+    flushing: bool,
+    callbacks: Vec<(crate::timeline::FScriptDelegate, Vec<Value>)>,
+    removed: std::collections::BTreeSet<i32>,
     latent: crate::latent::FLatentActionManager,
     begun: bool,
     data: FActorBinding,
@@ -418,6 +423,11 @@ impl FLevelScriptBindings {
                             bytes, &map, layers, target, slot, transform, &profiles,
                         )
                         .map_err(|e| format!("Sphere {}: {e}", item.name))?;
+                        if let Some(shape) = FOverlapShape::sphere(bytes, &map, &sphere, transform)
+                            .map_err(|e| format!("Sphere callbacks {target}: {e}"))?
+                        {
+                            linked.shapes.push(shape);
+                        }
                         linked.spheres.insert(target, sphere);
                     } else if item.outer == id
                         && matches!(kind, "BoxComponent" | "CapsuleComponent")
@@ -502,6 +512,8 @@ impl FLevelScriptBindings {
                         linked.materials.insert(target, item.name.clone());
                     }
                 }
+                let value = Self::coerce_override(instance.fields.get(&field.name), value)
+                    .map_err(|e| format!("Instance {}.{}: {e}", actor.name, field.name))?;
                 instance.fields.insert(field.name, value);
             }
             if let Some(Value::Int(priority)) = instance.fields.get("InputPriority") {
@@ -580,6 +592,21 @@ impl FLevelScriptBindings {
             }
         }
         Ok(fields)
+    }
+
+    /// Convert a resaved map's numeric override to the receiving generated property's precision.
+    fn coerce_override(default: Option<&Value>, value: Value) -> Result<Value, String> {
+        match (default, value) {
+            (Some(Value::Float(_)), Value::Double(x)) => {
+                let result = x as f32;
+                if !result.is_finite() {
+                    return Err(format!("Float override outside range {x}"));
+                }
+                Ok(Value::Float(result))
+            }
+            (Some(Value::Double(_)), Value::Float(x)) => Ok(Value::Double(x.into())),
+            (_, value) => Ok(value),
+        }
     }
 
     /// Decode instance overrides while preserving map package indices for object contexts.
@@ -736,6 +763,10 @@ impl FLevelScriptBindings {
                 (
                     index,
                     FScriptActor {
+                        destroyed: false,
+                        flushing: false,
+                        callbacks: Vec::new(),
+                        removed: Default::default(),
                         latent: Default::default(),
                         begun: false,
                         data: data.clone(),
@@ -847,10 +878,14 @@ impl FLevelScriptRuntime<'_> {
     pub fn tick(&mut self, seconds: f32) -> Result<(), String> {
         self.set_frame_delta(seconds)
             .map_err(|e| format!("Level tick: {e}"))?;
+        self.input.advance_messages(seconds);
         self.tick_actors(seconds)
             .map_err(|e| format!("Level actor frame: {e}"))?;
         let mut pending = Vec::new();
         for (&id, actor) in &mut self.actors {
+            if actor.destroyed {
+                continue;
+            }
             for (&index, timeline) in &mut actor.data.timelines {
                 timeline
                     .tick(seconds, &mut actor.data.fields, &mut pending)
@@ -858,6 +893,13 @@ impl FLevelScriptRuntime<'_> {
             }
         }
         for (delegate, args) in pending {
+            if self
+                .actors
+                .get(&delegate.target)
+                .is_some_and(|a| a.destroyed)
+            {
+                continue;
+            }
             self.process_event(delegate.target, &delegate.method, &args)
                 .map_err(|e| format!("Timeline callback: {e}"))?;
         }
@@ -894,7 +936,13 @@ impl FLevelScriptRuntime<'_> {
     pub fn component_transform(&self, id: i32) -> Option<ue_core::transform::FTransform> {
         self.actors
             .values()
+            .filter(|a| !a.destroyed && !a.removed.contains(&id))
             .find_map(|actor| actor.data.scene.world(id))
+    }
+
+    /// Test whether the actor is still registered for gameplay.
+    pub fn actor_alive(&self, id: i32) -> bool {
+        self.actors.get(&id).is_some_and(|a| !a.destroyed)
     }
 
     /// Clear dynamic parameter overrides and recover the lights captured before BeginPlay.
@@ -917,6 +965,10 @@ impl FLevelScriptRuntime<'_> {
         self.particles.reset();
         for (&id, actor) in &mut self.actors {
             actor.latent.remove_actions_for_object();
+            actor.destroyed = false;
+            actor.removed.clear();
+            actor.callbacks.clear();
+            actor.flushing = false;
             actor.begun = false;
             actor.data.clone_from(
                 self.initial_actors
@@ -939,6 +991,11 @@ impl FLevelScriptRuntime<'_> {
         &self,
         world: &mut crate::UWorld,
     ) -> Result<crate::mesh::FMaterialUpdateContext, String> {
+        for actor in self.actors.values().filter(|a| a.data.class < 0) {
+            world
+                .retire_actor(actor.data.scene.slot, actor.destroyed)
+                .map_err(|e| format!("Update scene registration: {e}"))?;
+        }
         let partition = world
             .partition
             .as_mut()
@@ -954,7 +1011,7 @@ impl FLevelScriptRuntime<'_> {
             }
         }
         if let Some(scene) = world.geometry.as_mut() {
-            for actor in self.actors.values() {
+            for actor in self.actors.values().filter(|a| !a.destroyed) {
                 actor
                     .data
                     .scene
@@ -969,6 +1026,12 @@ impl FLevelScriptRuntime<'_> {
             .transpose()
             .map_err(|e| format!("Publish material bindings: {e}"))?
             .unwrap_or_default();
+        let retired: std::collections::BTreeSet<_> = self
+            .actors
+            .values()
+            .filter(|a| a.destroyed)
+            .map(|a| a.data.scene.slot)
+            .collect();
         for &index in self.lights.values() {
             let light = &self.components[index];
             let live = &mut partition.local_lights[index];
@@ -976,7 +1039,7 @@ impl FLevelScriptRuntime<'_> {
             live.intensity = light.intensity;
             live.color = light.color;
             live.attenuation_radius = light.attenuation_radius;
-            live.visible = light.visible;
+            live.visible = light.visible && !retired.contains(&light.owner);
         }
         world.sprite_lights.clear();
         world.sprite_lights.extend(

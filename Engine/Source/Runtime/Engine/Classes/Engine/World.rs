@@ -179,6 +179,7 @@ pub struct UWorld {
     pub modified: bool,
     pub actors: Vec<AActor>,
     serial: usize,
+    retired: std::collections::BTreeMap<usize, (bool, Option<mesh::FStaticMeshInstance>)>,
     hidden_editor: std::collections::BTreeSet<usize>,
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
@@ -286,6 +287,7 @@ impl UWorld {
             }
         }
         partition.runtime_bounds = runtime;
+        self.retired.clear();
         self.geometry = None;
         self.actors = actors;
         self.hide_enclosure();
@@ -322,6 +324,7 @@ impl UWorld {
                 a.visible = false;
             }
         }
+        self.retired.clear();
         self.geometry = Some(scene);
         if self
             .partition
@@ -388,6 +391,34 @@ impl UWorld {
         let tail = self.hidden_editor.split_off(&index);
         self.hidden_editor
             .extend(tail.into_iter().filter(|&i| i != index).map(|i| i - 1));
+    }
+
+    /// Unregister gameplay geometry and collision together while preserving the editor's actor slot.
+    pub(crate) fn retire_actor(&mut self, index: usize, destroyed: bool) -> Result<(), String> {
+        if destroyed == self.retired.contains_key(&index) {
+            return Ok(());
+        }
+        let actor = self
+            .actors
+            .get_mut(index)
+            .ok_or_else(|| format!("Missing actor slot {index}"))?;
+        let slot = self
+            .geometry
+            .as_mut()
+            .map(|g| g.components.get_mut(index).ok_or("Invalid component slot"))
+            .transpose()
+            .map_err(|e| format!("Actor {index}: {e}"))?;
+        if destroyed {
+            let mesh = slot.and_then(Option::take);
+            self.retired.insert(index, (actor.visible, mesh));
+            actor.visible = false;
+        } else if let Some((visible, mesh)) = self.retired.remove(&index) {
+            if let Some(slot) = slot {
+                *slot = mesh
+            }
+            actor.visible = visible;
+        }
+        Ok(())
     }
 
     /// Read component visibility without treating environment actors as solid bounds.

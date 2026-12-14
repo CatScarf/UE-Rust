@@ -283,7 +283,47 @@ impl FPlayerInputSession<'_> {
                 .paint(list, bounds, scale)
                 .map_err(|e| format!("Player layer {order}: {e}"))?;
         }
+        self.paint_messages(list, bounds);
         Ok(())
+    }
+
+    /// Lay out priority debug strings using the editor game viewport's small font and canvas spacing.
+    fn paint_messages(
+        &self,
+        list: &mut slate_core::FSlateWindowElementList,
+        bounds: slate_core::Rect,
+    ) {
+        use slate_core::{
+            Point,
+            font::{FSlateFontInfo, FSlateFontRenderer},
+        };
+        let messages = self.state.level.screen_messages();
+        if messages.is_empty() {
+            return;
+        }
+        let previous = list.clip;
+        let mut clip = previous;
+        clip.clip(bounds);
+        list.set_clip(clip);
+        let font = FSlateFontInfo::SMALL;
+        let x = bounds.min.x + 40;
+        let mut top = bounds.min.y + 45;
+        for message in messages.iter().rev() {
+            let color = u32::from_le_bytes(ue_core::color::FLinearColor(message.color).to_bgra());
+            for line in message.text.lines() {
+                if top >= bounds.max.y {
+                    break;
+                }
+                let pixels = i32::from(font.pixels());
+                let (_, height, baseline) =
+                    FSlateFontRenderer::measure(line, font).unwrap_or((0, pixels, pixels));
+                let y = top + baseline;
+                list.styled_text(Point { x: x + 1, y: y + 1 }, line, font, 0xff000000);
+                list.styled_text(Point { x, y }, line, font, color);
+                top += (height as f32 * 1.15) as i32;
+            }
+        }
+        list.set_clip(previous);
     }
 
     /// Read a bound text block from the active widget tree.
@@ -401,6 +441,14 @@ impl FPlayerInputSession<'_> {
             .level
             .tick_world(world, dt)
             .map_err(|e| format!("Level timelines: {e}"))?;
+        let damage = receiver.state.level.take_pawn_damage();
+        if self.component.implements("ReceiveAnyDamage") {
+            for event in damage {
+                self.component
+                    .event("ReceiveAnyDamage", &event, &mut receiver)
+                    .map_err(|e| format!("Player damage event: {e}"))?;
+            }
+        }
         Ok(count)
     }
 }

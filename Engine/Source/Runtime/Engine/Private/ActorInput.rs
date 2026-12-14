@@ -79,11 +79,21 @@ impl FActorInputBinding {
     }
 }
 
+pub struct FScreenMessage {
+    pub text: String,
+    pub color: [f32; 4],
+    pub remaining: f32,
+    pub key: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct FActorInputStack {
     actors: Vec<(i32, i32)>,
     pub delta: [f32; 2],
     pub controlled: Option<i32>,
+    pub damage: Vec<[Value; 4]>,
+    pub messages: Vec<FScreenMessage>,
+    pub pawn_centers: std::collections::BTreeMap<u64, [f64; 3]>,
     pub default_class: Option<String>,
     pub max_walk_speed: Option<f64>,
     pub cinematic: bool,
@@ -94,6 +104,13 @@ pub(super) struct FActorInputStack {
 }
 
 impl FActorInputStack {
+    /// Update message lifetimes independently of the number of views painted.
+    pub fn advance_messages(&mut self, dt: f32) {
+        self.messages.retain_mut(|m| {
+            m.remaining -= dt;
+            m.remaining > 0.
+        })
+    }
     /// Clear per-play input state while retaining the spawned character class.
     pub fn reset(&mut self) {
         let default_class = self.default_class.take();
@@ -114,6 +131,15 @@ impl FActorInputStack {
 }
 
 impl FLevelScriptRuntime<'_> {
+    /// Transfer pending generic damage events to the separately owned pawn script.
+    pub fn take_pawn_damage(&mut self) -> Vec<[Value; 4]> {
+        std::mem::take(&mut self.input.damage)
+    }
+
+    /// Return active on-screen debug messages in insertion order.
+    pub fn screen_messages(&self) -> &[FScreenMessage] {
+        &self.input.messages
+    }
     /// Read a value as exposed by the running generated class.
     pub fn actor_property(&self, id: i32, name: &str) -> Option<&Value> {
         self.actors.get(&id)?.data.fields.get(name)
@@ -132,6 +158,9 @@ impl FLevelScriptRuntime<'_> {
         let mut count = 0;
         let stack = self.input.actors.clone();
         for &(id, _) in stack.iter().rev() {
+            if !self.actor_alive(id) {
+                continue;
+            }
             let binding = &self
                 .actors
                 .get(&id)

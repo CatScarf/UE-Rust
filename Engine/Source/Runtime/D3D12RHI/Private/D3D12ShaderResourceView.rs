@@ -97,18 +97,21 @@ impl FMaterialViews {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         bindings: &[Arc<FRHIGBufferTexture>],
+        depth: Option<&ID3D12Resource>,
     ) -> Result<Option<ID3D12DescriptorHeap>, String> {
-        if bindings.is_empty() {
+        if bindings.is_empty() && depth.is_none() {
             return Ok(None);
         }
-        if let [only] = bindings {
+        if let [only] = bindings
+            && depth.is_none()
+        {
             return self
                 .resolve(rhi, only)
                 .map(|srv| Some(srv.heap.clone()))
                 .map_err(|e| format!("Material texture: {e}"));
         }
-        let count =
-            u32::try_from(bindings.len()).map_err(|e| format!("Material binding count: {e}"))?;
+        let count = u32::try_from(bindings.len() + usize::from(depth.is_some()))
+            .map_err(|e| format!("Material binding count: {e}"))?;
         let ty = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: ty,
@@ -142,6 +145,18 @@ impl FMaterialViews {
             unsafe {
                 rhi.device
                     .CreateShaderResourceView(&srv.texture.resource, Some(&srv.desc), handle)
+            }
+        }
+        if let Some(resource) = depth {
+            let handle = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: start + bindings.len() * stride,
+            };
+            let view = super::render_target::FSceneTextures::depth_view();
+            #[allow(unsafe_code)]
+            // SAFETY: The final descriptor is reserved for the retained typeless scene depth.
+            unsafe {
+                rhi.device
+                    .CreateShaderResourceView(resource, Some(&view), handle)
             }
         }
         Ok(Some(heap))

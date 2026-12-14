@@ -8,6 +8,7 @@ use std::{
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 struct FMaterialInterface {
+    scene_depth: bool,
     translated_position: bool,
     tangent_space: bool,
     textures: usize,
@@ -50,6 +51,7 @@ impl FCompilerSession {
     /// Reuse the parsed native interface while keeping material expression bodies independent.
     fn assemble(&mut self, expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
         let interface = FMaterialInterface {
+            scene_depth: expressions.contains("OpaqueDepth.Load("),
             translated_position: expressions.contains("SvPositionToResolvedTranslatedWorld"),
             tangent_space: expressions.contains("AssembleTangentToWorld("),
             textures,
@@ -187,6 +189,15 @@ FMaterialView ResolveView(){return View;}
             .conditional("UnpackNormalMap", &["MaterialFloat4"])
             .map_err(|e| format!("Unpack normal: {e}"))?,
     );
+    if interface.scene_depth {
+        source.extend_from_slice(
+            format!(
+                "\nTexture2D<float> OpaqueDepth : register(t{});",
+                interface.textures
+            )
+            .as_bytes(),
+        );
+    }
     for index in 0..interface.textures {
         source.extend_from_slice(
             format!("\nTexture2D MaterialTexture{index} : register(t{index});").as_bytes(),

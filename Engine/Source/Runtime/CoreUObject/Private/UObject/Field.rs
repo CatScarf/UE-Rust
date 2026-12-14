@@ -50,7 +50,12 @@ impl FSerializedProperty {
             "IntProperty" | "FloatProperty" => 4,
             "NameProperty" => 8,
             "TextProperty" => 16,
-            "ArrayProperty" | "ObjectProperty" | "StructProperty" | "ByteProperty" => {
+            "ArrayProperty"
+            | "ObjectProperty"
+            | "StructProperty"
+            | "ByteProperty"
+            | "DelegateProperty"
+            | "MulticastDelegateProperty" => {
                 let target = ar
                     .i32("type")
                     .map_err(|e| format!("Referenced type: {e}"))?;
@@ -59,7 +64,7 @@ impl FSerializedProperty {
                     .map_err(|e| format!("Property type index: {e}"))?;
                 references.push(target);
                 match kind {
-                    "ArrayProperty" => 16,
+                    "ArrayProperty" | "DelegateProperty" | "MulticastDelegateProperty" => 16,
                     "ObjectProperty" => 8,
                     "ByteProperty" => 1,
                     _ => 0,

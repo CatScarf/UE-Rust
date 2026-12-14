@@ -138,6 +138,17 @@ pub trait ScriptObject {
         }
         Err(format!("Unsupported receiver {target:?} for {name}"))
     }
+    /// Preserve the owner of a final call crossing the generated class package boundary.
+    fn invoke_import(
+        &mut self,
+        _owner: &str,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        self.invoke(name, args)
+            .map_err(|e| format!("Imported function {name}: {e}"))
+    }
+
     /// Dispatch a fully evaluated parameter list.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String>;
 }
@@ -573,10 +584,10 @@ impl<'p> FFrame<'p> {
                 }
                 if let (0x20, [Operand::Object(index)]) = (target.token, target.operands.as_slice())
                     && *index < 0
-                    && self
-                        .package
-                        .object(*index)
-                        .is_ok_and(|n| n.starts_with("Default__Kismet") && n.ends_with("Library"))
+                    && self.package.object(*index).is_ok_and(|n| {
+                        n == "Default__GameplayStatics"
+                            || (n.starts_with("Default__Kismet") && n.ends_with("Library"))
+                    })
                 {
                     return self
                         .eval(body, object)

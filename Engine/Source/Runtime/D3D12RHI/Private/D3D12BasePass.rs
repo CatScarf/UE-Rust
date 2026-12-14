@@ -9,6 +9,7 @@ use std::sync::{Arc, Weak};
 
 #[derive(Clone)]
 struct FMaterialPipeline {
+    scene_depth: Option<ID3D12Resource>,
     uniforms: Option<FD3D12UniformBuffer>,
     depth_only: bool,
     state: ID3D12PipelineState,
@@ -247,6 +248,15 @@ impl FBasePass {
                 self.views[index] = Some(prepared);
             }
         }
+        // Release depth tables belonging to resized or closed panes.
+        self.permutations.retain(|(_, pipeline)| {
+            pipeline.scene_depth.as_ref().is_none_or(|depth| {
+                self.views
+                    .iter()
+                    .flatten()
+                    .any(|view| &view.textures.depth == depth)
+            })
+        });
         Ok(())
     }
 
@@ -346,7 +356,7 @@ impl FBasePass {
             .prepare_shadow(&rhi.device, pass.shadows.extent)
             .map_err(|e| format!("Prepare hardware shadows: {e}"))?;
         let sections = self
-            .prepare_sections(rhi, pass)
+            .prepare_sections(rhi, pass, &textures.depth)
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
         let [x, y, z] = pass.origin;
         let [a, b, c] = pass.forward;
@@ -387,14 +397,15 @@ impl FBasePass {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         code: &Arc<rhi::FRHIMaterialShader>,
+        scene_depth: Option<&ID3D12Resource>,
         depth_only: bool,
     ) -> Result<FMaterialPipeline, String> {
         let key = std::sync::Arc::downgrade(code);
-        if let Some((_, pipeline)) = self
-            .permutations
-            .iter()
-            .find(|(owner, pipeline)| owner.ptr_eq(&key) && pipeline.depth_only == depth_only)
-        {
+        if let Some((_, pipeline)) = self.permutations.iter().find(|(owner, pipeline)| {
+            owner.ptr_eq(&key)
+                && pipeline.depth_only == depth_only
+                && pipeline.scene_depth.as_ref() == scene_depth
+        }) {
             return Ok(pipeline.clone());
         }
         let uniforms = FD3D12UniformBuffer::material(rhi, &code.uniforms)
@@ -408,7 +419,7 @@ impl FBasePass {
         layout[4].AlignedByteOffset = 16;
         let heap = self
             .materials
-            .table(rhi, &code.resources)
+            .table(rhi, &code.resources, scene_depth)
             .map_err(|e| format!("Prepare material textures: {e}"))?;
         let shared = self
             .dynamic_pipelines
@@ -428,6 +439,7 @@ impl FBasePass {
             });
         if let Some((root, state)) = shared {
             let pipeline = FMaterialPipeline {
+                scene_depth: scene_depth.cloned(),
                 uniforms,
                 heap,
                 root,
@@ -437,8 +449,8 @@ impl FBasePass {
             self.permutations.push((key, pipeline.clone()));
             return Ok(pipeline);
         }
-        let count =
-            u32::try_from(code.resources.len()).map_err(|e| format!("Texture count: {e}"))?;
+        let count = u32::try_from(code.resources.len() + usize::from(scene_depth.is_some()))
+            .map_err(|e| format!("Texture count: {e}"))?;
         let root = if count <= 1 {
             self.geometry_root.clone()
         } else {
@@ -499,6 +511,7 @@ impl FBasePass {
             });
         }
         let pipeline = FMaterialPipeline {
+            scene_depth: scene_depth.cloned(),
             uniforms,
             heap,
             root,
@@ -514,6 +527,7 @@ impl FBasePass {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         pass: &FRHIBasePass,
+        depth: &ID3D12Resource,
     ) -> Result<Vec<FSection>, String> {
         let mut sections = Vec::with_capacity(pass.sections.len());
         let mut sparse = matches!(pass.channel, EGBufferChannel::Deferred);
@@ -587,7 +601,7 @@ impl FBasePass {
                     return Err("Material permutation requested on another attachment".into());
                 }
                 Some(
-                    self.material_pipeline(rhi, code, false)
+                    self.material_pipeline(rhi, code, (expected == 4).then_some(depth), false)
                         .map_err(|e| format!("Section {}: {e}", section.first))?,
                 )
             } else {
@@ -601,7 +615,7 @@ impl FBasePass {
                     ));
                 }
                 Some(
-                    self.material_pipeline(rhi, code, false)
+                    self.material_pipeline(rhi, code, None, false)
                         .map_err(|e| format!("Selection section {}: {e}", section.first))?,
                 )
             } else {
@@ -618,7 +632,7 @@ impl FBasePass {
                     ));
                 }
                 Some(
-                    self.material_pipeline(rhi, code, true)
+                    self.material_pipeline(rhi, code, None, true)
                         .map_err(|e| format!("Shadow section {}: {e}", section.first))?,
                 )
             } else {
@@ -817,6 +831,7 @@ impl FBasePass {
             Self::draw_material(list, view, section, pso, &shared.srv);
         }
         view.textures.bind_selection(list);
+        view.textures.finish_translucency(list);
         for (index, section) in view.sections.iter().enumerate() {
             if let Some(pso) = &section.selection {
                 view.bind_section(list, index);

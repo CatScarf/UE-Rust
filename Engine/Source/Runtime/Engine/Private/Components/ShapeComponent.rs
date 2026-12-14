@@ -175,6 +175,53 @@ impl FOverlapShape {
         })
     }
 
+    /// Treat a sphere as a capsule with a zero-length axis for exact pawn contacts.
+    pub(super) fn sphere(
+        bytes: &[u8],
+        map: &FPackage,
+        sphere: &USphereComponent,
+        world: FTransform,
+    ) -> Result<Option<Self>, String> {
+        let item =
+            ULevel::export(map, sphere.component).map_err(|e| format!("Sphere export: {e}"))?;
+        let fields =
+            FPropertyTag::read(bytes, map, item).map_err(|e| format!("Sphere tags: {e}"))?;
+        let events = |key: &str| {
+            fields
+                .iter()
+                .find(|t| t.name == key)
+                .map(|field| FScriptDelegate::multicast(map, field))
+                .transpose()
+                .map(Option::unwrap_or_default)
+        };
+        let begin = events("OnComponentBeginOverlap").map_err(|e| format!("Sphere begin: {e}"))?;
+        let end = events("OnComponentEndOverlap").map_err(|e| format!("Sphere end: {e}"))?;
+        if (begin.is_empty() && end.is_empty())
+            || fields
+                .iter()
+                .any(|t| t.name == "bGenerateOverlapEvents" && t.flags & 16 == 0)
+        {
+            return Ok(None);
+        }
+        let pose = FTransform {
+            translation: sphere.center,
+            ..FTransform::identity()
+        };
+        Ok(Some(Self {
+            actor: sphere.actor,
+            component: sphere.component,
+            pose,
+            capsule: true,
+            extent: [sphere.radius; 3],
+            local: pose.relative_to(world),
+            parent: 0,
+            dynamic: false,
+            overlaps_pawn: sphere.response("Pawn") == ECollisionResponse::Overlap,
+            begin,
+            end,
+        }))
+    }
+
     /// Project the upright pawn segment into the local frame of the trigger.
     pub fn overlaps_capsule(&self, center: FVector, radius: f64, half_height: f64) -> bool {
         if !self.overlaps_pawn {

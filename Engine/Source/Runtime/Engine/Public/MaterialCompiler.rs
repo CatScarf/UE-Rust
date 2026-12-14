@@ -178,7 +178,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=33|35|36) || f32::from(op) != row[0] {
+            if !matches!(op,0..=14|21..=36|43|48..=50) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -788,8 +788,8 @@ impl<'a> FMaterialCompiler<'a> {
     /// Count register operands separately from swizzles, texture IDs and literals.
     fn arity(op: f32) -> usize {
         match op as u8 {
-            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 => 1,
-            4..=7 | 28 | 33 | 45 => 2,
+            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 | 48 | 50 => 1,
+            4..=7 | 28 | 33 | 45 | 49 => 2,
             10 | 26 | 27 | 34 => 3,
             _ => 0,
         }
@@ -1513,7 +1513,7 @@ impl<'a> FMaterialCompiler<'a> {
                 };
                 self.push(op, [0.; 3])
             }
-            "SphereMask" if self.spatial || self.sprite_uv => {
+            "SphereMask" => {
                 let a = input(self, "A").map_err(|e| format!("Sphere center: {e}"))?;
                 let b = input(self, "B").map_err(|e| format!("Sphere position: {e}"))?;
                 let mut optional = |key: &str, constant: &str, default: f32, factor: f32| {
@@ -1534,7 +1534,7 @@ impl<'a> FMaterialCompiler<'a> {
                     .push(5, [a as f32, b as f32, 0.])
                     .map_err(|e| format!("Sphere offset: {e}"))?;
                 self.push(
-                    if self.sprite_uv { 34 } else { 20 },
+                    if self.spatial { 20 } else { 34 },
                     [difference as f32, radius as f32, hardness as f32],
                 )
             }
@@ -1624,6 +1624,27 @@ impl<'a> FMaterialCompiler<'a> {
                 let y = scalar("CenterY", 0.5).map_err(|e| format!("Rotation center Y: {e}"))?;
                 self.rotate_uv(uv, [x, y], angle)
                     .map_err(|e| format!("Rotate texture: {e}"))
+            }
+            "SquareRoot" => {
+                let value = input(self, "Input").map_err(|e| format!("Square root input: {e}"))?;
+                self.push(50, [value as f32, 0., 0.])
+            }
+            "DepthFade" if !self.sprite_pixel && !self.spatial => {
+                let mut operand = |key: &str, field: &str, default: f32| {
+                    if connected(key).map_err(|e| format!("Depth fade connection {key}: {e}"))? {
+                        input(self, key).map_err(|e| format!("Depth fade {key}: {e}"))
+                    } else {
+                        let value = scalar(field, default)
+                            .map_err(|e| format!("Depth fade {field}: {e}"))?;
+                        self.push(0, [value; 3])
+                            .map_err(|e| format!("Depth fade constant {field}: {e}"))
+                    }
+                };
+                let alpha = operand("InOpacity", "OpacityDefault", 1.)
+                    .map_err(|e| format!("Fade opacity: {e}"))?;
+                let distance = operand("FadeDistance", "FadeDistanceDefault", 100.)
+                    .map_err(|e| format!("Fade range: {e}"))?;
+                self.push(49, [alpha as f32, distance as f32, 0.])
             }
             "PixelDepth" => self.push(13, [0.; 3]),
             "WorldPosition" => self.push(1, [0.; 3]),
@@ -1825,16 +1846,18 @@ impl<'a> FMaterialCompiler<'a> {
                     self.push(46, [0.; 3])
                 }
             }
-            "ReflectionVectorWS" if self.sprite_pixel => {
+            "ReflectionVectorWS" if !self.spatial => {
                 let normal = if connected("CustomWorldNormal")
                     .map_err(|e| format!("Reflection normal link: {e}"))?
                 {
                     input(self, "CustomWorldNormal").map_err(|e| format!("Custom normal: {e}"))?
-                } else if let Some(index) = self.program.normal_output {
+                } else if self.sprite_pixel
+                    && let Some(index) = self.program.normal_output
+                {
                     self.push(42, [index as f32, 0., 0.])
                         .map_err(|e| format!("Shading normal: {e}"))?
                 } else {
-                    self.push(46, [0.; 3])
+                    self.push(if self.sprite_pixel { 46 } else { 2 }, [0.; 3])
                         .map_err(|e| format!("Face normal: {e}"))?
                 };
                 self.push(43, [normal as f32, 0., 0.])
@@ -1872,6 +1895,9 @@ impl<'a> FMaterialCompiler<'a> {
                     .map_err(|e| format!("Vector target: {e}"))?;
                 let vector = input(self, "Input").map_err(|e| format!("Transform input: {e}"))?;
                 match (source.as_str(), target.as_str()) {
+                    ("TRANSFORMSOURCE_World", "TRANSFORM_Tangent") => {
+                        self.push(48, [vector as f32, 0., 0.])
+                    }
                     ("TRANSFORMSOURCE_View", "TRANSFORM_World") => {
                         self.push(35, [vector as f32, 0., 0.])
                     }

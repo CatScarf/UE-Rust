@@ -69,6 +69,22 @@ impl UKismetMathLibrary {
                     *v
                 }));
             }
+            ("LessEqual_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
+                return Some(Value::Bool(a <= b));
+            }
+            ("SelectFloat", [Value::Float(a), Value::Float(b), Value::Bool(pick)]) => {
+                return Some(Value::Float(if *pick { *a } else { *b }));
+            }
+            ("ClampAngle", [Value::Float(angle), Value::Float(min), Value::Float(max)]) => {
+                let wrap = |x: f32| {
+                    let v = x.rem_euclid(360.);
+                    if v > 180. { v - 360. } else { v }
+                };
+                let range = (*max - *min).rem_euclid(360.) * 0.5;
+                let middle = min + range;
+                let delta = wrap(angle - middle);
+                return Some(Value::Float(wrap(middle + delta.clamp(-range, range))));
+            }
             ("Greater_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
                 return Some(Value::Bool(a > b));
             }
@@ -223,6 +239,11 @@ impl UKismetMathLibrary {
                 *x = Value::Double(v[0]);
                 *y = Value::Double(v[1]);
             }
+            ("BreakRot", [Value::Rotator(v), pitch, yaw, roll]) => {
+                *pitch = Value::Float(v[0] as f32);
+                *yaw = Value::Float(v[1] as f32);
+                *roll = Value::Float(v[2] as f32);
+            }
             ("BreakRotator", [Value::Rotator(v), roll, pitch, yaw]) => {
                 *roll = Value::Float(v[2] as f32);
                 *pitch = Value::Float(v[0] as f32);
@@ -365,6 +386,7 @@ impl UKismetMathLibrary {
             ("VLerp", [Vector(a), Vector(b), Double(alpha)]) => {
                 Vector(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * alpha))
             }
+            ("MakeVector", [Float(x), Float(y), Float(z)]) => Vector([*x, *y, *z].map(f64::from)),
             ("MakeVector", [Double(x), Double(y), Double(z)]) => Vector([*x, *y, *z]),
             ("MakeVector2D", [Double(x), Double(y)]) => Vector2([*x, *y]),
             ("Conv_VectorToVector2D", [Vector([x, y, _])]) => Vector2([*x, *y]),

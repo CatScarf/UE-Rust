@@ -454,6 +454,67 @@ impl FTimeline {
         Ok(timeline)
     }
 
+    /// Seek a timeline immediately, including paused tracks and legacy two-argument calls.
+    pub(crate) fn seek(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        fields: &mut BTreeMap<String, Value>,
+        calls: &mut Vec<(FScriptDelegate, Vec<Value>)>,
+    ) -> Result<(), String> {
+        let (position, events, update) = match (name, args) {
+            ("SetPlaybackPosition", [Value::Float(position), Value::Bool(events)]) => {
+                (*position, *events, true)
+            }
+            (
+                "SetPlaybackPosition",
+                [
+                    Value::Float(position),
+                    Value::Bool(events),
+                    Value::Bool(update),
+                ],
+            ) => (*position, *events, *update),
+            ("SetNewTime", [Value::Float(position)]) => {
+                (position.clamp(0., self.length), false, true)
+            }
+            _ => return Err(format!("Invalid timeline seek {name} {args:?}")),
+        };
+        if !position.is_finite() {
+            return Err("Invalid playback position".into());
+        }
+        let old = self.position;
+        self.sample(position, fields, calls);
+        if events {
+            self.events_between(old, position, calls)
+        }
+        if update && let Some(binding) = &self.update {
+            calls.push((binding.clone(), Vec::new()))
+        }
+        Ok(())
+    }
+
+    /// Sample the interpolated tracks before any event consumers inspect their fields.
+    fn sample(
+        &mut self,
+        next: f32,
+        fields: &mut BTreeMap<String, Value>,
+        calls: &mut Vec<(FScriptDelegate, Vec<Value>)>,
+    ) {
+        self.position = next;
+        for track in &self.tracks {
+            let sample = track.curve.sample(next);
+            if let Some(binding) = &track.delegate {
+                calls.push((binding.clone(), vec![sample.clone()]))
+            }
+            if let Some(property) = &track.property {
+                fields.insert(property.clone(), sample);
+            }
+        }
+        if let Some(property) = &self.direction {
+            fields.insert(property.clone(), Value::Int(i32::from(self.reverse)));
+        }
+    }
+
     /// Dispatch UTimelineComponent playback and query functions.
     pub fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         match (name, args) {
@@ -525,19 +586,7 @@ impl FTimeline {
             next = next.clamp(0., self.length);
             self.playing = self.looping;
         }
-        self.position = next;
-        for track in &self.tracks {
-            let sample = track.curve.sample(next);
-            if let Some(binding) = &track.delegate {
-                calls.push((binding.clone(), vec![sample.clone()]))
-            }
-            if let Some(property) = &track.property {
-                fields.insert(property.clone(), sample);
-            }
-        }
-        if let Some(property) = &self.direction {
-            fields.insert(property.clone(), Value::Int(i32::from(self.reverse)));
-        }
+        self.sample(next, fields, calls);
         self.events_between(from, next, calls);
         if let Some(binding) = &self.update {
             calls.push((binding.clone(), Vec::new()))

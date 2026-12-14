@@ -103,6 +103,7 @@ struct EditorWindow<'w> {
     captured: bool,
     console_key: bool,
     scroll_grab: Option<(Panel, i32)>,
+    log_grab: Option<(bool, i32)>,
     text_grab: Option<Action>,
     eye_grab: Option<bool>,
     presented_frames: u64,
@@ -268,6 +269,7 @@ impl<'w> EditorWindow<'w> {
             captured: false,
             console_key: false,
             scroll_grab: None,
+            log_grab: None,
             text_grab: None,
             eye_grab: None,
             presented_frames: 0,
@@ -495,6 +497,7 @@ impl<'w> EditorWindow<'w> {
             self.axis = None;
             self.slider = None;
             self.scroll_grab = None;
+            self.log_grab = None;
             self.text_grab = None;
             self.eye_grab = None;
             self.dragging = false;
@@ -682,6 +685,7 @@ impl<'w> EditorWindow<'w> {
                                 | Action::ScreenPercentage
                                 | Action::Axis(_)
                                 | Action::Scrub(..)
+                                | Action::Log(level_editor::ELogAction::Track(_))
                                 | Action::ScrollBar(_)
                                 | Action::SpeedSlider
                         )
@@ -740,6 +744,12 @@ impl<'w> EditorWindow<'w> {
                     Some(Action::Orbit) => {
                         self.anchor = Some(self.pointer);
                         self.dragging = false;
+                    }
+                    Some(Action::Log(level_editor::ELogAction::Track(horizontal))) => {
+                        self.log_grab = self
+                            .editor
+                            .drag_log(&self.canvas, self.pointer, horizontal, None)
+                            .map(|grab| (horizontal, grab));
                     }
                     Some(Action::ScrollBar(panel)) => {
                         self.scroll_grab =
@@ -830,6 +840,7 @@ impl<'w> EditorWindow<'w> {
                 self.axis = None;
                 self.slider = None;
                 self.scroll_grab = None;
+                self.log_grab = None;
                 self.text_grab = None;
                 self.eye_grab = None;
                 self.dragging = false;
@@ -862,7 +873,10 @@ impl<'w> EditorWindow<'w> {
                 }
                 let dx = x - self.pointer.x;
                 let dy = y - self.pointer.y;
-                if let Some(grab) = self.scroll_grab {
+                if let Some((horizontal, grab)) = self.log_grab {
+                    self.editor
+                        .drag_log(&self.canvas, Point { x, y }, horizontal, Some(grab));
+                } else if let Some(grab) = self.scroll_grab {
                     self.editor.drag_panel_scroll(&self.canvas, y, grab);
                 } else if let Some(width) = self.slider {
                     self.editor.slide_speed(width, dx);
@@ -1077,6 +1091,7 @@ impl<'w> EditorWindow<'w> {
                 self.axis = None;
                 self.slider = None;
                 self.scroll_grab = None;
+                self.log_grab = None;
                 self.text_grab = None;
                 self.eye_grab = None;
             }

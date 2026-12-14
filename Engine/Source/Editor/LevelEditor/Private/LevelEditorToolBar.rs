@@ -65,6 +65,39 @@ impl SLevelEditor {
     /// Resolve the legend from the control actually painted, including disabled and split buttons.
     pub(super) fn paint_icon_tip(&self, ui: &mut Canvas, tip: slate::SToolTip<Action>) {
         use content_browser::{BrowserAction as Cmd, BrowserMenu as Menu};
+        if let Some(Action::Log(command)) = tip.owner {
+            use status_bar::{ELogAction as Log, ELogMenu as Menu};
+            let (key, title, info) = match command {
+                Log::Menu(Menu::Filters) => (
+                    "Filters",
+                    "Filters",
+                    "Filter log messages by severity and category.",
+                ),
+                Log::Menu(Menu::Settings) => (
+                    "SettingsButton",
+                    "Settings",
+                    "Configure timestamps, go to the end or clear the log.",
+                ),
+                Log::Menu(Menu::History) => (
+                    "ConsoleCommandExecutorDisplayName",
+                    "Cmd",
+                    "Recall a recent console command.",
+                ),
+                Log::Dock => (
+                    "DockInLayout",
+                    "Dock in Layout",
+                    "Dock the output log in the current layout.",
+                ),
+                Log::Search => (
+                    "SearchLogHint",
+                    "Search Log",
+                    "Match text or exclude a term with a leading minus sign.",
+                ),
+                _ => return,
+            };
+            tip.paint(ui, FText::by_key("SOutputLog", key, title), info);
+            return;
+        }
         if let Some(Action::Detail(command)) = tip.owner {
             use property_editor::{EDetailAction as D, EDetailMenu as M};
             let (title, help) = match command {
@@ -2793,12 +2826,11 @@ impl SLevelEditor {
                 Action::OutputLog,
                 Action::Console,
                 Action::ClearCommand,
-                Action::ClearLog,
                 Action::PlatformInfo,
                 Action::ResizeDrawer,
             ],
-            message,
-            summary,
+            Self::log_commands(),
+            (message, summary),
             self.project.as_ref().map(|_| self.unsaved_packages()),
             self.layout.maximized,
         );

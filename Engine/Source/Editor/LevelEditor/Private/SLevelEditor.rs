@@ -31,7 +31,7 @@ use ue_engine::{UWorld, mesh::EMeshView};
 use viewport::Camera;
 pub use viewport::ELevelViewportType;
 
-pub use status_bar::FOutputDevice;
+pub use status_bar::{ELogAction, ELogMenu, ELogStyle, FOutputDevice};
 pub type Canvas = SCanvas<Action>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,6 +74,8 @@ pub enum Action {
     HideSelected,
     ShowSelected,
     OutputLog,
+    Log(ELogAction),
+    LogConsole,
     Console,
     ClearCommand,
     CompleteCommand(&'static str),
@@ -1041,6 +1043,7 @@ impl SLevelEditor {
     /// Cancel any pending reveal when the user explicitly scrolls a tree.
     fn set_panel_offset(&mut self, panel: Panel, offset: i32) {
         match panel {
+            Panel::OutputLog => {}
             Panel::Details => self.detail_offset = offset,
             Panel::Outliner => {
                 self.scroll = scene_outliner::FOutlinerScroll {
@@ -1330,6 +1333,8 @@ impl SLevelEditor {
         self.set_content_drawer(false);
         if self.status_bar.log.open {
             self.status_bar.log.open = false;
+            self.status_bar.log.search.commit();
+            self.status_bar.log.menu = None;
             self.status_bar.log.input.commit();
             self.status_bar.log.dismiss();
             self.status_bar.log_drawer.end_resize(false);
@@ -1521,6 +1526,10 @@ impl SLevelEditor {
         if self.numeric.input.insert(ch) {
             return;
         }
+        if self.status_bar.log.search.insert(ch) {
+            self.status_bar.log.filter_changed();
+            return;
+        }
         if self.status_bar.log.input.insert(ch) {
             self.suggest_commands();
             return;
@@ -1548,6 +1557,7 @@ impl SLevelEditor {
             &mut self.name_edit.input,
             &mut self.numeric.input,
             &mut self.status_bar.log.input,
+            &mut self.status_bar.log.search,
             &mut self.actor_search.input,
             &mut self.detail_search,
             &mut self.browser.config.input,
@@ -1604,7 +1614,11 @@ impl SLevelEditor {
 
     /// Rebuild the matching field's results after a local edit.
     fn edit_text(&mut self, edit: impl FnOnce(&mut slate::SSearchBox) -> bool) -> bool {
-        if self.status_bar.log.input.focused {
+        if self.status_bar.log.search.focused {
+            if edit(&mut self.status_bar.log.search) {
+                self.status_bar.log.filter_changed();
+            }
+        } else if self.status_bar.log.input.focused {
             if edit(&mut self.status_bar.log.input) {
                 self.suggest_commands();
             }
@@ -1644,6 +1658,7 @@ impl SLevelEditor {
             || self.numeric.input.focused
             || self.actor_search.input.focused
             || self.detail_search.focused
+            || self.status_bar.log.search.focused
             || self.browser.config.input.focused
             || self.browser.paths.search.focused
             || self.browser.search.focused
@@ -1661,6 +1676,18 @@ impl SLevelEditor {
 
     /// Consume editing keys before considering viewport shortcuts.
     pub fn search_key(&mut self, key: usize) -> bool {
+        if key == 27 && self.status_bar.log.menu.take().is_some() {
+            return true;
+        }
+        if self.status_bar.log.search.focused {
+            if self.status_bar.log.search.key(key) {
+                self.status_bar.log.filter_changed();
+            }
+            if key == 13 || key == 27 {
+                self.status_bar.log.search.commit();
+            }
+            return true;
+        }
         if key == 27 && self.details_config.menu.take().is_some() {
             return true;
         }
@@ -1769,6 +1796,7 @@ impl SLevelEditor {
             self.actor_search.commit();
         }
         self.actor_search.input.commit();
+        self.status_bar.log.search.commit();
         self.status_bar.log.input.commit();
         self.status_bar.log.dismiss();
     }
@@ -2022,7 +2050,8 @@ impl SLevelEditor {
     /// Keep an edit transaction alive when clicking the same field again.
     pub fn editing(&self, action: Action) -> bool {
         match action {
-            Action::Console => self.status_bar.log.input.focused,
+            Action::Log(ELogAction::Search) => self.status_bar.log.search.focused,
+            Action::LogConsole | Action::Console => self.status_bar.log.input.focused,
             Action::Browser(BrowserAction::Edit) => self.browser.config.input.focused,
             Action::Search => self.browser.search.focused,
             Action::Path(content_browser::PathAction::Search) => self.browser.paths.search.focused,
@@ -2048,7 +2077,8 @@ impl SLevelEditor {
             Action::ActorName | Action::OutlinerName if self.editing(action) => {
                 &mut self.name_edit.input
             }
-            Action::Console => &mut self.status_bar.log.input,
+            Action::Log(ELogAction::Search) => &mut self.status_bar.log.search,
+            Action::LogConsole | Action::Console => &mut self.status_bar.log.input,
             Action::Browser(BrowserAction::Edit) => &mut self.browser.config.input,
             Action::Search => &mut self.browser.search,
             Action::Path(content_browser::PathAction::Search) => &mut self.browser.paths.search,
@@ -2129,6 +2159,9 @@ impl SLevelEditor {
         ) {
             self.set_content_drawer(false);
         }
+        if !matches!(action, Action::Log(_)) {
+            self.status_bar.log.menu = None;
+        }
         if !matches!(action, Action::Detail(_)) {
             self.details_config.menu = None;
         }
@@ -2161,7 +2194,16 @@ impl SLevelEditor {
         }
         let row = self.selected;
         match action {
+            Action::Log(ELogAction::Dock) => {
+                self.status_bar.log.menu = None;
+                self.status_bar.log.open = false;
+                self.layout.tabs.show(Panel::OutputLog, true);
+                self.layout_dirty = true;
+                self.status_bar.log.input.focused = true;
+            }
+            Action::Log(cmd) => self.status_bar.log.execute(cmd),
             Action::OutputLog => {
+                self.status_bar.log.docked = self.layout.tabs.visible(Panel::OutputLog);
                 self.status_bar.log.open = !self.status_bar.log.open;
                 self.status_bar.log.input.focused = self.status_bar.log.open;
             }
@@ -2170,7 +2212,10 @@ impl SLevelEditor {
                 self.status_bar.log.input.focused = true;
             }
             Action::ClearLog => self.status_bar.log.clear(),
-            Action::Console | Action::ClearCommand => {
+            Action::Console | Action::LogConsole | Action::ClearCommand => {
+                if action == Action::Console && self.status_bar.log.open {
+                    self.dismiss_drawers();
+                }
                 if action == Action::ClearCommand {
                     self.status_bar.log.input.clear();
                 }
@@ -3754,6 +3799,13 @@ impl SLevelEditor {
                     ),
                     Action::Toggle,
                 ),
+                Some(Panel::OutputLog) => {
+                    if !self.status_bar.log.open {
+                        self.status_bar
+                            .log
+                            .paint(&mut ui, r, Self::log_commands(), false);
+                    }
+                }
                 Some(Panel::Content) => {
                     let state = if self.status_bar.content_open {
                         self.other_browser.as_ref().unwrap_or(&self.browser)
@@ -3786,7 +3838,10 @@ impl SLevelEditor {
             self.paint_browser(&mut ui, content, &self.browser, true);
         }
         self.status(&mut ui);
-        if let Some(field) = ui.anchor(Action::Console) {
+        if let Some(field) = ui
+            .anchor(Action::LogConsole)
+            .or_else(|| ui.anchor(Action::Console))
+        {
             self.status_bar.log.paint_suggestions(
                 &mut ui,
                 field,
@@ -3880,6 +3935,49 @@ impl SLevelEditor {
         )
     }
 
+    /// Share command bindings between the dock tab and temporary drawer.
+    fn log_commands() -> status_bar::FLogCommands<Action> {
+        status_bar::FLogCommands {
+            command: Action::Log,
+            clear: Action::ClearLog,
+            console: Action::LogConsole,
+            clear_input: Action::ClearCommand,
+        }
+    }
+
+    /// Resolve scrollbar geometry from the active log presentation.
+    pub fn drag_log(
+        &mut self,
+        canvas: &Canvas,
+        p: Point,
+        horizontal: bool,
+        grab: Option<i32>,
+    ) -> Option<i32> {
+        let bounds = canvas.draw.bounds;
+        let r = if self.status_bar.log.open {
+            self.status_bar
+                .overlay(bounds, self.layout.maximized)?
+                .content
+        } else {
+            self.panel_content(bounds.width(), bounds.height(), Panel::OutputLog)?
+        };
+        let (bar, line) = self.status_bar.log.track(r, canvas.transform, horizontal);
+        if bar.range == 0 {
+            return None;
+        }
+        let anchor = grab.unwrap_or_else(|| {
+            if horizontal {
+                bar.grab_x(p)
+            } else {
+                bar.grab(p)
+            }
+        });
+        if grab.is_some() || !bar.thumb.contains(p) {
+            self.status_bar.log.drag(bar, line, p, horizontal, anchor);
+        }
+        Some(anchor)
+    }
+
     /// Consume wheel input over the active popup or output drawer before viewport navigation.
     pub fn scroll_log(&mut self, bounds: Rect, p: Point, rows: i32) -> bool {
         if self.menu == Some(5) {
@@ -3890,6 +3988,15 @@ impl SLevelEditor {
             return true;
         }
         if self.menu.is_some() {
+            return true;
+        }
+        if !self.status_bar.log.open
+            && !self.status_bar.content_open
+            && self
+                .panel_content(bounds.width(), bounds.height(), Panel::OutputLog)
+                .is_some_and(|r| r.contains(p))
+        {
+            self.status_bar.log.scroll(rows);
             return true;
         }
         let Some(overlay) = self.status_bar.overlay(bounds, self.layout.maximized) else {

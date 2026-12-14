@@ -30,6 +30,16 @@ impl<T: SDockTab, const N: usize> FTabManager<T, N> {
         }
     }
 
+    /// Register a tab spawner in a well without requiring an additional layout splitter.
+    pub fn register(&mut self, tab: T, slot: usize) {
+        if !self.stacks.iter().any(|s| s.contains(tab))
+            && let Some(stack) = self.stacks.get_mut(slot)
+        {
+            stack.insert(tab, stack.entries().len());
+            stack.show(tab, false);
+        }
+    }
+
     /// Move a tab between wells only after checking both endpoints.
     pub fn dock(&mut self, tab: T, slot: usize, index: usize) {
         if slot >= N {

@@ -124,29 +124,34 @@ impl<A: Copy> SDetailsView<'_, A> {
         ]
     }
 
-    /// Allocate one or more uniform lines from the minimum section label width.
-    fn section_grid(&self, r: Rect) -> (i32, i32) {
-        if self.root.is_none() || self.config.hide_sections {
-            return (1, 0);
-        }
-        let minimum = EPropertySection::ORDER
-            .iter()
-            .map(|section| {
-                self.transform
-                    .measure(section.label(), Font::SMALL)
-                    .map_or(20, |m| m.0)
-            })
-            .max()
-            .unwrap_or(20)
-            + 32;
-        let columns = ((r.width() - 2 * GAP) / (minimum + GAP)).clamp(1, 8);
-        (columns, (8 + columns - 1) / columns)
+    /// Wrap each section at its own desired width and preserve the inter-slot margin.
+    fn section_slots(&self, r: Rect) -> [Rect; 8] {
+        let left = r.min.x + 8;
+        let right = (r.max.x - 8).max(left);
+        let (mut x, mut y) = (left, 0);
+        EPropertySection::ORDER.map(|section| {
+            let width = (self
+                .transform
+                .measure(section.label(), Font::SMALL)
+                .map_or(20, |m| m.0)
+                + 2 * 16)
+                .min(right - left);
+            if x > left && x + width > right {
+                x = left;
+                y += HEIGHT + GAP;
+            }
+            let slot = Rect::new(x, y, x + width, y + HEIGHT);
+            x += width + GAP;
+            slot
+        })
     }
 
     /// Keep a usable property viewport in small dock wells.
     pub(super) fn section_height(&self, r: Rect) -> i32 {
-        let (_, rows) = self.section_grid(r);
-        let required = rows * (HEIGHT + GAP);
+        if self.root.is_none() || self.config.hide_sections {
+            return 0;
+        }
+        let required = self.section_slots(r)[7].max.y + 2 + 7 - GAP;
         if r.height()
             < self.actor_row(r).height()
                 + self.tree_height()
@@ -234,12 +239,13 @@ impl<A: Copy> SDetailsView<'_, A> {
         if self.section_height(r) == 0 {
             return;
         }
-        let (columns, _) = self.section_grid(r);
-        let width = (r.width() - 2 * GAP) / columns;
-        for (n, section) in EPropertySection::ORDER.into_iter().enumerate() {
-            let left = r.min.x + GAP + n as i32 % columns * width;
-            let top = search.max.y + 6 + n as i32 / columns * (HEIGHT + GAP);
-            let slot = Rect::new(left, top, left + width - GAP, top + HEIGHT);
+        for (mut slot, section) in self
+            .section_slots(r)
+            .into_iter()
+            .zip(EPropertySection::ORDER)
+        {
+            slot.min.y += search.max.y + GAP + 2;
+            slot.max.y += search.max.y + GAP + 2;
             ui.hit(slot, (self.detail)(Cmd::Section(section)));
             let color = if self.config.section == section {
                 Style::PRIMARY

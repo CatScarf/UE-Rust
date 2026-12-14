@@ -6,6 +6,7 @@ use slate_core::{Point, Rect};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Content,
+    OutputLog,
     Outliner,
     Details,
 }
@@ -14,6 +15,10 @@ impl SDockTab for Panel {
     /// Bind tab identifiers to their editor captions.
     fn label(self) -> (slate::Icon, &'static str) {
         match self {
+            Self::OutputLog => (
+                slate::Icon::OutputLog,
+                FText::by_key("StatusBar", "StatusBar_OutputLogButton", "Output Log"),
+            ),
             Self::Content => (
                 slate::Icon::ContentBrowser,
                 FText::localized("ContentBrowser", "ContentBrowserTabName", "Content Browser"),
@@ -403,7 +408,11 @@ impl Default for LevelLayout {
         Self {
             viewport_open: true,
             hide_viewport_tabs: true,
-            tabs: FTabManager::new([Panel::Content, Panel::Outliner, Panel::Details]),
+            tabs: {
+                let mut tabs = FTabManager::new([Panel::Content, Panel::Outliner, Panel::Details]);
+                tabs.register(Panel::OutputLog, 0);
+                tabs
+            },
             ratios: [None; 3],
             project: false,
             maximized: false,
@@ -921,11 +930,17 @@ impl LevelLayout {
     const VIEWPORT: &'static [usize] = &[0, 0, 2];
     const VIEWPORT_ID: &'static str = "LevelEditorViewport";
     const NAME: &'static str = "LevelEditor_Layout_v1.8";
-    const PANELS: [Panel; 3] = [Panel::Content, Panel::Outliner, Panel::Details];
-    const IDS: [&'static str; 3] = [
+    const PANELS: [Panel; 4] = [
+        Panel::Content,
+        Panel::Outliner,
+        Panel::Details,
+        Panel::OutputLog,
+    ];
+    const IDS: [&'static str; 4] = [
         "ContentBrowserTab1",
         "LevelEditorSceneOutliner",
         "LevelEditorSelectionDetails",
+        "OutputLog",
     ];
     const WELLS: [&'static [usize]; 3] = [&[0, 1], &[2, 0], &[2, 1]];
     const SPLITS: [(&'static [usize], [usize; 2]); 3] =
@@ -956,7 +971,7 @@ impl LevelLayout {
                     .map_err(|e| format!("Restore splitter {i}: {e}"))?,
             );
         }
-        let mut seen = [false; 3];
+        let mut seen = [false; 4];
         for (well, path) in Self::WELLS.into_iter().enumerate() {
             let entries = tree
                 .tabs(path, &Self::IDS)
@@ -980,7 +995,7 @@ impl LevelLayout {
                 layout.tabs.show(tab, true);
             }
         }
-        if seen.contains(&false) {
+        if seen[..3].contains(&false) {
             return Err("Missing a supported level editor panel".into());
         }
         for (stack, path) in layout.tabs.stacks.iter_mut().zip(Self::WELLS) {
@@ -1009,11 +1024,26 @@ impl LevelLayout {
         )
         .map_err(|e| format!("Save viewport tab: {e}"))?;
         let mut order = Vec::new();
+        let mut include_log = self.tabs.visible(Panel::OutputLog);
+        for path in Self::WELLS {
+            include_log |= !tree
+                .tabs(path, &["OutputLog"])
+                .map_err(|e| format!("Inspect log placement: {e}"))?
+                .is_empty();
+        }
+        let ids = if include_log {
+            &Self::IDS[..]
+        } else {
+            &Self::IDS[..3]
+        };
         for (stack, path) in self.tabs.stacks.iter().zip(Self::WELLS) {
             tree.set_hide_tab_well(path, stack.hidden())
                 .map_err(|e| format!("Persist panel header {path:?}: {e}"))?;
             let mut entries = Vec::new();
             for &(tab, open) in stack.entries() {
+                if tab == Panel::OutputLog && !include_log {
+                    continue;
+                }
                 let index = Self::PANELS
                     .iter()
                     .position(|p| *p == tab)
@@ -1022,7 +1052,7 @@ impl LevelLayout {
             }
             order.push(entries);
         }
-        tree.update_tabs(&Self::WELLS, &Self::IDS, &order)
+        tree.update_tabs(&Self::WELLS, ids, &order)
             .map_err(|e| format!("Persist docking state: {e}"))
     }
 

@@ -6,8 +6,50 @@ mod viewport;
 use level_editor::{Action, SLevelEditor};
 use ue_core::FIntPoint;
 
+/// Filter live messages and move the same console into a docked well.
+fn output_log() -> Result<(), String> {
+    use level_editor::{ELogAction as Cmd, ELogMenu as Menu, ELogStyle as Style, Panel};
+    let mut e = SLevelEditor::new("Headless".into());
+    e.execute(Action::OutputLog);
+    for i in 0..40 {
+        e.append_log(&format!("LogMesh: Warning: Mesh {i}"));
+    }
+    e.append_log(&format!("LogMesh: Warning: {}", "Mesh ".repeat(100)));
+    e.append_log("Cmd: stat unit");
+    assert!(
+        e.paint(1920, 1080, FIntPoint::default())
+            .anchor(Action::Log(Cmd::Track(true)))
+            .is_some()
+    );
+    let paint = |editor: &SLevelEditor| editor.paint(1920, 1080, FIntPoint::default());
+    let click = |editor: &mut SLevelEditor, cmd| {
+        let frame = paint(editor);
+        let slot = frame
+            .anchor(Action::Log(cmd))
+            .ok_or_else(|| format!("Missing log control {cmd:?}"))?;
+        editor.execute(frame.at(slot.min).ok_or("No log hit")?);
+        Ok::<(), String>(())
+    };
+    let track = Action::Log(Cmd::Track(false));
+    assert!(paint(&e).anchor(track).is_some());
+    click(&mut e, Cmd::Search).map_err(|e| format!("Search log: {e}"))?;
+    for c in "unit".chars() {
+        e.character(c);
+    }
+    assert!(paint(&e).anchor(track).is_none());
+    click(&mut e, Cmd::ClearSearch).map_err(|e| format!("Clear query: {e}"))?;
+    click(&mut e, Cmd::Menu(Menu::Filters)).map_err(|e| format!("Filter menu: {e}"))?;
+    click(&mut e, Cmd::Severity(Style::Warning)).map_err(|e| format!("Hide warnings: {e}"))?;
+    assert!(paint(&e).anchor(track).is_none());
+    click(&mut e, Cmd::Dock).map_err(|e| format!("Dock log: {e}"))?;
+    assert!(e.panel_content(1920, 1080, Panel::OutputLog).is_some());
+    assert!(paint(&e).anchor(Action::LogConsole).is_some());
+    Ok(())
+}
+
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
+    output_log().map_err(|e| format!("Output log drawer: {e}"))?;
     console().map_err(|e| format!("Status bar console failed: {e}"))?;
     reflection().map_err(|e| format!("Reflection failed: {e}"))?;
     let mut editor = SLevelEditor::new("Headless".into());

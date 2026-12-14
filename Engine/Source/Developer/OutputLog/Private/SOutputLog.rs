@@ -1,6 +1,12 @@
-use slate_core::FText;
+#[path = "OutputLogStyle.rs"]
+mod style;
+#[path = "SOutputLogView.rs"]
+mod view;
 use slate_core::Rect;
 use std::{collections::VecDeque, io, sync::mpsc};
+pub use style::ELogStyle;
+use style::{FOutputLogFilter, FOutputLogMessage};
+pub use view::{ELogAction, ELogMenu, FLogCommands};
 
 #[derive(Clone)]
 pub struct FOutputDevice(mpsc::SyncSender<String>);
@@ -31,7 +37,14 @@ impl io::Write for FOutputDevice {
 
 #[derive(Default)]
 pub struct SOutputLog {
-    lines: VecDeque<String>,
+    lines: VecDeque<FOutputLogMessage>,
+    filter: FOutputLogFilter,
+    pub search: slate::SSearchBox,
+    pub menu: Option<ELogMenu>,
+    pub timestamps: bool,
+    pub horizontal: i32,
+    pub menu_start: usize,
+    pub docked: bool,
     pub open: bool,
     pub input: slate::SSearchBox,
     suggestions: Vec<&'static str>,
@@ -49,8 +62,10 @@ impl SOutputLog {
             if self.lines.len() == 1024 {
                 self.lines.pop_front();
             }
-            self.lines.push_back(line.to_string());
-            if self.offset != 0 {
+            let msg = FOutputLogMessage::parse(line);
+            let is_visible = self.filter.allows(&msg);
+            self.lines.push_back(msg);
+            if is_visible && self.offset != 0 {
                 self.offset = (self.offset + 1).min(self.lines.len() - 1);
             }
         }
@@ -59,15 +74,28 @@ impl SOutputLog {
     /// Clear displayed messages independently of command history.
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.horizontal = 0;
         self.offset = 0;
     }
 
     /// Scroll through recent messages, keeping the newest visible at zero.
     pub fn scroll(&mut self, rows: i32) {
+        if let Some(menu) = self.menu {
+            let len = match menu {
+                ELogMenu::Categories => self.categories().len(),
+                ELogMenu::History => self.history.len(),
+                _ => return,
+            };
+            self.menu_start = self
+                .menu_start
+                .saturating_add_signed(rows as isize)
+                .min(len.saturating_sub(1));
+            return;
+        }
         self.offset = self
             .offset
-            .saturating_add_signed(rows as isize)
-            .min(self.lines.len().saturating_sub(1));
+            .saturating_add_signed(-(rows as isize))
+            .min(self.visible_count().saturating_sub(1));
     }
 
     /// Recall previous commands and restore any unfinished input on Down.
@@ -218,69 +246,86 @@ impl SOutputLog {
         None
     }
 
-    /// Paint clipped, timestamped output with the newest line at the bottom.
-    pub fn paint<A: Copy>(
-        &self,
-        ui: &mut slate::SCanvas<A>,
-        r: Rect,
-        toggle: A,
-        clear: A,
-        focus: A,
-    ) {
-        let saved = ui.draw.clip;
-        ui.draw.set_clip(r);
-        ui.hit(r, focus);
-        ui.draw.rounded(r, slate::RECESSED, 5);
-        let (x, y, right) = (r.min.x, r.min.y, r.max.x);
-        ui.draw
-            .rounded(Rect::new(x, y, right, y + 28), slate::PANEL, 5);
-        ui.draw.text(
-            x + 13,
-            y + 19,
-            FText::localized("StatusBar", "StatusBar_OutputLogButton", "Output Log"),
-            14,
-            slate::FG,
-        );
-        ui.button(
-            Rect::new(right - 110, y, right - 35, y + 28),
-            FText::localized("OutputLog", "ClearLogLabel", "Clear Log"),
-            clear,
-            false,
-        );
-        ui.button(Rect::new(right - 32, y, right, y + 28), "×", toggle, false);
-        let count = ((r.height() - 34) / 18).max(0) as usize;
-        let end = self
-            .lines
-            .len()
-            .saturating_sub(self.offset.min(self.lines.len().saturating_sub(count)));
-        for (i, line) in self.lines.range(end.saturating_sub(count)..end).enumerate() {
-            let color = if line.contains("ERROR") {
-                0xff7070
-            } else if line.contains("WARN") {
-                0xf4bd60
-            } else if line.contains("Cmd:") {
-                0x8ce0d5
-            } else {
-                slate::FG
-            };
-            let top = y + 31 + i as i32 * 18;
-            if i % 2 == 0 {
-                ui.draw
-                    .fill(Rect::new(x, top, right, top + 18), slate::HEADER);
+    /// Count rows after applying the same predicate used by layout.
+    pub fn visible_count(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|msg| self.filter.allows(msg))
+            .count()
+    }
+
+    /// Restart tail following when the user changes the filter.
+    pub fn filter_changed(&mut self) {
+        self.filter.search(self.search.text());
+        self.offset = 0;
+        self.horizontal = 0;
+    }
+
+    /// Keep category choices available even when their last message has rolled off.
+    fn categories(&self) -> Vec<&str> {
+        self.lines
+            .iter()
+            .map(|m| m.category.as_str())
+            .filter(|name| !name.is_empty())
+            .chain(self.filter.excluded.iter().map(String::as_str))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Dispatch local menu actions while leaving tab ownership with LevelEditor.
+    pub fn execute(&mut self, cmd: ELogAction) {
+        use ELogAction as Action;
+        let previous = self.menu.take();
+        match cmd {
+            Action::Menu(menu) => {
+                self.menu_start = 0;
+                if previous != Some(menu) {
+                    self.menu = Some(menu);
+                }
             }
-            let limit = r.width().max(1) as usize / 5;
-            ui.draw.text(
-                x + 11,
-                top + 14,
-                line.chars().take(limit).collect::<String>(),
-                13,
-                color,
-            );
+            Action::Severity(style) => {
+                self.menu = previous;
+                if self.filter.hidden.contains(&style) {
+                    self.filter.hidden.retain(|s| *s != style)
+                } else {
+                    self.filter.hidden.push(style);
+                }
+                self.filter_changed();
+            }
+            Action::Category(index) => {
+                self.menu = previous;
+                if let Some(name) = self.categories().get(index).map(|s| s.to_string()) {
+                    if !self.filter.excluded.remove(&name) {
+                        self.filter.excluded.insert(name);
+                    }
+                    self.filter_changed();
+                }
+            }
+            Action::ShowAll => {
+                self.filter = Default::default();
+                self.search.clear();
+                self.filter_changed();
+            }
+            Action::Timestamps => {
+                self.timestamps = !self.timestamps;
+                self.horizontal = 0;
+            }
+            Action::Search => self.search.focused = true,
+            Action::ClearSearch => {
+                self.search.clear();
+                self.filter_changed();
+                self.search.focused = true;
+            }
+            Action::Bottom => self.offset = 0,
+            Action::History(index) => {
+                if let Some(cmd) = self.history.iter().rev().nth(index) {
+                    self.input.set_text(cmd);
+                    self.input.focused = true;
+                    self.position = None;
+                }
+            }
+            Action::Dismiss | Action::Dock | Action::Track(_) => {}
         }
-        if self.lines.is_empty() {
-            ui.draw
-                .text(x + 10, y + 52, "No messages", 13, slate::MUTED);
-        }
-        ui.draw.set_clip(saved);
     }
 }

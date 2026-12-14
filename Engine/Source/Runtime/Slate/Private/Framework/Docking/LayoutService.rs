@@ -194,6 +194,16 @@ impl FLayoutSaveRestore {
                 }
             }
         }
+        for (index, id) in ids.iter().enumerate() {
+            if records[index].is_none()
+                && order
+                    .iter()
+                    .flatten()
+                    .any(|(slot, open, _)| *slot == index && *open)
+            {
+                records[index] = Some(serde_json::json!({"TabId":id,"TabState":"ClosedTab"}));
+            }
+        }
         let mut replacements = Vec::new();
         for (path, rows) in paths.iter().zip(order) {
             let mut stack = self

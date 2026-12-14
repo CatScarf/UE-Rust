@@ -1,4 +1,5 @@
-pub use output_log::{FOutputDevice, SOutputLog};
+pub use output_log::FLogCommands;
+pub use output_log::{ELogAction, ELogMenu, ELogStyle, FOutputDevice, SOutputLog};
 use slate::{FG, Icon, MUTED, PANEL, SCanvas};
 use slate_core::FText;
 use slate_core::Rect;
@@ -57,24 +58,16 @@ impl SStatusBar {
     }
 
     /// Keep command input and output controls anchored to the bottom of the main frame.
-    pub fn paint<A: Copy>(
+    pub fn paint<A: Copy + PartialEq>(
         &self,
         ui: &mut SCanvas<A>,
-        actions: [A; 7],
-        message: &str,
-        summary: &str,
+        actions: [A; 6],
+        log_commands: FLogCommands<A>,
+        (message, summary): (&str, &str),
         project: Option<usize>,
         maximized: bool,
     ) {
-        let [
-            drawer,
-            toggle,
-            focus,
-            clear_input,
-            clear_log,
-            diagnose,
-            resize,
-        ] = actions;
+        let [drawer, toggle, focus, clear_input, diagnose, resize] = actions;
         let bounds = Self::bounds(slate_core::SWindow::client_area(ui.draw.bounds, maximized));
         let saved = ui.draw.clip;
         if self.log.open
@@ -82,8 +75,7 @@ impl SStatusBar {
             && let Some(overlay) = self.overlay(ui.draw.bounds, maximized)
         {
             overlay.paint(ui, resize, self.log_drawer.resizing());
-            self.log
-                .paint(ui, overlay.content, toggle, clear_log, focus);
+            self.log.paint(ui, overlay.content, log_commands, true);
         }
         use slate_core::font::FSlateFontInfo;
         use slate_core::layout::{FMargin, SHorizontalBox, Slot};
@@ -292,14 +284,9 @@ impl SStatusBar {
             ui.draw.set_clip(clip);
             ui.hit(clip, action);
             let hover = clip.contains(ui.pointer);
-            if hover || active {
-                use slate_core::style::FStyleColors;
-                let fill = if active {
-                    FStyleColors::PRIMARY
-                } else {
-                    FStyleColors::HOVER
-                };
-                ui.draw.rounded(r, fill, 4);
+            if hover {
+                ui.draw
+                    .rounded(r, slate_core::style::FStyleColors::HOVER, 4);
             }
             let color = if hover || active { 0xffffff } else { FG };
             let children = SHorizontalBox::on_arrange_children(padding.inset(r), &row);
@@ -320,7 +307,13 @@ impl SStatusBar {
             ui.draw.set_clip(saved);
         }
         if cells[3].width() > 32 {
-            self.log.input.paint_console(
+            let inactive = slate::SSearchBox::default();
+            let input = if self.log.open {
+                &inactive
+            } else {
+                &self.log.input
+            };
+            input.paint_console(
                 ui,
                 command.on_arrange_children(cells[3]),
                 FText::localized(

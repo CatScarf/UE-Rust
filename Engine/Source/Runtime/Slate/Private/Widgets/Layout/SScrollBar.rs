@@ -51,6 +51,38 @@ impl SScrollBar {
         }
     }
 
+    /// Project the same thumb sizing policy along the horizontal axis.
+    pub fn horizontal(view: Rect, content: i32, requested: i32) -> Self {
+        let transpose = |r: Rect| Rect::new(r.min.y, r.min.x, r.max.y, r.max.x);
+        let bar = Self::vertical(transpose(view), content, requested);
+        Self {
+            track: transpose(bar.track),
+            thumb: transpose(bar.thumb),
+            rail: transpose(bar.rail),
+            ..bar
+        }
+    }
+
+    /// Preserve the original horizontal thumb grab position.
+    pub fn grab_x(self, p: Point) -> i32 {
+        if self.thumb.contains(p) {
+            p.x - self.thumb.min.x
+        } else {
+            self.thumb.width() / 2
+        }
+    }
+
+    /// Convert horizontal travel to a bounded content offset.
+    pub fn drag_x(self, x: i32, grab: i32) -> i32 {
+        let travel = self.rail.width() - self.thumb.width();
+        if travel <= 0 {
+            return self.offset;
+        }
+        let delta = (x - self.rail.min.x - grab).clamp(0, travel);
+        ((i64::from(delta) * i64::from(self.range) + i64::from(travel / 2)) / i64::from(travel))
+            as i32
+    }
+
     /// Retain the grab position or center the thumb on a track click.
     pub fn grab(self, p: Point) -> i32 {
         if self.thumb.contains(p) {

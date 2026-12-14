@@ -24,6 +24,9 @@ pub(super) fn run(
     let mask = program
         .append_texture(1, 1, &[[0, 0, 0, 128]], false)
         .map_err(|e| format!("Opacity channel: {e}"))? as f32;
+    let normal = program
+        .append_texture(1, 1, &[[0, 128, 128, 255]], false)
+        .map_err(|e| format!("Normal map: {e}"))? as f32;
     program.instructions = vec![
         [1., 0., 0., 0.],
         [0., 80., 80., 80.],
@@ -41,8 +44,14 @@ pub(super) fn run(
         [9., 12., 0., 0.],
         [11., 5., 4., mask],
         [6., 13., 14., 0.],
+        [14., 5., 0., normal],
     ];
     program.color = 15;
+    program.normal_output = Some(16);
+    program.world_space_normal = true;
+    program.metallic_output = Some(6);
+    program.specular = 0.25;
+    program.roughness_output = Some(14);
     let surface = world
         .geometry
         .as_mut()
@@ -86,8 +95,37 @@ pub(super) fn run(
             }
         }
     }
+    view.origin[0] = 0.;
+    for (channel, expected) in [
+        (Channel::WorldNormal, [128u8, 128, 255]),
+        (Channel::Metallic, [255; 3]),
+        (Channel::Specular, [137; 3]),
+        (Channel::Roughness, [188; 3]),
+    ] {
+        view.buffer = channel;
+        let mut stats = renderer::FRenderTimings::default();
+        let pixels = renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                &world,
+                (64, 64),
+                &slate,
+                true,
+                &mut stats,
+            )
+            .map_err(|e| format!("Raster {channel:?}: {e}"))?
+            .ok_or("No material channel")?;
+        let i = 4 * (32 * 64 + 32);
+        let actual = [pixels[i + 2], pixels[i + 1], pixels[i]];
+        if stats.gbuffer_views != 1 || actual.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
+            return Err(format!(
+                "Graph {channel:?}: {actual:?}, expected {expected:?}, views={}",
+                stats.gbuffer_views
+            ));
+        }
+    }
     eprintln!(
-        "World projection: three camera positions, two textures, three samples and normal blend passed"
+        "World projection: three camera positions, three textures, world normal and packed surface properties passed"
     );
     Ok(())
 }

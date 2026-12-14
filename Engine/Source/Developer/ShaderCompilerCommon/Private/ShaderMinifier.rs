@@ -258,6 +258,7 @@ impl<'a> FShaderDefinitions<'a> {
                         | "half2"
                         | "half3"
                         | "half4"
+                        | "MaterialFloat4"
                 )
                 || parameters.is_some_and(|p| !matches_parameters(&words[i + 3..], p))
             {

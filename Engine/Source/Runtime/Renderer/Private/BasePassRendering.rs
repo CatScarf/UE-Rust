@@ -208,7 +208,8 @@ pub(super) fn opaque(
                 let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
                 let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
                 // Varying normals need the material shader's per-pixel normalization after interpolation.
-                if matches!(channel, Channel::WorldNormal)
+                if material.pixel_shader.is_none()
+                    && matches!(channel, Channel::WorldNormal)
                     && (normals[0] != normals[1] || normals[1] != normals[2])
                 {
                     return Ok(None);

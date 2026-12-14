@@ -206,15 +206,15 @@ impl FMeshMaterialShader {
         ))
     }
 
-    /// Translate non-affine base colors into a mounted pixel-shader permutation.
+    /// Translate complex material outputs into a mounted pixel-shader permutation.
     #[cfg(windows)]
-    fn translated(program: &FMaterialProgram) -> Result<Option<Self>, String> {
+    fn translated(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
         use ue_engine::material_compiler::FHLSLMaterialTranslator;
         if render_core::global::FGlobalShader::external_root().is_none() {
             return Ok(None);
         }
-        let Some(graph) = FHLSLMaterialTranslator::base_color(program)
-            .map_err(|e| format!("Translate color graph: {e}"))?
+        let Some(graph) = FHLSLMaterialTranslator::gbuffer(program, attachment)
+            .map_err(|e| format!("Translate GBuffer graph: {e}"))?
         else {
             return Ok(None);
         };
@@ -249,9 +249,13 @@ impl FMeshMaterialShader {
                 ],
             }));
         }
-        let code = shader_format_d3d::base_color_shader(&graph.expressions, resources.len())
+        let code = shader_format_d3d::gbuffer_shader(&graph.expressions, resources.len())
             .map_err(|e| format!("Compile raster material: {e}"))?;
-        shader.pixel_shader = Some(Arc::new(rhi::FRHIMaterialShader { code, resources }));
+        shader.pixel_shader = Some(Arc::new(rhi::FRHIMaterialShader {
+            code,
+            resources,
+            attachment,
+        }));
         Ok(Some(shader))
     }
 
@@ -259,10 +263,9 @@ impl FMeshMaterialShader {
     fn build(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
         let Some((inputs, bindings)) = Self::lower(program, attachment) else {
             #[cfg(windows)]
-            if attachment == 2 {
-                return Self::translated(program)
-                    .map_err(|e| format!("Base color permutation: {e}"));
-            }
+            return Self::translated(program, attachment)
+                .map_err(|e| format!("GBuffer permutation: {e}"));
+            #[cfg(not(windows))]
             return Ok(None);
         };
         let mut shader = Self::uniform(inputs);

@@ -310,7 +310,7 @@ impl FBasePass {
                     pInputElementDescs: layout.as_ptr(),
                     NumElements: layout.len() as u32,
                 };
-                desc.RTVFormats[0] = FSceneTextures::FORMATS[2];
+                desc.RTVFormats[0] = FSceneTextures::FORMATS[code.attachment];
                 desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
                 desc.DepthStencilState.DepthEnable = TRUE;
                 desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
@@ -349,8 +349,8 @@ impl FBasePass {
                 }
             }
             let pipeline = if let Some(code) = &section.pixel_shader {
-                if !matches!(pass.channel, EGBufferChannel::BaseColor) {
-                    return Err("Base color shader requested on another attachment".into());
+                if code.attachment != pass.channel.attachment() {
+                    return Err("Material permutation requested on another attachment".into());
                 }
                 Some(
                     self.material_pipeline(rhi, code)

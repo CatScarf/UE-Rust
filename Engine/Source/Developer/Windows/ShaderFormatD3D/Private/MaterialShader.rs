@@ -52,18 +52,45 @@ FMaterialView ResolveView(){return View;}
     source.extend_from_slice(
         minifier::texture_sample_2d(&sampling).map_err(|e| format!("Link sampler: {e}"))?,
     );
-    source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; };\n");
+    source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; float Metallic; float Specular; float Roughness; };\n");
     let template = read("MaterialTemplate").map_err(|e| format!("Material template: {e}"))?;
-    FShaderDefinitions::parse(&template)
-        .map_err(|e| format!("Parse material accessors: {e}"))?
+    let accessors = FShaderDefinitions::parse(&template)
+        .map_err(|e| format!("Parse material accessors: {e}"))?;
+    accessors
         .append(
             &mut source,
             &[
+                ("GetMaterialMetallicRaw", &["FPixelMaterialInputs"]),
+                ("GetMaterialMetallic", &["FPixelMaterialInputs"]),
+                ("GetMaterialSpecularRaw", &["FPixelMaterialInputs"]),
+                ("GetMaterialSpecular", &["FPixelMaterialInputs"]),
+                ("GetMaterialRoughnessRaw", &["FPixelMaterialInputs"]),
                 ("GetMaterialBaseColorRaw", &["FPixelMaterialInputs"]),
                 ("GetMaterialBaseColor", &["FPixelMaterialInputs"]),
             ],
         )
         .map_err(|e| format!("Link base color: {e}"))?;
+    source.push(b'\n');
+    source.extend_from_slice(
+        accessors
+            .conditional("GetMaterialRoughness", &["FPixelMaterialInputs"])
+            .map_err(|e| format!("Roughness: {e}"))?,
+    );
+    let deferred = read("DeferredShadingCommon").map_err(|e| format!("Deferred functions: {e}"))?;
+    FShaderDefinitions::parse(&deferred)
+        .map_err(|e| format!("Parse normal helpers: {e}"))?
+        .append(
+            &mut source,
+            &[("EncodeNormal", &["float3"]), ("DecodeNormal", &["float3"])],
+        )
+        .map_err(|e| format!("Normal encoding: {e}"))?;
+    source.push(b'\n');
+    source.extend_from_slice(
+        FShaderDefinitions::parse(&common)
+            .map_err(|e| format!("Parse normal map: {e}"))?
+            .conditional("UnpackNormalMap", &["MaterialFloat4"])
+            .map_err(|e| format!("Unpack normal: {e}"))?,
+    );
     for index in 0..textures {
         source.extend_from_slice(
             format!("\nTexture2D MaterialTexture{index} : register(t{index});").as_bytes(),
@@ -78,12 +105,10 @@ struct FVertexFactoryInterpolantsVSToPS {
 SamplerState MaterialSampler : register(s0);
 
 void FPixelShaderInOut_MainPS(FVertexFactoryInterpolantsVSToPS Parameters, inout FPixelShaderIn In, inout FPixelShaderOut Out) {
-    FPixelMaterialInputs PixelMaterialInputs;
+    FPixelMaterialInputs PixelMaterialInputs=(FPixelMaterialInputs)0;
 "#);
     source.extend_from_slice(expressions.as_bytes());
-    source.extend_from_slice(
-        b"\nOut.MRT[0]=float4(GetMaterialBaseColor(PixelMaterialInputs),1);\n}\n",
-    );
+    source.extend_from_slice(b"\n}\n");
     let wrapper =
         read("PixelShaderOutputCommon").map_err(|e| format!("Pixel shader wrapper: {e}"))?;
     source.extend_from_slice(
@@ -94,12 +119,12 @@ void FPixelShaderInOut_MainPS(FVertexFactoryInterpolantsVSToPS Parameters, inout
 }
 
 /// Compile a generated material permutation keyed by the mounted dependencies and the DXC binary.
-pub fn base_color_shader(expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
+pub fn gbuffer_shader(expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
     let mount = FGlobalShader::external_root()
         .ok_or("Missing engine shader directory")?
         .canonicalize()
         .map_err(|e| format!("Resolve material shader directory: {e}"))?;
-    let source = link(&mount, expressions, textures).map_err(|e| format!("Link BaseColor: {e}"))?;
+    let source = link(&mount, expressions, textures).map_err(|e| format!("Link GBuffer: {e}"))?;
     let (dxc, mut key) = compiler_inputs().map_err(|e| format!("Identify DXC: {e}"))?;
     let mut args = vec![
         "-HV",
@@ -111,6 +136,9 @@ pub fn base_color_shader(expressions: &str, textures: usize) -> Result<Vec<u8>, 
         "-Ges",
         "-WX",
         "-DPIXELSHADER=1",
+        "-DMaterialFloat4=float4",
+        "-DMaterialFloat2=float2",
+        "-DMaterialFloat=float",
         "-DPIXELSHADEROUTPUT_MRT0=1",
         "-DPIXELSHADEROUTPUT_INTERPOLANTS=1",
         "-DSUBSTRATE_TOP_LAYER_TYPE=uint",
@@ -130,18 +158,18 @@ pub fn base_color_shader(expressions: &str, textures: usize) -> Result<Vec<u8>, 
             "{:032x}",
             u128::from_le_bytes(std::array::from_fn(|i| id[i]))
         ));
-    let output = dir.join("BaseColor.dxil");
+    let output = dir.join("GBuffer.dxil");
     if key
         .matches(&output)
-        .map_err(|e| format!("Check BaseColor: {e}"))?
+        .map_err(|e| format!("Check GBuffer: {e}"))?
     {
-        return fs::read(output).map_err(|e| format!("Read cached BaseColor: {e}"));
+        return fs::read(output).map_err(|e| format!("Read cached GBuffer: {e}"));
     }
     let (bytes, _) = native::run(&dxc, &mount, &source, &args, Vec::new())
-        .map_err(|e| format!("Compile BaseColor: {e}"))?;
+        .map_err(|e| format!("Compile GBuffer: {e}"))?;
     fs::create_dir_all(&dir).map_err(|e| format!("Create material cache: {e}"))?;
-    fs::write(&output, &bytes).map_err(|e| format!("Write BaseColor: {e}"))?;
+    fs::write(&output, &bytes).map_err(|e| format!("Write GBuffer: {e}"))?;
     key.save(&output)
-        .map_err(|e| format!("Save BaseColor key: {e}"))?;
+        .map_err(|e| format!("Save GBuffer key: {e}"))?;
     Ok(bytes)
 }

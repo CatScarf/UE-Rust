@@ -7,12 +7,35 @@ pub struct FHLSLMaterialTranslator {
 }
 
 impl FHLSLMaterialTranslator {
-    /// Walk backwards from the requested property, ignoring unrelated normal and scalar expressions.
-    pub fn base_color(program: &FMaterialProgram) -> Result<Option<Self>, String> {
+    /// Walk backwards from the requested attachment, ignoring expressions used only by other passes.
+    pub fn gbuffer(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
         let shader = FMaterialShader::translate(program)
             .map_err(|e| format!("Validate material graph: {e}"))?;
         let mut live = [false; 64];
-        live[program.color] = true;
+        let outputs = [
+            ("Metallic", program.metallic_output, program.metallic),
+            ("Specular", program.specular_output, program.specular),
+            ("Roughness", program.roughness_output, program.roughness),
+        ];
+        match attachment {
+            0 => {
+                if let Some(normal) = program.normal_output {
+                    if !program.world_space_normal {
+                        return Ok(None);
+                    }
+                    live[normal] = true;
+                }
+            }
+            1 => {
+                for (_, index, _) in outputs {
+                    if let Some(i) = index {
+                        live[i] = true
+                    }
+                }
+            }
+            2 => live[program.color] = true,
+            _ => return Err(format!("Unknown GBuffer attachment {attachment}")),
+        }
         for (i, &(op, inputs)) in shader.expressions.iter().enumerate().rev() {
             if live[i] {
                 for &r in &inputs[..FMaterialCompiler::arity(op as f32)] {
@@ -36,7 +59,7 @@ impl FHLSLMaterialTranslator {
             let expression = match op {
                 0 => format!("float3({x:?},{y:?},{z:?})"),
                 1 => "Parameters.Position.xyz + ResolvedView.Origin".to_owned(),
-                2 => "normalize(Parameters.Normal.xyz * 2.0 - 1.0)".to_owned(),
+                2 => "normalize(DecodeNormal(Parameters.Normal.xyz))".to_owned(),
                 3 => format!("float3(r{a}[{b}],r{a}[{t}],r{a}[{b}])"),
                 4 => format!("r{a}+r{b}"),
                 5 => format!("r{a}-r{b}"),
@@ -45,7 +68,7 @@ impl FHLSLMaterialTranslator {
                 8 => format!("abs(r{a})"),
                 9 => format!("saturate(r{a})"),
                 10 => format!("lerp(r{a},r{b},r{t})"),
-                11 => {
+                11 | 14 => {
                     let index = z as usize;
                     if index as f32 != z || index >= program.textures.len() {
                         return Err(format!("Invalid texture at expression {i}"));
@@ -59,9 +82,14 @@ impl FHLSLMaterialTranslator {
                         id
                     };
                     let channel = ["rgb", "rrr", "ggg", "bbb", "aaa"][b];
-                    format!(
-                        "Texture2DSample(MaterialTexture{binding},MaterialSampler,r{a}.xy).{channel}"
-                    )
+                    let sample = format!(
+                        "Texture2DSample(MaterialTexture{binding},MaterialSampler,r{a}.xy)"
+                    );
+                    if op == 14 {
+                        format!("UnpackNormalMap({sample}).{channel}")
+                    } else {
+                        format!("{sample}.{channel}")
+                    }
                 }
                 12 => {
                     result.uses_uv = true;
@@ -74,10 +102,22 @@ impl FHLSLMaterialTranslator {
                 .expressions
                 .push_str(&format!("float3 r{i}={expression};\n"));
         }
-        result.expressions.push_str(&format!(
-            "PixelMaterialInputs.BaseColor=r{};\n",
-            program.color
-        ));
+        let code = &mut result.expressions;
+        match attachment{
+            0=>{
+                let normal=program.normal_output.map_or_else(||"DecodeNormal(Parameters.Normal.xyz)".to_owned(),|r|format!("r{r}"));
+                code.push_str(&format!("Out.MRT[0]=float4(EncodeNormal(normalize({normal})),0);\n"));
+            }
+            1=>{
+                for (field,index,value) in outputs{
+                    if !value.is_finite(){return Err(format!("Invalid {field} value"))}
+                    let expression=index.map_or_else(||format!("{value:?}"),|i|format!("r{i}.x"));
+                    code.push_str(&format!("PixelMaterialInputs.{field}={expression};\n"));
+                }
+                code.push_str("Out.MRT[0]=float4(GetMaterialMetallic(PixelMaterialInputs), GetMaterialSpecular(PixelMaterialInputs), GetMaterialRoughness(PixelMaterialInputs),1.0/255.0);\n");
+            }
+            _=>code.push_str(&format!("PixelMaterialInputs.BaseColor=r{};\nOut.MRT[0]=float4(GetMaterialBaseColor(PixelMaterialInputs),1);\n",program.color)),
+        }
         Ok(Some(result))
     }
 }

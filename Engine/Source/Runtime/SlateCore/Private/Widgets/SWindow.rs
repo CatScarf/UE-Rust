@@ -11,6 +11,15 @@ impl SWindow {
         FAppStyle::WINDOW_BORDER.inset(bounds)
     }
 
+    /// Maximized borderless windows already occupy the monitor work area.
+    pub fn client_area(bounds: Rect, maximized: bool) -> Rect {
+        if maximized {
+            bounds
+        } else {
+            Self::client(bounds)
+        }
+    }
+
     /// Layer the Starship border and inset outline underneath the window content.
     pub fn paint_frame(draw: &mut FSlateWindowElementList) {
         let bounds = draw.bounds;

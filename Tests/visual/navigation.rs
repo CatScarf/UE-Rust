@@ -59,6 +59,7 @@ fn zones(app: &FWindowsApplication) -> Result<(), String> {
             .ok()
             .map_err(|e| format!("Monitor work area: {e}"))?;
         let work = info.rcWork;
+        assert!(window.is_maximized());
         let maximized = window.size().map_err(|e| format!("Maximized size: {e}"))?;
         assert_eq!(
             maximized,
@@ -69,6 +70,7 @@ fn zones(app: &FWindowsApplication) -> Result<(), String> {
         );
         assert_eq!(hit(work.left, work.top), win::HTCLIENT);
         window.maximize();
+        assert!(!window.is_maximized());
     }
     Ok(())
 }

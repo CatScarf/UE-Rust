@@ -282,6 +282,7 @@ impl EditorWindow {
             .map_err(|e| format!("Frame layout failed: {e}"))?;
         let start = std::time::Instant::now();
         let (width, height) = transform.extent(w, h);
+        self.editor.set_window_maximized(window.is_maximized());
         if let Some(result) = self.zen.update() {
             self.editor.set_zen_ready(result.is_ok());
             match result {
@@ -612,6 +613,9 @@ impl EditorWindow {
                     Some(Action::Exit) => return Ok(false),
                     Some(Action::Maximize) => window.maximize(),
                     Some(Action::Minimize) => window.minimize(),
+                    Some(Action::DragWindow) if matches!(event, Event::DoubleClick(..)) => {
+                        window.maximize()
+                    }
                     Some(Action::DragWindow) => window.drag(),
                     Some(Action::Orbit) => {
                         self.anchor = Some(self.pointer);

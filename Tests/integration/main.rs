@@ -96,6 +96,18 @@ fn browser() -> Result<(), String> {
         });
     }
     editor.set_content("Project".into(), registry, Some("/Game/Map9.Map9"));
+    let close = |editor: &level_editor::SLevelEditor| {
+        editor
+            .paint(1280, 720, Default::default())
+            .anchor(level_editor::Action::Exit)
+            .ok_or("Missing caption close button")
+    };
+    let restored = close(&editor)?;
+    editor.set_window_maximized(true);
+    assert_eq!(close(&editor)?.max.x, 1280);
+    assert!(restored.max.x < 1280);
+    editor.set_window_maximized(false);
+    assert_eq!(close(&editor)?, restored);
     assert_eq!(editor.assets()[0].name, "Map9");
     assert_eq!(editor.selected, None);
     let hit = |e: &SLevelEditor, x, y| {

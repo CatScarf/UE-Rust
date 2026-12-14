@@ -393,6 +393,7 @@ pub(super) struct LevelLayout {
     pub tabs: FTabManager<Panel, 3>,
     ratios: [Option<f32>; 3],
     project: bool,
+    pub maximized: bool,
     gesture: Option<Gesture>,
 }
 
@@ -405,6 +406,7 @@ impl Default for LevelLayout {
             tabs: FTabManager::new([Panel::Content, Panel::Outliner, Panel::Details]),
             ratios: [None; 3],
             project: false,
+            maximized: false,
             gesture: None,
         }
     }
@@ -781,10 +783,10 @@ impl SLevelEditor {
 
 impl Geometry {
     /// Stack title, foreground dock tab and editor toolbars above the flexible content area.
-    fn frame(&mut self, w: i32, h: i32) -> Rect {
+    fn frame(&mut self, w: i32, h: i32, maximized: bool) -> Rect {
         use slate_core::layout::{FMargin, SVerticalBox, Slot};
-        let mut bounds = slate_core::SWindow::client(Rect::new(0, 0, w, h));
-        bounds.max.y = (status_bar::SStatusBar::bounds(w, h).min.y - 4).max(bounds.min.y);
+        let mut bounds = slate_core::SWindow::client_area(Rect::new(0, 0, w, h), maximized);
+        bounds.max.y = (status_bar::SStatusBar::bounds(bounds).min.y - 4).max(bounds.min.y);
         let tab = slate::SDockingTabStack::<Panel>::MAJOR_HEIGHT;
         let title = Slot::auto(
             0,
@@ -815,13 +817,14 @@ impl Geometry {
         tabs: &FTabManager<Panel, 3>,
         ratios: [Option<f32>; 3],
         project: bool,
+        maximized: bool,
         show_tabs: bool,
         w: i32,
         h: i32,
     ) -> Self {
         let mut g = Self::default();
         let mut main = if project {
-            g.frame(w, h)
+            g.frame(w, h, maximized)
         } else {
             Rect::new(5, 98, (w - 4).max(5), (h - 34).max(98))
         };
@@ -1045,6 +1048,7 @@ impl LevelLayout {
             &self.tabs,
             self.ratios,
             self.project,
+            self.maximized,
             self.viewport_open && !self.hide_viewport_tabs,
             w,
             h,
@@ -1125,6 +1129,7 @@ impl LevelLayout {
                     tabs,
                     self.ratios,
                     self.project,
+                    self.maximized,
                     self.viewport_open && !self.hide_viewport_tabs,
                     b.width(),
                     b.height(),
@@ -1163,6 +1168,11 @@ impl LevelLayout {
 }
 
 impl SLevelEditor {
+    /// Apply the native window placement before arranging any dock wells.
+    pub fn set_window_maximized(&mut self, maximized: bool) {
+        self.layout.maximized = maximized;
+    }
+
     /// Prefer a saved layout to the external engine's default layout.
     pub fn restore_layout(&mut self, defaults: &Path, saved: &Path) -> Result<(), String> {
         self.layout_store = None;

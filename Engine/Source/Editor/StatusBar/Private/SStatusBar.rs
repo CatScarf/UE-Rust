@@ -14,8 +14,7 @@ impl SStatusBar {
     pub const HEIGHT: i32 = slate::FToolBarStyle::STATUS_BAR.row_height();
 
     /// Anchor the panel strip inside the window frame.
-    pub fn bounds(w: i32, h: i32) -> Rect {
-        let mut bounds = slate_core::SWindow::client(Rect::new(0, 0, w, h));
+    pub fn bounds(mut bounds: Rect) -> Rect {
         bounds.min.y = (bounds.max.y - Self::HEIGHT).max(bounds.min.y);
         bounds
     }
@@ -28,10 +27,11 @@ impl SStatusBar {
         message: &str,
         summary: &str,
         project: Option<usize>,
+        maximized: bool,
     ) {
         let (w, h) = (ui.draw.bounds.width(), ui.draw.bounds.height());
         let [drawer, toggle, focus, clear_input, clear_log, diagnose] = actions;
-        let bounds = Self::bounds(w, h);
+        let bounds = Self::bounds(slate_core::SWindow::client_area(ui.draw.bounds, maximized));
         let saved = ui.draw.clip;
         if self.log.open {
             self.log

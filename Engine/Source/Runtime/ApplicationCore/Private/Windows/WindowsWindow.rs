@@ -111,12 +111,20 @@ impl FWindowsWindow {
         }
     }
 
-    /// Toggle the native maximize state.
-    pub fn maximize(&self) {
+    /// Query the placement used by the native frame and Slate.
+    pub fn is_maximized(&self) -> bool {
         #[allow(unsafe_code)]
         // SAFETY: The handle remains live while its state is queried.
-        let maximized = unsafe { IsZoomed(self.handle) }.as_bool();
-        self.show(if maximized { SW_RESTORE } else { SW_MAXIMIZE });
+        unsafe { IsZoomed(self.handle) }.as_bool()
+    }
+
+    /// Toggle the native maximize state.
+    pub fn maximize(&self) {
+        self.show(if self.is_maximized() {
+            SW_RESTORE
+        } else {
+            SW_MAXIMIZE
+        });
     }
 
     /// Minimize to the taskbar.
@@ -257,9 +265,7 @@ impl FWindowsWindow {
             .screen_to_client(data.0 as i16 as i32, (data.0 >> 16) as i16 as i32)
             .map_err(|e| format!("Hit test coordinates: {e}"))?;
         let (w, h) = self.size().map_err(|e| format!("Hit test extent: {e}"))?;
-        #[allow(unsafe_code)]
-        // SAFETY: The owning thread is processing a message for this live HWND.
-        let maximized = unsafe { IsZoomed(self.handle) }.as_bool();
+        let maximized = self.is_maximized();
         Ok(EWindowZone::at([w as i32, h as i32], [x, y], self.dpi(), maximized).hit())
     }
 

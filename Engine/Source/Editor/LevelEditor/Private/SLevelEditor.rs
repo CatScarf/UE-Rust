@@ -3073,7 +3073,7 @@ impl SLevelEditor {
             );
             return ui;
         }
-        if self.project.is_some() {
+        if self.project.is_some() && !self.layout.maximized {
             slate_core::SWindow::paint_frame(&mut ui.draw);
         }
         let g = self.layout.geometry(width, height);

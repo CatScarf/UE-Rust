@@ -145,7 +145,11 @@ impl SLevelEditor {
         let name = self.project.as_deref().unwrap_or("UE-Rust");
         let controls = [
             ("Window.Minimize", Action::Minimize, "—"),
-            ("Window.Maximize", Action::Maximize, "□"),
+            if self.layout.maximized {
+                ("Window.Restore", Action::Maximize, "❐")
+            } else {
+                ("Window.Maximize", Action::Maximize, "□")
+            },
             ("Window.Close", Action::Exit, "×"),
         ];
         let mut caption = Slot::fill(1);
@@ -1908,6 +1912,7 @@ impl SLevelEditor {
             message,
             summary,
             self.project.as_ref().map(|_| self.unsaved_packages()),
+            self.layout.maximized,
         );
     }
 }

@@ -227,6 +227,11 @@ impl FAppStyle {
                 42,
             ),
             (
+                "Window.Restore",
+                "Slate/Starship/CoreWidgets/Window/restore.svg",
+                42,
+            ),
+            (
                 "Window.Close",
                 "Slate/Starship/CoreWidgets/Window/close.svg",
                 42,

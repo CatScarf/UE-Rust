@@ -64,7 +64,19 @@ impl Default for UCharacterMovementComponent {
 impl UCharacterMovementComponent {
     /// Apply component overrides belonging to the selected character class default object.
     pub fn load(bytes: &[u8], package: &FPackage, owner: i32) -> Result<Self, String> {
-        let mut result = Self::default();
+        Self::default()
+            .apply_defaults(bytes, package, owner)
+            .map_err(|e| format!("Initialize movement defaults: {e}"))
+    }
+
+    /// Apply movement and capsule overrides after inheriting the parent component templates.
+    pub fn apply_defaults(
+        self,
+        bytes: &[u8],
+        package: &FPackage,
+        owner: i32,
+    ) -> Result<Self, String> {
+        let mut result = self;
         let cdo = package
             .exports
             .iter()

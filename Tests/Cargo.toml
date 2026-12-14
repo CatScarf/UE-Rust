@@ -7,6 +7,7 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+ue_launch = { package = "UnrealGame", path = "../Engine/Source/Runtime/Launch" }
 chaos = { path = "../Engine/Source/Runtime/Experimental/Chaos" }
 enhanced-input = { path = "../Engine/Plugins/EnhancedInput/Source/EnhancedInput" }
 zen = { path = "../Engine/Source/Developer/Zen" }

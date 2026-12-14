@@ -76,7 +76,7 @@ impl FGameClass {
     pub fn visit_defaults(
         &self,
         content: &Path,
-        mut visit: impl FnMut(&Self, &[u8], &FPackage, i32) -> Result<bool, String>,
+        mut visit: impl FnMut(&Self, Vec<u8>, FPackage, i32) -> Result<bool, String>,
     ) -> Result<(), String> {
         let mut seen = std::collections::BTreeSet::new();
         let mut current = self.clone();
@@ -94,18 +94,15 @@ impl FGameClass {
             let (bytes, package, owner) = current
                 .load(content)
                 .map_err(|e| format!("Class {}.{}: {e}", current.package, current.name))?;
-            if visit(&current, &bytes, &package, owner)
+            let parent = package.exports[owner as usize - 1].super_index;
+            let next = (parent != 0).then(|| current.reference(&package, parent));
+            if visit(&current, bytes, package, owner)
                 .map_err(|e| format!("Defaults for {}: {e}", current.name))?
             {
                 break;
             }
-            let parent = package.exports[owner as usize - 1].super_index;
-            if parent == 0 {
-                break;
-            }
-            current = current
-                .reference(&package, parent)
-                .map_err(|e| format!("Parent of {}: {e}", current.name))?;
+            let Some(parent) = next else { break };
+            current = parent.map_err(|e| format!("Parent of {}: {e}", current.name))?;
         }
         Ok(())
     }
@@ -203,7 +200,7 @@ impl AGameModeBase {
                 let default = package
                     .class_default_object(owner)
                     .map_err(|e| format!("Game mode object: {e}"))?;
-                let fields = FPropertyTag::read(bytes, package, default)
+                let fields = FPropertyTag::read(&bytes, &package, default)
                     .map_err(|e| format!("Read {}: {e}", default.name))?;
                 for (name, slot) in [
                     ("PlayerControllerClass", &mut controller),
@@ -217,7 +214,7 @@ impl AGameModeBase {
                             .map_err(|e| format!("{name} reference: {e}"))?;
                         *slot = Some(
                             current
-                                .reference(package, index)
+                                .reference(&package, index)
                                 .map_err(|e| format!("Resolve {name}: {e}"))?,
                         );
                     }

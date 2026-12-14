@@ -966,6 +966,7 @@ dependencies = [
 name = "ue-tests"
 version = "0.1.0"
 dependencies = [
+ "UnrealGame",
  "application-core",
  "asset-registry",
  "blake3",

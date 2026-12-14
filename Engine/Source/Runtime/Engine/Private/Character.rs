@@ -50,10 +50,22 @@ impl ACharacter {
         package: &core_uobject::package::FPackage,
         owner: i32,
     ) -> Result<Self, String> {
+        Self::default()
+            .apply_defaults(bytes, package, owner)
+            .map_err(|e| format!("Initialize character: {e}"))
+    }
+
+    /// Apply the next class defaults to the inherited pawn state.
+    pub fn apply_defaults(
+        self,
+        bytes: &[u8],
+        package: &core_uobject::package::FPackage,
+        owner: i32,
+    ) -> Result<Self, String> {
         let defaults = package
             .class_defaults(bytes, owner)
             .map_err(|e| format!("Read character defaults: {e}"))?;
-        let mut character = Self::default();
+        let mut character = self;
         if let Some(Value::Int(count)) = defaults.get("JumpMaxCount") {
             character.jump_max_count = *count;
         }

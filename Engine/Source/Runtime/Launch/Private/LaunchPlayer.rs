@@ -9,10 +9,14 @@ use ue_engine::{
     character_movement::UCharacterMovementComponent, game_mode_base::AGameModeBase,
 };
 
-pub struct FPlayerAssets {
+struct FInputClass {
     bytes: Vec<u8>,
     package: FPackage,
     binding: UEnhancedInputActionDelegateBinding,
+}
+
+pub struct FPlayerAssets {
+    classes: Vec<FInputClass>,
     player: UEnhancedPlayerInput,
     movement: UCharacterMovementComponent,
     rotation: [f64; 3],
@@ -20,7 +24,8 @@ pub struct FPlayerAssets {
 }
 
 pub struct FLocalPlayer<'a> {
-    component: UEnhancedInputComponent<'a>,
+    components: Vec<UEnhancedInputComponent<'a>>,
+    callbacks: usize,
     input: &'a mut UEnhancedPlayerInput,
     movement: &'a mut UCharacterMovementComponent,
     rotation: [f64; 3],
@@ -91,26 +96,43 @@ impl FPlayerAssets {
         let context =
             UEnhancedInputLocalPlayerSubsystem::startup(content, &controller, &table, index)
                 .map_err(|e| format!("BeginPlay: {e}"))?;
-        let (bytes, package, owner) = game
-            .default_pawn_class
-            .load(content)
-            .map_err(|e| format!("Pawn: {e}"))?;
-        let binding = UEnhancedInputActionDelegateBinding::load(&bytes, &package)
-            .map_err(|e| format!("Player bindings: {e}"))?
-            .into_iter()
-            .find(|b| b.owner == owner)
-            .ok_or("No pawn input bindings")?;
-        let mut movement = UCharacterMovementComponent::load(&bytes, &package, owner)
-            .map_err(|e| format!("Movement: {e}"))?;
+        let mut layers = Vec::new();
+        game.default_pawn_class
+            .visit_defaults(content, |_, bytes, package, owner| {
+                layers.push((bytes, package, owner));
+                Ok(false)
+            })
+            .map_err(|e| format!("Pawn inheritance: {e}"))?;
+        let mut movement = UCharacterMovementComponent::default();
+        let mut defaults = ACharacter::default();
+        let mut classes = Vec::new();
+        for (bytes, package, owner) in layers.into_iter().rev() {
+            movement = movement
+                .apply_defaults(&bytes, &package, owner)
+                .map_err(|e| format!("Movement class {owner}: {e}"))?;
+            defaults = defaults
+                .apply_defaults(&bytes, &package, owner)
+                .map_err(|e| format!("Character class {owner}: {e}"))?;
+            if let Some(binding) = UEnhancedInputActionDelegateBinding::load(&bytes, &package)
+                .map_err(|e| format!("Input class {owner}: {e}"))?
+                .into_iter()
+                .find(|b| b.owner == owner && !b.bindings.is_empty())
+            {
+                classes.push(FInputClass {
+                    bytes,
+                    package,
+                    binding,
+                });
+            }
+        }
+        if classes.is_empty() {
+            return Err("No pawn input bindings in class hierarchy".into());
+        }
         movement.position = position;
-        let mut defaults = ACharacter::from_class(&bytes, &package, owner)
-            .map_err(|e| format!("Spawn character: {e}"))?;
         defaults.can_ever_crouch = movement.can_crouch;
         tracing::info!(class=%game.default_pawn_class.name, mappings=context.mappings.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
         Ok(Self {
-            bytes,
-            package,
-            binding,
+            classes,
             player: UEnhancedPlayerInput::new(context),
             movement,
             rotation,
@@ -120,14 +142,20 @@ impl FPlayerAssets {
 
     /// Keep linked script frames alive for the full game window lifetime.
     pub fn bind(&mut self) -> Result<FLocalPlayer<'_>, String> {
-        let component = self
-            .binding
-            .bind(&self.bytes, &self.package)
-            .map_err(|e| format!("Possess character: {e}"))?;
+        let mut components = Vec::with_capacity(self.classes.len());
+        for layer in &self.classes {
+            components.push(
+                layer
+                    .binding
+                    .bind(&layer.bytes, &layer.package)
+                    .map_err(|e| format!("Possess input class {}: {e}", layer.binding.owner))?,
+            );
+        }
         let mut character = self.defaults.clone();
         character.pawn.local_player = true;
         Ok(FLocalPlayer {
-            component,
+            components,
+            callbacks: 0,
             input: &mut self.player,
             movement: &mut self.movement,
             rotation: self.rotation,
@@ -138,6 +166,11 @@ impl FPlayerAssets {
 }
 
 impl FLocalPlayer<'_> {
+    /// Inspect simulated movement and delegate execution without duplicating player startup.
+    pub fn movement_state(&self) -> (&UCharacterMovementComponent, &ACharacter, usize) {
+        (self.movement, &self.character, self.callbacks)
+    }
+
     /// Dispatch mouse buttons and transient axes through the active game viewport.
     pub fn viewport_input(
         &mut self,
@@ -231,8 +264,17 @@ impl FLocalPlayer<'_> {
         let (s, c) = self.rotation[1].to_radians().sin_cos();
         self.character.pawn.forward = [c, s, 0.];
         self.character.pawn.right = [-s, c, 0.];
-        self.input
-            .tick(dt as f32, &mut self.component, &mut self.character)
+        self.callbacks = self
+            .input
+            .evaluate(dt as f32, |action, instance| {
+                let mut count = 0;
+                for component in &mut self.components {
+                    count += component
+                        .dispatch(&mut self.character, action, instance)
+                        .map_err(|e| format!("Dispatch pawn action {action}: {e}"))?;
+                }
+                Ok(count)
+            })
             .map_err(|e| format!("Player tick: {e}"))?;
         let delta = std::mem::take(&mut self.character.pawn.rotation_input);
         self.rotation[0] = (self.rotation[0] + f64::from(delta[0])).clamp(-89.9, 89.9);

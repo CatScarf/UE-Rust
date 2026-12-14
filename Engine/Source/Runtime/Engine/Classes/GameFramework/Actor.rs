@@ -17,6 +17,18 @@ impl AActor {
         component_class: &str,
     ) -> Result<Vec<FPropertyTag<'a>>, String> {
         let package = FPackage::read(bytes).map_err(|e| format!("Actor package failed: {e}"))?;
+        Self::root_fields_in(&package, bytes, guid, actor_class, component_class)
+            .map_err(|e| format!("Read {actor_class} root: {e}"))
+    }
+
+    /// Reuse a parsed package when component properties also reference its name map.
+    pub(crate) fn root_fields_in<'a>(
+        package: &FPackage,
+        bytes: &'a [u8],
+        guid: [u32; 4],
+        actor_class: &str,
+        component_class: &str,
+    ) -> Result<Vec<FPropertyTag<'a>>, String> {
         for export in &package.exports {
             if package
                 .object(export.class)
@@ -25,7 +37,7 @@ impl AActor {
             {
                 continue;
             }
-            let tags = FPropertyTag::read(bytes, &package, export)
+            let tags = FPropertyTag::read(bytes, package, export)
                 .map_err(|e| format!("Actor tags failed: {e}"))?;
             let Some(id) = tags.iter().find(|p| p.name == "ActorGuid") else {
                 continue;
@@ -57,7 +69,7 @@ impl AActor {
             {
                 return Err("Unexpected actor root class".into());
             }
-            return FPropertyTag::read(bytes, &package, component)
+            return FPropertyTag::read(bytes, package, component)
                 .map_err(|e| format!("{component_class} tags failed: {e}"));
         }
         Err(format!("Missing {actor_class} {guid:x?}"))

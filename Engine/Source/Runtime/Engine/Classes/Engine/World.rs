@@ -20,6 +20,8 @@ pub use bookmark::UBookMark;
 pub mod directional_light;
 #[path = "../../Private/Components/ExponentialHeightFogComponent.rs"]
 pub mod height_fog;
+#[path = "../../Private/Lights/LightUnitConversion.rs"]
+mod light_units;
 #[path = "../../Private/Components/LocalLightComponent.rs"]
 pub mod local_light;
 #[path = "../../Public/MaterialCompiler.rs"]

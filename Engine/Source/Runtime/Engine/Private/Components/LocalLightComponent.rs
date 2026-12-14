@@ -1,9 +1,15 @@
+pub use crate::light_units::ELightUnits;
 use core_uobject::property::FPropertyTag;
 use ue_core::transform::FTransform;
 
 #[derive(Clone, Debug, PartialEq, core_uobject_macros::UClass)]
 pub struct ULocalLightComponent {
     pub owner: usize,
+    pub intensity: f32,
+    pub units: ELightUnits,
+    pub inverse_squared: bool,
+    pub falloff_exponent: f32,
+    pub movable: bool,
     pub attenuation_radius: f32,
     pub source_radius: f32,
     pub source_length: f32,
@@ -19,10 +25,29 @@ impl ULocalLightComponent {
             "SpotLight" => "SpotLightComponent",
             _ => return Err(format!("Unsupported local light {class}")),
         };
-        let fields = crate::AActor::root_fields(bytes, guid, class, component)
+        let package = core_uobject::package::FPackage::read(bytes)
+            .map_err(|e| format!("Local light package: {e}"))?;
+        let fields = crate::AActor::root_fields_in(&package, bytes, guid, class, component)
             .map_err(|e| format!("Resolve {component}: {e}"))?;
-        Self::from_fields(owner, class == "SpotLight", &fields)
-            .map_err(|e| format!("Decode {component}: {e}"))
+        let mut light = Self::from_fields(owner, class == "SpotLight", &fields)
+            .map_err(|e| format!("Decode {component}: {e}"))?;
+        for field in fields
+            .iter()
+            .filter(|f| matches!(f.name.as_str(), "Mobility" | "IntensityUnits"))
+        {
+            let value = package
+                .names
+                .resolve(&mut ue_core::archive::FArchive::new(field.data))
+                .map_err(|e| format!("Read light {}: {e}", field.name))?;
+            let name = value.rsplit("::").next().unwrap_or_default();
+            if field.name == "Mobility" {
+                light.movable = name == "Movable";
+            } else {
+                light.units =
+                    ELightUnits::parse(name).map_err(|e| format!("Local light units: {e}"))?;
+            }
+        }
+        Ok(light)
     }
 
     /// Apply inherited attenuation, source dimensions and cone angle overrides.
@@ -33,6 +58,11 @@ impl ULocalLightComponent {
     ) -> Result<Self, String> {
         let mut light = Self {
             owner,
+            intensity: 5000.,
+            units: ELightUnits::Unitless,
+            inverse_squared: true,
+            falloff_exponent: 8.,
+            movable: false,
             attenuation_radius: 1000.,
             source_radius: 0.,
             source_length: 0.,
@@ -43,13 +73,20 @@ impl ULocalLightComponent {
             let name = field.name.as_str();
             let kind = field.types.first().map(String::as_str);
             let dest = match name {
-                "bVisible" => {
+                "bVisible" | "bUseInverseSquaredFalloff" => {
                     if kind != Some("BoolProperty") || !field.data.is_empty() {
-                        return Err("Invalid light visibility".into());
+                        return Err(format!("Invalid light flag {name}"));
                     }
-                    light.visible = field.flags & 16 != 0;
+                    let on = field.flags & 16 != 0;
+                    if name == "bVisible" {
+                        light.visible = on;
+                    } else {
+                        light.inverse_squared = on;
+                    }
                     continue;
                 }
+                "Intensity" => &mut light.intensity,
+                "LightFalloffExponent" => &mut light.falloff_exponent,
                 "AttenuationRadius" => &mut light.attenuation_radius,
                 "SourceRadius" => &mut light.source_radius,
                 "SourceLength" => &mut light.source_length,

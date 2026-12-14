@@ -392,7 +392,21 @@ impl super::SLevelEditor {
         };
         let mut cache = std::collections::BTreeMap::new();
         for (owner, actor) in partition.actors.iter().enumerate() {
-            let Some((key, scale)) = UBillboardComponent::resource(&actor.class) else {
+            let movable = matches!(actor.class.as_str(), "PointLight" | "SpotLight")
+                && partition
+                    .local_lights
+                    .iter()
+                    .any(|l| l.owner == owner && l.movable);
+            let resource = match (actor.class.as_str(), movable) {
+                ("PointLight", true) => {
+                    Some(("/Engine/EditorResources/LightIcons/S_LightPointMove", 0.5))
+                }
+                ("SpotLight", true) => {
+                    Some(("/Engine/EditorResources/LightIcons/S_LightSpotMove", 0.5))
+                }
+                _ => UBillboardComponent::resource(&actor.class),
+            };
+            let Some((key, scale)) = resource else {
                 continue;
             };
             let sprite = cache.entry(key).or_insert_with(|| {

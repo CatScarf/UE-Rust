@@ -20,6 +20,8 @@ pub enum EDetailCategory {
     Fog,
     Atmosphere,
     DirectionalLight,
+    PointLight,
+    SpotLight,
     Bounds,
     Mesh,
 }
@@ -107,6 +109,22 @@ impl FDetailLayout {
                     "Ground Radius",
                     "Atmosphere Height",
                     "Mie Anisotropy",
+                    "Visible",
+                ],
+                Category::PointLight => &[
+                    "Intensity",
+                    "Attenuation Radius",
+                    "Source Radius",
+                    "Source Length",
+                    "Visible",
+                ],
+                Category::SpotLight => &[
+                    "Intensity",
+                    "Attenuation Radius",
+                    "Source Radius",
+                    "Source Length",
+                    "Inner Cone Angle",
+                    "Outer Cone Angle",
                     "Visible",
                 ],
                 Category::DirectionalLight => {
@@ -267,6 +285,12 @@ impl<A: Copy> SDetailsView<'_, A> {
                 (Category::Fog, "Exponential Height Fog".to_string())
             } else if p.atmospheres.iter().any(|s| s.owner == index) {
                 (Category::Atmosphere, "Sky Atmosphere".to_string())
+            } else if let Some(light) = p.local_lights.iter().find(|l| l.owner == index) {
+                if light.cone_angles.is_some() {
+                    (Category::SpotLight, "Spot Light".to_owned())
+                } else {
+                    (Category::PointLight, "Point Light".to_owned())
+                }
             } else if p.lights.iter().any(|s| s.owner == index) {
                 (Category::DirectionalLight, "Directional Light".to_string())
             } else {
@@ -274,7 +298,12 @@ impl<A: Copy> SDetailsView<'_, A> {
             };
 
             layout.properties = Some(kind);
-            add(kind, title, 120);
+            let rows = match kind {
+                Category::SpotLight => 7,
+                Category::PointLight => 5,
+                _ => 4,
+            };
+            add(kind, title, 16 + 26 * rows);
             if kind == Category::Bounds
                 && let Some(scene) = self.geometry
                 && let Some(mesh) = &scene.components[index]
@@ -891,6 +920,37 @@ impl<A: Copy> SDetailsView<'_, A> {
             return;
         };
         let Some(key) = kind else { return };
+        if let Some(light) = p.local_lights.iter().find(|l| l.owner == index) {
+            let mut fields = vec![
+                format!(
+                    "Intensity    {:.2} {}",
+                    light.intensity,
+                    light.units.symbol()
+                ),
+                format!("Attenuation Radius    {:.2} cm", light.attenuation_radius),
+                format!("Source Radius    {:.2} cm", light.source_radius),
+                format!("Source Length    {:.2} cm", light.source_length),
+            ];
+            if let Some([inner, outer]) = light.cone_angles {
+                fields.push(format!("Inner Cone Angle    {inner:.2}°"));
+                fields.push(format!("Outer Cone Angle    {outer:.2}°"));
+            }
+            if let Some(row) = layout.row(key, fields.len()) {
+                let top = y + 4 + 26 * row;
+                Self::visibility(
+                    ui,
+                    Rect::new(x + 10, top, x + 185, top + 26),
+                    light.visible,
+                    toggle(index),
+                );
+            }
+            for (field, value) in fields.into_iter().enumerate() {
+                if let Some(row) = layout.row(key, field) {
+                    ui.draw.text(x + 16, y + 23 + 26 * row, value, 14, FG);
+                }
+            }
+            return;
+        }
         let (values, visible) = if let Some(light) = p.sky_lights.iter().find(|l| l.owner == index)
         {
             (

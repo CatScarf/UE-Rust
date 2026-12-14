@@ -31,6 +31,12 @@ fn capsule_shape() -> Result<(), String> {
         edges += 1;
     });
     assert_eq!(edges, 84);
+    let mut light = light;
+    light.units = ue_engine::local_light::ELightUnits::Lumens;
+    light.intensity = 4. * std::f32::consts::PI;
+    assert!(light.compute_light_brightness() > 10000.);
+    light.cone_angles = None;
+    assert!((light.compute_light_brightness() - 10000.).abs() < 0.01);
     Ok(())
 }
 

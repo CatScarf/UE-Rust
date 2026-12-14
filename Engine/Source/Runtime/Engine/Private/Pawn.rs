@@ -46,9 +46,10 @@ impl APawn {
 }
 
 impl ScriptObject for APawn {
+    const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[];
     /// Route reflected native calls to the controlled pawn without invoking engine binaries.
-    fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        match (name, args) {
+    fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
+        match (name, &*args) {
             ("GetActorForwardVector", []) => Ok(Value::Vector(self.forward)),
             ("GetActorRightVector", []) => Ok(Value::Vector(self.right)),
             ("AddMovementInput", [Value::Vector(dir), Value::Float(scale), Value::Bool(force)]) => {

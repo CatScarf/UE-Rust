@@ -490,6 +490,11 @@ pub fn run() -> Result<(), String> {
             frame.execute(&code, &mut pawn),
             Ok(core_uobject::frame::Value::Object(0))
         );
+        let mut character = ue_engine::character::ACharacter::default();
+        character.jump();
+        assert!(character.pressed_jump);
+        character.stop_jumping();
+        assert!(!character.pressed_jump);
         f.script = &[0x06, 2, 0, 0, 0, 0x53];
         f.bytecode_size = 6;
         assert!(f.bytecode(&pkg).is_err());

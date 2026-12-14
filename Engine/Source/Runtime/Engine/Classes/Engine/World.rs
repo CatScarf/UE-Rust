@@ -56,6 +56,8 @@ pub use scene_view::{FMaterialPreview, FSceneView};
 mod actor;
 #[path = "../../Private/ActorEditorUtils.rs"]
 pub mod actor_editor_utils;
+#[path = "../../Private/Character.rs"]
+pub mod character;
 #[path = "../../Private/Pawn.rs"]
 pub mod pawn;
 pub use actor::AActor;

@@ -126,9 +126,9 @@ fn blueprint(path: &Path) -> crate::Outcome<()> {
     Ok(())
 }
 
-/// Execute one Blueprint entry with an isolated local pawn and explicitly typed scalar arguments.
+/// Execute a linked input graph on an isolated locally controlled character.
 fn invoke(path: &Path, method: &str, params: &[String]) -> crate::Outcome<()> {
-    use core_uobject::frame::{FFrame, Value};
+    use core_uobject::frame::{FScriptClass, Value};
     let bytes = std::fs::read(path).map_err(|e| format!("Read script package: {e}"))?;
     let package = core_uobject::package::FPackage::read(&bytes)
         .map_err(|e| format!("Script package tables: {e}"))?;
@@ -167,26 +167,41 @@ fn invoke(path: &Path, method: &str, params: &[String]) -> crate::Outcome<()> {
                 Value::Double(s.parse().map_err(|e| format!("Parse {}: {e}", p.name))?)
             }
             "BoolProperty" => Value::Bool(s.parse().map_err(|e| format!("Parse {}: {e}", p.name))?),
+            "ObjectProperty" if s.eq_ignore_ascii_case("None") => Value::Object(0),
+            "StructProperty" => {
+                let kind = package
+                    .object(*p.references.first().ok_or("No parameter struct")?)
+                    .map_err(|e| format!("Parameter type: {e}"))?;
+                let v = s
+                    .split(',')
+                    .map(|n| n.parse::<f64>().map_err(|e| format!("Parse {kind}: {e}")))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("Parameter {}: {e}", p.name))?;
+                match (kind, v.as_slice()) {
+                    ("Vector2D", [x, y]) => Value::Vector2([*x, *y]),
+                    ("Vector", [x, y, z]) => Value::Vector([*x, *y, *z]),
+                    ("InputActionValue", [x]) => Value::InputAction([*x, 0., 0.]),
+                    ("InputActionValue", [x, y]) => Value::InputAction([*x, *y, 0.]),
+                    ("InputActionValue", [x, y, z]) => Value::InputAction([*x, *y, *z]),
+                    _ => return Err(format!("Invalid {kind} argument {s}")),
+                }
+            }
             other => return Err(format!("Unsupported input {other}")),
         });
     }
     if values.next().is_some() {
         return Err(format!("Too many arguments for {method}"));
     }
-    let code = f
-        .bytecode(&package)
-        .map_err(|e| format!("Load bytecode: {e}"))?;
-    let mut frame = FFrame::new(&package, &f, &args).map_err(|e| format!("Bind {method}: {e}"))?;
-    let mut pawn = ue_engine::pawn::APawn {
-        local_player: true,
-        ..Default::default()
-    };
-    let result = frame
-        .execute(&code, &mut pawn)
+    let class = FScriptClass::load(&package, &bytes, f.owner)
+        .map_err(|e| format!("Link script class: {e}"))?;
+    let mut character = ue_engine::character::ACharacter::default();
+    character.pawn.local_player = true;
+    let result = class
+        .process_event(method, &args, &mut character, &mut Default::default())
         .map_err(|e| format!("Execute {method}: {e}"))?;
     eprintln!(
-        "{method}({args:?}) returned {result:?}, movement={:?}, rotation={:?}",
-        pawn.control_input_vector, pawn.rotation_input
+        "{method}({args:?}) returned {result:?}, movement={:?}, rotation={:?}, pressed_jump={}",
+        character.pawn.control_input_vector, character.pawn.rotation_input, character.pressed_jump
     );
     Ok(())
 }

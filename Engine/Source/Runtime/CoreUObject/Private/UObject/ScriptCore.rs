@@ -5,6 +5,10 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+#[path = "ScriptClass.rs"]
+mod linked;
+pub use linked::{FPersistentUberGraphFrame, FScriptClass};
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Void,
@@ -16,13 +20,22 @@ pub enum Value {
     Bool(bool),
     Vector([f64; 3]),
     Vector2([f64; 2]),
+    InputAction([f64; 3]),
     String(String),
 }
 
 /// Resolve native calls through the current receiver's explicitly registered methods.
 pub trait ScriptObject {
+    const OUTPUTS: &'static [(&'static str, &'static [usize])];
+    /// Identify output slots before evaluating the corresponding local references.
+    fn output_slots(&self, name: &str) -> &'static [usize] {
+        Self::OUTPUTS
+            .iter()
+            .find_map(|(key, slots)| (*key == name).then_some(*slots))
+            .unwrap_or_default()
+    }
     /// Dispatch a fully evaluated parameter list.
-    fn invoke(&mut self, name: &str, args: &[Value]) -> Result<Value, String>;
+    fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String>;
 }
 
 pub struct FFrame<'p> {
@@ -31,6 +44,9 @@ pub struct FFrame<'p> {
     pub flow_stack: Vec<usize>,
     pub code: usize,
     remaining: usize,
+    class: Option<&'p FScriptClass<'p>>,
+    depth: usize,
+    persistent: FPersistentUberGraphFrame,
 }
 
 impl<'p> FFrame<'p> {
@@ -55,7 +71,10 @@ impl<'p> FFrame<'p> {
                         | ("BoolProperty", Value::Bool(_))
                         | ("ObjectProperty", Value::Object(_) | Value::SelfObject)
                         | ("StrProperty", Value::String(_))
-                        | ("StructProperty", Value::Vector(_) | Value::Vector2(_))
+                        | (
+                            "StructProperty",
+                            Value::Vector(_) | Value::Vector2(_) | Value::InputAction(_)
+                        )
                 ) {
                     return Err(format!("Parameter {} expects {}", p.name, p.kind));
                 }
@@ -71,6 +90,9 @@ impl<'p> FFrame<'p> {
             flow_stack: Vec::new(),
             code: 0,
             remaining: 100_000,
+            class: None,
+            depth: 0,
+            persistent: Default::default(),
         })
     }
 
@@ -195,6 +217,15 @@ impl<'p> FFrame<'p> {
                 self.locals.insert(name.clone(), value);
                 Ok(Value::Void)
             }
+            (0x64, [Property(p), Expr(value)]) => {
+                let name = p.path.first().ok_or("Empty persistent property")?;
+                let v = self
+                    .eval(value, object)
+                    .map_err(|e| format!("Persistent value {name}: {e}"))?;
+                self.assign_graph(p.owner, name, v)
+                    .map_err(|e| format!("Store graph variable: {e}"))?;
+                Ok(Value::Void)
+            }
             (0x17, []) => Ok(Value::SelfObject),
             (0x1d, [Bytes(b)]) => Ok(Value::Int(i32::from_le_bytes(
                 (*b).try_into().map_err(|e| format!("Integer: {e}"))?,
@@ -228,19 +259,38 @@ impl<'p> FFrame<'p> {
                     .call(self.package)
                     .map_err(|err| format!("Call lookup: {err}"))?
                     .ok_or("Missing target")?;
+                let index = match e.operands.first() {
+                    Some(Operand::Object(i)) => Some(*i),
+                    _ => None,
+                };
+                let out = object.output_slots(name);
+                let mut destinations = Vec::new();
                 let mut args = Vec::new();
                 for (i, p) in params.iter().enumerate() {
                     let Expr(arg) = p else {
                         return Err(format!("Invalid argument {i} of {name}"));
                     };
+                    if out.contains(&i) {
+                        let (0x00 | 0x48, [Property(p)]) = (arg.token, arg.operands.as_slice())
+                        else {
+                            return Err(format!("Expected local output {i} for {name}"));
+                        };
+                        destinations.push((i, p.path.first().ok_or("Missing output path")?));
+                        args.push(Value::Void);
+                        continue;
+                    }
                     args.push(
                         self.eval(arg, object)
                             .map_err(|e| format!("{name} argument {i}: {e}"))?,
                     );
                 }
-                object
-                    .invoke(name, &args)
-                    .map_err(|err| format!("Invoke {name}: {err}"))
+                let result = self
+                    .dispatch(object, name, index, &mut args)
+                    .map_err(|err| format!("Invoke {name}: {err}"))?;
+                for (i, key) in destinations {
+                    self.locals.insert(key.clone(), args[i].clone());
+                }
+                Ok(result)
             }
             _ => Err(format!(
                 "Unsupported VM expression {:#04x} at {}",

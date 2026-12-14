@@ -23,7 +23,7 @@ cargo ubt launch editor
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
 | | `ImageWrapper` | 5.0% | Embedded PNG/JPEG thumbnail decoding implemented; BCn/ASTC/HDR pending |
-| Platform, Input & Windowing | `ApplicationCore` | 4.3% | Native Win32 window, DPI handling, double-click routing, mouse capture, keyboard, UTF-16 input and Unicode clipboard (`WindowsPlatformApplicationMisc`) |
+| Platform, Input & Windowing | `ApplicationCore` | 4.8% | Native borderless resizable Win32 window (`WS_THICKFRAME`/`WM_NCCALCSIZE`/`WM_NCHITTEST` & live sizing repaint), DPI handling, double-click, capture, keyboard, UTF-16 input and Unicode clipboard |
 | | `InputCore` / `EnhancedInput` | 3.5% | `Engine/Plugins/EnhancedInput` crate: native `InputMappingContext`, `InputModifiers`, `InputTriggers`, `EnhancedPlayerInput`, `EnhancedInputSubsystems` and Blueprint delegate dispatch |
 | RHI & Shader Foundation | `RHI` + `D3D12RHI` | 1.9% | High-performance `D3D12Adapter` selection, `D3D12Texture` offscreen targets, dirty-page `D3D12Buffer` uploads (~2us), `D3D12Query` GPU timestamps and DXGI flip chain |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.4% | DXC virtual includes, `ShaderMinifier`, mounted UE 6 wide resolve VS & ClearPS, material-graph DXC permutations and BLAKE3 cache |
@@ -37,16 +37,16 @@ cargo ubt launch editor
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 9.9% | `SlateCachedElementData` retained invalidation (~0.3ms repaint), collapsible dock wells & tab context menus, `FCompositeFont`, `FAppStyle` SVGs, nine-slice brushes, `SExpanderArrow`, `SPopUpErrorText` and `SSpinBox` |
-| | `LevelEditor` + `UnrealEd` | 9.9% | Transactional `EditorActorFolders`, Outliner double-click framing, 1/2/3/4-pane linked ortho viewports, `ArrowComponent`/`CapsuleComponent` wires, Undo/Redo, `stat unit` HUD, `MainFrame` and snapping |
+| | `LevelEditor` + `UnrealEd` | 10.6% | Play In Editor (`PlayLevel`: Play/Pause/Step/Stop, `F8` Eject/Possess, `Alt+S` Simulate), synchronized maximize chrome, transactional `EditorActorFolders`, 1/2/3/4-pane viewports, Undo/Redo and `stat unit` |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 9.0% | Transactional actor folders with validated inline rename & `SExpanderArrow` recursive toggles, `F2` rename, `SDetailNameArea` pinning, `SSpinBox` math transforms, `STreeView`, `SHeaderRow` and Content Browser sync |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 1.2% | Spawns project `Character` at `PlayerStart` and drives live D3D12 game viewport from executed Blueprint & Enhanced Input events (`LaunchPlayer`) |
 | | **Blueprint VM / Kismet** | 2.2% | Loads native `UFunction`/`FField` exports, disassembles & executes persistent Kismet event graphs, `BeginPlay` and latent `AddMappingContext` calls directly from UE 6 `.uasset` packages |
 | | **Verse** | 0.0% | Not started |
-| | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 1.5% | `AGameModeBase` project defaults, `APawn`, `ACharacter`, `UCharacterMovementComponent` and `PlayerStart` spawning driving live gameplay movement; PIE pending |
-| Physics, Animation, VFX & Audio | **Chaos Physics** | 0.3% | `BodySetup`, `BoxElem`, and `ConvexElem` geometry decoding; dynamics & character movement pending |
+| | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 2.4% | Live Play In Editor (`PlayLevel`: Play/Pause/Step/Stop, `F8` Eject, `Alt+S` Simulate), `AGameModeBase` defaults, `APawn`, `ACharacter`, Chaos-swept `UCharacterMovementComponent` and `PlayerStart` spawning |
+| Physics, Animation, VFX & Audio | **Chaos Physics** | 0.9% | `Experimental/Chaos` crate (`GJK` capsule sweep, `TriangleMeshImplicitObject` BVH queries), `BodySetup`, `BoxElem` and `ConvexElem`; rigid-body dynamics pending |
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.75%** | 198 engine source files / 40,590 lines across Rust and HLSL, with live playable Blueprint + `EnhancedInput` + `CharacterMovementComponent` execution in `UnrealGame`, RTX 2080 ~14.8ms D3D12, Lumen probes and Starship Slate UI |
+| **Total** | **UE-Rust Overall** | **~0.80%** | 201 engine source files / 41,641 lines across Rust and HLSL, with live PIE/Simulate (`F8`/`Alt+S`), Chaos GJK capsule sweeps, Blueprint VM + `EnhancedInput`, borderless resizable Win32 Slate UI and RTX 2080 ~14.8ms D3D12 |

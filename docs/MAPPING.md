@@ -141,5 +141,7 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Plugins/EnhancedInput/Source/EnhancedInput/{Private,Public}/*.cpp` | `Engine/Plugins/EnhancedInput/Source/EnhancedInput/{Private,Public}/*.rs` | Dedicated EnhancedInput plugin crate | Parses native mapping contexts, triggers, modifiers, subsystems and Blueprint delegate bindings. |
 | `Runtime/Engine/Private/{Character,GameModeBase,Components/CharacterMovementComponent}.cpp` | Matching Rust stems under `Engine/Private/` | Gameplay framework | Resolves project GameMode defaults, spawns Characters at PlayerStart and integrates character movement. |
 | `Runtime/Launch/Private/LaunchPlayer.cpp` | Matching Rust stem | LaunchPlayer | Connects live Win32 keyboard/mouse events through EnhancedInput and Blueprint VM to the `UnrealGame` D3D12 viewport. |
+| `Runtime/Experimental/Chaos/{Public/Chaos/GJK.h,Private/Chaos/TriangleMeshImplicitObject.cpp}` | Matching Rust stems under `Runtime/Experimental/Chaos/` | Dedicated Chaos physics crate | Implements GJK capsule sweeps against triangle-mesh BVH hierarchies used by `CharacterMovementComponent`. |
+| `Editor/UnrealEd/Private/PlayLevel.cpp` | Matching Rust stem | PlayLevel (PIE/SIE) | Runs Play In Editor, Pause, single-frame Step, Stop, `F8` Eject/Possess and `Alt+S` Simulate in active viewports. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

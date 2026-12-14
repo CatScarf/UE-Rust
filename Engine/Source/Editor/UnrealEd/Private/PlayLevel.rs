@@ -4,8 +4,6 @@ use ue_launch::{FLocalPlayer, FPlayerAssets};
 
 struct FPlaySession<'a, 'w> {
     player: FLocalPlayer<'a>,
-    drag: Option<Point>,
-    pan: bool,
     viewport: ue_engine::FSceneViewport<'w>,
     frame_delta: f64,
     last: Option<std::time::Instant>,
@@ -30,17 +28,12 @@ impl FPlaySession<'_, '_> {
     }
 
     /// Release any pointer grab before returning input to Slate.
-    fn release(&mut self, window: &FWindowsWindow) -> Result<(), String> {
+    fn release(&mut self) -> Result<(), String> {
         if self.viewport.captured() {
             self.viewport
                 .on_focus_lost()
                 .map_err(|e| format!("Release PIE: {e}"))?;
             self.player.blur();
-        }
-        if self.drag.take().is_some() && window.has_capture() {
-            window
-                .release_capture()
-                .map_err(|e| format!("Release game pointer: {e}"))?;
         }
         Ok(())
     }
@@ -147,8 +140,14 @@ impl FPlaySession<'_, '_> {
         options: &mut Options,
         event: Event,
     ) -> Result<bool, String> {
+        if editor
+            .camera_input(&event)
+            .map_err(|e| format!("Simulation camera: {e}"))?
+        {
+            return Ok(true);
+        }
         if self.viewport.lost_focus() {
-            self.release(window)
+            self.release()
                 .map_err(|e| format!("Lost game capture: {e}"))?;
         }
         if self
@@ -160,7 +159,7 @@ impl FPlaySession<'_, '_> {
         }
         match event {
             Event::ShiftKey(0x70) => {
-                self.release(window)
+                self.release()
                     .map_err(|e| format!("Return pointer to Slate: {e}"))?;
                 editor.editor.stop_flight();
             }
@@ -171,14 +170,14 @@ impl FPlaySession<'_, '_> {
             }
             Event::Key(27) => editor.editor.execute(Action::StopPlaySession),
             Event::Key(119) => {
-                self.release(window)
+                self.release()
                     .map_err(|e| format!("Release before viewport swap: {e}"))?;
                 self.player.blur();
                 editor.editor.execute(Action::PossessEjectPlayer);
                 self.last = None;
             }
             Event::Key(key) | Event::KeyUp(key) if editor.editor.simulating => {
-                if self.drag.is_some() {
+                if editor.navigation.is_some() {
                     editor
                         .editor
                         .flight_key(key, matches!(event, Event::Key(_)));
@@ -192,24 +191,24 @@ impl FPlaySession<'_, '_> {
                     let b = editor.canvas.draw.bounds;
                     let p = editor.canvas.transform.local(Point { x, y });
                     if editor.editor.view(b.width(), b.height()).rect.contains(p) {
-                        window
-                            .capture()
-                            .map_err(|e| format!("Capture simulation viewport: {e}"))?;
-                        self.drag = Some(Point { x, y });
-                        self.pan = matches!(event, Event::MiddleButton(..));
+                        let mode = if matches!(event, Event::MiddleButton(..)) {
+                            super::Navigation::Pan
+                        } else {
+                            super::Navigation::Look
+                        };
+                        editor.pointer = p;
+                        editor
+                            .begin_navigation(mode, x, y)
+                            .map_err(|e| format!("Simulation navigation: {e}"))?;
                         self.last = None;
                     }
-                } else {
-                    editor.editor.stop_flight();
-                    self.release(window)
-                        .map_err(|e| format!("End simulation navigation: {e}"))?;
                 }
             }
             Event::Wheel(steps, x, y) if editor.editor.simulating => {
                 let b = editor.canvas.draw.bounds;
                 let p = editor.canvas.transform.local(Point { x, y });
                 let view = editor.editor.view(b.width(), b.height());
-                if self.drag.is_some() {
+                if editor.navigation.is_some() {
                     editor.editor.flight_speed(steps)
                 } else if view.rect.contains(p) {
                     editor.editor.zoom(&view, Some(p), steps)
@@ -233,7 +232,7 @@ impl FPlaySession<'_, '_> {
                 .click(editor, window, Point { x, y })
                 .map_err(|e| format!("PIE click: {e}"))?,
             Event::Button(false, ..) | Event::Blur => {
-                self.release(window)
+                self.release()
                     .map_err(|e| format!("End game interaction: {e}"))?;
                 editor.editor.stop_flight();
                 if matches!(event, Event::Blur) {
@@ -243,20 +242,6 @@ impl FPlaySession<'_, '_> {
             }
             Event::Pointer(x, y) => {
                 editor.pointer = editor.canvas.transform.local(Point { x, y });
-                if let Some(last) = self.drag.take()
-                    && window.has_capture()
-                {
-                    if editor.editor.simulating {
-                        let previous = editor.canvas.transform.local(last);
-                        editor.editor.navigate(
-                            editor.canvas.draw.bounds,
-                            editor.pointer.x - previous.x,
-                            editor.pointer.y - previous.y,
-                            self.pan,
-                        );
-                    }
-                    self.drag = Some(Point { x, y });
-                }
             }
             _ => {}
         }
@@ -264,7 +249,7 @@ impl FPlaySession<'_, '_> {
     }
 }
 
-impl EditorWindow {
+impl EditorWindow<'_> {
     /// Own generated script storage for exactly the lifetime of the selected viewport session.
     pub(super) fn play_level(
         &mut self,
@@ -284,13 +269,12 @@ impl EditorWindow {
         let player = assets.bind().map_err(|e| format!("Play input: {e}"))?;
         let mut session = FPlaySession {
             player,
-            drag: None,
-            pan: false,
             viewport: ue_engine::FSceneViewport::new(&app.window),
             frame_delta: 0.,
             last: None,
         };
-        self.end_navigation();
+        self.end_navigation()
+            .map_err(|e| format!("Enter PIE: {e}"))?;
         self.editor.play_state = State::Playing;
         self.editor.tooltip = None;
         app.window
@@ -306,9 +290,9 @@ impl EditorWindow {
             drain(self);
             session.event(self, &app.window, options, event)
         });
-        session
-            .release(&app.window)
-            .map_err(|e| format!("Stop PIE: {e}"))?;
+        self.end_navigation()
+            .map_err(|e| format!("Leave simulation: {e}"))?;
+        session.release().map_err(|e| format!("Stop PIE: {e}"))?;
         result.map_err(|e| format!("Play session: {e}"))?;
         Ok(self.editor.play_state == State::Idle)
     }

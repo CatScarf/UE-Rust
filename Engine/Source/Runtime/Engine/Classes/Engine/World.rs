@@ -12,7 +12,7 @@ pub mod capsule;
 pub mod client;
 #[path = "../../Private/Slate/SceneViewport.rs"]
 mod scene_viewport;
-pub use scene_viewport::FSceneViewport;
+pub use scene_viewport::{FCameraInput, FSceneViewport};
 #[path = "../../Private/LegacyScreenPercentageDriver.rs"]
 pub mod screen_percentage;
 pub use bookmark::UBookMark;

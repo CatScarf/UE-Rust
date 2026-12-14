@@ -88,7 +88,8 @@ enum Navigation {
     Pan,
 }
 
-struct EditorWindow {
+struct EditorWindow<'w> {
+    camera_capture: ue_engine::FSceneViewport<'w>,
     zen: zen::FServiceInstanceManager,
     navigation: Option<Navigation>,
     middle_tab: Option<Action>,
@@ -108,7 +109,7 @@ struct EditorWindow {
     scene: renderer::FSceneRenderer,
 }
 
-impl EditorWindow {
+impl<'w> EditorWindow<'w> {
     /// Resolve overlay commands against the last rendered sprite resources.
     fn hit_test(&self, physical: Point) -> Option<Action> {
         self.canvas.hit_test(physical, |r, image| {
@@ -220,7 +221,7 @@ impl EditorWindow {
     }
 
     /// Bind the compiled global shaders to the native viewport.
-    fn open(window: &FWindowsWindow, options: &Options) -> Result<Self, String> {
+    fn open(window: &'w FWindowsWindow, options: &Options) -> Result<Self, String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let mut shaders = render_core::shader::FShaderMap::load(&root)
             .map_err(|e| format!("Missing shader map: {e}"))?;
@@ -257,6 +258,7 @@ impl EditorWindow {
             pointer,
             dragging: false,
             navigation: None,
+            camera_capture: ue_engine::FSceneViewport::new(window),
             middle_tab: None,
             movement: None,
             captured: false,
@@ -362,11 +364,76 @@ impl EditorWindow {
         Ok(!options.exit_after_frame)
     }
 
-    /// Clear all flight state when the initiating button or mouse capture is released.
-    fn end_navigation(&mut self) {
-        self.navigation = None;
+    /// Capture relative motion only after Slate resolves a viewport press.
+    fn begin_navigation(&mut self, mode: Navigation, x: i32, y: i32) -> Result<(), String> {
+        self.camera_capture
+            .acquire_focus_and_capture(x, y)
+            .map_err(|e| format!("Begin camera capture: {e}"))?;
+        if self.camera_capture.captured() {
+            self.navigation = Some(mode);
+            self.captured = true;
+            self.editor.blur();
+        }
+        Ok(())
+    }
+
+    /// Clear flight and raw input on button release, focus loss or mode changes.
+    fn end_navigation(&mut self) -> Result<(), String> {
+        if self.navigation.take().is_some() {
+            self.captured = false;
+        }
         self.movement = None;
         self.editor.stop_flight();
+        self.camera_capture
+            .on_focus_lost()
+            .map_err(|e| format!("End camera capture: {e}"))
+    }
+
+    /// Share unbounded camera movement between the editor and simulation.
+    fn camera_input(&mut self, event: &Event) -> Result<bool, String> {
+        let Some(mode) = self.navigation else {
+            return Ok(false);
+        };
+        if self.camera_capture.lost_focus()
+            || matches!(
+                event,
+                Event::Blur | Event::Key(27 | 119 | 122) | Event::ShiftKey(0x70)
+            )
+        {
+            self.end_navigation()
+                .map_err(|e| format!("Cancel camera: {e}"))?;
+            return Ok(false);
+        }
+        let pan = mode == Navigation::Pan;
+        let Some(ue_engine::FCameraInput {
+            delta: [dx, dy],
+            wheel,
+            ended,
+        }) = self
+            .camera_capture
+            .navigation_input(event, pan)
+            .map_err(|e| format!("Read camera: {e}"))?
+        else {
+            return Ok(false);
+        };
+        self.update_flight();
+        let bounds = self.canvas.draw.bounds;
+        if dx != 0 || dy != 0 {
+            self.editor.navigate(bounds, dx, dy, pan);
+        }
+        if wheel != 0. {
+            let view = self.editor.view(bounds.width(), bounds.height());
+            if view.parallel {
+                self.editor.zoom(&view, Some(self.pointer), wheel);
+            } else {
+                self.editor.flight_speed(wheel);
+            }
+        }
+        if ended {
+            self.end_navigation()
+                .map_err(|e| format!("Finish camera: {e}"))?;
+        }
+        Ok(true)
     }
 
     /// Advance keyboard movement using the elapsed time between input or paint events.
@@ -390,6 +457,12 @@ impl EditorWindow {
         options: &mut Options,
         event: Event,
     ) -> Result<bool, String> {
+        if self
+            .camera_input(&event)
+            .map_err(|e| format!("Editor camera: {e}"))?
+        {
+            return Ok(true);
+        }
         if self.captured
             && (!window.has_capture()
                 || !window.focused()
@@ -397,7 +470,8 @@ impl EditorWindow {
         {
             self.editor.cancel_dock();
             self.middle_tab = None;
-            self.end_navigation();
+            self.end_navigation()
+                .map_err(|e| format!("Cancel drag: {e}"))?;
             self.captured = false;
             self.anchor = None;
             let cancel = self.axis.is_some() && matches!(event, Event::Key(27));
@@ -500,20 +574,9 @@ impl EditorWindow {
                     };
                     if in_view {
                         self.editor.focus_viewport(b, self.pointer);
-                        window
-                            .capture()
-                            .map_err(|e| format!("Camera capture failed: {e}"))?;
-                        self.editor.blur();
-                        self.navigation = Some(mode);
-                        self.captured = true;
+                        self.begin_navigation(mode, x, y)
+                            .map_err(|e| format!("Editor navigation: {e}"))?;
                     }
-                } else if !down && self.navigation == Some(mode) {
-                    self.update_flight();
-                    self.end_navigation();
-                    self.captured = false;
-                    window
-                        .release_capture()
-                        .map_err(|e| format!("Camera release failed: {e}"))?;
                 }
             }
             Event::Button(..) | Event::DoubleClick(..)
@@ -732,10 +795,6 @@ impl EditorWindow {
                     self.editor.drag_panel_scroll(&self.canvas, y, grab);
                 } else if let Some(width) = self.slider {
                     self.editor.slide_speed(width, dx);
-                } else if let Some(mode) = self.navigation {
-                    self.update_flight();
-                    self.editor
-                        .navigate(self.canvas.draw.bounds, dx, dy, mode == Navigation::Pan);
                 } else if self.axis == Some(Action::ScreenDrag) {
                     let b = self.canvas.draw.bounds;
                     self.editor.drag_screen(b.width(), b.height(), dx, dy);
@@ -775,7 +834,7 @@ impl EditorWindow {
             Event::Key(27) if self.editor.home.active => self.editor.execute(Action::LevelTab),
             Event::Key(key) if self.editor.home.active && key != 120 => {}
             Event::ControlKey(_) | Event::Character(_) if self.editor.home.active => {}
-            Event::Wheel(n, x, y) if self.navigation.is_some() || self.anchor.is_some() => {
+            Event::Wheel(n, x, y) if self.anchor.is_some() => {
                 let cursor = transform.local(Point { x, y });
                 let bounds = self.canvas.draw.bounds;
                 let view = self.editor.view(bounds.width(), bounds.height());

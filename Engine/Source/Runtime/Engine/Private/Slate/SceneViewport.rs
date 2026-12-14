@@ -1,5 +1,11 @@
 use application_core::FWindowsWindow;
 
+pub struct FCameraInput {
+    pub delta: [i32; 2],
+    pub wheel: f32,
+    pub ended: bool,
+}
+
 /// Own the native pointer only while the game viewport has input focus.
 pub struct FSceneViewport<'w> {
     window: &'w FWindowsWindow,
@@ -64,6 +70,39 @@ impl<'w> FSceneViewport<'w> {
             return [0; 2];
         };
         std::array::from_fn(|i| mouse.movement[i] - previous[i])
+    }
+
+    /// Report camera motion and the release of the button that began navigation.
+    pub fn navigation_input(
+        &self,
+        event: &application_core::Event,
+        pan: bool,
+    ) -> Result<Option<FCameraInput>, String> {
+        use application_core::Event;
+        let input = match *event {
+            Event::RawMouse(mouse) => {
+                let mut ended = false;
+                mouse.buttons(|key, down| ended |= !down && key == if pan { 4 } else { 2 });
+                (self.raw_delta(mouse), mouse.wheel, ended)
+            }
+            Event::Pointer(..) => {
+                let (dx, dy) = self
+                    .pointer_delta()
+                    .map_err(|e| format!("Read camera pointer: {e}"))?
+                    .unwrap_or_default();
+                ([dx, dy], 0., false)
+            }
+            Event::MiddleButton(down, ..) => ([0; 2], 0., pan && !down),
+            Event::RightButton(down, ..) => ([0; 2], 0., !pan && !down),
+            Event::Wheel(steps, ..) => ([0; 2], steps, false),
+            Event::Button(..) | Event::DoubleClick(..) => ([0; 2], 0., false),
+            _ => return Ok(None),
+        };
+        Ok(Some(FCameraInput {
+            delta: input.0,
+            wheel: input.1,
+            ended: input.2,
+        }))
     }
 
     /// Consume mouse travel only while the native window owns focus and capture.

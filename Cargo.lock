@@ -26,7 +26,9 @@ version = "0.1.0"
 dependencies = [
  "application-core",
  "asset-registry",
+ "core-uobject",
  "d3d12-rhi",
+ "enhanced-input",
  "render-core",
  "renderer",
  "slate-core",

@@ -58,6 +58,8 @@ mod actor;
 pub mod actor_editor_utils;
 #[path = "../../Private/Character.rs"]
 pub mod character;
+#[path = "../../Private/Components/CharacterMovementComponent.rs"]
+pub mod character_movement;
 #[path = "../../Private/GameModeBase.rs"]
 pub mod game_mode_base;
 #[path = "../../Private/Pawn.rs"]

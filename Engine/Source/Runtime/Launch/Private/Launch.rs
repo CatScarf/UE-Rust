@@ -1,5 +1,7 @@
 #[path = "LaunchLoop.rs"]
 mod launch_loop;
+#[path = "LaunchPlayer.rs"]
+mod player;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -13,6 +15,7 @@ struct Options {
     map: Option<String>,
     capture: Option<PathBuf>,
     exit_after_frame: bool,
+    spectator: bool,
 }
 
 impl Options {
@@ -23,6 +26,7 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--spectator" => result.spectator = true,
                 "--project" if result.project.is_none() => {
                     result.project = Some(args.next().ok_or("Missing project")?.into())
                 }
@@ -135,5 +139,32 @@ fn main() -> Result<(), String> {
             .map_err(|e| format!("Failed to start {}: {e}", path.display()))?,
         None => (UWorld::basic(), Default::default()),
     };
-    launch_loop::run(world, options, settings).map_err(|e| format!("Game loop failed: {e}"))
+    let mut assets = if !options.spectator
+        && let Some(root) = options.project.as_ref().and_then(|p| p.parent())
+    {
+        let content = root.join("Content");
+        let config = FConfigFile::optional(&root.join("Config/DefaultEngine.ini"))
+            .map_err(|e| format!("Player settings: {e}"))?;
+        if let Some(config) = config {
+            match ue_engine::game_mode_base::AGameModeBase::load(&content, &config)
+                .and_then(|game| player::FPlayerAssets::load(&content, &game, &world))
+            {
+                Ok(assets) => Some(assets),
+                Err(error) => {
+                    tracing::warn!(%error,"No supported local player, opening spectator view");
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let player = assets
+        .as_mut()
+        .map(player::FPlayerAssets::bind)
+        .transpose()
+        .map_err(|e| format!("Player input: {e}"))?;
+    launch_loop::run(world, options, settings, player).map_err(|e| format!("Game loop failed: {e}"))
 }

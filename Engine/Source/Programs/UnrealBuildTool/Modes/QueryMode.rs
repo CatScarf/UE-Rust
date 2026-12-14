@@ -268,18 +268,10 @@ fn input(path: &Path, sequence: &[String], mode: &str) -> crate::Outcome<()> {
             .file(&content)
             .map_err(|e| format!("Pawn path: {e}"))?;
         if mode == "--play-input" {
-            let controller = game
+            let (bytes, package, owner) = game
                 .player_controller_class
-                .file(&content)
-                .map_err(|e| format!("Controller path: {e}"))?;
-            let bytes = std::fs::read(&controller)
-                .map_err(|e| format!("Read {}: {e}", controller.display()))?;
-            let package = core_uobject::package::FPackage::read(&bytes)
-                .map_err(|e| format!("Controller tables: {e}"))?;
-            let owner = game
-                .player_controller_class
-                .index(&package)
-                .map_err(|e| format!("Controller class: {e}"))?;
+                .load(&content)
+                .map_err(|e| format!("Project controller: {e}"))?;
             startup = Some(
                 enhanced_input::UEnhancedInputLocalPlayerSubsystem::startup(
                     &content, &bytes, &package, owner,

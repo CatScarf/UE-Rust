@@ -41,6 +41,18 @@ impl FGameClass {
         Ok(content.join(relative).with_extension("uasset"))
     }
 
+    /// Open a generated class with its owning package and script storage.
+    pub fn load(&self, content: &Path) -> Result<(Vec<u8>, FPackage, i32), String> {
+        let file = self.file(content).map_err(|e| format!("Class path: {e}"))?;
+        let bytes = std::fs::read(&file).map_err(|e| format!("Read {}: {e}", file.display()))?;
+        let package =
+            FPackage::read(&bytes).map_err(|e| format!("Class tables {}: {e}", self.name))?;
+        let id = self
+            .index(&package)
+            .map_err(|e| format!("Class index: {e}"))?;
+        Ok((bytes, package, id))
+    }
+
     /// Locate a generated class by its fully resolved top-level object name.
     pub fn index(&self, package: &FPackage) -> Result<i32, String> {
         for (i, e) in package.exports.iter().enumerate() {

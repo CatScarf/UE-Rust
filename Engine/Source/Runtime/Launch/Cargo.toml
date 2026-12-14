@@ -12,6 +12,8 @@ path = "Private/Launch.rs"
 test = false
 
 [dependencies]
+enhanced-input = { path = "../../../Plugins/EnhancedInput/Source/EnhancedInput" }
+core-uobject = { path = "../CoreUObject" }
 ue-engine = { path = "../Engine" }
 renderer = { path = "../Renderer" }
 application-core = { path = "../ApplicationCore" }

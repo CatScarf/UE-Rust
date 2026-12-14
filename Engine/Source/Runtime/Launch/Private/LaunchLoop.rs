@@ -4,11 +4,12 @@ use slate_core::FSlateWindowElementList;
 use slate_rhi_renderer::FSlateRHIRenderer;
 use ue_engine::{FSceneView, UWorld};
 
-/// Present the runtime scene on demand and control the camera with drag and wheel.
+/// Present a possessed pawn or an orbiting spectator in the runtime viewport.
 pub fn run(
     world: UWorld,
     mut options: Options,
     settings: ue_engine::FPostProcessSettings,
+    mut player: Option<crate::player::FLocalPlayer<'_>>,
 ) -> Result<(), String> {
     let app = FWindowsApplication::with_title("UE-Rust | UnrealGame")
         .map_err(|e| format!("Game window creation failed: {e}"))?;
@@ -37,7 +38,14 @@ pub fn run(
                 let mut view = FSceneView::orbit(list.bounds, yaw, pitch, zoom);
                 view.post_process = settings;
                 view.grid = false;
-                view.frame(center, extent);
+                if let Some(local) = &mut player {
+                    let pose = local
+                        .tick(&world)
+                        .map_err(|e| format!("Game player: {e}"))?;
+                    view.perspective(pose, 1.);
+                } else {
+                    view.frame(center, extent);
+                }
                 let ui = slate
                     .draw(&list)
                     .map_err(|e| format!("Runtime viewport failed: {e}"))?;
@@ -50,6 +58,11 @@ pub fn run(
                         .map_err(|e| format!("Game capture failed: {e}"))?;
                     tracing::info!(?path, w, h, dpi = window.dpi(), "Saved game viewport");
                 }
+                if player.is_some() && window.focused() && !options.exit_after_frame {
+                    window
+                        .invalidate()
+                        .map_err(|e| format!("Schedule next player frame: {e}"))?;
+                }
                 return Ok(!options.exit_after_frame);
             }
             Event::Button(true, x, y, _) | Event::DoubleClick(x, y, _) => {
@@ -59,6 +72,11 @@ pub fn run(
                 drag = Some((x, y));
             }
             Event::Button(false, ..) | Event::Blur => {
+                if matches!(event, Event::Blur)
+                    && let Some(local) = &mut player
+                {
+                    local.blur()
+                }
                 drag = None;
                 if window.has_capture() {
                     window
@@ -68,12 +86,26 @@ pub fn run(
             }
             Event::Pointer(x, y) if window.has_capture() => {
                 if let Some((a, b)) = drag.replace((x, y)) {
-                    yaw += (x - a) as f32 * 0.008;
-                    pitch = (pitch + (y - b) as f32 * 0.008).clamp(-1.54, 1.54);
+                    if let Some(local) = &mut player {
+                        local.mouse(x - a, y - b)
+                    } else {
+                        yaw += (x - a) as f32 * 0.008;
+                        pitch = (pitch + (y - b) as f32 * 0.008).clamp(-1.54, 1.54);
+                    }
                 }
             }
             Event::Wheel(n, ..) => zoom = (zoom * 1.12_f32.powf(n)).clamp(0.1, 20.),
             Event::Key(27) => return Ok(false),
+            Event::Key(key) | Event::ControlKey(key) => {
+                if let Some(local) = &mut player {
+                    local.keyboard(key, true)
+                }
+            }
+            Event::KeyUp(key) => {
+                if let Some(local) = &mut player {
+                    local.keyboard(key, false)
+                }
+            }
             _ => {}
         }
         Ok(true)

@@ -45,5 +45,12 @@ pub fn run() -> Result<(), String> {
             (Completed, [0.; 3], 0.375)
         ]
     );
+    let world = ue_engine::UWorld::default();
+    let mut character = ue_engine::character::ACharacter::default();
+    let mut movement = ue_engine::character_movement::UCharacterMovementComponent::default();
+    character.pawn.add_movement_input([1., 0., 0.], 1., false);
+    movement.tick_component(&world, &mut character, 1. / 60.);
+    assert!(movement.velocity[0] > 0. && movement.position[0] > 0. && character.falling);
+    assert_eq!(character.pawn.control_input_vector, [0.; 3]);
     Ok(())
 }

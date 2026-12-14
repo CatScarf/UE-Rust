@@ -1,0 +1,162 @@
+use core_uobject::{frame::Value, package::FPackage};
+use enhanced_input::{
+    UEnhancedInputActionDelegateBinding, UEnhancedInputComponent,
+    UEnhancedInputLocalPlayerSubsystem, UEnhancedPlayerInput,
+};
+use std::path::Path;
+use ue_engine::{
+    FLevelViewportInfo, UWorld, character::ACharacter,
+    character_movement::UCharacterMovementComponent, game_mode_base::AGameModeBase,
+};
+
+pub struct FPlayerAssets {
+    bytes: Vec<u8>,
+    package: FPackage,
+    binding: UEnhancedInputActionDelegateBinding,
+    player: UEnhancedPlayerInput,
+    movement: UCharacterMovementComponent,
+    rotation: [f64; 3],
+    eye_height: f64,
+}
+
+pub struct FLocalPlayer<'a> {
+    component: UEnhancedInputComponent<'a>,
+    input: &'a mut UEnhancedPlayerInput,
+    movement: &'a mut UCharacterMovementComponent,
+    rotation: [f64; 3],
+    eye_height: f64,
+    character: ACharacter,
+    last: Option<std::time::Instant>,
+}
+
+impl FPlayerAssets {
+    /// Load the selected Blueprint classes and choose an available world partition player start.
+    pub fn load(content: &Path, game: &AGameModeBase, world: &UWorld) -> Result<Self, String> {
+        let partition = world.partition.as_ref().ok_or("Missing player partition")?;
+        let start = partition
+            .capsules
+            .first()
+            .ok_or("No PlayerStart in this world")?;
+        let pose = partition
+            .transforms
+            .get(start.owner)
+            .ok_or("Missing PlayerStart transform")?;
+        let (controller, table, index) = game
+            .player_controller_class
+            .load(content)
+            .map_err(|e| format!("Controller: {e}"))?;
+        let context =
+            UEnhancedInputLocalPlayerSubsystem::startup(content, &controller, &table, index)
+                .map_err(|e| format!("BeginPlay: {e}"))?;
+        let (bytes, package, owner) = game
+            .default_pawn_class
+            .load(content)
+            .map_err(|e| format!("Pawn: {e}"))?;
+        let binding = UEnhancedInputActionDelegateBinding::load(&bytes, &package)
+            .map_err(|e| format!("Player bindings: {e}"))?
+            .into_iter()
+            .find(|b| b.owner == owner)
+            .ok_or("No pawn input bindings")?;
+        let mut movement = UCharacterMovementComponent::load(&bytes, &package, owner)
+            .map_err(|e| format!("Movement: {e}"))?;
+        movement.position = pose.translation;
+        let defaults = package
+            .class_defaults(&bytes, owner)
+            .map_err(|e| format!("Character defaults: {e}"))?;
+        if let Some(Value::Int(count)) = defaults.get("JumpMaxCount") {
+            movement.jump_max_count = *count
+        }
+        let eye_height = match defaults.get("BaseEyeHeight") {
+            Some(Value::Float(h)) => f64::from(*h),
+            _ => 64.,
+        };
+        let rotation = pose.rotation.rotator();
+        tracing::info!(class=%game.default_pawn_class.name, mappings=context.mappings.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
+        Ok(Self {
+            bytes,
+            package,
+            binding,
+            player: UEnhancedPlayerInput::new(context),
+            movement,
+            rotation,
+            eye_height,
+        })
+    }
+
+    /// Keep linked script frames alive for the full game window lifetime.
+    pub fn bind(&mut self) -> Result<FLocalPlayer<'_>, String> {
+        let component = self
+            .binding
+            .bind(&self.bytes, &self.package)
+            .map_err(|e| format!("Possess character: {e}"))?;
+        let mut character = ACharacter::default();
+        character.pawn.local_player = true;
+        Ok(FLocalPlayer {
+            component,
+            input: &mut self.player,
+            movement: &mut self.movement,
+            rotation: self.rotation,
+            eye_height: self.eye_height,
+            character,
+            last: None,
+        })
+    }
+}
+
+impl FLocalPlayer<'_> {
+    /// Translate printable Win32 virtual keys and navigation keys into engine key names.
+    pub fn keyboard(&mut self, code: usize, down: bool) {
+        let mut ascii = [0; 4];
+        let key = match code {
+            0x41..=0x5a => char::from(code as u8).encode_utf8(&mut ascii),
+            32 => "SpaceBar",
+            37 => "Left",
+            38 => "Up",
+            39 => "Right",
+            40 => "Down",
+            13 => "Enter",
+            9 => "Tab",
+            8 => "BackSpace",
+            _ => return,
+        };
+        self.input
+            .input_key(key, [f64::from(u8::from(down)), 0., 0.]);
+    }
+
+    /// Feed relative cursor movement in the engine's positive-up mouse axis convention.
+    pub fn mouse(&mut self, dx: i32, dy: i32) {
+        self.input
+            .input_key("Mouse2D", [f64::from(dx), -f64::from(dy), 0.]);
+    }
+
+    /// Drop stale input and elapsed time when the game window loses focus.
+    pub fn blur(&mut self) {
+        self.input.flush_pressed_keys();
+        self.last = None;
+    }
+
+    /// Dispatch Blueprint delegates, consume pawn movement and produce a first-person view.
+    pub fn tick(&mut self, world: &UWorld) -> Result<FLevelViewportInfo, String> {
+        let now = std::time::Instant::now();
+        let dt = self
+            .last
+            .replace(now)
+            .map_or(0., |last| now.duration_since(last).as_secs_f64());
+        let (s, c) = self.rotation[1].to_radians().sin_cos();
+        self.character.pawn.forward = [c, s, 0.];
+        self.character.pawn.right = [-s, c, 0.];
+        self.input
+            .tick(dt as f32, &mut self.component, &mut self.character)
+            .map_err(|e| format!("Player tick: {e}"))?;
+        let delta = std::mem::take(&mut self.character.pawn.rotation_input);
+        self.rotation[0] = (self.rotation[0] + f64::from(delta[0])).clamp(-89.9, 89.9);
+        self.rotation[1] = (self.rotation[1] + f64::from(delta[1])).rem_euclid(360.);
+        self.movement.tick_component(world, &mut self.character, dt);
+        let mut location = self.movement.position;
+        location[2] += self.eye_height;
+        Ok(FLevelViewportInfo {
+            cam_position: location.map(|x| x as f32),
+            cam_rotation: self.rotation.map(|x| x as f32),
+        })
+    }
+}

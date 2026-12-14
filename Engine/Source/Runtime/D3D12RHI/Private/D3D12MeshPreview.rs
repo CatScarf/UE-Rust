@@ -157,11 +157,19 @@ impl FMeshPreview {
             return Err("Invalid skeletal preview geometry".into());
         }
         Self::validate_sections(&frame).map_err(|e| format!("Mesh sections: {e}"))?;
-        let replacement = if self
-            .frame
-            .as_ref()
-            .is_some_and(|old| Arc::ptr_eq(&old.sections, &frame.sections))
-        {
+        let replacement = if self.frame.as_ref().is_some_and(|old| {
+            Arc::ptr_eq(&old.sections, &frame.sections)
+                || old.sections.len() == frame.sections.len()
+                    && old
+                        .sections
+                        .iter()
+                        .zip(frame.sections.iter())
+                        .all(|(a, b)| match (&a.texture, &b.texture) {
+                            (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                            (None, None) => true,
+                            _ => false,
+                        })
+        }) {
             None
         } else {
             Some(Self::upload_sections(rhi, &frame).map_err(|e| format!("Mesh materials: {e}"))?)
@@ -200,13 +208,10 @@ impl FMeshPreview {
             );
         }
         if let (Some(old), Some(mesh)) = (&self.frame, &mut self.mesh)
-            && Arc::ptr_eq(&old.indices, &frame.indices)
-            && old.vertices.len() == frame.vertices.len()
+            && mesh.fits(frame.vertices.len(), frame.indices.len())
         {
-            if !Arc::ptr_eq(&old.vertices, &frame.vertices) {
-                mesh.update_vertices(&frame.vertices, &mut self.scratch)
-                    .map_err(|e| format!("Stream animated mesh: {e}"))?;
-            }
+            mesh.update(old, &frame, &mut self.scratch)
+                .map_err(|e| format!("Stream mesh sections: {e}"))?;
         } else {
             self.mesh = Some(
                 FSimpleElementBuffers::new(rhi, &frame.vertices, &frame.indices)

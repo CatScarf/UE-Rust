@@ -186,6 +186,21 @@ fn material(project: &std::path::Path) -> Result<(), String> {
     {
         return Err(format!("Incorrect owner texture bindings: {textures:?}"));
     }
+    let spatial = &program.first_person;
+    let eye = [0.; 3];
+    let object = [0., 0., -85.];
+    if !spatial.masked()
+        || spatial.visible(eye, object, eye, true)
+        || !spatial.visible(eye, object, eye, false)
+        || !spatial.visible([50., 0., 0.], object, eye, true)
+    {
+        return Err("Incorrect first-person opacity".into());
+    }
+    let near = spatial.interpolation_alpha([0., 0., -142.], object, eye);
+    let far = spatial.interpolation_alpha([300., 0., 0.], object, eye);
+    if near >= far || far != 1. {
+        return Err(format!("Unexpected projection blend {near}..{far}"));
+    }
     let samples = program
         .sample((0u16..65).map(|i| [f32::from(i) / 64. - 0.5, 0.5]))
         .map_err(|e| format!("Manny colors: {e}"))?;

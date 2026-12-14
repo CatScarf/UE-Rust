@@ -7,7 +7,12 @@ use ue_engine::{
     skinned_mesh_cpu_skinning::FSkinnedMeshObjectCPUSkin,
 };
 
+#[path = "FirstPersonRendering.rs"]
+mod first_person;
+
 struct FSection {
+    spatial: ue_engine::material_compiler::FFirstPersonMaterial,
+    enabled: bool,
     range: std::ops::Range<usize>,
     colors: Option<Vec<[f32; 3]>>,
     textured: bool,
@@ -185,7 +190,14 @@ impl FSurface {
                 .map(|material| material.sample(section.vertices.iter().map(|v| v.uvs[0])))
                 .transpose()
                 .map_err(|e| format!("Sample section {}: {e}", section.material_index))?;
+            let spatial = colors
+                .get(section.material_index)
+                .and_then(Option::as_ref)
+                .map(|material| material.first_person.clone())
+                .unwrap_or_default();
             sections.push(FSection {
+                spatial,
+                enabled: !section.disabled && section.triangles != 0,
                 range,
                 colors: cached,
                 textured: texture.is_some(),
@@ -233,6 +245,7 @@ impl FSurface {
             transform.translation[i] -= f64::from(view.origin[i])
         }
         let first = mesh.first_person();
+        let object = transform.position(mesh.mesh.origin).map(|v| v as f32);
         let reciprocal = transform.safe_scale_reciprocal();
         for section in &self.sections {
             let slice = vertices
@@ -243,7 +256,11 @@ impl FSurface {
                     .position(v.position.map(f64::from))
                     .map(|n| n as f32);
                 let position = if first {
-                    lens.position(relative, view.forward)
+                    let corrected = lens.position(relative, view.forward);
+                    let alpha = section
+                        .spatial
+                        .interpolation_alpha(relative, object, view.origin);
+                    std::array::from_fn(|i| relative[i] + (corrected[i] - relative[i]) * alpha)
                 } else {
                     relative
                 };
@@ -394,13 +411,36 @@ impl FSkeletalMeshSceneProxy {
         if vertices.len() != self.vertex_count {
             return Err("Incomplete skinned mesh stream".into());
         }
+        let mut masks = Vec::with_capacity(self.materials.len());
+        for surface in &self.surfaces {
+            let mesh = animation
+                .components()
+                .nth(surface.component)
+                .ok_or("Missing masked component")?;
+            let center = mesh.component_to_world().position(mesh.mesh.origin);
+            let object = std::array::from_fn(|i| (center[i] - f64::from(view.origin[i])) as f32);
+            for section in surface.sections.iter().filter(|s| s.enabled) {
+                masks.push(first_person::FMask {
+                    program: &section.spatial,
+                    object,
+                    origin: view.origin,
+                    first: mesh.first_person(),
+                })
+            }
+        }
+        let draw =
+            first_person::FMaskedDraw::build(&self.indices, &self.materials, &masks, &mut vertices)
+                .map_err(|e| format!("Player opacity: {e}"))?;
+        if draw.indices.is_empty() {
+            return Ok(None);
+        }
         Ok(Some(FRHIMeshPreview {
             rect,
             regions: vec![rect],
             scene_depth,
             vertices: vertices.into(),
-            indices: self.indices.clone(),
-            sections: self.materials.clone(),
+            indices: draw.indices,
+            sections: draw.sections,
             transform,
         }))
     }

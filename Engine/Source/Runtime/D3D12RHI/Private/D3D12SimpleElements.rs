@@ -5,6 +5,8 @@ pub(super) struct FSimpleElementBuffers {
     indices: ID3D12Resource,
     vertex_size: u32,
     index_size: u32,
+    vertex_capacity: u32,
+    index_capacity: u32,
 }
 
 impl FSimpleElementBuffers {
@@ -149,22 +151,55 @@ impl FSimpleElementBuffers {
         }
     }
 
-    /// Rewrite a retired upload stream without replacing the index buffer or its view.
-    pub(super) fn update_vertices(
+    /// Check allocation capacity independently of the current views' active byte ranges.
+    pub(super) fn fits(&self, vertices: usize, indices: usize) -> bool {
+        vertices <= (self.vertex_capacity / Self::STRIDE) as usize
+            && indices <= (self.index_capacity / 4) as usize
+    }
+
+    /// Stream changed sections into retired allocations after validating the complete draw.
+    pub(super) fn update(
         &mut self,
-        points: &[rhi::FSimpleElementVertex],
+        old: &rhi::FRHIMeshPreview,
+        next: &rhi::FRHIMeshPreview,
         scratch: &mut Vec<u8>,
     ) -> Result<(), String> {
-        if points.len() != (self.vertex_size / Self::STRIDE) as usize {
-            return Err("Vertex stream size changed".into());
+        let count = next.vertices.len();
+        let indices = next.indices.len();
+        if count == 0 || indices == 0 || !self.fits(count, indices) {
+            return Err("Invalid dynamic mesh span".into());
         }
-        Self::encode(points, scratch);
-        FD3D12DynamicRHI::upload(
-            &self.vertices,
-            scratch,
-            std::slice::from_ref(&(0..scratch.len())),
-        )
-        .map_err(|e| format!("Update vertex data: {e}"))
+        let changed = !std::sync::Arc::ptr_eq(&old.indices, &next.indices);
+        if (changed || count < old.vertices.len())
+            && next.indices.iter().any(|&i| i as usize >= count)
+        {
+            return Err("Dynamic index outside posed mesh".into());
+        }
+        if !std::sync::Arc::ptr_eq(&old.vertices, &next.vertices) {
+            Self::encode(&next.vertices, scratch);
+            FD3D12DynamicRHI::upload(
+                &self.vertices,
+                scratch,
+                std::slice::from_ref(&(0..scratch.len())),
+            )
+            .map_err(|e| format!("Dynamic vertices: {e}"))?;
+        }
+        if changed {
+            scratch.clear();
+            scratch.reserve(indices * 4);
+            for index in next.indices.iter() {
+                scratch.extend_from_slice(&index.to_le_bytes())
+            }
+            FD3D12DynamicRHI::upload(
+                &self.indices,
+                scratch,
+                std::slice::from_ref(&(0..scratch.len())),
+            )
+            .map_err(|e| format!("Dynamic indices: {e}"))?;
+        }
+        self.vertex_size = count as u32 * Self::STRIDE;
+        self.index_size = indices as u32 * 4;
+        Ok(())
     }
 
     /// Serialize a tightly packed simple element vertex stream and 32-bit triangle indices.
@@ -194,17 +229,24 @@ impl FSimpleElementBuffers {
         for i in triangles {
             indices.extend_from_slice(&i.to_le_bytes())
         }
-        let upload = |bytes: &[u8]| -> Result<ID3D12Resource, String> {
+        let capacity = |size: u32| size.checked_next_multiple_of(65536).unwrap_or(size);
+        let vertex_capacity = capacity(vertex_size);
+        let index_capacity = capacity(index_size);
+        let upload = |bytes: &[u8], reserved: u32| -> Result<ID3D12Resource, String> {
             let buffer = rhi
-                .buffer(bytes.len(), D3D12_HEAP_TYPE_UPLOAD)
+                .buffer(reserved as usize, D3D12_HEAP_TYPE_UPLOAD)
                 .map_err(|e| format!("Allocate stream: {e}"))?;
             FD3D12DynamicRHI::upload(&buffer, bytes, std::slice::from_ref(&(0..bytes.len())))
                 .map_err(|e| format!("Stage stream: {e}"))?;
             Ok(buffer)
         };
         Ok(Self {
-            vertices: upload(&vertices).map_err(|e| format!("Simple element vertices: {e}"))?,
-            indices: upload(&indices).map_err(|e| format!("Simple element indices: {e}"))?,
+            vertex_capacity,
+            index_capacity,
+            vertices: upload(&vertices, vertex_capacity)
+                .map_err(|e| format!("Simple element vertices: {e}"))?,
+            indices: upload(&indices, index_capacity)
+                .map_err(|e| format!("Simple element indices: {e}"))?,
             vertex_size,
             index_size,
         })

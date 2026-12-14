@@ -46,19 +46,33 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
             }
         })
         .collect();
-    for (enabled, occluded, textured) in [
+    for (frame, (enabled, occluded, textured)) in [
         (true, false, false),
         (true, false, true),
         (true, true, true),
         (true, true, true),
+        (true, false, true),
         (false, false, false),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reduced = frame == 3;
         let mut list = FSlateWindowElementList::new(32, 24);
         list.fill(list.bounds, 0x181818);
         list.fill(Rect::new(4, 4, 28, 20), 0x303030);
         list.fill(Rect::new(16, 8, 30, 14), 0x909090);
         let request = enabled.then(|| FRHIMeshPreview {
-            sections: if textured {
+            sections: if reduced {
+                sections[..2]
+                    .iter()
+                    .map(|s| rhi::FRHIMeshSection {
+                        first: s.first,
+                        count: s.count,
+                        texture: s.texture.clone(),
+                    })
+                    .collect()
+            } else if textured {
                 sections.clone()
             } else {
                 Default::default()
@@ -66,8 +80,16 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
             scene_depth: occluded.then(|| depth.clone()),
             rect: [4, 4, 28, 20],
             regions: Vec::new(),
-            vertices: vertices.clone(),
-            indices: indices.clone(),
+            vertices: if reduced {
+                vertices[..4].into()
+            } else {
+                vertices.clone()
+            },
+            indices: if reduced {
+                [1, 3, 2, 0, 1, 2].into()
+            } else {
+                indices.clone()
+            },
             transform: std::array::from_fn(|i| {
                 std::array::from_fn(|j| if i == j { 1. } else { 0. })
             }),
@@ -101,7 +123,7 @@ pub fn run(shaders: &render_core::shader::FShaderMap) -> Result<(), String> {
                     ui[offset]
                 } else if !textured {
                     255
-                } else if (2 * (x - 4) + 1) * 16 < (2 * (y - 4) + 1) * 24 {
+                } else if ((2 * (x - 4) + 1) * 16 < (2 * (y - 4) + 1) * 24) != reduced {
                     73
                 } else {
                     153

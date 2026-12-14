@@ -90,7 +90,8 @@ impl FSourceTexture {
     }
 }
 
-enum FExpression {
+#[derive(Clone)]
+pub(super) enum FExpression {
     Constant(Color),
     TexCoord([f32; 2]),
     Mask(usize, [usize; 3]),
@@ -108,7 +109,11 @@ enum FExpression {
 
 impl FExpression {
     /// Reject varying view inputs before creating a cache shared by every animation frame.
-    fn link([op, x, y, z]: [f32; 4], cursor: usize, images: usize) -> Result<Self, String> {
+    pub(super) fn link(
+        [op, x, y, z]: [f32; 4],
+        cursor: usize,
+        images: usize,
+    ) -> Result<Self, String> {
         let a = x as usize;
         let b = y as usize;
         let c = z as usize;
@@ -137,7 +142,7 @@ impl FExpression {
     }
 
     /// Evaluate one validated row in dependency order.
-    fn evaluate(&self, r: &[Color], images: &[FSourceTexture], uv: [f32; 2]) -> Color {
+    pub(super) fn evaluate(&self, r: &[Color], images: &[FSourceTexture], uv: [f32; 2]) -> Color {
         match *self {
             Self::Constant(value) => value,
             Self::TexCoord([u, v]) => [uv[0] * u, uv[1] * v, 0.],
@@ -166,6 +171,7 @@ impl FExpression {
 }
 
 pub struct FMaterialVertexColors {
+    pub first_person: super::FFirstPersonMaterial,
     code: Vec<FExpression>,
     images: Vec<FSourceTexture>,
     output: usize,
@@ -190,6 +196,7 @@ impl FMaterialVertexColors {
             code,
             images,
             output: program.color,
+            first_person: Default::default(),
         })
     }
 

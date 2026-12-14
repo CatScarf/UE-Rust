@@ -4,8 +4,11 @@ use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 use ue_core::archive::FArchive;
 
+#[path = "../Private/Materials/MaterialExpressions.rs"]
+mod spatial;
 #[path = "../Private/Materials/MaterialUniformExpressions.rs"]
 mod uniform;
+pub use spatial::FFirstPersonMaterial;
 pub use uniform::FMaterialVertexColors;
 
 type Guid = [u32; 4];
@@ -278,6 +281,7 @@ pub struct FMaterialCompiler<'a> {
     resolve: &'a Resolve<'a>,
     textures: BTreeMap<String, usize>,
     remaining: usize,
+    spatial: bool,
 }
 
 impl<'a> FMaterialCompiler<'a> {
@@ -293,6 +297,7 @@ impl<'a> FMaterialCompiler<'a> {
             resolve,
             textures: BTreeMap::new(),
             remaining: 1024,
+            spatial: false,
         }
     }
 
@@ -326,8 +331,10 @@ impl<'a> FMaterialCompiler<'a> {
         let program = compiler
             .finish(Some(&mut images))
             .map_err(|e| format!("Link base color: {e}"))?;
-        FMaterialVertexColors::link(program, images)
-            .map_err(|e| format!("Bind vertex expressions: {e}"))
+        let mut colors = FMaterialVertexColors::link(program, images)
+            .map_err(|e| format!("Bind vertex expressions: {e}"))?;
+        colors.first_person = FFirstPersonMaterial::compile(&scope, &fields, instances, resolve);
+        Ok(colors)
     }
 
     /// Compile an already decoded material package, resolving only the required dependencies.
@@ -910,6 +917,48 @@ impl<'a> FMaterialCompiler<'a> {
                 let u = scalar("UTiling", 1.).map_err(|e| format!("Read U tiling: {e}"))?;
                 let v = scalar("VTiling", 1.).map_err(|e| format!("Read V tiling: {e}"))?;
                 self.push(12, [u, v, 0.])
+            }
+            "Length" | "Sign" if self.spatial => {
+                let a = input(self, "Input").map_err(|e| format!("{kind} vector: {e}"))?;
+                self.push(if kind == "Length" { 15 } else { 16 }, [a as f32, 0., 0.])
+            }
+            "ObjectPositionWS" if self.spatial => self.push(17, [0.; 3]),
+            "IsFirstPerson" if self.spatial => self.push(18, [0.; 3]),
+            "WorldPosition" if self.spatial => {
+                let space = tags
+                    .iter()
+                    .find(|f| f.name == "WorldPositionShaderOffset")
+                    .map(|f| p.names.resolve(&mut FArchive::new(f.data)))
+                    .transpose()
+                    .map_err(|e| format!("Position coordinates: {e}"))?;
+                let op = match space.as_deref() {
+                    None | Some("WPT_Default") => 1,
+                    Some("WPT_CameraRelative") => 19,
+                    Some(other) => return Err(format!("Unsupported coordinates {other}")),
+                };
+                self.push(op, [0.; 3])
+            }
+            "SphereMask" if self.spatial => {
+                let a = input(self, "A").map_err(|e| format!("Sphere center: {e}"))?;
+                let b = input(self, "B").map_err(|e| format!("Sphere position: {e}"))?;
+                let mut optional = |key: &str, constant: &str, default: f32, factor: f32| {
+                    if connected(key).map_err(|e| format!("Check sphere {key}: {e}"))? {
+                        input(self, key).map_err(|e| format!("Sphere input {key}: {e}"))
+                    } else {
+                        let value = scalar(constant, default)
+                            .map_err(|e| format!("Sphere constant {key}: {e}"))?;
+                        self.push(0, [value * factor; 3])
+                            .map_err(|e| format!("Sphere {key}: {e}"))
+                    }
+                };
+                let radius = optional("Radius", "AttenuationRadius", 256., 1.)
+                    .map_err(|e| format!("Radius: {e}"))?;
+                let hardness = optional("Hardness", "HardnessPercent", 100., 0.01)
+                    .map_err(|e| format!("Hardness: {e}"))?;
+                let difference = self
+                    .push(5, [a as f32, b as f32, 0.])
+                    .map_err(|e| format!("Sphere offset: {e}"))?;
+                self.push(20, [difference as f32, radius as f32, hardness as f32])
             }
             "PixelDepth" => self.push(13, [0.; 3]),
             "WorldPosition" => self.push(1, [0.; 3]),

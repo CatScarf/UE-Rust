@@ -719,7 +719,13 @@ impl SLevelEditor {
             .ok_or_else(|| format!("Unknown package index {index}"))?;
         let mut skeleton = if matches!(
             asset.class.as_str(),
-            "Skeleton" | "SkeletalMesh" | "AnimSequence" | "BlendSpace"
+            "Skeleton"
+                | "SkeletalMesh"
+                | "AnimSequence"
+                | "BlendSpace"
+                | "BlendSpace1D"
+                | "AimOffsetBlendSpace"
+                | "AimOffsetBlendSpace1D"
         ) {
             Some(
                 skeleton_editor::FSkeletonEditor::open(&asset.path, &asset.class, |package| {

@@ -251,7 +251,7 @@ impl FSkeletonEditor {
         let mut sequence = None;
         let mut surface = None;
         let (name, skeleton, poses) = match class {
-            "BlendSpace" => {
+            "BlendSpace" | "BlendSpace1D" | "AimOffsetBlendSpace" | "AimOffsetBlendSpace1D" => {
                 let data = Self::read(path, ue_engine::blend_space::UBlendSpace::read)
                     .map_err(|e| format!("Blend space: {e}"))?;
                 let target = resolve(&data.skeleton)

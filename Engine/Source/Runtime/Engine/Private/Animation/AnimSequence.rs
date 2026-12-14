@@ -58,6 +58,7 @@ impl FRootMotionSettings {
 }
 
 pub struct UAnimSequence {
+    pub mesh_space_base: Option<crate::blend_space::EAdditiveBasePoseType>,
     pub marker_data: crate::anim_sync::FMarkerSyncData,
     pub root_motion: FRootMotionSettings,
     pub preview_mesh: Option<core_uobject::package::FSoftObjectPath>,
@@ -256,6 +257,8 @@ impl UAnimSequence {
         };
         Ok(Self {
             name: asset.name.clone(),
+            mesh_space_base: crate::blend_space::EAdditiveBasePoseType::read(package, &fields)
+                .map_err(|e| format!("Additive animation: {e}"))?,
             marker_data: crate::anim_sync::FMarkerSyncData::read(package, &fields, length)
                 .map_err(|e| format!("Sequence markers: {e}"))?,
             root_motion: FRootMotionSettings::read(package, &fields)

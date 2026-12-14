@@ -99,14 +99,13 @@ pub fn run(
                 .map_err(|e| format!("Clear surface: {e}"))?;
         }
     }
-    if let Some(index) = editor
-        .assets()
-        .iter()
-        .position(|a| a.name == "BS_Idle_Walk_Run")
-    {
+    for name in ["BS_Idle_Walk_Run", "AO_Pistol", "AO_Rifle"] {
+        let Some(index) = editor.assets().iter().position(|a| a.name == name) else {
+            continue;
+        };
         editor
             .activate(index)
-            .map_err(|e| format!("Open locomotion: {e}"))?;
+            .map_err(|e| format!("Open {name}: {e}"))?;
         let canvas = editor.paint(width, height, slate_core::Point { x: 0, y: 0 });
         let grid = canvas
             .anchor(Action::Persona(Op::BlendInput))
@@ -118,17 +117,49 @@ pub fn run(
         editor.drag_persona(&canvas, Op::BlendInput, grid.min, target);
         editor
             .tick_animation(std::time::Instant::now(), true)
-            .map_err(|e| format!("Preview locomotion: {e}"))?;
+            .map_err(|e| format!("Preview {name}: {e}"))?;
         let blend = editor
             .skeleton_editor()
             .and_then(|v| v.blend_space())
             .ok_or("Lost preview blend")?;
-        if blend.weights().len() < 2 {
+        if blend.space.is_aim_offset {
+            let axis = blend.space.line.as_ref().ok_or("Missing offset axis")?.axis;
+            if axis != 1 || blend.last_frame() <= 1 {
+                return Err(format!("Unexpected {name} axis or duration"));
+            }
+            let mut positions = Vec::new();
+            for y in [grid.min.y, grid.max.y - 1, grid.min.y] {
+                let p = slate_core::Point { x: target.x, y };
+                editor.drag_persona(&canvas, Op::BlendInput, grid.min, p);
+                editor
+                    .tick_animation(std::time::Instant::now(), true)
+                    .map_err(|e| format!("Aim endpoint: {e}"))?;
+                if editor.wireframe_supported {
+                    let request = editor
+                        .mesh_preview(&canvas)
+                        .map_err(|e| format!("Aim geometry: {e}"))?
+                        .ok_or("Missing aim mesh")?;
+                    positions.push(
+                        request
+                            .vertices
+                            .iter()
+                            .map(|v| v.position)
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+            if let [a, b, c] = positions.as_slice()
+                && (a == b || a != c || a.iter().chain(b).flatten().any(|n| !n.is_finite()))
+            {
+                return Err(format!("Invalid aim deformation in {name}"));
+            }
+            eprintln!("Persona {name} sampled both endpoints and returned to the initial pose");
+        } else if blend.weights().len() < 2 {
             return Err("Grid drag did not blend clips".into());
         }
         if editor.wireframe_supported {
             playback(editor, (width, height), renderer, slate)
-                .map_err(|e| format!("Locomotion pass: {e}"))?;
+                .map_err(|e| format!("Animation pass {name}: {e}"))?;
         }
     }
     for asset in [

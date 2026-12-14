@@ -193,14 +193,10 @@ impl UBlendSpace {
             return Err("Nonfinite blend input".into());
         }
         let p = std::array::from_fn(|i| self.axes[i].normalize(input[i]));
-        let (index, weights) = self
-            .locate(p, *cached)
-            .map_err(|e| format!("Find blend cell: {e}"))?;
-        *cached = index;
         output.clear();
-        for (slot, weight) in self.triangles[index].indices.into_iter().zip(weights) {
+        let mut add = |slot: usize, weight: f64| {
             if weight <= 1e-5 {
-                continue;
+                return;
             }
             let FBlendSample { clip, rate, .. } = self.samples[slot];
             if let Some(entry) = output.iter_mut().find(|v| v.clip == clip) {
@@ -208,6 +204,17 @@ impl UBlendSpace {
                 entry.weight += weight;
             } else {
                 output.push(FBlendSampleData { clip, weight, rate })
+            }
+        };
+        if let Some(line) = &self.line {
+            line.sample(p, cached, add);
+        } else {
+            let (index, weights) = self
+                .locate(p, *cached)
+                .map_err(|e| format!("Find blend cell: {e}"))?;
+            *cached = index;
+            for (slot, weight) in self.triangles[index].indices.into_iter().zip(weights) {
+                add(slot, weight)
             }
         }
         let total = output.iter().map(|v| v.weight).sum::<f64>();

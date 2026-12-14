@@ -9,7 +9,11 @@ impl SBlendSpaceGridWidget {
     pub fn input(blend: &FBlendSpaceInstance, rect: Rect, point: Point) -> [f64; 2] {
         let x = f64::from(point.x - rect.min.x) / f64::from((rect.width() - 1).max(1));
         let y = f64::from(rect.max.y - 1 - point.y) / f64::from((rect.height() - 1).max(1));
-        [blend.space.axes[0].value(x), blend.space.axes[1].value(y)]
+        let mut input = [blend.space.axes[0].value(x), blend.space.axes[1].value(y)];
+        if let Some(line) = &blend.space.line {
+            input[1 - line.axis] = blend.space.samples[0].input[1 - line.axis]
+        }
+        input
     }
 
     /// Draw the authored triangulation and mark the live input on the same axes.
@@ -26,18 +30,19 @@ impl SBlendSpaceGridWidget {
             rect.max.x,
             (rect.min.y + 22).min(rect.max.y),
         );
-        ui.label(
-            header,
-            &format!(
+        let caption = if let Some(line) = &space.line {
+            let axis = &space.axes[line.axis];
+            format!("{} {:.2}", axis.name, axis.value(cursor[line.axis]))
+        } else {
+            format!(
                 "{} {:.1}    {} {:.1}",
                 x.name,
                 x.value(cursor[0]),
                 y.name,
                 y.value(cursor[1])
-            ),
-            Font::NORMAL,
-            slate::FG,
-        );
+            )
+        };
+        ui.label(header, &caption, Font::NORMAL, slate::FG);
         let plot = Rect::new(rect.min.x, header.max.y, rect.max.x, rect.max.y);
         if plot.height() < 2 {
             return;
@@ -52,6 +57,15 @@ impl SBlendSpaceGridWidget {
             y: plot.max.y - 1 - (v.clamp(0., 1.) * f64::from(plot.height() - 1)).round() as i32,
         };
         let grid = slate::PANEL;
+        if let Some(line) = &space.line {
+            let mut a = cursor;
+            let mut b = cursor;
+            a[line.axis] = 0.;
+            b[line.axis] = 1.;
+            let start = project(a);
+            let end = project(b);
+            ui.draw.line(start.x, start.y, end.x, end.y, slate::FG);
+        }
         for t in &space.triangles {
             let points = t.vertices.map(project);
             for i in 0..3 {

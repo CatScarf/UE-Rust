@@ -5,6 +5,12 @@ use crate::{
 };
 use core_uobject::{package::FPackage, property::FPropertyTag};
 use ue_core::{archive::FArchive, transform::FTransform};
+#[path = "AimOffsetBlendSpace.rs"]
+mod aim;
+#[path = "BlendSpace1D.rs"]
+mod line;
+pub use aim::EAdditiveBasePoseType;
+pub use line::FBlendSpace1D;
 #[path = "BlendSpaceData.rs"]
 mod data;
 pub use data::{FBlendParameter, FBlendSpaceTriangle};
@@ -23,6 +29,9 @@ pub struct FBlendSampleData {
 }
 
 pub struct UBlendSpace {
+    pub is_aim_offset: bool,
+    pub preview_base: Option<String>,
+    pub line: Option<FBlendSpace1D>,
     pub name: String,
     pub skeleton: String,
     pub preview_mesh: Option<core_uobject::package::FSoftObjectPath>,
@@ -95,19 +104,31 @@ impl UBlendSpace {
             .iter()
             .find(|e| e.asset && e.outer == 0)
             .ok_or("Missing BlendSpace export")?;
-        if pkg
+        let class = pkg
             .object(asset.class)
-            .map_err(|e| format!("Blend class: {e}"))?
-            != "BlendSpace"
-        {
-            return Err(format!("{} is not a BlendSpace", asset.name));
-        }
+            .map_err(|e| format!("Blend class: {e}"))?;
+        let is_aim_offset = match class {
+            "BlendSpace" | "BlendSpace1D" => false,
+            "AimOffsetBlendSpace" | "AimOffsetBlendSpace1D" => true,
+            _ => return Err(format!("Unsupported blend class {class}")),
+        };
         let fields =
             FPropertyTag::read(bytes, pkg, asset).map_err(|e| format!("Blend properties: {e}"))?;
         let skeleton =
             Self::package(&fields, pkg, "Skeleton").map_err(|e| format!("Blend skeleton: {e}"))?;
         let preview_mesh = crate::skeleton::USkeleton::preview_mesh(bytes, pkg, &fields)
             .map_err(|e| format!("Blend preview: {e}"))?;
+        let dimension = FBlendSpace1D::dimension(&fields)
+            .map_err(|e| format!("Dimension indices: {e}"))?
+            .or_else(|| class.ends_with("1D").then_some(0));
+        let preview_base = if fields.iter().any(|f| f.name == "PreviewBasePose") {
+            Some(
+                Self::package(&fields, pkg, "PreviewBasePose")
+                    .map_err(|e| format!("Preview animation: {e}"))?,
+            )
+        } else {
+            None
+        };
         let mut axes = [None, None];
         let mut samples = Vec::new();
         let mut clips = Vec::new();
@@ -126,7 +147,7 @@ impl UBlendSpace {
                     interpolation_speed =
                         data::scalar(tag).map_err(|e| format!("Target weight speed: {e}"))?
                 }
-                "bInterpolateUsingGrid" if tag.flags & 16 != 0 => {
+                "bInterpolateUsingGrid" if tag.flags & 16 != 0 && dimension.is_none() => {
                     return Err("Grid interpolation requires grid samples".into());
                 }
                 "SampleData" => {
@@ -150,35 +171,58 @@ impl UBlendSpace {
                 _ => {}
             }
         }
+        if let Some(axis) = dimension {
+            axes[1 - axis].get_or_insert_with(|| FBlendParameter {
+                name: String::new(),
+                min: 0.,
+                max: 1.,
+                divisions: 1,
+                wrap: false,
+            });
+        }
         let [x, y] = axes;
         let axes = [
             x.ok_or("Missing horizontal blend parameter")?,
             y.ok_or("Missing vertical blend parameter")?,
         ];
-        let mut ar = FArchive::new(topology.ok_or("Missing blend topology")?);
-        let tags = FPropertyTag::fields(&mut ar, &pkg.names, pkg.summary.ue5)
-            .map_err(|e| format!("Blend topology: {e}"))?;
-        let rows = tags
-            .iter()
-            .find(|f| f.name == "Triangles")
-            .ok_or("Missing triangle list")?
-            .structures(&pkg.names, pkg.summary.ue5, "BlendSpaceTriangle")
-            .map_err(|e| format!("Triangle list: {e}"))?;
-        let mut triangles = Vec::with_capacity(rows.len());
-        for (i, row) in rows.iter().enumerate() {
-            triangles.push(
-                FBlendSpaceTriangle::read(row, samples.len())
-                    .map_err(|e| format!("Cell {i}: {e}"))?,
-            );
-        }
-        if triangles.is_empty() {
-            return Err("Empty triangulation".into());
-        }
+        let line = dimension
+            .map(|axis| {
+                FBlendSpace1D::read(&fields, pkg, axis, samples.len(), axes[axis].divisions)
+            })
+            .transpose()
+            .map_err(|e| format!("Linear blend: {e}"))?;
+        let triangles = if line.is_some() {
+            Vec::new()
+        } else {
+            let mut ar = FArchive::new(topology.ok_or("Missing blend topology")?);
+            let tags = FPropertyTag::fields(&mut ar, &pkg.names, pkg.summary.ue5)
+                .map_err(|e| format!("Blend topology: {e}"))?;
+            let rows = tags
+                .iter()
+                .find(|f| f.name == "Triangles")
+                .ok_or("Missing triangle list")?
+                .structures(&pkg.names, pkg.summary.ue5, "BlendSpaceTriangle")
+                .map_err(|e| format!("Triangle list: {e}"))?;
+            let mut triangles = Vec::with_capacity(rows.len());
+            for (i, row) in rows.iter().enumerate() {
+                triangles.push(
+                    FBlendSpaceTriangle::read(row, samples.len())
+                        .map_err(|e| format!("Cell {i}: {e}"))?,
+                );
+            }
+            if triangles.is_empty() {
+                return Err("Empty triangulation".into());
+            }
+            triangles
+        };
         let marker_sample = marker_sample.filter(|&i| i < samples.len());
         Ok(Self {
             name: asset.name.clone(),
             skeleton,
             preview_mesh,
+            is_aim_offset,
+            preview_base,
+            line,
             clips,
             samples,
             axes,
@@ -205,7 +249,16 @@ impl UBlendSpace {
                     .map_err(|e| format!("Bind blend clip {name}: {e}"))?,
             );
         }
+        let aim = if self.is_aim_offset {
+            Some(
+                aim::FAimOffsetBlendSpace::bind(&self, &mut clips, reference, load)
+                    .map_err(|e| format!("Aim offsets: {e}"))?,
+            )
+        } else {
+            None
+        };
         let mut result = FBlendSpaceInstance {
+            aim,
             space: self,
             clips,
             cell: 0,
@@ -222,6 +275,7 @@ impl UBlendSpace {
 }
 
 pub struct FBlendSpaceInstance {
+    aim: Option<aim::FAimOffsetBlendSpace>,
     pub space: UBlendSpace,
     clips: Vec<FAnimSequenceInstance>,
     cell: usize,
@@ -287,6 +341,9 @@ impl FBlendSpaceInstance {
 
     /// Calculate the effective cycle duration in seconds for normalized playback.
     pub fn duration(&self) -> f64 {
+        if let Some((_, length)) = self.aim.as_ref().and_then(|aim| aim.timeline()) {
+            return length;
+        }
         self.weights
             .iter()
             .map(|entry| self.clips[entry.clip].sequence.length * entry.weight / entry.rate.abs())
@@ -295,6 +352,9 @@ impl FBlendSpaceInstance {
 
     /// Determine the highest source key count for frame stepping the normalized cycle.
     pub fn last_frame(&self) -> usize {
+        if let Some((frames, _)) = self.aim.as_ref().and_then(|aim| aim.timeline()) {
+            return frames;
+        }
         self.clips
             .iter()
             .map(|c| c.sequence.last_frame)
@@ -356,10 +416,16 @@ impl FBlendSpaceInstance {
         let leader = self.marker_leader();
         for (index, sample) in self.weights.iter().enumerate() {
             let position = self.phase_for(leader, sample, phase);
+            if let Some(aim) = &mut self.aim {
+                aim.prepare(sample.clip, position, pose)
+                    .map_err(|e| format!("Aim source: {e}"))?
+            }
             let clip = &mut self.clips[sample.clip];
             clip.evaluate_pose(position * clip.sequence.last_frame as f64, pose, true)
                 .map_err(|e| format!("Sample {}: {e}", clip.sequence.name))?;
-            if self.weights.len() == 1 {
+            if let Some(aim) = &self.aim {
+                aim.convert(sample.clip, pose)
+            } else if self.weights.len() == 1 {
                 return Ok(());
             }
             for (out, src) in self.accumulator.iter_mut().zip(pose.local()) {
@@ -395,6 +461,11 @@ impl FBlendSpaceInstance {
             for x in &mut bone.rotation.0 {
                 *x /= norm
             }
+        }
+        if let Some(aim) = &mut self.aim {
+            return aim
+                .apply(phase, &self.accumulator, pose)
+                .map_err(|e| format!("Compose aim: {e}"));
         }
         pose.set_pose(&self.accumulator)
             .map_err(|e| format!("Apply blend: {e}"))

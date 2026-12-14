@@ -103,7 +103,11 @@ impl FLightEdit {
     }
 }
 
+#[path = "ComponentMaterialCategory.rs"]
+mod materials;
+
 enum FTransaction {
+    Materials(Vec<materials::FMaterialEdit>),
     Components(usize, Vec<ue_engine::scene_component::USceneComponent>),
     Mobility(usize, EComponentMobility),
     Light(FLightEdit),
@@ -173,7 +177,8 @@ impl UTransBuffer {
             });
         }
         let mut change = FTransaction::Components(index, children);
-        Self::exchange(world, &mut change).map_err(|e| format!("Update actor components: {e}"))?;
+        Self::exchange(world, &mut change, true)
+            .map_err(|e| format!("Update actor components: {e}"))?;
         self.record(change);
         *self.dirty_actors.entry(index).or_default() += 1;
         world.modified = true;
@@ -455,8 +460,10 @@ impl UTransBuffer {
         let Some(change) = self.entries.get_mut(index) else {
             return Ok(());
         };
-        Self::exchange(world, change).map_err(|e| format!("Apply transaction {index}: {e}"))?;
+        Self::exchange(world, change, redo)
+            .map_err(|e| format!("Apply transaction {index}: {e}"))?;
         let affected = match change {
+            FTransaction::Materials(edits) => Some(edits.iter().map(|e| e.actor).collect()),
             FTransaction::Components(i, _) | FTransaction::Mobility(i, _) => Some(vec![*i]),
             FTransaction::Light(light) => Some(vec![light.owner]),
             FTransaction::EditorVisibility(_) => Some(Vec::new()),
@@ -512,8 +519,12 @@ impl UTransBuffer {
     }
 
     /// Swap the saved state with its live counterpart, including derived bounds.
-    fn exchange(world: &mut UWorld, change: &mut FTransaction) -> Result<(), String> {
+    fn exchange(world: &mut UWorld, change: &mut FTransaction, redo: bool) -> Result<(), String> {
         match change {
+            FTransaction::Materials(edits) => {
+                materials::apply(world.geometry.as_mut(), edits, redo)
+                    .map_err(|e| format!("Restore component materials: {e}"))?
+            }
             FTransaction::Components(i, saved) => {
                 if !world.roots.contains_key(i) {
                     return Err(format!("Restore components: missing root {i}"));

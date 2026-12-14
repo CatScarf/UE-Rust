@@ -1,6 +1,14 @@
 use super::{FMaterialResource, FStaticMaterial, FStaticMeshInstance, Triangle};
 use std::sync::OnceLock;
 
+#[derive(Clone)]
+pub struct FMaterialBinding {
+    pub interface: Option<String>,
+    pub overridden: bool,
+    pub material: Option<String>,
+    pub surface: Option<Result<FMaterialResource, String>>,
+}
+
 pub struct FStaticMeshSection {
     pub polygon_group: usize,
     pub material_index: Option<usize>,
@@ -124,7 +132,25 @@ impl FStaticMeshInstance {
                 packed: OnceLock::new(),
             });
         }
-        let first = sections.first().ok_or("Cannot bind an empty static mesh")?;
+        if sections.is_empty() {
+            return Err("Cannot bind an empty static mesh".into());
+        }
+        self.defaults = slots.iter().map(|s| s.interface.clone()).collect();
+        self.overridden = (0..slots.len())
+            .map(|i| overrides.get(i).is_some_and(Option::is_some))
+            .collect();
+        self.static_materials = resolved;
+        self.sections = sections;
+        self.update_shared_material();
+        Ok(())
+    }
+
+    /// Collapse compatible sections without rebuilding positions or traversal structures.
+    fn update_shared_material(&mut self) {
+        let sections = &self.sections;
+        let Some(first) = sections.first() else {
+            return;
+        };
         let shared = sections.iter().all(|s| s.material == first.material);
         if shared {
             self.material = first.material.clone();
@@ -133,8 +159,52 @@ impl FStaticMeshInstance {
             self.material = None;
             self.surface = None;
         }
-        self.static_materials = resolved;
-        self.sections = sections;
+    }
+
+    /// Return the mesh asset interface independently of the component override.
+    pub fn default_material(&self, index: usize) -> Option<&str> {
+        self.defaults.get(index)?.as_deref()
+    }
+
+    /// Keep an explicit override distinguishable from an inherited material of the same name.
+    pub fn is_overridden(&self, index: usize) -> bool {
+        self.overridden.get(index).copied().unwrap_or(false)
+    }
+
+    /// Capture one live slot for undo, retaining any unsupported-material diagnostic.
+    pub fn binding(&self, index: usize) -> Option<FMaterialBinding> {
+        let slot = self.static_materials.get(index)?;
+        let section = self
+            .sections
+            .iter()
+            .find(|s| s.material_index == Some(index));
+        Some(FMaterialBinding {
+            interface: slot.interface.clone(),
+            overridden: self.is_overridden(index),
+            material: section.and_then(|s| s.material.clone()),
+            surface: section.and_then(|s| s.surface.clone()),
+        })
+    }
+
+    /// Update every polygon group mapped to a slot and leave unrelated geometry intact.
+    pub fn set_material(&mut self, index: usize, value: &FMaterialBinding) -> Result<(), String> {
+        let (Some(slot), Some(overridden)) = (
+            self.static_materials.get_mut(index),
+            self.overridden.get_mut(index),
+        ) else {
+            return Err(format!("{} has no material slot {index}", self.package));
+        };
+        slot.interface.clone_from(&value.interface);
+        *overridden = value.overridden;
+        for section in self
+            .sections
+            .iter_mut()
+            .filter(|s| s.material_index == Some(index))
+        {
+            section.material.clone_from(&value.material);
+            section.surface.clone_from(&value.surface);
+        }
+        self.update_shared_material();
         Ok(())
     }
 

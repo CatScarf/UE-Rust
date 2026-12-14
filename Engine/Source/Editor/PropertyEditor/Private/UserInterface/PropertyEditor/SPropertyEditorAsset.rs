@@ -20,7 +20,7 @@ impl<A: Copy> SDetailsView<'_, A> {
         top: i32,
         label: &str,
         package: Option<&str>,
-        kind: &str,
+        material: Option<(usize, bool)>,
     ) {
         let mut row = Rect::new(bounds.min.x, top, bounds.max.x, top + ROW_HEIGHT);
         let saved = ui.draw.clip;
@@ -58,6 +58,11 @@ impl<A: Copy> SDetailsView<'_, A> {
             .or_else(|| package.and_then(|p| p.rsplit('/').next()))
             .unwrap_or("None");
         if let Some(path) = package {
+            let kind = if material.is_some() {
+                "MaterialInterface"
+            } else {
+                "StaticMesh"
+            };
             let key = FAppStyle::thumbnail_key(asset.map_or(kind, |a| &a.class));
             let icon = slate::Icon::Asset(key);
             if let Some(i) = index {
@@ -76,9 +81,41 @@ impl<A: Copy> SDetailsView<'_, A> {
             }
         }
         let font = FSlateFontInfo::SMALL;
-        if cells[2].width() > 0 {
-            let short = ui.transform.middle_ellipsis(cells[2], title, font);
-            ui.label(cells[2], short.as_deref().unwrap_or(title), font, slate::FG);
+        let mut label = cells[2];
+        if let Some((slot, overridden)) = material {
+            let height = super::view::HEIGHT;
+            label.min.y += (label.height() - height) / 2;
+            label.max.y = label.min.y + height;
+            if overridden && label.width() >= height * 2 {
+                let reset = Rect::new(label.max.x - height, label.min.y, label.max.x, label.max.y);
+                ui.hit(reset, (self.reset_material)(slot));
+                ui.icon_highlight(
+                    reset,
+                    slate::Icon::Class("PropertyWindow.DiffersFromDefault"),
+                    slate::FG,
+                );
+                label.max.x = reset.min.x;
+            }
+            if label.width() >= height {
+                ui.hit(label, (self.pick_material)(slot));
+                ui.draw.rounded(
+                    label,
+                    if label.contains(ui.pointer) {
+                        Style::HOVER
+                    } else {
+                        Style::RECESSED
+                    },
+                    4,
+                );
+                let arrow = Rect::new(label.max.x - height, label.min.y, label.max.x, label.max.y);
+                ui.captioned_icon(arrow, slate::Icon::SmallChevron, slate::FG, title);
+                label.min.x += SHADOW;
+                label.max.x = arrow.min.x;
+            }
+        }
+        if label.width() > 0 {
+            let short = ui.transform.middle_ellipsis(label, title, font);
+            ui.label(label, short.as_deref().unwrap_or(title), font, slate::FG);
         }
         ui.draw.set_clip(saved);
     }

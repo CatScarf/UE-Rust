@@ -7,7 +7,7 @@ use asset_registry::FAssetData;
 pub use mesh_description::FMeshDescription;
 #[path = "StaticMeshRender.rs"]
 mod sections;
-pub use sections::{FStaticMeshBatch, FStaticMeshSection};
+pub use sections::{FMaterialBinding, FStaticMeshBatch, FStaticMeshSection};
 use std::{array, collections::BTreeMap, fs, path::PathBuf};
 use ue_core::transform::FTransform;
 
@@ -90,6 +90,8 @@ pub struct FStaticMeshInstance {
     pub slots: Vec<String>,
     groups: Vec<usize>,
     sections: Vec<FStaticMeshSection>,
+    defaults: Vec<Option<String>>,
+    overridden: Vec<bool>,
     pub static_materials: Vec<FStaticMaterial>,
     pub material: Option<String>,
     pub surface: Option<Result<FMaterialResource, String>>,
@@ -310,6 +312,8 @@ impl FStaticMeshInstance {
             slots: mesh.materials.clone(),
             groups: mesh.polygon_groups.clone(),
             sections: Vec::new(),
+            defaults: Vec::new(),
+            overridden: Vec::new(),
         })
     }
 
@@ -367,6 +371,8 @@ impl FStaticMeshInstance {
             slots: Vec::new(),
             groups: Vec::new(),
             sections: Vec::new(),
+            defaults: Vec::new(),
+            overridden: Vec::new(),
         }))
     }
 }

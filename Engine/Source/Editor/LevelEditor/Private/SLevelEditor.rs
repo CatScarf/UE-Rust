@@ -19,6 +19,7 @@ mod level_menu;
 mod toolbar;
 #[path = "../../UnrealEd/Private/EditorTransaction.rs"]
 mod transaction;
+pub use transaction::UTransBuffer;
 #[path = "SLevelViewport.rs"]
 mod viewport;
 #[path = "../../UnrealEd/Classes/Settings/LevelEditorViewportSettings.rs"]
@@ -212,6 +213,9 @@ pub enum Action {
     FolderTile(usize),
     Browser(BrowserAction),
     PropertyAsset(usize),
+    PickMaterial(usize),
+    ResetMaterial(usize),
+    AssignMaterial(usize),
     Shapes(bool),
 }
 
@@ -291,6 +295,7 @@ pub struct SLevelEditor {
     menu_focus: Option<Action>,
     menu_search: slate::SSearchBox,
     menu_start: usize,
+    material_target: Option<(Vec<usize>, usize)>,
     favorite_levels: std::collections::BTreeSet<String>,
     pub exit_requested: bool,
     menu_hover: Option<(Option<Action>, Action)>,
@@ -380,6 +385,7 @@ impl SLevelEditor {
             menu_focus: None,
             menu_search: Default::default(),
             menu_start: 0,
+            material_target: None,
             favorite_levels: Default::default(),
             exit_requested: false,
             menu_hover: None,
@@ -899,7 +905,7 @@ impl SLevelEditor {
                 .map_err(|e| format!("Failed to restore bounds: {e}"))?;
         } else {
             let mounts = self.mounts.as_ref().ok_or("No project content mounts")?;
-            let scene = ue_engine::mesh::FStaticMeshScene::load(
+            let mut scene = ue_engine::mesh::FStaticMeshScene::load(
                 mode,
                 partition,
                 self.assets(),
@@ -907,6 +913,9 @@ impl SLevelEditor {
                 |name| mounts.resolve(name),
             )
             .map_err(|e| format!("Failed to resolve geometry: {e}"))?;
+            self.transactions
+                .restore_materials(&mut scene)
+                .map_err(|e| format!("Reload component materials: {e}"))?;
             self.world
                 .show_geometry(scene)
                 .map_err(|e| format!("Geometry visualization failed: {e}"))?;
@@ -1178,6 +1187,8 @@ impl SLevelEditor {
             assets: self.assets(),
             package_indices: &self.package_indices,
             property_asset: Action::PropertyAsset,
+            pick_material: Action::PickMaterial,
+            reset_material: Action::ResetMaterial,
             offset: self.detail_offset,
             scroll_action: Action::ScrollBar(Panel::Details),
             root: active
@@ -2621,11 +2632,35 @@ impl SLevelEditor {
                 self.menu = Some(n).filter(|v| Some(*v) != open);
                 self.menu_search = Default::default();
                 self.menu_start = 0;
-                if matches!(n, Self::LEVEL_PICKER | Self::ASSET_PICKER) {
+                if matches!(
+                    n,
+                    Self::LEVEL_PICKER | Self::ASSET_PICKER | Self::MATERIAL_PICKER
+                ) {
                     self.menu_origin = anchor;
                     self.menu_search.focused = true;
                 }
                 self.actor_menu_start = self.selected.unwrap_or_default().saturating_sub(3);
+            }
+            Action::PickMaterial(slot) => {
+                self.material_target = self.material_selection(slot);
+                if self.material_target.is_some() && open != Some(Self::MATERIAL_PICKER) {
+                    self.menu = Some(Self::MATERIAL_PICKER);
+                    self.menu_search = Default::default();
+                    self.menu_start = 0;
+                    self.menu_search.focused = true;
+                }
+            }
+            Action::ResetMaterial(slot) => {
+                if let Some((actors, slot)) = self.material_selection(slot) {
+                    self.change_material(&actors, slot, None);
+                }
+            }
+            Action::AssignMaterial(asset) => {
+                if open == Some(Self::MATERIAL_PICKER)
+                    && let Some((actors, slot)) = self.material_target.take()
+                {
+                    self.change_material(&actors, slot, Some(asset));
+                }
             }
             Action::Select(i) => self.select_actor(Some(i)),
             Action::Persona(action) => {
@@ -4361,7 +4396,10 @@ impl SLevelEditor {
     /// Consume wheel input over the active popup or output drawer before viewport navigation.
     pub fn scroll_log(&mut self, bounds: Rect, p: Point, rows: i32) -> bool {
         if self.searchable_menu() {
-            let cap = if matches!(self.menu, Some(Self::LEVEL_PICKER | Self::ASSET_PICKER)) {
+            let cap = if matches!(
+                self.menu,
+                Some(Self::LEVEL_PICKER | Self::ASSET_PICKER | Self::MATERIAL_PICKER)
+            ) {
                 self.assets().len()
             } else {
                 32

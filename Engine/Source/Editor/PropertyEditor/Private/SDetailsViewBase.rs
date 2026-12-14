@@ -106,7 +106,7 @@ impl FDetailsViewConfig {
 }
 
 const GAP: i32 = 4;
-const HEIGHT: i32 = 20;
+pub(super) const HEIGHT: i32 = 20;
 const BUTTON: i32 = 24;
 const RIGHT_COLUMN: i32 = 44;
 

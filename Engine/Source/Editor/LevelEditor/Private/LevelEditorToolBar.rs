@@ -2043,6 +2043,10 @@ impl SLevelEditor {
             ui.anchor(Action::SubMenu(n))
         } else {
             self.menu_origin.or_else(|| {
+                if n == Self::MATERIAL_PICKER {
+                    let (_, slot) = self.material_target.as_ref()?;
+                    return ui.anchor(Action::PickMaterial(*slot));
+                }
                 ui.anchor(Action::Menu(
                     if matches!(n, Self::LEVEL_PICKER | Self::ASSET_PICKER) {
                         0

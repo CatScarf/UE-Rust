@@ -6,6 +6,63 @@ use slate_core::{
 use ue_core::transform::FQuat;
 
 impl SLevelEditor {
+    /// Capture the locked Details selection when opening the picker.
+    pub(super) fn material_selection(&self, slot: usize) -> Option<(Vec<usize>, usize)> {
+        let (active, others) = self.detail_selection();
+        let active = active?;
+        self.world
+            .geometry
+            .as_ref()?
+            .components
+            .get(active)?
+            .as_ref()?
+            .static_materials
+            .get(slot)?;
+        Some((others.iter().copied().chain([active]).collect(), slot))
+    }
+
+    /// Compile the selected asset through the same mount chain as level loading.
+    pub(super) fn change_material(&mut self, actors: &[usize], slot: usize, asset: Option<usize>) {
+        let path = if let Some(id) = asset {
+            let Some(item) = self
+                .assets()
+                .get(id)
+                .filter(|a| Self::material_class(&a.class))
+            else {
+                self.error = Some(format!("Invalid material asset {id}"));
+                return;
+            };
+            Some(item.package_name.clone())
+        } else {
+            None
+        };
+        let mounts = self.mounts.as_ref();
+        let result = self.transactions.set_material(
+            &mut self.world,
+            actors,
+            slot,
+            path.as_deref(),
+            self.default_surface.as_deref(),
+            |name| {
+                let mounts = mounts.ok_or("Missing project mounts")?;
+                let file = mounts
+                    .resolve(name)
+                    .map_err(|e| format!("Resolve {name}: {e}"))?
+                    .ok_or_else(|| format!("Missing material {name}"))?;
+                let graph = ue_engine::material_input::FMaterialGraph::load_mounted(
+                    &file,
+                    Some(name),
+                    |p| mounts.resolve(p),
+                )
+                .map_err(|e| format!("Read {name}: {e}"))?;
+                graph.surface.map_err(|e| format!("Compile {name}: {e}"))
+            },
+        );
+        if let Err(e) = result {
+            self.error = Some(format!("Edit slot {slot}: {e}"))
+        }
+    }
+
     /// Route commands to the pinned details selection independently of the viewport.
     pub(super) fn detail_action(&mut self, cmd: Cmd) {
         let previous = self.details_config.menu.take();

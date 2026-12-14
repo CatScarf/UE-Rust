@@ -56,6 +56,12 @@ fn mode(key: &str, source: &'static str) -> &'static str {
 impl SLevelEditor {
     pub const LEVEL_PICKER: usize = 40;
     pub const ASSET_PICKER: usize = 41;
+    pub(super) const MATERIAL_PICKER: usize = 44;
+
+    /// Limit material properties to supported UMaterialInterface assets.
+    pub(super) fn material_class(class: &str) -> bool {
+        matches!(class, "Material" | "MaterialInstanceConstant")
+    }
     const RECENT_PROJECTS: usize = 42;
     const FAVORITE_LEVELS: usize = 43;
 
@@ -63,7 +69,7 @@ impl SLevelEditor {
     pub(super) fn searchable_menu(&self) -> bool {
         matches!(
             self.menu,
-            Some(0 | 10 | Self::LEVEL_PICKER | Self::ASSET_PICKER)
+            Some(0 | 10 | Self::LEVEL_PICKER | Self::ASSET_PICKER | Self::MATERIAL_PICKER)
         )
     }
 
@@ -87,8 +93,8 @@ impl SLevelEditor {
         match id {
             0 => self.file_commands(&mut menu),
             10 => self.view_commands(&mut menu),
-            Self::LEVEL_PICKER | Self::ASSET_PICKER => {
-                self.asset_commands(&mut menu, id == Self::LEVEL_PICKER)
+            Self::LEVEL_PICKER | Self::ASSET_PICKER | Self::MATERIAL_PICKER => {
+                self.asset_commands(&mut menu, id)
             }
             Self::RECENT_PROJECTS | Self::FAVORITE_LEVELS => {
                 self.recent_commands(ui, anchor, id);
@@ -263,17 +269,26 @@ impl SLevelEditor {
     }
 
     /// Preserve registry indices while ordering names by their virtual package paths.
-    fn asset_commands(&self, menu: &mut Builder, levels: bool) {
+    fn asset_commands(&self, menu: &mut Builder, picker: usize) {
         let mut items: Vec<_> = self
             .assets()
             .iter()
             .enumerate()
-            .filter(|(_, a)| !levels || a.class == "World")
+            .filter(|(_, a)| match picker {
+                Self::LEVEL_PICKER => a.class == "World",
+                Self::MATERIAL_PICKER => Self::material_class(&a.class),
+                _ => true,
+            })
             .collect();
         items.sort_unstable_by(|a, b| a.1.package_name.cmp(&b.1.package_name));
         for (i, a) in items {
             let key = slate_core::app_style::FAppStyle::thumbnail_key(&a.class);
-            button(menu, &a.package_name, key, "", Some(Action::Asset(i)));
+            let command = if picker == Self::MATERIAL_PICKER {
+                Action::AssignMaterial(i)
+            } else {
+                Action::Asset(i)
+            };
+            button(menu, &a.package_name, key, "", Some(command));
         }
     }
 

@@ -89,12 +89,65 @@ fn scene() -> Result<UWorld, String> {
 
 /// Verify both draw paths retain the two surfaces while culling and selection stay actor-based.
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
-    let world = scene().map_err(|e| format!("Build multi-section test: {e}"))?;
+    let mut world = scene().map_err(|e| format!("Build multi-section test: {e}"))?;
     let mut view = camera.clone();
     view.mode = ue_engine::EViewModeIndex::VisualizeBuffer;
     view.buffer = ESceneTextureId::BaseColor;
     let slate = vec![0; 64 * 64 * 4];
-    for hardware in [false, true] {
+    let mut history = level_editor::UTransBuffer::default();
+    let mut restored = scene().map_err(|e| format!("Prepare replay: {e}"))?;
+    history
+        .set_material(&mut world, &[0], 1, None, None, |path| {
+            if path != "/Game/Right" {
+                return Err(format!("Wrong reset target {path}"));
+            }
+            Ok(material_input::FMaterialResource {
+                sky_terms: 0,
+                program: None,
+                inputs: material_input::FMaterialInputs {
+                    base_color: [0., 0., 1.],
+                    metallic: 0.,
+                    specular: 0.5,
+                    roughness: 0.5,
+                },
+            })
+        })
+        .map_err(|e| format!("Reset slot: {e}"))?;
+    if history.unsaved_packages() != 1 {
+        return Err("Reset did not mark actor dirty".into());
+    }
+    history
+        .restore_materials(
+            restored
+                .geometry
+                .as_mut()
+                .ok_or("Missing replay geometry")?,
+        )
+        .map_err(|e| format!("Replay reset: {e}"))?;
+    world.geometry = restored.geometry;
+    if history
+        .set_material(&mut world, &[0], 1, Some("/Game/Invalid"), None, |_| {
+            Err("Invalid graph".into())
+        })
+        .is_ok()
+    {
+        return Err("Invalid assignment committed".into());
+    }
+    for (hardware, redo) in [
+        (false, None),
+        (true, Some(false)),
+        (true, Some(true)),
+        (false, Some(false)),
+    ] {
+        if let Some(direction) = redo {
+            history
+                .apply(&mut world, direction)
+                .map_err(|e| format!("Undo material: {e}"))?;
+        }
+        let reset = redo != Some(false);
+        if world.modified != reset {
+            return Err("Material history did not restore dirty state".into());
+        }
         renderer.set_hardware_visualization(hardware);
         let mut timing = renderer::FRenderTimings::default();
         let image = renderer
@@ -114,7 +167,7 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
         };
         let mut colors = [pixel(20), pixel(44)];
         colors.sort_unstable();
-        if colors != [[0, 255, 0], [255, 0, 0]]
+        if colors != [if reset { [0, 0, 255] } else { [0, 255, 0] }, [255, 0, 0]]
             || timing.gbuffer_triangles != if hardware { 4 } else { 0 }
         {
             return Err(format!(
@@ -123,5 +176,6 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
             ));
         }
     }
+    renderer.set_hardware_visualization(true);
     Ok(())
 }

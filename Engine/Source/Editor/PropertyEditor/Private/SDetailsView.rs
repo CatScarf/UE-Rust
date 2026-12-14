@@ -180,6 +180,9 @@ impl FDetailLayout {
             } else {
                 key.fields()
             };
+            if *key == Category::Materials && self.filtered_rows.contains_key(key) {
+                return true;
+            }
             if fields.is_empty() {
                 let title = title.to_lowercase();
                 return words.iter().all(|word| title.contains(word));
@@ -218,6 +221,52 @@ impl FDetailLayout {
             }
             true
         });
+    }
+
+    /// Retain original slot numbers while filtering by localized fields, names and asset paths.
+    fn filter_materials(
+        &mut self,
+        mesh: &ue_engine::mesh::FStaticMeshInstance,
+        query: &str,
+        modified: bool,
+    ) {
+        if !modified && query.trim().is_empty() {
+            return;
+        }
+        let Some((_, title, height)) = self
+            .sections
+            .iter_mut()
+            .find(|(k, _, _)| *k == Category::Materials)
+        else {
+            return;
+        };
+        let query = query.to_lowercase();
+        let mut rows = Vec::new();
+        for (index, slot) in mesh.static_materials.iter().enumerate() {
+            if modified && !mesh.is_overridden(index) {
+                continue;
+            }
+            let candidate = format!(
+                "{} {title} Materials OverrideMaterials {index} {} {} {}",
+                Category::Materials.label(0),
+                slot.name,
+                slot.imported_name,
+                slot.interface.as_deref().unwrap_or("None")
+            )
+            .to_lowercase();
+            if query.split_whitespace().all(|w| candidate.contains(w)) {
+                rows.push(index)
+            }
+        }
+        if rows.is_empty() {
+            self.sections
+                .retain(|(key, _, _)| *key != Category::Materials);
+            return;
+        }
+        if let Some(h) = height {
+            *h = asset_field::ROW_HEIGHT * rows.len() as i32
+        }
+        self.filtered_rows.insert(Category::Materials, rows);
     }
 
     /// Resolve the displayed row without changing its property binding.
@@ -264,6 +313,8 @@ pub struct SDetailsView<'a, A> {
     pub tree: (bool, A),
     pub mobility: fn(ue_engine::scene_component::EComponentMobility) -> A,
     pub property_asset: fn(usize) -> A,
+    pub pick_material: fn(usize) -> A,
+    pub reset_material: fn(usize) -> A,
     pub preserve_scale_ratio: bool,
     pub geometry: Option<&'a ue_engine::mesh::FStaticMeshScene>,
     pub partition: Option<&'a ue_engine::partition::UWorldPartition>,
@@ -327,6 +378,25 @@ impl<A: Copy> SDetailsView<'_, A> {
                 2 + (3 + i32::from(layout.mobility)) * 25,
             );
             if !self.earlier.is_empty() {
+                if let Some(scene) = self.geometry
+                    && let Some(mesh) = scene.components.get(index).and_then(Option::as_ref)
+                    && !mesh.static_materials.is_empty()
+                    && self.earlier.iter().all(|&i| {
+                        scene
+                            .components
+                            .get(i)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|s| s.package == mesh.package)
+                    })
+                {
+                    layout.properties = Some(Category::Rendering);
+                    add(
+                        Category::Materials,
+                        FText::by_key("UObjectCategory", "Materials", "Materials").into(),
+                        asset_field::ROW_HEIGHT * mesh.static_materials.len() as i32,
+                    );
+                    layout.filter_materials(mesh, self.search.text(), self.config.modified);
+                }
                 layout.filter(self.search.text());
                 return layout;
             }
@@ -372,6 +442,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                         .sections
                         .retain(|(key, _, _)| self.config.section.contains(*key));
                 }
+                layout.filter_materials(mesh, self.search.text(), self.config.modified);
                 layout.filter(self.search.text());
                 if self.config.modified {
                     let mut rows = layout
@@ -380,6 +451,9 @@ impl<A: Copy> SDetailsView<'_, A> {
                         .unwrap_or_else(|| vec![0, 1, 2]);
                     rows.retain(|&i| FDetailsViewConfig::changed(i, &p.transforms[index]));
                     layout.sections.retain_mut(|(key, _, h)| {
+                        if *key == Category::Materials {
+                            return true;
+                        }
                         if *key != Category::WorldTransform || rows.is_empty() {
                             return false;
                         }
@@ -962,7 +1036,9 @@ impl<A: Copy> SDetailsView<'_, A> {
                 .geometry
                 .and_then(|scene| scene.components[index].as_ref())
             {
-                self.mesh_info(ui, layout, index, mesh);
+                if self.earlier.is_empty() {
+                    self.mesh_info(ui, layout, index, mesh);
+                }
                 if let Some(top) = layout.body(Category::Mesh) {
                     self.paint_reference(
                         ui,
@@ -970,12 +1046,15 @@ impl<A: Copy> SDetailsView<'_, A> {
                         top,
                         Category::Mesh.label(0),
                         Some(&mesh.package),
-                        "StaticMesh",
+                        None,
                     );
                 }
                 if let Some(top) = layout.body(Category::Materials) {
                     for (i, slot) in mesh.static_materials.iter().enumerate() {
-                        let y = top + i as i32 * asset_field::ROW_HEIGHT;
+                        let Some(row) = layout.row(Category::Materials, i) else {
+                            continue;
+                        };
+                        let y = top + row * asset_field::ROW_HEIGHT;
                         if y >= ui.draw.clip.max.y {
                             break;
                         }
@@ -993,7 +1072,7 @@ impl<A: Copy> SDetailsView<'_, A> {
                             y,
                             &name,
                             slot.interface.as_deref(),
-                            "MaterialInterface",
+                            Some((i, mesh.is_overridden(i))),
                         );
                     }
                 }

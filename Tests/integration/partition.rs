@@ -480,6 +480,7 @@ pub fn run() -> Result<(), String> {
                 external,
                 asset("/Game/Demo", "World"),
                 asset("/Game/Local", "StaticMesh"),
+                asset("/Game/Painted", "MaterialInstanceConstant"),
             ],
             errors: vec![],
         },
@@ -1059,6 +1060,74 @@ DefaultGravityZ=-500
     Ok(())
 }
 
+/// Exercise a filtered slot through Slate without touching a package on disk.
+fn check_slot_picker(editor: &mut SLevelEditor) -> Result<(), String> {
+    use ue_engine::{mesh, static_material::FStaticMaterial};
+    let scene = editor.world.geometry.as_mut().ok_or("Missing test scene")?;
+    let pose = editor
+        .world
+        .partition
+        .as_ref()
+        .ok_or("Missing test partition")?
+        .transforms[0];
+    let description = mesh::FMeshDescription {
+        positions: vec![[0.; 3], [1., 0., 0.], [0., 1., 0.]],
+        triangles: vec![[0, 1, 2]],
+        materials: vec!["Trim".into()],
+        polygon_groups: vec![0],
+        normals: vec![],
+        uv0: vec![],
+    };
+    let mut shape = mesh::FStaticMeshInstance::source("/Game/Local".into(), &description, pose)
+        .map_err(|e| format!("Build slot mesh: {e}"))?;
+    let slots = ["Base", "Trim"].map(|name| FStaticMaterial {
+        name: name.into(),
+        imported_name: name.into(),
+        interface: None,
+    });
+    shape
+        .bind_sections(&slots, &[None, Some("/Game/Painted".into())], None, |_| {
+            Err("No test shader".into())
+        })
+        .map_err(|e| format!("Bind slot mesh: {e}"))?;
+    let original = scene.components[0].replace(shape);
+    scene.mode = mesh::EMeshView::Source;
+    editor.execute(Action::DetailSearch);
+    for ch in "trim".chars() {
+        editor.character(ch);
+    }
+    let paint = |e: &SLevelEditor| e.paint(1920, 1080, Default::default());
+    let panel = paint(editor);
+    assert!(panel.anchor(Action::PickMaterial(0)).is_none());
+    let combo = panel
+        .anchor(Action::PickMaterial(1))
+        .ok_or("Missing slot dropdown")?;
+    editor.execute(panel.at(combo.min).ok_or("Inactive slot dropdown")?);
+    let id = editor
+        .assets()
+        .iter()
+        .position(|a| a.name == "Painted")
+        .ok_or("No material")?;
+    let menu = paint(editor);
+    assert!(menu.anchor(Action::AssignMaterial(id)).is_some());
+    assert!(menu.anchor(Action::AssignMaterial(0)).is_none());
+    editor.character('z');
+    assert!(paint(editor).anchor(Action::AssignMaterial(id)).is_none());
+    editor.execute(Action::Dismiss);
+    let reset = panel
+        .anchor(Action::ResetMaterial(1))
+        .ok_or("Missing slot reset")?;
+    editor.execute(panel.at(reset.min).ok_or("Inactive slot reset")?);
+    assert!(paint(editor).anchor(Action::ResetMaterial(1)).is_none());
+    editor.execute(Action::Undo);
+    assert!(paint(editor).anchor(Action::ResetMaterial(1)).is_some());
+    editor.execute(Action::ClearDetailSearch);
+    let scene = editor.world.geometry.as_mut().ok_or("Lost test scene")?;
+    scene.components[0] = original;
+    scene.mode = mesh::EMeshView::Collision;
+    Ok(())
+}
+
 /// Install native shape geometry and verify that leaving the mode restores bounds.
 fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
     use ue_engine::{
@@ -1181,6 +1250,7 @@ fn collision(editor: &mut SLevelEditor) -> Result<(), String> {
         .iter()
         .position(|a| a.package_name == "/Game/Local")
         .ok_or("Missing mesh package")?;
+    check_slot_picker(editor).map_err(|e| format!("Material picker: {e}"))?;
     let reference = Action::PropertyAsset(id);
     let preview = initial.anchor(reference).ok_or("Missing mesh preview")?;
     let hovered = editor.paint(1920, 1080, preview.min);

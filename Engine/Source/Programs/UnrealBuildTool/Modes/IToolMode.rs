@@ -19,6 +19,7 @@ cargo ubt test [--unit|--integration|--visual]\ncargo ubt test --performance [PR
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
+cargo ubt inspect PACKAGE --input ACTION EVENT VALUE [ACTION EVENT VALUE ...]
 cargo ubt inspect PACKAGE --invoke FUNCTION [ARGS...]
 cargo ubt inspect PACKAGE --properties|--payloads|--material|--blueprint
 cargo ubt inspect FILE.locres [--text LABEL]
@@ -95,6 +96,7 @@ impl Mode {
                 _,
                 "--properties" | "--payloads" | "--material" | "--blueprint",
             ]
+            | ["inspect", _, "--input", _, _, _, ..]
             | ["inspect", _, "--invoke", _, ..]
             | ["inspect", _, "--world" | "--text", _]
             | ["inspect", _]

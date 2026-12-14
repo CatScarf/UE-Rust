@@ -197,7 +197,12 @@ fn invoke(path: &Path, method: &str, params: &[String]) -> crate::Outcome<()> {
     let mut character = ue_engine::character::ACharacter::default();
     character.pawn.local_player = true;
     let result = class
-        .process_event(method, &args, &mut character, &mut Default::default())
+        .process_event(
+            method,
+            &args,
+            &mut enhanced_input::UEnhancedInputLibrary(&mut character),
+            &mut Default::default(),
+        )
         .map_err(|e| format!("Execute {method}: {e}"))?;
     eprintln!(
         "{method}({args:?}) returned {result:?}, movement={:?}, rotation={:?}, pressed_jump={}",
@@ -206,9 +211,75 @@ fn invoke(path: &Path, method: &str, params: &[String]) -> crate::Outcome<()> {
     Ok(())
 }
 
+/// Dispatch an action sequence through one Blueprint's actual serialized binding table.
+fn input(path: &Path, sequence: &[String]) -> crate::Outcome<()> {
+    use enhanced_input::{FInputActionInstance, UEnhancedInputActionDelegateBinding};
+    let bytes = std::fs::read(path).map_err(|e| format!("Read input package: {e}"))?;
+    let package =
+        core_uobject::package::FPackage::read(&bytes).map_err(|e| format!("Input tables: {e}"))?;
+    let delegates = UEnhancedInputActionDelegateBinding::load(&bytes, &package)
+        .map_err(|e| format!("Load input delegates: {e}"))?;
+    let [binding] = delegates.as_slice() else {
+        return Err(format!(
+            "Expected one input class, found {}",
+            delegates.len()
+        ));
+    };
+    let mut component = binding
+        .bind(&bytes, &package)
+        .map_err(|e| format!("Bind input: {e}"))?;
+    let mut character = ue_engine::character::ACharacter::default();
+    character.pawn.local_player = true;
+    let (events, rest) = sequence.as_chunks::<3>();
+    if !rest.is_empty() || events.is_empty() {
+        return Err("Expected ACTION EVENT VALUE triples".into());
+    }
+    for [action, trigger, raw] in events {
+        let event = trigger
+            .parse()
+            .map_err(|e| format!("Trigger for {action}: {e}"))?;
+        let mut value = [0f64; 3];
+        for (i, s) in raw.split(',').enumerate() {
+            let n = s
+                .parse::<f64>()
+                .map_err(|e| format!("Input {action}: {e}"))?;
+            if !n.is_finite() || i >= 3 {
+                return Err(format!("Invalid action value {raw}"));
+            }
+            value[i] = n;
+        }
+        let state = FInputActionInstance {
+            event,
+            value,
+            elapsed: 0.,
+            triggered: 0.,
+        };
+        let count = component
+            .dispatch(&mut character, action, state)
+            .map_err(|e| format!("Input {action}: {e}"))?;
+        if count == 0 {
+            return Err(format!(
+                "No {trigger} binding for {action}, available {:?}",
+                binding.bindings
+            ));
+        }
+        eprintln!(
+            "{action} {event:?} callbacks={count} movement={:?} rotation={:?} pressed_jump={}",
+            character.pawn.control_input_vector,
+            character.pawn.rotation_input,
+            character.pressed_jump
+        );
+    }
+    Ok(())
+}
+
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
+    if args.get(1).is_some_and(|s| s == "--input") {
+        return input(path, &args[2..])
+            .map_err(|e| format!("Input package {}: {e}", path.display()));
+    }
     if args.get(1).is_some_and(|s| s == "--invoke") {
         return invoke(
             path,

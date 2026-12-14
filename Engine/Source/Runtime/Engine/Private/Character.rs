@@ -36,7 +36,7 @@ impl ACharacter {
 impl ScriptObject for ACharacter {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[("BreakVector2D", &[1, 2])];
 
-    /// Bind character input, inherited pawn methods and the input graph's value conversions.
+    /// Bind character input and inherited pawn methods.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
         match (name, &mut *args) {
             ("Jump", []) => {
@@ -52,14 +52,6 @@ impl ScriptObject for ACharacter {
                 *y = Value::Double(v[1]);
                 Ok(Value::Void)
             }
-            ("Conv_InputActionValueToBool", [Value::InputAction(v)]) => Ok(Value::Bool(
-                v.iter().map(|n| n * n).sum::<f64>() >= f64::from(1e-4_f32 * 1e-4_f32),
-            )),
-            ("Conv_InputActionValueToAxis1D", [Value::InputAction(v)]) => Ok(Value::Double(v[0])),
-            ("Conv_InputActionValueToAxis2D", [Value::InputAction(v)]) => {
-                Ok(Value::Vector2([v[0], v[1]]))
-            }
-            ("Conv_InputActionValueToAxis3D", [Value::InputAction(v)]) => Ok(Value::Vector(*v)),
             _ => self
                 .pawn
                 .invoke(name, args)

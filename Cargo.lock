@@ -210,6 +210,14 @@ name = "editor-viewport"
 version = "0.1.0"
 
 [[package]]
+name = "enhanced-input"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "ue-core",
+]
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -895,6 +903,7 @@ version = "0.1.0"
 dependencies = [
  "asset-registry",
  "core-uobject",
+ "enhanced-input",
  "game-project-generation",
  "image-wrapper",
  "png 0.18.1",

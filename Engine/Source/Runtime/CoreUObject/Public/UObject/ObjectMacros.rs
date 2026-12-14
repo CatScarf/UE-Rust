@@ -1,5 +1,10 @@
 #[path = "Class.rs"]
 mod class;
+#[path = "../../Private/UObject/Field.rs"]
+pub mod field;
+#[path = "../../Private/UObject/Class.rs"]
+mod function;
+pub use function::UFunction;
 #[path = "../../Private/Serialization/EditorBulkData.rs"]
 pub mod editor_bulk;
 #[path = "../../Private/UObject/PackageFileSummary.rs"]

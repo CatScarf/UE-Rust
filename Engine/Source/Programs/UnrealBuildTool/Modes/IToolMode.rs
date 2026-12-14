@@ -19,7 +19,7 @@ cargo ubt test [--unit|--integration|--visual]\ncargo ubt test --performance [PR
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
-cargo ubt inspect PACKAGE --properties|--payloads|--material
+cargo ubt inspect PACKAGE --properties|--payloads|--material|--blueprint
 cargo ubt inspect FILE.locres [--text LABEL]
 cargo ubt inspect CONTENT --world /Game/Map
 cargo ubt inspect PATH [--save-as PATH [--description TEXT|--startup-map PATH|--access private|public]]
@@ -89,7 +89,11 @@ impl Mode {
                 Ok(Self::Performance(args[2..].to_vec()))
             }
             ["test", "--visual"] => Ok(Self::Test(Suite::Visual)),
-            ["inspect", _, "--properties" | "--payloads" | "--material"]
+            [
+                "inspect",
+                _,
+                "--properties" | "--payloads" | "--material" | "--blueprint",
+            ]
             | ["inspect", _, "--world" | "--text", _]
             | ["inspect", _]
             | ["inspect", _, "--save-as", _]

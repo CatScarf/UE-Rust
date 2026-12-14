@@ -330,6 +330,16 @@ pub fn run() -> Result<(), String> {
         assert_eq!(ini.startup_map(),Some("/Game/Test"));
         assert_eq!(parse("launch runtime"),Ok(Mode::Launch{target:Target::Runtime,release:true,args:vec![]}));
     }).map_err(|e|format!("Runtime dispatch failed: {e}"))?;
+    check("Blueprint query", || {
+        assert_eq!(
+            parse("inspect Player.uasset --blueprint"),
+            Ok(Mode::Inspect(vec![
+                "Player.uasset".into(),
+                "--blueprint".into()
+            ]))
+        );
+    })
+    .map_err(|e| format!("Blueprint inspection dispatch: {e}"))?;
     check("shader mount", || {
         let mount = std::path::Path::new("Shaders");
         let path = |name| shader_compiler_common::mounted(mount, name);

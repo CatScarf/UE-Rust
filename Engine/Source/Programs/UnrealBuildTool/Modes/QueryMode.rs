@@ -63,6 +63,50 @@ fn material(path: &Path) -> crate::Outcome<()> {
     Ok(())
 }
 
+/// Inspect linked function signatures and stored script ranges without executing the package.
+fn blueprint(path: &Path) -> crate::Outcome<()> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Read Blueprint: {e}"))?;
+    let package = core_uobject::package::FPackage::read(&bytes)
+        .map_err(|e| format!("Read Blueprint tables: {e}"))?;
+    let mut functions = 0;
+    for export in &package.exports {
+        if package
+            .object(export.class)
+            .map_err(|e| format!("Resolve class of {}: {e}", export.name))?
+            != "Function"
+        {
+            continue;
+        }
+        let f = core_uobject::UFunction::read(&bytes, &package, export)
+            .map_err(|e| format!("Read function {}: {e}", export.name))?;
+        let owner = package
+            .object(f.owner)
+            .map_err(|e| format!("Function owner: {e}"))?;
+        let graph = package
+            .object(f.event_graph_function)
+            .map_err(|e| format!("Event target: {e}"))?;
+        let params = f
+            .properties
+            .iter()
+            .filter(|p| p.is_parameter())
+            .map(|p| format!("{} {}", p.kind, p.name))
+            .collect::<Vec<_>>();
+        eprintln!(
+            "{owner}.{}({}) fields={} flags={:#x} script={}/{} graph={graph}@{}",
+            f.name,
+            params.join(", "),
+            f.properties.len(),
+            f.flags,
+            f.script.len(),
+            f.bytecode_size,
+            f.event_graph_offset
+        );
+        functions += 1;
+    }
+    eprintln!("Loaded {functions} UFunction exports");
+    Ok(())
+}
+
 /// Inspect native UE descriptors, package tables or an entire content directory.
 pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     let path = Path::new(&args[0]);
@@ -103,6 +147,9 @@ pub fn inspect(args: &[String]) -> crate::Outcome<()> {
     }
     if args.get(1).is_some_and(|s| s == "--text") {
         return Err("Expected a .locres resource".into());
+    }
+    if args.get(1).is_some_and(|s| s == "--blueprint") {
+        return blueprint(path).map_err(|e| format!("Inspect {}: {e}", path.display()));
     }
     if args.get(1).is_some_and(|s| s == "--material") {
         return material(path).map_err(|e| format!("Inspect material {}: {e}", path.display()));

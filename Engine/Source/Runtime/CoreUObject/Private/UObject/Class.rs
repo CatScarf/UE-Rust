@@ -1,0 +1,128 @@
+use crate::{field::FSerializedProperty, package::FPackage, resource::FObjectExport};
+use ue_core::archive::FArchive;
+
+#[derive(Debug)]
+pub struct UFunction<'a> {
+    pub name: String,
+    pub owner: i32,
+    pub super_function: i32,
+    pub children: Vec<i32>,
+    pub properties: Vec<FSerializedProperty>,
+    pub script: &'a [u8],
+    pub bytecode_size: usize,
+    pub flags: u32,
+    pub event_graph_function: i32,
+    pub event_graph_offset: i32,
+}
+
+impl<'a> UFunction<'a> {
+    /// Read native UFunction data following the tagged UObject property range in an editor export.
+    pub fn read(
+        bytes: &'a [u8],
+        package: &FPackage,
+        export: &FObjectExport,
+    ) -> Result<Self, String> {
+        if package.summary.ue5 < 1010 || package.summary.flags & 0x8000_2200 != 0 {
+            return Err("Expected versioned UE editor script data".into());
+        }
+        let class = package
+            .object(export.class)
+            .map_err(|e| format!("Function export class: {e}"))?;
+        if class != "Function" {
+            return Err(format!("Expected Function, found {class}"));
+        }
+        let offset = usize::try_from(export.offset).map_err(|e| format!("Function offset: {e}"))?;
+        let size = usize::try_from(export.size).map_err(|e| format!("Function size: {e}"))?;
+        let data = bytes
+            .get(offset..)
+            .and_then(|b| b.get(..size))
+            .ok_or("Truncated function export")?;
+        let start = usize::try_from(export.script.end)
+            .map_err(|e| format!("Tagged property extent: {e}"))?;
+        let mut ar = FArchive::new(data);
+        ar.seek(start)
+            .map_err(|e| format!("Skip tagged data: {e}"))?;
+        if ar
+            .boolean()
+            .map_err(|e| format!("Function GUID marker: {e}"))?
+        {
+            ar.guid().map_err(|e| format!("Function GUID: {e}"))?;
+        }
+        let super_function = ar
+            .i32("super function")
+            .map_err(|e| format!("Read superclass: {e}"))?;
+        package
+            .object(super_function)
+            .map_err(|e| format!("Resolve super function: {e}"))?;
+        let count = ar
+            .count("child count")
+            .map_err(|e| format!("Child table: {e}"))?;
+        let mut children = Vec::new();
+        for i in 0..count {
+            let index = ar
+                .i32("child index")
+                .map_err(|e| format!("Child {i}: {e}"))?;
+            package
+                .object(index)
+                .map_err(|e| format!("Resolve child {i}: {e}"))?;
+            children.push(index);
+        }
+        let count = ar
+            .count("property count")
+            .map_err(|e| format!("Function fields: {e}"))?;
+        let mut properties = Vec::new();
+        for i in 0..count {
+            properties.push(
+                FSerializedProperty::read(&mut ar, package, 0)
+                    .map_err(|e| format!("Field {i}/{count} at {}: {e}", ar.position))?,
+            );
+        }
+        let bytecode_size = ar
+            .count("bytecode size")
+            .map_err(|e| format!("VM size: {e}"))?;
+        let storage = ar
+            .count("script storage")
+            .map_err(|e| format!("Serialized size: {e}"))?;
+        let script = ar.take(storage).map_err(|e| format!("Script body: {e}"))?;
+        if script.is_empty() != (bytecode_size == 0)
+            || script.last().is_some_and(|&token| token != 0x53)
+        {
+            return Err(format!(
+                "Invalid script termination, {storage} stored bytes, {bytecode_size} VM bytes"
+            ));
+        }
+        let flags = ar
+            .i32("function flags")
+            .map_err(|e| format!("Function attributes: {e}"))? as u32;
+        if flags & 0x40 != 0 {
+            ar.take(2).map_err(|e| format!("Replication offset: {e}"))?;
+        }
+        let event_graph_function = ar
+            .i32("event graph")
+            .map_err(|e| format!("Event dispatch target: {e}"))?;
+        package
+            .object(event_graph_function)
+            .map_err(|e| format!("Resolve graph: {e}"))?;
+        let event_graph_offset = ar
+            .i32("event offset")
+            .map_err(|e| format!("Graph entry: {e}"))?;
+        if ar.position != size {
+            return Err(format!(
+                "Unexpected function tail {} bytes",
+                size - ar.position
+            ));
+        }
+        Ok(Self {
+            name: export.name.clone(),
+            owner: export.outer,
+            super_function,
+            children,
+            properties,
+            script,
+            bytecode_size,
+            flags,
+            event_graph_function,
+            event_graph_offset,
+        })
+    }
+}

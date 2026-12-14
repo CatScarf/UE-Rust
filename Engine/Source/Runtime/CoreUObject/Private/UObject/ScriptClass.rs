@@ -189,7 +189,7 @@ impl FFrame<'_> {
     /// Recognize generated event graphs predating FUNC_UbergraphFunction.
     fn is_graph(&self, function: &UFunction<'_>) -> bool {
         function.flags & 0x8000 != 0
-            || (self.package.summary.property_version() == 425
+            || (matches!(self.package.summary.property_version(), 425 | 498 | 506)
                 && function.name.starts_with("ExecuteUbergraph_"))
     }
 

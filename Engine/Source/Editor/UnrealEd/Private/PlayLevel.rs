@@ -77,6 +77,9 @@ impl FPlaySession<'_, '_> {
                 let mut view = editor.editor.view(b.width(), b.height());
                 self.player.configure_view(&mut view, pose);
                 self.player.set_view(&view);
+                window
+                    .set_hand_cursor(!editor.editor.simulating && self.player.hand_cursor())
+                    .map_err(|e| format!("PIE cursor: {e}"))?;
             }
             if first && editor.editor.simulating {
                 editor.editor.enter_simulation()
@@ -159,6 +162,9 @@ impl FPlaySession<'_, '_> {
         if self.viewport.lost_focus() {
             self.release()
                 .map_err(|e| format!("Lost game capture: {e}"))?;
+        }
+        if self.player.show_cursor() && matches!(event, Event::PointerLeave | Event::Blur) {
+            self.player.blur()
         }
         if self.player.show_cursor() && !editor.editor.simulating {
             let (x, y, button) = match event {
@@ -337,6 +343,9 @@ impl EditorWindow<'_> {
             .player
             .restore(&mut self.editor.world)
             .map_err(|e| format!("Restore PIE scene: {e}"))?;
+        app.window
+            .set_hand_cursor(false)
+            .map_err(|e| format!("Restore editor cursor: {e}"))?;
         session.release().map_err(|e| format!("Stop PIE: {e}"))?;
         result.map_err(|e| format!("Play session: {e}"))?;
         Ok(self.editor.play_state == State::Idle)

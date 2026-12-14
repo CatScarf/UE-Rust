@@ -1,8 +1,11 @@
 use ue_core::archive::FArchive;
+#[path = "MovieSceneDoubleChannel.rs"]
+mod double;
+pub use double::FMovieSceneDoubleChannel;
 
 #[derive(Clone, Copy, Debug)]
 struct FMovieSceneFloatValue {
-    value: f32,
+    value: f64,
     arrive: f32,
     leave: f32,
     interpolation: u8,
@@ -11,8 +14,8 @@ struct FMovieSceneFloatValue {
 
 impl FMovieSceneFloatValue {
     /// Decode the little-endian value and tangent fields without casting archive memory.
-    fn read(ar: &mut FArchive<'_>) -> Result<Self, String> {
-        let value = number(ar, "value").map_err(|e| format!("Key value: {e}"))?;
+    fn read(ar: &mut FArchive<'_>, wide: bool) -> Result<Self, String> {
+        let value = component(ar, "value", wide).map_err(|e| format!("Key value: {e}"))?;
         let arrive = number(ar, "arrive tangent").map_err(|e| format!("Key tangent: {e}"))?;
         let leave = number(ar, "leave tangent").map_err(|e| format!("Key tangent: {e}"))?;
         let flags = ar
@@ -29,8 +32,8 @@ impl FMovieSceneFloatValue {
 
     /// Evaluate linear, constant or unweighted cubic interpolation between adjacent keys.
     fn between(self, next: Self, span: f64, t: f64) -> Result<f64, String> {
-        let a = f64::from(self.value);
-        let b = f64::from(next.value);
+        let a = self.value;
+        let b = next.value;
         match self.interpolation {
             0 => Ok(a + (b - a) * t),
             1 => Ok(a),
@@ -57,11 +60,24 @@ fn number(ar: &mut FArchive<'_>, label: &str) -> Result<f32, String> {
     Ok(value)
 }
 
-#[derive(Debug)]
+/// Read double channel ordinates without widening the serialized float tangents.
+fn component(ar: &mut FArchive<'_>, label: &str, wide: bool) -> Result<f64, String> {
+    if wide {
+        ar.doubles::<1>()
+            .map(|v| v[0])
+            .map_err(|e| format!("Channel {label}: {e}"))
+    } else {
+        number(ar, label)
+            .map(f64::from)
+            .map_err(|e| format!("Float {label}: {e}"))
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct FMovieSceneFloatChannel {
     times: Vec<i32>,
     values: Vec<FMovieSceneFloatValue>,
-    default: Option<f32>,
+    default: Option<f64>,
     extrapolation: [u8; 2],
     pub tick_resolution: [i32; 2],
 }
@@ -69,6 +85,11 @@ pub struct FMovieSceneFloatChannel {
 impl FMovieSceneFloatChannel {
     /// Decode the versioned native float channel representation used by editor sequences.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        Self::decode(bytes, false).map_err(|e| format!("Float channel: {e}"))
+    }
+
+    /// Share time, tangent and extrapolation decoding across both numeric channel types.
+    fn decode(bytes: &[u8], wide: bool) -> Result<Self, String> {
         let mut ar = FArchive::new(bytes);
         let modes = ar
             .take(2)
@@ -99,16 +120,18 @@ impl FMovieSceneFloatChannel {
         let n = ar
             .count("key values")
             .map_err(|e| format!("Value count: {e}"))?;
-        if stride != 28 || n != count {
+        if stride != if wide { 32 } else { 28 } || n != count {
             return Err(format!("Invalid values {n} x {stride} for {count} times"));
         }
         let mut values = Vec::with_capacity(n);
         for i in 0..n {
             values.push(
-                FMovieSceneFloatValue::read(&mut ar).map_err(|e| format!("Curve key {i}: {e}"))?,
+                FMovieSceneFloatValue::read(&mut ar, wide)
+                    .map_err(|e| format!("Curve key {i}: {e}"))?,
             );
         }
-        let value = number(&mut ar, "channel default").map_err(|e| format!("Default: {e}"))?;
+        let value =
+            component(&mut ar, "channel default", wide).map_err(|e| format!("Default: {e}"))?;
         let default = ar
             .boolean()
             .map_err(|e| format!("Default marker: {e}"))?
@@ -140,11 +163,11 @@ impl FMovieSceneFloatChannel {
             return Err("Invalid channel time".into());
         }
         if self.times.is_empty() {
-            return Ok(self.default.map(f64::from));
+            return Ok(self.default);
         }
         let last = self.times.len() - 1;
         if last == 0 {
-            return Ok(Some(f64::from(self.values[0].value)));
+            return Ok(Some(self.values[0].value));
         }
         let first_time = f64::from(self.times[0]);
         let last_time = f64::from(self.times[last]);
@@ -153,7 +176,7 @@ impl FMovieSceneFloatChannel {
         if frame < first_time || frame > last_time {
             let post = frame > last_time;
             let edge = if post { last } else { 0 };
-            let value = f64::from(self.values[edge].value);
+            let value = self.values[edge].value;
             let mode = self.extrapolation[usize::from(post)];
             match mode {
                 4 => return Ok(Some(value)),
@@ -165,7 +188,7 @@ impl FMovieSceneFloatChannel {
                         2 if post => f64::from(self.values[edge].leave),
                         2 => f64::from(self.values[edge].arrive),
                         _ => {
-                            (f64::from(self.values[i + 1].value) - f64::from(self.values[i].value))
+                            (self.values[i + 1].value - self.values[i].value)
                                 / (f64::from(self.times[i + 1]) - f64::from(self.times[i]))
                         }
                     };
@@ -180,8 +203,7 @@ impl FMovieSceneFloatChannel {
                     };
                     sample = (frame - cycles * period).clamp(first_time, last_time);
                     if mode == 1 {
-                        offset = cycles
-                            * (f64::from(self.values[last].value) - f64::from(self.values[0].value))
+                        offset = cycles * (self.values[last].value - self.values[0].value)
                     }
                     if mode == 2 && cycles.rem_euclid(2.) == 1. {
                         sample = first_time + (last_time - sample)
@@ -196,7 +218,7 @@ impl FMovieSceneFloatChannel {
             .saturating_sub(1);
         let start = f64::from(self.times[i]);
         if i == last || sample == start {
-            return Ok(Some(f64::from(self.values[i].value) + offset));
+            return Ok(Some(self.values[i].value + offset));
         }
         let span = f64::from(self.times[i + 1]) - start;
         let value = self.values[i]

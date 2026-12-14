@@ -88,6 +88,7 @@ pub struct FScreenMessage {
 
 #[derive(Default)]
 pub(super) struct FActorInputStack {
+    pub pointer: super::pointer::FPointerState,
     actors: Vec<(i32, i32)>,
     pub delta: [f32; 2],
     pub controlled: Option<i32>,

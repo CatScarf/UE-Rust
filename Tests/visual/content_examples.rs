@@ -5,12 +5,14 @@ mod advanced;
 mod blueprint;
 mod camera;
 mod communication;
+mod mouse;
 mod overview;
 mod splines;
 
 /// Load the requested example directly for isolated event playback.
 pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let path = match map.file_name().and_then(|s| s.to_str()) {
+        Some("Blueprint_Mouse_Interaction.umap") => mouse::MAP,
         Some("Blueprint_Advanced.umap") => advanced::MAP,
         Some("Blueprint_Communication.umap") => communication::MAP,
         Some("Blueprint_Overview.umap") => overview::MAP,
@@ -35,7 +37,9 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let (mut world, settings) =
         ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(path))
             .map_err(|e| format!("Open {path}: {e}"))?;
-    if path == advanced::MAP {
+    if path == mouse::MAP {
+        mouse::run(content, &mut world).map_err(|e| format!("Mouse: {e}"))?
+    } else if path == advanced::MAP {
         advanced::run(content, &mut world).map_err(|e| format!("Advanced: {e}"))?
     } else if path == communication::MAP {
         communication::run(content, &mut world).map_err(|e| format!("Communication: {e}"))?
@@ -333,6 +337,7 @@ pub fn run(project: &Path) -> Result<(), String> {
     let config = ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
         .map_err(|e| format!("Map config: {e}"))?;
     for path in [
+        mouse::MAP,
         advanced::MAP,
         overview::MAP,
         splines::MAP,
@@ -341,6 +346,10 @@ pub fn run(project: &Path) -> Result<(), String> {
     ] {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
+        if path == mouse::MAP {
+            mouse::run(&folder.join("Content"), &mut level)
+                .map_err(|e| format!("Mouse scripts: {e}"))?
+        }
         if path == advanced::MAP {
             advanced::run(&folder.join("Content"), &mut level)
                 .map_err(|e| format!("Advanced scripts: {e}"))?

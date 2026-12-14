@@ -242,12 +242,17 @@ impl UCameraComponent {
 
     /// Compose inherited camera location and optional pawn control rotation.
     pub fn attached_view(&self, anchor: FTransform, control: [f64; 3]) -> FLevelViewportInfo {
+        let mut view = self.actor_view(anchor);
+        if self.use_pawn_control_rotation {
+            view.cam_rotation = control.map(|x| x as f32)
+        }
+        view
+    }
+
+    /// A camera owned by a non-pawn actor has no pawn control rotation.
+    pub fn actor_view(&self, anchor: FTransform) -> FLevelViewportInfo {
         let world = anchor.child(self.relative, [false; 3]);
-        let rotation = if self.use_pawn_control_rotation {
-            control
-        } else {
-            world.rotation.rotator()
-        };
+        let rotation = world.rotation.rotator();
         FLevelViewportInfo {
             cam_position: world.translation.map(|x| x as f32),
             cam_rotation: rotation.map(|x| x as f32),

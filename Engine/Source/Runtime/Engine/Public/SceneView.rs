@@ -377,6 +377,24 @@ impl FSceneView {
         Some((origin, ray))
     }
 
+    /// Build a world segment from the same projection and pixel centers used to render the view.
+    pub fn pointer_segment(&self, point: FIntPoint, distance: f64) -> Option<([f64; 3], [f64; 3])> {
+        let (origin, direction) = self.cursor_ray(point)?;
+        let start = origin.map(f64::from);
+        let length = direction
+            .iter()
+            .map(|v| f64::from(*v).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if !distance.is_finite() || distance <= 0. || !length.is_finite() || length <= 0. {
+            return None;
+        }
+        Some((
+            start,
+            std::array::from_fn(|i| start[i] + f64::from(direction[i]) * distance / length),
+        ))
+    }
+
     /// Return the nearest visible face, optionally ignoring the active drag set.
     fn mesh_hit(
         &self,

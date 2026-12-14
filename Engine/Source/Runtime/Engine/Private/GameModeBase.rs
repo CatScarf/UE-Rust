@@ -285,8 +285,10 @@ impl AGameModeBase {
         Ok(Self {
             player_controller_class: controller
                 .ok_or_else(|| format!("No Blueprint PlayerControllerClass for {}", class.name))?,
-            default_pawn_class: pawn
-                .ok_or_else(|| format!("No Blueprint DefaultPawnClass for {}", class.name))?,
+            default_pawn_class: pawn.unwrap_or_else(|| FGameClass {
+                package: "/Script/Engine".into(),
+                name: "DefaultPawn".into(),
+            }),
             class,
         })
     }

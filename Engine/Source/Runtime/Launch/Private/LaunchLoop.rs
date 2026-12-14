@@ -93,6 +93,9 @@ pub fn run(
                             world.post_process_settings(pose.cam_position, settings);
                         local.configure_view(&mut view, pose);
                         local.set_view(&view);
+                        window
+                            .set_hand_cursor(local.hand_cursor())
+                            .map_err(|e| format!("Game cursor: {e}"))?;
                     } else {
                         view.frame(center, extent);
                         view.post_process = world.post_process_settings(view.origin, settings);

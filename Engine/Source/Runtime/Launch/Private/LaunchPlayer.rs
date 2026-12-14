@@ -22,10 +22,13 @@ use ue_engine::{
     character_movement::UCharacterMovementComponent, game_mode_base::AGameModeBase,
 };
 
+#[path = "LaunchPlayerController.rs"]
+mod controller;
 #[path = "LaunchPlayerInput.rs"]
 mod legacy;
 
 enum FPlayerRouting<'a> {
+    Native(Box<controller::FControllerSession<'a>>),
     Enhanced {
         controller: Box<FPlayerControllerScript<'a>>,
         input: Box<UEnhancedPlayerInput>,
@@ -40,6 +43,7 @@ struct FInputClass {
 }
 
 pub struct FPlayerAssets {
+    native: Option<controller::FControllerAssets>,
     legacy: Option<legacy::FPlayerInputAssets>,
     classes: Vec<FInputClass>,
     controllers: Vec<core_uobject::frame::FGeneratedClassData>,
@@ -141,6 +145,14 @@ impl FPlayerAssets {
             .default_pawn_class
             .hierarchy(content)
             .map_err(|e| format!("Pawn classes: {e}"))?;
+        let native = if layers.is_empty() && game.default_pawn_class.name == "DefaultPawn" {
+            Some(
+                controller::FControllerAssets::load(content, world)
+                    .map_err(|e| format!("Native pawn input: {e}"))?,
+            )
+        } else {
+            None
+        };
         let mut movement = UCharacterMovementComponent::default();
         let mut defaults = ACharacter::default();
         let mut meshes = FCharacterMeshDefaults::default();
@@ -217,7 +229,7 @@ impl FPlayerAssets {
                 .map_err(|e| format!("Choose start: {e}"))?;
             (start.translation, start.rotation.rotator())
         };
-        if start.is_none() {
+        if start.is_none() && native.is_none() {
             movement
                 .spawn_at(world, position)
                 .map_err(|e| format!("Possess player start: {e}"))?;
@@ -232,6 +244,7 @@ impl FPlayerAssets {
         tracing::info!(class=%game.default_pawn_class.name, controller_layers=controllers.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
         Ok(Self {
             legacy,
+            native,
             classes,
             controllers,
             content: content.to_owned(),
@@ -259,7 +272,13 @@ impl FPlayerAssets {
         }
         let mut character = self.defaults.clone();
         character.pawn.local_player = true;
-        let routing = if let Some(assets) = &mut self.legacy {
+        let routing = if let Some(assets) = &mut self.native {
+            FPlayerRouting::Native(Box::new(
+                assets
+                    .bind(&self.controllers)
+                    .map_err(|e| format!("Player controller: {e}"))?,
+            ))
+        } else if let Some(assets) = &mut self.legacy {
             FPlayerRouting::Legacy(Box::new(
                 assets
                     .bind()
@@ -335,6 +354,7 @@ impl FLocalPlayer<'_> {
                     .and_then(|a| a.components().find_map(|m| m.camera()))
             })
             .or_else(|| match &self.routing {
+                FPlayerRouting::Native(session) => session.level.target_camera(),
                 FPlayerRouting::Legacy(session) => session.camera(),
                 _ => None,
             })
@@ -440,7 +460,16 @@ impl FLocalPlayer<'_> {
 
     /// Determine whether gameplay needs an absolute cursor instead of relative capture.
     pub fn show_cursor(&self) -> bool {
-        matches!(&self.routing,FPlayerRouting::Enhanced{controller,..} if controller.show_cursor())
+        match &self.routing {
+            FPlayerRouting::Native(p) => p.level.show_cursor(),
+            FPlayerRouting::Enhanced { controller, .. } => controller.show_cursor(),
+            FPlayerRouting::Legacy(p) => p.level().show_cursor(),
+        }
+    }
+
+    /// Select the platform hand cursor for a Blueprint request inside the player view.
+    pub fn hand_cursor(&self) -> bool {
+        matches!(&self.routing,FPlayerRouting::Native(session) if session.level.current_cursor()==9)
     }
 
     /// Keep the rendered projection for hit tests on the next input frame.
@@ -459,12 +488,18 @@ impl FLocalPlayer<'_> {
     pub fn controller_state(&mut self) -> &ue_engine::pawn::APlayerController {
         match &mut self.routing {
             FPlayerRouting::Enhanced { controller, .. } => controller.player(),
+            FPlayerRouting::Native(p) => &p.controller,
             FPlayerRouting::Legacy(p) => &p.controller,
         }
     }
 
     /// Synchronize game instance changes before drawing the view.
     pub fn publish(&self, world: &mut UWorld) -> Result<(), String> {
+        if let FPlayerRouting::Native(p) = &self.routing {
+            p.level
+                .publish(world)
+                .map_err(|e| format!("Publish controller: {e}"))?;
+        }
         if let FPlayerRouting::Legacy(p) = &self.routing {
             p.publish(world).map_err(|e| format!("Player scene: {e}"))?
         }
@@ -473,6 +508,10 @@ impl FLocalPlayer<'_> {
 
     /// Return the editor scene to its pre-play component state.
     pub fn restore(&mut self, world: &mut UWorld) -> Result<(), String> {
+        if let FPlayerRouting::Native(p) = &mut self.routing {
+            p.restore(world)
+                .map_err(|e| format!("End controller play: {e}"))?
+        }
         if let FPlayerRouting::Legacy(p) = &mut self.routing {
             p.restore(world).map_err(|e| format!("End play: {e}"))?
         }
@@ -531,6 +570,7 @@ impl FLocalPlayer<'_> {
             FPlayerRouting::Enhanced { input, .. } => {
                 input.input_key("MouseWheelAxis", [steps.into(), 0., 0.]);
             }
+            FPlayerRouting::Native(_) => {}
             FPlayerRouting::Legacy(p) => p.input.input_wheel(steps),
         }
     }
@@ -549,6 +589,10 @@ impl FLocalPlayer<'_> {
                 | Event::RightButton(_, x, y)
                 | Event::MiddleButton(_, x, y)
                 | Event::DoubleClick(x, y, _) => self.pointer(ue_core::FIntPoint { x, y }),
+                Event::PointerLeave => {
+                    self.blur();
+                    return Ok(true);
+                }
                 Event::RawMouse(_) => return Ok(false),
                 _ => {}
             }
@@ -599,6 +643,11 @@ impl FLocalPlayer<'_> {
             FPlayerRouting::Enhanced { input, .. } => {
                 input.input_key(key, [f64::from(u8::from(down)), 0., 0.]);
             }
+            FPlayerRouting::Native(p) => {
+                if key == "LeftMouseButton" {
+                    p.button(self.cursor, down)
+                }
+            }
             FPlayerRouting::Legacy(p) => p.input.input_key(key, down),
         }
     }
@@ -609,14 +658,16 @@ impl FLocalPlayer<'_> {
             FPlayerRouting::Enhanced { input, .. } => {
                 input.input_key("Mouse2D", [f64::from(dx), -f64::from(dy), 0.]);
             }
+            FPlayerRouting::Native(_) => {}
             FPlayerRouting::Legacy(p) => p.input.mouse_delta(dx as f32, -(dy as f32)),
         }
     }
 
     /// Drop stale input and elapsed time when the game window loses focus.
     pub fn blur(&mut self) {
-        self.cursor = None;
+        let point = self.cursor.take();
         match &mut self.routing {
+            FPlayerRouting::Native(p) => p.blur(point),
             FPlayerRouting::Enhanced { input, .. } => input.flush_pressed_keys(),
             FPlayerRouting::Legacy(p) => p.input.flush_pressed_keys(),
         }
@@ -642,6 +693,18 @@ impl FLocalPlayer<'_> {
         self.character.pawn.forward = [c, s, 0.];
         self.character.pawn.right = [-s, c, 0.];
         match &mut self.routing {
+            FPlayerRouting::Native(p) => {
+                p.controller.location = self.movement.position;
+                self.callbacks = p
+                    .tick(world, self.projection.as_ref(), self.cursor, delta)
+                    .map_err(|e| format!("Pointer frame: {e}"))?;
+                self.effects
+                    .tick_level(self.content, &p.level, dt)
+                    .map_err(|e| format!("Controller effects: {e}"))?;
+                if let Some(view) = p.level.target_view() {
+                    return Ok(view);
+                }
+            }
             FPlayerRouting::Enhanced { controller, input } => {
                 let native = controller.player();
                 native.location = self.movement.position;

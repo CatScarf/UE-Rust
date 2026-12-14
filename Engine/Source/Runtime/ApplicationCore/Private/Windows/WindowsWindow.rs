@@ -9,6 +9,10 @@ use windows::{
     core::w,
 };
 
+thread_local! {
+    static HAND_CURSOR:std::cell::Cell<Option<(HWND,HCURSOR)>> = const{std::cell::Cell::new(None)};
+}
+
 pub struct FWindowsWindow {
     handle: HWND,
 }
@@ -287,6 +291,30 @@ impl EWindowZone {
 }
 
 impl FWindowsWindow {
+    /// Keep client cursor changes local to the owning UI thread and its active game window.
+    pub fn set_hand_cursor(&self, requested: bool) -> Result<(), String> {
+        let active = HAND_CURSOR
+            .get()
+            .is_some_and(|(owner, _)| owner == self.handle);
+        let hand = requested && self.focused();
+        if active == hand {
+            return Ok(());
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: Both shared system cursors outlive the thread and the point stays writable.
+        unsafe {
+            let cursor = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW })
+                .map_err(|e| format!("Load gameplay cursor: {e}"))?;
+            let mut point = POINT::default();
+            GetCursorPos(&mut point).map_err(|e| format!("Query pointer window: {e}"))?;
+            HAND_CURSOR.set(hand.then_some((self.handle, cursor)));
+            if WindowFromPoint(point) == self.handle {
+                SetCursor(cursor);
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve signed desktop positions on monitors on either side of the primary.
     fn hit_test(&self, data: LPARAM) -> Result<LRESULT, String> {
         let (x, y) = self
@@ -336,6 +364,15 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     // SAFETY: The OS supplied all parameters and the callback never retains them.
     unsafe {
         match msg {
+            WM_SETCURSOR
+                if (l.0 & 0xffff) as u32 == HTCLIENT
+                    && HAND_CURSOR.get().is_some_and(|(owner, _)| owner == hwnd) =>
+            {
+                if let Some((_, cursor)) = HAND_CURSOR.get() {
+                    SetCursor(cursor);
+                }
+                LRESULT(1)
+            }
             WM_NCCALCSIZE if w.0 != 0 && l.0 != 0 => {
                 if IsZoomed(hwnd).as_bool() {
                     // SAFETY: Nonzero wParam supplies a writable NCCALCSIZE_PARAMS for this call.
@@ -403,6 +440,9 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 result
             }
             WM_DESTROY => {
+                if HAND_CURSOR.get().is_some_and(|(owner, _)| owner == hwnd) {
+                    HAND_CURSOR.set(None)
+                }
                 super::ModalPaint::set_sizing(hwnd, false);
                 PostQuitMessage(0);
                 LRESULT(0)

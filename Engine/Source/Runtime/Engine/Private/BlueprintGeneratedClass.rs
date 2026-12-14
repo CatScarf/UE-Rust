@@ -11,6 +11,10 @@ use std::{collections::BTreeMap, path::Path};
 
 #[path = "ActorInput.rs"]
 mod actor_input;
+#[path = "Components/PrimitiveComponentInput.rs"]
+mod pointer;
+#[path = "LevelSequencePlayer.rs"]
+mod sequence;
 pub use actor_input::FScreenMessage;
 #[path = "ActorScript.rs"]
 mod actor_script;
@@ -44,6 +48,8 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
+    sequences: BTreeMap<i32, sequence::FLevelSequencePlayer>,
+    pointer: pointer::FPointerBindings,
     placed: BTreeMap<i32, (i32, String)>,
     shapes: Vec<FOverlapShape>,
     templates: crate::particle_system::FParticleTemplates,
@@ -82,6 +88,9 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    sequences: BTreeMap<i32, sequence::FLevelSequencePlayer>,
+    sequence_defaults: &'a BTreeMap<i32, sequence::FLevelSequencePlayer>,
+    pointer: &'a pointer::FPointerBindings,
     placed: &'a BTreeMap<i32, (i32, String)>,
     systems: BTreeMap<i32, crate::particle_system::FPlacedParticleSystem>,
     frame: u64,
@@ -181,6 +190,10 @@ impl FLevelScriptBindings {
             .map_err(|e| format!("Interactive actors: {e}"))?;
         let mut roots = Vec::new();
         let mut linked = Self::default();
+        linked
+            .pointer
+            .gather(bytes, &map, partition, &mut roots)
+            .map_err(|e| format!("Pointer delegates: {e}"))?;
         let mut scripted_owners = std::collections::BTreeSet::new();
         for component in &map.exports {
             match map.object(component.class) {
@@ -523,9 +536,35 @@ impl FLevelScriptBindings {
                 matches!(instance.fields.get("bBlockInput"), Some(Value::Bool(true)));
             if class > 0 {
                 pending.extend(instance.fields.values().filter_map(|value| match value {
-                    Value::Object(target) if owners.contains_key(target) => Some(*target),
+                    Value::Object(target)
+                        if *target > 0
+                            && owners.contains_key(target)
+                            && map.exports.get(*target as usize - 1).is_some_and(|export| {
+                                map.object(export.class)
+                                    .is_ok_and(|class| class.ends_with("_C"))
+                            }) =>
+                    {
+                        Some(*target)
+                    }
                     _ => None,
                 }));
+                for value in instance.fields.values() {
+                    if let Value::Object(target) = value
+                        && *target > 0
+                        && map.exports.get(*target as usize - 1).is_some_and(|export| {
+                            map.object(export.class) == Ok("LevelSequenceActor")
+                        })
+                        && let std::collections::btree_map::Entry::Vacant(entry) =
+                            linked.sequences.entry(*target)
+                    {
+                        entry.insert(
+                            sequence::FLevelSequencePlayer::load(
+                                content, bytes, &map, partition, *target,
+                            )
+                            .map_err(|e| format!("Bind sequence {target}: {e}"))?,
+                        );
+                    }
+                }
             }
             linked.actors.insert(id, instance);
         }
@@ -799,6 +838,9 @@ impl FLevelScriptBindings {
             input: Default::default(),
             view_mode: None,
             templates: &self.templates,
+            sequences: self.sequences.clone(),
+            sequence_defaults: &self.sequences,
+            pointer: &self.pointer,
             placed: &self.placed,
             systems: Default::default(),
             sources: &self.classes,
@@ -851,6 +893,7 @@ impl FLevelScriptRuntime<'_> {
         args: &mut [Value],
     ) -> Result<Value, String> {
         let mut receiver = actor_script::FActorReceiver {
+            sequences: &mut self.sequences,
             random: &mut self.random,
             overlaps: &self.overlaps,
             delta_seconds: self.delta_seconds,
@@ -879,6 +922,11 @@ impl FLevelScriptRuntime<'_> {
         self.set_frame_delta(seconds)
             .map_err(|e| format!("Level tick: {e}"))?;
         self.input.advance_messages(seconds);
+        for player in self.sequences.values_mut() {
+            player
+                .tick(seconds)
+                .map_err(|e| format!("Sequence tick: {e}"))?
+        }
         self.tick_actors(seconds)
             .map_err(|e| format!("Level actor frame: {e}"))?;
         let mut pending = Vec::new();
@@ -938,6 +986,7 @@ impl FLevelScriptRuntime<'_> {
             .values()
             .filter(|a| !a.destroyed && !a.removed.contains(&id))
             .find_map(|actor| actor.data.scene.world(id))
+            .or_else(|| self.sequences.values().find_map(|player| player.world(id)))
     }
 
     /// Test whether the actor is still registered for gameplay.
@@ -954,6 +1003,7 @@ impl FLevelScriptRuntime<'_> {
             self.components[index].clone_from(&initial[index])
         }
         self.input.reset();
+        self.sequences.clone_from(self.sequence_defaults);
         self.frame = 0;
         self.delta_seconds = 0.;
         self.next_component = i32::MAX;
@@ -1011,6 +1061,11 @@ impl FLevelScriptRuntime<'_> {
             }
         }
         if let Some(scene) = world.geometry.as_mut() {
+            for player in self.sequences.values() {
+                player
+                    .publish(scene)
+                    .map_err(|e| format!("Publish sequence: {e}"))?
+            }
             for actor in self.actors.values().filter(|a| !a.destroyed) {
                 actor
                     .data

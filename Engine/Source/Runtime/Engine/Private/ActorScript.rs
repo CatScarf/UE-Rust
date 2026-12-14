@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
+    pub sequences: &'a mut BTreeMap<i32, super::sequence::FLevelSequencePlayer>,
     pub delta_seconds: f32,
     pub random: &'a mut u32,
     pub overlaps: &'a super::overlaps::FComponentOverlaps,
@@ -413,6 +414,8 @@ impl FActorReceiver<'_, '_> {
 
 impl ScriptObject for FActorReceiver<'_, '_> {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
+        ("K2_SetActorLocation", &[2]),
+        ("GetHitResultUnderCursorByChannel", &[2]),
         ("K2_SetActorTransform", &[2]),
         ("K2_AddActorLocalRotation", &[2]),
         ("BreakRotator", &[1, 2, 3]),
@@ -607,6 +610,11 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                     key.clone(),
                 ))
             }
+            Value::ExternalObject(kind, _) if kind == "PlayerController" => self
+                .input
+                .pointer
+                .get(name)
+                .ok_or_else(|| format!("Unknown controller field {name}")),
             _ => Err(format!("Invalid property target {target:?}.{name}")),
         }
     }
@@ -614,6 +622,11 @@ impl ScriptObject for FActorReceiver<'_, '_> {
     /// Forward native movement property assignments from nested Blueprint contexts.
     fn set_property_on(&mut self, target: &Value, name: &str, value: Value) -> Result<(), String> {
         match (target, name, value) {
+            (Value::ExternalObject(kind, _), key, value) if kind == "PlayerController" => self
+                .input
+                .pointer
+                .set(key, value)
+                .map_err(|e| format!("Controller assignment: {e}")),
             (Value::SelfObject, field, value) => self
                 .set_property(&[field], value)
                 .map_err(|e| format!("Actor assignment: {e}")),
@@ -847,6 +860,30 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 Ok(Value::Void)
             }
             (
+                "K2_SetActorLocation",
+                [Value::Vector(location), sweep, hit, Value::Bool(teleport)],
+            ) => {
+                let mut pose = self
+                    .actors
+                    .get(&self.id)
+                    .ok_or("Missing location owner")?
+                    .data
+                    .scene
+                    .parent;
+                pose.translation = *location;
+                let mut values = [
+                    Value::Transform(Box::new(pose)),
+                    sweep.clone(),
+                    Value::Void,
+                    Value::Bool(*teleport),
+                ];
+                let result = self
+                    .invoke("K2_SetActorTransform", &mut values)
+                    .map_err(|e| format!("Set actor location: {e}"))?;
+                *hit = std::mem::replace(&mut values[2], Value::Void);
+                Ok(result)
+            }
+            (
                 "K2_SetActorTransform",
                 [Value::Transform(pose), sweep, hit, Value::Bool(teleport)],
             ) => {
@@ -1031,6 +1068,18 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 }
             }
             ("BreakHitResult", [Value::Struct(kind, pins), out @ ..])
+                if kind == "HitResult" && out.len() == 15 && pins.len() == 18 =>
+            {
+                // Legacy graphs predate distance, the second bone name and element index.
+                for (dest, index) in out
+                    .iter_mut()
+                    .zip([0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 16, 17])
+                {
+                    *dest = pins[index].clone();
+                }
+                Ok(Value::Void)
+            }
+            ("BreakHitResult", [Value::Struct(kind, pins), out @ ..])
                 if kind == "HitResult" && pins.len() == out.len() =>
             {
                 out.clone_from_slice(pins);
@@ -1064,6 +1113,67 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         name: &str,
         args: &mut [Value],
     ) -> Result<Value, String> {
+        if let Value::Object(id) = target
+            && name == "GetSequencePlayer"
+            && args.is_empty()
+            && self.sequences.contains_key(id)
+        {
+            return Ok(Value::ExternalObject(
+                "LevelSequencePlayer".into(),
+                id.to_string(),
+            ));
+        }
+        if let Value::ExternalObject(kind, key) = target
+            && kind == "LevelSequencePlayer"
+        {
+            let id = key
+                .parse::<i32>()
+                .map_err(|e| format!("Sequence handle: {e}"))?;
+            return self
+                .sequences
+                .get_mut(&id)
+                .ok_or("Missing sequence player")?
+                .invoke(name, args)
+                .map_err(|e| format!("Sequence command: {e}"));
+        }
+        if let (Value::ExternalObject(_, key), "SetActorHiddenInGame", [Value::Bool(hidden)]) =
+            (target, name, &*args)
+            && key == "DefaultPawn"
+        {
+            self.input.hide_player = *hidden;
+            return Ok(Value::Void);
+        }
+        if let Value::ExternalObject(kind, _) = target
+            && kind == "PlayerController"
+        {
+            match (name, &mut *args) {
+                ("SetViewTargetWithBlend", [Value::Object(id), Value::Float(0.), _, _, _]) => {
+                    self.input.pointer.view = Some(*id);
+                    return Ok(Value::Void);
+                }
+                (
+                    "GetHitResultUnderCursorByChannel",
+                    [Value::Int(0), Value::Bool(complex), out],
+                ) => {
+                    let hit = if *complex {
+                        self.input.pointer.complex
+                    } else {
+                        self.input.pointer.simple
+                    };
+                    *out = hit.map_or_else(
+                        || {
+                            Value::Struct(
+                                "HitResult".into(),
+                                crate::pawn::controller::FHitResult::pins(None),
+                            )
+                        },
+                        |hit| hit.value(),
+                    );
+                    return Ok(Value::Bool(hit.is_some()));
+                }
+                _ => {}
+            }
+        }
         if let Value::ExternalObject(kind, key) = target
             && kind == "ParticleSystemComponent"
         {
@@ -1170,6 +1280,7 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 && matches!(
                     name,
                     "K2_SetActorTransform"
+                        | "K2_SetActorLocation"
                         | "K2_DestroyActor"
                         | "GetTransform"
                         | "GetActorTransform"

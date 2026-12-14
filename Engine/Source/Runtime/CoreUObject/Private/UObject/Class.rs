@@ -136,7 +136,7 @@ impl<'a> FStructData<'a> {
             .get(offset..)
             .and_then(|b| b.get(..size))
             .ok_or("Truncated struct export")?;
-        if matches!(package.summary.property_version(), 425 | 498) {
+        if matches!(package.summary.property_version(), 425 | 498 | 506) {
             return Self::legacy(bytes, package, export, data)
                 .map_err(|e| format!("Legacy {}: {e}", export.name));
         }
@@ -323,7 +323,8 @@ impl<'a> UFunction<'a> {
         package: &FPackage,
         export: &FObjectExport,
     ) -> Result<Self, String> {
-        if (package.summary.ue5 < 1002 && !matches!(package.summary.property_version(), 425 | 498))
+        if (package.summary.ue5 < 1002
+            && !matches!(package.summary.property_version(), 425 | 498 | 506))
             || package.summary.flags & 0x8000_2200 != 0
         {
             return Err("Expected versioned UE editor script data".into());

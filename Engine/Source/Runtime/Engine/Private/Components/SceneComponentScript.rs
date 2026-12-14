@@ -32,6 +32,14 @@ impl FSceneComponentBindings {
             .get(slot)
             .ok_or("Missing component owner transform")?;
         let mut initial = BTreeMap::new();
+        if let Some(root) = partition
+            .persistent_level
+            .as_ref()
+            .and_then(|level| level.meshes.get(&slot))
+            && root.export > 0
+        {
+            initial.insert(root.export, FTransform::identity());
+        }
         let mut splines = super::spline_script::FSplineBindings::default();
         if let Some(components) = partition
             .persistent_level

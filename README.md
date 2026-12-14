@@ -18,7 +18,7 @@ cargo ubt launch editor
 | | `Projects` (`.uproject` / `.uplugin`) | 8.0% | `.uproject` and template project parsing implemented; `.uplugin` and plugin graph pending |
 | | `ConfigCacheIni` (`.ini`) | 4.5% | INI hierarchy, editor startup, runtime default map and per-project editor settings persistence |
 | | UAT / Cook / Pak / IoStore / Zen | 0.6% | `Developer/Zen` (`ZenServerInterface`) off-thread local Zen service & data directory verification; UAT/Cook/Pak/IoStore pending |
-| Core Runtime & Native Assets | `Core` | 1.1% | Math, `SHMath`, `CompactBinary`, archives, compressed buffers, OS culture, `FText` and `.locres` tables |
+| Core Runtime & Native Assets | `Core` | 1.2% | Math, `BasicMathExpressionEvaluator`, `SHMath`, `CompactBinary`, archives, compressed buffers, OS culture, `FText` and `.locres` tables |
 | | `CoreUObject` | 1.3% | Package tables, property tags, editor bulk data, trailer payloads and typed field access |
 | | `CoreUObjectMacros` (Proc-Macro Reflection) | 1.0% | Isolated UClass and UStruct derives with safe typed property accessors |
 | | `AssetRegistry` | 3.0% | Native `.uasset`/`.umap` package scanning implemented; `AssetRegistry.bin` & dependency graph pending |
@@ -26,19 +26,19 @@ cargo ubt launch editor
 | Platform, Input & Windowing | `ApplicationCore` | 4.2% | Native Win32 window, DPI handling, mouse capture, keyboard, UTF-16 input and Unicode clipboard (`WindowsPlatformApplicationMisc`) |
 | | `InputCore` / `EnhancedInput` | 0.0% | Not started |
 | RHI & Shader Foundation | `RHI` + `D3D12RHI` | 1.5% | DXGI flip chain, compute/graphics PSOs, offscreen scene textures, staged `D3D12Buffer` uploads, fenced `D3D12Query` GPU timestamps, queues, fences and barriers |
-| | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 0.8% | DXC virtual includes, external UE 6 ClearPS permutation and content-checked shader cache |
+| | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 1.2% | DXC virtual includes, translated material-graph DXC permutations, external UE 6 ClearPS and BLAKE3 content-checked cache |
 | | `RenderCore` | 0.6% | Global shader map with external clear, fullscreen vertex factory and root parameters; RDG pending |
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 2.0% | `SceneViewState` cached masks/sky/SH, angle-biased self-shadows, retained GPU mesh uploads, frustum shadow-caster culling, D3D12 compute scaling, `stat unit` HUD and exposure-first ACES |
 | | Static/Skeletal Render Geometry & Textures | 0.9% | Native mesh positions, interpolated vertex normals, UV0 gradients, `TextureCompressor` linear mip chains, indexed material slots and Kraken RLE/Huffman decoding |
-| | Material Graph & Material Compilation | 0.8% | Native function calls, static branches, constant-folding & input compaction, UV0 expressions, analytic mip-filtered PNG samples and 55/55 map surfaces |
+| | Material Graph & Material Compilation | 1.2% | Translates native UE 6 material functions/switches/UV0 graphs into cached DXC HLSL/DXIL permutations with constant folding and mip filtering (55/55 map surfaces) |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 0.8% | `SkyAtmosphere` single scattering, `ExponentialHeightFog`, `SkyLight` SH capture and ACES filmic tone mapping; VSM and TSR pending |
 | | **Nanite** | 0.0% | Not started |
 | | **Lumen** | 1.8% | D3D12 compute `LumenScreenProbeGather` diffuse GI bounce, `LumenScreenProbeFiltering` directional radiance & rough specular environment lighting, and sky visibility tracing |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 8.7% | `FCompositeFont` SDR glyphs, `FAppStyle` SVGs, `SlateRHIRenderingPolicy`, `SSpinBox`, `SToolTip`, `SWindow`, `STreeView`, `SHeaderRow`, `SlateEditableTextLayout` and `LayoutService` |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` | 9.0% | `FCompositeFont` middle ellipsis, `FAppStyle` SVGs, `SInlineEditableTextBlock`, `SSpinBox` math eval, weighted `SBoxPanel`, `SToolTip`, `SWindow`, `STreeView`, `SHeaderRow` and `LayoutService` |
 | | `LevelEditor` + `UnrealEd` | 9.6% | 1/2/3/4-pane linked ortho & dolly viewports, `ArrowComponent`/`CapsuleComponent` depth-tested wires, live sprite-light transform Undo/Redo, `stat unit` HUD, `MainFrame` and snapping |
-| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 8.3% | `SDetailNameArea` pin-actor Details, `SSpinBox` typed/mixed multi-actor transforms, `STreeView` ancestor stacking, `SHeaderRow` columns, `ToolWidgets` history and Content Browser sync |
+| | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 8.6% | `F2` inline actor renaming (`ActorEditorUtils`), middle-ellipsis labels, `SDetailNameArea` pin-actor Details, `SSpinBox` math/mixed transforms, `STreeView`, `SHeaderRow` and Content Browser sync |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 0.2% | Compact material previews, per-pixel sphere shading and native PNG channel inspection |
 | World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 0.7% | Native World Partition actors, transforms, `DirectionalLight`, `SkyAtmosphere`, `ExponentialHeightFog`, `SkyLight` and `FPostProcessSettings` |
 | | `Launch` (UnrealGame) | 0.3% | Native project map startup and an interactive D3D12 viewport; gameplay pending |
@@ -49,4 +49,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 0.0% | Not started |
 | | Niagara (VFX) | 0.0% | Not started |
 | | Audio / MetaSounds | 0.0% | Not started |
-| **Total** | **UE-Rust Overall** | **~0.56%** | 168 engine source files / 33,955 lines across Rust and HLSL, with `CompactBinary`, local `Zen` status, pinned Details/`SSpinBox`, 5.17 RGB MAE vs UE 6, Lumen probes and 55/55 TP_FirstPersonBP surfaces |
+| **Total** | **UE-Rust Overall** | **~0.58%** | 171 engine source files / 34,845 lines across Rust and HLSL, with DXC-compiled material graph permutations, inline `F2` rename, math spin boxes, `CompactBinary`/Zen, Lumen probes and 55/55 TP_FirstPersonBP surfaces |

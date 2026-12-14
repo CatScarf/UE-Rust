@@ -122,5 +122,8 @@ This document tracks any path adaptation or module-to-crate split required by Ru
 | `Developer/Zen/Private/ZenServerInterface.cpp` | Matching Rust stem under `Developer/Zen` | Dedicated Zen crate | Probes local Zen server and data directory off the editor thread for status bar reporting. |
 | `Editor/PropertyEditor/Private/SDetailNameArea.cpp` | Matching Rust stem | SDetailNameArea | Renders Details selection header and pins actor inspection independently of viewport selection. |
 | `Runtime/Slate/Private/Widgets/Input/SSpinBox.cpp` | Matching Rust stem | SSpinBox | Distinguishes click-to-type vs drag scrubbing for typed and mixed multi-actor transform values. |
+| `Runtime/Core/Private/Math/BasicMathExpressionEvaluator.cpp` | Matching Rust stem | FBasicMathExpressionEvaluator | Evaluates arithmetic and compound assignments inside Slate numeric spin boxes. |
+| `Runtime/Engine/Private/ActorEditorUtils.cpp` | Matching Rust stem | ActorEditorUtils | Validates and normalizes edited actor display labels. |
+| `Runtime/Slate/Private/Widgets/Text/SInlineEditableTextBlock.cpp` | Matching Rust stem | SInlineEditableTextBlock | Provides inline F2 actor label editing in Scene Outliner and Details. |
 
 Paths without an explicit root are relative to `Engine/Source/`. The source path inventory was checked at `8c550612d0b4`. Each entry describes the current subset.

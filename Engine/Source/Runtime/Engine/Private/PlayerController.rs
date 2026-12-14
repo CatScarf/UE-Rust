@@ -19,6 +19,19 @@ pub struct FHitResult {
 }
 
 impl FHitResult {
+    pub(crate) const OUTPUTS: &'static [usize] = &[
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+    ];
+
+    /// Keep the actor and primitive as distinct map objects in the reflected hit.
+    pub(crate) fn placed(self, actor: i32, component: i32, overlap: bool) -> Value {
+        let mut fields = Self::pins(Some(self));
+        fields[1] = Value::Bool(overlap);
+        fields[9] = Value::Object(actor);
+        fields[10] = Value::Object(component);
+        Value::Struct("HitResult".into(), fields)
+    }
+
     /// Materialize the Blueprint-visible fields in BreakHitResult order.
     fn pins(hit: Option<Self>) -> Vec<Value> {
         use Value::{Bool, Float, Int, Object, Vector};
@@ -111,12 +124,7 @@ impl APlayerController {
 impl ScriptObject for APlayerController {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
         ("GetHitResultUnderCursorByChannel", &[2]),
-        (
-            "BreakHitResult",
-            &[
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
-            ],
-        ),
+        ("BreakHitResult", FHitResult::OUTPUTS),
     ];
 
     /// Forward calls on the possessed pawn to the live movement input accumulator.

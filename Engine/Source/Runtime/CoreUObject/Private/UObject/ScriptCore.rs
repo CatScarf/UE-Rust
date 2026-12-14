@@ -56,6 +56,16 @@ pub trait ScriptObject {
         &[]
     }
 
+    /// Ask the live receiver whether a virtual function belongs to another class layer.
+    fn redirects_virtual(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Broadcast a named instance delegate after evaluating the signature's arguments.
+    fn broadcast(&mut self, field: &str, _args: &[Value]) -> Result<(), String> {
+        Err(format!("No multicast binding for {field}"))
+    }
+
     /// Read a reflected field from the current receiver.
     fn property(&self, name: &str) -> Result<Value, String> {
         Err(format!("Unknown instance property {name}"))
@@ -548,6 +558,44 @@ impl<'p> FFrame<'p> {
                     (k, v) => Err(format!("Unsupported cast {k} from {v:?}")),
                 }
             }
+            (0x29, [Bytes([0])]) => Ok(Value::String(String::new())),
+            (0x29, [Bytes([1]), Expr(source), Expr(key), Expr(namespace)]) => {
+                let [Value::String(source), Value::String(_), Value::String(_)] = [
+                    self.eval(source, object)
+                        .map_err(|e| format!("Text source: {e}"))?,
+                    self.eval(key, object)
+                        .map_err(|e| format!("Text key: {e}"))?,
+                    self.eval(namespace, object)
+                        .map_err(|e| format!("Text namespace: {e}"))?,
+                ] else {
+                    return Err("Invalid localized string operands".into());
+                };
+                Ok(Value::String(source))
+            }
+            (0x63, [Operand::Object(signature), Expr(delegate), params @ ..]) => {
+                let (0x01, [Property(field)]) = (delegate.token, delegate.operands.as_slice())
+                else {
+                    return Err("Expected an instance multicast delegate".into());
+                };
+                let name = field.path.first().ok_or("Empty multicast path")?;
+                self.package
+                    .object(*signature)
+                    .map_err(|e| format!("Delegate signature: {e}"))?;
+                let mut args = Vec::with_capacity(params.len());
+                for operand in params {
+                    let Expr(arg) = operand else {
+                        return Err(format!("Invalid {name} parameter"));
+                    };
+                    args.push(
+                        self.eval(arg, object)
+                            .map_err(|e| format!("Multicast argument {name}: {e}"))?,
+                    );
+                }
+                object
+                    .broadcast(name, &args)
+                    .map_err(|e| format!("Broadcast {name}: {e}"))?;
+                Ok(Value::Void)
+            }
             (0x1b | 0x1c | 0x45 | 0x46 | 0x68, [_, params @ ..]) => {
                 let name = e
                     .call(self.package)
@@ -592,7 +640,11 @@ impl<'p> FFrame<'p> {
                         args[*i] = current;
                     }
                 }
-                let result = self.dispatch(object, name, index, &mut args);
+                let result = if index.is_none() && object.redirects_virtual(name) {
+                    object.invoke(name, &mut args)
+                } else {
+                    self.dispatch(object, name, index, &mut args)
+                };
                 for (i, addr, read) in destinations {
                     if result.is_err() && !read {
                         continue;

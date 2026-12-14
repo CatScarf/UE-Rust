@@ -103,11 +103,42 @@ impl<'a> FScriptClass<'a> {
         })
     }
 
+    /// Test a local class layer without following inherited implementations.
+    pub fn implements(&self, name: &str) -> bool {
+        self.names.contains_key(&name.to_ascii_lowercase())
+    }
+
     /// Execute a named entry and keep persistent frame storage on the receiver across events.
     pub fn process_event(
         &self,
         name: &str,
         args: &[Value],
+        receiver: &mut impl ScriptObject,
+        persistent: &mut FPersistentUberGraphFrame,
+    ) -> Result<Value, String> {
+        self.invoke_event(name, args, None, receiver, persistent)
+            .map_err(|e| format!("ProcessEvent: {e}"))
+    }
+
+    /// Write Blueprint output pins back to caller-owned argument slots.
+    pub fn process_event_mut(
+        &self,
+        name: &str,
+        args: &mut [Value],
+        receiver: &mut impl ScriptObject,
+        persistent: &mut FPersistentUberGraphFrame,
+    ) -> Result<Value, String> {
+        let inputs = args.to_vec();
+        self.invoke_event(name, &inputs, Some(args), receiver, persistent)
+            .map_err(|e| format!("Mutable event {name}: {e}"))
+    }
+
+    /// Bind the entry frame, execute the script, and preserve per-instance graph state.
+    fn invoke_event(
+        &self,
+        name: &str,
+        args: &[Value],
+        outputs: Option<&mut [Value]>,
         receiver: &mut impl ScriptObject,
         persistent: &mut FPersistentUberGraphFrame,
     ) -> Result<Value, String> {
@@ -121,7 +152,14 @@ impl<'a> FScriptClass<'a> {
         frame.class = Some(self);
         frame.persistent = std::mem::take(persistent);
         frame.restore(id);
-        let result = frame.execute(script, receiver);
+        let result = frame.execute(script, receiver).and_then(|result| {
+            if let Some(outputs) = outputs {
+                frame
+                    .copy_outputs(function, outputs)
+                    .map_err(|e| format!("Event outputs: {e}"))?;
+            }
+            Ok(result)
+        });
         frame.save(id);
         *persistent = frame.persistent;
         result.map_err(|e| format!("Event {name}: {e}"))
@@ -129,6 +167,25 @@ impl<'a> FScriptClass<'a> {
 }
 
 impl FFrame<'_> {
+    /// Copy only non-return out parameters in the reflected function's pin order.
+    fn copy_outputs(&self, function: &UFunction<'_>, args: &mut [Value]) -> Result<(), String> {
+        for (p, arg) in function
+            .properties
+            .iter()
+            .filter(|p| p.is_parameter() && p.flags & 0x400 == 0)
+            .zip(args)
+        {
+            if p.flags & 0x100 != 0 {
+                *arg = self
+                    .locals
+                    .get(&p.name)
+                    .cloned()
+                    .ok_or_else(|| format!("Unassigned output {}.{}", function.name, p.name))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Recognize generated event graphs predating FUNC_UbergraphFunction.
     fn is_graph(&self, function: &UFunction<'_>) -> bool {
         function.flags & 0x8000 != 0
@@ -238,23 +295,12 @@ impl FFrame<'_> {
         child.remaining = self.remaining;
         child.persistent = std::mem::take(&mut self.persistent);
         child.restore(id);
-        let value = child.execute(script, object);
-        if value.is_ok() {
-            for (p, arg) in function
-                .properties
-                .iter()
-                .filter(|p| p.is_parameter() && p.flags & 0x400 == 0)
-                .zip(args)
-            {
-                if p.flags & 0x100 != 0 {
-                    *arg = child
-                        .locals
-                        .get(&p.name)
-                        .cloned()
-                        .ok_or_else(|| format!("Unassigned output {name}.{}", p.name))?;
-                }
-            }
-        }
+        let value = child.execute(script, object).and_then(|result| {
+            child
+                .copy_outputs(function, args)
+                .map_err(|e| format!("Call outputs: {e}"))?;
+            Ok(result)
+        });
         child.save(id);
         self.remaining = child.remaining;
         self.persistent = child.persistent;

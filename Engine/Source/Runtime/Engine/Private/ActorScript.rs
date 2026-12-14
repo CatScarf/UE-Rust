@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
     pub actors: &'a mut BTreeMap<i32, FScriptActor>,
-    pub classes: &'a BTreeMap<i32, FScriptClass<'b>>,
+    pub classes: &'a BTreeMap<i32, Vec<FScriptClass<'b>>>,
     pub lights: &'a BTreeMap<i32, usize>,
     pub components: &'a mut [ULocalLightComponent],
     pub materials: &'a BTreeMap<i32, String>,
     pub parameters: &'a mut BTreeMap<i32, BTreeMap<String, Value>>,
-    pub stack: Vec<i32>,
+    pub stack: Vec<(i32, usize)>,
 }
 
 impl FActorReceiver<'_, '_> {
@@ -20,30 +20,36 @@ impl FActorReceiver<'_, '_> {
         &mut self,
         id: i32,
         name: &str,
-        args: &[Value],
+        args: &mut [Value],
     ) -> Result<Value, String> {
-        if self.stack.len() >= 48 || self.stack.contains(&id) {
-            return Err(format!("Reentrant actor event {id}.{name}"));
+        let layer = self
+            .layer(id, name)
+            .ok_or_else(|| format!("No generated method {id}.{name}"))?;
+        if self.stack.len() >= 48 || self.stack.contains(&(id, layer)) {
+            return Err(format!("Reentrant class event {id}.{name}"));
         }
-        let actor = self
-            .actors
-            .get_mut(&id)
-            .ok_or_else(|| format!("Unbound actor {id}"))?;
-        let class = self
-            .classes
-            .get(&actor.data.class)
-            .ok_or("Missing actor class")?;
-        let mut persistent = std::mem::take(&mut actor.frame);
+        let actor = self.actors.get_mut(&id).ok_or("Missing actor")?;
+        let class = &self.classes[&actor.data.class][layer];
+        let mut persistent = std::mem::take(&mut actor.frames[layer]);
         let previous = std::mem::replace(&mut self.id, id);
-        self.stack.push(id);
-        let result = class.process_event(name, args, self, &mut persistent);
+        self.stack.push((id, layer));
+        let result = class.process_event_mut(name, args, self, &mut persistent);
         self.stack.pop();
         self.id = previous;
         self.actors
             .get_mut(&id)
-            .ok_or("Actor disappeared during dispatch")?
-            .frame = persistent;
+            .ok_or("Expired event owner")?
+            .frames[layer] = persistent;
         result.map_err(|e| format!("Actor {id}.{name}: {e}"))
+    }
+
+    /// Search most-derived first, leaving final calls local to their original package.
+    fn layer(&self, id: i32, name: &str) -> Option<usize> {
+        let actor = self.actors.get(&id)?;
+        self.classes
+            .get(&actor.data.class)?
+            .iter()
+            .rposition(|class| class.implements(name))
     }
 
     /// Require a complete finite FLinearColor before writing a native field.
@@ -125,7 +131,31 @@ impl FActorReceiver<'_, '_> {
 }
 
 impl ScriptObject for FActorReceiver<'_, '_> {
-    const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[("BreakColor", &[1, 2, 3, 4])];
+    const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
+        ("BreakColor", &[1, 2, 3, 4]),
+        (
+            "BreakHitResult",
+            crate::pawn::controller::FHitResult::OUTPUTS,
+        ),
+    ];
+
+    /// Select the receiving object's override instead of the caller's definition.
+    fn redirects_virtual(&self, name: &str) -> bool {
+        self.layer(self.id, name)
+            .is_some_and(|layer| self.stack.last() != Some(&(self.id, layer)))
+    }
+
+    /// Snapshot the invocation list so callbacks can safely update actor state.
+    fn broadcast(&mut self, field: &str, args: &[Value]) -> Result<(), String> {
+        let actor = self.actors.get(&self.id).ok_or("Missing delegate owner")?;
+        if let Some(listeners) = actor.data.delegates.get(field).cloned() {
+            for binding in listeners.iter().rev() {
+                self.dispatch(binding.target, &binding.method, &mut args.to_vec())
+                    .map_err(|e| format!("Listener {}: {e}", binding.method))?;
+            }
+        }
+        Ok(())
+    }
 
     /// Resolve instance overrides against the current placed object.
     fn property(&self, name: &str) -> Result<Value, String> {
@@ -152,7 +182,20 @@ impl ScriptObject for FActorReceiver<'_, '_> {
 
     /// Bind native math calls, including reflected output parameters.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
+        if self.redirects_virtual(name) {
+            return self
+                .dispatch(self.id, name, args)
+                .map_err(|e| format!("Virtual {name}: {e}"));
+        }
         match (name, args) {
+            ("BreakHitResult", [Value::Struct(kind, pins), out @ ..])
+                if kind == "HitResult" && pins.len() == out.len() =>
+            {
+                out.clone_from_slice(pins);
+                Ok(Value::Void)
+            }
+            ("EqualEqual_ObjectObject", [a, b]) => Ok(Value::Bool(a.identical(b))),
+            ("Not_PreBool", [Value::Bool(value)]) => Ok(Value::Bool(!*value)),
             ("MakeColor", values) if values.len() == 4 => {
                 let color = Value::Struct("LinearColor".into(), values.to_vec());
                 Self::color(&color).map_err(|e| format!("MakeColor: {e}"))?;

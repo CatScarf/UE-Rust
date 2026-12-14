@@ -11,11 +11,16 @@ use std::{collections::BTreeMap, path::Path};
 
 #[path = "ActorScript.rs"]
 mod actor_script;
+#[path = "Collision/WorldCollisionScript.rs"]
+mod trace;
+use crate::sphere_component::USphereComponent;
+pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
-    classes: BTreeMap<i32, FGeneratedClassData>,
+    classes: BTreeMap<i32, Vec<FGeneratedClassData>>,
     actors: BTreeMap<i32, FActorBinding>,
+    spheres: BTreeMap<i32, USphereComponent>,
     lights: BTreeMap<i32, usize>,
     materials: BTreeMap<i32, String>,
 }
@@ -23,18 +28,20 @@ pub struct FLevelScriptBindings {
 #[derive(Clone)]
 struct FActorBinding {
     class: i32,
+    delegates: BTreeMap<String, Vec<crate::timeline::FScriptDelegate>>,
     fields: BTreeMap<String, Value>,
     timelines: BTreeMap<i32, FTimeline>,
 }
 
 struct FScriptActor {
     data: FActorBinding,
-    frame: FPersistentUberGraphFrame,
+    frames: Vec<FPersistentUberGraphFrame>,
 }
 
 pub struct FLevelScriptRuntime<'a> {
-    classes: BTreeMap<i32, FScriptClass<'a>>,
+    classes: BTreeMap<i32, Vec<FScriptClass<'a>>>,
     actors: BTreeMap<i32, FScriptActor>,
+    spheres: &'a BTreeMap<i32, USphereComponent>,
     lights: &'a BTreeMap<i32, usize>,
     components: &'a mut [ULocalLightComponent],
     materials: &'a BTreeMap<i32, String>,
@@ -48,7 +55,7 @@ impl FLevelScriptBindings {
         content: &Path,
         map: &FPackage,
         index: i32,
-    ) -> Result<&FGeneratedClassData, String> {
+    ) -> Result<&[FGeneratedClassData], String> {
         if let std::collections::btree_map::Entry::Vacant(slot) = self.classes.entry(index) {
             let name = map.object(index).map_err(|e| format!("Class name: {e}"))?;
             let package_name = map
@@ -60,18 +67,17 @@ impl FLevelScriptBindings {
                 name: name.into(),
                 package: package_name.clone(),
             };
-            let (bytes, package, owner) = class
-                .load(content)
-                .map_err(|e| format!("Generated class {name}: {e}"))?;
-            slot.insert(FGeneratedClassData {
-                package_name,
-                bytes,
-                package,
-                owner,
-            });
+            let layers = class
+                .hierarchy(content)
+                .map_err(|e| format!("Class hierarchy {name}: {e}"))?;
+            if layers.is_empty() {
+                return Err(format!("No generated layers for {name}"));
+            }
+            slot.insert(layers);
         }
         self.classes
             .get(&index)
+            .map(Vec::as_slice)
             .ok_or_else(|| format!("Missing linked class {index}"))
     }
 
@@ -79,10 +85,14 @@ impl FLevelScriptBindings {
     pub fn link(
         content: &Path,
         bytes: &[u8],
-        level: &ULevel,
-        lights: &[ULocalLightComponent],
+        partition: &crate::partition::UWorldPartition,
         root: i32,
     ) -> Result<Self, String> {
+        let level = partition
+            .persistent_level
+            .as_ref()
+            .ok_or("Missing persistent script level")?;
+        let lights = &partition.local_lights;
         let map = FPackage::read(bytes).map_err(|e| format!("Read level script map: {e}"))?;
         let owners: BTreeMap<_, _> = level
             .actor_exports
@@ -102,17 +112,33 @@ impl FLevelScriptBindings {
                 .ok_or_else(|| format!("No persistent actor {id}"))?;
             let actor = ULevel::export(&map, id).map_err(|e| format!("Actor {id}: {e}"))?;
             let class = actor.class;
-            linked
+            let layers = linked
                 .class(content, &map, class)
                 .map_err(|e| format!("Bind {}: {e}", actor.name))?;
             let mut instance = FActorBinding {
                 class,
-                fields: BTreeMap::new(),
+                fields: Self::defaults(layers)
+                    .map_err(|e| format!("Defaults {}: {e}", actor.name))?,
+                delegates: BTreeMap::new(),
                 timelines: BTreeMap::new(),
             };
             for field in FPropertyTag::read(bytes, &map, actor)
                 .map_err(|e| format!("Actor {} fields: {e}", actor.name))?
             {
+                if field.types.first().is_some_and(|kind| {
+                    matches!(
+                        kind.as_str(),
+                        "MulticastDelegateProperty"
+                            | "MulticastInlineDelegateProperty"
+                            | "MulticastSparseDelegateProperty"
+                    )
+                }) {
+                    let listeners = crate::timeline::FScriptDelegate::multicast(&map, &field)
+                        .map_err(|e| format!("Actor delegate {}: {e}", field.name))?;
+                    pending.extend(listeners.iter().map(|listener| listener.target));
+                    instance.delegates.insert(field.name, listeners);
+                    continue;
+                }
                 let Some(value) = Self::value(&map, &field)
                     .map_err(|e| format!("{}.{}: {e}", actor.name, field.name))?
                 else {
@@ -128,6 +154,16 @@ impl FLevelScriptBindings {
                         .map_err(|e| format!("Class of {}: {e}", item.name))?;
                     if owners.contains_key(&target) && kind.ends_with("_C") {
                         pending.push(target);
+                    } else if item.outer == id && kind == "SphereComponent" {
+                        let transform = *partition
+                            .transforms
+                            .get(slot)
+                            .ok_or("Missing sphere actor pose")?;
+                        let layers = linked.classes.get(&class).ok_or("Missing shape class")?;
+                        let sphere =
+                            USphereComponent::load(bytes, &map, layers, target, slot, transform)
+                                .map_err(|e| format!("Sphere {}: {e}", item.name))?;
+                        linked.spheres.insert(target, sphere);
                     } else if item.outer == id && kind == "TimelineComponent" {
                         let tags = FPropertyTag::read(bytes, &map, item)
                             .map_err(|e| format!("Timeline {}: {e}", item.name))?;
@@ -135,7 +171,11 @@ impl FLevelScriptBindings {
                             .iter()
                             .find(|t| t.name == "TheTimeline")
                             .ok_or("Missing serialized timeline")?;
-                        let data = linked.classes.get(&class).ok_or("Missing timeline class")?;
+                        let data = linked
+                            .classes
+                            .get(&class)
+                            .and_then(|v| v.last())
+                            .ok_or("Missing timeline class")?;
                         let timeline = FTimeline::read(&map, tag, data, id)
                             .map_err(|e| format!("Bind timeline {}: {e}", item.name))?;
                         instance.timelines.insert(target, timeline);
@@ -158,6 +198,42 @@ impl FLevelScriptBindings {
             linked.actors.insert(id, instance);
         }
         Ok(linked)
+    }
+
+    /// Merge class defaults parent first, before applying map-instance overrides.
+    fn defaults(layers: &[FGeneratedClassData]) -> Result<BTreeMap<String, Value>, String> {
+        let mut fields = BTreeMap::new();
+        for layer in layers {
+            if layer.package.summary.ue5 < 1010 {
+                continue;
+            }
+            let defaults = layer
+                .package
+                .class_defaults(&layer.bytes, layer.owner)
+                .map_err(|e| format!("CDO {}: {e}", layer.package_name))?;
+            for (name, mut value) in defaults {
+                if let Value::Object(id) = value
+                    && id != 0
+                {
+                    let object = layer
+                        .package
+                        .object(id)
+                        .map_err(|e| format!("Default {name}: {e}"))?;
+                    let package = if id > 0 {
+                        layer.package_name.as_str()
+                    } else {
+                        layer
+                            .package
+                            .imported_package(id)
+                            .map_err(|e| format!("Default package {id}: {e}"))?
+                            .ok_or("No default package")?
+                    };
+                    value = Value::ExternalObject(package.into(), object.into());
+                }
+                fields.insert(name, value);
+            }
+        }
+        Ok(fields)
     }
 
     /// Decode instance overrides while preserving map package indices for object contexts.
@@ -196,16 +272,25 @@ impl FLevelScriptBindings {
         Ok(Some(result))
     }
 
+    /// Expose linked primitives for scene queries and collision visualization.
+    pub fn spheres(&self) -> impl Iterator<Item = &USphereComponent> {
+        self.spheres.values()
+    }
+
     /// Share linked function bodies while allocating independent persistent frames per actor.
     pub fn instantiate<'a>(
         &'a self,
         components: &'a mut [ULocalLightComponent],
     ) -> Result<FLevelScriptRuntime<'a>, String> {
         let mut classes = BTreeMap::new();
-        for (&index, data) in &self.classes {
-            let class = FScriptClass::load(&data.package, &data.bytes, data.owner)
-                .map_err(|e| format!("Link {}: {e}", data.package_name))?;
-            classes.insert(index, class);
+        for (&index, layers) in &self.classes {
+            let mut linked = Vec::new();
+            for data in layers {
+                let class = FScriptClass::load(&data.package, &data.bytes, data.owner)
+                    .map_err(|e| format!("Link {}: {e}", data.package_name))?;
+                linked.push(class);
+            }
+            classes.insert(index, linked);
         }
         let actors = self
             .actors
@@ -215,7 +300,9 @@ impl FLevelScriptBindings {
                     index,
                     FScriptActor {
                         data: data.clone(),
-                        frame: FPersistentUberGraphFrame::default(),
+                        frames: (0..self.classes[&data.class].len())
+                            .map(|_| FPersistentUberGraphFrame::default())
+                            .collect(),
                     },
                 )
             })
@@ -223,6 +310,7 @@ impl FLevelScriptBindings {
         Ok(FLevelScriptRuntime {
             actors,
             classes,
+            spheres: &self.spheres,
             lights: &self.lights,
             materials: &self.materials,
             components,
@@ -234,6 +322,17 @@ impl FLevelScriptBindings {
 impl FLevelScriptRuntime<'_> {
     /// Dispatch a synchronous event, retaining one persistent graph frame per placed actor.
     pub fn process_event(&mut self, id: i32, name: &str, args: &[Value]) -> Result<Value, String> {
+        self.process_event_mut(id, name, &mut args.to_vec())
+            .map_err(|e| format!("Event {name}: {e}"))
+    }
+
+    /// Dispatch an interface call with writable output arguments.
+    pub fn process_event_mut(
+        &mut self,
+        id: i32,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
         let mut receiver = actor_script::FActorReceiver {
             id,
             actors: &mut self.actors,

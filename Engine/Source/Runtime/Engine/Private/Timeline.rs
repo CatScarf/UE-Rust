@@ -59,6 +59,34 @@ fn field_name(map: &FPackage, field: &FPropertyTag<'_>) -> Result<Option<String>
 }
 
 impl FScriptDelegate {
+    /// Decode an instance's serialized invocation list without retaining unbound entries.
+    pub(crate) fn multicast(map: &FPackage, field: &FPropertyTag<'_>) -> Result<Vec<Self>, String> {
+        let mut ar = FArchive::new(field.data);
+        let count = ar
+            .count("invocations")
+            .map_err(|e| format!("Delegate count: {e}"))?;
+        if count > (field.data.len() - ar.position) / 12 {
+            return Err("Truncated invocation list".into());
+        }
+        let mut bindings = Vec::with_capacity(count);
+        for i in 0..count {
+            let target = ar.i32("target").map_err(|e| format!("Delegate {i}: {e}"))?;
+            let method = map
+                .names
+                .resolve(&mut ar)
+                .map_err(|e| format!("Listener {i}: {e}"))?;
+            if target != 0 && method != "None" {
+                map.object(target)
+                    .map_err(|e| format!("Listener {method}: {e}"))?;
+                bindings.push(Self { target, method });
+            }
+        }
+        if ar.position != field.data.len() {
+            return Err("Trailing multicast data".into());
+        }
+        Ok(bindings)
+    }
+
     /// Recover an object and its event name from a serialized dynamic delegate.
     fn read(map: &FPackage, field: &FPropertyTag<'_>) -> Result<Option<Self>, String> {
         let mut ar = FArchive::new(field.data);

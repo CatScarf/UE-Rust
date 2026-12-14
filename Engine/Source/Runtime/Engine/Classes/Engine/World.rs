@@ -134,6 +134,8 @@ pub mod curve_float;
 pub mod game_mode_base;
 #[path = "../../Private/Pawn.rs"]
 pub mod pawn;
+#[path = "../../Private/Components/SphereComponent.rs"]
+pub mod sphere_component;
 #[path = "../../Private/Timeline.rs"]
 pub mod timeline;
 #[path = "../../Private/Collision/WorldCollision.rs"]

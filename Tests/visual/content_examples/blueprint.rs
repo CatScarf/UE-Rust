@@ -28,14 +28,62 @@ pub(super) fn run(content: &Path, partition: &UWorldPartition) -> Result<(), Str
         .ok_or("Missing linked bulb light")? as i32
         + 1;
     let mut components = partition.local_lights.clone();
-    let bindings = FLevelScriptBindings::link(content, &bytes, level, &components, button)
+    let bindings = FLevelScriptBindings::link(content, &bytes, partition, button)
         .map_err(|e| format!("Link level: {e}"))?;
     let mut runtime = bindings
         .instantiate(&mut components)
         .map_err(|e| format!("Spawn scripts: {e}"))?;
+    let sphere = bindings
+        .spheres()
+        .find(|s| s.actor == button)
+        .ok_or("Missing button collision")?;
+    if sphere.radius != 20. || (sphere.center[2] - 140.793954).abs() > 0.001 {
+        return Err(format!("Incorrect inherited shape {sphere:?}"));
+    }
+    let [x, y, z] = sphere.center;
+    let start = [x - 100., y, z];
+    let end = [x + 100., y, z];
+    if runtime.line_trace_single(start, end, "Camera").is_some() {
+        return Err("Button incorrectly blocked camera".into());
+    }
+    let hit = runtime
+        .line_trace_single(start, end, "Visibility")
+        .ok_or("Missed button")?;
+    if (hit.result.depth - 80.).abs() > 0.001 {
+        return Err(format!("Unexpected button distance {}", hit.result.depth));
+    }
+    let mut other = hit;
+    other.component = map
+        .exports
+        .iter()
+        .position(|e| e.outer == button && e.name == "ButtonMesh")
+        .ok_or("Missing button mesh")? as i32
+        + 1;
     runtime
-        .process_event(button, "ButtonEnabled", &[])
-        .map_err(|e| format!("Activate: {e}"))?;
+        .process_event(button, "OnPlayerInteract", &[other.value()])
+        .map_err(|e| format!("Mesh hit: {e}"))?;
+    runtime
+        .tick(0.)
+        .map_err(|e| format!("Mesh hit tick: {e}"))?;
+    if !runtime.material_parameters().is_empty() {
+        return Err("Non-interactive primitive toggled button".into());
+    }
+    let mut input = ue_engine::blueprint_generated_class::FScriptInteraction::default();
+    let prompt = input
+        .update(&mut runtime, start, end, "Visibility")
+        .map_err(|e| format!("Hover: {e}"))?;
+    if prompt != "Press Button" {
+        return Err(format!("Unexpected hover prompt {prompt:?}"));
+    }
+    if !input
+        .press(&mut runtime)
+        .map_err(|e| format!("Activate: {e}"))?
+        || input
+            .press(&mut runtime)
+            .map_err(|e| format!("Repeat: {e}"))?
+    {
+        return Err("Invalid button capture".into());
+    }
     let mut samples = Vec::new();
     for dt in [0., 0.125, 0.15] {
         runtime.tick(dt).map_err(|e| format!("Advance {dt}: {e}"))?;
@@ -49,16 +97,49 @@ pub(super) fn run(content: &Path, partition: &UWorldPartition) -> Result<(), Str
         [1., 0.7, 0.3, 10.].map(Value::Float).to_vec(),
     );
     let materials = runtime.material_parameters();
-    if materials.len() != 2
+    if materials.len() != 3
         || materials
             .values()
-            .any(|params| params.get("Emissive color") != Some(&emissive))
+            .filter(|p| p.get("State") == Some(&Value::Float(1.)))
+            .count()
+            != 1
+        || materials
+            .values()
+            .filter(|params| params.get("Emissive color") == Some(&emissive))
+            .count()
+            != 2
     {
         return Err(format!("Emissive mismatches {materials:?}"));
     }
-    runtime
-        .process_event(button, "ButtonDisabled", &[])
+    if !input
+        .update(&mut runtime, start, [x - 50., y, z], "Visibility")
+        .map_err(|e| format!("Leave: {e}"))?
+        .is_empty()
+    {
+        return Err("Stale hover prompt".into());
+    }
+    if !input
+        .release(&mut runtime)
+        .map_err(|e| format!("Release: {e}"))?
+    {
+        return Err("Lost capture".into());
+    }
+    input
+        .update(&mut runtime, start, end, "Visibility")
+        .map_err(|e| format!("Re-enter: {e}"))?;
+    input
+        .press(&mut runtime)
         .map_err(|e| format!("Deactivate: {e}"))?;
+    input
+        .release(&mut runtime)
+        .map_err(|e| format!("Final release: {e}"))?;
+    if !runtime
+        .material_parameters()
+        .values()
+        .any(|p| p.get("State") == Some(&Value::Float(0.)))
+    {
+        return Err("Button remained on".into());
+    }
     runtime
         .tick(0.1)
         .map_err(|e| format!("Post-stop tick: {e}"))?;

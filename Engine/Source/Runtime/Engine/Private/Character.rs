@@ -5,6 +5,10 @@ use core_uobject::frame::{ScriptObject, Value};
 pub struct ACharacter {
     pub pawn: APawn,
     pub base_eye_height: f64,
+    pub crouched_eye_height: Option<f64>,
+    pub can_ever_crouch: bool,
+    pub wants_to_crouch: bool,
+    pub is_crouched: bool,
     pub jump_max_count: i32,
     pub jump_max_hold_time: f32,
     pub pressed_jump: bool,
@@ -22,6 +26,10 @@ impl Default for ACharacter {
         Self {
             pawn: APawn::default(),
             base_eye_height: 64.,
+            crouched_eye_height: None,
+            can_ever_crouch: false,
+            wants_to_crouch: false,
+            is_crouched: false,
             jump_max_count: 1,
             jump_max_hold_time: 0.,
             pressed_jump: false,
@@ -52,6 +60,12 @@ impl ACharacter {
         if let Some(Value::Float(hold)) = defaults.get("JumpMaxHoldTime") {
             character.jump_max_hold_time = *hold;
         }
+        if let Some(Value::Float(height)) = defaults.get("CrouchedEyeHeight") {
+            if !height.is_finite() {
+                return Err(format!("Invalid crouched eye height for class {owner}"));
+            }
+            character.crouched_eye_height = Some(f64::from(*height));
+        }
         if let Some(Value::Float(height)) = defaults.get("BaseEyeHeight") {
             character.base_eye_height = f64::from(*height);
         }
@@ -61,8 +75,26 @@ impl ACharacter {
         Ok(character)
     }
 
+    /// Resolve the camera offset using the active stance and any authored override.
+    pub fn eye_height(&self, crouched_half_height: f64) -> f64 {
+        if self.is_crouched {
+            self.crouched_eye_height
+                .unwrap_or(0.8 * crouched_half_height)
+        } else {
+            self.base_eye_height
+        }
+    }
+
+    /// Request a stance transition on the next movement update.
+    pub fn crouch(&mut self, enabled: bool) {
+        self.wants_to_crouch = enabled && self.can_ever_crouch;
+    }
+
     /// Reserve the first jump for takeoff when a walking character falls off a ledge.
     pub fn can_jump(&self) -> bool {
+        if self.is_crouched {
+            return false;
+        }
         if self.was_jumping && self.jump_max_hold_time > 0. {
             self.pressed_jump
                 && self.jump_key_hold_time < self.jump_max_hold_time
@@ -124,6 +156,12 @@ impl ScriptObject for ACharacter {
     /// Bind character input and inherited pawn methods.
     fn invoke(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
         match (name, &mut *args) {
+            ("CanCrouch", []) => Ok(Value::Bool(self.can_ever_crouch && !self.is_crouched)),
+            ("IsCrouched", []) => Ok(Value::Bool(self.is_crouched)),
+            ("Crouch" | "UnCrouch", [] | [Value::Bool(_)]) => {
+                self.crouch(name == "Crouch");
+                Ok(Value::Void)
+            }
             ("CanJump", []) => Ok(Value::Bool(self.can_jump())),
             ("IsJumpProvidingForce", []) => Ok(Value::Bool(self.jump_force_time_remaining > 0.)),
             ("GetJumpMaxHoldTime", []) => Ok(Value::Float(self.jump_max_hold_time)),

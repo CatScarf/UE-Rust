@@ -96,8 +96,9 @@ impl FPlayerAssets {
         let mut movement = UCharacterMovementComponent::load(&bytes, &package, owner)
             .map_err(|e| format!("Movement: {e}"))?;
         movement.position = position;
-        let defaults = ACharacter::from_class(&bytes, &package, owner)
+        let mut defaults = ACharacter::from_class(&bytes, &package, owner)
             .map_err(|e| format!("Spawn character: {e}"))?;
+        defaults.can_ever_crouch = movement.can_crouch;
         tracing::info!(class=%game.default_pawn_class.name, mappings=context.mappings.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
         Ok(Self {
             bytes,
@@ -231,7 +232,9 @@ impl FLocalPlayer<'_> {
         self.rotation[1] = (self.rotation[1] + f64::from(delta[1])).rem_euclid(360.);
         self.movement.tick_component(world, &mut self.character, dt);
         let mut location = self.movement.position;
-        location[2] += self.character.base_eye_height;
+        location[2] += self
+            .character
+            .eye_height(self.movement.crouched_half_height);
         Ok(FLevelViewportInfo {
             cam_position: location.map(|x| x as f32),
             cam_rotation: self.rotation.map(|x| x as f32),

@@ -92,7 +92,12 @@ fn stairs() -> Result<(), String> {
         translation: [0.; 3],
         scale: [1.; 3],
     };
-    for (x, width, height) in [(0., 1000., 0.), (100., 120., 30.), (330., 60., 100.)] {
+    for (x, width, height) in [
+        (0., 1000., 0.),
+        (100., 120., 30.),
+        (330., 60., 100.),
+        (-250., 120., 140.),
+    ] {
         let center = [x, 0., height - 10.];
         let dimensions = [width, 200., 20.];
         let body = UBodySetup {
@@ -123,6 +128,20 @@ fn stairs() -> Result<(), String> {
     let mut character = ue_engine::character::ACharacter::default();
     let mut movement = ue_engine::character_movement::UCharacterMovementComponent::default();
     movement.position = [-50., 0., movement.half_height + 2.15];
+    movement.can_crouch = true;
+    character.can_ever_crouch = true;
+    character.crouch(true);
+    movement.tick_component(&world, &mut character, 1. / 60.);
+    assert!(character.is_crouched && !character.can_jump());
+    assert_eq!(character.eye_height(movement.crouched_half_height), 32.);
+    movement.position[0] = -250.;
+    character.crouch(false);
+    movement.tick_component(&world, &mut character, 1. / 60.);
+    assert!(character.is_crouched);
+    movement.position[0] = -50.;
+    movement.tick_component(&world, &mut character, 1. / 60.);
+    assert!(!character.is_crouched);
+    assert!((movement.position[2] - 90.15).abs() < 1e-5);
     let mut peak = 0_f64;
     for _ in 0..60 {
         character.pawn.add_movement_input([1., 0., 0.], 1., false);

@@ -54,6 +54,7 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     character.pawn.local_player = true;
     let mut movement = UCharacterMovementComponent::load(&bytes, &package, owner)
         .map_err(|e| format!("Movement settings: {e}"))?;
+    character.can_ever_crouch = movement.can_crouch;
     movement.position = partition.transforms[start.owner].translation;
     let begin = std::time::Instant::now();
     let mut landings = 0;

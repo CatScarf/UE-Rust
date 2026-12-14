@@ -8,6 +8,10 @@ pub struct UCharacterMovementComponent {
     pub radius: f64,
     pub half_height: f64,
     pub max_walk_speed: f64,
+    pub max_walk_speed_crouched: f64,
+    pub crouched_half_height: f64,
+    pub can_crouch: bool,
+    pub standing_half_height: Option<f64>,
     pub max_acceleration: f64,
     pub ground_friction: f64,
     pub braking_deceleration_walking: f64,
@@ -34,6 +38,10 @@ impl Default for UCharacterMovementComponent {
             radius: 34.,
             half_height: 88.,
             max_walk_speed: 600.,
+            max_walk_speed_crouched: 300.,
+            crouched_half_height: 40.,
+            can_crouch: false,
+            standing_half_height: None,
             max_acceleration: 2048.,
             ground_friction: 8.,
             braking_deceleration_walking: 2048.,
@@ -73,6 +81,21 @@ impl UCharacterMovementComponent {
             for field in FPropertyTag::read(bytes, package, export)
                 .map_err(|e| format!("Read {class}: {e}"))?
             {
+                if field.name == "NavAgentProps" {
+                    let mut archive = ue_core::archive::FArchive::new(field.data);
+                    let fields =
+                        FPropertyTag::fields(&mut archive, &package.names, package.summary.ue5)
+                            .map_err(|e| format!("Character navigation properties: {e}"))?;
+                    if let Some(flag) = fields.iter().find(|p| p.name == "bCanCrouch") {
+                        if flag.types.first().map(String::as_str) != Some("BoolProperty")
+                            || !flag.data.is_empty()
+                        {
+                            return Err("Invalid navigation crouch capability".into());
+                        }
+                        result.can_crouch = flag.flags & 16 != 0;
+                    }
+                    continue;
+                }
                 if matches!(
                     field.name.as_str(),
                     "bApplyGravityWhileJumping" | "bDontFallBelowJumpZVelocityDuringJump"
@@ -93,6 +116,8 @@ impl UCharacterMovementComponent {
                 let dst = match field.name.as_str() {
                     "CapsuleRadius" => &mut result.radius,
                     "CapsuleHalfHeight" => &mut result.half_height,
+                    "CrouchedHalfHeight" => &mut result.crouched_half_height,
+                    "MaxWalkSpeedCrouched" => &mut result.max_walk_speed_crouched,
                     "MaxWalkSpeed" => &mut result.max_walk_speed,
                     "MaxAcceleration" => &mut result.max_acceleration,
                     "GroundFriction" => &mut result.ground_friction,
@@ -175,8 +200,13 @@ impl UCharacterMovementComponent {
             self.brake(dt, friction, braking);
             return;
         }
-        let limit = self.max_walk_speed * size.min(1.);
-        if speed > self.max_walk_speed {
+        let maximum = if !falling && self.standing_half_height.is_some() {
+            self.max_walk_speed_crouched
+        } else {
+            self.max_walk_speed
+        };
+        let limit = maximum * size.min(1.);
+        if speed > maximum {
             self.brake(dt, friction, braking);
         } else {
             for (v, x) in self.velocity[..2].iter_mut().zip(input) {
@@ -389,6 +419,35 @@ impl UCharacterMovementComponent {
         character.falling = true;
     }
 
+    /// Preserve the walking capsule base and retry blocked expansion on later frames.
+    fn update_stance(&mut self, world: &UWorld, character: &mut ACharacter) {
+        let crouch = character.wants_to_crouch && self.can_crouch;
+        if crouch == character.is_crouched {
+            return;
+        }
+        let next = if crouch {
+            self.crouched_half_height.max(self.radius)
+        } else {
+            self.standing_half_height.unwrap_or(self.half_height)
+        };
+        let change = next - self.half_height;
+        let shift = if character.falling { 0. } else { change };
+        // Translating the current capsule sweeps the entire newly occupied vertical interval.
+        if change > 0. {
+            let up = change + shift;
+            let down = change - shift;
+            if (up > 0. && self.sweep(world, [0., 0., 1.], up).is_some())
+                || (down > 0. && self.sweep(world, [0., 0., -1.], down).is_some())
+            {
+                return;
+            }
+        }
+        self.standing_half_height = crouch.then_some(self.half_height);
+        self.position[2] += shift;
+        self.half_height = next;
+        character.is_crouched = crouch;
+    }
+
     /// Consume one frame of pawn input and integrate bounded character movement steps.
     pub fn tick_component(&mut self, world: &UWorld, character: &mut ACharacter, dt: f64) {
         let input = character.pawn.consume_movement_input_vector();
@@ -400,6 +459,7 @@ impl UCharacterMovementComponent {
                 self.velocity[2] = self.velocity[2].max(self.jump_z_velocity);
             }
         }
+        self.update_stance(world, character);
         let mut remaining = dt;
         for step in 0..8 {
             if remaining < 1e-6 {

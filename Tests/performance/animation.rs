@@ -1,3 +1,5 @@
+#[path = "anim_blueprint.rs"]
+mod anim_blueprint;
 use core_uobject::package::FPackage;
 use std::path::Path;
 use ue_engine::{
@@ -126,6 +128,14 @@ pub fn run(project: &Path) -> Result<(), String> {
     let skeleton =
         read_asset(&path, USkeleton::read).map_err(|e| format!("Load animation skeleton: {e}"))?;
     let reference = &skeleton.reference_skeleton;
+    let blueprint = dir.join("../Anims/Unarmed/ABP_Unarmed.uasset");
+    if blueprint
+        .try_exists()
+        .map_err(|e| format!("Locate animation blueprint: {e}"))?
+    {
+        anim_blueprint::run(project, &blueprint, &skeleton)
+            .map_err(|e| format!("Animation blueprint: {e}"))?;
+    }
     let path = dir.join("../Anims/Unarmed/BS_Idle_Walk_Run.uasset");
     if path
         .try_exists()

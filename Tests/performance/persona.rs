@@ -99,6 +99,42 @@ pub fn run(
                 .map_err(|e| format!("Clear surface: {e}"))?;
         }
     }
+    if let Some(index) = editor.assets().iter().position(|a| a.name == "ABP_Unarmed") {
+        editor
+            .activate(index)
+            .map_err(|e| format!("Animation blueprint inspector: {e}"))?;
+        let mut first = None;
+        let mut changed = false;
+        for step in 0..=6 {
+            let ui = editor.paint(width, height, slate_core::Point { x: 0, y: 0 });
+            let action = Action::Persona(Op::State(1));
+            if ui.anchor(action).is_none() {
+                return Err("Missing state switch".into());
+            }
+            if editor.wireframe_supported {
+                let mesh = editor
+                    .mesh_preview(&ui)
+                    .map_err(|e| format!("State {step} mesh: {e}"))?
+                    .ok_or("No blueprint mesh")?;
+                let positions = mesh.vertices.iter().map(|v| v.position).collect::<Vec<_>>();
+                if let Some(initial) = &first {
+                    changed |= *initial != positions;
+                    if step == 6 && (*initial != positions || !changed) {
+                        return Err("State preview cycle failed".into());
+                    }
+                } else {
+                    first = Some(positions)
+                }
+            }
+            if step < 6 {
+                editor.execute(action);
+                editor
+                    .tick_animation(std::time::Instant::now(), true)
+                    .map_err(|e| format!("Sample state {step}: {e}"))?;
+            }
+        }
+        eprintln!("Persona ABP_Unarmed inspected six state sources");
+    }
     for name in ["BS_Idle_Walk_Run", "AO_Pistol", "AO_Rifle"] {
         let Some(index) = editor.assets().iter().position(|a| a.name == name) else {
             continue;

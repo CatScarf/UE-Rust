@@ -1,4 +1,6 @@
 use core_uobject::package::FPackage;
+#[path = "AnimBlueprintPreview.rs"]
+mod blueprint;
 use editor_widgets::{EPlaybackMode, STransportControl};
 use persona::FAnimationViewportClient;
 #[path = "SkeletonEditorCommands.rs"]
@@ -32,6 +34,7 @@ pub enum EPersonaAction {
     Scrub(u8),
     Timeline,
     Marker(usize),
+    State(i32),
     BlendInput,
     Surface,
     ToggleMesh,
@@ -59,6 +62,7 @@ impl FPreviewPose {
 }
 
 enum FPreviewAnimation {
+    Blueprint(Box<blueprint::FAnimBlueprintPreview>),
     Clip(Box<ue_engine::anim_sequence::FAnimSequenceInstance>),
     Blend(Box<ue_engine::blend_space::FBlendSpaceInstance>),
 }
@@ -67,6 +71,7 @@ impl FPreviewAnimation {
     /// Use source frames for clips and a normalized cycle for locomotion blends.
     fn last_frame(&self) -> usize {
         match self {
+            Self::Blueprint(view) => view.keys(),
             Self::Clip(clip) => clip.sequence.last_frame,
             Self::Blend(blend) => blend.last_frame(),
         }
@@ -75,6 +80,7 @@ impl FPreviewAnimation {
     /// Advance smoothing before converting elapsed time into source frame units.
     fn advance(&mut self, delta: f64) -> f64 {
         match self {
+            Self::Blueprint(view) => view.advance(delta),
             Self::Clip(clip) => {
                 let [n, d] = clip.sequence.rate;
                 delta * f64::from(n) / f64::from(d)
@@ -89,6 +95,9 @@ impl FPreviewAnimation {
     /// Write either one animation track set or the current weighted combination.
     fn evaluate(&mut self, frame: f64, pose: &mut FCSPose<'_>) -> Result<(), String> {
         match self {
+            Self::Blueprint(view) => view
+                .evaluate(frame, pose)
+                .map_err(|e| format!("Blueprint pose: {e}")),
             Self::Clip(clip) => clip
                 .evaluate_pose(frame, pose, true)
                 .map_err(|e| format!("Clip pose: {e}")),
@@ -137,6 +146,7 @@ struct FRegions {
     view: Rect,
     pose: Rect,
     transport: Rect,
+    state: Rect,
     markers: Rect,
     tree: Rect,
     grid: Rect,
@@ -156,7 +166,13 @@ impl FRegions {
         } else {
             0
         };
-        let remaining = (bottom - controls.max.y - 24 - height).max(0);
+        let state_height =
+            if sequence.is_some_and(|s| matches!(s.instance, FPreviewAnimation::Blueprint(_))) {
+                height
+            } else {
+                0
+            };
+        let remaining = (bottom - controls.max.y - 24 - height - state_height).max(0);
         let tracks = match sequence.map(|s| &s.instance) {
             Some(FPreviewAnimation::Clip(clip)) => {
                 persona::SAnimNotifyPanel::height(&clip.sequence, remaining / 2)
@@ -165,7 +181,8 @@ impl FRegions {
         };
         let space = remaining - tracks;
         let view = row(controls.max.y, (space / 2).min(r.width().max(0)));
-        let pose = row(view.max.y, 24);
+        let state = row(view.max.y, state_height);
+        let pose = row(state.max.y, 24);
         let markers = row(pose.max.y, tracks);
         let transport = row(markers.max.y, height);
         let grid = row(
@@ -185,6 +202,7 @@ impl FRegions {
             view,
             pose,
             transport,
+            state,
             markers,
             grid,
             tree,
@@ -309,6 +327,36 @@ impl FSkeletonEditor {
                     FPreviewPose::capture(format!("0 / {}", instance.last_frame()), &pose);
                 sequence = Some(FSequencePreview {
                     instance: FPreviewAnimation::Blend(Box::new(instance)),
+                    frame: 0.,
+                    mode: EPlaybackMode::Stopped,
+                    looping: true,
+                    last: None,
+                    dirty: false,
+                });
+                (name, skeleton, vec![preview])
+            }
+            "AnimBlueprint" => {
+                let data = Self::read(
+                    path,
+                    ue_engine::anim_blueprint_generated_class::UAnimBlueprintGeneratedClass::read,
+                )
+                .map_err(|e| format!("Animation blueprint: {e}"))?;
+                let target = resolve(&data.skeleton)
+                    .map_err(|e| format!("Blueprint skeleton path: {e}"))?
+                    .ok_or_else(|| format!("Missing {}", data.skeleton))?;
+                let asset = Self::read(&target, USkeleton::read)
+                    .map_err(|e| format!("Blueprint skeleton: {e}"))?;
+                surface = Self::preview_surface(&asset, &data.skeleton, None, &resolve);
+                let name = data.name.clone();
+                let skeleton = asset.reference_skeleton;
+                let mut view = blueprint::FAnimBlueprintPreview::open(data, &skeleton, &resolve)
+                    .map_err(|e| format!("Open {name}: {e}"))?;
+                let mut pose = FCSPose::new(&skeleton);
+                view.evaluate(0., &mut pose)
+                    .map_err(|e| format!("Initial state: {e}"))?;
+                let preview = FPreviewPose::capture(format!("0 / {}", view.keys()), &pose);
+                sequence = Some(FSequencePreview {
+                    instance: FPreviewAnimation::Blueprint(Box::new(view)),
                     frame: 0.,
                     mode: EPlaybackMode::Stopped,
                     looping: true,
@@ -509,6 +557,19 @@ impl FSkeletonEditor {
                     });
                 }
             }
+            EPersonaAction::State(direction) => {
+                if let Some(s) = &mut self.sequence
+                    && let FPreviewAnimation::Blueprint(view) = &mut s.instance
+                {
+                    match view.select(direction) {
+                        Ok(()) => {
+                            s.seek(0.);
+                            s.dirty = true
+                        }
+                        Err(error) => tracing::warn!(%error,"Animation state selection failed"),
+                    }
+                }
+            }
             EPersonaAction::Marker(index) => {
                 if let Some(s) = &mut self.sequence
                     && let FPreviewAnimation::Clip(clip) = &s.instance
@@ -694,6 +755,9 @@ impl FSkeletonEditor {
             row
         };
         if let Some(s) = &self.sequence {
+            if let FPreviewAnimation::Blueprint(view) = &s.instance {
+                view.paint(ui, layout.state, action)
+            }
             s.transport(ui, layout.transport, action);
             let track = Rect::new(label.min.x, label.max.y - 4, label.max.x, label.max.y);
             let fraction = s.frame / (s.instance.last_frame().max(1) as f64);

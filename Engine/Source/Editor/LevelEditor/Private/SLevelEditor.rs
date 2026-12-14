@@ -722,6 +722,7 @@ impl SLevelEditor {
             "Skeleton"
                 | "SkeletalMesh"
                 | "AnimSequence"
+                | "AnimBlueprint"
                 | "BlendSpace"
                 | "BlendSpace1D"
                 | "AimOffsetBlendSpace"

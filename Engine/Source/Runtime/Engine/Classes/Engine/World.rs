@@ -1,5 +1,7 @@
 #[path = "../../Private/ActorFolder.rs"]
 pub mod actor_folder;
+#[path = "../../Private/Animation/AnimBlueprintGeneratedClass.rs"]
+pub mod anim_blueprint_generated_class;
 #[path = "../../Private/Animation/AnimSequence.rs"]
 pub mod anim_sequence;
 #[path = "../../Private/Animation/AnimSync.rs"]

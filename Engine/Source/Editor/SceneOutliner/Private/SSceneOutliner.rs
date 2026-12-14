@@ -227,23 +227,28 @@ impl SSceneOutliner<'_> {
         ui.draw.set_clip(r);
         ui.draw.fill(r, PANEL);
         let extra = compact && r.width() > 210;
-        let mut toggle_slot = Slot::auto(16 + 4 + 6 + 8, 24);
+        let filter =
+            slate::SComboButton::simple_icon("Icons.Filter", true, FMargin::symmetric(1, 0));
+        let folder = slate::SComboButton::simple_icon(
+            "SceneOutliner.NewFolderIcon",
+            false,
+            FMargin::symmetric(4, 2),
+        );
+        let settings =
+            slate::SComboButton::simple_icon("Icons.Settings", false, FMargin::default());
+        let mut toggle_slot = filter.slot();
         toggle_slot.padding.right = 2;
         let mut slots = vec![toggle_slot, Slot::fill(1)];
         if extra {
-            let mut folder = Slot::auto(24, 24);
-            folder.padding.left = 4;
-            slots.extend([folder, Slot::auto(24, 24)]);
+            let mut add = folder.slot();
+            add.padding.left = 4;
+            slots.extend([add, settings.slot()]);
         }
         let controls = SHorizontalBox::on_arrange_children(bands[1], &slots);
-        let mid = bands[1].min.y + bands[1].height() / 2;
-        ui.button(controls[0], "", actions.filter, self.drawable_only);
-        ui.icon(controls[0].min.x + 12, mid, slate::Icon::Filter, FG);
-        ui.icon(controls[0].max.x - 7, mid, slate::Icon::SmallChevron, FG);
+        filter.paint(ui, controls[0], Some(actions.filter), self.drawable_only);
         if extra {
-            ui.icon(controls[2].min.x + 12, mid, slate::Icon::NewFolder, MUTED);
-            ui.icon(controls[3].min.x + 12, mid, slate::Icon::Settings, FG);
-            ui.hit(controls[3], actions.settings);
+            folder.paint(ui, controls[2], None, false);
+            settings.paint(ui, controls[3], Some(actions.settings), false);
         }
         self.search.paint_filter(
             ui,

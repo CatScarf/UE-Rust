@@ -58,6 +58,14 @@ fn toolbar_geometry() {
     assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6], 12), 1..4);
     assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6], 30), 0..4);
     assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6, 4], 25), 0..5);
+    use slate_core::layout::FMargin;
+    let combo = slate::SComboButton::simple_icon("Icons.Filter", true, FMargin::symmetric(1, 0));
+    assert_eq!(combo.slot().compute_desired_size(), Point { x: 42, y: 22 });
+    let icon_only = slate::SComboButton::simple_icon("Icons.Settings", false, FMargin::default());
+    assert_eq!(
+        icon_only.slot().compute_desired_size(),
+        Point { x: 20, y: 18 }
+    );
     let major = slate::SDockingTabStack::<level_editor::Panel>::MAJOR_DESIRED_HEIGHT;
     for dpi in [96, 120, 144, 168, 192] {
         let Ok(base) = FSlateLayoutTransform::new(dpi) else {

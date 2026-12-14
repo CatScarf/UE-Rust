@@ -1,8 +1,11 @@
 #[path = "../../Private/Framework/MultiBox/SToolBarButtonBlock.rs"]
 mod tools;
 pub use tools::Icon;
+#[path = "../../Private/Widgets/Input/SComboButton.rs"]
+mod combo_button;
 #[path = "../../Private/Widgets/Input/SMenuAnchor.rs"]
 mod menu_anchor;
+pub use combo_button::SComboButton;
 #[path = "../../Private/Widgets/SToolTip.rs"]
 mod tooltip;
 pub use tooltip::SToolTip;

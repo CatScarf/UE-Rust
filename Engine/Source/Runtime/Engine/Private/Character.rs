@@ -4,6 +4,8 @@ use core_uobject::frame::{ScriptObject, Value};
 #[derive(Clone, Debug)]
 pub struct ACharacter {
     pub pawn: APawn,
+    pub use_controller_rotation_yaw: bool,
+    pub yaw: f64,
     pub base_eye_height: f64,
     pub crouched_eye_height: Option<f64>,
     pub can_ever_crouch: bool,
@@ -25,6 +27,8 @@ impl Default for ACharacter {
     fn default() -> Self {
         Self {
             pawn: APawn::default(),
+            use_controller_rotation_yaw: true,
+            yaw: 0.,
             base_eye_height: 64.,
             crouched_eye_height: None,
             can_ever_crouch: false,
@@ -66,6 +70,9 @@ impl ACharacter {
             .class_defaults(bytes, owner)
             .map_err(|e| format!("Read character defaults: {e}"))?;
         let mut character = self;
+        if let Some(Value::Bool(enabled)) = defaults.get("bUseControllerRotationYaw") {
+            character.use_controller_rotation_yaw = *enabled;
+        }
         if let Some(Value::Int(count)) = defaults.get("JumpMaxCount") {
             character.jump_max_count = *count;
         }

@@ -16,6 +16,8 @@ pub mod blend_space;
 pub mod bone_pose;
 #[path = "BookMark.rs"]
 mod bookmark;
+#[path = "../../Private/Camera/CameraComponent.rs"]
+pub mod camera_component;
 #[path = "../../Private/Components/CapsuleComponent.rs"]
 pub mod capsule;
 #[path = "../../Private/UnrealClient.rs"]
@@ -32,6 +34,8 @@ pub mod reference_skeleton;
 mod scene_viewport;
 #[path = "../../Private/SkeletalMesh.rs"]
 pub mod skeletal_mesh;
+#[path = "../../Private/Components/SkeletalMeshComponent.rs"]
+pub mod skeletal_mesh_component;
 #[path = "../../Private/SkeletalMeshModel.rs"]
 pub mod skeletal_mesh_model;
 #[path = "../../Private/Animation/Skeleton.rs"]

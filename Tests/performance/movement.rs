@@ -16,6 +16,12 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
     let mut callbacks = 0;
     let mut peak = player.movement_state().0.position[2];
     let mut ground = None;
+    let mut jumping = false;
+    let mut landing = false;
+    let mut walking = false;
+    let mut previous = None;
+    let mut changed = false;
+    let template = project.file_stem().is_some_and(|s| s == "TP_FirstPersonBP");
     for i in 0..240 {
         match i {
             60 => {
@@ -34,15 +40,65 @@ pub fn run(world: &ue_engine::UWorld, project: &std::path::Path) -> Result<(), S
             _ => {}
         }
         let falling = player.movement_state().1.falling;
-        player
+        let view = player
             .tick_delta(world, 1. / 60.)
             .map_err(|e| format!("Player frame {i}: {e}"))?;
         let (movement, character, dispatched) = player.movement_state();
         callbacks += dispatched;
+        if template {
+            let animation = player.animation().ok_or("Missing character animation")?;
+            let state = animation.state().ok_or("No active character state")?;
+            jumping |= state == "Jump" && character.falling;
+            landing |= jumping && state == "Land" && !character.falling;
+            walking |= i > 120 && state == "Locomotion" && movement.acceleration[0] > 0.;
+            let mut meshes = animation.components();
+            let body = meshes.next().ok_or("No character body")?;
+            let child = meshes.find(|m| m.visible_to(true)).ok_or("No owner mesh")?;
+            if body.visible_to(true) || child.visible_to(false) {
+                return Err("Incorrect mesh ownership".into());
+            }
+            let head = child.bone_world("head").ok_or("No animated head")?;
+            let camera = child.camera().ok_or("No attached player camera")?;
+            let offset = head.inverse_position(view.cam_position.map(f64::from));
+            if (offset[0] - 2.79388).abs() > 0.001
+                || (offset[1] - 5.88072).abs() > 0.001
+                || offset[2].abs() > 0.001
+                || camera.first_person_field_of_view != Some(70.)
+                || camera.first_person_scale != Some(0.6)
+            {
+                return Err(format!("Incorrect view attachment {offset:?} at {i}"));
+            }
+            if !head.translation.iter().all(|v| v.is_finite()) {
+                return Err(format!("Invalid camera attachment frame {i}"));
+            }
+            let bone = body
+                .mesh
+                .reference_skeleton
+                .find_bone_index("foot_l")
+                .ok_or("Missing left foot")?;
+            let foot = body.transforms()[bone].translation;
+            if previous.is_some_and(|last: [f64; 3]| (last[2] - foot[2]).abs() > 0.01) {
+                changed = true
+            }
+            previous = Some(foot);
+            let copied = child.transforms().get(bone).ok_or("Missing copied foot")?;
+            if foot
+                .iter()
+                .zip(copied.translation)
+                .any(|(a, b)| (a - b).abs() > 1e-5)
+            {
+                return Err(format!("Child pose lag at frame {i}"));
+            }
+        }
         if falling && !character.falling {
             landings += 1
         }
         peak = peak.max(movement.position[2]);
+    }
+    if template && !(jumping && landing && walking && changed) {
+        return Err(format!(
+            "Player animation jump={jumping} land={landing} walk={walking} motion={changed}"
+        ));
     }
     let movement = player.movement_state().0;
     eprintln!(

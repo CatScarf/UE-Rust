@@ -4,6 +4,9 @@ use enhanced_input::{
     UEnhancedPlayerInput,
 };
 use std::path::Path;
+use ue_engine::skeletal_mesh_component::{
+    FCharacterAnimation, FCharacterMeshAssets, FCharacterMeshDefaults,
+};
 use ue_engine::{
     FLevelViewportInfo, UWorld, character::ACharacter,
     character_movement::UCharacterMovementComponent, game_mode_base::AGameModeBase,
@@ -22,6 +25,7 @@ pub struct FPlayerAssets {
     movement: UCharacterMovementComponent,
     rotation: [f64; 3],
     defaults: ACharacter,
+    meshes: Option<FCharacterMeshAssets>,
 }
 
 pub struct FLocalPlayer<'a> {
@@ -32,6 +36,7 @@ pub struct FLocalPlayer<'a> {
     movement: &'a mut UCharacterMovementComponent,
     rotation: [f64; 3],
     character: ACharacter,
+    animation: Option<FCharacterAnimation<'a>>,
     last: Option<std::time::Instant>,
 }
 
@@ -102,6 +107,7 @@ impl FPlayerAssets {
             .map_err(|e| format!("Pawn classes: {e}"))?;
         let mut movement = UCharacterMovementComponent::default();
         let mut defaults = ACharacter::default();
+        let mut meshes = FCharacterMeshDefaults::default();
         let mut classes = Vec::new();
         for core_uobject::frame::FGeneratedClassData {
             bytes,
@@ -110,6 +116,9 @@ impl FPlayerAssets {
             ..
         } in layers
         {
+            meshes
+                .apply(&bytes, &package, owner)
+                .map_err(|e| format!("Mesh class {owner}: {e}"))?;
             movement = movement
                 .apply_defaults(&bytes, &package, owner)
                 .map_err(|e| format!("Movement class {owner}: {e}"))?;
@@ -132,6 +141,10 @@ impl FPlayerAssets {
             return Err("No pawn input bindings in class hierarchy".into());
         }
         movement.position = position;
+        defaults.yaw = rotation[1];
+        let meshes = meshes
+            .load(content)
+            .map_err(|e| format!("Spawn character meshes: {e}"))?;
         defaults.can_ever_crouch = movement.can_crouch;
         tracing::info!(class=%game.default_pawn_class.name, controller_layers=controllers.len(),location=?movement.position,?rotation,half_height=movement.half_height,air_control=movement.air_control,"Spawned local player");
         Ok(Self {
@@ -141,6 +154,7 @@ impl FPlayerAssets {
             movement,
             rotation,
             defaults,
+            meshes,
         })
     }
 
@@ -163,7 +177,14 @@ impl FPlayerAssets {
             .take_mappings()
             .map_err(|e| format!("Bind initial mappings: {e}"))?
             .ok_or("Missing initial mappings")?;
+        let animation = self
+            .meshes
+            .as_ref()
+            .map(|assets| assets.bind(&self.content, self.movement.animation_snapshot(&character)))
+            .transpose()
+            .map_err(|e| format!("Bind character animation: {e}"))?;
         Ok(FLocalPlayer {
+            animation,
             components,
             callbacks: 0,
             controller,
@@ -177,6 +198,11 @@ impl FPlayerAssets {
 }
 
 impl FLocalPlayer<'_> {
+    /// Inspect posed character components after the latest movement update.
+    pub fn animation(&self) -> Option<&FCharacterAnimation<'_>> {
+        self.animation.as_ref()
+    }
+
     /// Inspect simulated movement and delegate execution without duplicating player startup.
     pub fn movement_state(&self) -> (&UCharacterMovementComponent, &ACharacter, usize) {
         (self.movement, &self.character, self.callbacks)
@@ -293,7 +319,28 @@ impl FLocalPlayer<'_> {
         let delta = std::mem::take(&mut self.character.pawn.rotation_input);
         self.rotation[0] = (self.rotation[0] + f64::from(delta[0])).clamp(-89.9, 89.9);
         self.rotation[1] = (self.rotation[1] + f64::from(delta[1])).rem_euclid(360.);
+        if self.character.use_controller_rotation_yaw {
+            self.character.yaw = self.rotation[1]
+        }
         self.movement.tick_component(world, &mut self.character, dt);
+        if let Some(animation) = &mut self.animation {
+            animation
+                .tick(
+                    self.movement.animation_snapshot(&self.character),
+                    self.movement.position,
+                    dt,
+                )
+                .map_err(|e| format!("Animate possessed character: {e}"))?;
+        }
+        if let Some(animation) = &self.animation {
+            for mesh in animation.components() {
+                if let Some(camera) = mesh.camera() {
+                    return camera
+                        .view(mesh, self.rotation)
+                        .map_err(|e| format!("Local view: {e}"));
+                }
+            }
+        }
         let mut location = self.movement.position;
         location[2] += self
             .character

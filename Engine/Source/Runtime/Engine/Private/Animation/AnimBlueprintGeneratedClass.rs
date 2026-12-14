@@ -2,6 +2,9 @@ use core_uobject::{package::FPackage, property::FPropertyTag};
 use ue_core::archive::FArchive;
 #[path = "ExposedValueHandler.rs"]
 mod access;
+#[path = "AnimNode_CopyPoseFromMesh.rs"]
+mod copy_pose;
+pub use copy_pose::FAnimNodeCopyPoseFromMesh;
 #[path = "AnimInstance.rs"]
 mod animation;
 #[path = "AnimNode_StateMachine.rs"]
@@ -200,7 +203,7 @@ impl FAnimGraphNode {
 }
 
 pub struct UAnimBlueprintGeneratedClass {
-    owner: i32,
+    pub(crate) owner: i32,
     package: String,
     node_names: Vec<String>,
     pub name: String,
@@ -210,6 +213,23 @@ pub struct UAnimBlueprintGeneratedClass {
 }
 
 impl UAnimBlueprintGeneratedClass {
+    /// Follow the root pose chain to its driving state machine before slot and rig processing.
+    pub fn source_machine(&self) -> Result<usize, String> {
+        let mut link = self
+            .nodes
+            .iter()
+            .position(|node| matches!(node,FAnimGraphNode::Link{kind,..} if kind=="AnimNode_Root"))
+            .ok_or("No graph root")?;
+        for _ in 0..self.nodes.len() {
+            match self.nodes.get(link) {
+                Some(FAnimGraphNode::Machine { index, .. }) => return Ok(*index),
+                Some(FAnimGraphNode::Link { input, .. }) => link = *input,
+                _ => return Err(format!("No state machine at root source {link}")),
+            }
+        }
+        Err("Cyclic animation root links".into())
+    }
+
     /// Follow the blueprint's generated class and its default object instead of editor graph pins.
     pub fn read(bytes: &[u8], pkg: &FPackage) -> Result<Self, String> {
         let blueprint = pkg

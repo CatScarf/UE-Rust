@@ -5,6 +5,9 @@ use core_uobject::{package::FPackage, property::FPropertyTag};
 pub struct UCharacterMovementComponent {
     pub position: [f64; 3],
     pub velocity: [f64; 3],
+    pub acceleration: [f64; 3],
+    pub orient_rotation_to_movement: bool,
+    pub rotation_rate_yaw: f64,
     pub radius: f64,
     pub half_height: f64,
     pub max_walk_speed: f64,
@@ -35,6 +38,9 @@ impl Default for UCharacterMovementComponent {
         Self {
             position: [0.; 3],
             velocity: [0.; 3],
+            acceleration: [0.; 3],
+            orient_rotation_to_movement: false,
+            rotation_rate_yaw: 360.,
             radius: 34.,
             half_height: 88.,
             max_walk_speed: 600.,
@@ -93,6 +99,15 @@ impl UCharacterMovementComponent {
             for field in FPropertyTag::read(bytes, package, export)
                 .map_err(|e| format!("Read {class}: {e}"))?
             {
+                if field.name == "RotationRate" {
+                    let yaw = field.data.get(8..16).ok_or("Missing rotation rate yaw")?;
+                    result.rotation_rate_yaw =
+                        f64::from_le_bytes(yaw.try_into().map_err(|e| format!("Yaw rate: {e}"))?);
+                    if !result.rotation_rate_yaw.is_finite() {
+                        return Err("Invalid yaw rate".into());
+                    }
+                    continue;
+                }
                 if field.name == "NavAgentProps" {
                     let mut archive = ue_core::archive::FArchive::new(field.data);
                     let fields =
@@ -110,7 +125,9 @@ impl UCharacterMovementComponent {
                 }
                 if matches!(
                     field.name.as_str(),
-                    "bApplyGravityWhileJumping" | "bDontFallBelowJumpZVelocityDuringJump"
+                    "bApplyGravityWhileJumping"
+                        | "bDontFallBelowJumpZVelocityDuringJump"
+                        | "bOrientRotationToMovement"
                 ) {
                     if field.types.first().map(String::as_str) != Some("BoolProperty")
                         || !field.data.is_empty()
@@ -118,7 +135,9 @@ impl UCharacterMovementComponent {
                         return Err(format!("Invalid movement flag {}", field.name));
                     }
                     let enabled = field.flags & 16 != 0;
-                    if field.name == "bApplyGravityWhileJumping" {
+                    if field.name == "bOrientRotationToMovement" {
+                        result.orient_rotation_to_movement = enabled;
+                    } else if field.name == "bApplyGravityWhileJumping" {
                         result.apply_gravity_while_jumping = enabled;
                     } else {
                         result.dont_fall_below_jump_z_velocity_during_jump = enabled;
@@ -463,6 +482,9 @@ impl UCharacterMovementComponent {
     /// Consume one frame of pawn input and integrate bounded character movement steps.
     pub fn tick_component(&mut self, world: &UWorld, character: &mut ACharacter, dt: f64) {
         let input = character.pawn.consume_movement_input_vector();
+        let [x, y, _] = input;
+        let scale = self.max_acceleration / x.hypot(y).max(1.);
+        self.acceleration = [x * scale, y * scale, 0.];
         if character.check_jump_input(dt as f32) {
             character.falling = true;
             if character.jump_current_count_pre_jump == 0
@@ -486,6 +508,37 @@ impl UCharacterMovementComponent {
             self.calc_velocity(time, input, character.falling);
             self.move_along_floor(world, time, !character.falling);
             self.vertical(world, character, time);
+        }
+        self.physics_rotation(character, dt);
+    }
+
+    /// Turn toward constrained input while retaining yaw when the character coasts.
+    fn physics_rotation(&self, character: &mut ACharacter, dt: f64) {
+        let [x, y, _] = self.acceleration;
+        if !self.orient_rotation_to_movement || x * x + y * y < 1e-4 {
+            return;
+        }
+        let target = y.atan2(x).to_degrees();
+        let delta = (target - character.yaw + 180.).rem_euclid(360.) - 180.;
+        let rate = if self.rotation_rate_yaw < 0. {
+            360.
+        } else {
+            (self.rotation_rate_yaw * dt).clamp(0., 360.)
+        };
+        character.yaw = (character.yaw + delta.clamp(-rate, rate)).rem_euclid(360.);
+    }
+
+    /// Capture the movement properties visible to the animation event graph.
+    pub fn animation_snapshot(
+        &self,
+        character: &ACharacter,
+    ) -> crate::anim_blueprint_generated_class::FAnimMovementSnapshot {
+        crate::anim_blueprint_generated_class::FAnimMovementSnapshot {
+            velocity: self.velocity,
+            acceleration: self.acceleration,
+            falling: character.falling,
+            orient_rotation_to_movement: self.orient_rotation_to_movement,
+            rotation: [0., character.yaw, 0.],
         }
     }
 }

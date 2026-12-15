@@ -1,3 +1,7 @@
+#if UE_EXTERNAL_BRDF
+#include "/Engine/Generated/GPUFeedbackCompaction.ush"
+#endif
+
 // Decode either the opaque lighting plane or its probe-based specular contribution.
 float3 ReadLighting(uint index,uint plane)
 {
@@ -108,7 +112,7 @@ float3 ReflectionSkyMiss(uint header,float3 direction)
     return ProbeSky(header,direction);
 }
 
-// Continue through the scene hierarchy when screen depth cannot represent the reflected surface.
+// Keep distance and material visibility separate from the accumulated screen lighting.
 float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel,out float distanceToHit)
 {
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
@@ -150,6 +154,7 @@ struct FReflectionRay
     float3 view;
 };
 
+// Recover a world ray from the primary sample at the material depth.
 FReflectionRay MakeReflectionRay(uint2 coord)
 {
     FReflectionRay ray=(FReflectionRay)0;
@@ -175,9 +180,70 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     float3 position=Scene[0].xyz+ray.depth*axis;
     ray.origin=ShadowOrigin(position,n,ray.direction);
     ray.screenOrigin=ScreenRayOrigin(position,n,ray.depth);
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    ray.origin=position;
+#endif
     ray.throughput=EnvBRDF(f0,ray.roughness,saturate(dot(n,v)))*albedo.a;
     return ray;
 }
+
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+// Route mounted surface sampling into the current reflection view's append buffer.
+void BeginReflectionFeedback(uint2 coord)
+{
+    SurfaceTraceCoord=coord;
+    SurfaceHighResolution=true;
+    SurfaceFeedbackStart=asuint(ExposureLogRange.x);
+    SurfaceCacheFeedbackBufferSize=asuint(ExposureLogRange.y);
+    uint jitter=asuint(AdaptationSpeed.x);
+    SurfaceCacheFeedbackBufferTileJitter=uint2(jitter&65535,jitter>>16);
+    SurfaceCacheUpdateFrameIndex=asuint(AdaptationSpeed.y);
+}
+
+// Propagate the camera footprint and quantized material spread to the first reflection hit.
+FRayCone ReflectionRayCone(float depth,float spread)
+{
+    FRayCone cone=(FRayCone)0;
+    float tangent=0.5*ViewExtent.x*Scene[5].z;
+    cone.SpreadAngle=atan((2*tangent)/PrimaryExtent.y);
+    return PropagateRayCone(cone,abs(spread),depth);
+}
+
+// Resume beyond the screen segment while preserving the native pullback and geometric bias.
+RayDesc ReflectionContinuation(FReflectionRay source,float3 direction,float screenDistance)
+{
+    RayDesc ray;
+    ray.Origin=source.origin;
+    ray.Direction=direction;
+    ray.TMin=max(screenDistance,0.1f);
+    ray.TMax=max(ReflectionTraceDistance,0.1f);
+    if(ray.TMin<ray.TMax)ray.TMin=max(ray.TMin-8.0f,0.1f);
+    ray.Origin+=source.normal*saturate(dot(source.normal,ray.Direction))*0.1f;
+    return ray;
+}
+
+// Evaluate a surface hit only through the resident lighting atlas in the default inline permutation.
+float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 pixel,
+                                  float screenDistance,out float distanceToHit,out bool hit)
+{
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
+    uint lights=film+34;
+    uint localStart=lights+2*(uint)Scene[header].x;
+    uint first=localStart+4*(uint)Scene[lights-1].w;
+    RayDesc ray=ReflectionContinuation(source,packedRay.xyz,screenDistance);
+    FRayCone cone=ReflectionRayCone(source.depth,packedRay.w);
+    BeginReflectionFeedback(pixel);
+    FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,0,true);
+    distanceToHit=result.travel;
+    hit=result.hit;
+    float3 radiance=result.radiance;
+    if(!result.hit)radiance=ReflectionSkyMiss(header,ray.Direction);
+    float peak=max(radiance.r,max(radiance.g,radiance.b))*LightingPreExposure();
+    if(peak>40.0f)radiance*=40.0f/peak;
+    return select(isfinite(radiance),radiance,0.0f);
+}
+#endif
 
 // Keep screen-only reflections independent of off-screen continuation.
 bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out float travel)
@@ -190,6 +256,35 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
     uint primitive;
     float2 hitPixel;
     uint iterations=ReflectionTraceFlags&255;
+#if UE_EXTERNAL_BRDF
+    if(iterations>0 && ReflectionTraceDistance>0 && DeferredPassMode!=0 && PreviousForward.w>0)
+    {
+        FLumenScreenTrace screen=TraceLumenScreen(ray.screenOrigin,ray.direction,
+            ReflectionTraceDistance,iterations,0.005f);
+        if(!screen.started)return false;
+        float3 position=ray.screenOrigin;
+#if UE_INLINE_RAY_TRACING
+        position=ray.origin;
+#endif
+        if(screen.hit)
+        {
+            bool retained=ReadScreenHitAtDepth(tracePixel,screen.hitUVz.xy*ViewExtent,
+                ScreenLinearDepth(screen.tileZ),incoming);
+            if(!retained)
+            {
+                screen.hit=false;
+                screen.hitUVz=screen.lastVisibleUVz;
+                incoming=0;
+            }
+        }
+        travel=LumenScreenDistance(position,screen.hitUVz,ReflectionTraceDistance,
+            !screen.hit && !screen.uncertain);
+        if(!screen.hit)return false;
+        float maximum=max(incoming.r,max(incoming.g,incoming.b))*LightingPreExposure();
+        if(maximum>40.0f)incoming*=40.0f/maximum;
+        return true;
+    }
+#endif
     if(iterations>0 && TraceProbeScreen(ray.screenOrigin,ray.direction,iterations,0.005,hit,travel,normal,primitive,hitPixel)
         && (ReflectionTraceDistance<=0 || travel<=ReflectionTraceDistance))
     {
@@ -300,6 +395,10 @@ float4 UnpackReflectionRay(uint2 encoded)
 void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     if(lane==0)PendingRayCount=0;
+#if UE_EXTERNAL_BRDF
+    if(all(id.xy==0) && asuint(ExposureLogRange.y)>0)
+        SceneOutput[asuint(ExposureLogRange.x)]=0;
+#endif
     if(lane<64)DirectionBins[lane]=0;
     GroupMemoryBarrierWithGroupSync();
     uint scale=(ReflectionTraceFlags&256)!=0?2:1;
@@ -320,7 +419,7 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
         float3 incoming;
         float distanceToHit;
         bool valid=TraceReflection(ray,id.xy,incoming,distanceToHit);
-        SceneOutput[2*area+index]=asuint(float2(valid?distanceToHit:0,ray.weight>0?ray.depth:0));
+        SceneOutput[2*area+index]=asuint(float2(distanceToHit,ray.weight>0?ray.depth:0));
         uint2 encoded=EncodeSceneColor(incoming);
         encoded.y|=valid?0x10000u:0;
         SceneOutput[index]=encoded;
@@ -347,11 +446,20 @@ void LumenReflectionTraceWorldCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint2 q=uint2(index%extent.x,index/extent.x);
     FReflectionRay ray=MakeReflectionRay(ReflectionCoord(ReflectionTracePixel(q,scale)));
     uint area=extent.x*extent.y;
-    float3 direction=UnpackReflectionRay(SceneOutput[area+index]).xyz;
+    float4 packedRay=UnpackReflectionRay(SceneOutput[area+index]);
     float distanceToHit;
-    float3 incoming=TraceReflectionWorld(ray.origin,direction,q,distanceToHit);
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    float screenDistance=asfloat(SceneOutput[2*area+index].x);
+    bool hit;
+    float3 incoming=TraceReflectionSurfaceCache(ray,packedRay,q,screenDistance,distanceToHit,hit);
+#else
+    float3 incoming=TraceReflectionWorld(ray.origin,packedRay.xyz,q,distanceToHit);
+#endif
     SceneOutput[2*area+index]=asuint(float2(distanceToHit,ray.depth));
     uint2 encoded=EncodeSceneColor(incoming);
     encoded.y|=0x10000u;
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    if(hit)encoded.y|=0x20000u;
+#endif
     SceneOutput[index]=encoded;
 }

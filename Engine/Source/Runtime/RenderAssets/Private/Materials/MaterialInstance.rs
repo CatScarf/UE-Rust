@@ -18,6 +18,7 @@ pub struct FMaterialOverride {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UMaterialInstance {
+    pub two_sided: Option<bool>,
     pub compatible_with_lumen_card_sharing: Option<bool>,
     pub parent: Option<String>,
     pub parameters: Vec<FMaterialOverride>,
@@ -32,11 +33,20 @@ impl UMaterialInstance {
             .unwrap_or(parent)
     }
 
-    /// Decode the tagged flags of FMaterialInstanceBasePropertyOverrides.
-    fn read_card_sharing_override(
+    /// Resolve sidedness from the nearest enabled override in child-to-parent order.
+    pub fn is_two_sided(instances: &[Self], parent: bool) -> bool {
+        instances
+            .iter()
+            .find_map(|instance| instance.two_sided)
+            .unwrap_or(parent)
+    }
+
+    /// Decode enabled base properties without conflating an absent override with a false value.
+    fn read_base_overrides(
+        &mut self,
         field: &FPropertyTag<'_>,
         package: &FPackage,
-    ) -> Result<Option<bool>, String> {
+    ) -> Result<(), String> {
         let mut data = ue_core::archive::FArchive::new(field.data);
         let fields = FPropertyTag::fields(
             &mut data,
@@ -58,14 +68,22 @@ impl UMaterialInstance {
             }
             Ok(property.flags & 16 != 0)
         };
-        if !flag("bOverride_CompatibleWithLumenCardSharing")
-            .map_err(|e| format!("Read card override enable: {e}"))?
-        {
-            return Ok(None);
-        }
-        flag("bCompatibleWithLumenCardSharing")
-            .map(Some)
-            .map_err(|e| format!("Read card sharing value: {e}"))
+        let enabled = |name: &str, value: &str| -> Result<Option<bool>, String> {
+            if !flag(name).map_err(|e| format!("Read enable flag {name}: {e}"))? {
+                return Ok(None);
+            }
+            flag(value)
+                .map(Some)
+                .map_err(|e| format!("Read override {value}: {e}"))
+        };
+        self.two_sided = enabled("bOverride_TwoSided", "TwoSided")
+            .map_err(|e| format!("Read instance sidedness: {e}"))?;
+        self.compatible_with_lumen_card_sharing = enabled(
+            "bOverride_CompatibleWithLumenCardSharing",
+            "bCompatibleWithLumenCardSharing",
+        )
+        .map_err(|e| format!("Read instance card sharing: {e}"))?;
+        Ok(())
     }
 
     /// Match a typed global parameter starting at the most derived instance.
@@ -164,9 +182,9 @@ impl UMaterialInstance {
                     continue;
                 }
                 "BasePropertyOverrides" => {
-                    instance.compatible_with_lumen_card_sharing =
-                        Self::read_card_sharing_override(field, package)
-                            .map_err(|e| format!("Decode card sharing override: {e}"))?;
+                    instance
+                        .read_base_overrides(field, package)
+                        .map_err(|e| format!("Decode instance base properties: {e}"))?;
                     continue;
                 }
                 "StaticParametersRuntime" | "StaticParameters" => {

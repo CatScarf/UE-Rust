@@ -851,7 +851,215 @@ pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String>
     Ok(output)
 }
 
-/// Link the mounted card accessors and visibility-weighted sampling path for locked pages.
+/// Link the mounted two-word feedback kernels against a shared structured UAV.
+pub fn lumen_feedback_compaction(hash: &[u8], compaction: &[u8]) -> Result<Vec<u8>, String> {
+    let functions = FShaderDefinitions::parse(hash)
+        .map_err(|e| format!("Index feedback hash operations: {e}"))?;
+    let mut output = Vec::new();
+    functions
+        .append(
+            &mut output,
+            &[("MurmurMix", &["uint"]), ("MurmurAdd", &["uint", "uint"])],
+        )
+        .map_err(|e| format!("Link feedback hash operations: {e}"))?;
+    let source =
+        std::str::from_utf8(compaction).map_err(|e| format!("Decode feedback compaction: {e}"))?;
+    let start = source
+        .find("uint GetHashKey(")
+        .ok_or("Missing feedback hash selection")?;
+    let mut body = source[start..].to_owned();
+    for (binding, address) in [
+        (
+            "RWHashTableKeys[Index]",
+            "SceneOutput[FeedbackTableStart+Index].x",
+        ),
+        (
+            "RWHashTableElementIndices[HashTableIndex]",
+            "SceneOutput[FeedbackIndicesStart+HashTableIndex].x",
+        ),
+        (
+            "RWHashTableElementCounts[HashTableIndex]",
+            "SceneOutput[FeedbackTableStart+HashTableIndex].y",
+        ),
+        (
+            "HashTableElementIndices[HashTableIndex]",
+            "SceneOutput[FeedbackIndicesStart+HashTableIndex].x",
+        ),
+        (
+            "HashTableElementCounts[HashTableIndex]",
+            "SceneOutput[FeedbackTableStart+HashTableIndex].y",
+        ),
+        (
+            "FeedbackBufferAllocator[0]",
+            "min(SceneOutput[FeedbackInputStart].x,FeedbackBufferSize)",
+        ),
+        (
+            "FeedbackBuffer[ElementIndex]",
+            "SceneOutput[FeedbackInputStart+1+ElementIndex]",
+        ),
+        (
+            "RWCompactedFeedbackBuffer[0]",
+            "SceneOutput[FeedbackOutputStart]",
+        ),
+        (
+            "RWCompactedFeedbackBuffer[WriteOffset]",
+            "SceneOutput[FeedbackOutputStart+WriteOffset]",
+        ),
+        (
+            "[numthreads(THREADGROUP_SIZE, 1, 1)]",
+            "[RootSignature(DEFERRED_ROOT)]\n[numthreads(64,1,1)]",
+        ),
+    ] {
+        if !body.contains(binding) {
+            return Err(format!("Unresolved feedback binding {binding}"));
+        }
+        body = body.replace(binding, address);
+    }
+    output.extend_from_slice(
+        br#"
+#define FeedbackType uint2
+#define FeedbackInputStart asuint(ExposureLogRange.x)
+#define FeedbackBufferSize asuint(ExposureLogRange.y)
+#define FeedbackTableStart asuint(ExposurePercentiles.x)
+#define HashTableSize asuint(ExposurePercentiles.y)
+#define HashTableIndexWrapMask (HashTableSize-1u)
+#define FeedbackIndicesStart (FeedbackTableStart+HashTableSize)
+#define FeedbackOutputStart (FeedbackIndicesStart+HashTableSize)
+#define CompactedFeedbackBufferSize asuint(ExposureLuminance.x)
+#define CompactedFeedbackCountShiftBits 16u
+#define LOOP [loop]
+
+// Clear the hash slots and compacted allocation without disturbing the input queue.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(64,1,1)]
+void ClearFeedbackHashTableCS(uint3 id:SV_DispatchThreadID)
+{
+    if(id.x<HashTableSize)
+    {
+        SceneOutput[FeedbackTableStart+id.x]=0;
+        SceneOutput[FeedbackIndicesStart+id.x]=0;
+    }
+    if(id.x<CompactedFeedbackBufferSize)SceneOutput[FeedbackOutputStart+id.x]=0;
+}
+"#,
+    );
+    output.extend_from_slice(body.as_bytes());
+    output.extend_from_slice(
+        br#"
+#undef LOOP
+#undef FeedbackType
+#undef FeedbackInputStart
+#undef FeedbackBufferSize
+#undef FeedbackTableStart
+#undef HashTableSize
+#undef HashTableIndexWrapMask
+#undef FeedbackIndicesStart
+#undef FeedbackOutputStart
+#undef CompactedFeedbackBufferSize
+#undef CompactedFeedbackCountShiftBits
+"#,
+    );
+    Ok(output)
+}
+
+/// Link the mounted hierarchical traversal with the packed closest-depth levels.
+pub fn lumen_hzb_tracing(common: &[u8], traversal: &[u8]) -> Result<Vec<u8>, String> {
+    let definitions = FShaderDefinitions::parse(common)
+        .map_err(|e| format!("Index HZB intersection routines: {e}"))?;
+    let mut output = Vec::new();
+    definitions
+        .append(
+            &mut output,
+            &[(
+                "LineBoxIntersect",
+                &["float3", "float3", "float3", "float3"],
+            )],
+        )
+        .map_err(|e| format!("Link screen ray clipping: {e}"))?;
+    let source = std::str::from_utf8(traversal)
+        .map_err(|e| format!("Decode hierarchical traversal: {e}"))?;
+    let start = source
+        .find("void TraceHZB(")
+        .ok_or("Missing hierarchical ray entry")?;
+    let mut body = source[start..].to_owned();
+    for (name, replacement) in [
+        ("Texture2D InSceneDepthTexture,", ""),
+        ("Texture2D InClosestHZBTexture,", ""),
+        (
+            "View.TranslatedWorldToClip",
+            "ScreenTranslatedWorldToClip()",
+        ),
+        (
+            "View.TranslatedWorldToView",
+            "ScreenTranslatedWorldToView()",
+        ),
+        (
+            "InSceneDepthTexture.SampleLevel(GlobalPointClampedSampler,",
+            "ScreenPointDepth(",
+        ),
+        (
+            "InSceneDepthTexture.SampleLevel(GlobalBilinearClampedSampler,",
+            "ScreenFilteredDepth(",
+        ),
+        (
+            "InClosestHZBTexture.SampleLevel(GlobalPointClampedSampler,",
+            "ScreenClosestHZB(",
+        ),
+        ("ConvertFromDeviceZ(", "ScreenLinearDepth("),
+    ] {
+        if !body.contains(name) {
+            return Err(format!("Missing HZB view binding {name}"));
+        }
+        body = body.replace(name, replacement);
+    }
+    output.extend_from_slice(b"\n#define HZB_TRACE_INCLUDE_FULL_RES_DEPTH 1\n#define HZB_TRACE_USE_BILINEAR_SAMPLED_DEPTH 0\n#define TERMINATE_ON_LOW_OCCUPANCY 0\n");
+    output.extend_from_slice(body.as_bytes());
+    output.extend_from_slice(b"\n#undef HZB_TRACE_INCLUDE_FULL_RES_DEPTH\n#undef HZB_TRACE_USE_BILINEAR_SAMPLED_DEPTH\n#undef TERMINATE_ON_LOW_OCCUPANCY\n");
+    Ok(output)
+}
+
+/// Bind the upstream feedback stores to disjoint ranges of the reflection trace UAV.
+fn bind_surface_feedback(source: &str) -> Result<String, String> {
+    let mut result = source.replace("LumenCardScene.", "Surface_");
+    for (name, target) in [
+        (
+            "RWSurfaceCacheFeedbackBufferAllocator[0]",
+            "SceneOutput[SurfaceFeedbackStart].x",
+        ),
+        (
+            "RWSurfaceCacheFeedbackBuffer[WriteOffset]",
+            "SceneOutput[SurfaceFeedbackStart + 1 + WriteOffset]",
+        ),
+        (
+            "RWCardPageHighResLastUsedBuffer[CardSampleAccumulator.CardSample.CardPageIndex]",
+            "SceneOutput[SurfaceFeedbackStart + 1 + SurfaceCacheFeedbackBufferSize + CardSampleAccumulator.CardSample.CardPageIndex].x",
+        ),
+    ] {
+        if !result.contains(name) {
+            return Err(format!("Missing mounted surface feedback binding {name}"));
+        }
+        result = result.replace(name, target);
+    }
+    Ok(result)
+}
+
+/// Import the mounted ray cone operations without including unrelated ray tracing bindings.
+pub fn lumen_ray_cone(output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), String> {
+    let source =
+        std::str::from_utf8(bytes).map_err(|e| format!("Decode ray cone operations: {e}"))?;
+    let start = source
+        .find("struct FRayCone")
+        .ok_or("Missing ray cone type")?;
+    if !source[start..].contains("FRayCone PropagateRayCone(") {
+        return Err("Missing ray cone propagation".into());
+    }
+    output.push(b'\n');
+    output.extend_from_slice(&source.as_bytes()[start..]);
+    output.push(b'\n');
+    Ok(())
+}
+
+/// Link card accessors and visibility-weighted sampling for locked and feedback-driven pages.
 pub fn lumen_surface_sampling(
     cards: &str,
     sampling: &str,
@@ -882,8 +1090,16 @@ static const float OneOverCachedLightingPreExposure=16.0f;
 #define MakeDFVector3(high,low) ((high)+(low))
 #define DFHackToFloat(value) (value)
 #define USE_LUMEN_CARD_DATA_BUFFER 0
-#define SURFACE_CACHE_FEEDBACK 0
-#define SURFACE_CACHE_HIGH_RES_PAGES 0
+#define SURFACE_CACHE_FEEDBACK 1
+#define SURFACE_CACHE_HIGH_RES_PAGES 1
+static const uint SurfaceCacheFeedbackBufferTileWrapMask = 15;
+static const float SurfaceCacheFeedbackResLevelBias = -0.5f;
+static uint SurfaceCacheFeedbackBufferSize = 0;
+static uint SurfaceFeedbackStart = 0;
+static uint2 SurfaceCacheFeedbackBufferTileJitter = 0;
+static uint SurfaceCacheUpdateFrameIndex = 0;
+static uint2 SurfaceTraceCoord = 0;
+static bool SurfaceHighResolution = false;
 #define ENABLE_VISUALIZE_MODE 0
 Texture2D FinalLightingAtlas : register(t29);
 Texture2D DirectLightingAtlas : register(t30);
@@ -920,11 +1136,9 @@ Texture2D IndirectLightingAtlas : register(t34);
         return Err("Missing hardware surface cache entry".into());
     }
     result.push(b'\n');
-    result.extend_from_slice(
-        sampling[start..]
-            .replace("LumenCardScene.", "Surface_")
-            .as_bytes(),
-    );
+    let sampling = bind_surface_feedback(&sampling[start..])
+        .map_err(|e| format!("Map feedback stores: {e}"))?;
+    result.extend_from_slice(sampling.as_bytes());
     result.extend_from_slice(br#"
 #undef DFHackToFloat
 #undef MakeDFVector3
@@ -954,7 +1168,7 @@ bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 n
     Surface_PhysicalAtlasSize=float2(width,height);
     Surface_InvPhysicalAtlasSize=rcp(Surface_PhysicalAtlasSize);
 
-    FSurfaceCacheSample sampleData=EvaluateRayHitFromSurfaceCache(uint2(0,0),mesh,position,normal,radius,10.0f,false);
+    FSurfaceCacheSample sampleData=EvaluateRayHitFromSurfaceCache(SurfaceTraceCoord,mesh,position,normal,radius,10.0f,SurfaceHighResolution);
     emission=sampleData.Radiance;
     return sampleData.bValid;
 }

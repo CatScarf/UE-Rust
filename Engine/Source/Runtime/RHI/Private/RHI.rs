@@ -404,8 +404,80 @@ impl ESurfaceCacheCompression {
     }
 }
 
+#[derive(Debug)]
+pub struct FRHISurfaceCacheSamples {
+    pub capacity: u32,
+    pub samples: Vec<[u32; 2]>,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct FRHISurfaceCacheFeedback {
+    latest: std::sync::Arc<std::sync::Mutex<Option<FRHISurfaceCacheSamples>>>,
+}
+
+impl PartialEq for FRHISurfaceCacheFeedback {
+    /// Keep frame equality independent of asynchronous changes to the completed payload.
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.latest, &other.latest)
+    }
+}
+
+impl FRHISurfaceCacheFeedback {
+    pub const TILE_SIZE: u32 = 16;
+
+    /// Size one element per scene texture tile with independent ceiling on both axes.
+    pub fn capacity([width, height]: [u32; 2]) -> Result<u32, String> {
+        width
+            .div_ceil(Self::TILE_SIZE)
+            .checked_mul(height.div_ceil(Self::TILE_SIZE))
+            .filter(|&size| size > 0)
+            .ok_or_else(|| format!("Invalid feedback extent {width}x{height}"))
+    }
+
+    /// Decode a fenced allocation and clamp the append counter to the actual UAV size.
+    pub fn publish(&self, capacity: u32, data: &[u8]) -> Result<(), String> {
+        let (words, tail) = data.as_chunks::<8>();
+        let Some((header, payload)) = words.split_first() else {
+            return Err("Missing surface feedback allocator".into());
+        };
+        if capacity == 0 || !tail.is_empty() || payload.is_empty() {
+            return Err(format!(
+                "Invalid surface feedback allocation of {} bytes",
+                data.len()
+            ));
+        }
+        let limit = u32::try_from(payload.len())
+            .map_err(|e| format!("Compacted feedback capacity: {e}"))?;
+        let count = u32::from_le_bytes(header.as_chunks::<4>().0[0]).min(limit);
+        let samples = payload[..count as usize]
+            .iter()
+            .map(|pair| {
+                let words = pair.as_chunks::<4>().0;
+                [u32::from_le_bytes(words[0]), u32::from_le_bytes(words[1])]
+            })
+            .collect();
+        let mut latest = self
+            .latest
+            .lock()
+            .map_err(|e| format!("Publish surface feedback: {e}"))?;
+        *latest = Some(FRHISurfaceCacheSamples { capacity, samples });
+        Ok(())
+    }
+
+    /// Detach the latest finished submission from the render scene that owns it.
+    pub fn take(&self) -> Result<Option<FRHISurfaceCacheSamples>, String> {
+        self.latest
+            .lock()
+            .map(|mut data| data.take())
+            .map_err(|e| format!("Lock surface feedback: {e}"))
+    }
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub struct FRHICardCapture {
+    pub feedback: FRHISurfaceCacheFeedback,
+    pub feedback_jitter: [u32; 2],
+    pub feedback_frame: u32,
     pub compression: ESurfaceCacheCompression,
     /// Frozen before virtual allocation changes so old addresses still identify the source lighting.
     pub previous_cards: std::sync::Arc<[u8]>,

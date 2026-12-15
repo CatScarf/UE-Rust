@@ -121,6 +121,7 @@ struct FLumenMinimalRayResult
 struct FRayTracedLightingResult
 {
     float3 radiance;
+    uint primitive;
     float travel;
     bool hit;
     bool valid;
@@ -220,6 +221,7 @@ FRayTracedLightingResult TraceSurfaceCacheRay(uint first,RayDesc ray,float cone,
     FLumenMinimalRayResult hit=TraceLumenMinimalRay(first,ray);
     if(avoidSelf)hit=RetraceLumenReceiver(first,ray,hit);
     FRayTracedLightingResult result=(FRayTracedLightingResult)0;
+    result.primitive=hit.primitive;
     result.travel=hit.distance;
     result.hit=hit.primitive!=0 || !hit.completed;
     result.frontFace=hit.frontFace;

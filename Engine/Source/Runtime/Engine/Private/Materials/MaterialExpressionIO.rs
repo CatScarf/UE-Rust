@@ -577,6 +577,17 @@ impl FMaterialResource {
             .map_err(|e| format!("Build surface: {e}"))
     }
 
+    /// Apply constant instance overrides before constructing render and tracing resources.
+    pub(crate) fn is_two_sided(
+        props: &[FPropertyTag<'_>],
+        instances: &[UMaterialInstance],
+    ) -> bool {
+        let parent = props
+            .iter()
+            .any(|tag| tag.name == "TwoSided" && tag.flags & 16 != 0);
+        UMaterialInstance::is_two_sided(instances, parent)
+    }
+
     /// Select uniform or programmable evaluation with a section's instance constants.
     fn build_instance(
         bytes: &[u8],
@@ -599,9 +610,7 @@ impl FMaterialResource {
             return Self::sky(bytes, package, instances)
                 .map_err(|e| format!("Sky material failed: {e}"));
         }
-        let two_sided = props
-            .iter()
-            .any(|tag| tag.name == "TwoSided" && tag.flags & 16 != 0);
+        let two_sided = Self::is_two_sided(&props, instances);
         let uniform = if props.iter().any(|tag| tag.name == "BlendMode") {
             Err("Material needs a blend policy".to_owned())
         } else {
@@ -707,9 +716,7 @@ impl FMaterialGraph {
                     .ok_or("Missing MID base material")?;
                 let flags = FPropertyTag::read(bytes, package, asset)
                     .map_err(|e| format!("Read MID base flags: {e}"))?;
-                let two_sided = flags
-                    .iter()
-                    .any(|tag| tag.name == "TwoSided" && tag.flags & 16 != 0);
+                let two_sided = FMaterialResource::is_two_sided(&flags, instances);
                 crate::material_compiler::FMaterialCompiler::compile_dynamic(
                     bytes, package, &chain, resolve, custom,
                 )

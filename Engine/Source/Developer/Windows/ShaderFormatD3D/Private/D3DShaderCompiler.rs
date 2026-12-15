@@ -129,6 +129,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         ]
         .into_iter()
         .chain(FGlobalShader::radiosity())
+        .chain(FGlobalShader::surface_feedback())
         .chain([FGlobalShader::radiosity_without_history()])
         {
             let entry = shader.entry;
@@ -196,6 +197,8 @@ pub fn compile(root: &Path) -> Result<(), String> {
 struct FSceneShaderLibrary {
     lighting: Vec<u8>,
     surface_sampling: Vec<u8>,
+    hzb_tracing: Vec<u8>,
+    feedback_compaction: Vec<u8>,
     radiance_cache: Vec<u8>,
     sky_atmosphere: Vec<u8>,
     reflection_environment: Vec<u8>,
@@ -460,6 +463,12 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Load cache albedo: {e}"))?,
     )
     .map_err(|e| format!("Link hardware surface sampling: {e}"))?;
+    shader_compiler_common::minifier::lumen_ray_cone(
+        &mut surface_sampling,
+        &read("/Engine/Private/RayTracing/RayTracingRayCone.ush")
+            .map_err(|e| format!("Read ray cone operations: {e}"))?,
+    )
+    .map_err(|e| format!("Link reflection ray cones: {e}"))?;
     shader_compiler_common::minifier::lumen_direct_lighting(
         &mut surface_sampling,
         &read("/Engine/Private/Lumen/LumenCardTile.ush")
@@ -507,7 +516,20 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Read radiance cache update pass: {e}"))?,
     )
     .map_err(|e| format!("Build mounted probe library: {e}"))?;
+    let feedback_compaction = shader_compiler_common::minifier::lumen_feedback_compaction(
+        &read("/Engine/Private/Hash.ush").map_err(|e| format!("Read feedback hash: {e}"))?,
+        &read("/Engine/Private/GPUFeedbackCompaction.usf")
+            .map_err(|e| format!("Read feedback kernels: {e}"))?,
+    )
+    .map_err(|e| format!("Build feedback library: {e}"))?;
+    let hzb_tracing = shader_compiler_common::minifier::lumen_hzb_tracing(
+        &read("/Engine/Private/Common.ush").map_err(|e| format!("Read HZB clip helpers: {e}"))?,
+        &read("/Engine/Private/HZBTracing.ush").map_err(|e| format!("Read HZB traversal: {e}"))?,
+    )
+    .map_err(|e| format!("Build hierarchical tracing library: {e}"))?;
     Ok(FSceneShaderLibrary {
+        hzb_tracing,
+        feedback_compaction,
         radiance_cache,
         reflection_environment,
         radiosity,
@@ -680,6 +702,8 @@ fn compile_stage(
     if let Some(bytes) = library {
         key.append(&bytes.lighting);
         key.append(&bytes.surface_sampling);
+        key.append(&bytes.hzb_tracing);
+        key.append(&bytes.feedback_compaction);
         key.append(&bytes.radiance_cache);
         key.append(&bytes.sky_atmosphere);
         key.append(&bytes.reflection_environment);
@@ -765,6 +789,14 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/LumenCardScene.ush".into(),
             library.surface_sampling.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/HZBTracing.ush".into(),
+            library.hzb_tracing.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/GPUFeedbackCompaction.ush".into(),
+            library.feedback_compaction.clone(),
         ));
         generated.push((
             "/Engine/Generated/LumenRadianceCache.ush".into(),

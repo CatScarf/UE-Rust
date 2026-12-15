@@ -26,14 +26,14 @@ float ScreenHitNoise(uint2 pixel)
 }
 
 // Check the previous reversed depth at the point-sampled reprojection before using its lighting.
-bool ReadScreenHit(uint2 tracePixel,float2 hitPixel,int3 texel,out float3 radiance)
+bool ReadScreenHitAtDepth(uint2 tracePixel,float2 hitPixel,float hitDepth,out float3 radiance)
 {
     radiance=0;
     if(DeferredPassMode==0 || PreviousForward.w<=0)return false;
     float2 center=float2(Scene[1].w,Scene[2].w);
     float2 delta=(hitPixel+ViewMin-center)*Scene[5].zw;
     float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x-Scene[2].xyz*delta.y;
-    float3 relative=(Scene[0].xyz-PreviousEye.xyz)+axis*SceneViewDepth(texel);
+    float3 relative=(Scene[0].xyz-PreviousEye.xyz)+axis*hitDepth;
     float depth=dot(relative,PreviousForward.xyz);
     if(depth<=NearClip)return false;
     float2 offset=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
@@ -47,6 +47,12 @@ bool ReadScreenHit(uint2 tracePixel,float2 hitPixel,int3 texel,out float3 radian
     if(historyDepth<=0 || abs(historyDepth-NearClip/depth)>=0.005*lerp(0.5,2.,noise))return false;
     radiance=f16tof32(uint3(record.x&65535,record.x>>16,record.y&65535));
     return all(isfinite(radiance));
+}
+
+// Retain point depth sampling for tracing paths without a continuous intersection depth.
+bool ReadScreenHit(uint2 tracePixel,float2 hitPixel,int3 texel,out float3 radiance)
+{
+    return ReadScreenHitAtDepth(tracePixel,hitPixel,SceneViewDepth(texel),radiance);
 }
 
 static const uint InvalidHistoryProbe=0xffffffffu;

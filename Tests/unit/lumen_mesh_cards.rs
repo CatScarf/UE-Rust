@@ -221,6 +221,7 @@ pub fn run() -> Result<(), String> {
     {
         return Err("Failed to recycle the plane address range".into());
     }
+    check_feedback_pages(&mut plan, plane).map_err(|e| format!("Feedback pages: {e}"))?;
     check_history_projection().map_err(|e| format!("Check surface history: {e}"))?;
     check_sparse_pages().map_err(|e| format!("Check sparse card page table: {e}"))?;
     let mut atlas =
@@ -295,6 +296,40 @@ fn check_trace_visibility(view: &ue_engine::FSceneView) {
     params.mode = ECullingMode::DistanceAndSolidAngle;
     assert!(!params.should_cull_bounds(&world, 0., false));
     assert!(params.should_cull_bounds(&world, 2000., false));
+}
+
+/// Exercise packed feedback, hit thresholds, sparse fallback and address reuse.
+fn check_feedback_pages(
+    plan: &mut FLumenCardRenderer,
+    meshes: &[FLumenMeshCards],
+) -> Result<(), String> {
+    let submit = |plan: &mut FLumenCardRenderer, hits: u32| -> Result<(), String> {
+        let mut data = Vec::new();
+        data.extend_from_slice(&2u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&(8u32 << 24).to_le_bytes());
+        data.extend_from_slice(&(1u32 | (hits << 16)).to_le_bytes());
+        plan.feedback()
+            .publish(128, &data)
+            .map_err(|e| format!("Publish card samples: {e}"))?;
+        plan.advance(meshes)
+            .map_err(|e| format!("Advance feedback: {e}"))
+    };
+    submit(plan, 16).map_err(|e| format!("Reject low usage: {e}"))?;
+    assert!(plan.high_res_mip(0).is_none());
+    submit(plan, 18).map_err(|e| format!("Bound feedback allocator: {e}"))?;
+    let mip = plan
+        .high_res_mip(0)
+        .ok_or("No requested high resolution mip")?;
+    assert!(mip.entries()[1].physical_rect().is_some());
+    assert!(mip.entries()[0].physical_rect().is_none());
+    assert!(mip.entries().iter().all(|entry| entry.sample.is_some()));
+    assert_eq!(plan.resident_pages(), 3);
+    let size = plan.page_table_size();
+    submit(plan, 17).map_err(|e| format!("Touch existing page: {e}"))?;
+    assert_eq!(plan.page_table_size(), size);
+    assert_eq!(plan.resident_pages(), 3);
+    Ok(())
 }
 
 /// Verify deferred hole merging, first fit, stable live indices and tail trimming.

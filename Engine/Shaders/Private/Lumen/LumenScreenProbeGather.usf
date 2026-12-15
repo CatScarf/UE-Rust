@@ -355,6 +355,64 @@ float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
 #include "LumenScreenProbeImportanceSampling.usf"
 #endif
 
+#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+// Restrict near-field tracing to the occlusion interval of the selected clipmap.
+float ScreenProbeTraceLimit(FCacheCoverage grid,bool covered)
+{
+    float maximum=ExposurePercentiles.x;
+    if(covered)
+    {
+        float diagonal=sqrt(3.0f)*grid.cell;
+        maximum=min(maximum,diagonal+diagonal);
+    }
+    return maximum;
+}
+
+// Continue a rejected or incomplete screen trace through the resident Lumen mesh cards.
+FRayTracedLightingResult TraceHardwareScreenProbe(uint first,uint descriptor,float3 direction,
+                                                 float screenDistance,float limit)
+{
+    float inverseSize=rcp(float(ProbeTraceResolution(descriptor)));
+    float spread=acosFast(1.0f-inverseSize*inverseSize);
+    FRayCone cone=PropagateRayCone((FRayCone)0,spread,0.0f);
+    RayDesc ray;
+    ray.Direction=direction;
+    ray.Origin=ProbePosition+ExposureLogRange.y*ProbeNormal;
+    ray.TMin=max(screenDistance,ExposureLogRange.x);
+    ray.TMax=max(limit,ExposureLogRange.x);
+    if(ray.TMin<ray.TMax)ray.TMin=max(ray.TMin-8.0f,ExposureLogRange.x);
+    return TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,AdaptationSpeed.x,true);
+}
+
+// Keep terminal black hits distinct from misses eligible for the distant cache and sky.
+float3 ResolveHardwareScreenProbe(uint first,uint descriptor,float3 direction,
+                                  FCacheCoverage grid,bool covered,float screenDistance,
+                                  out float distanceToHit,out uint primitive)
+{
+    float maximum=ScreenProbeTraceLimit(grid,covered);
+    FRayTracedLightingResult result=TraceHardwareScreenProbe(first,descriptor,direction,
+        screenDistance,maximum);
+    distanceToHit=result.travel;
+    primitive=0;
+    if(result.hit)
+    {
+        if(result.primitive!=0)primitive=(result.primitive-first)/5+1;
+        return result.radiance;
+    }
+    if(covered)
+    {
+        float4 distant;
+        if(SampleRadianceCache(grid,ProbePosition,direction,distant))
+        {
+            distanceToHit=distant.w;
+            return distant.rgb;
+        }
+    }
+    distanceToHit=1e9;
+    return CacheSkyRadiance(direction,ProbeTraceResolution(descriptor));
+}
+#endif
+
 // Trace independent diffuse paths before filtering neighboring probe directions.
 #ifdef DEFERRED_SCREEN_PROBES
 [RootSignature(DEFERRED_ROOT)]
@@ -426,6 +484,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
             // Bias the origin along the receiver normal even for grazing and inward rays.
             float3 origin=ProbePosition+0.1*ProbeNormal;
 #ifdef DEFERRED_SCREEN_PROBES
+            float screenDistance=0;
             if(DeferredPassMode!=0)
             {
                 int3 texel;
@@ -437,9 +496,20 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 uint2 coord=tile.xy*width+uint2(sampleIndex%width,sampleIndex/width);
                 float depth=dot(ProbePosition-Scene[0].xyz,Scene[3].xyz);
                 float3 start=ScreenRayOrigin(ProbePosition,ProbeNormal,depth);
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+                float maximum=ScreenProbeTraceLimit(grid,covered);
+                FLumenScreenTrace screen=TraceLumenScreen(start,ray,maximum,50,0.02f);
+                distance=screen.started?LumenScreenDistance(ProbePosition,screen.hitUVz,maximum,
+                    !screen.hit && !screen.uncertain):0;
+                screenDistance=distance;
+                if(LumenScreenSurface(screen,texel,primitive,normal)
+                    && ReadScreenHitAtDepth(coord,screen.hitUVz.xy*ViewExtent,
+                         ScreenLinearDepth(screen.hitUVz.z),lighting))
+#else
                 if(TraceProbeScreen(start,ray,50,0.02,texel,distance,normal,primitive,hitPixel)
                     && (!covered || distance<2*sqrt(3.)*grid.cell)
                     && ReadScreenHit(coord,hitPixel,texel,lighting))
+#endif
                 {
                     update.primitive=primitive+1;
                     update.radiance=lighting;
@@ -453,6 +523,11 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 }
             }
 #endif
+#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+            color=ResolveHardwareScreenProbe(first,descriptor,ray,grid,covered,screenDistance,
+                distanceToHit,update.primitive);
+            update.radiance=color;
+#else
             float3 weight=1;
             uint firstPrimitive=0;
             float3 firstHit=0,firstNormal=0,firstEmission=0;
@@ -513,6 +588,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 // A newly visible opaque surface can emit before its reflected lighting is resident.
                 color=resident?lighting:firstEmission;
             }
+#endif
 #endif
         }
 #ifdef DEFERRED_SCREEN_PROBES

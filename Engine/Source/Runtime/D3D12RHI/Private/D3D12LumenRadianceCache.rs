@@ -41,7 +41,7 @@ impl FTraceSchedule<'_> {
     }
 }
 
-struct FLumenHardwareRayTracingParameters {
+pub(super) struct FLumenHardwareRayTracingParameters {
     max_distance: f32,
     max_iterations: u32,
     skip_back_face_distance: f32,
@@ -54,7 +54,7 @@ struct FLumenHardwareRayTracingParameters {
 
 impl FLumenHardwareRayTracingParameters {
     /// Use one set of near-field traversal limits for radiosity and radiance-cache rays.
-    fn new(max_distance: f32) -> Result<Self, String> {
+    pub(super) fn new(max_distance: f32) -> Result<Self, String> {
         if !max_distance.is_finite() || max_distance <= 0.0 {
             return Err(format!("Invalid near-field Lumen range {max_distance}"));
         }
@@ -71,7 +71,7 @@ impl FLumenHardwareRayTracingParameters {
     }
 
     /// Reuse the first eight pass constants before the exposure pass owns the root range.
-    fn bind(&self, list: &ID3D12GraphicsCommandList) {
+    pub(super) fn bind(&self, list: &ID3D12GraphicsCommandList) {
         let values = [
             self.max_distance.to_bits(),
             self.max_iterations,

@@ -95,6 +95,7 @@ pub struct FShaderMap {
     pub tonemap: Vec<u8>,
     pub reflections: Vec<u8>,
     pub reflection_world: Vec<u8>,
+    pub surface_feedback: Option<[Vec<u8>; 3]>,
     pub reflection_resolve: Vec<u8>,
     pub screen_trace_history: Vec<u8>,
     pub reflection_temporal: Vec<u8>,
@@ -162,6 +163,17 @@ impl FShaderMap {
                 .map_err(|e| format!("Indirect composite shader: {e}"))?,
             reflection_filter: load(FGlobalShader::reflection_filter())
                 .map_err(|e| format!("Reflection bilateral shader: {e}"))?,
+            surface_feedback: FGlobalShader::external_root()
+                .map(|_| -> Result<_, String> {
+                    let [clear, build, compact] = FGlobalShader::surface_feedback();
+                    Ok([
+                        load(clear).map_err(|e| format!("Load feedback clear: {e}"))?,
+                        load(build).map_err(|e| format!("Load feedback hash: {e}"))?,
+                        load(compact).map_err(|e| format!("Load feedback compaction: {e}"))?,
+                    ])
+                })
+                .transpose()
+                .map_err(|e| format!("Load surface feedback kernels: {e}"))?,
             reflection_world: load(FGlobalShader::reflection_world())
                 .map_err(|e| format!("Reflection scene shader: {e}"))?,
             reflection_resolve: load(FGlobalShader::reflection_resolve())

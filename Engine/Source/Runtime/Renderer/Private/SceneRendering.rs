@@ -45,6 +45,8 @@ pub mod lumen_scene_rendering;
 mod lumen_screen_probe_gather;
 #[path = "Lumen/LumenSparseSpanArray.rs"]
 pub mod lumen_sparse_span_array;
+#[path = "Lumen/LumenSurfaceCacheFeedback.rs"]
+pub mod lumen_surface_cache_feedback;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
 #[path = "RayTracing/RayTracingScene.rs"]

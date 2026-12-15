@@ -274,18 +274,18 @@ impl FLumenSceneLighting {
                 .get(index)
                 .ok_or_else(|| format!("Missing lighting card {index}"))?;
             let page = renderer
-                .locked_mips
-                .get(index)
-                .and_then(Option::as_ref)
+                .mip_for_page(index, id)
                 .and_then(|mip| mip.entries().get(local))
                 .ok_or_else(|| format!("Missing locked card {index} page {local}"))?;
             let history = self
                 .history
                 .get(id)
                 .ok_or_else(|| format!("Unregistered lighting page {id}"))?;
-            let [lo, hi] = page
-                .physical_rect()
-                .ok_or_else(|| format!("Missing physical page {id}"))?;
+            let Some([lo, hi]) = page.physical_rect() else {
+                self.tile_counts.push(0);
+                self.tile_widths.push(0);
+                continue;
+            };
             let tiles = (hi[0] - lo[0]) * (hi[1] - lo[1]) / (CARD_TILE_SIZE * CARD_TILE_SIZE);
             self.tile_counts.push(tiles);
             self.tile_widths.push((hi[0] - lo[0]) / CARD_TILE_SIZE);

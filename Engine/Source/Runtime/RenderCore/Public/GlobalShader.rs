@@ -149,6 +149,19 @@ impl FGlobalShader {
         }
     }
 
+    /// Select mounted feedback kernels that share the reflection trace UAV.
+    pub fn surface_feedback() -> [Self; 3] {
+        [
+            "ClearFeedbackHashTableCS",
+            "BuildFeedbackHashTableCS",
+            "CompactFeedbackHashTableCS",
+        ]
+        .map(|entry| Self {
+            entry,
+            ..Self::deferred()
+        })
+    }
+
     /// Continue compacted reflection rays outside the view.
     pub fn reflection_world() -> Self {
         Self {

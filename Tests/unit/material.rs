@@ -137,11 +137,13 @@ pub fn parameters() {
         value,
     };
     let child = UMaterialInstance {
+        two_sided: Some(false),
         compatible_with_lumen_card_sharing: Some(false),
         parent: Some("/Game/Parent".into()),
         parameters: vec![parameter(Value::Scalar(0.24))],
     };
     let parent = UMaterialInstance {
+        two_sided: Some(true),
         compatible_with_lumen_card_sharing: Some(true),
         parent: None,
         parameters: vec![
@@ -150,6 +152,10 @@ pub fn parameters() {
         ],
     };
     let mut chain = [child, parent];
+    assert!(!UMaterialInstance::is_two_sided(&chain, true));
+    chain[0].two_sided = None;
+    assert!(UMaterialInstance::is_two_sided(&chain, false));
+    assert!(UMaterialInstance::is_two_sided(&[], true));
     assert!(!UMaterialInstance::is_compatible_with_lumen_card_sharing(
         &chain, true
     ));
@@ -467,6 +473,7 @@ pub fn graph() {
         });
     }
     let instance = UMaterialInstance {
+        two_sided: None,
         compatible_with_lumen_card_sharing: None,
         parent: None,
         parameters: vec![FMaterialOverride {
@@ -567,6 +574,7 @@ pub fn graph() {
             &bytes,
             &package,
             &[UMaterialInstance {
+                two_sided: None,
                 compatible_with_lumen_card_sharing: None,
                 parent: None,
                 parameters: vec![FMaterialOverride {

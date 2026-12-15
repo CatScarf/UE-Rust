@@ -497,6 +497,57 @@ impl FDump {
             .map_err(|e| format!("Read sky texture {name} level {mip}: {e}"))
     }
 
+    /// Capture the compacted page identifiers and their packed hit counts after the UAV barrier.
+    pub(super) fn compacted_feedback(
+        &mut self,
+        source: &ID3D12Resource,
+        offset: u64,
+        bytes: usize,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        frame
+            .copy(
+                source,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                FResource::new("Lumen.CompactedFeedback", "StructuredUint2", [0, 0]),
+                bytes,
+                bytes,
+                FCopySource::Buffer(offset),
+            )
+            .map_err(|e| format!("Read compacted page feedback: {e}"))
+    }
+
+    /// Preserve the active feedback allocator and page samples without copying the trace queues.
+    pub(super) fn feedback(
+        &mut self,
+        source: &ID3D12Resource,
+        offset: u64,
+        capacity: u32,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        let bytes = capacity as usize * 8;
+        for (name, format, start, size) in [
+            ("Lumen.FeedbackAllocator", "StructuredUint", offset, 4),
+            ("Lumen.Feedback", "StructuredUint2", offset + 8, bytes),
+        ] {
+            frame
+                .copy(
+                    source,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    FResource::new(name, format, [0, 0]),
+                    size,
+                    size,
+                    FCopySource::Buffer(start),
+                )
+                .map_err(|e| format!("Read surface feedback {name}: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Capture a structured buffer at its producer boundary before aliasing or reuse.
     pub(super) fn buffer(
         &mut self,

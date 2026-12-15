@@ -1,3 +1,102 @@
+#if UE_EXTERNAL_BRDF
+// Build row-vector camera transforms from the same axes that projected the primary depth buffer.
+float4x4 ScreenTranslatedWorldToView()
+{
+    float4 right=float4(Scene[1].xyz,0);
+    float4 up=float4(Scene[2].xyz,0);
+    float4 forward=float4(Scene[3].xyz,0);
+    return transpose(float4x4(right,up,forward,float4(0,0,0,1)));
+}
+
+// Preserve the per-axis focal lengths and the actual center of the current view rectangle.
+float4x4 ScreenTranslatedWorldToClip()
+{
+    float2 center=float2(Scene[1].w,Scene[2].w)-ViewMin;
+    float2 offset=(2*center/ViewExtent-1)*float2(1,-1);
+    float2 scale=2*Scene[5].xy/ViewExtent;
+    float4 right=float4(Scene[1].xyz*scale.x+Scene[3].xyz*offset.x,0);
+    float4 up=float4(Scene[2].xyz*scale.y+Scene[3].xyz*offset.y,0);
+    return transpose(float4x4(right,up,float4(0,0,0,NearClip),float4(Scene[3].xyz,0)));
+}
+
+// Invert the infinite reverse-Z projection at the continuous ray coordinate.
+float ScreenLinearDepth(float deviceZ)
+{
+    return rcp(deviceZ*rcp(NearClip)+1e-13f);
+}
+
+// Sample current device depth with the point-clamped view addressing policy.
+float ScreenPointDepth(float2 uv,float level)
+{
+    uint2 texel=min((uint2)(saturate(uv)*ViewExtent),ViewExtent-1);
+    return SceneDepthTexture.Load(int3(texel,0));
+}
+
+// Match point sampling of the packed half-resolution pyramid including rectangular mip tails.
+float ScreenClosestHZB(float2 uv,float level)
+{
+    uint mip=min((uint)level,HierarchyLevels()-1);
+    uint2 size=max(HierarchyBase()>>mip,1u);
+    uint2 coord=min((uint2)(saturate(uv)*size),size-1);
+    uint address=HierarchyOffset(mip)+coord.y*size.x+coord.x;
+    return f16tof32(SceneInput[address].x);
+}
+
+#include "/Engine/Generated/HZBTracing.ush"
+
+struct FLumenScreenTrace
+{
+    float3 hitUVz;
+    float3 lastVisibleUVz;
+    float tileZ;
+    bool hit;
+    bool uncertain;
+    bool started;
+};
+
+// Use the mounted HZB loop for both specular and diffuse screen ray dispatches.
+FLumenScreenTrace TraceLumenScreen(float3 origin,float3 direction,float limit,uint iterations,float thickness)
+{
+    FLumenScreenTrace result=(FLumenScreenTrace)0;
+    float3 translated=origin-Scene[0].xyz;
+    float4 clip=mul(float4(translated,1),ScreenTranslatedWorldToClip());
+    if(any(abs(clip.xy)>clip.w) || clip.w<=0 || iterations==0)return result;
+    float2 base=HierarchyBase();
+    float2 factor=ViewExtent/(2*base);
+    float4 scaleBias=float4(rcp(factor),0,0);
+    result.started=true;
+    TraceHZB(rcp(base),scaleBias,translated,direction,limit,float4(factor,rcp(factor)),
+        iterations,thickness,0,0,result.hit,result.uncertain,result.hitUVz,
+        result.lastVisibleUVz,result.tileZ);
+    result.hit=result.hit && !result.uncertain;
+    return result;
+}
+
+// Reconstruct the primary receiver distance before encoding the continuation interval.
+float LumenScreenDistance(float3 position,float3 uvz,float limit,bool extend)
+{
+    float2 pixel=uvz.xy*ViewExtent+ViewMin;
+    float2 delta=(pixel-float2(Scene[1].w,Scene[2].w))*Scene[5].zw;
+    float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x-Scene[2].xyz*delta.y;
+    float3 hit=axis*ScreenLinearDepth(uvz.z);
+    return min(length(hit-(position-Scene[0].xyz))+(extend?2.0f:0.0f),limit);
+}
+
+// Resolve the full-resolution surface associated with a confirmed hierarchical intersection.
+bool LumenScreenSurface(FLumenScreenTrace trace,out int3 texel,out uint primitive,out float3 normal)
+{
+    texel=int3(min((uint2)(saturate(trace.hitUVz.xy)*ViewExtent),ViewExtent-1),0);
+    normal=0;
+    primitive=0;
+    if(!trace.hit)return false;
+    float4 value=LoadNormalAndPrimitive(texel);
+    if(value.w<=0 || value.w>Scene[4].x)return false;
+    normal=normalize(value.xyz*2-1);
+    primitive=(uint)value.w-1;
+    return true;
+}
+#endif
+
 // Project the depth texel diagonal onto the receiver normal for HZB traversal.
 float3 ScreenRayOrigin(float3 position,float3 normal,float depth)
 {

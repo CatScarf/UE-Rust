@@ -8,7 +8,7 @@ use ue_engine::mesh::FStaticMeshBatch;
 pub(super) const PHYSICAL_PAGE_SIZE: u32 = 128;
 pub(super) const VIRTUAL_PAGE_SIZE: u32 = PHYSICAL_PAGE_SIZE - 1;
 pub(super) const MIN_RES_LEVEL: u32 = 3;
-const MAX_RES_LEVEL: u32 = 11;
+pub(super) const MAX_RES_LEVEL: u32 = 11;
 const SUB_ALLOCATION_RES_LEVEL: u32 = 7;
 const MAX_LOOKUP_CARDS: usize = 32;
 type Vector = [f32; 3];
@@ -185,6 +185,7 @@ impl FLumenCard {
         data: &mut FShaderParameters,
         channels: u32,
         mip: Option<&crate::lumen_scene::FLumenSurfaceMipMap>,
+        high_mip: Option<&crate::lumen_scene::FLumenSurfaceMipMap>,
     ) {
         let [high, low] = split(self.world_origin);
         let [x, y] = self.res_level_bias;
@@ -200,7 +201,10 @@ impl FLumenCard {
         let (range, average) =
             mip.map_or(([0, 0], 100.), |level| level.card_data(self.world_extent));
         let [size, start] = range.map(f32::from_bits);
-        data.push([size, start, size], start);
+        let [high_size, high_start] = high_mip
+            .map_or(range, |level| level.card_data(self.world_extent).0)
+            .map(f32::from_bits);
+        data.push([size, start, high_size], high_start);
         let [u, v, w] = transpose(self.mesh_axes).map(axis_index);
         data.push(self.mesh_origin, f32::from_bits(u | (v << 3) | (w << 6)));
         data.push(self.mesh_extent, average);
@@ -799,6 +803,9 @@ impl FLumenSceneFrameTemporaries {
         let page_start = card_start + 7 * self.scene.card_count;
         let count = self.renderer.page_table_size();
         Ok(rhi::FRHICardCapture {
+            feedback: self.renderer.feedback().clone(),
+            feedback_jitter: self.renderer.feedback.tile_jitter(),
+            feedback_frame: self.renderer.feedback.frame_index(),
             previous_cards: self.previous_cards.clone(),
             previous_page_table: self.previous_page_table.clone(),
             radiosity: self.radiosity,
@@ -843,10 +850,10 @@ impl FLumenSceneFrameTemporaries {
         let mut null_page = [[0.; 4]; 4];
         null_page[0][0] = f32::from_bits(u32::MAX);
         let slots = self.renderer.page_owners.slots();
-        for owner in slots {
+        for (id, owner) in slots.iter().enumerate() {
             match owner {
                 Some((card, 0)) => {
-                    if let Some(mip) = &self.renderer.locked_mips[*card] {
+                    if let Some(mip) = self.renderer.mip_for_page(*card, id) {
                         for row in mip.card_page_data(*card as u32, self.renderer.atlas_size) {
                             data.append_vectors(&row);
                         }
@@ -895,13 +902,18 @@ impl FLumenSceneFrameTemporaries {
     /// Encode card transforms and their mip descriptors in scene order.
     fn upload_cards(&self, data: &mut FShaderParameters) -> Result<(), String> {
         let scene = &self.scene;
-        let mut mips = self.renderer.locked_mips.iter();
+        let mut mips = self.renderer.locked_mips.iter().enumerate();
         for mesh in &scene.instances {
             for card in &mesh.cards {
-                let mip = mips
+                let (index, mip) = mips
                     .next()
                     .ok_or("Missing locked card state during upload")?;
-                card.upload(data, u32::from(mesh.lighting_channel_mask), mip.as_ref());
+                card.upload(
+                    data,
+                    u32::from(mesh.lighting_channel_mask),
+                    mip.as_ref(),
+                    self.renderer.high_res_mip(index),
+                );
             }
         }
         Ok(())
@@ -910,11 +922,17 @@ impl FLumenSceneFrameTemporaries {
     /// Pack pairs of page entries into the raw two-word lookup table.
     fn upload_page_table(&self, data: &mut FShaderParameters) {
         let slots = self.renderer.page_owners.slots();
-        for pair in slots.chunks(2) {
+        for (pair_index, pair) in slots.chunks(2).enumerate() {
             let mut words = [0.; 4];
-            for (out, owner) in words.as_chunks_mut::<2>().0.iter_mut().zip(pair) {
+            for (lane, (out, owner)) in words
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(pair)
+                .enumerate()
+            {
                 if let Some((card, local)) = owner
-                    && let Some(mip) = &self.renderer.locked_mips[*card]
+                    && let Some(mip) = self.renderer.mip_for_page(*card, 2 * pair_index + lane)
                     && let Some(sample) = mip.entries()[*local].sample
                 {
                     out.copy_from_slice(&sample.gpu_data().map(f32::from_bits));

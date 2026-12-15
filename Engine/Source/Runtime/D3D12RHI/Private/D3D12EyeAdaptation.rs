@@ -219,10 +219,33 @@ impl FEyeAdaptationPass {
         list: &ID3D12GraphicsCommandList,
         display: u64,
     ) -> Result<u64, String> {
-        let mut words = [0u32; 12];
-        let target = if let Some(p) = self.settings {
-            let buffers = self.buffers.as_ref().ok_or("No exposure color")?;
+        if self.settings.is_some() {
             self.pending = Some(self.view_time);
+        }
+        self.bind_parameters(list);
+        let target = if self.settings.is_some() {
+            let buffers = self.buffers.as_ref().ok_or("No exposure color")?;
+            FD3D12DynamicRHI::transition(
+                list,
+                &buffers.scene,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
+            #[allow(unsafe_code)]
+            // SAFETY: The frame retains the scene UAV through the graphics fence.
+            unsafe {
+                buffers.scene.GetGPUVirtualAddress()
+            }
+        } else {
+            display
+        };
+        Ok(target)
+    }
+
+    /// Restore the metering constants after world tracing borrows the deferred root range.
+    pub(super) fn bind_parameters(&self, list: &ID3D12GraphicsCommandList) {
+        let mut words = [0u32; 12];
+        if let Some(p) = self.settings {
             let dt = self.last.map_or(0., |last| self.view_time - last);
             let floats = [
                 p.percentiles[0],
@@ -238,26 +261,12 @@ impl FEyeAdaptationPass {
             words[..9].copy_from_slice(&floats.map(f32::to_bits));
             words[9] = u32::from(self.last.is_some());
             words[10] = 1;
-            FD3D12DynamicRHI::transition(
-                list,
-                &buffers.scene,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            );
-            #[allow(unsafe_code)]
-            // SAFETY: The frame retains the scene UAV through the graphics fence.
-            unsafe {
-                buffers.scene.GetGPUVirtualAddress()
-            }
-        } else {
-            display
-        };
+        }
         #[allow(unsafe_code)]
         // SAFETY: The deferred root reserves twelve DWORDs at b6.
         unsafe {
             list.SetComputeRoot32BitConstants(14, 12, words.as_ptr().cast(), 0)
         }
-        Ok(target)
     }
 
     /// Order producer writes before a compute shader reads the same buffer.

@@ -241,6 +241,13 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             self.reflections
                 .configure(frame.reflections, [x, y])
                 .map_err(|e| format!("Configure reflections: {e}"))?;
+            reflections::FReflectionPass::prepare_feedback(
+                self,
+                frame.base_pass.map(|base| &base.card_capture),
+            )
+            .map_err(|e| format!("Configure surface feedback: {e}"))?;
+            reflections::FReflectionPass::reserve_traces(self)
+                .map_err(|e| format!("Reserve reflection traces: {e}"))?;
             if let Some(bytes) = self.reflections.missing_storage() {
                 let resource = self
                     .allocate_buffer(
@@ -249,13 +256,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                     )
                     .map_err(|e| format!("Allocate reflection radiance: {e}"))?;
-                let traces = self
-                    .allocate_buffer(
-                        self.reflections.trace_bytes(),
-                        D3D12_HEAP_TYPE_DEFAULT,
-                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                    )
-                    .map_err(|e| format!("Allocate reflection hits: {e}"))?;
+
                 let resolved = self
                     .allocate_buffer(
                         bytes,
@@ -274,13 +275,8 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     )
                     .map_err(|e| format!("Allocate reflection history: {e}"))
                 };
-                self.reflections.install(
-                    resource,
-                    traces,
-                    resolved,
-                    [history()?, history()?],
-                    bytes,
-                );
+                self.reflections
+                    .install(resource, resolved, [history()?, history()?], bytes);
             }
             self.reflections.reproject(
                 self.probe_history
@@ -383,6 +379,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             pipeline.complete();
         }
         if !reuse && deferred && frame.primary_view.is_some() && self.reflections.active() {
+            self.reflections
+                .complete_feedback(frame.base_pass)
+                .map_err(|e| format!("Publish completed card requests: {e}"))?;
             self.reflections.complete();
         }
         if !reuse && frame.primary_view.is_some() && frame.screen_probes {
@@ -815,6 +814,13 @@ impl FD3D12DynamicRHI {
                                 "HZB",
                                 "GBufferA",
                                 "PrimitiveId",
+                                "Lumen.SceneFinalLighting",
+                                "Lumen.SceneDepth",
+                                "Lumen.Cards",
+                                "Lumen.MeshCards",
+                                "Lumen.PageTable",
+                                "Lumen.PrimitiveInstanceOffsets",
+                                "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",
                                 "GBufferB",
                                 "GBufferC",
                                 "SceneDepth",
@@ -1108,6 +1114,7 @@ impl FD3D12DynamicRHI {
                                     &mut dump,
                                 )
                                 .map_err(|e| format!("Resolve linear radiance: {e}"))?;
+                            self.eye.bind_parameters(&list);
                         }
                         stamp();
                         self.fog

@@ -1,7 +1,223 @@
 use super::*;
 use rhi::FRHIReflectionParameters;
 
+#[derive(Clone, Copy, Default)]
+struct FFeedbackLayout {
+    offset: u32,
+    capacity: u32,
+    page_count: u32,
+    jitter: [u32; 2],
+    frame: u32,
+}
+
+impl FFeedbackLayout {
+    const OUTPUT_SIZE: u32 = 1024;
+    const HASH_SIZE: u32 = 2 * Self::OUTPUT_SIZE;
+
+    /// Address the key and count array after the page usage stamps.
+    fn hash_start(self) -> u32 {
+        self.offset + 1 + self.capacity + self.page_count
+    }
+
+    /// Place the compacted table after the hash keys, counts and source indices.
+    fn output_start(self) -> u32 {
+        self.hash_start() + 2 * Self::HASH_SIZE
+    }
+
+    /// Append feedback to the packed reflection queues without changing the texture planes.
+    fn new(
+        layout: &rhi::FRHIReflectionTraceLayout,
+        size: [u32; 2],
+        cards: &rhi::FRHICardCapture,
+    ) -> Result<Self, String> {
+        let offset = u32::try_from(layout.bytes / 8)
+            .map_err(|e| format!("Feedback allocator address: {e}"))?;
+        let capacity = rhi::FRHISurfaceCacheFeedback::capacity(size)
+            .map_err(|e| format!("Size surface feedback: {e}"))?;
+        let page_count = u32::try_from(cards.page_table[1] / 2)
+            .map_err(|e| format!("Surface page count: {e}"))?;
+        offset
+            .checked_add(1)
+            .and_then(|at| at.checked_add(capacity))
+            .and_then(|at| at.checked_add(page_count))
+            .and_then(|at| at.checked_add(2 * Self::HASH_SIZE + Self::OUTPUT_SIZE))
+            .ok_or("Feedback queue exceeds shader address range")?;
+        Ok(Self {
+            offset,
+            capacity,
+            page_count,
+            jitter: cards.feedback_jitter,
+            frame: cards.feedback_frame,
+        })
+    }
+
+    /// Bound the transfer by the fixed compacted allocation, including the header.
+    fn readback_bytes(self) -> usize {
+        if self.capacity == 0 {
+            0
+        } else {
+            Self::OUTPUT_SIZE as usize * 8
+        }
+    }
+
+    /// Reserve a timestamp per virtual page for the high resolution usage scatter.
+    fn storage_bytes(self) -> usize {
+        if self.capacity == 0 {
+            0
+        } else {
+            (self.output_start() - self.offset + Self::OUTPUT_SIZE) as usize * 8
+        }
+    }
+
+    /// Bind the allocator, tile sequence and age in the world pass constant range.
+    fn bind(self, list: &ID3D12GraphicsCommandList) {
+        let values = [
+            self.offset,
+            self.capacity,
+            self.jitter[0] | (self.jitter[1] << 16),
+            self.frame,
+        ];
+        #[allow(unsafe_code)]
+        // SAFETY: Four world pass words occupy indices four through seven in the shared constants.
+        unsafe {
+            list.SetComputeRoot32BitConstants(14, 4, values.as_ptr().cast(), 4);
+        }
+    }
+}
+
+struct FFeedbackReadback {
+    resource: ID3D12Resource,
+    bytes: usize,
+}
+
+impl FFeedbackReadback {
+    /// Allocate readback storage independently of the persistent trace UAV.
+    fn new(rhi: &FD3D12DynamicRHI, bytes: usize) -> Result<Self, String> {
+        let resource = rhi
+            .allocate_buffer(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE)
+            .map_err(|e| format!("Allocate surface feedback readback: {e}"))?;
+        Ok(Self { resource, bytes })
+    }
+
+    /// Read only the allocated feedback range after the frame fence has completed.
+    fn publish(
+        &self,
+        bytes: usize,
+        capacity: u32,
+        receiver: &rhi::FRHISurfaceCacheFeedback,
+    ) -> Result<(), String> {
+        if bytes == 0 || bytes > self.bytes {
+            return Err(format!(
+                "Surface feedback needs {bytes} bytes of {}",
+                self.bytes
+            ));
+        }
+        let range = D3D12_RANGE {
+            Begin: 0,
+            End: bytes,
+        };
+        let mut ptr = std::ptr::null_mut();
+        #[allow(unsafe_code)]
+        // SAFETY: The completed copy fits the retained readback heap and publish owns its decoded samples.
+        unsafe {
+            self.resource
+                .Map(0, Some(&range), Some(&mut ptr))
+                .map_err(|e| format!("Map reflection feedback: {e}"))?;
+            let result = if ptr.is_null() {
+                Err("Missing surface feedback mapping".to_owned())
+            } else {
+                receiver
+                    .publish(
+                        capacity,
+                        std::slice::from_raw_parts(ptr.cast::<u8>(), bytes),
+                    )
+                    .map_err(|e| format!("Decode reflection feedback: {e}"))
+            };
+            self.resource.Unmap(0, Some(&D3D12_RANGE::default()));
+            result
+        }
+    }
+}
+
+struct FFeedbackPipelines {
+    clear: ID3D12PipelineState,
+    build: ID3D12PipelineState,
+    compact: ID3D12PipelineState,
+}
+
+impl FFeedbackPipelines {
+    /// Keep mounted compaction shaders independent from the fallback reflection PSO.
+    fn new(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        shaders: &[Vec<u8>; 3],
+    ) -> Result<Self, String> {
+        Ok(Self {
+            clear: uav::compute_pso(device, root, &shaders[0])
+                .map_err(|e| format!("Create feedback clear pipeline: {e}"))?,
+            build: uav::compute_pso(device, root, &shaders[1])
+                .map_err(|e| format!("Create feedback hash pipeline: {e}"))?,
+            compact: uav::compute_pso(device, root, &shaders[2])
+                .map_err(|e| format!("Create feedback compact pipeline: {e}"))?,
+        })
+    }
+
+    /// Order each table producer before the next kernel reads its counters.
+    fn dispatch(list: &ID3D12GraphicsCommandList, pipeline: &ID3D12PipelineState, elements: u32) {
+        #[allow(unsafe_code)]
+        // SAFETY: All dispatches share the active trace UAV and the same deferred root signature.
+        unsafe {
+            list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+                },
+                ..Default::default()
+            }]);
+            list.SetPipelineState(pipeline);
+            list.Dispatch(elements.div_ceil(64), 1, 1);
+        }
+    }
+
+    /// Compact sampled pages in GPU hash order before transferring their packed hit counts.
+    fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        layout: FFeedbackLayout,
+        dump: &mut dump_gpu::FDump,
+    ) {
+        let words = [
+            layout.hash_start(),
+            FFeedbackLayout::HASH_SIZE,
+            FFeedbackLayout::OUTPUT_SIZE,
+        ];
+        #[allow(unsafe_code)]
+        // SAFETY: The world rays have completed and the first three root words now describe the hash table.
+        unsafe {
+            list.SetComputeRoot32BitConstants(14, 3, words.as_ptr().cast(), 0);
+        }
+        dump.begin("Scene/Lumen/SurfaceCacheFeedback/Clear", &[]);
+        Self::dispatch(list, &self.clear, FFeedbackLayout::HASH_SIZE);
+        dump.end();
+        dump.begin(
+            "Scene/Lumen/SurfaceCacheFeedback/Build",
+            &["Lumen.FeedbackAllocator", "Lumen.Feedback"],
+        );
+        Self::dispatch(list, &self.build, layout.capacity);
+        dump.end();
+        dump.begin(
+            "Scene/Lumen/SurfaceCacheFeedback/Compact",
+            &["Lumen.Feedback"],
+        );
+        Self::dispatch(list, &self.compact, FFeedbackLayout::HASH_SIZE);
+        dump.end();
+    }
+}
+
 pub(super) struct FReflectionPass {
+    feedback_pipelines: Option<FFeedbackPipelines>,
+    feedback: FFeedbackLayout,
+    readback: Option<FFeedbackReadback>,
     pipeline: ID3D12PipelineState,
     world: ID3D12PipelineState,
     reconstruct: ID3D12PipelineState,
@@ -55,6 +271,14 @@ impl FReflectionPass {
             bytes: 0,
             layout: Default::default(),
             trace_capacity: 0,
+            feedback: Default::default(),
+            feedback_pipelines: shaders
+                .surface_feedback
+                .as_ref()
+                .map(|kernels| FFeedbackPipelines::new(device, root, kernels))
+                .transpose()
+                .map_err(|e| format!("Create feedback pipelines: {e}"))?,
+            readback: None,
         })
     }
 
@@ -94,29 +318,150 @@ impl FReflectionPass {
         self.parameters.is_some()
     }
 
+    /// Use a separate readback high-water mark when the view or reflection method changes.
+    pub(super) fn prepare_feedback(
+        rhi: &mut FD3D12DynamicRHI,
+        cards: Option<&rhi::FRHICardCapture>,
+    ) -> Result<(), String> {
+        let pass = &rhi.reflections;
+        let layout = if let Some(cards) = cards
+            && cards.page_table[1] > 0
+            && pass.feedback_pipelines.is_some()
+            && pass.parameters.is_some_and(|p| p.world_trace_distance > 0.)
+            && rhi.ray_tracing.as_ref().is_some_and(|rt| rt.active())
+        {
+            FFeedbackLayout::new(&pass.layout, pass.size, cards)
+                .map_err(|e| format!("Build reflection feedback layout: {e}"))?
+        } else {
+            FFeedbackLayout::default()
+        };
+        let bytes = layout.readback_bytes();
+        if bytes > 0 && pass.readback.as_ref().is_none_or(|r| r.bytes < bytes) {
+            rhi.reflections.readback = Some(
+                FFeedbackReadback::new(rhi, bytes)
+                    .map_err(|e| format!("Prepare reflection feedback: {e}"))?,
+            );
+        }
+        rhi.reflections.feedback = layout;
+        Ok(())
+    }
+
+    /// Publish only a submitted world trace after the normal presentation fence.
+    pub(super) fn complete_feedback(&self, base: Option<&rhi::FRHIBasePass>) -> Result<(), String> {
+        if self.feedback.capacity == 0 {
+            return Ok(());
+        }
+        let receiver = &base
+            .ok_or("Missing reflection card capture")?
+            .card_capture
+            .feedback;
+        self.readback
+            .as_ref()
+            .ok_or("Missing completed reflection feedback")?
+            .publish(
+                self.feedback.readback_bytes(),
+                self.feedback.capacity,
+                receiver,
+            )
+            .map_err(|e| format!("Complete surface feedback: {e}"))
+    }
+
+    /// Copy the append count and requests together before the trace buffer changes to an SRV.
+    fn copy_feedback(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        traces: &ID3D12Resource,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let layout = self.feedback;
+        if layout.capacity == 0 {
+            return Ok(());
+        }
+        let target = self
+            .readback
+            .as_ref()
+            .ok_or("Missing surface feedback staging resource")?;
+        let offset = u64::from(layout.output_start()) * 8;
+        let bytes = layout.readback_bytes();
+        if bytes > target.bytes || self.trace_bytes() > self.trace_capacity {
+            return Err("Reflection feedback copy exceeds device storage".into());
+        }
+        dump.begin("Scene/Lumen/SurfaceCacheFeedback", &["ReflectionWorld"]);
+        dump.feedback(traces, u64::from(layout.offset) * 8, layout.capacity)
+            .map_err(|e| format!("Capture surface feedback: {e}"))?;
+        dump.end();
+        self.feedback_pipelines
+            .as_ref()
+            .ok_or("Missing feedback pipelines")?
+            .record(list, layout, dump);
+        dump.begin(
+            "Scene/Lumen/SurfaceCacheFeedback/Readback",
+            &["Lumen.Feedback"],
+        );
+        dump.compacted_feedback(traces, offset, bytes)
+            .map_err(|e| format!("Capture compacted feedback: {e}"))?;
+        FD3D12DynamicRHI::transition(
+            list,
+            traces,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: Both buffers are retained through presentation and the active span is bounded above.
+        unsafe {
+            list.CopyBufferRegion(&target.resource, 0, traces, offset, bytes as u64);
+        }
+        FD3D12DynamicRHI::transition(
+            list,
+            traces,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        dump.end();
+        Ok(())
+    }
+
     /// Allocate radiance, direction with inverse PDF, hit data and compacted tile queues.
     pub(super) fn trace_bytes(&self) -> usize {
-        self.layout.bytes
+        self.layout.bytes + self.feedback.storage_bytes()
     }
 
     /// Reuse the high-water allocation when the view shrinks.
     pub(super) fn missing_storage(&self) -> Option<usize> {
         let capacity = self.linear.as_ref().map_or(0, |(_, bytes)| *bytes);
-        (self.bytes > capacity || (self.active() && self.trace_bytes() > self.trace_capacity))
-            .then_some(self.bytes)
+        (self.bytes > capacity).then_some(self.bytes)
+    }
+
+    /// Grow transient trace and feedback storage without discarding temporal radiance or moments.
+    pub(super) fn reserve_traces(rhi: &mut FD3D12DynamicRHI) -> Result<(), String> {
+        let required = rhi.reflections.trace_bytes();
+        if !rhi.reflections.active() || required <= rhi.reflections.trace_capacity {
+            return Ok(());
+        }
+        let capacity = required
+            .checked_next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as usize)
+            .ok_or("Reflection trace allocation overflow")?;
+        let traces = rhi
+            .allocate_buffer(
+                capacity,
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
+            .map_err(|e| format!("Allocate reflection trace storage: {e}"))?;
+        rhi.reflections.traces = Some(traces);
+        rhi.reflections.trace_capacity = capacity;
+        Ok(())
     }
 
     /// Install the new UAV after completing the previous frame.
     pub(super) fn install(
         &mut self,
         buffer: ID3D12Resource,
-        traces: ID3D12Resource,
+
         resolved: ID3D12Resource,
         history: [ID3D12Resource; 2],
         bytes: usize,
     ) {
-        self.trace_capacity = self.trace_bytes();
-        self.traces = Some(traces);
         self.resolved = Some(resolved);
         self.history = Some(history);
         self.phase = 0;
@@ -280,6 +625,7 @@ impl FReflectionPass {
                     "SceneDepth",
                 ],
             );
+            self.feedback.bind(list);
             list.Dispatch(x, y, 1);
             dump.end();
             list.SetComputeRoot32BitConstant(14, 0, 11);
@@ -296,6 +642,17 @@ impl FReflectionPass {
                 // The screen trace consumed HZB through the same slot as the filtered probe atlas.
                 list.SetComputeRootShaderResourceView(6, probe_input);
                 list.SetComputeRootShaderResourceView(8, exposure_input);
+                if inline.is_some() {
+                    let settings = self
+                        .parameters
+                        .ok_or("Missing inline reflection settings")?;
+                    let traversal = radiance_cache::FLumenHardwareRayTracingParameters::new(
+                        settings.world_trace_distance,
+                    )
+                    .map_err(|e| format!("Prepare reflection traversal: {e}"))?;
+                    traversal.bind(list);
+                    self.feedback.bind(list);
+                }
                 list.SetPipelineState(inline.unwrap_or(&self.world));
                 dump.begin(
                     "Scene/Lumen/ReflectionTraceWorld",
@@ -305,15 +662,21 @@ impl FReflectionPass {
                         "PreviousEyeAdaptationBuffer",
                         "BlueNoiseVec2",
                         "Scene",
-                        "ShadowDepthAtlas",
-                        "ScreenProbeIrradiance",
-                        "PrimitiveId",
+                        "Lumen.Cards",
+                        "Lumen.MeshCards",
+                        "Lumen.PageTable",
+                        "Lumen.PrimitiveInstanceOffsets",
+                        "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",
+                        "Lumen.SceneFinalLighting",
+                        "Lumen.SceneDepth",
                     ],
                 );
                 list.Dispatch(x, y, 4);
                 dump.end();
                 dump.buffer("ReflectionWorld", traces, "ReflectionTrace", extent)
                     .map_err(|e| format!("Dump world reflections: {e}"))?;
+                self.copy_feedback(list, traces, dump)
+                    .map_err(|e| format!("Record Lumen reflection feedback: {e}"))?;
             }
             FD3D12DynamicRHI::transition(
                 list,

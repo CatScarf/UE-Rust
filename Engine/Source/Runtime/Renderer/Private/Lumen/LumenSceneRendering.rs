@@ -58,6 +58,14 @@ pub struct FSurfaceCacheRequest {
     pub card_index: usize,
     pub res_level: u32,
     pub distance_bin: usize,
+    pub(super) local_page: Option<usize>,
+}
+
+impl FSurfaceCacheRequest {
+    /// Bucket continuous request distances after the near-field priority plateau.
+    pub(super) fn distance_bin(distance: f32) -> usize {
+        ((distance - 1000.) as u32).max(1).ilog2().min(15) as usize
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -273,9 +281,10 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
         } else {
             distance
         };
-        let distance_bin = ((priority - 1000.) as u32).max(1).ilog2().min(15) as usize;
+        let distance_bin = FSurfaceCacheRequest::distance_bin(priority);
         Some(FSurfaceCacheRequest {
             card_index: index,
+            local_page: None,
             res_level,
             distance_bin,
         })
@@ -355,6 +364,11 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
 use crate::lumen_scene_card_capture::FCardPageRenderData;
 
 pub struct FLumenCardRenderer {
+    origins: Vec<[f64; 3]>,
+    pub(super) feedback: crate::lumen_surface_cache_feedback::FLumenSurfaceCacheFeedback,
+    high_mips:
+        std::collections::BTreeMap<usize, std::collections::BTreeMap<u32, FLumenSurfaceMipMap>>,
+    unlocked: ue_core::binary_heap::FBinaryHeap<u32>,
     request_budget: usize,
     captures_per_frame: usize,
     refresh_fraction: f32,
@@ -375,9 +389,269 @@ pub struct FLumenCardRenderer {
 }
 
 impl FLumenCardRenderer {
-    /// Count virtual pages independently of the transient list of scheduled captures.
+    /// Resolve a virtual address to either a locked mip or a sparse higher resolution span.
+    pub(super) fn mip_for_page(&self, card: usize, page: usize) -> Option<&FLumenSurfaceMipMap> {
+        let mip = self.locked_mips.get(card)?.as_ref()?;
+        if mip.span().contains(&page) {
+            return Some(mip);
+        }
+        self.high_mips
+            .get(&card)?
+            .values()
+            .find(|mip| mip.span().contains(&page))
+    }
+
+    /// Return the finest allocated page table, including entries sampled through a coarser parent.
+    pub fn high_res_mip(&self, card: usize) -> Option<&FLumenSurfaceMipMap> {
+        self.high_mips
+            .get(&card)?
+            .last_key_value()
+            .map(|(_, mip)| mip)
+    }
+
+    /// Receive feedback only from the capture state that produced these virtual addresses.
+    pub fn feedback(&self) -> &rhi::FRHISurfaceCacheFeedback {
+        &self.feedback.readback
+    }
+
+    /// Rebuild all child fallback links in ascending resolution order.
+    fn refresh_fallbacks(&mut self, card: usize) -> Result<(), String> {
+        let Some(levels) = self.high_mips.get_mut(&card) else {
+            return Ok(());
+        };
+        let mut parent = self.locked_mips[card]
+            .as_ref()
+            .ok_or_else(|| format!("Unlocked surface without parent on card {card}"))?;
+        for mip in levels.values_mut() {
+            mip.update_fallback(parent)
+                .map_err(|e| format!("Refresh fallback for card {card}: {e}"))?;
+            parent = mip;
+        }
+        Ok(())
+    }
+
+    /// Release the physical heap entries before returning a virtual mip to the sparse allocator.
+    fn release_high_mip(&mut self, card: usize, level: u32) -> Result<(), String> {
+        let levels = self
+            .high_mips
+            .get_mut(&card)
+            .ok_or_else(|| format!("No high resolution surface for card {card}"))?;
+        let mut mip = levels
+            .remove(&level)
+            .ok_or_else(|| format!("Missing high resolution level {level} on card {card}"))?;
+        if levels.is_empty() {
+            self.high_mips.remove(&card);
+        }
+        for (local, id) in mip.span().enumerate() {
+            if self.page_owners.get(id) != Some(&(card, local)) {
+                return Err(format!("Invalid owner for high resolution page {id}"));
+            }
+            self.unlocked.remove(id);
+            self.last_capture.remove(id);
+            self.pages_to_recapture.remove(id);
+            mip.unmap_page(local, &mut self.atlas)
+                .map_err(|e| format!("Unmap card {card} level {level} page {id}: {e}"))?;
+        }
+        self.dirty_pages.extend(mip.span());
+        self.page_owners
+            .remove_span(mip.span())
+            .map_err(|e| format!("Retire card {card} level {level}: {e}"))
+    }
+
+    /// Preserve finer levels across a change in the locked resolution.
+    fn release_levels_through(&mut self, card: usize, level: u32) -> Result<(), String> {
+        while let Some((&first, _)) = self.high_mips.get(&card).and_then(|m| m.first_key_value()) {
+            if first > level {
+                break;
+            }
+            self.release_high_mip(card, first)
+                .map_err(|e| format!("Trim sparse card {card}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Evict one old physical page and restore its fallback without disturbing mapped siblings.
+    fn evict_oldest_allocation(&mut self, age: u32) -> Result<bool, String> {
+        let Some((id, last)) = self.unlocked.top() else {
+            return Ok(false);
+        };
+        if last.wrapping_add(age) > self.feedback.frame_index() {
+            return Ok(false);
+        }
+        let &(card, local) = self
+            .page_owners
+            .get(id)
+            .ok_or_else(|| format!("Missing owner of unlocked page {id}"))?;
+        let mip = self
+            .high_mips
+            .get_mut(&card)
+            .and_then(|levels| levels.values_mut().find(|mip| mip.span().contains(&id)))
+            .ok_or_else(|| format!("No sparse mip for unlocked page {id}"))?;
+        mip.unmap_page(local, &mut self.atlas)
+            .map_err(|e| format!("Evict physical page {id}: {e}"))?;
+        self.unlocked.remove(id);
+        self.pages_to_recapture.remove(id);
+        self.last_capture.remove(id);
+        self.dirty_pages.push(id);
+        if mip
+            .entries()
+            .iter()
+            .all(|entry| entry.physical_rect().is_none())
+        {
+            let level = mip.allocation_level;
+            self.release_high_mip(card, level)
+                .map_err(|e| format!("Retire empty feedback level: {e}"))?;
+        }
+        self.refresh_fallbacks(card)
+            .map_err(|e| format!("Restore page {id} parent: {e}"))?;
+        Ok(true)
+    }
+
+    /// Update mapped timestamps before admitting new requests into the shared distance histogram.
+    fn update_surface_cache_feedback(
+        &mut self,
+        cards: &[&FLumenCard],
+        requests: &mut Vec<FSurfaceCacheRequest>,
+    ) -> Result<(), String> {
+        self.feedback
+            .gather()
+            .map_err(|e| format!("Gather card usage: {e}"))?;
+        for request in self.feedback.requests(cards, &self.origins) {
+            let card = request.card_index;
+            let Some(locked) = self.locked_mips[card].as_ref() else {
+                requests.push(request);
+                continue;
+            };
+            if locked.allocation_level == request.res_level {
+                continue;
+            }
+            let local = request.local_page.ok_or("Feedback without local page")?;
+            let mapped = self
+                .high_mips
+                .get(&card)
+                .and_then(|levels| levels.get(&request.res_level))
+                .filter(|mip| mip.entries()[local].physical_rect().is_some());
+            if let Some(mip) = mapped {
+                let id = mip.span().start + local;
+                self.unlocked
+                    .update(self.feedback.frame_index(), id)
+                    .map_err(|e| format!("Touch high resolution page {id}: {e}"))?;
+            } else {
+                requests.push(request);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reserve one contiguous page table span the first time a sparse level is requested.
+    fn allocate_high_mip(
+        &mut self,
+        card: usize,
+        mut mip: FLumenSurfaceMipMap,
+    ) -> Result<(), String> {
+        let levels = self.high_mips.entry(card).or_default();
+        if levels.contains_key(&mip.allocation_level) {
+            return Ok(());
+        }
+        let span = self
+            .page_owners
+            .add_span(mip.entries().len(), |local| (card, local))
+            .map_err(|e| format!("Allocate feedback span for card {card}: {e}"))?;
+        self.dirty_pages.extend(span.clone());
+        mip.assign_span(span)
+            .map_err(|e| format!("Set feedback page base for card {card}: {e}"))?;
+        levels.insert(mip.allocation_level, mip);
+        Ok(())
+    }
+
+    /// Admit only the requested page after every locked request has had a chance to allocate.
+    fn map_high_res_page(
+        &mut self,
+        card: &FLumenCard,
+        request: FSurfaceCacheRequest,
+        temporary: &mut FLumenSurfaceCacheAllocator,
+    ) -> Result<(), String> {
+        let index = request.card_index;
+        let level = request.res_level;
+        let local = request
+            .local_page
+            .ok_or("Missing feedback page coordinate")?;
+        if self.locked_mips[index]
+            .as_ref()
+            .is_none_or(|locked| locked.allocation_level >= level)
+        {
+            return Ok(());
+        }
+        let desc = FLumenSurfaceMipMap::new(card, level, 0)
+            .map_err(|e| format!("Describe high resolution card {index}: {e}"))?;
+        while !self.atlas.is_space_available(&desc, true) {
+            let age = rhi::FRHISurfaceCacheFeedback::TILE_SIZE.pow(2);
+            if !self
+                .evict_oldest_allocation(age)
+                .map_err(|e| format!("Reserve sparse surface space: {e}"))?
+            {
+                return Ok(());
+            }
+        }
+        if !temporary.is_space_available(&desc, true) {
+            return Ok(());
+        }
+        self.allocate_high_mip(index, desc)
+            .map_err(|e| format!("Create feedback mip for card {index}: {e}"))?;
+        let mip = self
+            .high_mips
+            .get_mut(&index)
+            .and_then(|levels| levels.get_mut(&level))
+            .ok_or_else(|| format!("Missing level {level} for card {index}"))?;
+        if !mip
+            .map_page(local, &mut self.atlas)
+            .map_err(|e| format!("Allocate high resolution page {local}: {e}"))?
+        {
+            return Ok(());
+        }
+        let id = mip.span().start + local;
+        let entry = &mip.entries()[local];
+        let rect = entry
+            .physical_rect()
+            .ok_or("Missing high resolution destination")?;
+        let capture = temporary
+            .capture_rect(mip)
+            .ok_or("Missing feedback capture allocation")?;
+        self.unlocked
+            .add(self.feedback.frame_index(), id)
+            .map_err(|e| format!("Track unlocked page {id}: {e}"))?;
+        self.last_capture
+            .add(self.frame, id)
+            .map_err(|e| format!("Track initial feedback capture {id}: {e}"))?;
+        self.dirty_pages.push(id);
+        self.capture_texels +=
+            u64::from(capture[1][0] - capture[0][0]) * u64::from(capture[1][1] - capture[0][1]);
+        self.pages.push(FCardPageRenderData::new(
+            card,
+            index,
+            id as u32,
+            entry.card_uv_rect,
+            capture,
+            rect,
+            true,
+        ));
+        self.refresh_fallbacks(index)
+            .map_err(|e| format!("Link high resolution card {index}: {e}"))
+    }
+
+    /// Count physically resident pages independently of virtual holes.
     pub fn resident_pages(&self) -> usize {
-        self.page_owners.allocated_count()
+        self.page_owners
+            .slots()
+            .iter()
+            .enumerate()
+            .filter(|(id, slot)| {
+                slot.is_some_and(|(card, local)| {
+                    self.mip_for_page(card, *id)
+                        .is_some_and(|mip| mip.entries()[local].physical_rect().is_some())
+                })
+            })
+            .count()
     }
 
     /// Retain interior holes in all shader-visible buffer lengths.
@@ -387,6 +661,14 @@ impl FLumenCardRenderer {
 
     /// Retire the physical allocations, heap indices and contiguous virtual addresses together.
     fn free_virtual_surface(&mut self, index: usize) -> Result<(), String> {
+        self.release_levels_through(index, u32::MAX)
+            .map_err(|e| format!("Free sparse card {index}: {e}"))?;
+        self.free_locked_surface(index)
+            .map_err(|e| format!("Release card {index}: {e}"))
+    }
+
+    /// Detach the guaranteed parent without disturbing finer allocations.
+    fn free_locked_surface(&mut self, index: usize) -> Result<(), String> {
         let Some(mip) = self.locked_mips[index].as_mut() else {
             return Ok(());
         };
@@ -473,6 +755,8 @@ impl FLumenCardRenderer {
         origins: &[[f64; 3]],
         task: &FLumenSurfaceCacheUpdateMeshCardsTask,
     ) -> Result<(), String> {
+        self.origins.clear();
+        self.origins.extend_from_slice(origins);
         self.begin_update();
         self.update_surface_cache_mesh_cards(meshes, origins, task)
             .map_err(|e| format!("Update locked mip visibility: {e}"))?;
@@ -501,6 +785,10 @@ impl FLumenCardRenderer {
             .map_err(|e| format!("Continue surface capture: {e}"))?;
         self.process_invalidations(&cards, &mut temporary)
             .map_err(|e| format!("Recapture invalidated surface pages: {e}"))?;
+        while self
+            .evict_oldest_allocation(256)
+            .map_err(|e| format!("Expire unused surface pages: {e}"))?
+        {}
         self.refresh(&cards, &mut temporary)
             .map_err(|e| format!("Refresh surface capture: {e}"))
     }
@@ -515,17 +803,33 @@ impl FLumenCardRenderer {
             return Ok(());
         }
         let mut requests = self.pending.clone();
+        self.update_surface_cache_feedback(cards, &mut requests)
+            .map_err(|e| format!("Gather feedback requests: {e}"))?;
         FLumenSurfaceCacheUpdateMeshCardsTask::select_with_limits(
             &mut requests,
             self.captures_per_frame,
             self.request_budget,
         );
+        let mut sparse = Vec::new();
         for request in requests {
-            self.lock(cards[request.card_index], request, temporary)
-                .map_err(|e| format!("Allocate surface mip: {e}"))?;
-            if self.pages.len() >= self.captures_per_frame {
+            if request.local_page.is_some() {
+                if self.locked_mips[request.card_index]
+                    .as_ref()
+                    .is_some_and(|m| request.res_level > m.allocation_level)
+                {
+                    sparse.push(request);
+                }
+            } else {
+                self.lock(cards[request.card_index], request, temporary)
+                    .map_err(|e| format!("Allocate surface mip: {e}"))?;
+            }
+            if self.pages.len() + sparse.len() >= self.captures_per_frame {
                 break;
             }
+        }
+        for request in sparse {
+            self.map_high_res_page(cards[request.card_index], request, temporary)
+                .map_err(|e| format!("Capture sparse card page: {e}"))?;
         }
         self.sharing
             .flush_pending_card_sharing_infos()
@@ -552,18 +856,27 @@ impl FLumenCardRenderer {
             let Some(mip) = self.locked_mips[card_index].as_ref() else {
                 continue;
             };
-            for (page_index, entry) in mip.span().zip(mip.entries()) {
-                if entry.physical_rect().is_none() {
-                    continue;
-                }
-                if self.pages_to_recapture.key(page_index).is_some() {
-                    self.pages_to_recapture
-                        .update(self.frame, page_index)
-                        .map_err(|e| format!("Reprioritize invalidated page {page_index}: {e}"))?;
-                } else {
-                    self.pages_to_recapture
-                        .add(self.frame, page_index)
-                        .map_err(|e| format!("Invalidate page {page_index}: {e}"))?;
+            let sparse = self
+                .high_mips
+                .get(&card_index)
+                .into_iter()
+                .flat_map(|levels| levels.values());
+            for mip in std::iter::once(mip).chain(sparse) {
+                for (page_index, entry) in mip.span().zip(mip.entries()) {
+                    if entry.physical_rect().is_none() {
+                        continue;
+                    }
+                    if self.pages_to_recapture.key(page_index).is_some() {
+                        self.pages_to_recapture
+                            .update(self.frame, page_index)
+                            .map_err(|e| {
+                                format!("Reprioritize invalidated page {page_index}: {e}")
+                            })?;
+                    } else {
+                        self.pages_to_recapture
+                            .add(self.frame, page_index)
+                            .map_err(|e| format!("Invalidate page {page_index}: {e}"))?;
+                    }
                 }
             }
         }
@@ -600,8 +913,8 @@ impl FLumenCardRenderer {
             .page_owners
             .get(index)
             .ok_or_else(|| format!("No owner for refresh page {index}"))?;
-        let mip = self.locked_mips[card_index]
-            .as_ref()
+        let mip = self
+            .mip_for_page(card_index, index)
             .ok_or_else(|| format!("Missing mip for page {index}"))?;
         let entry = &mip.entries()[local];
         let rect = entry
@@ -720,6 +1033,10 @@ impl FLumenCardRenderer {
             .map_err(|e| format!("Create capture cache: {e}"))?;
         let cards: Vec<_> = meshes.iter().flat_map(|mesh| &mesh.cards).collect();
         let mut renderer = Self {
+            feedback: Default::default(),
+            origins: origins.to_vec(),
+            high_mips: Default::default(),
+            unlocked: Default::default(),
             request_budget: task.settings.captures_per_frame as usize,
             captures_per_frame: task.captures_per_frame(),
             refresh_fraction: task.settings.capture_refresh_fraction(),
@@ -757,6 +1074,14 @@ impl FLumenCardRenderer {
         let mut mip = loop {
             let candidate = FLumenSurfaceMipMap::new(card, level, 0)
                 .map_err(|e| format!("Card {card_index} level {level}: {e}"))?;
+            while !self.atlas.is_space_available(&candidate, false) {
+                if !self
+                    .evict_oldest_allocation(2)
+                    .map_err(|e| format!("Make space for locked card {card_index}: {e}"))?
+                {
+                    break;
+                }
+            }
             if self.atlas.is_space_available(&candidate, false) {
                 break candidate;
             }
@@ -788,7 +1113,9 @@ impl FLumenCardRenderer {
                     )
                 })
         };
-        self.free_virtual_surface(card_index)
+        self.release_levels_through(card_index, level)
+            .map_err(|e| format!("Replace sparse levels on card {card_index}: {e}"))?;
+        self.free_locked_surface(card_index)
             .map_err(|e| format!("Replace mip of card {card_index}: {e}"))?;
         let span = self
             .page_owners
@@ -837,6 +1164,8 @@ impl FLumenCardRenderer {
         self.sharing.add(card, card_index, level);
         self.desired_on_alloc[card_index] = Some(request.res_level);
         self.locked_mips[card_index] = Some(mip);
+        self.refresh_fallbacks(card_index)
+            .map_err(|e| format!("Reparent sparse card {card_index}: {e}"))?;
         Ok(())
     }
 }

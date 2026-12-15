@@ -17,6 +17,13 @@ groupshared uint ChangedRays;
 groupshared uint ReceiverId;
 groupshared float3 TraceAnchor;
 
+// Rotate the uniform sampling lattice through eight complementary sub-tile locations.
+uint2 ProbeTileJitter(uint frame)
+{
+    uint phase=reversebits(frame&7u)>>29;
+    return uint2(phase,(3*phase)&7u)*ProbeSpacing/8;
+}
+
 // Project the current receiver into the previous primary resolution.
 bool PreviousProbeGrid(out float2 grid)
 {
@@ -28,7 +35,8 @@ bool PreviousProbeGrid(out float2 grid)
     float2 offset=float2(dot(delta,PreviousRight.xyz),-dot(delta,PreviousUp.xyz));
     float2 pixel=float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w/depth);
     if(any(pixel<0)||any(pixel>=float2(ViewExtent)))return false;
-    grid=pixel*PrimaryExtent/ViewExtent/ProbeSpacing-0.5;
+    float2 offsetPixels=ProbeTileJitter((uint)PreviousForward.w-1u)+0.5;
+    grid=(pixel*PrimaryExtent/ViewExtent-offsetPixels)/ProbeSpacing;
     return true;
 }
 

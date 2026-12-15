@@ -80,6 +80,11 @@ fn toolbar_geometry() {
         panic!("Failed to rasterize a scaled vector brush")
     };
     assert_eq!(pixels[12 * 24 + 12], [0, 156, 255, 255]);
+    let stretched=br#"<svg width="8" height="8" viewBox="0 0 8 8"><rect x="2" y="2" width="4" height="4" fill="white"/></svg>"#;
+    let Ok(rect) = brush.rasterize_bytes(stretched, 12, 20, 0xffffff) else {
+        panic!("Failed to fit non-square Slate brush")
+    };
+    assert_eq!(rect.iter().filter(|p| p[3] == 255).count(), 60);
     let gradient=br##"<svg width="16" height="16"><rect width="16" height="16" fill="url(#test)"/><defs><linearGradient id="test" x1="0%" x2="100%"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs></svg>"##;
     let Ok(colors) = brush.rasterize_bytes(gradient, 16, 16, 0xffffff) else {
         panic!("Failed to resolve a forward SVG gradient")

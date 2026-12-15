@@ -35,6 +35,7 @@ impl FStyleColors {
     pub const SECONDARY: Color = 0x383838;
     pub const HOVER: Color = 0x575757;
     pub const FOREGROUND: Color = 0xc0c0c0;
+    pub const FOREGROUND_HEADER: Color = 0xc8c8c8;
     pub const SUCCESS: Color = 0x1fe44b;
     pub const ERROR: Color = 0xff4040;
     pub const WARNING: Color = 0xffb800;

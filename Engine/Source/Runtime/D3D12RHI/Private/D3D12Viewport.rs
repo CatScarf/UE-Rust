@@ -805,6 +805,11 @@ impl FD3D12DynamicRHI {
                                     "Scene/Lumen/ScreenProbeGather/RoughSpecularIndirect",
                                 ),
                                 (4, "DirectLighting", "Scene/DeferredLighting/DirectLighting"),
+                                (
+                                    5,
+                                    "ScreenProbeInterpolationWeights",
+                                    "Scene/Lumen/ScreenProbeGather/InterpolationWeights",
+                                ),
                             ] {
                                 list.SetComputeRoot32BitConstant(14, mode, 11);
                                 dump.begin(
@@ -829,6 +834,7 @@ impl FD3D12DynamicRHI {
                                             "GBufferB",
                                             "PreviousEyeAdaptationBuffer",
                                             "ScreenProbeIrradiance",
+                                            "BlueNoiseVec2",
                                         ]
                                     },
                                 );

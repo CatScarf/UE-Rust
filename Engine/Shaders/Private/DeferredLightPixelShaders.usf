@@ -65,7 +65,7 @@ float4 LoadNormalAndPrimitive(int3 at)
     return float4(GBufferA.Load(at).xyz,PrimitiveIdTexture.Load(at));
 }
 
-Texture2D<float2> BlueNoiseSequence:register(t19);
+Texture2D<float4> BlueNoiseSequence:register(t19);
 
 // Retrieve a tiled vector from a vertically stacked spatiotemporal texture.
 float2 ScreenNoiseVector(uint2 pixel,uint frameIndex)
@@ -76,7 +76,7 @@ float2 ScreenNoiseVector(uint2 pixel,uint frameIndex)
     {
         uint2 coord=pixel&(side-1);
         coord.y+=(frameIndex&((height/side)-1))*side;
-        return BlueNoiseSequence.Load(int3(coord,0));
+        return BlueNoiseSequence.Load(int3(coord,0)).xy;
     }
 #if UE_EXTERNAL_BRDF
     return Rand3DPCG16(int3(pixel,frameIndex&7)).xy*(1.0/65536.0);
@@ -86,6 +86,21 @@ float2 ScreenNoiseVector(uint2 pixel,uint frameIndex)
     h*=2246822519u;
     return (h>>16)*(1.0/65536.0);
 #endif
+}
+
+// Sample the scalar sequence independently of the vector used to generate rays.
+float ScreenNoiseScalar(uint2 pixel,uint frameIndex)
+{
+    uint side,height;
+    BlueNoiseSequence.GetDimensions(side,height);
+    if(side>0 && height>=side)
+    {
+        uint2 coord=pixel&(side-1);
+        coord.y+=(frameIndex&((height/side)-1))*side;
+        float2 data=BlueNoiseSequence.Load(int3(coord,0)).zw;
+        if(data.y>0)return data.x;
+    }
+    return ScreenNoiseVector(pixel,frameIndex).x;
 }
 
 #include "RayTracing/RayTracingDebug.usf"
@@ -312,6 +327,12 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
             {
                 FScreenBentNormal bent=ScreenSpaceBentNormal(pixel,n,view,z);
                 encoded=float4(bent.direction*bent.visibility*0.5+0.5,bent.visibility);
+            }
+            else if(DumpGPUEnabled==5)
+            {
+                uint2 grid=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+                uint selected;
+                SelectScreenProbe(grid,id.xy+0.5,Scene[0].xyz+axis*z,n,selected,encoded);
             }
             else
             {

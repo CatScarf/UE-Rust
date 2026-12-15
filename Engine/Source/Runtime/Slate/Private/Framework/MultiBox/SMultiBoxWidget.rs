@@ -178,10 +178,13 @@ impl FToolBarStyle {
                 self.icon,
             ),
             B::Settings => (
-                FMargin::symmetric(if self.viewport { 3 } else { 5 }, 4),
+                FMargin::symmetric(
+                    if self.viewport { 3 } else { 5 },
+                    if self.viewport { 0 } else { 4 },
+                ),
                 zero,
                 6,
-                self.icon,
+                20,
             ),
             B::Raised | B::Warning => (
                 self.button,
@@ -620,6 +623,11 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 MUTED
             } else if hovered {
                 0xffffff
+            } else if self.style.viewport
+                && (matches!(block.kind, B::ViewportSizing | B::MaximizeRestore)
+                    || block.menu && block.kind == B::Standard)
+            {
+                Style::FOREGROUND_HEADER
             } else {
                 FG
             };
@@ -631,7 +639,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
                     // The mode switcher uses an unmodulated image inside its custom combo content.
                     0xffffff
                 } else if block.active {
-                    0x00bcff
+                    Style::ACCENT_BLUE
                 } else if matches!(icon, Icon::Play) {
                     Style::ACCENT_GREEN
                 } else {

@@ -39,23 +39,44 @@ float2 PlacementSample(uint2 size,uint pairIndex,uint candidate)
     return floor((tile+fraction)*ProbeSpacing)+0.5;
 }
 
-// Estimate support from the four uniform probes around the candidate.
+// Use the same integer sample centers for tracing and interpolation.
+float2 UniformProbeCenter(uint2 tile)
+{
+    uint2 jitter=ProbeTileJitter((uint)PreviousForward.w);
+    return min(tile*ProbeSpacing+jitter,PrimaryExtent-1)+0.5;
+}
+
+// Expand the interpolation footprint by one texel on each edge.
+uint2 ProbeCorners(uint2 size,float2 pixel,out float2 blend)
+{
+    float2 coord=max(floor(pixel)-ProbeTileJitter((uint)PreviousForward.w),0);
+    uint2 tile=min(uint2(coord)/ProbeSpacing,max(size,2u)-2);
+    blend=saturate((coord-tile*ProbeSpacing+1)/(ProbeSpacing+2));
+    return tile;
+}
+
+// Evaluate both the ordinary and relaxed receiver-plane tests.
+float2 ProbePlaneWeights(float3 delta,float3 normal,float depth,float tent)
+{
+    float plane=dot(delta,normal)/max(depth,1e-5);
+    return tent*exp2(float2(-10000,-1000)*(plane*plane));
+}
+
+// Test whether the uniform grid can reconstruct a candidate receiver.
 float UniformSupport(uint2 size,float2 pixel,FProbeReceiver receiver)
 {
-    float2 grid=pixel/ProbeSpacing-0.5;
-    int2 base=int2(floor(grid));
+    float2 f;
+    uint2 base=ProbeCorners(size,pixel,f);
     float support=0;
     [unroll] for(uint i=0;i<4;i++)
     {
-        int2 tile=base+int2(i&1,i>>1);
-        if(any(tile<0)||any(tile>=int2(size)))continue;
-        float2 center=min((tile+0.5)*ProbeSpacing,PrimaryExtent-0.5);
-        FProbeReceiver neighbor=LoadProbeReceiver(center);
-        if(neighbor.primitive==0)continue;
-        float2 tent=saturate(1-abs(pixel-center)/ProbeSpacing);
-        float plane=dot(neighbor.position-receiver.position,receiver.normal)/max(receiver.depth,1e-5);
-        float cosine=saturate(dot(neighbor.normal,receiver.normal));
-        support+=tent.x*tent.y*cosine*exp2(-10000*plane*plane);
+        uint2 offset=uint2(i&1,i>>1);
+        uint2 tile=min(base+offset,size-1);
+        FProbeReceiver neighbor=LoadProbeReceiver(UniformProbeCenter(tile));
+        if(neighbor.primitive==0 || neighbor.depth<=0)continue;
+        float2 w=lerp(1-f,f,float2(offset));
+        support+=ProbePlaneWeights(neighbor.position-receiver.position,receiver.normal,
+            receiver.depth,w.x*w.y).x;
     }
     return support;
 }
@@ -97,7 +118,7 @@ void SpawnScreenProbe(uint2 size,uint probe,uint lane)
         uint2 tile=uint2(probe%size.x,probe/size.x);
         if(!adaptive)
         {
-            receiver=LoadProbeReceiver(min((tile+0.5)*ProbeSpacing,PrimaryExtent-0.5));
+            receiver=LoadProbeReceiver(UniformProbeCenter(tile));
         }
         else if(PlacementKey!=0xffffffffu)
         {
@@ -113,44 +134,92 @@ void SpawnScreenProbe(uint2 size,uint probe,uint lane)
     }
 }
 
-// Reconstruct a screen-space tent centered on the elected receiver.
-float AdaptiveProbeWeight(uint index,float2 pixel,float3 p,float3 n,float depth)
+// Match each adaptive candidate to the tile that actually spawned it.
+float2 AdaptiveProbeWeight(uint index,uint2 tile,float2 primary,float3 p,float3 n,float depth)
 {
-    float2 zx=asfloat(SceneInput[index+1]);
-    float3 normal=float3(zx.y,asfloat(SceneInput[index+2]));
-    float cosine=saturate(dot(normal,n));
-    if(cosine<=0)return 0;
-    float3 center=float3(asfloat(SceneInput[index]),zx.x);
+    if(SceneInput[index+3].y==0)return 0;
+    float3 center=asfloat(uint3(SceneInput[index],SceneInput[index+1].x));
     float3 relative=center-Scene[0].xyz;
     float z=dot(relative,Scene[3].xyz);
     if(z<=0)return 0;
     float2 axis=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
     float2 projected=float2(Scene[1].w,Scene[2].w)+axis*(Scene[0].w/z);
-    float2 tent=saturate(1-abs(projected-pixel)*PrimaryExtent/ViewExtent/ProbeSpacing);
-    float plane=dot(center-p,n)/max(depth,1e-5);
-    return tent.x*tent.y*cosine*exp2(-10000*plane*plane);
+    float2 samplePos=(projected-ViewMin)*PrimaryExtent/ViewExtent;
+    if(any(uint2(samplePos)/ProbeSpacing!=tile))return 0;
+    float2 tent=saturate(1-abs(samplePos-primary)/ProbeSpacing);
+    return ProbePlaneWeights(center-p,n,depth,tent.x*tent.y);
 }
 
-// Fill interpolation gaps without mixing the same adaptive receiver more than once.
-void GatherAdaptiveProbes(uint2 size,float2 pixel,float2 grid,float3 p,float3 n,float depth,
-    FIrradianceLookup diffuseUV,inout float4 total,inout FProbeFootprint probes)
+// Substitute an adaptive probe only when it improves a weak corner.
+uint ProbeCorner(uint2 size,uint2 tile,float2 primary,float3 p,float3 n,float depth,
+    float tent,out float2 weight)
 {
+    uint id=tile.y*size.x+tile.x;
+    uint index=id*ProbeHeaderSize;
+    float3 center=asfloat(uint3(SceneInput[index],SceneInput[index+1].x));
+    weight=SceneInput[index+3].y!=0?ProbePlaneWeights(center-p,n,depth,tent):0;
     uint count=size.x*size.y;
-    uint lastPair=0xffffffffu;
-    [unroll] for(uint i=0;i<4;i++)
+    if(weight.x<MinimumProbeInterpolationWeight && id/2<count/2)
     {
-        int2 tile=int2(floor(grid))+int2(i&1,i>>1);
-        if(any(tile<0)||any(tile>=int2(size)))continue;
-        uint pairIndex=(tile.y*size.x+tile.x)/2;
-        if(pairIndex==lastPair || pairIndex>=count/2)continue;
-        lastPair=pairIndex;
-        uint index=(count+pairIndex)*ProbeHeaderSize;
-        float weight=AdaptiveProbeWeight(index,pixel,p,n,depth);
-        if(weight>0)
+        uint candidate=count+id/2;
+        float2 alternative=AdaptiveProbeWeight(candidate*ProbeHeaderSize,tile,primary,p,n,depth);
+        if(alternative.x>weight.x)
         {
-            float3 diffuse=SampleIrradiance(size,count+pairIndex,diffuseUV);
-            total+=float4(diffuse,1)*weight;
-            AppendProbe(probes,size,count+pairIndex,weight);
+            weight=alternative;
+            return candidate;
         }
     }
+    return id;
+}
+
+// Jitter the footprint only across depths consistent with the original receiver plane.
+float2 JitterProbeReceiver(float2 primary,float3 position,float3 normal,float depth)
+{
+    float2 noise=ScreenNoiseVector(uint2(primary),(uint)PreviousForward.w);
+    float radius=ProbeSpacing*lerp(1,0.5,saturate((depth-500)/500));
+    float2 candidate=clamp(floor(primary)+(2*noise-1)*radius,0,PrimaryExtent-1);
+    float2 coord=candidate*ViewExtent/PrimaryExtent;
+    float z=SceneViewDepth(int3(min(uint2(coord),ViewExtent-1),0));
+    if(z<=0)return primary;
+    float2 screen=coord+ViewMin;
+    float2 offset=float2(screen.x-Scene[1].w,Scene[2].w-screen.y)/Scene[0].w;
+    float3 ray=Scene[3].xyz+Scene[1].xyz*offset.x+Scene[2].xyz*offset.y;
+    float plane=dot(Scene[0].xyz+z*ray-position,normal)/max(depth,1e-5);
+    return exp2(-1000000*plane*plane)>MinimumProbeInterpolationWeight?candidate:primary;
+}
+
+// Use one shared sample for the irradiance and GGX lookups.
+bool SelectScreenProbe(uint2 size,float2 primary,float3 p,float3 n,out uint selected,out float4 coverage)
+{
+    float depth=dot(p-Scene[0].xyz,Scene[3].xyz);
+    float2 f;
+    float2 footprint=JitterProbeReceiver(primary,p,n,depth);
+    uint2 base=ProbeCorners(size,footprint,f);
+    uint4 ids;
+    float4 weights,fallback;
+    [unroll]for(uint i=0;i<4;i++)
+    {
+        uint2 offset=uint2(i&1,i>>1);
+        float2 w=lerp(1-f,f,float2(offset));
+        float2 support;
+        ids[i]=ProbeCorner(size,min(base+offset,size-1),footprint,p,n,depth,w.x*w.y,support);
+        weights[i]=support.x;
+        fallback[i]=support.y;
+    }
+    float sum=dot(weights,1);
+    coverage=float4(sum,0,0,0);
+    if(sum<MinimumProbeInterpolationWeight)
+    {
+        coverage.y=dot(fallback,1);
+        weights=fallback;
+        sum=dot(weights,1);
+    }
+    selected=0;
+    if(sum<MinimumProbeInterpolationWeight)return false;
+    float threshold=min(ScreenNoiseScalar(uint2(primary),(uint)PreviousForward.w),0.99)*sum;
+    float3 cumulative=float3(weights.x,weights.x+weights.y,dot(weights.xyz,1));
+    selected=ids[uint(threshold>=cumulative.x)+uint(threshold>=cumulative.y)+uint(threshold>=cumulative.z)];
+    coverage.z=selected>=size.x*size.y?1:0;
+    coverage.w=max(max(weights.x,weights.y),max(weights.z,weights.w))/sum;
+    return true;
 }

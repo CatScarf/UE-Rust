@@ -251,21 +251,7 @@ float3 ProbeSky(uint header,float3 ray)
 }
 
 
-// Collect eligible uniform and adaptive probes once for all four reflection directions.
-struct FProbeFootprint
-{
-    uint base[8];
-    float weights[8];
-    uint count;
-};
 
-// Append the directional atlas offset with the same geometric weight used for diffuse lighting.
-void AppendProbe(inout FProbeFootprint probes,uint2 size,uint id,float weight)
-{
-    uint lane=probes.count++;
-    probes.base[lane]=ProbeRadianceBase(size,id,ProbeDirectionWidth());
-    probes.weights[lane]=weight;
-}
 
 // Restrict the sampled lobe to materials not covered by dedicated reflection rays or diffuse GI.
 float RoughDiffuseFraction(float roughness)
@@ -278,13 +264,13 @@ float RoughDiffuseFraction(float roughness)
 }
 
 // Integrate visible GGX rays in the compressed luminance domain to limit bright outliers.
-float3 IntegrateRoughSpecular(FProbeFootprint probes,float3 diffuse,float weight,
+float3 IntegrateRoughSpecular(uint probeBase,float3 diffuse,
     float3 normal,float3 view,float roughness,uint2 pixel)
 {
 #if UE_EXTERNAL_BRDF && defined(DEFERRED_SCREEN_PROBES)
     float fade=RoughDiffuseFraction(roughness);
     uint width=ProbeDirectionWidth();
-    if(fade>=1||width==0||weight<=0)return diffuse;
+    if(fade>=1||width==0)return diffuse;
     float3x3 frame=GetTangentBasis(normal);
     float3 localView=mul(frame,view);
     float2 alpha=Pow2(max(roughness,0.2)).xx;
@@ -299,10 +285,7 @@ float3 IntegrateRoughSpecular(FProbeFootprint probes,float3 diffuse,float weight
         float3 h=ImportanceSampleVisibleGGX(xi,alpha,localView,true).xyz;
         float3 incoming=reflect(-view,mul(h,frame));
         FProbeRadianceTap tap=DirectionalFootprint(incoming,width);
-        float3 radiance=0;
-        [loop]for(uint index=0;index<probes.count;index++)
-            radiance+=SampleFilteredDirection(probes.base[index],tap)*probes.weights[index];
-        radiance*=preExposure/max(weight,1e-4);
+        float3 radiance=SampleFilteredDirection(probeBase,tap)*preExposure;
         total+=radiance/(1+dot(radiance,luma));
     }
     float3 resolved=total/(max(4-dot(total,luma),1e-6)*preExposure);
@@ -459,11 +442,21 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness,out float3 roughSpecular)
 {
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    FIrradianceLookup diffuseUV=IrradianceFootprint(n);
+#ifdef DEFERRED_SCREEN_PROBES
+    float2 primary=clamp((pixel-ViewMin)*PrimaryExtent/ViewExtent,0,PrimaryExtent-0.5);
+    uint id;
+    roughSpecular=0;
+    float4 coverage;
+    if(!SelectScreenProbe(size,primary,p,n,id,coverage))return 0;
+    float3 diffuse=SampleIrradiance(size,id,diffuseUV);
+    uint base=ProbeRadianceBase(size,id,ProbeDirectionWidth());
+    roughSpecular=IntegrateRoughSpecular(base,diffuse,n,normalize(Scene[0].xyz-p),roughness,uint2(primary));
+    return float4(diffuse,1);
+#else
     float2 grid=((pixel-ViewMin)*PrimaryExtent/ViewExtent)/ProbeSpacing-0.5;
     float2 f=(frac(grid)*ProbeSpacing+1)/(ProbeSpacing+2);
     float4 total=0;
-    FProbeFootprint probes=(FProbeFootprint)0;
-    FIrradianceLookup diffuseUV=IrradianceFootprint(n);
     [unroll] for(uint i=0;i<4;++i)
     {
         int2 stepXY=int2(i&1,i>>1);
@@ -479,15 +472,10 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness
         if(weight>0)
         {
             total+=float4(SampleIrradiance(size,id,diffuseUV),1)*weight;
-            AppendProbe(probes,size,id,weight);
         }
     }
-#ifdef DEFERRED_SCREEN_PROBES
-    if(total.w<MinimumProbeInterpolationWeight)
-        GatherAdaptiveProbes(size,pixel,grid,p,n,depth,diffuseUV,total,probes);
-#endif
     float4 diffuse=total/max(total.a,1e-4);
-    roughSpecular=IntegrateRoughSpecular(probes,diffuse.rgb,total.a,n,normalize(Scene[0].xyz-p),
-        roughness,uint2((pixel-ViewMin)*PrimaryExtent/ViewExtent));
+    roughSpecular=diffuse.rgb;
     return diffuse;
+#endif
 }

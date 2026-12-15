@@ -8,16 +8,25 @@ pub struct FDefaultTextures;
 impl FDefaultTextures {
     /// Decode the external two-component noise sequence without projecting it through sRGB.
     pub fn blue_noise_vec2(root: &Path) -> Result<Option<FImage>, String> {
+        Self::noise(root, "BlueNoiseVec2TextureName")
+            .map_err(|e| format!("Resolve vector sequence: {e}"))
+    }
+
+    /// Load the independent scalar sequence used by stochastic probe interpolation.
+    pub fn blue_noise_scalar(root: &Path) -> Result<Option<FImage>, String> {
+        Self::noise(root, "BlueNoiseScalarTextureName")
+            .map_err(|e| format!("Resolve scalar sequence: {e}"))
+    }
+
+    /// Resolve a configured sequence through the engine content mount.
+    fn noise(root: &Path, key: &str) -> Result<Option<FImage>, String> {
         let path = root.join("Config/BaseEngine.ini");
         let Some(config) =
             FConfigFile::optional(&path).map_err(|e| format!("Engine texture settings: {e}"))?
         else {
             return Ok(None);
         };
-        let Some(&reference) = config
-            .values("/Script/Engine.Engine", "BlueNoiseVec2TextureName")
-            .last()
-        else {
+        let Some(&reference) = config.values("/Script/Engine.Engine", key).last() else {
             return Ok(None);
         };
         if reference.is_empty() || reference.eq_ignore_ascii_case("none") {

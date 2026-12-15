@@ -32,10 +32,28 @@ fn load() -> Result<Option<FBlueNoiseTexture>, String> {
     {
         return Err(format!("Invalid blue noise array {w}x{h}"));
     }
+    let scalar = ue_engine::default_textures::FDefaultTextures::blue_noise_scalar(
+        std::path::Path::new(&root),
+    )
+    .map_err(|e| format!("Load scalar probe sampling texture: {e}"))?;
+    if let Some(sequence) = &scalar
+        && (sequence.width, sequence.height, sequence.pixels.len()) != (w, h, image.pixels.len())
+    {
+        return Err(format!(
+            "Scalar sequence {}x{} does not match vector noise {w}x{h}",
+            sequence.width, sequence.height
+        ));
+    }
     let texels = image
         .pixels
         .iter()
-        .map(|&[b, g, r, a]| [r, g, b, a])
+        .enumerate()
+        .map(|(index, &[_, g, r, _])| {
+            let value = scalar
+                .as_ref()
+                .map_or(0, |sequence| sequence.pixels[index][2]);
+            [r, g, value, if scalar.is_some() { 255 } else { 0 }]
+        })
         .collect();
     Ok(Some(FBlueNoiseTexture {
         extent: [w as u32, h as u32],

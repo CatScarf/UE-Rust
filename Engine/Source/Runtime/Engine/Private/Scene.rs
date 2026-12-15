@@ -185,37 +185,51 @@ impl FPostProcessSettings {
         Ok(settings)
     }
 
-    /// Fit a smooth log-domain response around middle gray with asymptotic black and white limits.
+    /// Reproduce the UE6 film response in the log domain for a single channel.
     pub fn film_curve(&self, linear: f32) -> f32 {
         if linear <= 0. {
             return 0.;
         }
         let slope = self.film_slope.max(0.001);
-        let toe = 1. - self.film_toe;
+        let toe = self.film_toe;
         let shoulder = self.film_shoulder;
-        let low = (toe + self.film_black_clip).max(0.001);
-        let high = (1. + self.film_white_clip - shoulder).max(0.001);
-        let gray = 0.18;
-        let center = if gray < toe {
-            toe + low * ((gray - toe) / low).clamp(-0.99999, 0.).atanh()
+        let black = self.film_black_clip;
+        let white = self.film_white_clip;
+        let toe_scale = 1. + black - toe;
+        let shoulder_scale = 1. + white - shoulder;
+        let gray = 0.18f32;
+        let toe_match = if toe > 0.8 {
+            (1. - toe - gray) / slope + gray.log10()
         } else {
-            gray
+            let bt = (gray + black) / toe_scale - 1.;
+            gray.log10() - 0.5 * ((1. + bt) / (1. - bt)).ln() * (toe_scale / slope)
         };
-        let position = center
-            + slope
-                * ((linear / gray).log10() + self.auto_exposure_bias * std::f32::consts::LOG10_2);
-        let shadow = if position < toe {
-            toe + low * ((position - toe) / low).tanh()
+        let straight_match = (1. - toe) / slope - toe_match;
+        let shoulder_match = shoulder / slope - straight_match;
+        let log_color = linear.log10();
+        let straight = slope * (log_color + straight_match);
+        let toe_color = -black
+            + (2. * toe_scale)
+                / (1. + ((-2. * slope / toe_scale) * (log_color - toe_match)).exp());
+        let shoulder_color = 1. + white
+            - (2. * shoulder_scale)
+                / (1. + ((2. * slope / shoulder_scale) * (log_color - shoulder_match)).exp());
+        let toe_segment = if log_color < toe_match {
+            toe_color
         } else {
-            position
+            straight
         };
-        let highlight = if position > shoulder {
-            shoulder + high * ((position - shoulder) / high).tanh()
+        let shoulder_segment = if log_color > shoulder_match {
+            shoulder_color
         } else {
-            position
+            straight
         };
-        let t = ((position - shoulder) / (toe - shoulder).max(0.0001)).clamp(0., 1.);
-        (shadow + (highlight - shadow) * t * t * (3. - 2. * t)).clamp(0., 1.)
+        let mut blend = ((log_color - toe_match) / (shoulder_match - toe_match)).clamp(0., 1.);
+        if shoulder_match < toe_match {
+            blend = 1. - blend;
+        }
+        let blend = (3. - 2. * blend) * blend * blend;
+        (toe_segment + (shoulder_segment - toe_segment) * blend).max(0.)
     }
 
     /// Pack a quarter-stop response table covering black through the highlight shoulder.

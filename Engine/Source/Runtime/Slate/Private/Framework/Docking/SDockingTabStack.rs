@@ -319,7 +319,9 @@ impl<T: SDockTab> SDockingTabStack<T> {
             let mut image = Slot::auto(16, 16);
             image.vertical = Align::Center;
             let mut leading = image;
-            leading.padding.right = 5;
+            // Minor tabs inherit the dock style's one-unit icon border.
+            leading.padding = FMargin::symmetric(1, 1);
+            leading.padding.right += 5;
             let mut text = Slot::fill(1);
             text.padding = FMargin::symmetric(0, 1);
             let cells = SHorizontalBox::on_arrange_children(inner, &[leading, text, image]);

@@ -9,6 +9,52 @@ mod policy;
 #[path = "SlateRHIResourceManager.rs"]
 mod resources;
 
+struct FRoundedBoxShader {
+    half: [f32; 2],
+    radius: f32,
+    stroke: f32,
+    blend: f32,
+    fill: [u8; 4],
+    border: [u8; 4],
+}
+
+impl FRoundedBoxShader {
+    /// Interpolate the transition across a single fragment footprint.
+    fn smooth(t: f32) -> f32 {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+
+    /// Return the signed distance from a pixel center to an inset contour.
+    fn distance(&self, x: f32, y: f32, inset: f32) -> f32 {
+        let radius = (self.radius - inset).max(0.);
+        let dx = (x - self.half[0]).abs() - self.half[0] + inset + radius;
+        let dy = (y - self.half[1]).abs() - self.half[1] + inset + radius;
+        if dx.min(dy) <= 0. {
+            dx.max(dy) - radius
+        } else {
+            (dx * dx + dy * dy).sqrt() - radius
+        }
+    }
+
+    /// Approximate shader derivatives using the same aligned pixel quad as the rasterizer.
+    fn sample(&self, x: i32, y: i32, origin: Point) -> ([u8; 4], f32) {
+        let u = (x - origin.x) as f32 + 0.5;
+        let v = (y - origin.y) as f32 + 0.5;
+        let d = self.distance(u, v, 0.);
+        let dx = self.distance(u + ((x ^ 1) - x) as f32, v, 0.) - d;
+        let dy = self.distance(u, v + ((y ^ 1) - y) as f32, 0.) - d;
+        let width = (dx.abs() + dy.abs()).max(f32::EPSILON);
+        let outer = Self::smooth(0.5 - d / width);
+        let inner = Self::smooth(0.5 - self.distance(u, v, self.stroke) / width);
+        let amount = (1. - inner) * self.blend;
+        let color = std::array::from_fn(|i| {
+            (self.fill[i] as f32 * (1. - amount) + self.border[i] as f32 * amount).round() as u8
+        });
+        (color, outer.max(inner))
+    }
+}
+
 struct CachedImage {
     sprites: Vec<policy::MaskedSprite>,
     mips: Vec<image_wrapper::FImage>,
@@ -119,7 +165,10 @@ impl FSlateRHIRenderer {
                     .map_err(|e| format!("Slate brush {}: {e}", source.path))?,
                 Draw::Gradient(r, g) => self.gradient(*r, g),
                 Draw::Viewport(r) => self.fill(*r, 0),
-                Draw::RoundedBox(r, c, radius) => self.rounded(*r, *c, i32::from(*radius)),
+                Draw::RoundedBox(r, c, radius) => self.rounded(*r, *c, *c, f32::from(*radius), 0.),
+                Draw::OutlinedBox(r, c, b, radius, thickness) => {
+                    self.rounded(*r, *c, *b, *radius, *thickness)
+                }
                 Draw::Box(r, c) => self.fill(*r, *c | 0xff000000),
                 Draw::Line(a, b, c) => self.line(*a, *b, *c),
                 Draw::Font(p, s, info, c) => self
@@ -352,38 +401,61 @@ impl FSlateRHIRenderer {
         }
     }
 
-    /// Fill the rectangular spans and composite partial corner pixels against the existing layer.
-    fn rounded(&mut self, r: Rect, c: Color, radius: i32) {
-        if r.width() <= 0 || r.height() <= 0 {
+    /// Evaluate one rounded brush at device pixel centers, retaining fractional stroke widths.
+    fn rounded(&mut self, r: Rect, fill: Color, border: Color, radius: f32, thickness: f32) {
+        let mut visible = r;
+        visible.clip(self.clip);
+        if visible.width() <= 0 || visible.height() <= 0 {
             return;
         }
-        let radius = radius.min(r.width() / 2).min(r.height() / 2);
-        let opaque = c | 0xff000000;
-        self.fill(
-            Rect::new(r.min.x, r.min.y + radius, r.max.x, r.max.y - radius),
-            opaque,
+        let half = [r.width() as f32 * 0.5, r.height() as f32 * 0.5];
+        let radius = radius.max(0.).min(half[0]).min(half[1]);
+        let stroke = thickness.max(1.);
+        let edge = (radius.max(stroke) + 1.).ceil() as i32;
+        let center = Rect::new(
+            r.min.x + edge,
+            r.min.y + edge,
+            r.max.x - edge,
+            r.max.y - edge,
         );
-        let color = opaque.to_le_bytes();
-        for dy in 0..radius {
-            let v = radius as f32 - dy as f32 - 0.5;
-            let edge = radius as f32 - ((radius as f32).powi(2) - v * v).sqrt();
-            let span = edge.ceil() as i32;
-            let coverage = ((span as f32 - edge) * 255.).round() as u32;
-            for y in [r.min.y + dy, r.max.y - 1 - dy] {
-                self.fill(Rect::new(r.min.x + span, y, r.max.x - span, y + 1), opaque);
-                if span == 0 {
-                    continue;
-                }
-                for x in [r.min.x + span - 1, r.max.x - span] {
-                    if !self.clip.contains(Point { x, y }) {
-                        continue;
-                    }
-                    let at = y as usize * self.stride + x as usize * 4;
-                    for (dst, src) in self.pixels[at..at + 4].iter_mut().zip(color) {
-                        *dst =
-                            ((u32::from(src) * coverage + u32::from(*dst) * (255 - coverage) + 127)
-                                / 255) as u8;
-                    }
+        let color = fill | 0xff000000;
+        let shade = FRoundedBoxShader {
+            half,
+            radius,
+            stroke,
+            blend: FRoundedBoxShader::smooth(thickness),
+            fill: color.to_le_bytes(),
+            border: (border | 0xff000000).to_le_bytes(),
+        };
+        for y in visible.min.y..visible.max.y {
+            let left = center.min.x.clamp(visible.min.x, visible.max.x);
+            let right = center.max.x.clamp(left, visible.max.x);
+            if right > left {
+                let flat = if y >= center.min.y && y < center.max.y {
+                    color
+                } else {
+                    let (pixel, _) = shade.sample(left, y, r.min);
+                    u32::from_le_bytes(pixel)
+                };
+                self.fill(Rect::new(left, y, right, y + 1), flat);
+            }
+            let middle = y >= center.min.y && y < center.max.y;
+            let margin = if middle {
+                stroke.ceil() as i32 + 1
+            } else {
+                edge
+            };
+            let start = (r.min.x + margin).clamp(visible.min.x, left);
+            let end = (r.max.x - margin).clamp(right, visible.max.x);
+            if middle {
+                self.fill(Rect::new(start, y, left, y + 1), color);
+                self.fill(Rect::new(right, y, end, y + 1), color);
+            }
+            for x in (visible.min.x..start).chain(end..visible.max.x) {
+                let (source, coverage) = shade.sample(x, y, r.min);
+                let at = y as usize * self.stride + x as usize * 4;
+                for (dst, src) in self.pixels[at..at + 4].iter_mut().zip(source) {
+                    *dst = ((*dst as f32) * (1. - coverage) + src as f32 * coverage).round() as u8;
                 }
             }
         }

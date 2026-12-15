@@ -79,13 +79,16 @@ impl SComboButton {
         if let Some(icon) = self.icon {
             ui.hover_icon(bounds, icon, color);
         }
-        let cells =
-            SHorizontalBox::on_arrange_children(self.padding.inset(bounds), &self.children());
+        let inner = self.padding.inset(bounds);
+        let cells = SHorizontalBox::on_arrange_children(inner, &self.children());
         for (image, cell) in self.images.iter().zip(cells) {
             if let Some(brush) = image {
+                let start = ui.draw.elements.len();
                 ui.draw
                     .elements
                     .push((ui.draw.clip, FSlateDrawElement::Brush(cell, *brush, color)));
+                let delta = (inner.min.y + inner.max.y - cell.min.y - cell.max.y) as f32 * 0.5;
+                ui.draw.position_elements(start, [0., delta]);
             }
         }
     }

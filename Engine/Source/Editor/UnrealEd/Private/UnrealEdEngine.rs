@@ -1385,7 +1385,12 @@ fn main() -> Result<(), String> {
             .map_err(|e| format!("Read startup project: {e}"))?;
     }
     let app =
-        FWindowsApplication::new().map_err(|e| format!("Win32 initialization failed: {e}"))?;
+        if options.capture.is_some() || (options.exit_after_frame && options.dump_gpu.is_some()) {
+            FWindowsApplication::for_capture()
+        } else {
+            FWindowsApplication::new()
+        }
+        .map_err(|e| format!("Win32 initialization failed: {e}"))?;
     let mut editor = EditorWindow::open(&app.window, &options)
         .map_err(|e| format!("Editor startup failed: {e}"))?;
     if start_home {

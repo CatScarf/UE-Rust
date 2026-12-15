@@ -68,6 +68,16 @@ impl FWindowsWindow {
 
     /// Register an application-owned Win32 class and open its physical client area.
     pub fn create(width: i32, height: i32, title: &str) -> Result<Self, String> {
+        Self::create_client(width, height, title, true)
+    }
+
+    /// Avoid desktop tracking constraints for a fixed-size automation surface.
+    pub(super) fn create_client(
+        width: i32,
+        height: i32,
+        title: &str,
+        resizable: bool,
+    ) -> Result<Self, String> {
         let caption = windows::core::HSTRING::from(title);
         #[allow(unsafe_code)]
         // SAFETY: The class name and callback are static and the window stays on this UI thread.
@@ -93,7 +103,11 @@ impl FWindowsWindow {
                 WINDOW_EX_STYLE::default(),
                 class.lpszClassName,
                 &caption,
-                WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+                if resizable {
+                    WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
+                } else {
+                    WS_POPUP
+                },
                 0,
                 0,
                 width,

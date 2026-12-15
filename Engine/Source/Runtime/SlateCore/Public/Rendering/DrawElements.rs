@@ -85,6 +85,7 @@ pub enum FSlateDrawElement {
     Sprite(Rect, std::sync::Arc<FObjectThumbnail>),
     Box(Rect, Color),
     RoundedBox(Rect, Color, u16),
+    OutlinedBox(Rect, Color, Color, f32, f32),
     Line(Point, Point, Color),
     Text(Point, String, u16, Color),
     Font(Point, String, font::FSlateFontInfo, Color),
@@ -92,7 +93,7 @@ pub enum FSlateDrawElement {
 }
 
 pub struct FSlateWindowElementList {
-    translations: std::collections::BTreeMap<usize, [f32; 2]>,
+    translations: std::collections::BTreeMap<usize, [f32; 3]>,
     pub overlay: Option<(usize, Rect, u8)>,
     pub elements: Vec<(Rect, FSlateDrawElement)>,
     pub bounds: Rect,
@@ -202,6 +203,21 @@ impl FSlateWindowElementList {
         ));
     }
 
+    /// Keep fill and outline together for a single coverage calculation.
+    pub fn outlined_box(
+        &mut self,
+        rect: Rect,
+        fill: Color,
+        border: Color,
+        radius: f32,
+        thickness: f32,
+    ) {
+        self.elements.push((
+            self.clip,
+            FSlateDrawElement::OutlinedBox(rect, fill, border, radius, thickness),
+        ));
+    }
+
     /// Preserve a slot's fractional origin until the window resolves physical geometry.
     pub fn position_elements(&mut self, start: usize, translation: [f32; 2]) {
         if translation != [0., 0.] && start < self.elements.len() {
@@ -210,6 +226,23 @@ impl FSlateWindowElementList {
                 delta[0] += translation[0];
                 delta[1] += translation[1];
             }
+        }
+    }
+
+    /// Retain the width lost by snapping a slot's two edges independently.
+    pub fn arrange_elements(&mut self, start: usize, slot: layout::FArrangedSlot) {
+        self.arrange_range(start..self.elements.len(), slot.leading, slot.trailing);
+    }
+
+    /// Translate both edges of a previously painted group after measuring its siblings.
+    pub fn arrange_range(&mut self, range: std::ops::Range<usize>, leading: f32, trailing: f32) {
+        if leading == 0. && trailing == 0. {
+            return;
+        }
+        for i in range.take_while(|&i| i < self.elements.len()) {
+            let delta = self.translations.entry(i).or_default();
+            delta[0] += leading;
+            delta[2] += trailing - leading;
         }
     }
 

@@ -145,13 +145,23 @@ impl FWindowsApplication {
 
     /// Choose per-monitor coordinates before registering any window.
     pub fn with_title(title: &str) -> Result<Self, String> {
+        Self::open_client(title, true)
+    }
+
+    /// Use the standard editor extent even when the remote desktop is smaller.
+    pub fn for_capture() -> Result<Self, String> {
+        Self::open_client("UE-Rust | Unreal Editor", false)
+    }
+
+    /// Create the native surface with the process DPI policy already installed.
+    fn open_client(title: &str, resizable: bool) -> Result<Self, String> {
         #[allow(unsafe_code)]
         // SAFETY: Process DPI awareness is set once before creating the first HWND.
         unsafe {
             HiDpi::SetProcessDpiAwarenessContext(HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
         }
         .map_err(|e| format!("Failed to set process DPI: {e}"))?;
-        let window = FWindowsWindow::create(1920, 1080, title)
+        let window = FWindowsWindow::create_client(1920, 1080, title, resizable)
             .map_err(|e| format!("Failed to create window: {e}"))?;
         Ok(Self { window })
     }

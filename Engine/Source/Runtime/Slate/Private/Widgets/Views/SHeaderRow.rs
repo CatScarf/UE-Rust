@@ -7,6 +7,29 @@ pub struct SHeaderRow {
 
 impl SHeaderRow {
     const HANDLE: i32 = 1;
+    pub const LABEL_HEIGHT: i32 = 24;
+    pub const HORIZONTAL_SEPARATOR: i32 = 2;
+
+    /// Table rows use fill widths directly without the header's physical splitter.
+    pub fn cell_boundary(area: Rect, share: f32) -> f32 {
+        area.min.x as f32 + area.width() as f32 * share.clamp(0., 1.)
+    }
+
+    /// Draw the Starship rule below the entire row, including the scrollbar track.
+    pub fn separator<A: Copy>(ui: &mut SCanvas<A>, header: Rect) {
+        ui.draw.fill(
+            Rect::new(
+                header.min.x,
+                header.max.y,
+                header.max.x,
+                header.max.y + Self::HORIZONTAL_SEPARATOR,
+            ),
+            RECESSED,
+        );
+    }
+
+    const DETECTION: i32 = Self::HANDLE + 4;
+    pub const CONTENT_PADDING: f32 = (Self::DETECTION + 2) as f32 * 0.5;
 
     /// Allocate two fill columns after the fixed slots and scrollbar have taken their space.
     pub fn arrange(area: Rect, share: f32) -> Self {
@@ -36,8 +59,8 @@ impl SHeaderRow {
     pub fn paint_handle<A: Copy>(&self, ui: &mut SCanvas<A>, resize: fn([i32; 2]) -> A) {
         let split = &self.columns;
         let mut grip = split.handle;
-        grip.min.x = (grip.min.x - 2).max(split.first.min.x);
-        grip.max.x = (grip.max.x + 2).min(split.second.max.x);
+        grip.min.x = (grip.min.x - (Self::DETECTION - Self::HANDLE) / 2).max(split.first.min.x);
+        grip.max.x = (grip.max.x + (Self::DETECTION - Self::HANDLE) / 2).min(split.second.max.x);
         ui.hit(grip, resize([split.first.width(), split.second.width()]));
         ui.draw.fill(split.handle, RECESSED);
     }

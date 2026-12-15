@@ -207,6 +207,21 @@ impl SSearchBox {
         self.paint_field(ui, r, placeholder, (focus, clear), true, Some(history));
     }
 
+    /// Measure the editable text box with its style padding and optional search controls.
+    pub fn desired_height(transform: slate_core::FSlateLayoutTransform, search: bool) -> i32 {
+        use slate_core::font::FSlateFontInfo;
+        let info = if search {
+            FSlateFontInfo::NORMAL
+        } else {
+            FSlateFontInfo::LOG
+        };
+        let line = transform
+            .measure("M", info)
+            .map_or(i32::from(info.pixels()), |m| m.1);
+        let content = line + 3 + 4;
+        if search { content.max(16 + 2) } else { content }
+    }
+
     /// Use the output log typeface and editable box padding for command input.
     pub fn paint_console<A: Copy>(
         &self,
@@ -247,14 +262,9 @@ impl SSearchBox {
         } else {
             HEADER
         };
-        let radius = if search { r.height() / 2 } else { 4 };
-        let radius = radius.clamp(0, i32::from(u16::MAX)) as u16;
-        ui.draw.rounded(r, border, radius);
-        ui.draw.rounded(
-            FMargin::symmetric(1, 1).inset(r),
-            FStyleColors::INPUT,
-            radius.saturating_sub(1),
-        );
+        let radius = if search { r.height() as f32 * 0.5 } else { 4. };
+        ui.draw
+            .outlined_box(r, FStyleColors::INPUT, border, radius, 1.);
         let mut text = FMargin {
             left: 8,
             top: 3,
@@ -293,11 +303,14 @@ impl SSearchBox {
         {
             let size =
                 slate_core::app_style::FAppStyle::brush("Icons.ChevronDown").map_or(16, |b| b.size);
-            let right = r.max.x - 4;
+            let right = r.max.x - 4 - 2;
             let button = Rect::new(right - size, mid - size / 2, right, mid + size / 2);
             ui.hit(button, history);
             let tint = ui.icon_highlight(button, crate::Icon::Chevron, FG);
+            let start = ui.draw.elements.len();
             ui.icon(right - size / 2, mid, crate::Icon::Chevron, tint);
+            ui.draw
+                .position_elements(start, [0., (r.height() % 2) as f32 * 0.5]);
         }
         if text.width() > 0 && text.height() > 0 {
             let mut clip = text;

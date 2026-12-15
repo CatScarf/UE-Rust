@@ -180,9 +180,9 @@ impl FSlateLayoutTransform {
         for (index, (clip, element)) in out.elements.iter_mut().enumerate() {
             let offset = translations
                 .next_if(|(i, _)| *i == index)
-                .map_or([0.; 2], |(_, v)| v);
+                .map_or([0.; 3], |(_, v)| v);
             let point = |p: Point| {
-                if offset == [0.; 2] {
+                if offset == [0.; 3] {
                     return self.point(p);
                 }
                 let extra = self
@@ -197,7 +197,14 @@ impl FSlateLayoutTransform {
             };
             let rect = |r: Rect| Rect {
                 min: point(r.min),
-                max: point(r.max),
+                max: if offset[2] == 0. {
+                    point(r.max)
+                } else {
+                    let mut edge = point(r.max);
+                    edge.x = ((r.max.x as f32 + offset[0] + offset[2]) * self.scale() + 0.5).floor()
+                        as i32;
+                    edge
+                },
             };
             *clip = self.rect(*clip);
             clip.clip(out.bounds);
@@ -208,6 +215,11 @@ impl FSlateLayoutTransform {
                 | Element::Sprite(r, ..)
                 | Element::Image(r, ..)
                 | Element::Box(r, _) => *r = rect(*r),
+                Element::OutlinedBox(r, _, _, radius, thickness) => {
+                    *r = rect(*r);
+                    *radius *= self.scale();
+                    *thickness *= self.scale();
+                }
                 Element::RoundedBox(r, _, radius) => {
                     *r = rect(*r);
                     *radius = size(*radius);

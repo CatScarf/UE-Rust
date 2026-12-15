@@ -117,6 +117,16 @@ impl Slot {
         }
     }
 
+    /// Preserve half-unit vertical centering until the draw transform snaps to device pixels.
+    pub fn vertical_remainder(self, bounds: Rect) -> f32 {
+        if matches!(self.vertical, Align::Center) {
+            let slack = (self.padding.inset(bounds).height() - self.desired.y).max(0);
+            (slack % 2) as f32 * 0.5
+        } else {
+            0.
+        }
+    }
+
     /// Place content within a padded slot using independent alignment rules.
     pub fn arrange(self, bounds: Rect) -> Rect {
         let inner = self.padding.inset(bounds);
@@ -132,26 +142,26 @@ impl Slot {
 
 #[derive(Default)]
 struct FlexItem {
-    size: f64,
-    pad: f64,
-    grow: f64,
-    shrink: f64,
-    minimum: f64,
-    maximum: f64,
+    size: f32,
+    pad: f32,
+    grow: f32,
+    shrink: f32,
+    minimum: f32,
+    maximum: f32,
 }
 
 impl FlexItem {
     /// Redistribute unconsumed space when an item hits either of its limits.
-    fn distribute(items: &mut [Self], mut free: f64, growing: bool) {
+    fn distribute(items: &mut [Self], mut free: f32, growing: bool) {
         let weight = |item: &Self| if growing { item.grow } else { item.shrink };
         for _ in 0..items.len().min(5) {
-            let total = items.iter().map(weight).sum::<f64>();
+            let total = items.iter().map(weight).sum::<f32>();
             if total < 1e-4 || free.abs() < 1e-6 {
                 break;
             }
             let mut consumed = 0.;
             for item in items.iter_mut().filter(|i| weight(i) > 0.) {
-                let requested = item.size + free * weight(item) / total;
+                let requested = item.size + free * (weight(item) / total);
                 let next = requested.clamp(item.minimum, item.maximum);
                 if requested <= item.minimum || requested >= item.maximum {
                     item.grow = 0.;
@@ -168,6 +178,25 @@ impl FlexItem {
 pub struct SBoxPanel<const HORIZONTAL: bool>;
 pub type SHorizontalBox = SBoxPanel<true>;
 pub type SVerticalBox = SBoxPanel<false>;
+
+/// Keep both edges of an auto-width child available until the final DPI transform.
+#[derive(Clone, Copy)]
+pub struct FArrangedSlot {
+    pub rect: Rect,
+    pub leading: f32,
+    pub trailing: f32,
+}
+
+impl SBoxPanel<true> {
+    /// Distribute remaining width after measuring all auto slots at full precision.
+    pub fn arrange_horizontal(
+        bounds: Rect,
+        slots: &[Slot],
+        fractions: &[f32],
+    ) -> Vec<FArrangedSlot> {
+        Self::arrange_content(bounds, slots, fractions)
+    }
+}
 
 impl<const H: bool> SBoxPanel<H> {
     /// Sum along the stacking axis and retain the widest cross-axis child.
@@ -189,57 +218,61 @@ impl<const H: bool> SBoxPanel<H> {
     }
 
     /// Resolve content-based flex sizing before rounding shared child boundaries.
-    fn arrange_content(bounds: Rect, slots: &[Slot]) -> Vec<Rect> {
-        let mut free = if H { bounds.width() } else { bounds.height() } as f64;
+    fn arrange_content(bounds: Rect, slots: &[Slot], fractions: &[f32]) -> Vec<FArrangedSlot> {
+        let mut fixed = 0.;
+        let total = if H { bounds.width() } else { bounds.height() } as f32;
         let mut grow = 0.;
         let mut natural = 0.;
         let mut sizes = Vec::with_capacity(slots.len());
-        for s in slots {
-            let basis = if H { s.desired.x } else { s.desired.y }.max(0) as f64;
+        for (index, s) in slots.iter().enumerate() {
+            let basis = ((if H { s.desired.x } else { s.desired.y }) as f32
+                + fractions.get(index).copied().unwrap_or_default())
+            .clamp(s.minimum as f32, s.maximum as f32);
             let pad = if H {
                 s.padding.left + s.padding.right
             } else {
                 s.padding.top + s.padding.bottom
-            } as f64;
-            free -= pad;
+            } as f32;
+            fixed += pad;
             let mut item = FlexItem {
                 size: basis,
                 pad,
                 ..Default::default()
             };
             if let Some((g, k)) = s.content {
-                item.grow = f64::from(g);
-                item.shrink = f64::from(k) * basis;
-                item.minimum = f64::from(s.minimum);
-                item.maximum = f64::from(s.maximum);
+                item.grow = g;
+                item.shrink = k * basis;
+                item.minimum = s.minimum as f32;
+                item.maximum = s.maximum as f32;
                 item.size = basis.clamp(item.minimum, item.maximum);
                 natural += item.size;
                 grow += item.grow;
             } else if s.stretch > 0 {
                 natural += basis;
-                grow += f64::from(s.stretch);
+                grow += s.stretch as f32;
             } else {
-                free -= basis;
+                fixed += basis;
             }
             sizes.push(item);
         }
-        let available = free.max(0.);
+        let available = (total - fixed).max(0.);
         let mut remaining = available;
         for (s, item) in slots.iter().zip(&mut sizes) {
             if s.stretch > 0 {
-                item.size = available * f64::from(s.stretch) / grow;
+                item.size = available * s.stretch as f32 / grow;
             }
             if s.stretch > 0 || s.content.is_some() {
                 remaining -= item.size;
             }
         }
         FlexItem::distribute(&mut sizes, remaining, available > natural);
-        let mut position = 0_f64;
+        let mut position = 0_f32;
         slots
             .iter()
             .zip(sizes)
             .map(|(slot, item)| {
                 let first = position.round() as i32;
+                let leading = position - first as f32;
                 position += item.size + item.pad;
                 let end = position.round() as i32;
                 let mut r = bounds;
@@ -250,7 +283,11 @@ impl<const H: bool> SBoxPanel<H> {
                     r.min.y += first;
                     r.max.y = bounds.min.y + end;
                 }
-                slot.arrange(r)
+                FArrangedSlot {
+                    rect: slot.arrange(r),
+                    leading,
+                    trailing: position - end as f32,
+                }
             })
             .collect()
     }
@@ -258,7 +295,10 @@ impl<const H: bool> SBoxPanel<H> {
     /// Divide free space cumulatively so adjacent fractional boundaries round together.
     pub fn on_arrange_children(bounds: Rect, slots: &[Slot]) -> Vec<Rect> {
         if slots.iter().any(|s| s.content.is_some()) {
-            return Self::arrange_content(bounds, slots);
+            return Self::arrange_content(bounds, slots, &[])
+                .into_iter()
+                .map(|a| a.rect)
+                .collect();
         }
         let extent = |s: &Slot| {
             let p = s.padding;

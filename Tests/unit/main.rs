@@ -659,6 +659,14 @@ pub fn run() -> Result<(), String> {
         assert_eq!(rows[0], Rect::new(2, 13, 22, 29));
         assert_eq!(rows[1], Rect::new(24, 0, 58, 42));
         assert_eq!(rows[2], Rect::new(58, 0, 125, 42));
+        let line = SHorizontalBox::arrange_horizontal(
+            bounds,
+            &[child, Slot::fill(1), child],
+            &[-0.25, 0., -0.25],
+        );
+        assert_eq!((line[0].trailing, line[1].leading), (-0.25, -0.25));
+        assert_eq!((line[1].trailing, line[2].leading), (0.25, 0.25));
+        assert_eq!(line[2].rect.max.x, bounds.max.x - 2);
         let column = SVerticalBox::on_arrange_children(bounds, &slots);
         assert_eq!(column[1], Rect::new(0, 18, 125, 26));
         assert_eq!(column[2], Rect::new(0, 26, 125, 42));

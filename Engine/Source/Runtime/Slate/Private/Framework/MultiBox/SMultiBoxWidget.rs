@@ -208,6 +208,7 @@ impl FToolBarStyle {
 
 struct Block<A> {
     slot: Slot,
+    fractional_width: f32,
     kind: EToolBarBlock,
     padding: FMargin,
     icon_width: i32,
@@ -288,8 +289,13 @@ impl<A: Copy> SMultiBoxWidget<A> {
             h + padding.top + padding.bottom,
         );
         slot.padding = margin;
+        let measured = self
+            .transform
+            .text_width(label, FSlateFontInfo::NORMAL)
+            .unwrap_or_default();
         self.blocks.push(Block {
             slot,
+            fractional_width: measured - measured.ceil(),
             kind,
             padding,
             icon_width: w,
@@ -320,8 +326,13 @@ impl<A: Copy> SMultiBoxWidget<A> {
         let width = w + 2 * gap + text + arrow.left + self.style.arrow + arrow.right;
         let mut slot = Slot::auto(width, h + padding.top + padding.bottom);
         slot.padding = margin;
+        let measured = self
+            .transform
+            .text_width(label, FSlateFontInfo::NORMAL)
+            .unwrap_or_default();
         self.blocks.push(Block {
             slot,
+            fractional_width: measured - measured.ceil(),
             kind,
             padding,
             icon_width: w,
@@ -356,6 +367,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
         self.blocks.push(Block {
             slot,
             kind: EToolBarBlock::Standard,
+            fractional_width: 0.,
             padding: FMargin::default(),
             icon_width: 0,
             icon_height: 0,
@@ -491,13 +503,13 @@ impl<A: Copy> SMultiBoxWidget<A> {
     /// Paint and register each command from its arranged child geometry.
     pub fn paint(&self, ui: &mut SCanvas<A>, r: Rect) {
         let slots: Vec<_> = self.blocks.iter().map(|b| b.slot).collect();
+        let fractions: Vec<_> = self.blocks.iter().map(|b| b.fractional_width).collect();
         let body = self.style.background.inset(r);
         let saved = ui.draw.clip;
-        for (block, rect) in self
-            .blocks
-            .iter()
-            .zip(SHorizontalBox::on_arrange_children(body, &slots))
-        {
+        let children = SHorizontalBox::arrange_horizontal(body, &slots, &fractions);
+        for (block, child) in self.blocks.iter().zip(children) {
+            let rect = child.rect;
+            let background_start = ui.draw.elements.len();
             if rect.max.x > body.max.x && block.kind != EToolBarBlock::Wrap {
                 break;
             }
@@ -512,6 +524,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
                         },
                     );
                 }
+                ui.draw.arrange_elements(background_start, child);
                 continue;
             }
             let mut clip = rect;
@@ -588,6 +601,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
             if hovered && block.icon.is_none() && !block.menu {
                 ui.draw.rounded(rect, Style::HOVER, 4);
             }
+            ui.draw.arrange_elements(background_start, child);
             let fg = if block.kind == B::Warning {
                 if block.action.is_none() {
                     Style::disabled(
@@ -604,6 +618,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
             } else {
                 FG
             };
+            let content_start = ui.draw.elements.len();
             let center = rect.min.y + rect.height() / 2;
             let mut x = rect.min.x + block.padding.left;
             if let Some(icon) = block.icon {
@@ -637,6 +652,8 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 );
                 x += block.icon_width + block.gap;
             }
+            ui.draw
+                .position_elements(content_start, [child.leading, 0.]);
             let mut end = rect.max.x;
             if block.menu {
                 let pad = self.style.arrow_padding(
@@ -646,6 +663,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 );
                 end -= block.padding.right + pad.right;
                 let small = self.style.viewport;
+                let arrow_start = ui.draw.elements.len();
                 ui.icon(
                     end - self.style.arrow / 2,
                     center,
@@ -656,15 +674,18 @@ impl<A: Copy> SMultiBoxWidget<A> {
                     },
                     fg,
                 );
+                ui.draw.position_elements(arrow_start, [child.trailing, 0.]);
                 end -= self.style.arrow + pad.left;
             }
             if !block.label.is_empty() {
-                ui.label(
-                    Rect::new(x, rect.min.y, end, rect.max.y),
-                    &block.label,
-                    FSlateFontInfo::NORMAL,
-                    fg,
-                );
+                let text_start = ui.draw.elements.len();
+                let bounds = Rect::new(x, rect.min.y, end, rect.max.y);
+                if self.style.viewport {
+                    ui.centered_label(bounds, &block.label, FSlateFontInfo::NORMAL, fg);
+                } else {
+                    ui.label(bounds, &block.label, FSlateFontInfo::NORMAL, fg);
+                }
+                ui.draw.position_elements(text_start, [child.leading, 0.]);
             }
             ui.draw.set_clip(saved);
         }

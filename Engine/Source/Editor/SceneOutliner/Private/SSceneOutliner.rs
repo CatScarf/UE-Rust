@@ -170,7 +170,7 @@ impl SSceneOutliner<'_> {
         transform: slate_core::FSlateLayoutTransform,
     ) -> (Vec<Rect>, slate::SScrollBar) {
         let compact = self.world.partition.is_some();
-        let row_height = if compact { 21 } else { 23 };
+        let row_height = if compact { 20 } else { 23 };
         let footer = transform
             .measure("0", slate_core::font::FSlateFontInfo::NORMAL)
             .map_or(
@@ -178,14 +178,21 @@ impl SSceneOutliner<'_> {
                 |m| m.1,
             )
             + 2 * 9;
-        let mut filters = Slot::auto(0, 24);
+        let field_height = slate::SSearchBox::desired_height(transform, true);
+        let filter_height =
+            slate::SComboButton::simple_icon("Icons.Filter", true, FMargin::symmetric(1, 0))
+                .slot()
+                .desired
+                .y;
+        let mut filters = Slot::auto(0, field_height.max(filter_height));
         filters.padding = FMargin {
             left: 8,
             top: 8,
             right: 8,
             bottom: 4,
         };
-        let mut columns = Slot::auto(0, 24);
+        let mut columns = Slot::auto(0, slate::SHeaderRow::LABEL_HEIGHT);
+        columns.padding.bottom = slate::SHeaderRow::HORIZONTAL_SEPARATOR;
         // Reserve the filter bar's bottom margin even when it has no active chips.
         columns.padding.top = 4;
         let bands = SVerticalBox::on_arrange_children(
@@ -274,15 +281,33 @@ impl SSceneOutliner<'_> {
             slots.extend([add, settings.slot()]);
         }
         let controls = SHorizontalBox::on_arrange_children(bands[0], &slots);
-        filter.paint(ui, controls[0], Some(actions.filter), self.drawable_only);
+        let paint_control = |ui: &mut SCanvas<A>,
+                             button: &slate::SComboButton,
+                             cell: Rect,
+                             action: Option<A>,
+                             selected| {
+            let first = ui.draw.elements.len();
+            button.paint(ui, cell, action, selected);
+            let center = (bands[0].min.y + bands[0].max.y) as f32 * 0.5;
+            let child = (cell.min.y + cell.max.y) as f32 * 0.5;
+            ui.draw.position_elements(first, [0., center - child]);
+        };
+        paint_control(
+            ui,
+            &filter,
+            controls[0],
+            Some(actions.filter),
+            self.drawable_only,
+        );
         if extra {
-            folder.paint(
+            paint_control(
                 ui,
+                &folder,
                 controls[2],
                 self.world.partition.as_ref().map(|_| actions.create_folder),
                 false,
             );
-            settings.paint(ui, controls[3], Some(actions.settings), false);
+            paint_control(ui, &settings, controls[3], Some(actions.settings), false);
         }
         self.search.paint_filter(
             ui,
@@ -290,8 +315,8 @@ impl SSceneOutliner<'_> {
             FText::localized("SSceneOutliner", "FilterSearch", "Search..."),
             [actions.search, actions.clear, actions.history],
         );
-        ui.draw
-            .fill(Rect::new(x, header, right, start_y - row_height), HEADER);
+        ui.draw.fill(bands[1], HEADER);
+        slate::SHeaderRow::separator(ui, bands[1]);
         let external = self
             .world
             .partition
@@ -338,6 +363,12 @@ impl SSceneOutliner<'_> {
         );
         let divider = row.columns.first.max.x;
         let type_start = row.columns.second.min.x;
+        let split = slate::SHeaderRow::cell_boundary(
+            Rect::new(left, header, right, start_y),
+            self.label_share,
+        );
+        let body_type = split.round() as i32;
+        let column_origin = split - body_type as f32;
         for (key, action, title, edge, end) in [
             (
                 EOutlinerColumn::Label,
@@ -365,7 +396,8 @@ impl SSceneOutliner<'_> {
             }
             let indicator = self.hierarchy.sort_indicator(key);
             let mut label = Slot::fill(1);
-            label.padding.left = 4;
+            let inset = slate::SHeaderRow::CONTENT_PADDING;
+            label.padding.left = inset.round() as i32;
             let slots = SHorizontalBox::on_arrange_children(
                 bounds,
                 &[
@@ -373,7 +405,10 @@ impl SSceneOutliner<'_> {
                     Slot::auto(if indicator.is_some() { 12 } else { 0 }, 12),
                 ],
             );
+            let first = ui.draw.elements.len();
             ui.label(slots[0], title, font, FG);
+            ui.draw
+                .position_elements(first, [inset - inset.round(), 0.]);
             if let Some(descending) = indicator {
                 ui.icon(
                     slots[1].min.x + slots[1].width() / 2,
@@ -418,14 +453,16 @@ impl SSceneOutliner<'_> {
                 "{title} {}",
                 FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
             );
-            ui.label(label, &name, font, FG);
+            ui.centered_label(label, &name, font, FG);
             if extra {
+                let first = ui.draw.elements.len();
                 ui.label(
-                    Rect::new(type_start + 8, root.min.y, right, start_y),
+                    Rect::new(body_type + 8, root.min.y, right, start_y),
                     FText::localized("SceneOutlinerActorInfoColumn", "WorldTypeName", "World"),
                     font,
                     MUTED,
                 );
+                ui.draw.position_elements(first, [column_origin, 0.]);
             }
         }
         let offset = bar.offset - world_scroll;
@@ -591,12 +628,14 @@ impl SSceneOutliner<'_> {
                     if selected { 0xffffff } else { FG },
                 );
             }
+            let first = ui.draw.elements.len();
             ui.label(
-                Rect::new(type_start + 8, top, right, bottom),
+                Rect::new(body_type + 8, top, right, bottom),
                 kind,
                 font,
                 if selected { 0xffffff } else { MUTED },
             );
+            ui.draw.position_elements(first, [column_origin, 0.]);
         }
         ui.draw.set_clip(r);
         let total = self.hierarchy.actor_count(self.world);

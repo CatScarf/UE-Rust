@@ -110,6 +110,9 @@ impl Draw {
             (Self::Viewport(a), Self::Viewport(b)) => a == b,
             (Self::Box(a, c), Self::Box(b, d)) => a == b && c == d,
             (Self::RoundedBox(a, c, r), Self::RoundedBox(b, d, s)) => a == b && c == d && r == s,
+            (Self::OutlinedBox(a, c, e, r, t), Self::OutlinedBox(b, d, f, s, u)) => {
+                a == b && c == d && e == f && r == s && t == u
+            }
             (Self::Brush(a, g, c), Self::Brush(b, h, d)) => a == b && g == h && c == d,
             (Self::Image(a, g, c), Self::Image(b, h, d)) => a == b && c == d && Arc::ptr_eq(g, h),
             (Self::Sprite(a, g), Self::Sprite(b, h)) => a == b && Arc::ptr_eq(g, h),
@@ -134,6 +137,7 @@ impl Draw {
             | Self::Image(r, ..)
             | Self::Sprite(r, _)
             | Self::Box(r, _)
+            | Self::OutlinedBox(r, ..)
             | Self::RoundedBox(r, ..) => {
                 clip.clip(*r);
             }

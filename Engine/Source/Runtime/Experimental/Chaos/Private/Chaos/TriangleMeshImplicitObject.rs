@@ -53,6 +53,23 @@ pub use pbd_joint_constraints::{
 };
 pub use pbd_joint_constraints::{FPBDJointSolverSettings, FPBDJointState};
 pub use pbd_joint_solver_gauss_seidel::{FPBDJointSolver, solve_joint_constraints};
+#[path = "ClusterUnionStressSolver.rs"]
+pub mod cluster_union_stress_solver;
+#[path = "../../Public/Chaos/Defines.rs"]
+pub mod defines;
+#[path = "../../Public/Chaos/PBDBendingConstraints.rs"]
+pub mod pbd_bending_constraints;
+#[path = "PBDEvolution.rs"]
+pub mod pbd_evolution;
+#[path = "../../Public/Chaos/PBDLongRangeConstraints.rs"]
+pub mod pbd_long_range_constraints;
+pub use cluster_union_stress_solver::{
+    FClusterUnionStressSolver, FConnectionEvalResult, FNodeEvalResult,
+};
+pub use defines::FChaosPhysicsMaterialStrength;
+pub use pbd_bending_constraints::FPBDBendingConstraints;
+pub use pbd_evolution::FPBDEvolution;
+pub use pbd_long_range_constraints::{FPBDLongRangeConstraints, FTether};
 
 use geometry_core::TMeshAABBTree3;
 

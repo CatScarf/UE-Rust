@@ -1,4 +1,131 @@
 use render_core::FShaderParameters;
+use ue_core::box_sphere_bounds::FBoxSphereBounds;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ECullingMode {
+    Disabled,
+    BehindCameraByDistanceAndSolidAngle,
+    DistanceAndSolidAngle,
+    DistanceOrSolidAngle,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FRayTracingCullingParameters {
+    pub mode: ECullingMode,
+    pub radius: f32,
+    pub far_field_radius: f32,
+    pub use_distance_to_box: bool,
+    pub cull_min_draw_distance: bool,
+    pub far_field: bool,
+    pub angle_threshold_ratio_squared: f32,
+    origin: [f64; 3],
+    direction: [f64; 3],
+}
+
+impl FRayTracingCullingParameters {
+    pub const CULLING_RADIUS: f32 = 30000.;
+
+    /// Initialize ray instance tests from the view before applying primitive visibility flags.
+    pub fn new(view: &FSceneView, mode: ECullingMode, angle_degrees: f32) -> Self {
+        let ratio = (angle_degrees.min(89.99) * std::f32::consts::PI / 180.).tan();
+        Self {
+            mode,
+            radius: Self::CULLING_RADIUS,
+            far_field_radius: 1.0e6,
+            use_distance_to_box: true,
+            cull_min_draw_distance: true,
+            far_field: false,
+            angle_threshold_ratio_squared: ratio * ratio,
+            origin: view.origin.map(f64::from),
+            direction: view.forward.map(f64::from),
+        }
+    }
+
+    /// Test behind-camera and minimum-distance eligibility in world precision.
+    fn should_consider_culling(&self, delta: [f64; 3], radius: f64, minimum: f32) -> bool {
+        let [x, y, z] = delta;
+        let [a, b, c] = self.direction;
+        a * x + b * y + c * z < -radius
+            || (self.cull_min_draw_distance && x * x + y * y + z * z < f64::from(minimum * minimum))
+    }
+
+    /// Compute distance to the nearest point on the configured culling shape.
+    fn distance_squared(
+        &self,
+        bounds: &FBoxSphereBounds,
+        center: [f32; 3],
+        length_squared: f32,
+    ) -> f32 {
+        if self.use_distance_to_box {
+            let mut squared = 0.;
+            for (position, extent) in center.into_iter().zip(bounds.box_extent) {
+                let low = position - extent as f32;
+                let high = position + extent as f32;
+                if low > 0. {
+                    squared += low * low;
+                } else if high < 0. {
+                    squared += high * high;
+                }
+            }
+            squared
+        } else {
+            let d = (length_squared.sqrt() - bounds.sphere_radius as f32).max(0.);
+            d * d
+        }
+    }
+
+    /// Preserve the distinct distance-only far field and combined near-field tests.
+    pub fn should_cull_bounds(&self, bounds: &FBoxSphereBounds, minimum: f32, far: bool) -> bool {
+        if self.mode == ECullingMode::Disabled {
+            return false;
+        }
+        let delta = std::array::from_fn(|i| bounds.origin[i] - self.origin[i]);
+        if self.mode == ECullingMode::BehindCameraByDistanceAndSolidAngle
+            && !self.should_consider_culling(delta, bounds.sphere_radius, minimum)
+        {
+            return false;
+        }
+        let center = delta.map(|v| v as f32);
+        let [x, y, z] = center;
+        let length_squared = x * x + y * y + z * z;
+        let squared = self.distance_squared(bounds, center, length_squared);
+        if far {
+            return squared > self.far_field_radius * self.far_field_radius;
+        }
+        let distant = squared > self.radius * self.radius;
+        if self.cull_min_draw_distance && length_squared < minimum * minimum {
+            return true;
+        }
+        let either = self.mode == ECullingMode::DistanceOrSolidAngle;
+        if either && distant {
+            return true;
+        }
+        let radius = bounds.sphere_radius as f32;
+        let small = radius * radius / length_squared < self.angle_threshold_ratio_squared;
+        small && (either || distant)
+    }
+
+    /// Cull complete component ranges without changing the row IDs of retained triangles.
+    pub(super) fn should_cull_batch(&self, batch: ue_engine::mesh::FStaticMeshBatch<'_>) -> bool {
+        let Some((proxy, bounds)) = batch.ray_tracing_bounds() else {
+            return false;
+        };
+        if proxy.ray_tracing_far_field && !self.far_field {
+            return true;
+        }
+        if !proxy.visible_in_ray_tracing
+            || (!proxy.draw_in_game && !proxy.affect_indirect_lighting_while_hidden)
+        {
+            return true;
+        }
+        self.should_cull_bounds(
+            &bounds,
+            proxy.min_draw_distance,
+            proxy.ray_tracing_far_field,
+        )
+    }
+}
+
 use ue_engine::{AActor, FSceneView, directional_light::UDirectionalLightComponent};
 
 /// Keep candidate bits in the same order as the visible instance rows.

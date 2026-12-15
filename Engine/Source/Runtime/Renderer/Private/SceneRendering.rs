@@ -41,6 +41,8 @@ pub mod lumen_scene_lighting;
 pub mod lumen_scene_rendering;
 #[path = "Lumen/LumenScreenProbeGather.rs"]
 mod lumen_screen_probe_gather;
+#[path = "Lumen/LumenSparseSpanArray.rs"]
+pub mod lumen_sparse_span_array;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
 #[path = "RayTracing/RayTracingScene.rs"]
@@ -747,11 +749,16 @@ impl FSceneRenderer {
             && !draws
                 .iter()
                 .any(|(_, _, batch)| batch.is_some_and(|s| s.is_transient()));
+        let ray_culling = ray_tracing_instance_culling::FRayTracingCullingParameters::new(
+            view,
+            ray_tracing_instance_culling::ECullingMode::DistanceOrSolidAngle,
+            1.,
+        );
         for (primitive, (_, _, batch)) in draws.into_iter().enumerate() {
             if let Some(section) = batch
                 && !section.is_empty()
             {
-                if inline {
+                if inline && !ray_culling.should_cull_batch(section) {
                     layout.ray_geometry.push(rhi::FRHIRayTracingGeometry {
                         source: section.geometry(),
                         primitive: primitive as u32,

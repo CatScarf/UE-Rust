@@ -4,6 +4,8 @@ use std::array::from_fn;
 pub struct FCardPageRenderData {
     pub card_index: usize,
     pub page_index: u32,
+    pub resample_last_lighting: bool,
+    pub retain_in_place: bool,
     pub card_uv_rect: [f32; 4],
     pub capture_rect: [[u32; 2]; 2],
     pub physical_rect: [[u32; 2]; 2],
@@ -37,6 +39,7 @@ impl FCardPageRenderData {
         card_uv_rect: [f32; 4],
         capture_rect: [[u32; 2]; 2],
         physical_rect: [[u32; 2]; 2],
+        resample_last_lighting: bool,
     ) -> Self {
         let [x, y, z] = card.world_axes;
         let view_origin =
@@ -46,6 +49,8 @@ impl FCardPageRenderData {
         Self {
             card_index,
             page_index,
+            resample_last_lighting,
+            retain_in_place: false,
             card_uv_rect,
             capture_rect,
             physical_rect,
@@ -128,6 +133,9 @@ impl FCardPageRenderData {
         rhi::FRHICardPage {
             card_index: self.card_index,
             page_index: self.page_index,
+            resample_last_lighting: self.resample_last_lighting,
+            card_uv_rect: self.card_uv_rect,
+            retain_in_place: self.retain_in_place,
             rect: self.capture_rect,
             destination: self.physical_rect,
             transform: self.translated_world_to_clip(pass.geometry_origin),

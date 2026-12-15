@@ -12,6 +12,7 @@ pub use procedural_mesh_component::{
 };
 
 pub struct FLevelMeshComponent {
+    pub primitive: crate::primitive_component::UPrimitiveComponent,
     pub procedural: Option<UProceduralMeshComponent>,
     pub(crate) hulls: std::sync::Arc<Vec<crate::convex::FKConvexElem>>,
     pub name: String,
@@ -120,6 +121,10 @@ impl FLevelMeshComponent {
         }
         Ok(Some(Self {
             name: item.name.clone(),
+            primitive: crate::primitive_component::UPrimitiveComponent::from_fields(
+                package, &fields,
+            )
+            .map_err(|e| format!("Read attached mesh lighting on {}: {e}", item.name))?,
             hulls: if procedural.is_some() {
                 std::sync::Arc::new(
                     crate::body::UBodySetup::procedural(bytes, package, index, &fields)

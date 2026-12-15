@@ -4,6 +4,7 @@ use ue_core::archive::FArchive;
 
 #[derive(Clone)]
 pub struct UStaticMeshComponent {
+    pub primitive: crate::primitive_component::UPrimitiveComponent,
     pub root: crate::scene_component::USceneComponent,
     pub mesh: String,
     pub(crate) export: i32,
@@ -96,6 +97,8 @@ impl UStaticMeshComponent {
         let overrides = Self::overrides(bytes, package, props)
             .map_err(|e| format!("Read {root} overrides: {e}"))?;
         Ok(Some(Self {
+            primitive: crate::primitive_component::UPrimitiveComponent::from_fields(package, props)
+                .map_err(|e| format!("Read root mesh lighting on {root}: {e}"))?,
             root: crate::scene_component::USceneComponent::static_mesh_root(
                 root.to_owned(),
                 package,

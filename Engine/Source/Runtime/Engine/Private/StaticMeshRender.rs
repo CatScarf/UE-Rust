@@ -76,6 +76,22 @@ impl<'a> FStaticMeshBatch<'a> {
             .is_some_and(|r| r.start <= first && r.end > last)
     }
 
+    /// Resolve component bounds only for an intact source interval.
+    pub fn ray_tracing_bounds(
+        self,
+    ) -> Option<(
+        crate::primitive_scene_proxy::FPrimitiveSceneProxy,
+        ue_core::box_sphere_bounds::FBoxSphereBounds,
+    )> {
+        if self.mesh.is_displaced() || self.is_transient() {
+            return None;
+        }
+        let mut triangles = self.triangles();
+        let first = triangles.next()?;
+        let last = triangles.next_back().unwrap_or(first);
+        self.mesh.component_trace_bounds(first, last)
+    }
+
     /// Separate changing labels from stationary surfaces sharing an actor.
     pub fn is_transient(self) -> bool {
         if self.mesh.motion.is_some() {

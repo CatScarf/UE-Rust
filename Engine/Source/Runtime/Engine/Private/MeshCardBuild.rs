@@ -1,4 +1,5 @@
 use crate::mesh::{FMeshDescription, FStaticMeshInstance, Triangle};
+use crate::primitive_scene_proxy::FPrimitiveSceneProxy;
 use mesh_utilities::FClusteringParams;
 use render_assets::mesh_card_representation::FCardRepresentationData;
 use std::collections::BTreeMap;
@@ -18,11 +19,14 @@ struct FGenerateCardMeshContext {
 }
 
 pub(crate) struct FAsyncCardRepresentationTask {
+    bounds: ue_core::box_sphere_bounds::FBoxSphereBounds,
     source: Mutex<Option<FGenerateCardMeshContext>>,
     data: OnceLock<Result<FCardRepresentationData, String>>,
 }
 
 pub(crate) struct FMeshCardBuild {
+    proxy: FPrimitiveSceneProxy,
+    opaque_or_masked: bool,
     task: Arc<FAsyncCardRepresentationTask>,
     pub range: std::ops::Range<usize>,
     pub local: FTransform,
@@ -31,6 +35,7 @@ pub(crate) struct FMeshCardBuild {
 
 /// Preserve asset coordinates and instance ordering across merged draw sections.
 pub(crate) struct FCardSource {
+    proxy: FPrimitiveSceneProxy,
     pub path: String,
     pub range: std::ops::Range<usize>,
     pub poses: Vec<FTransform>,
@@ -38,8 +43,14 @@ pub(crate) struct FCardSource {
 
 impl FCardSource {
     /// Collect the nondegenerate transforms actually submitted by the component.
-    pub fn new(path: &str, range: std::ops::Range<usize>, poses: &[FTransform]) -> Self {
+    pub fn new(
+        component: crate::primitive_component::UPrimitiveComponent,
+        path: &str,
+        range: std::ops::Range<usize>,
+        poses: &[FTransform],
+    ) -> Self {
         Self {
+            proxy: component.into(),
             path: path.to_owned(),
             range,
             poses: poses
@@ -79,6 +90,34 @@ impl FCardRepresentationAsyncQueue {
         flags
     }
 
+    /// Test only material sections intersecting this source instance.
+    fn is_opaque_or_masked(instance: &FStaticMeshInstance, range: &std::ops::Range<usize>) -> bool {
+        use crate::material_compiler::EBlendMode;
+        if instance.sections().is_empty() {
+            let blend = instance
+                .resource()
+                .and_then(|s| s.program.as_ref())
+                .map(|p| p.blend)
+                .unwrap_or_default();
+            return matches!(blend, EBlendMode::Opaque | EBlendMode::Masked { .. });
+        }
+        instance.sections().iter().any(|section| {
+            let indices = section.triangles();
+            let first = indices.partition_point(|i| *i < range.start);
+            if indices.get(first).is_none_or(|&i| i >= range.end) {
+                return false;
+            }
+            let blend = section
+                .surface
+                .as_ref()
+                .and_then(|s| s.as_ref().ok())
+                .and_then(|material| material.program.as_ref())
+                .map(|program| program.blend)
+                .unwrap_or_default();
+            matches!(blend, EBlendMode::Opaque | EBlendMode::Masked { .. })
+        })
+    }
+
     /// Share the immutable source by path, build settings and effective material sidedness.
     fn task(
         &mut self,
@@ -103,12 +142,15 @@ impl FCardRepresentationAsyncQueue {
             .pending
             .entry(key.finalize().into())
             .or_insert_with(|| {
+                let bounds =
+                    ue_core::box_sphere_bounds::FBoxSphereBounds::from_points(&mesh.positions);
                 let faces = mesh
                     .triangles
                     .iter()
                     .map(|face| face.map(|i| mesh.positions[i]))
                     .collect();
                 Arc::new(FAsyncCardRepresentationTask {
+                    bounds,
                     source: Mutex::new(Some(FGenerateCardMeshContext {
                         faces,
                         flags,
@@ -159,7 +201,10 @@ impl FCardRepresentationAsyncQueue {
                 settings.generate_distance_field_as_if_two_sided,
             );
             let task = self.task(&source.path, mesh, budget, flags);
+            let opaque_or_masked = Self::is_opaque_or_masked(instance, &range);
             instance.card_build.push(FMeshCardBuild {
+                proxy: source.proxy,
+                opaque_or_masked,
                 task,
                 range,
                 local: pose,
@@ -201,14 +246,18 @@ impl FAsyncCardRepresentationTask {
 
 impl FStaticMeshInstance {
     /// Dispatch distinct source builds concurrently without reordering draw or card indices.
-    pub fn prepare_mesh_cards<'a>(meshes: impl Iterator<Item = &'a Self>) -> Result<(), String> {
+    pub fn prepare_mesh_cards<'a>(
+        instances: impl Iterator<Item = (&'a Self, usize)>,
+    ) -> Result<(), String> {
         let mut seen = std::collections::BTreeSet::new();
         let mut pending = Vec::new();
-        for mesh in meshes {
-            for build in &mesh.card_build {
-                if build.task.data.get().is_none() && seen.insert(Arc::as_ptr(&build.task)) {
-                    pending.push((build.task.as_ref(), mesh.package.as_str()));
-                }
+        for (mesh, index) in instances {
+            let build = mesh
+                .card_build
+                .get(index)
+                .ok_or_else(|| format!("Missing card build {index} for {}", mesh.package))?;
+            if build.task.data.get().is_none() && seen.insert(Arc::as_ptr(&build.task)) {
+                pending.push((build.task.as_ref(), mesh.package.as_str()));
             }
         }
         if pending.len() < 2 {
@@ -256,21 +305,65 @@ impl FStaticMeshInstance {
             .map(|_| index)
     }
 
-    /// Enumerate local derived records in the same order used by raster draws and ray hits.
+    /// Require both triangle endpoints to belong to the same undeformed source.
+    pub(super) fn component_trace_bounds(
+        &self,
+        first: usize,
+        last: usize,
+    ) -> Option<(
+        FPrimitiveSceneProxy,
+        ue_core::box_sphere_bounds::FBoxSphereBounds,
+    )> {
+        let index = self.card_instance(first)?;
+        let source = self.card_build.get(index)?;
+        if !source.range.contains(&last) {
+            return None;
+        }
+        let bounds = source
+            .task
+            .bounds
+            .transform_by(source.transform)
+            .scaled(source.proxy.bounds_scale);
+        Some((source.proxy, bounds))
+    }
+
+    /// Visit component-specific tracing flags in the same order as the card build ranges.
+    pub fn mesh_card_proxies(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (FPrimitiveSceneProxy, bool)> + '_ {
+        self.card_build
+            .iter()
+            .map(|build| (build.proxy, build.opaque_or_masked))
+    }
+
+    /// Expose source bounds without forcing distance field or card generation.
+    pub fn mesh_card_bounds(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (ue_core::box_sphere_bounds::FBoxSphereBounds, FTransform)> + '_
+    {
+        self.card_build
+            .iter()
+            .map(|build| (build.task.bounds, build.transform))
+    }
+
+    /// Resolve the local record selected by the Lumen scene update.
     pub fn mesh_cards(
         &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&FCardRepresentationData, FTransform), String>> {
-        self.card_build.iter().map(|build| {
-            build
-                .task
-                .resolve()
-                .map(|asset| (asset, build.transform))
-                .map_err(|e| {
-                    format!(
-                        "Resolve cards for {} at {:?}: {e}",
-                        self.package, build.range
-                    )
-                })
-        })
+        index: usize,
+    ) -> Result<(&FCardRepresentationData, FTransform), String> {
+        let build = self
+            .card_build
+            .get(index)
+            .ok_or_else(|| format!("Unknown card source {index} for {}", self.package))?;
+        build
+            .task
+            .resolve()
+            .map(|asset| (asset, build.transform))
+            .map_err(|e| {
+                format!(
+                    "Resolve cards for {} at {:?}: {e}",
+                    self.package, build.range
+                )
+            })
     }
 }

@@ -44,6 +44,53 @@ pub struct FSurfaceCacheRequest {
     pub distance_bin: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FMeshCardsAdd {
+    pub primitive_group_index: usize,
+    pub draw: usize,
+    pub instance: usize,
+    distance_squared: f32,
+}
+
+#[derive(Default)]
+pub(super) struct FLumenSurfaceCacheCullPrimitivesTask {
+    pending: Vec<FMeshCardsAdd>,
+}
+
+impl FLumenSurfaceCacheCullPrimitivesTask {
+    /// Queue a valid near-field primitive without changing the instance remap.
+    pub fn add(&mut self, group: usize, draw: usize, instance: usize, distance_squared: f32) {
+        self.pending.push(FMeshCardsAdd {
+            primitive_group_index: group,
+            draw,
+            instance,
+            distance_squared,
+        });
+    }
+
+    /// Report admission attempts before resolving the selected mesh assets.
+    pub fn has_requests(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Keep the nearest additions when more than one frame of primitives is waiting.
+    pub fn select(&mut self) -> Vec<FMeshCardsAdd> {
+        let mut pending = std::mem::take(&mut self.pending);
+        let limit = 2 * FLumenCardRenderer::CAPTURES;
+        if pending.len() > limit {
+            let compare = |a: &FMeshCardsAdd, b: &FMeshCardsAdd| {
+                a.distance_squared
+                    .total_cmp(&b.distance_squared)
+                    .then(a.primitive_group_index.cmp(&b.primitive_group_index))
+            };
+            pending.select_nth_unstable_by(limit, compare);
+            pending.truncate(limit);
+            pending.sort_unstable_by(compare);
+        }
+        pending
+    }
+}
+
 pub struct FLumenSurfaceCacheUpdateMeshCardsTask {
     pub max_distance: f32,
     pub min_resolution: u32,
@@ -76,6 +123,33 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
         }
     }
 
+    /// Cull the primitive before asking the mesh card builder to resolve its faces.
+    pub fn primitive_distance_squared(
+        &self,
+        group: &crate::lumen_scene::FLumenPrimitiveGroupCullingInfo,
+        origins: &[[f64; 3]],
+        visible: bool,
+    ) -> Option<f32> {
+        let distance_squared = group.distance_squared(origins);
+        if distance_squared > self.max_distance * self.max_distance {
+            return None;
+        }
+        let guard = if visible {
+            self.clip_spheres.as_ref().map_or(0., |clip| clip.guard)
+        } else {
+            0.
+        };
+        let size = (self.texel_density_scale * group.max_extent())
+            / (distance_squared.sqrt() - guard).max(1.)
+            + 0.01;
+        let minimum = if group.emissive_light_source {
+            1.
+        } else {
+            self.min_resolution as f32
+        };
+        (size >= minimum).then_some(distance_squared)
+    }
+
     /// Measure distance to the scaled box instead of the mesh pivot.
     fn viewer_distance(card: &FLumenCard, origins: &[[f32; 3]]) -> f32 {
         let mut nearest = f32::MAX;
@@ -94,6 +168,20 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
 
     /// Compute a locked mip request for continuous or clip-sphere density.
     pub fn request(
+        &self,
+        card: &FLumenCard,
+        index: usize,
+        local_origins: &[[f32; 3]],
+        scale: f32,
+        emissive: bool,
+        current: Option<u32>,
+    ) -> Option<FSurfaceCacheRequest> {
+        self.desired_request(card, index, local_origins, scale, emissive, current)
+            .filter(|request| Some(request.res_level) != current)
+    }
+
+    /// Retain the desired level even if a visible card needs no new mapping.
+    fn desired_request(
         &self,
         card: &FLumenCard,
         index: usize,
@@ -121,9 +209,7 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
             return None;
         }
         let res_level = snapped.max(1 << MIN_RES_LEVEL).ilog2();
-        if current == Some(res_level) {
-            return None;
-        }
+
         let priority = if let Some(old) = current {
             let delta = old.abs_diff(res_level) as f32;
             distance + (1. - ((delta + 1.) / 3.).clamp(0., 1.)) * 2500.
@@ -177,7 +263,9 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
             local.clear();
             local.extend(origins.iter().map(|&point| mesh.local_position(point)));
             for card in &mesh.cards {
-                if let Some(request) = self.request(card, index, &local, 1., false, None) {
+                if let Some(request) =
+                    self.request(card, index, &local, 1., mesh.emissive_light_source, None)
+                {
                     requests.push(request);
                 }
                 index += 1;
@@ -194,8 +282,9 @@ pub struct FLumenCardRenderer {
     pub(super) frame: u32,
     pending: Vec<FSurfaceCacheRequest>,
     last_capture: ue_core::binary_heap::FBinaryHeap<u32>,
-    page_owners: Vec<(usize, usize)>,
-    pub(super) allocation_order: Vec<usize>,
+    pub(super) page_owners: crate::lumen_sparse_span_array::TSparseSpanArray<(usize, usize)>,
+    pub(super) dirty_pages: Vec<usize>,
+    desired_on_alloc: Vec<Option<u32>>,
     pub pages: Vec<FCardPageRenderData>,
     pub capture_texels: u64,
     pub locked_mips: Vec<Option<FLumenSurfaceMipMap>>,
@@ -208,18 +297,121 @@ impl FLumenCardRenderer {
     const CAPTURES: usize = 300;
     /// Count virtual pages independently of the transient list of scheduled captures.
     pub fn resident_pages(&self) -> usize {
-        self.page_owners.len()
+        self.page_owners.allocated_count()
+    }
+
+    /// Retain interior holes in all shader-visible buffer lengths.
+    pub fn page_table_size(&self) -> usize {
+        self.page_owners.num()
+    }
+
+    /// Retire the physical allocations, heap indices and contiguous virtual addresses together.
+    fn free_virtual_surface(&mut self, index: usize) -> Result<(), String> {
+        let Some(mip) = self.locked_mips[index].as_mut() else {
+            return Ok(());
+        };
+        let span = mip.span();
+        for (local, id) in span.clone().enumerate() {
+            if self.page_owners.get(id) != Some(&(index, local)) {
+                return Err(format!("Card {index} lost ownership of page {id}"));
+            }
+            self.last_capture
+                .remove(id)
+                .ok_or_else(|| format!("Page {id} has no capture timestamp"))?;
+            mip.unmap_page(local, &mut self.atlas)
+                .map_err(|e| format!("Unmap surface {index}, page {id}: {e}"))?;
+        }
+        self.dirty_pages.extend(span.clone());
+        self.page_owners
+            .remove_span(span)
+            .map_err(|e| format!("Retire virtual card {index}: {e}"))?;
+        self.desired_on_alloc[index] = None;
+        self.locked_mips[index] = None;
+        Ok(())
+    }
+
+    /// Reevaluate page visibility in mesh space and defer replacement until space is available.
+    fn update_surface_cache_mesh_cards(
+        &mut self,
+        meshes: &[FLumenMeshCards],
+        origins: &[[f64; 3]],
+        task: &FLumenSurfaceCacheUpdateMeshCardsTask,
+    ) -> Result<(), String> {
+        let count: usize = meshes.iter().map(|mesh| mesh.cards.len()).sum();
+        if count < self.locked_mips.len() {
+            return Err("Card topology contracted during view update".into());
+        }
+        self.locked_mips.resize_with(count, || None);
+        self.desired_on_alloc.resize(count, None);
+        self.pending.clear();
+        let mut local = Vec::with_capacity(origins.len());
+        let mut index = 0;
+        for mesh in meshes {
+            local.clear();
+            if mesh.active {
+                local.extend(origins.iter().map(|&p| mesh.local_position(p)));
+            }
+            for card in &mesh.cards {
+                let current = self.desired_on_alloc[index];
+                match task.desired_request(
+                    card,
+                    index,
+                    &local,
+                    1.,
+                    mesh.emissive_light_source,
+                    current,
+                ) {
+                    Some(request) if current != Some(request.res_level) => {
+                        self.pending.push(request)
+                    }
+                    None if current.is_some() => self
+                        .free_virtual_surface(index)
+                        .map_err(|e| format!("Hide surface card {index}: {e}"))?,
+                    _ => {}
+                }
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Consolidate retired ranges once before processing primitive updates.
+    fn begin_update(&mut self) {
+        self.page_owners.consolidate();
+        self.dirty_pages.clear();
+        self.frame = self.frame.wrapping_add(1).max(1);
+        self.pages.clear();
+        self.capture_texels = 0;
+    }
+
+    /// Keep unaffected pages and histories alive when the camera moves.
+    pub fn advance_view(
+        &mut self,
+        meshes: &[FLumenMeshCards],
+        origins: &[[f64; 3]],
+        task: &FLumenSurfaceCacheUpdateMeshCardsTask,
+    ) -> Result<(), String> {
+        self.begin_update();
+        self.update_surface_cache_mesh_cards(meshes, origins, task)
+            .map_err(|e| format!("Update locked mip visibility: {e}"))?;
+        self.capture_pending(meshes)
+            .map_err(|e| format!("Capture moved view: {e}"))
+    }
+
+    /// Continue a fixed view using its existing request list.
+    pub fn advance(&mut self, meshes: &[FLumenMeshCards]) -> Result<(), String> {
+        self.begin_update();
+        self.capture_pending(meshes)
+            .map_err(|e| format!("Capture stationary view: {e}"))
     }
 
     /// Schedule pending locked pages before assigning spare capacity to recaptures.
-    pub fn advance(&mut self, meshes: &[FLumenMeshCards]) -> Result<(), String> {
+    fn capture_pending(&mut self, meshes: &[FLumenMeshCards]) -> Result<(), String> {
         let cards: Vec<_> = meshes.iter().flat_map(|mesh| &mesh.cards).collect();
         if cards.len() != self.locked_mips.len() {
             return Err("Surface cache topology changed during capture".into());
         }
-        self.frame = self.frame.wrapping_add(1).max(1);
-        self.pages.clear();
-        self.capture_texels = 0;
+
         let size = self.capture_size.map(|v| v / PHYSICAL_PAGE_SIZE);
         let mut temporary = FLumenSurfaceCacheAllocator::new(size)
             .map_err(|e| format!("Reset temporary capture pages: {e}"))?;
@@ -245,7 +437,7 @@ impl FLumenCardRenderer {
             }
         }
         self.pending
-            .retain(|request| self.locked_mips[request.card_index].is_none());
+            .retain(|request| self.desired_on_alloc[request.card_index] != Some(request.res_level));
         Ok(())
     }
 
@@ -268,7 +460,10 @@ impl FLumenCardRenderer {
             if self.frame.wrapping_sub(frame) == 0 {
                 break;
             }
-            let (card_index, local) = self.page_owners[index];
+            let &(card_index, local) = self
+                .page_owners
+                .get(index)
+                .ok_or_else(|| format!("No owner for refresh page {index}"))?;
             let mip = self.locked_mips[card_index]
                 .as_ref()
                 .ok_or_else(|| format!("Missing mip for page {index}"))?;
@@ -285,14 +480,17 @@ impl FLumenCardRenderer {
                 .ok_or("Failed to reserve card refresh rectangle")?;
             texels -= cost;
             self.capture_texels += u64::from(cost);
-            self.pages.push(FCardPageRenderData::new(
+            let mut page = FCardPageRenderData::new(
                 cards[card_index],
                 card_index,
                 index as u32,
                 entry.card_uv_rect,
                 capture,
                 rect,
-            ));
+                true,
+            );
+            page.retain_in_place = true;
+            self.pages.push(page);
             self.last_capture
                 .update(self.frame, index)
                 .map_err(|e| format!("Touch surface page {index}: {e}"))?;
@@ -341,8 +539,9 @@ impl FLumenCardRenderer {
             frame: 1,
             pending,
             last_capture: Default::default(),
-            page_owners: Vec::new(),
-            allocation_order: Vec::new(),
+            page_owners: Default::default(),
+            dirty_pages: Vec::new(),
+            desired_on_alloc: vec![None; cards.len()],
             pages: Vec::new(),
             capture_texels: 0,
             locked_mips: (0..cards.len()).map(|_| None).collect(),
@@ -364,10 +563,10 @@ impl FLumenCardRenderer {
         temporary: &mut FLumenSurfaceCacheAllocator,
     ) -> Result<(), String> {
         let card_index = request.card_index;
-        let first = self.resident_pages() as u32;
+
         let mut level = request.res_level;
         let mut mip = loop {
-            let candidate = FLumenSurfaceMipMap::new(card, level, first)
+            let candidate = FLumenSurfaceMipMap::new(card, level, 0)
                 .map_err(|e| format!("Card {card_index} level {level}: {e}"))?;
             if self.atlas.is_space_available(&candidate, false) {
                 break candidate;
@@ -380,6 +579,17 @@ impl FLumenCardRenderer {
         if !temporary.is_space_available(&mip, false) {
             return Ok(());
         }
+        let resample_last_lighting = self.locked_mips[card_index].is_some();
+        self.free_virtual_surface(card_index)
+            .map_err(|e| format!("Replace mip of card {card_index}: {e}"))?;
+        let span = self
+            .page_owners
+            .add_span(mip.entries().len(), |i| (card_index, i))
+            .map_err(|e| format!("Allocate page table for card {card_index}: {e}"))?;
+        let first = span.start as u32;
+        self.dirty_pages.extend(span.clone());
+        mip.assign_span(span)
+            .map_err(|e| format!("Attach card {card_index} to page table: {e}"))?;
         for i in 0..mip.entries().len() {
             mip.map_page(i, &mut self.atlas)
                 .map_err(|e| format!("Map card {card_index}: {e}"))?;
@@ -393,11 +603,11 @@ impl FLumenCardRenderer {
             let [width, height]: [u32; 2] =
                 from_fn(|axis| capture_rect[1][axis] - capture_rect[0][axis]);
             self.capture_texels += u64::from(width) * u64::from(height);
-            let page_index = self.page_owners.len();
+            let page_index = first as usize + i;
             self.last_capture
                 .add(self.frame, page_index)
                 .map_err(|e| format!("Track page {page_index}: {e}"))?;
-            self.page_owners.push((card_index, i));
+
             self.pages.push(FCardPageRenderData::new(
                 card,
                 card_index,
@@ -405,9 +615,10 @@ impl FLumenCardRenderer {
                 entry.card_uv_rect,
                 capture_rect,
                 physical_rect,
+                resample_last_lighting,
             ));
         }
-        self.allocation_order.push(card_index);
+        self.desired_on_alloc[card_index] = Some(request.res_level);
         self.locked_mips[card_index] = Some(mip);
         Ok(())
     }

@@ -252,47 +252,55 @@ impl FLumenSceneLighting {
         views: &[FLumenViewOrigin],
     ) -> Result<(), String> {
         let cards: Vec<_> = meshes.iter().flat_map(|mesh| &mesh.cards).collect();
-        let count = renderer.resident_pages();
+        let count = renderer.page_table_size();
         self.history.resize(count, FCardPageUpdateData::default());
         self.tile_counts.clear();
         self.tile_widths.clear();
         self.packed.clear();
         self.packed
             .resize(count.div_ceil(GROUP_SIZE) * (GROUP_SIZE / 4), u32::MAX);
-        for &index in &renderer.allocation_order {
+        for &id in &renderer.dirty_pages {
+            if let Some(history) = self.history.get_mut(id) {
+                *history = FCardPageUpdateData::default();
+            }
+        }
+        for (id, slot) in renderer.page_owners.slots().iter().enumerate() {
+            let Some(&(index, local)) = slot.as_ref() else {
+                self.tile_counts.push(0);
+                self.tile_widths.push(0);
+                continue;
+            };
             let card = cards
                 .get(index)
                 .ok_or_else(|| format!("Missing lighting card {index}"))?;
-            let mip = renderer
+            let page = renderer
                 .locked_mips
                 .get(index)
                 .and_then(Option::as_ref)
-                .ok_or_else(|| format!("Missing locked mip for card {index}"))?;
-            for page in mip.entries() {
-                let id = self.tile_counts.len();
-                let history = self
-                    .history
-                    .get(id)
-                    .ok_or_else(|| format!("Unregistered lighting page {id}"))?;
-                let [lo, hi] = page
-                    .physical_rect()
-                    .ok_or_else(|| format!("Missing physical page {id}"))?;
-                let tiles = (hi[0] - lo[0]) * (hi[1] - lo[1]) / (CARD_TILE_SIZE * CARD_TILE_SIZE);
-                self.tile_counts.push(tiles);
-                self.tile_widths.push((hi[0] - lo[0]) / CARD_TILE_SIZE);
-                if tiles == 0 {
-                    continue;
-                }
-                let speed = FCardPageBounds::new(card, page).update_speed(card, views);
-                let priorities = history.priorities(renderer.frame, speed);
-                for (context, bucket) in self.contexts.iter_mut().zip(priorities) {
-                    context.histogram[bucket] += tiles;
-                }
-                let value = (priorities[0] | (priorities[1] << 4)) as u32;
-                let shift = 8 * (id % 4);
-                let word = &mut self.packed[id / 4];
-                *word = (*word & !(255 << shift)) | (value << shift);
+                .and_then(|mip| mip.entries().get(local))
+                .ok_or_else(|| format!("Missing locked card {index} page {local}"))?;
+            let history = self
+                .history
+                .get(id)
+                .ok_or_else(|| format!("Unregistered lighting page {id}"))?;
+            let [lo, hi] = page
+                .physical_rect()
+                .ok_or_else(|| format!("Missing physical page {id}"))?;
+            let tiles = (hi[0] - lo[0]) * (hi[1] - lo[1]) / (CARD_TILE_SIZE * CARD_TILE_SIZE);
+            self.tile_counts.push(tiles);
+            self.tile_widths.push((hi[0] - lo[0]) / CARD_TILE_SIZE);
+            if tiles == 0 {
+                continue;
             }
+            let speed = FCardPageBounds::new(card, page).update_speed(card, views);
+            let priorities = history.priorities(renderer.frame, speed);
+            for (context, bucket) in self.contexts.iter_mut().zip(priorities) {
+                context.histogram[bucket] += tiles;
+            }
+            let value = (priorities[0] | (priorities[1] << 4)) as u32;
+            let shift = 8 * (id % 4);
+            let word = &mut self.packed[id / 4];
+            *word = (*word & !(255 << shift)) | (value << shift);
         }
         if self.tile_counts.len() != count {
             return Err(format!(

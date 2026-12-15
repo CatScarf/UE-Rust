@@ -121,12 +121,18 @@ mod mesh_card_build;
 pub mod partition;
 #[path = "../../Private/PostProcessVolume.rs"]
 pub mod post_process_volume;
+#[path = "../../Private/Components/PrimitiveComponent.rs"]
+pub mod primitive_component;
+#[path = "../../Private/PrimitiveSceneProxy.rs"]
+pub mod primitive_scene_proxy;
 #[path = "../../Private/Scene.rs"]
 mod scene;
 #[path = "../Components/SceneComponent.rs"]
 pub mod scene_component;
 #[path = "../../Public/ShowFlags.rs"]
 mod show_flags;
+#[path = "../../Public/SpanAllocator.rs"]
+pub mod span_allocator;
 #[path = "../../Private/Components/SplineComponent.rs"]
 pub mod spline_component;
 #[path = "../../Private/Components/SplineMeshComponent.rs"]

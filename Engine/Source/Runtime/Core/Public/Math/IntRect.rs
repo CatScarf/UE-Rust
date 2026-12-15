@@ -6,6 +6,8 @@ pub mod base64;
 pub mod basic_math;
 #[path = "../Containers/BinaryHeap.rs"]
 pub mod binary_heap;
+#[path = "BoxSphereBounds.rs"]
+pub mod box_sphere_bounds;
 #[path = "../../Private/Math/Color.rs"]
 pub mod color;
 #[path = "../../Private/Serialization/CompactBinary.rs"]

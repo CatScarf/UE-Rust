@@ -66,9 +66,14 @@ pub fn run() -> Result<(), String> {
     let Some(engine_dir) = std::env::var_os("UE_ENGINE_DIR") else {
         return Ok(());
     };
-    let golden_root = Path::new(&engine_dir)
-        .join("Engine")
-        .join("Source")
+    let engine = Path::new(&engine_dir);
+    let source = engine.join("Source");
+    let golden_root = if source.is_dir() {
+        source
+    } else {
+        engine.join("Engine").join("Source")
+    };
+    let golden_root = golden_root
         .join("Runtime")
         .join("VectorVM")
         .join("Private")

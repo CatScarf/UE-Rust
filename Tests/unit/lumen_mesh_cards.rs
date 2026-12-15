@@ -23,6 +23,24 @@ pub fn run() -> Result<(), String> {
     let mut transform = FTransform::identity();
     transform.scale = [-2., 1., 1.];
     transform.translation = [123456789.25, 0., 0.];
+    let group = renderer::lumen_scene::FLumenPrimitiveGroupCullingInfo::from_instance(
+        ue_core::box_sphere_bounds::FBoxSphereBounds::from_points(&[a, b, c, d]),
+        1.,
+        transform,
+        false,
+    )
+    .ok_or("Mirrored source was culled")?;
+    let task = renderer::lumen_scene_rendering::FLumenSurfaceCacheUpdateMeshCardsTask::new(
+        30000., 1., 1., false,
+    );
+    assert_eq!(
+        task.primitive_distance_squared(&group, &[transform.translation], false),
+        Some(0.)
+    );
+    assert!(
+        task.primitive_distance_squared(&group, &[[0.; 3]], false)
+            .is_none()
+    );
     let mesh = FLumenMeshCards::initialize(&representation.mesh_cards_build_data, transform, false)
         .ok_or("Plane cards rejected")?;
     if mesh.cards.len() != 2
@@ -73,6 +91,7 @@ pub fn run() -> Result<(), String> {
         }
     }
     let view = ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 64, 64), 0., 0., 1.);
+    check_trace_visibility(&view);
     for (spacing, expected) in [(4, 8), (2, 2)] {
         let params = rhi::FRHIRadiosityParameters {
             probe_spacing: spacing,
@@ -122,6 +141,19 @@ pub fn run() -> Result<(), String> {
     if plan.pages.len() != 2 || plan.resident_pages() != 2 || plan.atlas.free_pages() != 1023 {
         return Err("Refresh replaced the resident plane pages".into());
     }
+    let plane = std::slice::from_ref(&mesh);
+    plan.advance_view(plane, &[[0.; 3]], &task)
+        .map_err(|e| format!("Leave card range: {e}"))?;
+    if plan.resident_pages() != 0 || plan.atlas.free_pages() != 1024 || !plan.pages.is_empty() {
+        return Err("Culled plane retained physical pages".into());
+    }
+    plan.advance_view(plane, &[transform.translation], &task)
+        .map_err(|e| format!("Return to plane: {e}"))?;
+    if plan.resident_pages() != 2 || plan.page_table_size() != 2 || plan.atlas.free_pages() != 1023
+    {
+        return Err("Failed to recycle the plane address range".into());
+    }
+    check_sparse_pages().map_err(|e| format!("Check sparse card page table: {e}"))?;
     let mut atlas =
         FLumenSurfaceCacheAllocator::new([2, 1]).map_err(|e| format!("Test atlas: {e}"))?;
     let mut low =
@@ -148,5 +180,94 @@ pub fn run() -> Result<(), String> {
     if atlas.free_pages() != 2 {
         return Err("Lumen atlas page leak".into());
     }
+    Ok(())
+}
+
+/// Check visibility, emissive group admission and distance versus angular culling.
+fn check_trace_visibility(view: &ue_engine::FSceneView) {
+    use renderer::ray_tracing_instance_culling::{ECullingMode, FRayTracingCullingParameters};
+    use ue_engine::primitive_component::UPrimitiveComponent;
+    use ue_engine::primitive_scene_proxy::{FLumenPrimitiveTracing, FPrimitiveSceneProxy};
+    let component = UPrimitiveComponent {
+        hidden_in_game: true,
+        emissive_light_source: true,
+        affect_indirect_lighting_while_hidden: true,
+        ..Default::default()
+    };
+    let tracing = FLumenPrimitiveTracing {
+        hardware_ray_tracing: true,
+        ray_tracing_allowed: true,
+        has_ray_tracing_representation: true,
+        ..Default::default()
+    };
+    let proxy = FPrimitiveSceneProxy::from(component);
+    assert!(proxy.visible_in_lumen_scene(tracing));
+    assert_eq!(proxy.lighting_channel_mask, 1);
+    let disabled = FPrimitiveSceneProxy::from(UPrimitiveComponent {
+        affect_dynamic_indirect_lighting: false,
+        ..component
+    });
+    assert!(!disabled.visible_in_lumen_scene(tracing));
+    let mut transform = FTransform::identity();
+    transform.translation = view.origin.map(f64::from);
+    transform.translation[0] += 1000.;
+    let bounds = ue_core::box_sphere_bounds::FBoxSphereBounds::from_points(&[[-3.; 3], [3.; 3]]);
+    let group = renderer::lumen_scene::FLumenPrimitiveGroupCullingInfo::from_instance(
+        bounds,
+        1.,
+        transform,
+        proxy.emissive_light_source,
+    );
+    assert!(group.is_some());
+    let world = bounds.transform_by(transform);
+    let mut params =
+        FRayTracingCullingParameters::new(view, ECullingMode::DistanceOrSolidAngle, 1.);
+    assert!(params.should_cull_bounds(&world, 0., false));
+    params.mode = ECullingMode::DistanceAndSolidAngle;
+    assert!(!params.should_cull_bounds(&world, 0., false));
+    assert!(params.should_cull_bounds(&world, 2000., false));
+}
+
+/// Verify deferred hole merging, first fit, stable live indices and tail trimming.
+fn check_sparse_pages() -> Result<(), String> {
+    use renderer::lumen_sparse_span_array::TSparseSpanArray;
+    let mut pages = TSparseSpanArray::default();
+    let left = pages
+        .add_span(3, |i| i)
+        .map_err(|e| format!("Reserve left: {e}"))?;
+    let middle = pages
+        .add_span(2, |i| i + 3)
+        .map_err(|e| format!("Reserve middle: {e}"))?;
+    let right = pages
+        .add_span(3, |i| i + 5)
+        .map_err(|e| format!("Reserve right: {e}"))?;
+    pages
+        .remove_span(middle)
+        .map_err(|e| format!("Free middle: {e}"))?;
+    pages.consolidate();
+    pages
+        .remove_span(left)
+        .map_err(|e| format!("Free left: {e}"))?;
+    let old = pages
+        .add_span(2, |i| 10 + i)
+        .map_err(|e| format!("Reuse old span: {e}"))?;
+    assert_eq!(old, 3..5);
+    assert_eq!(pages.get(7), Some(&7));
+    pages
+        .remove_span(right)
+        .map_err(|e| format!("Free right: {e}"))?;
+    pages.consolidate();
+    assert_eq!((pages.num(), pages.allocated_count()), (5, 2));
+    assert_eq!(pages.get(0), None);
+    let mut spans = ue_engine::span_allocator::FSpanAllocator::new(true);
+    let allocated = spans
+        .allocate(8)
+        .map_err(|e| format!("Reserve range: {e}"))?;
+    spans
+        .free(allocated)
+        .map_err(|e| format!("Free range: {e}"))?;
+    assert_eq!(spans.stats().largest_hole, 8);
+    spans.consolidate();
+    assert_eq!((spans.max_size(), spans.allocated_count()), (8, 0));
     Ok(())
 }

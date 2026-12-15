@@ -1461,11 +1461,13 @@ impl FSurfaceCacheAtlas {
                 list.DrawInstanced(6, bindings.count, 0, 0);
                 target.ptr += self.stride;
             }
-            if clear {
-                for _ in &self.images[4..] {
+            for rects in bindings.lighting_clear.lighting_layers() {
+                if clear {
                     list.ClearRenderTargetView(target, &[0.; 4], None);
-                    target.ptr += self.stride;
+                } else if !rects.is_empty() {
+                    list.ClearRenderTargetView(target, &[0.; 4], Some(rects));
                 }
+                target.ptr += self.stride;
             }
         }
         source.transition(list, false);
@@ -1649,7 +1651,82 @@ impl FSurfaceCacheAtlas {
     }
 }
 
+#[derive(Default)]
+struct FCardLightingClearRects {
+    physical: Vec<RECT>,
+    history: Vec<RECT>,
+    probes: Vec<RECT>,
+    rays: Vec<RECT>,
+}
+
+impl FCardLightingClearRects {
+    /// Translate a physical page into the exact lattice occupied by one radiosity layer.
+    fn project(rect: [[u32; 2]; 2], divisor: u32, multiplier: u32) -> RECT {
+        let scale = |v: u32| (v / divisor * multiplier) as i32;
+        RECT {
+            left: scale(rect[0][0]),
+            top: scale(rect[0][1]),
+            right: scale(rect[1][0]),
+            bottom: scale(rect[1][1]),
+        }
+    }
+
+    /// Prevent recycled atlas storage from contributing unrelated lighting or probe samples.
+    fn new(source: &rhi::FRHICardCapture) -> Result<Self, String> {
+        let mut result = Self::default();
+        if source.reset {
+            return Ok(result);
+        }
+        let params = source.radiosity;
+        let spacing = params.probe_spacing;
+        params
+            .layout(source.atlas_size)
+            .map_err(|e| format!("Invalid lighting clear grid: {e}"))?;
+        for page in &source.pages {
+            if page.retain_in_place {
+                if !page.resample_last_lighting {
+                    return Err(format!(
+                        "Card {} has no previous lighting to retain",
+                        page.card_index
+                    ));
+                }
+                continue;
+            }
+            let rect = page.destination;
+            if rect.as_flattened().iter().any(|n| !n.is_multiple_of(8)) {
+                return Err(format!(
+                    "Misaligned lighting region for card {}: {rect:?}",
+                    page.card_index
+                ));
+            }
+            result.physical.push(Self::project(rect, 1, 1));
+            result.history.push(Self::project(rect, 8, 1));
+            result.probes.push(Self::project(rect, spacing, 1));
+            result
+                .rays
+                .push(Self::project(rect, spacing, params.hemisphere_resolution));
+        }
+        Ok(result)
+    }
+
+    /// Follow the direct, final, indirect, history, trace, filter and SH target ordering.
+    fn lighting_layers(&self) -> [&[RECT]; 9] {
+        [
+            &self.physical,
+            &self.physical,
+            &self.physical,
+            &self.history,
+            &self.rays,
+            &self.rays,
+            &self.probes,
+            &self.probes,
+            &self.probes,
+        ]
+    }
+}
+
 pub(super) struct FCardCopyBindings {
+    lighting_clear: FCardLightingClearRects,
     _rectangles: ID3D12Resource,
     heap: ID3D12DescriptorHeap,
     stride: u64,
@@ -1739,6 +1816,8 @@ impl FCardCopyBindings {
             }
             shadow_depth::FShadowDepthAtlas::install(Some(&atlas.depth), device, slot);
             Ok(Self {
+                lighting_clear: FCardLightingClearRects::new(source)
+                    .map_err(|e| format!("Build page history clears: {e}"))?,
                 _rectangles: rectangles,
                 heap,
                 stride: stride as u64,

@@ -5,6 +5,66 @@ use std::collections::BTreeMap;
 
 type Point = [u32; 2];
 
+/// Keep instance bounds in world space even when a render batch merges several transforms.
+#[derive(Clone, Copy, Debug)]
+pub struct FLumenPrimitiveGroupCullingInfo {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub emissive_light_source: bool,
+}
+
+impl FLumenPrimitiveGroupCullingInfo {
+    /// Test the scaled face area before requesting a card representation.
+    pub fn from_instance(
+        bounds: ue_core::box_sphere_bounds::FBoxSphereBounds,
+        bounds_scale: f32,
+        transform: ue_core::transform::FTransform,
+        emissive_light_source: bool,
+    ) -> Option<Self> {
+        let scaled: [f64; 3] =
+            std::array::from_fn(|i| 2. * bounds.box_extent[i] * transform.scale[i].abs());
+        let [x, y, z] = scaled;
+        let area = (y * z).max(x * z).max(x * y) as f32;
+        if area <= crate::lumen_mesh_cards::min_surface_area(emissive_light_source) {
+            return None;
+        }
+        let [min, max] = bounds
+            .transform_by(transform)
+            .scaled(bounds_scale)
+            .render_bounds();
+        Some(Self {
+            min,
+            max,
+            emissive_light_source,
+        })
+    }
+
+    /// Return the distance to the nearest point on the box over all camera origins.
+    pub fn distance_squared(&self, origins: &[[f64; 3]]) -> f32 {
+        let mut nearest = f32::MAX;
+        for point in origins {
+            let mut d = 0.;
+            for (axis, &position) in point.iter().enumerate() {
+                let gap = (f64::from(self.min[axis]) - position)
+                    .max(position - f64::from(self.max[axis]))
+                    .max(0.);
+                d += gap * gap;
+            }
+            nearest = nearest.min(d as f32);
+        }
+        nearest
+    }
+
+    /// Use the longest world half axis for the primitive-level density bound.
+    pub fn max_extent(&self) -> f32 {
+        self.max
+            .into_iter()
+            .zip(self.min)
+            .map(|(hi, lo)| 0.5 * (hi - lo))
+            .fold(0., f32::max)
+    }
+}
+
 #[derive(Debug)]
 struct FPageBinAllocation {
     coord: Point,
@@ -292,6 +352,24 @@ impl FLumenSurfaceMipMap {
         let [width, height] = self.desc.resolution;
         let mean = 0.5 * (extent[0] / width as f32 + extent[1] / height as f32);
         ([x | (y << 16), self.first_page], mean)
+    }
+
+    /// Bind a new virtual span before attaching physical allocations.
+    pub(super) fn assign_span(&mut self, span: std::ops::Range<usize>) -> Result<(), String> {
+        if self.entries.len() != span.len()
+            || self.entries.iter().any(|page| page.allocation.is_some())
+        {
+            return Err(format!("Cannot relocate mapped surface to {span:?}"));
+        }
+        self.first_page =
+            u32::try_from(span.start).map_err(|e| format!("Page table offset: {e}"))?;
+        Ok(())
+    }
+
+    /// Locate all addresses released together when a card changes resolution.
+    pub(super) fn span(&self) -> std::ops::Range<usize> {
+        let first = self.first_page as usize;
+        first..first + self.entries.len()
     }
 
     /// Inspect table entries in GPU page order.

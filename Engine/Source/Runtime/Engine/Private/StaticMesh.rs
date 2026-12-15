@@ -946,6 +946,7 @@ impl FStaticMeshScene {
                             )
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
                         card_sources.push(FCardSource::new(
+                            component.primitive,
                             &component.mesh,
                             start..merged.mesh.triangles.len(),
                             &[pose],
@@ -1095,6 +1096,7 @@ impl FStaticMeshScene {
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
                         if !deforming {
                             card_sources.push(FCardSource::new(
+                                child.primitive,
                                 &path,
                                 start..merged.mesh.triangles.len(),
                                 poses,
@@ -1292,6 +1294,9 @@ impl FStaticMeshScene {
                         }
                     } else {
                         let source = FCardSource::new(
+                            root.as_ref()
+                                .map(|component| component.primitive)
+                                .unwrap_or_default(),
                             &instance.package,
                             0..mesh.triangles.len(),
                             &[FTransform::identity()],

@@ -1,6 +1,55 @@
 use core_uobject::{package::FPackage, property::FPropertyTag};
 use ue_core::archive::FArchive;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FLightingChannels {
+    pub channel0: bool,
+    pub channel1: bool,
+    pub channel2: bool,
+}
+
+impl Default for FLightingChannels {
+    /// Enable the default stencil channel for primitives and lights.
+    fn default() -> Self {
+        Self {
+            channel0: true,
+            channel1: false,
+            channel2: false,
+        }
+    }
+}
+
+impl FLightingChannels {
+    /// Resolve a nested lighting channel property with per-field inheritance.
+    pub fn apply(&mut self, package: &FPackage, tag: &FPropertyTag<'_>) -> Result<(), String> {
+        let mut reader = FArchive::new(tag.data);
+        let fields = FPropertyTag::fields(
+            &mut reader,
+            &package.names,
+            package.summary.property_version(),
+        )
+        .map_err(|e| format!("Read {} fields: {e}", tag.name))?;
+        for field in fields {
+            let value = match field.name.as_str() {
+                "bChannel0" => &mut self.channel0,
+                "bChannel1" => &mut self.channel1,
+                "bChannel2" => &mut self.channel2,
+                _ => continue,
+            };
+            if field.types.first().map(String::as_str) != Some("BoolProperty") {
+                return Err(format!("Expected boolean lighting channel {}", field.name));
+            }
+            *value = field.flags & 16 != 0;
+        }
+        Ok(())
+    }
+
+    /// Pack the three channel bits in stencil order.
+    pub fn mask(self) -> u8 {
+        u8::from(self.channel0) | (u8::from(self.channel1) << 1) | (u8::from(self.channel2) << 2)
+    }
+}
+
 pub struct FMeshNaniteSettings {
     pub enabled: bool,
     pub normal_precision: i32,

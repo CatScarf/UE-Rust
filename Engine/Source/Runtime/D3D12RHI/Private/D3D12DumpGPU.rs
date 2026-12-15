@@ -25,6 +25,8 @@ struct FFrame {
     card_tables: Option<[[usize; 2]; 5]>,
     lighting: [[usize; 2]; 10],
     card_rects: Vec<u8>,
+    card_resample: Vec<u8>,
+    tile_resample: Vec<u8>,
 }
 
 struct FReadback {
@@ -78,6 +80,8 @@ impl FDump {
             card_tables: None,
             lighting: Default::default(),
             card_rects: Vec::new(),
+            card_resample: Vec::new(),
+            tile_resample: Vec::new(),
             used: 0,
             passes: Vec::new(),
             copies: Vec::new(),
@@ -102,6 +106,17 @@ impl FDump {
         if let Some(frame) = &mut self.0 {
             frame.card_tables = Some(tables);
             frame.lighting = lighting;
+            frame.card_resample = pages
+                .iter()
+                .flat_map(|page| page.resample_data().into_iter().flatten())
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            frame.tile_resample = pages
+                .iter()
+                .enumerate()
+                .flat_map(|(index, page)| page.resample_tiles(index as u32))
+                .flat_map(u32::to_le_bytes)
+                .collect();
             frame.card_rects = pages
                 .iter()
                 .flat_map(|page| page.rect.into_iter().flatten())
@@ -553,14 +568,28 @@ impl FDump {
                     .passes
                     .get_mut(index)
                     .ok_or("Missing scene upload for Lumen cards")?;
-                if !f.card_rects.is_empty() {
-                    let mut rectangles =
-                        FResource::new("Lumen.CardCaptureRects", "StructuredUint4", [0, 0]);
-                    rectangles.pass = copy.info.pass;
-                    producer.outputs.push(rectangles.name.clone());
+                for (name, format, bytes) in [
+                    ("Lumen.CardCaptureRects", "StructuredUint4", &f.card_rects),
+                    (
+                        "Lumen.CardPageResampleDataBuffer",
+                        "StructuredUint4",
+                        &f.card_resample,
+                    ),
+                    (
+                        "Lumen.CardTileResampleDataBuffer",
+                        "ByteAddressBuffer",
+                        &f.tile_resample,
+                    ),
+                ] {
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let mut resource = FResource::new(name, format, [0, 0]);
+                    resource.pass = copy.info.pass;
+                    producer.outputs.push(resource.name.clone());
                     f.output
-                        .write(rectangles, &f.card_rects)
-                        .map_err(|e| format!("Export capture bounds: {e}"))?;
+                        .write(resource, bytes)
+                        .map_err(|e| format!("Export {name}: {e}"))?;
                 }
                 f.output
                     .write_card_tables(&data, tables, f.lighting, copy.info.pass, producer)

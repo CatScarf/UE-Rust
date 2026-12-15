@@ -241,6 +241,9 @@ pub struct FRHIShadowAtlas {
 /// Orthographic draw ranges and material constants for a single Lumen page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FRHICardPage {
+    pub resample_last_lighting: bool,
+    pub retain_in_place: bool,
+    pub card_uv_rect: [f32; 4],
     pub card_index: usize,
     pub page_index: u32,
     pub rect: [[u32; 2]; 2],
@@ -248,6 +251,25 @@ pub struct FRHICardPage {
     pub transform: [[f32; 4]; 4],
     pub view: [[f32; 4]; 12],
     pub sections: Vec<FRHICardDraw>,
+}
+
+impl FRHICardPage {
+    /// Encode the two uint4 rows for a rasterized page's previous lighting lookup.
+    pub fn resample_data(&self) -> [[u32; 4]; 2] {
+        let source = if self.resample_last_lighting {
+            self.card_index as u32
+        } else {
+            u32::MAX
+        };
+        [[source, 0, 0, 0], self.card_uv_rect.map(f32::to_bits)]
+    }
+
+    /// Enumerate the 8 by 8 card tiles using the capture rectangle index as the high field.
+    pub fn resample_tiles(&self, rect_index: u32) -> impl Iterator<Item = u32> {
+        let [lo, hi] = self.rect;
+        let [width, height] = std::array::from_fn(|axis| hi[axis].saturating_sub(lo[axis]) / 8);
+        (0..height).flat_map(move |y| (0..width).map(move |x| (rect_index << 8) | (y << 4) | x))
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]

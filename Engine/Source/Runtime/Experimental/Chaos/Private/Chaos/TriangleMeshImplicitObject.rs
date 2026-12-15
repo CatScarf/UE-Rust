@@ -191,6 +191,10 @@ pub mod pbd_suspension_constraints;
 pub mod pbd_volume_constraint;
 #[path = "Framework/PhysicsSolverBase.rs"]
 pub mod physics_solver_base;
+#[path = "../../Public/Chaos/Collision/SimRaycast.rs"]
+pub mod sim_raycast;
+#[path = "../../Public/Chaos/Collision/SimSweep.rs"]
+pub mod sim_sweep;
 #[path = "../../Public/Chaos/Evolution/SimulationSpace.rs"]
 pub mod simulation_space;
 #[path = "../../Public/Chaos/SpatialAccelerationCollection.rs"]

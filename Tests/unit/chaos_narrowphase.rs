@@ -29,6 +29,8 @@ use chaos::gjk_shape::{TGJKShape, TGJKShapeTransformed};
 use chaos::gjk_simplex_data::TGJKSimplexData;
 use chaos::particle_handle::FPBDRigidParticles;
 use chaos::pbd_collision_constraints_util::compute_hash_table;
+use chaos::sim_raycast::{FSimRaycastHit, FSimRaycastRay, sim_raycast_implicit};
+use chaos::sim_sweep::FSimSweepParticleHit;
 use chaos::sphere::TSphere;
 use chaos::sphere_convex_contact_point::sphere_convex_contact_point;
 use chaos::sphere_triangle_contact_point::construct_sphere_triangle_one_shot_manifold;
@@ -569,6 +571,64 @@ fn collision_keys_and_broad_phase() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify simulation raycasts against implicit boxes.
+fn simulation_raycast() -> Result<(), String> {
+    let mut default_hit = FSimSweepParticleHit::default();
+    assert!(!default_hit.is_hit());
+    default_hit.hit_particle = Some(3);
+    assert!(default_hit.is_hit());
+    default_hit.init();
+    assert!(!default_hit.is_hit());
+
+    let box_shape = FImplicitBox3::axis_aligned([0.; 3], [1.; 3])
+        .map_err(|error| format!("Build raycast box: {error}"))?;
+    let box_pose = make_pose([0.; 3]);
+    let ray = FSimRaycastRay {
+        start_pos: [-3., 0., 0.],
+        dir: [1., 0., 0.],
+        length: 10.,
+    };
+    let mut hit = FSimRaycastHit::default();
+    let did_hit = sim_raycast_implicit(&ray, &box_shape, &box_pose, &mut hit)
+        .map_err(|error| format!("Simulation raycast: {error}"))?;
+    assert!(did_hit);
+    assert!(hit.is_hit());
+    assert!(close(hit.hit_distance, 2., 1e-12));
+    assert!(close(hit.hit_toi, 0.2, 1e-12));
+    assert!(close(hit.hit_position[0], -1., 1e-12));
+    assert!(close(hit.hit_normal[0], -1., 1e-12));
+    assert_eq!(hit.hit_face_index, -1);
+
+    hit.hit_distance = 0.5;
+    hit.hit_position = [9., 9., 9.];
+    sim_raycast_implicit(&ray, &box_shape, &box_pose, &mut hit)
+        .map_err(|error| format!("Closer simulation raycast: {error}"))?;
+    assert!(close(hit.hit_distance, 0.5, 1e-12));
+    assert_eq!(hit.hit_position, [9., 9., 9.]);
+    hit.hit_distance = 5.;
+    sim_raycast_implicit(&ray, &box_shape, &box_pose, &mut hit)
+        .map_err(|error| format!("Nearer simulation raycast: {error}"))?;
+    assert!(close(hit.hit_distance, 2., 1e-12));
+
+    let miss_ray = FSimRaycastRay {
+        start_pos: [-3., 0., 10.],
+        dir: [1., 0., 0.],
+        length: 10.,
+    };
+    let mut miss = FSimRaycastHit::default();
+    let did_miss = sim_raycast_implicit(&miss_ray, &box_shape, &box_pose, &mut miss)
+        .map_err(|error| format!("Simulation raycast miss: {error}"))?;
+    assert!(!did_miss);
+    assert!(!miss.is_hit());
+    let invalid = FSimRaycastRay {
+        start_pos: [0.; 3],
+        dir: [0.; 3],
+        length: 10.,
+    };
+    assert!(sim_raycast_implicit(&invalid, &box_shape, &box_pose, &mut miss).is_err());
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
@@ -584,5 +644,6 @@ pub fn run() -> Result<(), String> {
         .map_err(|error| format!("Triangle manifolds and projection: {error}"))?;
     collision_keys_and_broad_phase()
         .map_err(|error| format!("Collision keys and broad phase: {error}"))?;
+    simulation_raycast().map_err(|error| format!("Simulation raycast: {error}"))?;
     Ok(())
 }

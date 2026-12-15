@@ -151,7 +151,7 @@ impl FD3D12QueryHeap {
                     visible += 1;
                     adaptive += usize::from(index >= self.uniform_count);
                     let age = header[5][1];
-                    reused += usize::from(age != 0);
+                    reused += usize::from(header[5][0] & 15 != 0);
                     oldest = oldest.max(age);
                 }
             }

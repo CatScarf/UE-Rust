@@ -237,6 +237,10 @@ fn narrow_receiver(
 ) -> Result<(), String> {
     let mut view = camera.clone();
     view.focal = 768.;
+    // Phase zero samples tile origins. Center the strip halfway between two uniform columns.
+    let spacing = rhi::ERHIProbeResolution::Standard.spacing();
+    let columns = 64 / spacing - 1;
+    view.resolution_fraction = Some((columns * spacing) as f32 / 64.);
     let plane = ue_engine::mesh::FMeshDescription {
         positions: vec![
             [-1.2, 0., -60.],

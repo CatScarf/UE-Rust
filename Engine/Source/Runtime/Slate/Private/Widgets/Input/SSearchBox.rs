@@ -7,6 +7,7 @@ use slate_core::Rect;
 pub struct SSearchBox {
     value: String,
     cursor: usize,
+    scroll: std::cell::Cell<i32>,
     anchor: Option<usize>,
     history: editable::FSlateEditableTextLayout,
     pub focused: bool,
@@ -21,6 +22,7 @@ impl SSearchBox {
     /// Replace the full expression and position the cursor at the final UTF-8 boundary.
     pub fn set_text(&mut self, text: &str) {
         self.history = Default::default();
+        self.scroll.set(0);
         text.clone_into(&mut self.value);
         self.cursor = text.len();
         self.anchor = None;
@@ -29,6 +31,7 @@ impl SSearchBox {
     /// Clear the expression without changing keyboard focus.
     pub fn clear(&mut self) {
         self.history = Default::default();
+        self.scroll.set(0);
         self.value.clear();
         self.anchor = None;
         self.cursor = 0;
@@ -72,6 +75,7 @@ impl SSearchBox {
     /// Release selection and local history when the current edit is committed.
     pub fn commit(&mut self) {
         self.history = Default::default();
+        self.scroll.set(0);
         self.focused = false;
         self.anchor = None;
     }
@@ -343,7 +347,7 @@ impl SSearchBox {
                 }
             }
             if self.focused || !self.value.is_empty() {
-                self.paint_run(ui, text, font, focus);
+                self.paint_scrolled(ui, text, font, focus, inset);
             }
             ui.draw.position_elements(first, [caret - inset as f32, 0.]);
         }
@@ -361,9 +365,21 @@ impl SSearchBox {
     pub(crate) fn paint_run<A: Copy>(
         &self,
         ui: &mut SCanvas<A>,
+        text: Rect,
+        font: slate_core::font::FSlateFontInfo,
+        focus: A,
+    ) {
+        self.paint_scrolled(ui, text, font, focus, 0);
+    }
+
+    /// Scroll the caret rectangle against the viewport, retaining the offset between key presses.
+    fn paint_scrolled<A: Copy>(
+        &self,
+        ui: &mut SCanvas<A>,
         mut text: Rect,
         font: slate_core::font::FSlateFontInfo,
         focus: A,
+        margin: i32,
     ) {
         let (advance, height, _) = ui
             .transform
@@ -371,7 +387,27 @@ impl SSearchBox {
             .unwrap_or((0, text.height(), 0));
         let width = Self::caret_width(font).round() as i32;
         if self.focused {
-            text.min.x -= (advance + width - text.width()).max(0);
+            let full = if self.cursor == self.value.len() {
+                advance
+            } else {
+                ui.transform
+                    .measure(&self.value, font)
+                    .map_or(advance, |v| v.0)
+            };
+            let viewport = text.width() + 2 * margin;
+            let content = full + 2 * margin.max(width);
+            let left = margin + advance;
+            let right = left + width;
+            let offset = self
+                .scroll
+                .get()
+                .min(left)
+                .max(right - viewport)
+                .clamp(0, (content - viewport).max(0));
+            self.scroll.set(offset);
+            text.min.x -= offset;
+        } else {
+            self.scroll.set(0);
         }
         ui.edit_runs.push((focus, text.min.x, font));
         if self.focused

@@ -124,7 +124,49 @@ pub fn resize(
         .size()
         .map_err(|e| format!("Original client area: {e}"))?;
     let world = ue_engine::UWorld::default();
-    for (w, h) in [(original.0 - 64, original.1 - 32), original] {
+    // A high-DPI minimum may exceed the desktop's maximum tracking width.
+    let mut limits = win::MINMAXINFO::default();
+    #[allow(unsafe_code)]
+    // SAFETY: The owning thread synchronously queries its window and live tracking limits.
+    unsafe {
+        limits.ptMaxTrackSize.x = win::GetSystemMetrics(win::SM_CXMAXTRACK);
+        limits.ptMaxTrackSize.y = win::GetSystemMetrics(win::SM_CYMAXTRACK);
+        win::SendMessageW(
+            app.window.handle(),
+            win::WM_GETMINMAXINFO,
+            WPARAM(0),
+            LPARAM(std::ptr::from_mut(&mut limits) as isize),
+        );
+    }
+    let adjust = |value: u32, delta: u32, min: i32, max: i32| {
+        let low = min.max(1) as u32;
+        let high = max.max(min).max(1) as u32;
+        if value >= low + delta {
+            value - delta
+        } else {
+            value.saturating_add(delta).clamp(low, high)
+        }
+    };
+    let resized = (
+        adjust(
+            original.0,
+            64,
+            limits.ptMinTrackSize.x,
+            limits.ptMaxTrackSize.x,
+        ),
+        adjust(
+            original.1,
+            32,
+            limits.ptMinTrackSize.y,
+            limits.ptMaxTrackSize.y,
+        ),
+    );
+    eprintln!(
+        "Resize limits {:?} to {:?}, client {original:?} -> {resized:?}",
+        limits.ptMinTrackSize, limits.ptMaxTrackSize
+    );
+    assert_ne!(resized, original);
+    for (w, h) in [resized, original] {
         #[allow(unsafe_code)]
         // SAFETY: The live test window is resized synchronously on its UI thread.
         unsafe {

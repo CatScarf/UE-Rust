@@ -109,7 +109,9 @@ impl Draw {
             (Self::Gradient(a, g), Self::Gradient(b, h)) => a == b && g == h,
             (Self::Viewport(a), Self::Viewport(b)) => a == b,
             (Self::Box(a, c), Self::Box(b, d)) => a == b && c == d,
-            (Self::RoundedBox(a, c, r), Self::RoundedBox(b, d, s)) => a == b && c == d && r == s,
+            (Self::RoundedBox(a, c, r, alpha, size), Self::RoundedBox(b, d, s, beta, other)) => {
+                a == b && c == d && r == s && alpha == beta && size == other
+            }
             (Self::OutlinedBox(a, c, e, r, t), Self::OutlinedBox(b, d, f, s, u)) => {
                 a == b && c == d && e == f && r == s && t == u
             }

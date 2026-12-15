@@ -86,12 +86,25 @@ pub enum FSlateDrawElement {
     Image(Rect, std::sync::Arc<FObjectThumbnail>, EImageChannel),
     Sprite(Rect, std::sync::Arc<FObjectThumbnail>),
     Box(Rect, Color),
-    RoundedBox(Rect, Color, u16),
+    RoundedBox(Rect, Color, f32, u8, [f32; 2]),
     OutlinedBox(Rect, Color, Color, f32, f32),
     Line(Point, Point, Color),
     Text(Point, String, u16, Color),
     Font(Point, String, font::FSlateFontInfo, Color),
     Triangle([Point; 3], Color),
+}
+
+impl FSlateDrawElement {
+    /// Preserve brush dimensions separately from the vertices snapped to desktop pixels.
+    pub fn rounded(rect: Rect, color: Color, radius: u16, opacity: u8) -> Self {
+        Self::RoundedBox(
+            rect,
+            color,
+            f32::from(radius),
+            opacity,
+            [rect.width() as f32, rect.height() as f32],
+        )
+    }
 }
 
 pub struct FSlateWindowElementList {
@@ -255,9 +268,14 @@ impl FSlateWindowElementList {
 
     /// Append a rounded brush with its corner radius in physical pixels.
     pub fn rounded(&mut self, rect: Rect, color: Color, radius: u16) {
+        self.rounded_tint(rect, color, radius, 255);
+    }
+
+    /// Retain brush opacity independently of the geometric edge coverage.
+    pub fn rounded_tint(&mut self, rect: Rect, color: Color, radius: u16, opacity: u8) {
         self.elements.push((
             self.clip,
-            FSlateDrawElement::RoundedBox(rect, color, radius),
+            FSlateDrawElement::rounded(rect, color, radius, opacity),
         ));
     }
 

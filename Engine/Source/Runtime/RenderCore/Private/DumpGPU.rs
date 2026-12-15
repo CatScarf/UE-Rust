@@ -5,6 +5,98 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Time source for deterministic GPU captures, independent of renderer wall time.
+pub struct FCaptureClock {
+    times: Vec<f32>,
+    fixed: Option<f32>,
+}
+
+impl FCaptureClock {
+    /// Parse one fixed interval or a sequence of frame intervals in seconds.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let mut steps = Vec::new();
+        for (index, token) in raw.split(',').enumerate() {
+            steps.push(
+                token.trim().parse::<f32>().map_err(|e| {
+                    format!("Invalid capture interval {} ({token}): {e}", index + 1)
+                })?,
+            );
+        }
+        let mut clock =
+            Self::timeline(&steps).map_err(|e| format!("Build capture timeline: {e}"))?;
+        if let [step] = steps.as_slice() {
+            clock.fixed = Some(*step);
+        }
+        Ok(clock)
+    }
+
+    /// Reconstruct timestamps without injecting recorded exposure, luminance or scene resources.
+    fn timeline(steps: &[f32]) -> Result<Self, String> {
+        let mut times = vec![0.];
+        let mut elapsed = 0f64;
+        for (index, &step) in steps.iter().enumerate() {
+            elapsed += f64::from(step);
+            if !step.is_finite()
+                || step <= 0.
+                || elapsed > f64::from(f32::MAX)
+                || (elapsed as f32) <= times[index]
+            {
+                return Err(format!(
+                    "Capture interval {} must advance the finite view clock",
+                    index + 1
+                ));
+            }
+            times.push(elapsed as f32);
+        }
+        Ok(Self { times, fixed: None })
+    }
+
+    /// Accept only complete histories starting at camera initialization.
+    pub fn from_history(bytes: &[u8]) -> Result<Self, String> {
+        let records: Vec<Value> = serde_json::from_slice(bytes)
+            .map_err(|e| format!("Parse GPU exposure timeline: {e}"))?;
+        if records.is_empty() || records.len() > 32 {
+            return Err(format!("Invalid GPU history length {}", records.len()));
+        }
+        let mut steps = Vec::with_capacity(records.len());
+        for (i, sample) in records.iter().enumerate() {
+            let step = sample["DeltaWorldTime"]
+                .as_f64()
+                .ok_or_else(|| format!("Missing DeltaWorldTime for frame {}", i + 1))?;
+            if i == 0 {
+                if step != 0. {
+                    return Err("Truncated history lacks initial camera frame".into());
+                }
+            } else {
+                steps.push(step as f32);
+            }
+        }
+        Self::timeline(&steps).map_err(|e| format!("Restore GPU capture times: {e}"))
+    }
+
+    /// Return the required capture frame for an explicitly bounded timeline.
+    pub fn frame_count(&self) -> Option<u64> {
+        self.fixed.is_none().then_some(self.times.len() as u64)
+    }
+
+    /// Resolve the zero-based presentation time before submitting the view.
+    pub fn time(&self, frame: u64) -> Result<f32, String> {
+        if let Some(step) = self.fixed {
+            let t = frame as f32 * step;
+            if !t.is_finite() || (frame > 0 && t <= (frame - 1) as f32 * step) {
+                return Err(format!(
+                    "Capture clock cannot advance at frame index {frame}"
+                ));
+            }
+            return Ok(t);
+        }
+        self.times
+            .get(frame as usize)
+            .copied()
+            .ok_or_else(|| format!("Capture clock ended before frame index {frame}"))
+    }
+}
+
 pub struct FPass {
     pub path: String,
     pub inputs: Vec<String>,
@@ -487,12 +579,14 @@ impl FCapture {
                     let mut moving = Vec::with_capacity(count);
                     let mut support = Vec::with_capacity(count);
                     let mut age = Vec::with_capacity(count * 2);
+                    let mut stability = Vec::with_capacity(count * 2);
                     for header in data[..count * 56].as_chunks::<56>().0 {
                         let state =
                             u32::from_le_bytes([header[48], header[49], header[50], header[51]]);
                         let neighbors = header[40] & 15;
                         support.push((neighbors.count_ones() * 255).div_ceil(4) as u8);
                         age.extend_from_slice(&header[44..46]);
+                        stability.extend_from_slice(&((state & 15) as u16).to_le_bytes());
                         let ratio = (state >> 4) as f32 / width as f32;
                         moving.push((ratio * 255.).round() as u8);
                     }
@@ -501,6 +595,11 @@ impl FCapture {
                         &support,
                     )
                     .map_err(|e| format!("Write probe history coverage: {e}"))?;
+                    self.record(
+                        &plane("ScreenProbeStableFrames", "PF_R16_UINT", size),
+                        &stability,
+                    )
+                    .map_err(|e| format!("Write probe convergence frames: {e}"))?;
                     self.record(&plane("ScreenProbeHistoryAge", "PF_R16_UINT", size), &age)
                         .map_err(|e| format!("Write probe history age: {e}"))?;
                     self.record(&plane("ScreenProbeMoving", "PF_R8", size), &moving)

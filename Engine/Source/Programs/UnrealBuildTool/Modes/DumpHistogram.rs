@@ -200,20 +200,41 @@ fn replay_eye(frame: &Frame, label: &str) -> Outcome<Value> {
     let dt = params["DeltaWorldTime"]
         .as_f64()
         .ok_or("Missing world time")? as f32;
+    let (predicted, target) =
+        predict_eye(&params, previous, dt, state.luminance, state.compensation)
+            .map_err(|e| format!("Predict {label} exposure: {e}"))?;
+    let residual = (predicted - state.exposure).abs();
+    eprintln!(
+        "Eye replay {label} dt={dt:.7} previous={previous:.7} predicted={predicted:.7} actual={:.7} error={residual:.8}",
+        state.exposure
+    );
+    Ok(
+        json!({"Controls":params,"Previous":previous,"AverageSceneLuminance":state.luminance,"Compensation":state.compensation,"Predicted":predicted,"Actual":state.exposure,"AbsoluteError":residual,"Target":state.target,"PredictedTarget":state.compensation/target.max(0.0001)}),
+    )
+}
+
+/// Evaluate a single adaptation step with independently selectable inputs.
+fn predict_eye(
+    params: &Value,
+    previous: f32,
+    dt: f32,
+    luminance: f32,
+    compensation: f32,
+) -> Outcome<(f32, f32)> {
     let [low, high] = serde_json::from_value::<[f32; 2]>(params["Luminance"].clone())
         .map_err(|e| format!("Luminance range: {e}"))?;
     if low > high || dt < 0. || !previous.is_finite() {
-        return Err(format!("Invalid {label} exposure inputs"));
+        return Err("Invalid exposure inputs".to_string());
     }
-    let target = state.luminance.clamp(low, high) / 0.18;
+    let target = luminance.clamp(low, high) / 0.18;
     let mut adapted = target;
     if previous > 0.
         && low < high
         && target > 0.
-        && state.compensation > 0.
+        && compensation > 0.
         && params["ForceTarget"].as_f64().unwrap_or(0.) == 0.
     {
-        let origin = (state.compensation / previous).log2();
+        let origin = (compensation / previous).log2();
         let error = target.log2() - origin;
         let index = usize::from(error <= 0.);
         let speed = params["AdaptationSpeed"][index]
@@ -236,14 +257,69 @@ fn replay_eye(frame: &Frame, label: &str) -> Outcome<Value> {
             adapted = (origin + delta).exp2().clamp(low / 0.18, high / 0.18);
         }
     }
-    let predicted = state.compensation / adapted.max(0.0001);
-    let residual = (predicted - state.exposure).abs();
+    let predicted = compensation / adapted.max(0.0001);
+    Ok((predicted, target))
+}
+
+/// Separate effects of the clock, history, metered scene and view settings in exposure stops.
+fn compare_eye_inputs(reference: &Value, candidate: &Value) -> Outcome<Value> {
+    if reference.is_null() || candidate.is_null() {
+        return Ok(Value::Null);
+    }
+    let mut exposures = [0f64; 16];
+    for (mask, out) in exposures.iter_mut().enumerate() {
+        let select = |bit: usize| {
+            if mask & bit == 0 {
+                reference
+            } else {
+                candidate
+            }
+        };
+        let value = |v: &Value, k: &str| {
+            v[k].as_f64()
+                .map(|x| x as f32)
+                .ok_or_else(|| format!("Missing exposure replay input {k} in combination {mask}"))
+        };
+        let dt = value(&select(1)["Controls"], "DeltaWorldTime")?;
+        let previous = value(select(2), "Previous")?;
+        let luminance = value(select(4), "AverageSceneLuminance")?;
+        let compensation = value(select(8), "Compensation")?;
+        let (exposure, _) = predict_eye(
+            &select(8)["Controls"],
+            previous,
+            dt,
+            luminance,
+            compensation,
+        )
+        .map_err(|e| format!("Replay exposure input combination {mask}: {e}"))?;
+        if !exposure.is_finite() || exposure <= 0. {
+            return Ok(Value::Null);
+        }
+        *out = f64::from(exposure);
+    }
+    // Average the marginal effect over all orders of replacing the four inputs.
+    let mut stops = [0f64; 4];
+    for (i, contribution) in stops.iter_mut().enumerate() {
+        let bit = 1usize << i;
+        for mask in 0usize..16 {
+            if mask & bit != 0 {
+                continue;
+            }
+            let orders = [6., 2., 2., 6.][mask.count_ones() as usize];
+            *contribution += (exposures[mask | bit] / exposures[mask]).log2() * orders / 24.;
+        }
+    }
+    let total = (exposures[15] / exposures[0]).log2();
+    let residual = total - stops.iter().sum::<f64>();
+    let [clock, history, scene, settings] = stops;
     eprintln!(
-        "Eye replay {label} dt={dt:.7} previous={previous:.7} predicted={predicted:.7} actual={:.7} error={residual:.8}",
-        state.exposure
+        "Exposure stops clock={clock:+.7} history={history:+.7} scene={scene:+.7} settings={settings:+.7} total={total:+.7}"
     );
     Ok(
-        json!({"Controls":params,"Previous":previous,"Predicted":predicted,"Actual":state.exposure,"AbsoluteError":residual,"Target":state.target,"PredictedTarget":state.compensation/target.max(0.0001)}),
+        json!({"DeltaWorldTimeStops":clock,"PreviousExposureStops":history,"SceneLuminanceStops":scene,
+        "SettingsStops":settings,"TotalStops":total,"ResidualStops":residual,
+        "CandidateWithReferenceTiming":exposures[14],"CandidateWithReferenceTimingAndHistory":exposures[12],
+        "InputBits":["DeltaWorldTime","Previous","AverageSceneLuminance","ControlsAndCompensation"],"Combinations":exposures}),
     )
 }
 
@@ -288,6 +364,8 @@ pub(super) fn compare(
         replay_eye(left, "reference").map_err(|e| format!("Reference exposure replay: {e}"))?;
     data["CandidateEye"] =
         replay_eye(right, "candidate").map_err(|e| format!("Candidate exposure replay: {e}"))?;
+    data["EyeInputEffects"] = compare_eye_inputs(&data["ReferenceEye"], &data["CandidateEye"])
+        .map_err(|e| format!("Compare exposure inputs: {e}"))?;
     if let Some(dir) = dir {
         let path = dir.join("Histogram.json");
         fs::write(&path, data.to_string()).map_err(|e| format!("Write {}: {e}", path.display()))?;

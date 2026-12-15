@@ -265,9 +265,13 @@ impl FSlateLayoutTransform {
                     *radius *= self.scale();
                     *thickness *= self.scale();
                 }
-                Element::RoundedBox(r, _, radius) => {
+                Element::RoundedBox(r, _, radius, _, size) => {
+                    *size = [
+                        (r.width() as f32 + offset[2]) * self.scale(),
+                        (r.height() as f32 + offset[3]) * self.scale(),
+                    ];
                     *r = rect(*r);
-                    *radius = size(*radius);
+                    *radius *= self.scale();
                 }
                 Element::Font(p, _, info, _) => {
                     *p = point(*p);

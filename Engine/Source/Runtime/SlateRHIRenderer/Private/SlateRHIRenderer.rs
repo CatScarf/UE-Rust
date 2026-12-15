@@ -11,6 +11,7 @@ mod resources;
 
 struct FRoundedBoxShader {
     half: [f32; 2],
+    pixel: [f32; 2],
     radius: f32,
     stroke: f32,
     blend: f32,
@@ -39,11 +40,11 @@ impl FRoundedBoxShader {
 
     /// Approximate shader derivatives using the same aligned pixel quad as the rasterizer.
     fn sample(&self, x: i32, y: i32, origin: Point) -> ([u8; 4], f32) {
-        let u = (x - origin.x) as f32 + 0.5;
-        let v = (y - origin.y) as f32 + 0.5;
+        let u = ((x - origin.x) as f32 + 0.5) * self.pixel[0];
+        let v = ((y - origin.y) as f32 + 0.5) * self.pixel[1];
         let d = self.distance(u, v, 0.);
-        let dx = self.distance(u + ((x ^ 1) - x) as f32, v, 0.) - d;
-        let dy = self.distance(u, v + ((y ^ 1) - y) as f32, 0.) - d;
+        let dx = self.distance(u + ((x ^ 1) - x) as f32 * self.pixel[0], v, 0.) - d;
+        let dy = self.distance(u, v + ((y ^ 1) - y) as f32 * self.pixel[1], 0.) - d;
         let width = (dx.abs() + dy.abs()).max(f32::EPSILON);
         let outer = Self::smooth(0.5 - d / width);
         let inner = Self::smooth(0.5 - self.distance(u, v, self.stroke) / width);
@@ -174,10 +175,17 @@ impl FSlateRHIRenderer {
                     .map_err(|e| format!("Slate brush {}: {e}", source.path))?,
                 Draw::Gradient(r, g) => self.gradient(*r, g),
                 Draw::Viewport(r) => self.fill(*r, 0),
-                Draw::RoundedBox(r, c, radius) => self.rounded(*r, *c, *c, f32::from(*radius), 0.),
-                Draw::OutlinedBox(r, c, b, radius, thickness) => {
-                    self.rounded(*r, *c, *b, *radius, *thickness)
+                Draw::RoundedBox(r, c, radius, opacity, size) => {
+                    self.rounded(*r, [*c, *c], *radius, 0., *opacity, *size)
                 }
+                Draw::OutlinedBox(r, c, b, radius, thickness) => self.rounded(
+                    *r,
+                    [*c, *b],
+                    *radius,
+                    *thickness,
+                    255,
+                    [r.width() as f32, r.height() as f32],
+                ),
                 Draw::Box(r, c) => self.fill(*r, *c | 0xff000000),
                 Draw::Line(a, b, c) => self.line(*a, *b, *c),
                 Draw::Font(p, s, info, c) => self
@@ -411,16 +419,30 @@ impl FSlateRHIRenderer {
     }
 
     /// Evaluate one rounded brush at device pixel centers, retaining fractional stroke widths.
-    fn rounded(&mut self, r: Rect, fill: Color, border: Color, radius: f32, thickness: f32) {
+    fn rounded(
+        &mut self,
+        r: Rect,
+        [fill, border]: [Color; 2],
+        radius: f32,
+        thickness: f32,
+        opacity: u8,
+        size: [f32; 2],
+    ) {
         let mut visible = r;
         visible.clip(self.clip);
         if visible.width() <= 0 || visible.height() <= 0 {
             return;
         }
-        let half = [r.width() as f32 * 0.5, r.height() as f32 * 0.5];
+        if size.iter().any(|v| *v <= 0.) || opacity == 0 {
+            return;
+        }
+        // Pixel centers interpolate the original brush dimensions across snapped vertices.
+        let pixel = [size[0] / r.width() as f32, size[1] / r.height() as f32];
+        let width = pixel[0].max(pixel[1]);
+        let half = size.map(|v| v * 0.5);
         let radius = radius.max(0.).min(half[0]).min(half[1]);
-        let stroke = thickness.max(1.);
-        let edge = (radius.max(stroke) + 1.).ceil() as i32;
+        let stroke = thickness.max(width);
+        let edge = ((radius.max(stroke) + width) / pixel[0].min(pixel[1])).ceil() as i32;
         let center = Rect::new(
             r.min.x + edge,
             r.min.y + edge,
@@ -432,10 +454,21 @@ impl FSlateRHIRenderer {
             half,
             radius,
             stroke,
-            blend: FRoundedBoxShader::smooth(thickness),
+            pixel,
+            blend: FRoundedBoxShader::smooth(thickness / width),
             fill: color.to_le_bytes(),
             border: (border | 0xff000000).to_le_bytes(),
         };
+        if opacity != 255 {
+            let alpha = f32::from(opacity) / 255.;
+            for y in visible.min.y..visible.max.y {
+                for x in visible.min.x..visible.max.x {
+                    let (source, coverage) = shade.sample(x, y, r.min);
+                    self.blend_box_pixel(x, y, source, coverage * alpha);
+                }
+            }
+            return;
+        }
         for y in visible.min.y..visible.max.y {
             let left = center.min.x.clamp(visible.min.x, visible.max.x);
             let right = center.max.x.clamp(left, visible.max.x);
@@ -450,7 +483,7 @@ impl FSlateRHIRenderer {
             }
             let middle = y >= center.min.y && y < center.max.y;
             let margin = if middle {
-                stroke.ceil() as i32 + 1
+                (stroke / pixel[0]).ceil() as i32 + 1
             } else {
                 edge
             };
@@ -462,11 +495,16 @@ impl FSlateRHIRenderer {
             }
             for x in (visible.min.x..start).chain(end..visible.max.x) {
                 let (source, coverage) = shade.sample(x, y, r.min);
-                let at = y as usize * self.stride + x as usize * 4;
-                for (dst, src) in self.pixels[at..at + 4].iter_mut().zip(source) {
-                    *dst = ((*dst as f32) * (1. - coverage) + src as f32 * coverage).round() as u8;
-                }
+                self.blend_box_pixel(x, y, source, coverage);
             }
+        }
+    }
+
+    /// Composite straight brush tint into the premultiplied Slate surface.
+    fn blend_box_pixel(&mut self, x: i32, y: i32, source: [u8; 4], coverage: f32) {
+        let at = y as usize * self.stride + x as usize * 4;
+        for (dst, src) in self.pixels[at..at + 4].iter_mut().zip(source) {
+            *dst = ((*dst as f32) * (1. - coverage) + src as f32 * coverage).round() as u8;
         }
     }
 

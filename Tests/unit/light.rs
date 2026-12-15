@@ -240,7 +240,17 @@ pub fn component() {
 
 /// Verify GPU frame decoding across native packed data and uncompressed D3D12 targets.
 pub fn dump_gpu() {
-    use render_core::dump_gpu::pixel;
+    use render_core::dump_gpu::{FCaptureClock, pixel};
+    let Ok(clock) = FCaptureClock::from_history(
+        br#"[{"DeltaWorldTime":0},{"DeltaWorldTime":0.125},{"DeltaWorldTime":0.25}]"#,
+    ) else {
+        panic!("Valid GPU capture history rejected");
+    };
+    assert_eq!(clock.frame_count(), Some(3));
+    assert_eq!(clock.time(2), Ok(0.375));
+    assert!(clock.time(3).is_err());
+    assert!(FCaptureClock::from_history(br#"[{"DeltaWorldTime":0.1}]"#).is_err());
+    assert!(FCaptureClock::parse("0.125,NaN").is_err());
     let Ok(layout) = rhi::FRHIReflectionTraceLayout::new([33, 31], true) else {
         panic!("Valid half-resolution trace grid rejected");
     };

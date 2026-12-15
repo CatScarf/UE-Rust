@@ -273,11 +273,27 @@ pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<
         actor.size = shape.size.map(|x| x.max(1.));
     }
     view.origin[1] *= 512.;
+    // Compare with the same projected emitter footprint, resolution and bloom chain.
+    let mut control = view.clone();
+    control.post_process.reflection_method = EReflectionMethod::None;
+    let baseline = sample(renderer, &world, &control)
+        .map_err(|e| format!("Meter the scaled emitter without reflections: {e}"))?;
     let clipped =
         sample(renderer, &world, &view).map_err(|e| format!("Trace distance cutoff: {e}"))?;
-    if clipped != pixels[0] {
+    eprintln!("Distant mirror control={baseline:?} limited={clipped:?}");
+    if clipped != baseline {
         return Err(format!(
-            "Distant reflector ignored trace range: {clipped:?}"
+            "Distant reflector ignored trace range: {clipped:?} vs {baseline:?}"
+        ));
+    }
+    // A closer part of the mirror still sees the emitter and contributes to the bloom chain.
+    let mut bloom = view.clone();
+    bloom.post_process.bloom_intensity = ue_engine::FPostProcessSettings::default().bloom_intensity;
+    let glow = sample(renderer, &world, &bloom)
+        .map_err(|e| format!("Bloom on the clipped mirror: {e}"))?;
+    if glow[0] <= clipped[0] || glow[0] <= glow[1] {
+        return Err(format!(
+            "Missing emissive bloom on the mirror: {glow:?} vs {clipped:?}"
         ));
     }
     // Increase the trace range along with the scene to retain the original ray segment.
@@ -285,7 +301,7 @@ pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<
     let distant =
         sample(renderer, &world, &view).map_err(|e| format!("Long-range scene depth: {e}"))?;
     eprintln!("Reflection samples scaled={moved:?} distant={distant:?}");
-    if distant[0] <= distant[1] {
+    if distant[0] <= distant[1] || distant[0] <= baseline[0] {
         return Err(format!("Lost long-range reflection {distant:?}"));
     }
     Ok(())

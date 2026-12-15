@@ -10,6 +10,7 @@ cbuffer ScreenProbeHistory : register(b5)
 static const uint InvalidHistoryProbe=0xffffffffu;
 groupshared uint HistoryNeighbors[4];
 groupshared uint StableFrames;
+groupshared uint OldestSampleAge;
 groupshared uint ChangedRays;
 groupshared uint ReceiverId;
 
@@ -40,6 +41,7 @@ bool PreviousProbeGrid(out float2 grid)
 void ReprojectScreenProbe(uint2 size)
 {
     StableFrames=0;
+    OldestSampleAge=0;
     ChangedRays=0;
     [unroll]for(uint i=0;i<4;i++)HistoryNeighbors[i]=InvalidHistoryProbe;
     float2 grid;
@@ -55,6 +57,9 @@ void ReprojectScreenProbe(uint2 size)
         float relative=dot(position-ProbePosition,ProbeNormal)/depth;
         if(exp2(-10000*relative*relative)<=0.1)continue;
         HistoryNeighbors[j]=probe;
+        // The view phase wraps every 64 updates. Convergence can outlive an individual sample.
+        uint phase=PreviousProbeAtlas[index+4].y;
+        OldestSampleAge=max(OldestSampleAge,((uint)PreviousForward.w-phase)&63u);
         uint frames=PreviousProbeAtlas[index+6].x&15;
         StableFrames=max(StableFrames,min(10u,frames+1));
     }
@@ -123,11 +128,11 @@ void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive)
 void SaveProbeHistory(uint index)
 {
     SceneOutput[index+3]=uint2(asuint(ProbeRoughness),ReceiverId);
-    SceneOutput[index+4]=uint2(min((uint)Scene[4].x,IntegrateProbes>>9),0);
+    SceneOutput[index+4]=uint2(min((uint)Scene[4].x,IntegrateProbes>>9),(uint)PreviousForward.w);
     SceneOutput[index+5]=uint2((HistoryNeighbors[0]!=InvalidHistoryProbe?1u:0u)
         |(HistoryNeighbors[1]!=InvalidHistoryProbe?2u:0u)
         |(HistoryNeighbors[2]!=InvalidHistoryProbe?4u:0u)
-        |(HistoryNeighbors[3]!=InvalidHistoryProbe?8u:0u),StableFrames);
+        |(HistoryNeighbors[3]!=InvalidHistoryProbe?8u:0u),OldestSampleAge);
     uint width=ProbeDirectionWidth();
     bool moving=ChangedRays*100>width*width;
     uint state=(moving?0:StableFrames)|(ChangedRays<<4);

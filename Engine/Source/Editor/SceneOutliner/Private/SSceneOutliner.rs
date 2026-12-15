@@ -350,9 +350,6 @@ impl SSceneOutliner<'_> {
         } else {
             right
         };
-        if bar.range > 0 {
-            ui.draw.fill(bar.track, Style::RECESSED);
-        }
         let left = (x + pad).min(right);
         let row = slate::SHeaderRow::arrange(
             Rect::new(left, header, right, bands[1].max.y),
@@ -681,6 +678,11 @@ impl SSceneOutliner<'_> {
         let bottom = self.height_remainder;
         let top = bottom + bands[4].height() as f32 - height;
         ui.draw.align_clip_bottom(tree_start, bar.track.max.y, top);
+        if bar.range > 0 {
+            let first = ui.draw.elements.len();
+            ui.draw.fill(bar.track, Style::RECESSED);
+            ui.draw.arrange_vertical(first, 0., top);
+        }
         if compact {
             let first = ui.draw.elements.len();
             ui.draw.fill(bands[4], HEADER);

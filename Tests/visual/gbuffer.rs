@@ -126,6 +126,8 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
     let mut fixed = camera.clone();
     fixed.post_process.auto_exposure_min_brightness = 1.;
     fixed.post_process.auto_exposure_max_brightness = 1.;
+    // Keep neighboring emitters out of single-pixel material and light assertions.
+    fixed.post_process.bloom_intensity = 0.;
     let camera = &fixed;
     lumen_reflections::run(renderer, camera).map_err(|e| format!("Screen reflections: {e}"))?;
     selection(renderer, camera).map_err(|e| format!("Deferred outline: {e}"))?;

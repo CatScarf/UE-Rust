@@ -10,11 +10,13 @@ use slate_rhi_renderer::FSlateRHIRenderer;
 use std::{env, path::PathBuf};
 use ue_engine::mesh::EMeshView;
 
+use render_core::dump_gpu::FCaptureClock;
+
 #[derive(Default)]
 struct Options {
     dump_gpu: Option<PathBuf>,
     dump_frame: Option<std::num::NonZeroU64>,
-    dump_step: Option<f32>,
+    dump_step: Option<FCaptureClock>,
     capture: Option<PathBuf>,
     on_f9: Option<PathBuf>,
     project: Option<PathBuf>,
@@ -35,15 +37,25 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--dump-gpu-timing" if options.dump_step.is_none() => {
+                    let mut path =
+                        PathBuf::from(args.next().ok_or("Missing GPU capture history path")?);
+                    if path.is_dir() {
+                        path = path.join("Base/ExposureHistory.json");
+                    }
+                    let bytes = std::fs::read(&path)
+                        .map_err(|e| format!("Read GPU history {}: {e}", path.display()))?;
+                    options.dump_step = Some(
+                        FCaptureClock::from_history(&bytes)
+                            .map_err(|e| format!("Restore timing from {}: {e}", path.display()))?,
+                    );
+                }
                 "--dump-gpu-step" if options.dump_step.is_none() => {
                     let raw = args.next().ok_or("Missing GPU capture step in seconds")?;
-                    let delta = raw
-                        .parse::<f32>()
-                        .map_err(|e| format!("Invalid capture interval {raw}: {e}"))?;
-                    if !delta.is_finite() || delta <= 0. {
-                        return Err("Expected a positive finite GPU capture step".into());
-                    }
-                    options.dump_step = Some(delta);
+                    options.dump_step = Some(
+                        FCaptureClock::parse(&raw)
+                            .map_err(|e| format!("Parse GPU capture time: {e}"))?,
+                    );
                 }
                 "--dump-gpu-frame" if options.dump_frame.is_none() => {
                     let index = args.next().ok_or("Missing one-based GPU frame number")?;
@@ -92,7 +104,23 @@ impl Options {
         }
         if options.dump_step.is_some() && (options.dump_gpu.is_none() || !options.exit_after_frame)
         {
-            return Err("--dump-gpu-step requires --dump-gpu and --exit-after-frame".into());
+            return Err("GPU capture timing requires --dump-gpu and --exit-after-frame".into());
+        }
+        if let Some(count) = options
+            .dump_step
+            .as_ref()
+            .and_then(FCaptureClock::frame_count)
+        {
+            if let Some(requested) = options.dump_frame
+                && requested.get() != count
+            {
+                return Err(format!(
+                    "Expected {} intervals before capture frame {requested}, received {}",
+                    requested.get() - 1,
+                    count - 1
+                ));
+            }
+            options.dump_frame = std::num::NonZeroU64::new(count);
         }
         if options.dump_frame.is_some() && options.dump_gpu.is_none() {
             return Err("--dump-gpu-frame requires --dump-gpu".into());
@@ -452,9 +480,12 @@ impl<'w> EditorWindow<'w> {
         self.scene
             .backend
             .set_gpu_timing(self.editor.unit_stats.enabled);
-        if let Some(step) = options.dump_step {
+        if let Some(clock) = &options.dump_step {
+            let time = clock
+                .time(self.presented_frames)
+                .map_err(|e| format!("Resolve GPU capture time: {e}"))?;
             self.scene
-                .set_game_time(Some(self.presented_frames as f32 * step))
+                .set_game_time(Some(time))
                 .map_err(|e| format!("Advance capture clock: {e}"))?;
         }
         let warming = options

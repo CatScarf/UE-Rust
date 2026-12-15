@@ -153,7 +153,7 @@ impl<A: Copy> SCanvas<A> {
                     element,
                     (
                         edge,
-                        slate_core::FSlateDrawElement::RoundedBox(outer, Style::HOVER, 4),
+                        slate_core::FSlateDrawElement::rounded(outer, Style::HOVER, 4, 255),
                     ),
                 );
             }
@@ -162,7 +162,7 @@ impl<A: Copy> SCanvas<A> {
                 element,
                 (
                     clip,
-                    slate_core::FSlateDrawElement::RoundedBox(proxy.bounds, Style::HOVER, 4),
+                    slate_core::FSlateDrawElement::rounded(proxy.bounds, Style::HOVER, 4, 255),
                 ),
             );
         }

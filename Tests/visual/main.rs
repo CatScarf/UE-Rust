@@ -182,7 +182,7 @@ fn tooltip() -> Result<(), String> {
     );
     let icon = row.icon_tip().ok_or("Missing labeled tool legend")?;
     assert!(icon.anchor.width() < 180);
-    assert!(row.draw.elements.iter().any(|(_,e)| matches!(e,slate_core::FSlateDrawElement::RoundedBox(r,_,radius) if r.width()==icon.anchor.width() && *radius>0)));
+    assert!(row.draw.elements.iter().any(|(_,e)| matches!(e,slate_core::FSlateDrawElement::RoundedBox(r,_,radius,..) if r.width()==icon.anchor.width() && *radius>0.)));
     assert_eq!(row.at(Point { x: 125, y: 12 }), Some(1));
     Ok(())
 }
@@ -1050,6 +1050,14 @@ fn rounded() -> Result<(), String> {
     assert_eq!(pixel(2, 0), pixel(2, 9));
     assert!((1..255).contains(&pixel(2, 0)[3]));
     assert_eq!(pixel(2, 0)[2], pixel(2, 0)[3]);
+    let mut tinted = slate_core::FSlateWindowElementList::new(12, 10);
+    tinted.viewport(tinted.bounds);
+    tinted.rounded_tint(tinted.bounds, 0xff0000, 4, 128);
+    let result = renderer
+        .draw(&tinted)
+        .map_err(|e| format!("Tinted brush raster: {e}"))?;
+    let center = 4 * (5 + 5 * 12);
+    assert_eq!(&result[center..center + 4], &[0, 0, 128, 128]);
     Ok(())
 }
 /// Verify every red byte from two distinct upstream floating-point clear values.

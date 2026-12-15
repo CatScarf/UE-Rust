@@ -135,14 +135,20 @@ impl SScrollBar {
         let trailing = leading + size - length(self.thumb) as f32;
         ui.hit(self.track, action);
         let index = ui.draw.elements.len();
-        ui.draw.rounded(
+        let hover = self.track.contains(ui.pointer);
+        ui.draw.rounded_tint(
             self.thumb,
-            if self.track.contains(ui.pointer) {
-                Style::FOREGROUND
+            if self.thumb.contains(ui.pointer) {
+                Style::HOVER2
             } else {
-                Style::OUTLINE
+                Style::HOVER
             },
             Self::THICKNESS as u16 / 2,
+            if hover {
+                255
+            } else {
+                (0.75_f32 * 255.).round() as u8
+            },
         );
         if self.horizontal {
             ui.draw.arrange_range(index..index + 1, leading, trailing);

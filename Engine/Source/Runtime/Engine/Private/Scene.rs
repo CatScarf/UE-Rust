@@ -75,7 +75,7 @@ impl Default for FPostProcessSettings {
             film_shoulder: 0.26,
             film_black_clip: 0.,
             film_white_clip: 0.04,
-            auto_exposure_bias: 1.,
+            auto_exposure_bias: 0.,
             histogram_exposure: true,
             extended_luminance_range: false,
             auto_exposure_low_percent: 10.,

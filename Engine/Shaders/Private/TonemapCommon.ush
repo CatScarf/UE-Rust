@@ -7,26 +7,68 @@ float FilmChannel(uint table,float value)
     return lerp(Scene[table+(a>>2)][a&3],Scene[table+(b>>2)][b&3],x-a);
 }
 
-// Shape low-light glow and the red response in the ACES reference primaries.
-float3 ReferenceResponse(float3 value)
+// Convert AP1 primaries to saturation, geometric hue and cone-weighted luma.
+float FilmSaturation(float3 color)
 {
-    float peak=max(value.x,max(value.y,value.z));
-    float floorValue=min(value.x,min(value.y,value.z));
-    float purity=(max(peak,1e-10)-max(floorValue,1e-10))/max(peak,0.01);
-    float3 difference=value-value.yzx;
-    float radius=sqrt(0.5*dot(difference,difference));
-    float brightness=(dot(value,1.0.xxx)+1.75*radius)/3;
-    float offset=purity-0.4;
-    float ramp=saturate(1-2.5*abs(offset));
-    float gain=0.025*(1+sign(offset)*(1-ramp*ramp));
-    value*=1+gain*saturate(0.08/max(brightness,1e-7)-0.5);
-    if(purity>0)
-    {
-        float angle=atan2(1.7320508*(value.g-value.b),2*value.r-value.g-value.b);
-        float weight=1-smoothstep(0,radians(67.5),abs(angle));
-        value.r=lerp(value.r,0.03,0.18*purity*weight*weight);
-    }
-    return value;
+    float minimum=min(color.x,min(color.y,color.z));
+    float maximum=max(color.x,max(color.y,color.z));
+    return (max(maximum,1e-10)-max(minimum,1e-10))/max(maximum,1e-2);
+}
+
+float FilmHue(float3 color)
+{
+    if(color.x==color.y && color.y==color.z) return 0;
+    float angle=57.2957795131*atan2(1.7320508076*(color.y-color.z),2*color.x-color.y-color.z);
+    return clamp(angle<0?angle+360:angle,0,360);
+}
+
+float FilmYc(float3 color)
+{
+    float chroma=sqrt(color.z*(color.z-color.y)+color.y*(color.y-color.x)+color.x*(color.x-color.z));
+    return (color.z+color.y+color.x+1.75*chroma)/3;
+}
+
+float FilmGlowForward(float yc,float gain,float mid)
+{
+    if(yc<=2.0/3.0*mid) return gain;
+    if(yc>=2*mid) return 0;
+    return gain*(mid/yc-0.5);
+}
+
+float FilmCenterHue(float hue,float center)
+{
+    float offset=hue-center;
+    if(offset<-180) offset+=360;
+    else if(offset>180) offset-=360;
+    return offset;
+}
+
+// Apply the ACES RRT glow and red-modifier before the film response curve.
+float3 FilmToneMap(uint table,float3 color)
+{
+    const float3x3 ap1ToAp0=float3x3(0.6954522414,0.1406786965,0.1638690622,
+        0.0447945634,0.8596711185,0.0955343182,
+        -0.0055258826,0.0040252103,1.0015006723);
+    const float3x3 ap0ToAp1=float3x3(1.4514393161,-0.2365107469,-0.2149285693,
+        -0.0765537734,1.1762296998,-0.0996759264,
+        0.0083161484,-0.0060324498,0.9977163014);
+    float3 ap0=mul(ap1ToAp0,color);
+    float saturation=FilmSaturation(ap0);
+    float shaped=saturation-0.4;
+    shaped=shaped/0.2;
+    float t=max(1-abs(0.5*shaped),0);
+    shaped=0.5*(1+sign(shaped)*(1-t*t));
+    ap0*=1+FilmGlowForward(FilmYc(ap0),0.05*shaped,0.08);
+    float weight=saturate(1-abs(2*FilmCenterHue(FilmHue(ap0),0)/135));
+    weight=weight*weight*(3-2*weight);
+    weight*=weight;
+    ap0.x+=weight*saturation*(0.03-ap0.x)*(1-0.82);
+    float3 working=max(0,mul(ap0ToAp1,ap0));
+    float3 luma=float3(0.2722287168,0.6740817658,0.0536895174);
+    working=lerp(dot(working,luma),working,0.96);
+    float3 mapped=float3(FilmChannel(table,working.x),FilmChannel(table,working.y),FilmChannel(table,working.z));
+    mapped=lerp(dot(mapped,luma),mapped,0.93);
+    return max(0,mapped);
 }
 
 // Encode lit scene colors without changing inspection passes or Slate.
@@ -36,36 +78,32 @@ float3 FilmDisplay(uint table,float3 color,float2 pixel)
     float2 radial=(pixel-lens.xy)*lens.z;
     float cosSquared=rcp(1.0+dot(radial,radial));
     color*=cosSquared*cosSquared;
-    // Linear sRGB D65 to ACEScg D60 and back with chromatic adaptation.
-    const float3x3 working=float3x3(0.613098,0.339523,0.047379,0.070194,0.916354,0.013452,0.020616,0.109570,0.869814);
-    const float3x3 display=float3x3(1.705051,-0.621792,-0.083259,-0.130257,1.140805,-0.010548,-0.024003,-0.128969,1.152972);
-    const float3 luma=float3(0.272229,0.674082,0.053689);
+    const float3x3 workingToAp1=float3x3(0.6130974,0.33952315,0.04737945,
+        0.07019372,0.91635388,0.0134524,
+        0.02061559,0.10956977,0.86981463);
+    const float3x3 ap1ToWorking=float3x3(1.70505099,-0.62179212,-0.08325887,
+        -0.13025642,1.14080474,-0.01054832,
+        -0.02400336,-0.12896898,1.15297233);
+    const float3x3 wideToAp1=float3x3(0.81576916,0.1565608,0.00510711,
+        0.02563225,0.97580751,0.00135811,
+        0.00207816,0.03275502,1.04444266);
+    const float3x3 blueCorrect=float3x3(0.938639377847,0.000000000059,0.061360622087,
+        0.000000000013,0.830794132955,0.169205867113,
+        -0.000000000028,0.000000000012,1.000000000116);
+    const float3x3 blueCorrectInv=float3x3(1.065374875514,0.000001446734,-0.065371005334,
+        -0.000000345587,1.203663524491,-0.203667719915,
+        0.000000019835,0.000000021224,0.999999600139);
+    float3 luma=float3(0.2722287168,0.6740817658,0.0536895174);
     float4 controls=Scene[table+33];
     color*=controls.x;
-    const float3x3 wideToWorking=float3x3(0.81576910,0.15656079,0.00510707,
-        0.02563234,0.97580745,0.00135813,
-        0.00207818,0.03275499,1.04444261);
-    float3 linearAP1=mul(working,color);
-    float luminosity=dot(linearAP1,luma);
-    float3 deviation=linearAP1/max(luminosity,1e-7)-1;
-    float2 factors=1-exp2(-4*float2(dot(deviation,deviation),controls.y*luminosity*luminosity));
-    float3 expanded=lerp(linearAP1,mul(wideToWorking,color),factors.x*factors.y);
-    // Fold chromatic adaptation and blue correction into the two reference transforms.
-    const float3x3 neutral=float3x3(0.69545224,0.14067870,0.16386906,
-        0.04479456,0.85967112,0.09553432,
-        -0.00552588,0.00402521,1.00150067);
-    const float3x3 corrected=float3x3(0.65277886,0.11687504,0.23034611,
-        0.04204594,0.71420972,0.24374434,
-        -0.00518681,0.00334412,1.00184269);
-    const float3x3 toWorking=float3x3(1.45143932,-0.23651075,-0.21492857,
-        -0.07655377,1.17622970,-0.09967593,
-        0.00831615,-0.00603245,0.99771630);
-    float3 reference=lerp(mul(neutral,expanded),mul(corrected,expanded),controls.z);
-    float3 rgb=max(0,mul(toWorking,ReferenceResponse(reference)));
-    rgb=0.96*rgb+0.04*dot(rgb,luma);
-    float3 mapped=float3(FilmChannel(table,rgb.r),FilmChannel(table,rgb.g),FilmChannel(table,rgb.b));
-    float3 graded=0.93*mapped+0.07*dot(mapped,luma);
-    float2 restore=(graded.rg-graded.bb)*float2(0.06537188,0.20366762);
-    graded.rg+=restore*controls.z;
-    return LinearToDisplay(mul(display,graded));
+    float3 ap1=mul(workingToAp1,color);
+    float luminance=dot(ap1,luma);
+    float3 chroma=ap1/max(luminance,1e-10);
+    float chromaDistance=dot(chroma-1,chroma-1);
+    float expand=(1-exp2(-4*chromaDistance))*(1-exp2(-4*controls.y*luminance*luminance));
+    ap1=lerp(ap1,mul(wideToAp1,color),expand);
+    ap1=lerp(ap1,mul(blueCorrect,ap1),controls.z);
+    ap1=FilmToneMap(table,ap1);
+    ap1=lerp(ap1,mul(blueCorrectInv,ap1),controls.z);
+    return LinearToDisplay(max(0,mul(ap1ToWorking,ap1)));
 }

@@ -137,6 +137,7 @@ impl FScene {
             instance[i..i + 4].copy_from_slice(&1f32.to_le_bytes());
         }
         instance[51] = 255;
+        instance[55] = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 as u8;
         instance[56..].copy_from_slice(&address(&bottom).to_le_bytes());
         let instances =
             upload(rhi, &instance).map_err(|e| format!("Stage identity instance: {e}"))?;

@@ -19,7 +19,7 @@ impl FSimpleElementBuffers {
             .map_err(|e| format!("Point sampler: {e}"))
     }
 
-    /// Select wrapped trilinear filtering for mesh UVs without changing Slate preview sampling.
+    /// Select wrapped anisotropic filtering for mesh UVs without changing Slate preview sampling.
     pub(super) fn sampled_signature(
         device: &ID3D12Device,
         pixel_constants: bool,
@@ -107,14 +107,14 @@ impl FSimpleElementBuffers {
         };
         let sampler = D3D12_STATIC_SAMPLER_DESC {
             Filter: if wrap {
-                D3D12_FILTER_MIN_MAG_MIP_LINEAR
+                D3D12_FILTER_ANISOTROPIC
             } else {
                 D3D12_FILTER_MIN_MAG_MIP_POINT
             },
             AddressU: address,
             AddressV: address,
             AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            MaxAnisotropy: 1,
+            MaxAnisotropy: if wrap { 8 } else { 1 },
             ComparisonFunc: D3D12_COMPARISON_FUNC_ALWAYS,
             MaxLOD: f32::MAX,
             ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,

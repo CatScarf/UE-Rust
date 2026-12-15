@@ -176,6 +176,7 @@ pub use actor::AActor;
 
 #[derive(Default)]
 pub struct UWorld {
+    pub near_clip_plane: Option<f32>,
     pub modified: bool,
     pub actors: Vec<AActor>,
     serial: usize,

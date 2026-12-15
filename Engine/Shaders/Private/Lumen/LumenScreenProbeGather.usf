@@ -173,6 +173,15 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
         FIncidentLight incident=IncidentLight(k,lights,localStart,count,receiver,p);
         float gain=saturate(dot(n,incident.direction))*incident.indirect;
         if(gain<=0 || !any(incident.energy>0))continue;
+#if UE_INLINE_RAY_TRACING
+        if(incident.shadow)
+        {
+            float amount=1;
+            if(k<localStart && Scene[k].w>1)amount=Scene[(uint)Scene[k].w+4].w;
+            if(LumenShadowRay(begin,p,n,incident))gain*=1-amount;
+        }
+        illumination+=gain*incident.energy;
+#else
         uint group=bins.y+((k-lights)/2)*count+receiver;
         uint shadow=end+1+group*bins.z;
 #ifdef DEFERRED_SCREEN_PROBES
@@ -189,6 +198,7 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
 #endif
         if(!LightBlocked(incident,p,n,begin,count,hit,shadow,0,bins.z))
             illumination+=gain*incident.energy;
+#endif
     }
     if(program!=0 && !evaluate)
     {

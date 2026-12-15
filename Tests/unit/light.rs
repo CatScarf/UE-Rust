@@ -213,3 +213,24 @@ pub fn dump_gpu() {
     );
     assert_eq!(pixel("PF_FloatRGBA", &[0; 7]), None);
 }
+
+/// Exercise reversed-Z camera clipping and fractional primary projection together.
+pub fn primary_camera() -> Result<(), String> {
+    use ue_engine::FSceneView;
+    let config = ue_core::config::FConfigFile::parse(b"[/Script/Engine.Engine]\nNearClipPlane=5\n")
+        .map_err(|e| format!("Read camera settings: {e}"))?;
+    let mut view = FSceneView::orbit(ue_core::FIntRect::new(12, 8, 412, 208), 0., 0., 1.);
+    view.near_clip_plane = FSceneView::configured_near_clip(Some(&config))
+        .map_err(|e| format!("Resolve camera plane: {e}"))?;
+    view.origin = [0.; 3];
+    view.resolution_fraction = Some(0.75);
+    assert!(view.project([0., 4., 0.]).is_none());
+    assert!(view.project([0., 5., 0.]).is_some());
+    let raster = view.primary_projection().ok_or("Missing scaled camera")?;
+    assert_eq!(raster.primary_extent(), [300, 150]);
+    assert_eq!(raster.rect.min, view.rect.min);
+    assert_eq!(raster.focal, view.focal * 0.75);
+    assert_eq!(view.rect.width(), 400);
+    assert!(raster.primary_projection().is_none());
+    Ok(())
+}

@@ -158,8 +158,10 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             ray_changed = result.map_err(|e| format!("Prepare ray tracing: {e}"))?;
         }
         self.probe_resolution = frame.probe_resolution;
+        let near_clip = frame.base_pass.map(|pass| pass.transform[3][2]);
         let previous = self.previous.take().filter(|state| {
-            !frame.screen_probes || state.probe_resolution == frame.probe_resolution
+            state.near_clip == near_clip
+                && (!frame.screen_probes || state.probe_resolution == frame.probe_resolution)
         });
         self.probe_history = frame.probe_history.filter(|_| {
             deferred
@@ -237,7 +239,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     .filter(|_| previous.is_some_and(|s| s.reflections == frame.reflections)),
             );
             if (frame.screen_probes || self.reflections.active()) && deferred {
-                let size = hzb::FHierarchicalZBuffer::storage([width, height])
+                let size = hzb::FHierarchicalZBuffer::storage([x, y])
                     .map_err(|e| format!("Depth hierarchy extent: {e}"))?;
                 if self.depth_hierarchy.needs_storage(size) {
                     let storage = self
@@ -323,7 +325,11 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 0
             };
         }
+        if !reuse && deferred {
+            self.view_frame_index = self.view_frame_index.wrapping_add(1);
+        }
         self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
+            near_clip,
             rect,
             probes: frame.screen_probes,
             probe_resolution: frame.probe_resolution,
@@ -510,6 +516,7 @@ impl FD3D12DynamicRHI {
                     let deferred = if let Some(pass) = self.base_pass.as_ref()
                         && let Some(textures) = pass.deferred()
                     {
+                        dimensions[2..4].copy_from_slice(&[x, y]);
                         pass.record_deferred(&list, &mut dump)
                             .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
                         textures.transition_deferred(&list, true);
@@ -569,6 +576,7 @@ impl FD3D12DynamicRHI {
                             &[
                                 "HZB",
                                 "GBufferA",
+                                "PrimitiveId",
                                 "GBufferB",
                                 "GBufferC",
                                 "SceneDepth",
@@ -738,6 +746,7 @@ impl FD3D12DynamicRHI {
                             "Scene/DeferredLighting",
                             &[
                                 "GBufferA",
+                                "PrimitiveId",
                                 "GBufferB",
                                 "GBufferC",
                                 "GBufferD",
@@ -774,6 +783,7 @@ impl FD3D12DynamicRHI {
                         dump.buffer("Tonemap", buffer, "PF_FloatRGBA", [x, y])
                             .map_err(|e| format!("Dump tonemapped viewport: {e}"))?;
                         textures.transition_deferred(&list, false);
+                        dimensions[..6].copy_from_slice(&primary.unwrap_or_default());
                     } else {
                         list.SetComputeRootUnorderedAccessView(5, source);
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);

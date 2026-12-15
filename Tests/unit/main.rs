@@ -771,6 +771,12 @@ pub fn run() -> Result<(), String> {
     .map_err(|e| format!("Time resolution fraction: {e}"))?;
     resolution_result.map_err(|e| format!("Resolution fraction failed: {e}"))?;
     check("GPU dump formats", light::dump_gpu).map_err(|e| format!("GPU dump formats: {e}"))?;
+    check("primary camera", || {
+        if let Err(error) = light::primary_camera() {
+            panic!("Primary camera failed: {error}");
+        }
+    })
+    .map_err(|e| format!("Primary camera check failed: {e}"))?;
     check("film curve", light::film).map_err(|e| format!("Film curve failed: {e}"))?;
     check("sky irradiance", light::sky_light).map_err(|e| format!("Sky irradiance failed: {e}"))?;
     check("directional light", light::component)

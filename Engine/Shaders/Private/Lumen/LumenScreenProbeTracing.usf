@@ -64,7 +64,7 @@ bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float re
                 level--;
                 continue;
             }
-            float4 value=GBufferA.Load(at);
+            float4 value=LoadNormalAndPrimitive(at);
             if(value.w<=0 || value.w>Scene[4].x)return false;
             normal=normalize(value.xyz*2-1);
             float2 delta=float2(ViewMin+at.xy)+0.5-float2(Scene[1].w,Scene[2].w);

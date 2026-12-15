@@ -6,7 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "DumpParameters.rs"]
+mod parameters;
+
 struct Frame {
+    pre_exposure: Option<f32>,
     folder: PathBuf,
     passes: Vec<Value>,
     resources: Vec<Value>,
@@ -21,6 +25,7 @@ struct Surface {
     height: usize,
     active: [usize; 2],
     pass: String,
+    pre_exposure: Option<f32>,
 }
 
 /// Read UE's concatenated JSON objects without rewriting string contents.
@@ -73,7 +78,10 @@ impl Frame {
         let view = passes
             .iter()
             .find_map(|p| view_extent(p["EventName"].as_str()?));
+        let pre_exposure = parameters::resolve(&folder, &passes)
+            .map_err(|e| format!("Resolve view pre-exposure in {dir}: {e}"))?;
         Ok(Self {
+            pre_exposure,
             folder,
             passes,
             resources,
@@ -202,6 +210,7 @@ impl Frame {
             height,
             active,
             pass,
+            pre_exposure: self.pre_exposure,
         }))
     }
 }
@@ -226,10 +235,49 @@ impl Surface {
     }
 }
 
+/// Preserve signed normals and scene-referred radiance when reporting lighting errors.
+fn physical(name: &str, value: f32, scale: f32) -> f64 {
+    f64::from(match name {
+        "GBufferC" | "SlateOutputTexture" | "Tonemap" => linear(value),
+        "GBufferA" => value * 2. - 1.,
+        _ => value / scale,
+    })
+}
+
+/// Identify outputs stored relative to the camera's current pre-exposure.
+fn radiance(name: &str) -> bool {
+    matches!(
+        name,
+        "DiffuseIndirect"
+            | "RoughSpecularIndirect"
+            | "ReflectionWorld"
+            | "ReflectionResolve"
+            | "ReflectionScreen"
+            | "SceneColor"
+            | "Emissive"
+            | "DeferredLighting"
+    )
+}
+
 /// Report native-channel and linear errors with explicit sampling information.
-fn measure(name: &str, left: &Surface, right: &Surface) -> Outcome<()> {
+fn measure(name: &str, left: &Surface, right: &Surface, output: Option<&Path>) -> Outcome<()> {
     let [w, h] = left.active;
     let mut sum = [0f64; 3];
+    let mut means = [[0f64; 3]; 2];
+    let mut peak = (0f64, 0usize, 0usize);
+    let mut exact_pixels = 0u64;
+    let mut errors = output.map(|_| vec![0_u8; w * h * 3]);
+    let scales = if radiance(name) {
+        match (left.pre_exposure, right.pre_exposure) {
+            (Some(a), Some(b)) => [a, b],
+            _ => {
+                eprintln!("{name} missing pre-exposure metadata, comparing stored units");
+                [1., 1.]
+            }
+        }
+    } else {
+        [1., 1.]
+    };
     let mut squared = 0.;
     let mut bias = [0f64; 3];
     let mut linear_sum = 0.;
@@ -257,6 +305,9 @@ fn measure(name: &str, left: &Surface, right: &Surface) -> Outcome<()> {
             if reflection && (!valid(left, a) || !valid(right, b)) {
                 continue;
             }
+            if a[..3] == b[..3] {
+                exact_pixels += 1;
+            }
             for channel in 0..3 {
                 let (l, r) = (a[channel], b[channel]);
                 if !l.is_finite() || !r.is_finite() {
@@ -266,13 +317,18 @@ fn measure(name: &str, left: &Surface, right: &Surface) -> Outcome<()> {
                 sum[channel] += diff.abs();
                 bias[channel] += diff;
                 squared += diff * diff;
-                let delta = match name {
-                    "GBufferC" | "SlateOutputTexture" | "Tonemap" => {
-                        f64::from(linear(r) - linear(l))
-                    }
-                    "GBufferA" => diff * 2.,
-                    _ => diff,
-                };
+                let reference = physical(name, l, scales[0]);
+                let candidate = physical(name, r, scales[1]);
+                means[0][channel] += reference;
+                means[1][channel] += candidate;
+                let delta = candidate - reference;
+                if delta.abs() > peak.0 {
+                    peak = (delta.abs(), x, y);
+                }
+                if let Some(rgb) = errors.as_mut() {
+                    rgb[(y * w + x) * 3 + channel] =
+                        (delta.abs().min(1.).sqrt() * 255.).round() as u8;
+                }
                 linear_sum += delta.abs();
                 linear_squared += delta * delta;
             }
@@ -303,6 +359,22 @@ fn measure(name: &str, left: &Surface, right: &Surface) -> Outcome<()> {
         bias.map(|v| v / count as f64),
         sum.map(|v| v / count as f64)
     );
+    let [reference, candidate] = means.map(|v| v.map(|a| a / count as f64));
+    eprintln!(
+        "{name} linear_mean={reference:.7?} -> {candidate:.7?} peak={:.7} at {},{} exact_rgb={exact_pixels}/{count}",
+        peak.0, peak.1, peak.2
+    );
+    if let (Some(root), Some(preview)) = (output, errors) {
+        if !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+        {
+            return Err(format!("Invalid output label {name}"));
+        }
+        let path = root.join(format!("{name}.png"));
+        dump_gpu::preview(&path, [w as u32, h as u32], &preview)
+            .map_err(|e| format!("Write {name} difference image: {e}"))?;
+    }
     if name == "EyeAdaptation" {
         eprintln!(
             "Exposure multiplier {:?} -> {:?}",
@@ -320,6 +392,19 @@ fn measure(name: &str, left: &Surface, right: &Surface) -> Outcome<()> {
 pub(super) fn compare(args: &[String]) -> Outcome<()> {
     let left = Frame::open(&args[0]).map_err(|e| format!("Reference frame: {e}"))?;
     let right = Frame::open(&args[1]).map_err(|e| format!("Candidate frame: {e}"))?;
+    let (args, output) = match args {
+        [inputs @ .., flag, dir] if flag == "--output" => {
+            let root = Path::new(dir);
+            fs::create_dir_all(root)
+                .map_err(|e| format!("Create comparison directory {dir}: {e}"))?;
+            (inputs, Some(root))
+        }
+        _ => (args, None),
+    };
+    eprintln!(
+        "View pre-exposure {:?} -> {:?}",
+        left.pre_exposure, right.pre_exposure
+    );
     let mut compared = 0;
     let names = if let Some(one) = args.get(2) {
         vec![one.as_str()]
@@ -345,7 +430,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             eprintln!("{name} missing compatible candidate output");
             continue;
         };
-        measure(name, &a, &b).map_err(|e| format!("Compare {name}: {e}"))?;
+        measure(name, &a, &b, output).map_err(|e| format!("Compare {name}: {e}"))?;
         compared += 1;
     }
     if compared == 0 {

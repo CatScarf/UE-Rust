@@ -285,6 +285,7 @@ pub struct SLevelEditor {
     selection: ActorSelection,
     camera: Camera,
     panes: layout::FAssetEditorViewportLayout,
+    near_clip_plane: f32,
     post_process: ue_engine::FPostProcessSettings,
     layout: layout::LevelLayout,
     layout_store: Option<(
@@ -379,6 +380,7 @@ impl SLevelEditor {
             wireframe_supported: false,
             camera: Camera::default(),
             panes: Default::default(),
+            near_clip_plane: ue_engine::FSceneView::DEFAULT_NEAR_CLIP_PLANE,
             post_process: Default::default(),
             layout: Default::default(),
             layout_store: None,
@@ -472,6 +474,8 @@ impl SLevelEditor {
         } else {
             None
         };
+        let near_clip_plane = ue_engine::FSceneView::configured_near_clip(config.as_ref())
+            .map_err(|e| format!("Editor camera settings: {e}"))?;
         let post_process = config
             .as_ref()
             .map(ue_engine::FPostProcessSettings::from_config)
@@ -570,6 +574,7 @@ impl SLevelEditor {
         self.grids = grids;
         self.grids.apply(&mut self.camera.widget);
         self.preserve_scale_ratio = preserve;
+        self.near_clip_plane = near_clip_plane;
         self.post_process = post_process;
         self.layout = layout::LevelLayout::project();
         self.panes = Default::default();
@@ -605,6 +610,7 @@ impl SLevelEditor {
         self.layout_store = None;
         self.layout_dirty = false;
         self.preserve_scale_ratio = false;
+        self.near_clip_plane = ue_engine::FSceneView::DEFAULT_NEAR_CLIP_PLANE;
         self.post_process = Default::default();
         let target = startup.map(|s| s.split_once('.').map_or(s, |(path, _)| path));
         registry.assets.sort_by_key(|a| {
@@ -3519,6 +3525,13 @@ impl SLevelEditor {
 
     /// Share the exact dock geometry with picking and the scene renderer.
     pub fn view(&self, width: i32, height: i32) -> ue_engine::FSceneView {
+        let mut view = self.active_view(width, height);
+        view.near_clip_plane = self.near_clip_plane;
+        view
+    }
+
+    /// Build the active camera before applying project projection settings.
+    fn active_view(&self, width: i32, height: i32) -> ue_engine::FSceneView {
         if !self.simulating
             && let Some(pose) = self.play_camera
         {

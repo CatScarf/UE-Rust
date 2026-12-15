@@ -58,6 +58,10 @@ pub fn load_map(
         .map_err(|e| format!("Map load failed: {e}"))?
         .ok_or("Map contains no external or embedded actors")?;
     let map_bytes = std::fs::read(&level.path).map_err(|e| format!("Read map {package}: {e}"))?;
+    world.near_clip_plane = Some(
+        ue_engine::FSceneView::configured_near_clip(config)
+            .map_err(|e| format!("Runtime camera settings: {e}"))?,
+    );
     world
         .load_world_settings(&map_bytes, false)
         .map_err(|e| format!("Runtime world settings: {e}"))?;

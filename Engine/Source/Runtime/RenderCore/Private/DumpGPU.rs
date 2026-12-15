@@ -111,7 +111,7 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
 }
 
 /// Write a PNG preview without applying any display transform to the raw binary.
-fn preview(path: &Path, size: [u32; 2], rgb: &[u8]) -> Result<(), String> {
+pub fn preview(path: &Path, size: [u32; 2], rgb: &[u8]) -> Result<(), String> {
     let file = fs::File::create(path).map_err(|e| format!("Create {}: {e}", path.display()))?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size[0], size[1]);
     encoder.set_color(png::ColorType::Rgb);
@@ -380,7 +380,7 @@ impl FCapture {
         stream(&base.join("Passes.json"), &events).map_err(|e| format!("Pass stream: {e}"))?;
         stream(&base.join("ResourceDescs.json"), &self.descriptors)
             .map_err(|e| format!("Resource stream: {e}"))?;
-        let info = json!({"RHI":"D3D12","Platform":"Windows","PassCount":events.len(),"ResourceCount":self.descriptors.len()});
+        let info = json!({"RHI":"D3D12","Platform":"Windows","PreExposure":1.0,"PassCount":events.len(),"ResourceCount":self.descriptors.len()});
         fs::write(base.join("Infos.json"), info.to_string())
             .map_err(|e| format!("Frame info: {e}"))?;
         fs::write(base.join("PassTimings.json"), json!(timings).to_string())

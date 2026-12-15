@@ -2,7 +2,7 @@
 float ReflectionCompatibility(FReflectionRay center,uint2 coord)
 {
     int3 at=int3(coord,0);
-    float4 normal=GBufferA.Load(at);
+    float4 normal=LoadNormalAndPrimitive(at);
     if(normal.w<=0)return 0;
     float z=SceneViewDepth(at);
     float relative=(z-center.depth)/max(center.depth,1e-5);

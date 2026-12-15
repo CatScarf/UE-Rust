@@ -104,7 +104,7 @@ FReflectionRay MakeReflectionRay(uint2 coord)
 {
     FReflectionRay ray=(FReflectionRay)0;
     int3 at=int3(coord,0);
-    float4 normalId=GBufferA.Load(at);
+    float4 normalId=LoadNormalAndPrimitive(at);
     if(normalId.w<=0)return ray;
     float3 material=GBufferB.Load(at).xyz;
     ray.roughness=material.z;

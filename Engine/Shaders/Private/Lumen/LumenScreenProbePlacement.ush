@@ -14,7 +14,7 @@ struct FProbeReceiver
 FProbeReceiver LoadProbeReceiver(float2 primary)
 {
     int3 at=int3(min((uint2)(primary*ViewExtent/PrimaryExtent),ViewExtent-1),0);
-    float4 packed=GBufferA.Load(at);
+    float4 packed=LoadNormalAndPrimitive(at);
     FProbeReceiver receiver=(FProbeReceiver)0;
     if(packed.w<=0)return receiver;
     receiver.depth=SceneViewDepth(at);

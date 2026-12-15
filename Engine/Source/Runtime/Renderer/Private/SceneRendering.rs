@@ -281,7 +281,13 @@ impl FSceneRenderer {
                     .any(|face| face.cascade.is_some() && face.light == index)
         });
         let shadow_lights = if projected { &[][..] } else { lights };
-        let (bins, reused) = state.culling.update(view, size, &candidates, shadow_lights);
+        let coverage = (
+            size.0.max(view.rect.max.x.max(0) as u32),
+            size.1.max(view.rect.max.y.max(0) as u32),
+        );
+        let (bins, reused) = state
+            .culling
+            .update(view, coverage, &candidates, shadow_lights);
         timings.reused_culling += usize::from(reused);
         timings.rejected_tiles += bins.rejected_tiles;
         timings.local_lights += local.len();
@@ -779,12 +785,17 @@ impl FSceneRenderer {
         let hardware = self.hardware_visualization && self.backend.supports_base_pass();
         let real_time = self.start.elapsed().as_secs_f32();
         let clock = [self.game_time.unwrap_or(real_time), real_time];
-        let local = light_rendering::FLocalLightSceneProxy::collect(world, view)
+        let display_view = view;
+        let raster = hardware
+            .then(|| display_view.primary_projection())
+            .flatten();
+        let candidate = raster.as_ref().unwrap_or(display_view);
+        let local = light_rendering::FLocalLightSceneProxy::collect(world, candidate)
             .map_err(|e| format!("Primary scene lights: {e}"))?;
         self.mesh_pass.begin();
         let base_pass = if hardware {
             base_pass::opaque(
-                view,
+                candidate,
                 world,
                 clock,
                 &mut self.mesh_pass,
@@ -799,6 +810,7 @@ impl FSceneRenderer {
         let deferred = base_pass
             .as_ref()
             .is_some_and(|pass| matches!(pass.channel, rhi::EGBufferChannel::Deferred));
+        let view = if deferred { candidate } else { display_view };
         timings.deferred = deferred;
         timings.gbuffer_views = usize::from(base_pass.is_some());
         timings.gbuffer_vertices = base_pass.as_ref().map_or(0, |p| {
@@ -923,8 +935,8 @@ impl FSceneRenderer {
                 reflections: lumen_reflections::parameters(view, deferred),
                 eye_adaptation: eye_adaptation::parameters(view, deferred),
                 primary_view: {
-                    let [x, y] = view.primary_extent();
-                    let r = view.rect;
+                    let [x, y] = display_view.primary_extent();
+                    let r = display_view.rect;
                     let (w, h) = (r.width() as u32, r.height() as u32);
                     ((base_pass.is_none() || deferred)
                         && view.mode != ue_engine::EViewModeIndex::BrushWireframe

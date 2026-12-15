@@ -17,9 +17,10 @@ pub(super) struct FSceneTextures {
 }
 
 impl FSceneTextures {
-    pub(super) const DEFERRED: [usize; 5] = [4, 1, 2, 5, Self::CUSTOM_DATA];
+    pub(super) const DEFERRED: [usize; 6] = [0, 1, 2, 5, Self::CUSTOM_DATA, Self::PRIMITIVE_ID];
+    const PRIMITIVE_ID: usize = 4;
     const CUSTOM_DATA: usize = 8;
-    pub(super) const SAMPLED: [usize; 6] = [4, 1, 2, 5, 6, 7];
+    pub(super) const SAMPLED: [usize; 6] = [0, 1, 2, 5, 6, 7];
     pub(super) const SELECTION: usize = 7;
     pub(super) const TRANSLUCENCY: usize = 6;
     pub(super) const FORMATS: [DXGI_FORMAT; 9] = [
@@ -27,7 +28,7 @@ impl FSceneTextures {
         DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-        DXGI_FORMAT_R32G32B32A32_FLOAT,
+        DXGI_FORMAT_R32_FLOAT,
         DXGI_FORMAT_R16G16B16A16_FLOAT,
         DXGI_FORMAT_R16G16B16A16_FLOAT,
         DXGI_FORMAT_R32_FLOAT,
@@ -118,7 +119,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            16,
+            17,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -127,7 +128,7 @@ impl FSceneTextures {
             b,
             c,
             display,
-            normal_id,
+            primitive_id,
             emissive,
             translucency,
             selection,
@@ -138,7 +139,7 @@ impl FSceneTextures {
             b.map_err(|e| format!("GBuffer B: {e}"))?,
             c.map_err(|e| format!("GBuffer C: {e}"))?,
             display.map_err(|e| format!("Display conversion: {e}"))?,
-            normal_id.map_err(|e| format!("Deferred normal and primitive: {e}"))?,
+            primitive_id.map_err(|e| format!("Deferred primitive index: {e}"))?,
             emissive.map_err(|e| format!("Deferred emission: {e}"))?,
             translucency.map_err(|e| format!("Deferred translucency: {e}"))?,
             selection.map_err(|e| format!("Editor selection depth: {e}"))?,
@@ -254,6 +255,11 @@ impl FSceneTextures {
             unsafe {
                 let mut handle = self.srv.GetCPUDescriptorHandleForHeapStart();
                 handle.ptr += index * self.srv_stride as usize;
+                if index == Self::PRIMITIVE_ID {
+                    handle.ptr = self.srv.GetCPUDescriptorHandleForHeapStart().ptr
+                        + 16 * self.srv_stride as usize;
+                    device.CreateShaderResourceView(resource, Some(&srv), handle);
+                }
                 if index == Self::CUSTOM_DATA {
                     handle.ptr = self.srv.GetCPUDescriptorHandleForHeapStart().ptr
                         + 12 * self.srv_stride as usize;
@@ -354,12 +360,12 @@ impl FSceneTextures {
         }
     }
 
-    /// Bind both material targets, world normal with primitive ID, and HDR emissive with depth.
+    /// Bind the packed GBuffer, HDR emission and primitive index to the same depth test.
     pub(super) fn bind_deferred(&self, list: &ID3D12GraphicsCommandList) {
         let handles = Self::DEFERRED.map(|i| self.target(i));
         self.bind(list, 1);
         #[allow(unsafe_code)]
-        // SAFETY: Five independent RTV handles refer to matching attachments and a shared depth extent.
+        // SAFETY: Six independent RTV handles refer to matching attachments and a shared depth extent.
         unsafe {
             let depth = self.dsv.GetCPUDescriptorHandleForHeapStart();
             list.OMSetRenderTargets(
@@ -455,10 +461,10 @@ impl FSceneTextures {
         }
     }
 
-    /// Reserve the two trailing descriptors for the TLAS and original material addresses.
+    /// Reserve adjacent descriptors for the TLAS and original material addresses.
     pub(super) fn ray_views(&self) -> (D3D12_CPU_DESCRIPTOR_HANDLE, usize) {
         #[allow(unsafe_code)]
-        // SAFETY: This heap allocates sixteen SRVs and the last two are private to DXR.
+        // SAFETY: Slots fourteen and fifteen are reserved for DXR in the deferred descriptor table.
         let mut slot = unsafe { self.srv.GetCPUDescriptorHandleForHeapStart() };
         slot.ptr += 14 * self.srv_stride as usize;
         (slot, self.srv_stride as usize)

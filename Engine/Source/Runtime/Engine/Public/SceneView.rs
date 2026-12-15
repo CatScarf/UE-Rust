@@ -23,6 +23,7 @@ pub struct FSceneView {
     pub rect: FIntRect,
     pub center: [f32; 2],
     pub focal: f32,
+    pub near_clip_plane: f32,
     pub parallel: bool,
     pub origin: [f32; 3],
     pub right: [f32; 3],
@@ -49,6 +50,61 @@ pub struct FViewPrimitive<'a> {
 }
 
 impl FSceneView {
+    pub const DEFAULT_NEAR_CLIP_PLANE: f32 = 10.;
+
+    /// Resolve the perspective near plane in centimeters from the engine settings.
+    pub fn configured_near_clip(
+        config: Option<&ue_core::config::FConfigFile>,
+    ) -> Result<f32, String> {
+        let Some(file) = config else {
+            return Ok(Self::DEFAULT_NEAR_CLIP_PLANE);
+        };
+        let planes = file.values("/Script/Engine.Engine", "NearClipPlane");
+        let Some(value) = planes.last() else {
+            return Ok(Self::DEFAULT_NEAR_CLIP_PLANE);
+        };
+        let plane = value
+            .trim()
+            .parse::<f32>()
+            .map_err(|e| format!("Parse NearClipPlane {value}: {e}"))?;
+        if !plane.is_finite() || plane <= 0. {
+            return Err(format!("Invalid NearClipPlane {value}"));
+        }
+        Ok(plane)
+    }
+
+    /// Resize the projection around its local origin while retaining the display camera.
+    pub fn primary_projection(&self) -> Option<Self> {
+        let [w, h] = self.primary_extent();
+        let (width, height) = (self.rect.width(), self.rect.height());
+        if width <= 0 || height <= 0 || (width as u32, height as u32) == (w, h) {
+            return None;
+        }
+        let mut raster = self.clone();
+        let min = self.rect.min;
+        let sx = w as f32 / width as f32;
+        let sy = h as f32 / height as f32;
+        raster.rect.max.x = min.x + w as i32;
+        raster.rect.max.y = min.y + h as i32;
+        raster.center = [
+            min.x as f32 + (self.center[0] - min.x as f32) * sx,
+            min.y as f32 + (self.center[1] - min.y as f32) * sy,
+        ];
+        raster.focal *= sx;
+        raster.resolution_fraction = None;
+        raster.screen_percentage = 100;
+        Some(raster)
+    }
+
+    /// Keep orthographic clipping independent of the perspective projection.
+    fn near_plane(&self) -> f32 {
+        if self.parallel {
+            1.
+        } else {
+            self.near_clip_plane
+        }
+    }
+
     /// Keep GBuffer primitive IDs and the lighting resource table in identical draw order.
     pub fn primitives<'a>(&'a self, world: &'a UWorld) -> impl Iterator<Item = FViewPrimitive<'a>> {
         let ordinary = world
@@ -143,6 +199,7 @@ impl FSceneView {
             editor: false,
             sprite_visibility: None,
             show_cameras: false,
+            near_clip_plane: Self::DEFAULT_NEAR_CLIP_PLANE,
             screen_percentage: 100,
             resolution_fraction: None,
             post_process: Default::default(),
@@ -240,7 +297,7 @@ impl FSceneView {
     pub fn project(&self, p: [f32; 3]) -> Option<FIntPoint> {
         let dot = |d: [f32; 3]| (0..3).map(|i| (p[i] - self.origin[i]) * d[i]).sum::<f32>();
         let z = dot(self.forward);
-        if z <= 1. {
+        if z < self.near_plane() {
             return None;
         }
         let z = if self.parallel { 1. } else { z };
@@ -317,7 +374,7 @@ impl FSceneView {
             let x = dot(self.right) * self.focal;
             let y = -dot(self.up) * self.focal;
             [
-                z - 1.001,
+                z - self.near_plane().next_up(),
                 x + (self.center[0] - self.rect.min.x as f32) * w,
                 (self.rect.max.x as f32 - self.center[0]) * w - x,
                 y + (self.center[1] - self.rect.min.y as f32) * w,

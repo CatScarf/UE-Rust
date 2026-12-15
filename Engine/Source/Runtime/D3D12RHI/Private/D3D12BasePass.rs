@@ -98,7 +98,7 @@ struct FPassView {
     cached_shadows: Vec<bool>,
     shadow_valid: bool,
     shadow_materials: Vec<Option<Weak<rhi::FRHIMaterialShader>>>,
-    camera: [f32; 24],
+    camera: [f32; 25],
     textures: FSceneTextures,
     stream: std::sync::Arc<FVertexStream>,
     dynamic: Option<(usize, Arc<FVertexStream>)>,
@@ -287,12 +287,13 @@ impl FBasePass {
         pass: &FRHIBasePass,
     ) -> Result<FPassView, String> {
         let [l, t, w, h] = pass.rect;
+        let offscreen = index == 0 && matches!(pass.channel, EGBufferChannel::Deferred);
         if w == 0
             || h == 0
-            || w > rhi.size.0
-            || h > rhi.size.1
-            || l > rhi.size.0 - w
-            || t > rhi.size.1 - h
+            || w > 16384
+            || h > 16384
+            || (!offscreen
+                && (l.saturating_add(w) > rhi.size.0 || t.saturating_add(h) > rhi.size.1))
             || pass.transform.as_flattened().iter().any(|v| !v.is_finite())
         {
             return Err(format!("Invalid GBuffer view {:?}", pass.rect));
@@ -394,9 +395,10 @@ impl FBasePass {
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
         let [x, y, z] = pass.origin;
         let [a, b, c] = pass.forward;
-        let mut camera = [0.; 24];
+        let mut camera = [0.; 25];
         camera[..8].copy_from_slice(&[x, y, z, pass.clock[0], a, b, c, pass.clock[1]]);
-        camera[8..].copy_from_slice(pass.sv_position_to_translated_world.as_flattened());
+        camera[24] = f32::from_bits(rhi.view_frame_index & 7);
+        camera[8..24].copy_from_slice(pass.sv_position_to_translated_world.as_flattened());
         let mut translucent: Vec<_> = pass
             .sections
             .iter()
@@ -782,7 +784,7 @@ impl FBasePass {
                     }
                     Self::constants(list, &view.transform, None);
                     list.SetPipelineState(&pso.state);
-                    list.SetGraphicsRoot32BitConstants(2, 24, view.camera.as_ptr().cast(), 0);
+                    list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
                 } else {
                     list.SetGraphicsRootSignature(&self.geometry_root);
                     Self::constants(list, &view.transform, None);
@@ -871,9 +873,16 @@ impl FBasePass {
         dump.end();
         let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
         let textures = &view.textures;
-        for (name, index) in ["GBufferA", "GBufferB", "GBufferC", "Emissive", "GBufferD"]
-            .into_iter()
-            .zip(FSceneTextures::DEFERRED)
+        for (name, index) in [
+            "GBufferA",
+            "GBufferB",
+            "GBufferC",
+            "Emissive",
+            "GBufferD",
+            "PrimitiveId",
+        ]
+        .into_iter()
+        .zip(FSceneTextures::DEFERRED)
         {
             dump.texture(name, &textures.images[index], rt)
                 .map_err(|e| format!("Dump {name}: {e}"))?;
@@ -964,7 +973,7 @@ impl FBasePass {
                     }
                     Self::constants(list, &face.transform, None);
                     list.SetPipelineState(&pso.state);
-                    list.SetGraphicsRoot32BitConstants(2, 24, camera.as_ptr().cast(), 0);
+                    list.SetGraphicsRoot32BitConstants(2, 25, camera.as_ptr().cast(), 0);
                     list.SetDescriptorHeaps(&[Some(binding.clone())]);
                     list.SetGraphicsRootDescriptorTable(
                         1,
@@ -992,8 +1001,8 @@ impl FBasePass {
     }
 
     /// Reconstruct world-space material inputs from an atlas-relative shadow sample.
-    fn shadow_camera(face: &rhi::FRHIProjectedShadow, primary: &[f32; 24]) -> [f32; 24] {
-        let mut camera = [0.; 24];
+    fn shadow_camera(face: &rhi::FRHIProjectedShadow, primary: &[f32; 25]) -> [f32; 25] {
+        let mut camera = [0.; 25];
         let [x, y, size] = face.rect.map(|n| n as f32);
         let [right, up, forward] = face.axes;
         camera[..3].copy_from_slice(&face.origin);
@@ -1044,7 +1053,7 @@ impl FBasePass {
             }
             Self::constants(list, &view.transform, None);
             list.SetPipelineState(&pso.state);
-            list.SetGraphicsRoot32BitConstants(2, 24, view.camera.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
             list.SetDescriptorHeaps(&[Some(binding.clone())]);
             list.SetGraphicsRootDescriptorTable(1, binding.GetGPUDescriptorHandleForHeapStart());
             section.draw(list);

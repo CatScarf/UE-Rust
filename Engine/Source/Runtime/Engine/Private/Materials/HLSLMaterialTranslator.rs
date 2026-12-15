@@ -299,10 +299,9 @@ impl FHLSLMaterialTranslator {
             } else {
                 normal
             };
+            code.push_str(&Self::encode_normal(&normal));
             if attachment == 3 {
-                code.push_str(&format!("Out.MRT[0]=float4(EncodeNormal(normalize({normal})),round(Parameters.Normal.w));\n"));
-            } else {
-                code.push_str(&Self::encode_normal(&normal));
+                code.push_str("Out.MRT[5]=float4(round(Parameters.Normal.w),0,0,0);\n");
             }
         }
         if matches!(attachment, 1 | 3) {
@@ -319,7 +318,9 @@ impl FHLSLMaterialTranslator {
             } else {
                 1
             };
-            code.push_str(&format!("Out.MRT[{target}]=float4(GetMaterialMetallic(PixelMaterialInputs), GetMaterialSpecular(PixelMaterialInputs), GetMaterialRoughness(PixelMaterialInputs),{model}.0/255.0);\n"));
+            code.push_str("float noise=InterleavedGradientNoise(In.SvPosition.xy,View.StateFrameIndexMod8);\n");
+            code.push_str("float specular=DitherXbits(GetMaterialSpecular(PixelMaterialInputs),noise,1.0/255.0);\n");
+            code.push_str(&format!("Out.MRT[{target}]=float4(GetMaterialMetallic(PixelMaterialInputs), specular, GetMaterialRoughness(PixelMaterialInputs),{model}.0/255.0);\n"));
         }
         if matches!(attachment, 2 | 3) {
             let target = if attachment == 3 { 2 } else { 0 };

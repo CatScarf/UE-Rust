@@ -81,6 +81,9 @@ pub fn run(
                     let mut list = FSlateWindowElementList::new(w as i32, h as i32);
                     list.viewport(list.bounds);
                     let mut view = FSceneView::orbit(list.bounds, yaw, pitch, zoom);
+                    view.near_clip_plane = world
+                        .near_clip_plane
+                        .unwrap_or(FSceneView::DEFAULT_NEAR_CLIP_PLANE);
                     view.grid = false;
                     if let Some(local) = &mut player {
                         let pose = local

@@ -37,6 +37,34 @@ bool AcceptLumenIntersection(uint first,uint triangleIndex,float2 bary,float3 po
     return TestMaterialMask(program,optics,position,LumenFaceNormal(face,direction),LumenHitUV(face,primitive,bary));
 }
 
+// Stop at the first opaque or alpha-tested blocker on a secondary light path.
+bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight light)
+{
+    RayDesc ray;
+    ray.Origin=ShadowOrigin(position,normal,light.direction);
+    ray.Direction=light.direction;
+    ray.TMin=0.001;
+    ray.TMax=light.distanceToLight;
+    if(ray.TMax<1e9)
+    {
+        float3 segment=position+ray.Direction*ray.TMax-ray.Origin;
+        ray.TMax=length(segment);
+        if(ray.TMax<=ray.TMin)return false;
+        ray.Direction=segment/ray.TMax;
+    }
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,255,ray);
+    while(query.Proceed())
+    {
+        if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+        float3 candidatePosition=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
+        if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),
+            query.CandidateTriangleBarycentrics(),candidatePosition,ray.Direction))
+            query.CommitNonOpaqueTriangleHit();
+    }
+    return query.CommittedStatus()==COMMITTED_TRIANGLE_HIT;
+}
+
 // Return a closest surface in the same address space as the software traversal.
 uint TraceLumenHardware(uint first,float3 origin,float3 direction,float limit,
     out float3 position,out float3 normal,out float2 uv,out uint face)

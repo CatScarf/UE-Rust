@@ -86,7 +86,7 @@ impl FHitProxyMesh {
             }
             m[3] = [dx, dy, 0.5, 1.];
         } else {
-            m[3][2] = 0.001;
+            m[3][2] = view.near_clip_plane;
         }
         m
     }

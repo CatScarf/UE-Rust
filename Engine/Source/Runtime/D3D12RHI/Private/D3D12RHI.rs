@@ -79,6 +79,7 @@ use texture::Presentation;
 mod viewport;
 
 struct FPrimaryViewState {
+    near_clip: Option<f32>,
     deferred: bool,
     rect: [u32; 6],
     probes: bool,
@@ -110,6 +111,7 @@ pub struct FD3D12DynamicRHI {
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 3], usize)>,
     probe_history: Option<rhi::FRHIProbeHistory>,
+    view_frame_index: u32,
     probe_phase: u32,
     probe_resolution: rhi::ERHIProbeResolution,
     primary: Option<(ID3D12Resource, usize)>,
@@ -323,6 +325,7 @@ impl FD3D12DynamicRHI {
             filter_pipeline,
             probes: None,
             probe_history: None,
+            view_frame_index: 0,
             probe_phase: 0,
             probe_resolution: Default::default(),
             primary: None,

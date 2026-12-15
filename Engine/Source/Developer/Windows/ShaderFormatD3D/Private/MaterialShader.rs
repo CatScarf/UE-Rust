@@ -81,6 +81,27 @@ fn link(mount: &Path, interface: FMaterialInterface) -> Result<FLinkedMaterial, 
     };
     let mut source = read("ShaderOutputCommon").map_err(|e| format!("Output definitions: {e}"))?;
     let common = read("Common").map_err(|e| format!("Material helpers: {e}"))?;
+    let noise =
+        read("RandomInterleavedGradientNoise").map_err(|e| format!("Read gradient noise: {e}"))?;
+    FShaderDefinitions::parse(&noise)
+        .map_err(|e| format!("Parse gradient noise: {e}"))?
+        .append(
+            &mut source,
+            &[("InterleavedGradientNoise", &["float2", "float"])],
+        )
+        .map_err(|e| format!("Link gradient noise: {e}"))?;
+    let packing = read("PackUnpack").map_err(|e| format!("Read packing helpers: {e}"))?;
+    FShaderDefinitions::parse(&packing)
+        .map_err(|e| format!("Parse packing helpers: {e}"))?
+        .append(
+            &mut source,
+            &[
+                ("IsNonZeroFast", &["float"]),
+                ("DitherIfNonBlack", &["float", "float"]),
+                ("DitherXbits", &["float", "float", "float"]),
+            ],
+        )
+        .map_err(|e| format!("Link GBuffer dither: {e}"))?;
     let stereo = read("InstancedStereo").map_err(|e| format!("Stereo parameters: {e}"))?;
     for (header, names) in [
         (&common, ["FPixelShaderIn", "FPixelShaderOut"]),
@@ -99,7 +120,7 @@ fn link(mount: &Path, interface: FMaterialInterface) -> Result<FLinkedMaterial, 
     }
     source.extend_from_slice(
         br#"
-struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; };
+struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; };
 cbuffer ViewParameters : register(b0) { FMaterialView View; };
 cbuffer MaterialParameters : register(b1) { float4 MaterialUniforms[1024]; };
 static FMaterialView ResolvedView;
@@ -277,6 +298,7 @@ impl FMaterialShaderCompiler {
                 "-DPIXELSHADEROUTPUT_MRT2=1",
                 "-DPIXELSHADEROUTPUT_MRT3=1",
                 "-DPIXELSHADEROUTPUT_MRT4=1",
+                "-DPIXELSHADEROUTPUT_MRT5=1",
             ]);
         }
         args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);

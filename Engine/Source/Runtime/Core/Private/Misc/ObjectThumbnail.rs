@@ -29,6 +29,13 @@ impl std::fmt::Debug for FObjectThumbnail {
 }
 
 impl FObjectThumbnail {
+    /// Bound the decoded pixel budget independently of a stacked texture's aspect ratio.
+    pub fn supports_extent(width: usize, height: usize) -> bool {
+        (1..=16384).contains(&width)
+            && (1..=16384).contains(&height)
+            && width * height <= 4096 * 4096
+    }
+
     /// Extract the compressed image for a named export from a native thumbnail table.
     pub fn find(header: &[u8], table: usize, name: &str) -> Result<Option<Self>, String> {
         if table == 0 {

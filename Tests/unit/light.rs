@@ -234,6 +234,16 @@ pub fn dump_gpu() {
         Some([1., 0.5, 0., 1.])
     );
     assert_eq!(pixel("PF_FloatRGBA", &[0; 7]), None);
+    assert_eq!(
+        pixel("PF_G16R16", &[255, 255, 0, 0]),
+        Some([1., 0., 0., 1.])
+    );
+    assert!(ue_core::thumbnail::FObjectThumbnail::supports_extent(
+        128, 8192
+    ));
+    assert!(!ue_core::thumbnail::FObjectThumbnail::supports_extent(
+        8192, 8192
+    ));
     let bytes = [2f32, 4., 0.09, 2., 1., 0., 0., 0.].map(f32::to_le_bytes);
     let Ok(meter) = render_core::dump_gpu::FEyeAdaptationBuffer::read(bytes.as_flattened()) else {
         panic!("Invalid metering record")

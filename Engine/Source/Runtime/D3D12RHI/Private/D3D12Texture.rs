@@ -1,10 +1,11 @@
 use super::*;
 
-/// A device-local RGBA8 resource kept shader-readable between command submissions.
+/// A device-local four-byte texture kept shader-readable between command submissions.
 pub struct FD3D12Texture {
     pub(super) resource: ID3D12Resource,
     pub(super) owner: ID3D12Device,
     pub(super) desc: FRHITextureDesc,
+    pub(super) copy_format: DXGI_FORMAT,
 }
 
 impl FD3D12Texture {
@@ -38,7 +39,7 @@ impl FD3D12DynamicRHI {
     fn allocate_texture_2d(
         &self,
         desc: FRHITextureDesc,
-        typeless: bool,
+        format: DXGI_FORMAT,
         slices: u16,
     ) -> Result<FD3D12Texture, String> {
         desc.validate()
@@ -55,16 +56,12 @@ impl FD3D12DynamicRHI {
             Height: desc.extent[1],
             DepthOrArraySize: slices,
             MipLevels: desc.num_mips,
-            Format: if typeless {
-                DXGI_FORMAT_R8G8B8A8_TYPELESS
-            } else {
-                DXGI_FORMAT_R8G8B8A8_UNORM
-            },
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
             },
-            Flags: if typeless {
+            Flags: if format != DXGI_FORMAT_R8G8B8A8_UNORM {
                 D3D12_RESOURCE_FLAG_NONE
             } else {
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
@@ -84,9 +81,14 @@ impl FD3D12DynamicRHI {
                 &mut resource,
             )
         }
-        .map_err(|e| format!("Create RGBA8 texture {desc:?}: {e}"))?;
+        .map_err(|e| format!("Create texture {desc:?} in {format:?}: {e}"))?;
         Ok(FD3D12Texture {
             owner: self.device.clone(),
+            copy_format: if format == DXGI_FORMAT_R8G8B8A8_TYPELESS {
+                DXGI_FORMAT_R8G8B8A8_UNORM
+            } else {
+                format
+            },
             desc,
             resource: resource.ok_or("Missing texture resource")?,
         })
@@ -121,7 +123,7 @@ impl FD3D12DynamicRHI {
             updates.push(FUpdateTextureRegion2D::packed(mip, size, data));
         }
         let mut image = self
-            .allocate_texture_2d(desc, false, 6)
+            .allocate_texture_2d(desc, DXGI_FORMAT_R8G8B8A8_UNORM, 6)
             .map_err(|e| format!("Allocate cube: {e}"))?;
         self.upload_texture_subresources(&mut image, &updates, true)
             .map_err(|e| format!("Upload cube: {e}"))?;
@@ -136,6 +138,29 @@ impl FD3D12DynamicRHI {
     ) -> Result<FD3D12Texture, String> {
         self.create_sampled_texture(extent, mips, false)
             .map_err(|e| format!("Create typed texture: {e}"))
+    }
+
+    /// Upload the immutable, filterable two-channel split-sum BRDF once on this device.
+    pub(super) fn prepare_environment_brdf(
+        &mut self,
+        table: &rhi::FPreintegratedGF,
+    ) -> Result<(), String> {
+        if self.preintegrated_gf.is_some() {
+            return Ok(());
+        }
+        let extent = rhi::FPreintegratedGF::EXTENT;
+        let desc = FRHITextureDesc {
+            extent,
+            num_mips: 1,
+        };
+        let mut texture = self
+            .allocate_texture_2d(desc, DXGI_FORMAT_R16G16_UNORM, 1)
+            .map_err(|e| format!("Allocate PreintegratedGF: {e}"))?;
+        let data = FUpdateTextureRegion2D::packed(0, extent, table.texels.as_flattened());
+        self.update_texture_2d(&mut texture, &[data])
+            .map_err(|e| format!("Upload PreintegratedGF: {e}"))?;
+        self.preintegrated_gf = Some(texture);
+        Ok(())
     }
 
     /// Upload linear RGBA8 data for either typed storage or a later sRGB shader view.
@@ -163,7 +188,15 @@ impl FD3D12DynamicRHI {
             regions.push(region);
         }
         let mut texture = self
-            .allocate_texture_2d(desc, typeless, 1)
+            .allocate_texture_2d(
+                desc,
+                if typeless {
+                    DXGI_FORMAT_R8G8B8A8_TYPELESS
+                } else {
+                    DXGI_FORMAT_R8G8B8A8_UNORM
+                },
+                1,
+            )
             .map_err(|e| format!("Allocate texture chain: {e}"))?;
         self.update_texture_2d(&mut texture, &regions)
             .map_err(|e| format!("Initialize texture: {e}"))?;

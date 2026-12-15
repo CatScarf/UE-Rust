@@ -103,7 +103,9 @@ pub fn stride(format: &str) -> Option<usize> {
         "PF_A32B32G32R32F" | "ReflectionHistory" | "LightingPair" => Some(16),
         "PF_FloatRGBA" | "PF_G32R32F" | "ReflectionTrace" => Some(8),
         "PF_FloatRGB" | "PF_FloatR11G11B10" | "PF_R8G8B8A8" | "PF_B8G8R8A8" | "PF_A2B10G10R10"
-        | "PF_DepthStencil" | "PF_R32_FLOAT" | "PF_ShadowDepth" | "PF_R32_UINT" => Some(4),
+        | "PF_G16R16" | "PF_DepthStencil" | "PF_R32_FLOAT" | "PF_ShadowDepth" | "PF_R32_UINT" => {
+            Some(4)
+        }
         "PF_R16F" => Some(2),
         "PF_G8" | "PF_R8" => Some(1),
         _ => None,
@@ -132,6 +134,15 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
         "PF_A32B32G32R32F" => [f(0), f(4), f(8), f(12)],
         "PF_FloatRGBA" | "ReflectionTrace" | "LightingPair" | "ReflectionHistory" => {
             [h(0), h(2), h(4), h(6)]
+        }
+        "PF_G16R16" => {
+            let packed = u(0);
+            [
+                (packed & 65535) as f32 / 65535.,
+                (packed >> 16) as f32 / 65535.,
+                0.,
+                1.,
+            ]
         }
         "PF_G32R32F" => [f(0), f(4), 0., 1.],
         "PF_R32_FLOAT" | "PF_DepthStencil" | "PF_ShadowDepth" => [f(0); 4],
@@ -434,7 +445,10 @@ impl FCapture {
             desc["BytesPerElement"] = json!(stride);
             desc["NumElements"] = json!(bytes.len() / stride);
             desc["Usage"] = json!(["StructuredBuffer"]);
-            if r.name == "EyeAdaptationBuffer" {
+            if matches!(
+                r.name.as_str(),
+                "EyeAdaptationBuffer" | "PreviousEyeAdaptationBuffer"
+            ) {
                 let state = FEyeAdaptationBuffer::read(bytes)
                     .map_err(|e| format!("Exposure metadata: {e}"))?;
                 desc["Metering"] = json!({"Exposure":state.exposure,"Target":state.target,"AverageSceneLuminance":state.luminance,"Compensation":state.compensation,"LocalExposure":state.local_exposure});
@@ -479,7 +493,16 @@ impl FCapture {
         stream(&base.join("Passes.json"), &events).map_err(|e| format!("Pass stream: {e}"))?;
         stream(&base.join("ResourceDescs.json"), &self.descriptors)
             .map_err(|e| format!("Resource stream: {e}"))?;
-        let info = json!({"RHI":"D3D12","Platform":"Windows","PreExposure":1.0,"PassCount":events.len(),"ResourceCount":self.descriptors.len()});
+        // HDR surfaces stay scene-linear even when Lumen compresses samples in the exposed domain.
+        let history = self
+            .descriptors
+            .iter()
+            .find(|r| r["Name"] == "PreviousEyeAdaptationBuffer");
+        let exposure = history
+            .and_then(|r| r["Metering"]["Exposure"].as_f64())
+            .filter(|&v| v > 0.)
+            .unwrap_or(1.);
+        let info = json!({"RHI":"D3D12","Platform":"Windows","PreExposure":1.0,"LightingPreExposure":exposure,"HasExposureHistory":history.is_some(),"PassCount":events.len(),"ResourceCount":self.descriptors.len()});
         fs::write(base.join("Infos.json"), info.to_string())
             .map_err(|e| format!("Frame info: {e}"))?;
         fs::write(base.join("PassTimings.json"), json!(timings).to_string())

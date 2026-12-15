@@ -184,6 +184,7 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
             &[
                 ("GetTangentBasis", &["float3"][..]),
                 ("Hammersley", &["uint", "uint", "uint2"][..]),
+                ("Hammersley16", &["uint", "uint", "uint2"][..]),
                 ("CosineSampleHemisphereWorld", &["float2", "float3"][..]),
             ][..],
         ),
@@ -233,6 +234,13 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
         definitions
             .append(&mut bytes, functions)
             .map_err(|e| format!("Link {path}: {e}"))?;
+        if path.ends_with("/BRDF.ush") {
+            bytes.extend_from_slice(b"\nTexture2D PreIntegratedGF : register(t18);\nSamplerState PreIntegratedGFSampler : register(s0);\n#define Texture2DSampleLevel(tex,samp,coord,lod) tex.SampleLevel(samp,coord,lod)\n");
+            definitions
+                .append(&mut bytes, &[("EnvBRDF", &["half3", "half", "half"][..])])
+                .map_err(|e| format!("Link environment BRDF: {e}"))?;
+            bytes.extend_from_slice(b"\n#undef Texture2DSampleLevel\n");
+        }
         if path.ends_with("/MonteCarlo.ush") {
             for name in ["VisibleGGXPDF_aniso", "ImportanceSampleVisibleGGX"] {
                 let args = if name == "VisibleGGXPDF_aniso" {

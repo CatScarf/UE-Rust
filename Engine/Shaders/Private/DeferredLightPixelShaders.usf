@@ -1,5 +1,16 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=6)), RootConstants(num32BitConstants=12,b6)"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=8)), RootConstants(num32BitConstants=12,b6), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+#if !UE_EXTERNAL_BRDF
+Texture2D<float2> PreIntegratedGF : register(t18);
+SamplerState PreIntegratedGFSampler : register(s0);
+
+// Sample the same split-sum table when the external shader library is unavailable.
+float3 EnvBRDF(float3 f0,float roughness,float nv)
+{
+    float2 terms=PreIntegratedGF.SampleLevel(PreIntegratedGFSampler,float2(nv,roughness),0);
+    return f0*terms.x+saturate(50*f0.g)*terms.y;
+}
+#endif
 cbuffer ExposureParameters:register(b6)
 {
     float2 ExposurePercentiles;
@@ -12,6 +23,15 @@ cbuffer ExposureParameters:register(b6)
     uint DumpGPUEnabled;
 };
 StructuredBuffer<uint2> ReflectionSceneColor:register(t10);
+
+// Lighting reads the last eye adaptation result before the same root slot carries scene color.
+float LightingPreExposure()
+{
+    if(ExposureHistory==0)return 1;
+    float previous=asfloat(ReflectionSceneColor[0].x);
+    return previous>0 && isfinite(previous)?previous:1;
+}
+
 Texture2D<float> SceneDepthTexture:register(t9);
 cbuffer DepthConversion:register(b4){float NearClip;};
 
@@ -43,6 +63,29 @@ Texture2D<float> PrimitiveIdTexture : register(t17);
 float4 LoadNormalAndPrimitive(int3 at)
 {
     return float4(GBufferA.Load(at).xyz,PrimitiveIdTexture.Load(at));
+}
+
+Texture2D<float2> BlueNoiseSequence:register(t19);
+
+// Retrieve a tiled vector from a vertically stacked spatiotemporal texture.
+float2 ScreenNoiseVector(uint2 pixel,uint frameIndex)
+{
+    uint side,height;
+    BlueNoiseSequence.GetDimensions(side,height);
+    if(side>0 && height>=side)
+    {
+        uint2 coord=pixel&(side-1);
+        coord.y+=(frameIndex&((height/side)-1))*side;
+        return BlueNoiseSequence.Load(int3(coord,0));
+    }
+#if UE_EXTERNAL_BRDF
+    return Rand3DPCG16(int3(pixel,frameIndex&7)).xy*(1.0/65536.0);
+#else
+    uint2 h=pixel*1664525u+1013904223u+frameIndex;
+    h^=h.yx>>8;
+    h*=2246822519u;
+    return (h>>16)*(1.0/65536.0);
+#endif
 }
 
 #include "RayTracing/RayTracingDebug.usf"
@@ -111,7 +154,7 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
         float4 irradiance=GatherIndirect(pixel,s.position,s.normal,depth,s.roughness,reflection);
         float3 f0=MaterialF0(s.base,s.metallic,s.specular);
         lighting=lighting*(1-irradiance.a)+diffuse*irradiance.rgb;
-        specular=reflection*EnvBRDFApprox(f0,s.roughness,dot(s.normal,v))*s.occlusion;
+        specular=reflection*EnvBRDF(f0,s.roughness,dot(s.normal,v))*s.occlusion;
         float forwardDepth=dot(s.position-Scene[0].xyz,Scene[3].xyz);
         FScreenBentNormal bent=ScreenSpaceBentNormal(pixel,s.normal,v,forwardDepth);
         ApplyShortRangeOcclusion(bent,s.normal,v,s.roughness,diffuse,lighting,specular);

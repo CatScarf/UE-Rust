@@ -121,7 +121,7 @@ float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel)
         if(Scene[header].w>=9)
             radiance+=ReflectionSkyLighting(surface,header,first,end,pixel);
     }
-    float peak=max(radiance.x,max(radiance.y,radiance.z))*Scene[film+33].x;
+    float peak=max(radiance.x,max(radiance.y,radiance.z))*LightingPreExposure();
     return radiance*min(1,40/max(1e-6,peak));
 }
 
@@ -161,7 +161,7 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     ray.view=v;
     ray.direction=reflect(-v,n);
     ray.origin=ShadowOrigin(Scene[0].xyz+ray.depth*axis,n,ray.direction);
-    ray.throughput=EnvBRDFApprox(f0,ray.roughness,saturate(dot(n,v)))*albedo.a;
+    ray.throughput=EnvBRDF(f0,ray.roughness,saturate(dot(n,v)))*albedo.a;
     return ray;
 }
 
@@ -190,16 +190,14 @@ float3 SampleReflectionDirection(FReflectionRay ray,uint2 pixel)
 #if UE_EXTERNAL_BRDF
     if(ReflectionTraceDistance>0 && ray.roughness>=0.001 && ray.weight>0)
     {
-        uint2 scramble=Rand3DPCG16(int3(pixel/8,(uint)PreviousForward.w)).xy;
-        uint lane=(pixel.x&7)+8*(pixel.y&7);
-        float2 xi=Hammersley(lane,64,scramble);
+        float2 xi=ScreenNoiseVector(pixel,(uint)PreviousForward.w);
         xi.y*=0.9;
         float3x3 basis=GetTangentBasis(ray.normal);
         float3 wo=mul(basis,ray.view);
         float2 alpha=Pow2(ray.roughness).xx;
         float3 h=ImportanceSampleVisibleGGX(xi,alpha,wo,true).xyz;
         float3 direction=reflect(-ray.view,mul(h,basis));
-        if(dot(direction,ray.normal)>0)return direction;
+        return direction;
     }
 #endif
     return ray.direction;

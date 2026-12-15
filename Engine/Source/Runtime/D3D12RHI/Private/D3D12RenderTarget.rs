@@ -119,7 +119,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            17,
+            19,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -189,7 +189,11 @@ impl FSceneTextures {
             rtv_stride,
             srv_stride,
         };
-        result.init_views(device);
+        let table = rhi
+            .preintegrated_gf
+            .as_ref()
+            .ok_or("Missing BRDF system texture")?;
+        result.init_views(device, &table.resource, rhi.blue_noise.as_ref());
         Ok(result)
     }
 
@@ -209,12 +213,24 @@ impl FSceneTextures {
     }
 
     /// Use linear shader views for packed normal, material and display-encoded samples.
-    fn init_views(&self, device: &ID3D12Device) {
+    fn init_views(
+        &self,
+        device: &ID3D12Device,
+        gf: &ID3D12Resource,
+        noise: Option<&FD3D12Texture>,
+    ) {
         let depth_view = Self::depth_view();
         #[allow(unsafe_code)]
-        // SAFETY: The last descriptor aliases the depth allocation through its compatible float view.
+        // SAFETY: The device owns the lookup and depth textures for the entire lifetime of this heap.
         unsafe {
             let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
+            let mut system = slot;
+            system.ptr += 17 * self.srv_stride as usize;
+            device.CreateShaderResourceView(gf, None, system);
+            system.ptr += self.srv_stride as usize;
+            let mut noise_view = Self::depth_view();
+            noise_view.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device.CreateShaderResourceView(noise.map(|t| &t.resource), Some(&noise_view), system);
             slot.ptr += (4 + Self::SAMPLED.len()) * self.srv_stride as usize;
             device.CreateShaderResourceView(&self.depth, Some(&depth_view), slot);
             slot.ptr += self.srv_stride as usize;

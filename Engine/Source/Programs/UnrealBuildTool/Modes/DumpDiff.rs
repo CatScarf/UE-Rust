@@ -59,6 +59,7 @@ fn semantic(name: &str) -> &str {
         "Lumen.Reflections.ResolvedSpecularIndirect" => "ReflectionResolve",
         "Translucency.AfterDOF.Color" => "Translucency",
         "EyeAdaptationBuffer" => "EyeAdaptation",
+        "PreviousEyeAdaptationBuffer" => "PreviousEyeAdaptation",
         n if n.starts_with("SlateOutputTexture") => "SlateOutputTexture",
         n => n,
     }
@@ -289,7 +290,8 @@ impl Frame {
             height = 1;
             format = "PF_R32_FLOAT".into();
         }
-        let eye = if name == "EyeAdaptation" && desc["Desc"] == "FRDGBufferDesc" {
+        let metering = matches!(name, "EyeAdaptation" | "PreviousEyeAdaptation");
+        let eye = if metering && desc["Desc"] == "FRDGBufferDesc" {
             Some(
                 dump_gpu::FEyeAdaptationBuffer::read(&bytes)
                     .map_err(|e| format!("Read exposure records: {e}"))?,
@@ -297,7 +299,7 @@ impl Frame {
         } else {
             None
         };
-        if name == "EyeAdaptation" {
+        if metering {
             let offset = if format == "PF_G32R32F" { 4 } else { 0 };
             bytes = bytes
                 .get(offset..offset + 4)
@@ -571,9 +573,19 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         _ => (args, None),
     };
     eprintln!(
-        "View pre-exposure {:?} -> {:?}",
+        "View pre-exposure {:?} -> {:?} (stored radiance)",
         left.pre_exposure, right.pre_exposure
     );
+    for (label, frame) in [("reference", &left), ("candidate", &right)] {
+        if let Some(meter) = frame
+            .resources
+            .iter()
+            .find(|r| r["Name"] == "PreviousEyeAdaptationBuffer")
+            .and_then(|r| r["Metering"]["Exposure"].as_f64())
+        {
+            eprintln!("{label} lighting pre-exposure {meter:.7}");
+        }
+    }
     let mut attribution = output
         .map(|_| regions::Attribution::open(&right))
         .transpose()

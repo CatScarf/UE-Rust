@@ -5,18 +5,7 @@ struct FScreenBentNormal
     float visibility;
 };
 
-// Select a stable subpixel rotation without coupling the sampling pattern to the desktop origin.
-float2 HorizonSequence(uint2 pixel)
-{
-#if UE_EXTERNAL_BRDF
-    return Rand3DPCG16(int3(pixel,0)).xy*(1.0/65536.0);
-#else
-    uint2 h=pixel*1664525u+1013904223u;
-    h^=h.yx>>8;
-    h*=2246822519u;
-    return (h>>16)*(1.0/65536.0);
-#endif
-}
+
 
 // Reconstruct neighboring positions relative to the receiver in camera coordinates.
 float HorizonCandidate(float2 source,float2 offset,float3 axis,float depth,float3 view,float low)
@@ -75,7 +64,7 @@ FScreenBentNormal ScreenSpaceBentNormal(float2 pixel,float3 normal,float3 worldV
     float3 n=mul(basis,normal);
     float3 axis=view/min(-1e-6,view.z);
     float2 source=pixel-ViewMin;
-    float2 random=HorizonSequence(uint2(source));
+    float2 random=ScreenNoiseVector(uint2(source*PrimaryExtent/ViewExtent),(uint)PreviousForward.w);
     float total=0;
     float weight=0;
     float3 accumulated=0;

@@ -7,7 +7,7 @@ struct FFootprint {
 
 impl FFootprint {
     /// Align subresource starts independently of the row pitch.
-    fn new(offset: usize, [width, height]: [u32; 2]) -> Result<Self, String> {
+    fn new(offset: usize, [width, height]: [u32; 2], format: DXGI_FORMAT) -> Result<Self, String> {
         let start = offset
             .checked_next_multiple_of(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as usize)
             .ok_or("Texture placement overflow")?;
@@ -19,7 +19,7 @@ impl FFootprint {
             placed: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                 Offset: start as u64,
                 Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Format: format,
                     Width: width,
                     Height: height,
                     Depth: 1,
@@ -141,7 +141,7 @@ impl FD3D12DynamicRHI {
             region
                 .validate(image.desc)
                 .map_err(|e| format!("Texture update region: {e}"))?;
-            let footprint = FFootprint::new(size, region.size)
+            let footprint = FFootprint::new(size, region.size, image.copy_format)
                 .map_err(|e| format!("Texture update footprint: {e}"))?;
             size = footprint.end;
             footprints.push(footprint);
@@ -205,7 +205,8 @@ impl FD3D12DynamicRHI {
             .desc
             .mip_extent(mip)
             .map_err(|e| format!("Read texture mip: {e}"))?;
-        let layout = FFootprint::new(0, extent).map_err(|e| format!("Read texture layout: {e}"))?;
+        let layout = FFootprint::new(0, extent, image.copy_format)
+            .map_err(|e| format!("Read texture layout: {e}"))?;
         let readback = self
             .buffer(layout.end, D3D12_HEAP_TYPE_READBACK)
             .map_err(|e| format!("Texture readback heap: {e}"))?;

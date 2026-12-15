@@ -288,12 +288,13 @@ float3 IntegrateRoughSpecular(FProbeFootprint probes,float3 diffuse,float weight
     float3x3 frame=GetTangentBasis(normal);
     float3 localView=mul(frame,view);
     float2 alpha=Pow2(max(roughness,0.2)).xx;
-    uint2 random=Rand3DPCG16(int3(pixel,(uint)PreviousForward.w)).xy;
+    uint2 random=Rand3DPCG16(int3(pixel,(uint)PreviousForward.w&7)).xy;
+    float preExposure=LightingPreExposure();
     float3 total=0;
     const float3 luma=float3(0.2126,0.7152,0.0722);
     [loop]for(uint sampleId=0;sampleId<4;sampleId++)
     {
-        float2 xi=Hammersley(sampleId,4,random);
+        float2 xi=Hammersley16(sampleId,4,random);
         xi.y=lerp(0.05,0.95,xi.y);
         float3 h=ImportanceSampleVisibleGGX(xi,alpha,localView,true).xyz;
         float3 incoming=reflect(-view,mul(h,frame));
@@ -301,10 +302,10 @@ float3 IntegrateRoughSpecular(FProbeFootprint probes,float3 diffuse,float weight
         float3 radiance=0;
         [loop]for(uint index=0;index<probes.count;index++)
             radiance+=SampleFilteredDirection(probes.base[index],tap)*probes.weights[index];
-        radiance/=max(weight,1e-4);
+        radiance*=preExposure/max(weight,1e-4);
         total+=radiance/(1+dot(radiance,luma));
     }
-    float3 resolved=total/max(4-dot(total,luma),1e-6);
+    float3 resolved=total/(max(4-dot(total,luma),1e-6)*preExposure);
     return lerp(resolved,diffuse,fade);
 #else
     return diffuse;
@@ -410,7 +411,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 origin=ShadowOrigin(position,normal,ray);
             }
 #ifdef DEFERRED_SCREEN_PROBES
-            float maximum=max(color.r,max(color.g,color.b))*Scene[lights-1].x;
+            float maximum=max(color.r,max(color.g,color.b))*LightingPreExposure();
             if(maximum>10)
             {
                 color*=10/maximum;

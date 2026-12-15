@@ -7,10 +7,14 @@ mod simple_elements;
 #[path = "TranslucentLighting.rs"]
 mod translucent_lighting;
 pub use translucent_lighting::FTranslucencyLightingVolume;
+#[path = "BlueNoise.rs"]
+mod blue_noise;
 #[path = "MeshPassProcessor.rs"]
 mod mesh_pass;
 #[path = "SkeletalMeshRendering.rs"]
 mod skeletal_mesh;
+#[path = "SystemTextures.rs"]
+pub mod system_textures;
 #[path = "Streaming/TextureStreamingManager.rs"]
 mod texture_streaming;
 pub use rhi::FRHIMeshPreview;
@@ -776,6 +780,8 @@ impl FSceneRenderer {
                 .draw(FRHIFrame {
                     width,
                     height,
+                    preintegrated_gf: None,
+                    blue_noise: None,
                     screen_probes: false,
                     probe_history: None,
                     probe_resolution: Default::default(),
@@ -936,12 +942,21 @@ impl FSceneRenderer {
                 }));
         let history = &mut self.states[0].probes;
         let probe_history = history.update(view, base_pass.as_ref().filter(|_| deferred && probes));
+        let needs_system_textures =
+            base_pass.is_some() || additional_views.iter().any(|view| view.base_pass.is_some());
         let submit = std::time::Instant::now();
         let result = self
             .backend
             .draw(FRHIFrame {
                 width,
                 height,
+                blue_noise: if needs_system_textures {
+                    blue_noise::vector_texture().map_err(|e| format!("Prepare view noise: {e}"))?
+                } else {
+                    None
+                },
+                preintegrated_gf: needs_system_textures
+                    .then(system_textures::FSystemTextures::preintegrated_gf),
                 screen_probes: probes,
                 probe_history,
                 probe_resolution: lumen_screen_probe_gather::resolution(view),

@@ -185,7 +185,7 @@ impl UTexture2D {
             }
             _ => return Err("Incomplete texture source dimensions".into()),
         };
-        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+        if !FObjectThumbnail::supports_extent(width, height) {
             return Err(format!("Unsupported texture dimensions {width}x{height}"));
         }
         let height = if cube {

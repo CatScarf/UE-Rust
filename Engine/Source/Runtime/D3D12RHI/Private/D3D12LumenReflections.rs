@@ -183,6 +183,7 @@ impl FReflectionPass {
         list: &ID3D12GraphicsCommandList,
         output: u64,
         probe_input: u64,
+        exposure_input: u64,
         inline: Option<&ID3D12PipelineState>,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
@@ -241,6 +242,7 @@ impl FReflectionPass {
                 &[
                     "DeferredLighting",
                     "HZB",
+                    "BlueNoiseVec2",
                     "GBufferA",
                     "GBufferB",
                     "GBufferC",
@@ -261,11 +263,14 @@ impl FReflectionPass {
                 }]);
                 // The screen trace consumed HZB through the same slot as the filtered probe atlas.
                 list.SetComputeRootShaderResourceView(6, probe_input);
+                list.SetComputeRootShaderResourceView(8, exposure_input);
                 list.SetPipelineState(inline.unwrap_or(&self.world));
                 dump.begin(
                     "Scene/Lumen/ReflectionTraceWorld",
                     &[
                         "ReflectionScreen",
+                        "PreviousEyeAdaptationBuffer",
+                        "BlueNoiseVec2",
                         "Scene",
                         "ShadowDepthAtlas",
                         "ScreenProbeIrradiance",
@@ -283,6 +288,7 @@ impl FReflectionPass {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             );
+            list.SetComputeRootShaderResourceView(8, radiance.GetGPUVirtualAddress());
             list.SetPipelineState(&self.reconstruct);
             list.SetComputeRootShaderResourceView(6, traces.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, current.GetGPUVirtualAddress());
@@ -313,6 +319,9 @@ impl FReflectionPass {
                 &[
                     "DeferredLighting",
                     "ReflectionResolve",
+                    "PreintegratedGF",
+                    "GBufferB",
+                    "GBufferC",
                     "GBufferA",
                     "SceneDepth",
                 ],

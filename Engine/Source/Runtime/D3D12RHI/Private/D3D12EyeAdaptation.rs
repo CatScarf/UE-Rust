@@ -124,6 +124,43 @@ impl FEyeAdaptationPass {
         Ok(())
     }
 
+    /// Make the last completed metering result readable by lighting and histogram conversion.
+    pub(super) fn prepare_history(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<Option<u64>, String> {
+        if self.settings.is_none() {
+            return Ok(None);
+        }
+        let previous = &self
+            .buffers
+            .as_ref()
+            .ok_or("Missing previous metering buffers")?
+            .history[0];
+        if self.last.is_some() {
+            dump.upload(
+                "PreviousEyeAdaptationBuffer",
+                previous,
+                "StructuredFloat4",
+                [2, 1],
+                false,
+            )
+            .map_err(|e| format!("Capture prior view exposure: {e}"))?;
+        }
+        FD3D12DynamicRHI::transition(
+            list,
+            previous,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The read-only history allocation survives until the last consumer has retired.
+        unsafe {
+            Ok(self.last.map(|_| previous.GetGPUVirtualAddress()))
+        }
+    }
+
     /// Expose the live HDR allocation while its producer still owns it.
     pub(super) fn linear_target(&self) -> Option<&ID3D12Resource> {
         self.settings.as_ref()?;
@@ -217,12 +254,7 @@ impl FEyeAdaptationPass {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             );
         }
-        FD3D12DynamicRHI::transition(
-            list,
-            previous,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        );
+
         #[allow(unsafe_code)]
         // SAFETY: The root descriptors reference disjoint, transitioned allocations sized for these dispatches.
         unsafe {
@@ -244,7 +276,10 @@ impl FEyeAdaptationPass {
             list.SetComputeRootShaderResourceView(8, buffers.histogram.GetGPUVirtualAddress());
             list.SetComputeRootShaderResourceView(6, previous.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, buffers.converted.GetGPUVirtualAddress());
-            dump.begin("PostProcessing/HistogramConvert", &["HistogramTiles"]);
+            dump.begin(
+                "PostProcessing/HistogramConvert",
+                &["HistogramTiles", "PreviousEyeAdaptationBuffer"],
+            );
             list.Dispatch(1, 1, 1);
             dump.end();
             dump.buffer("Histogram", &buffers.converted, "PF_A32B32G32R32F", [16, 2])

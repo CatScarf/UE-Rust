@@ -84,6 +84,8 @@ pub mod sky_light;
 #[path = "StaticMesh.rs"]
 pub mod static_material;
 pub use render_assets as materials;
+#[path = "../../Private/DefaultTextures.rs"]
+pub mod default_textures;
 #[path = "EngineBaseTypes.rs"]
 mod types;
 pub use types::{ESceneTextureId, EViewModeIndex};

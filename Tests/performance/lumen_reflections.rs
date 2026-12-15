@@ -38,6 +38,7 @@ fn resolve(map: &Path) -> Result<(PathBuf, String), String> {
 
 /// Time the editor's saved perspective without shader compilation, presentation or readback.
 pub fn measure(map: &Path, size: (u32, u32)) -> Result<Duration, String> {
+    validate_brdf().map_err(|e| format!("Validate system textures: {e}"))?;
     let (project, package) = resolve(map).map_err(|e| format!("Resolve {}: {e}", map.display()))?;
     let mut editor = level_editor::SLevelEditor::new("Map".into());
     editor
@@ -149,4 +150,18 @@ pub fn measure(map: &Path, size: (u32, u32)) -> Result<Duration, String> {
         );
     }
     Ok(reference)
+}
+
+/// Check the split-sum limits before measuring cached lighting.
+fn validate_brdf() -> Result<(), String> {
+    let table = renderer::system_textures::FSystemTextures::preintegrated_gf();
+    let [width, height] = rhi::FPreintegratedGF::EXTENT;
+    if table.texels.len() != (width * height) as usize {
+        return Err("Invalid preintegrated lookup extent".into());
+    }
+    let [a, b, c, d] = table.texels[width as usize - 1];
+    if u16::from_le_bytes([a, b]) < 65534 || u16::from_le_bytes([c, d]) > 1 {
+        return Err("Invalid normal-incidence Fresnel split".into());
+    }
+    Ok(())
 }

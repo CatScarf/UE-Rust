@@ -287,7 +287,24 @@ impl ERHIProbeResolution {
     }
 }
 
+/// Device-independent R16G16 UNORM data for the environment BRDF lookup.
+pub struct FPreintegratedGF {
+    pub texels: Box<[[u8; 4]]>,
+}
+
+impl FPreintegratedGF {
+    pub const EXTENT: [u32; 2] = [128, 32];
+}
+
+/// A linear two-component noise sequence stored in an RGBA8 texture.
+pub struct FBlueNoiseTexture {
+    pub extent: [u32; 2],
+    pub texels: Box<[[u8; 4]]>,
+}
+
 pub struct FRHIFrame<'a> {
+    pub blue_noise: Option<&'static FBlueNoiseTexture>,
+    pub preintegrated_gf: Option<&'static FPreintegratedGF>,
     pub probe_history: Option<FRHIProbeHistory>,
     pub probe_resolution: ERHIProbeResolution,
     pub width: u32,

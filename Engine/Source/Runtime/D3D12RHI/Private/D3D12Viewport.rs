@@ -132,6 +132,18 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .resize(&self.device, self.size)
                 .map_err(|e| format!("Mesh viewport: {e}"))?;
         }
+        if self.blue_noise.is_none()
+            && let Some(noise) = frame.blue_noise
+        {
+            self.blue_noise = Some(
+                self.create_sampled_texture(noise.extent, &[noise.texels.as_flattened()], false)
+                    .map_err(|e| format!("Upload reflection noise: {e}"))?,
+            );
+        }
+        if let Some(table) = frame.preintegrated_gf {
+            self.prepare_environment_brdf(table)
+                .map_err(|e| format!("Prepare system textures: {e}"))?;
+        }
         if let Some(mut pass) = self.base_pass.take() {
             let result = pass.prepare(self, frame.base_pass, frame.additional_views);
             self.base_pass = Some(pass);
@@ -453,6 +465,30 @@ impl FD3D12DynamicRHI {
         stamp();
         dump.end();
         if dump.active() && clear.is_none() {
+            if let Some(noise) = self
+                .blue_noise
+                .as_ref()
+                .filter(|_| frame.is_some_and(|f| f.blue_noise.is_some()))
+            {
+                dump.texture(
+                    "BlueNoiseVec2",
+                    &noise.resource,
+                    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                )
+                .map_err(|e| format!("Dump sampled vector noise: {e}"))?;
+            }
+            if let Some(table) = self
+                .preintegrated_gf
+                .as_ref()
+                .filter(|_| frame.is_some_and(|f| f.preintegrated_gf.is_some()))
+            {
+                dump.texture(
+                    "PreintegratedGF",
+                    &table.resource,
+                    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                )
+                .map_err(|e| format!("Dump BRDF lookup: {e}"))?;
+            }
             for (i, name, format, extent) in [
                 (0, "Scene", "SceneParameters", [0, 0]),
                 (1, "SlateElements", "PF_B8G8R8A8", [w, h]),
@@ -525,6 +561,7 @@ impl FD3D12DynamicRHI {
                         && let Some(textures) = pass.deferred()
                     {
                         dimensions[2..4].copy_from_slice(&[x, y]);
+
                         pass.record_deferred(&list, &mut dump)
                             .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
                         textures.transition_deferred(&list, true);
@@ -533,6 +570,13 @@ impl FD3D12DynamicRHI {
                         None
                     };
                     stamp();
+                    let history = if deferred.is_some() {
+                        self.eye
+                            .prepare_history(&list, &mut dump)
+                            .map_err(|e| format!("Prepare lighting history: {e}"))?
+                    } else {
+                        None
+                    };
                     if screen_probes {
                         let (pair, _) = self.probes.as_ref().ok_or("No allocated probe atlas")?;
                         let atlas = &pair[0];
@@ -558,6 +602,11 @@ impl FD3D12DynamicRHI {
                             self.depth_hierarchy
                                 .record(&list, &dimensions, &mut dump)
                                 .map_err(|e| format!("Build depth hierarchy: {e}"))?;
+                            list.SetComputeRootShaderResourceView(
+                                8,
+                                history.unwrap_or(scene.device.GetGPUVirtualAddress()),
+                            );
+                            list.SetComputeRoot32BitConstant(14, u32::from(history.is_some()), 9);
                             let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
                             if self.probe_history.is_some() {
                                 rows[3][3] = (self.probe_phase + 1) as f32;
@@ -582,6 +631,7 @@ impl FD3D12DynamicRHI {
                         dump.begin(
                             "Scene/Lumen/ScreenProbeGather/TraceScreenProbes",
                             &[
+                                "PreviousEyeAdaptationBuffer",
                                 "HZB",
                                 "GBufferA",
                                 "PrimitiveId",
@@ -707,6 +757,8 @@ impl FD3D12DynamicRHI {
                             list.SetPipelineState(&self.deferred_pipeline);
                             list.SetComputeRootShaderResourceView(6, input);
                         }
+                        let exposure_input = history.unwrap_or(scene_address);
+                        list.SetComputeRootShaderResourceView(8, exposure_input);
                         let linear = self
                             .eye
                             .begin(&list, source)
@@ -750,12 +802,13 @@ impl FD3D12DynamicRHI {
                                             "ShadowDepthAtlas",
                                         ]
                                     } else if mode == 1 {
-                                        &["SceneDepth", "GBufferA"]
+                                        &["SceneDepth", "GBufferA", "BlueNoiseVec2"]
                                     } else {
                                         &[
                                             "SceneDepth",
                                             "GBufferA",
                                             "GBufferB",
+                                            "PreviousEyeAdaptationBuffer",
                                             "ScreenProbeIrradiance",
                                         ]
                                     },
@@ -780,6 +833,9 @@ impl FD3D12DynamicRHI {
                                 "ShadowDepthAtlas",
                                 "ScreenProbeIrradiance",
                                 "Emissive",
+                                "PreintegratedGF",
+                                "PreviousEyeAdaptationBuffer",
+                                "BlueNoiseVec2",
                             ],
                         );
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
@@ -803,6 +859,7 @@ impl FD3D12DynamicRHI {
                                     &list,
                                     linear,
                                     input,
+                                    exposure_input,
                                     inline.map(|p| &p.reflections),
                                     &mut dump,
                                 )

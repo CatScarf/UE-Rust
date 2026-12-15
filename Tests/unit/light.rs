@@ -19,6 +19,22 @@ fn check_atmosphere_setup(sky: &ue_engine::sky_atmosphere::USkyAtmosphereCompone
         setup.planet_center_km,
         [0., 0., -f64::from(sky.bottom_radius)]
     );
+    let zenith = setup.get_transmittance_at_ground_level([0., 0., 1.]);
+    let horizon = setup.get_transmittance_at_ground_level([1., 0., 0.]);
+    assert!(
+        zenith
+            .iter()
+            .zip(horizon)
+            .all(|(&direct, grazing)| { (0.0..=1.0).contains(&direct) && direct >= grazing })
+    );
+    let limited = FAtmosphereSetup {
+        transmittance_min_light_elevation_angle: 0.,
+        ..setup
+    };
+    assert_eq!(
+        limited.get_transmittance_at_ground_level([0., 0., -1.]),
+        horizon
+    );
     let observer = setup.sky_camera_position([0., 0., -1500.]);
     assert!((observer[2] - sky.bottom_radius - 0.005).abs() < 0.001);
     let frame = FAtmosphereSetup::sky_view_lut_referential(observer, [0., 0., 1.]);

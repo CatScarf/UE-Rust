@@ -615,10 +615,15 @@ impl FMaterialResource {
                 program: None,
             }),
             Err(uniform_error) => {
-                let program = crate::material_compiler::FMaterialCompiler::compile_instance(
+                let mut program = crate::material_compiler::FMaterialCompiler::compile_instance(
                     bytes, package, instances, resolve, custom,
                 )
                 .map_err(|e| format!("{uniform_error}. Pixel evaluation failed: {e}"))?;
+                let compatible = props.iter().any(|tag| {
+                    tag.name == "bCompatibleWithLumenCardSharing" && tag.flags & 16 != 0
+                });
+                program.compatible_with_lumen_card_sharing =
+                    UMaterialInstance::is_compatible_with_lumen_card_sharing(instances, compatible);
                 let inputs = FMaterialInputs {
                     base_color: [0.; 3],
                     roughness: program.roughness,

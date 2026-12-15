@@ -444,6 +444,17 @@ pub(super) fn compile(
                 .map_err(|e| format!("Link {}: {e}", shader.entry))?;
             linked.as_slice()
         }
+        "ps_6_0" if shader.entry == "LumenCardResamplePS" => {
+            let pass = std::str::from_utf8(&source)
+                .map_err(|e| format!("Decode mounted surface cache shader: {e}"))?;
+            linked = shader_compiler_common::minifier::lumen_card_resample(pass, |name| {
+                let path = source_file(&mount, name)
+                    .map_err(|e| format!("Resolve card dependency {name}: {e}"))?;
+                fs::read_to_string(&path).map_err(|e| format!("Read card dependency {name}: {e}"))
+            })
+            .map_err(|e| format!("Link material resampling: {e}"))?;
+            linked.as_slice()
+        }
         "ps_6_0" if shader.entry == "LumenCardCopyPS" => {
             args.push("-DPIXELSHADER=1");
             linked = card_copy_source(&mount, &source)

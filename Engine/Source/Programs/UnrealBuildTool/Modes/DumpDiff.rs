@@ -41,6 +41,310 @@ fn card_capture_stride(name: &str) -> Option<usize> {
     }
 }
 
+/// Preserve page UVs independently from the transient physical allocator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct FCardPageProjection {
+    uv: [u32; 4],
+    size: [usize; 2],
+}
+
+#[derive(Clone, Copy)]
+struct FCardPhysicalPage {
+    projection: FCardPageProjection,
+    origin: [usize; 2],
+    index: usize,
+}
+
+impl FCardPhysicalPage {
+    /// Decode a mapped page and reject stale tails outside the virtual mip.
+    fn decode(row: &[u32; 16], index: usize, atlas: [usize; 2]) -> Option<Self> {
+        let size = [row[2], row[3]].map(f32::from_bits);
+        if !size.iter().all(|&v| {
+            (8.0..=128.0).contains(&v) && v.fract() == 0. && (v as usize).is_power_of_two()
+        }) {
+            return None;
+        }
+        let size = size.map(|v| v as usize);
+        let mut origin = [0; 2];
+        for axis in 0..2 {
+            let start = f32::from_bits(row[8 + axis]);
+            let end = f32::from_bits(row[10 + axis]);
+            if !(0.0..1.).contains(&start) || !(start..=1.).contains(&end) {
+                return None;
+            }
+            origin[axis] = (start * atlas[axis] as f32).round() as usize;
+            let limit = (end * atlas[axis] as f32).round() as usize;
+            if origin[axis] + size[axis] != limit || !origin[axis].is_multiple_of(8) {
+                return None;
+            }
+        }
+        let uv = [row[4], row[5], row[6], row[7]];
+        let [u, v, s, t] = uv.map(f32::from_bits);
+        if !uv.map(f32::from_bits).iter().all(|f| f.is_finite()) || u >= s || v >= t {
+            return None;
+        }
+        Some(Self {
+            index,
+            origin,
+            projection: FCardPageProjection { uv, size },
+        })
+    }
+
+    /// Count complete shadow mask tiles represented by a page.
+    fn tiles(&self) -> usize {
+        let [w, h] = self.projection.size;
+        w * h / 64
+    }
+}
+
+#[derive(Clone)]
+struct FCardProjection {
+    direction: u32,
+    axes: u32,
+    center: [f32; 3],
+    extent: [f32; 3],
+    pages: Vec<FCardPhysicalPage>,
+}
+
+impl FCardProjection {
+    /// Read the local projection and retain the locked and high-resolution mip ranges only.
+    fn decode(row: &[u32; 28], pages: &[FCardPhysicalPage]) -> Option<Self> {
+        let center = [row[20], row[21], row[22]].map(f32::from_bits);
+        let extent = [row[24], row[25], row[26]].map(f32::from_bits);
+        let direction = (row[3] >> 16) & 15;
+        if direction >= 6
+            || !center.iter().all(|v| v.is_finite())
+            || !extent.iter().all(|v| v.is_finite() && *v >= 0.)
+        {
+            return None;
+        }
+        let visible = row[3] & (1 << 24) != 0;
+        let pages = pages
+            .iter()
+            .filter(|page| {
+                visible
+                    && [16, 18].into_iter().any(|field| {
+                        let width = row[field] & 65535;
+                        let height = row[field] >> 16;
+                        let start = row[field + 1] as usize;
+                        let count = (width * height) as usize;
+                        page.index >= start && page.index - start < count
+                    })
+            })
+            .copied()
+            .collect();
+        Some(Self {
+            direction,
+            axes: row[23],
+            center,
+            extent,
+            pages,
+        })
+    }
+
+    /// Return the largest local-space geometry difference for this pair of projections.
+    fn geometry_error(&self, other: &Self) -> [f32; 2] {
+        let maximum = |a: [f32; 3], b: [f32; 3]| {
+            a.into_iter()
+                .zip(b)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0., f32::max)
+        };
+        [
+            maximum(self.center, other.center),
+            maximum(self.extent, other.extent),
+        ]
+    }
+}
+
+struct FMeshCardProjection {
+    origin: [f64; 3],
+    rotation: [f32; 9],
+    faces: Vec<FCardProjection>,
+}
+
+impl FMeshCardProjection {
+    /// Resolve a mesh from its split world translation, rotation and allocated card span.
+    fn decode(
+        row: &[u32; 24],
+        cards: &[[u32; 28]],
+        pages: &std::collections::BTreeMap<usize, Vec<FCardPhysicalPage>>,
+    ) -> Option<Self> {
+        let count = (row[17] & 65535) as usize;
+        let first = row[16] as usize;
+        if !(1..=32).contains(&count) {
+            return None;
+        }
+        let records = cards.get(first..first.checked_add(count)?)?;
+        let origin = std::array::from_fn(|i| {
+            f64::from(f32::from_bits(row[i])) + f64::from(f32::from_bits(row[7 + 4 * i]))
+        });
+        let rotation = std::array::from_fn(|i| f32::from_bits(row[4 + i / 3 * 4 + i % 3]));
+        if !origin.iter().all(|v| v.is_finite())
+            || !rotation.as_chunks::<3>().0.iter().all(|axis| {
+                let length = axis.iter().map(|x| x * x).sum::<f32>();
+                (length - 1.).abs() <= 32. * f32::EPSILON
+            })
+        {
+            return None;
+        }
+        let mut faces = Vec::with_capacity(count);
+        for (offset, record) in records.iter().enumerate() {
+            let mapped = pages.get(&(first + offset)).map_or(&[][..], Vec::as_slice);
+            faces.push(FCardProjection::decode(record, mapped)?);
+        }
+        Some(Self {
+            origin,
+            rotation,
+            faces,
+        })
+    }
+
+    /// Allow only representation roundoff when identifying equivalent instance transforms.
+    fn same_transform(&self, other: &Self) -> bool {
+        self.origin.into_iter().zip(other.origin).all(|(a, b)| {
+            (a - b).abs() <= 8. * f64::from(f32::EPSILON) * a.abs().max(b.abs()).max(1.)
+        }) && self
+            .rotation
+            .into_iter()
+            .zip(other.rotation)
+            .all(|(a, b)| (a - b).abs() <= 8. * f32::EPSILON)
+    }
+
+    /// Distinguish co-located instances using the actual ordered card basis.
+    fn same_basis(&self, other: &Self) -> bool {
+        self.faces.len() == other.faces.len()
+            && self
+                .faces
+                .iter()
+                .zip(&other.faces)
+                .all(|(a, b)| (a.direction, a.axes) == (b.direction, b.axes))
+    }
+}
+
+#[derive(Default)]
+struct FSurfaceCacheLayout {
+    meshes: Vec<FMeshCardProjection>,
+    cards: usize,
+    residents: usize,
+    pages: usize,
+    tiles: usize,
+}
+
+impl FSurfaceCacheLayout {
+    /// Read whole structured records and disregard the unused power-of-two buffer tail.
+    fn stream<const N: usize>(frame: &Frame, name: &str) -> Outcome<Vec<[u32; N]>> {
+        let bytes = frame
+            .radiosity_buffer(name)
+            .map_err(|e| format!("Load surface layout {name}: {e}"))?;
+        if !bytes.len().is_multiple_of(16) {
+            return Err(format!("Unaligned surface stream {name}"));
+        }
+        Ok(bytes
+            .chunks_exact(N * 4)
+            .map(|record| {
+                let words = record.as_chunks::<4>().0;
+                std::array::from_fn(|i| u32::from_le_bytes(words[i]))
+            })
+            .collect())
+    }
+
+    /// Interpret page addresses using each capture's own physical atlas dimensions.
+    fn read(frame: &Frame) -> Outcome<Option<Self>> {
+        if ["Lumen.MeshCards", "Lumen.Cards", "Lumen.PageBuffer"]
+            .iter()
+            .any(|name| frame.locate(name).is_none())
+        {
+            return Ok(None);
+        }
+        let Some(name) = [
+            "Lumen.SceneFinalLighting",
+            "Lumen.SceneDirectLighting",
+            "Lumen.SurfaceCache.Depth",
+            "Lumen.SceneDepth",
+        ]
+        .into_iter()
+        .find(|name| frame.resources.iter().any(|d| d["Name"] == *name)) else {
+            return Ok(None);
+        };
+        let atlas = frame
+            .radiosity_extent(name)
+            .map_err(|e| format!("Resolve physical atlas: {e}"))?;
+        let mesh_data = Self::stream::<24>(frame, "Lumen.MeshCards")
+            .map_err(|e| format!("Read mesh projections: {e}"))?;
+        let cards = Self::stream::<28>(frame, "Lumen.Cards")
+            .map_err(|e| format!("Read card projections: {e}"))?;
+        let raw = Self::stream::<16>(frame, "Lumen.PageBuffer")
+            .map_err(|e| format!("Read mapped pages: {e}"))?;
+        let mut pages = std::collections::BTreeMap::<usize, Vec<FCardPhysicalPage>>::new();
+        for (index, row) in raw.iter().enumerate() {
+            let card = row[0] as usize;
+            if card < cards.len()
+                && let Some(page) = FCardPhysicalPage::decode(row, index, atlas)
+            {
+                pages.entry(card).or_default().push(page);
+            }
+        }
+        let mut result = Self::default();
+        for row in &mesh_data {
+            let Some(mesh) = FMeshCardProjection::decode(row, &cards, &pages) else {
+                continue;
+            };
+            result.cards += mesh.faces.len();
+            for face in &mesh.faces {
+                result.residents += usize::from(!face.pages.is_empty());
+                result.pages += face.pages.len();
+                result.tiles += face
+                    .pages
+                    .iter()
+                    .map(FCardPhysicalPage::tiles)
+                    .sum::<usize>();
+            }
+            result.meshes.push(mesh);
+        }
+        result
+            .meshes
+            .sort_by(|a, b| a.origin[0].total_cmp(&b.origin[0]));
+        Ok(Some(result))
+    }
+
+    /// Search only the narrow X interval containing possible shared mesh transforms.
+    fn candidate(&self, mesh: &FMeshCardProjection) -> Option<usize> {
+        let x = mesh.origin[0];
+        let delta = 16. * f64::from(f32::EPSILON) * x.abs().max(1.);
+        let first = self.meshes.partition_point(|v| v.origin[0] < x - delta);
+        let mut found = None;
+        let mut same_basis = None;
+        let mut multiple = false;
+        for (index, other) in self.meshes.iter().enumerate().skip(first) {
+            if other.origin[0] > x + delta {
+                break;
+            }
+            if !mesh.same_transform(other) {
+                continue;
+            }
+            multiple |= found.is_some();
+            found = Some(index);
+            if mesh.same_basis(other) && same_basis.replace(index).is_some() {
+                return None;
+            }
+        }
+        if multiple { same_basis } else { found }
+    }
+
+    /// Report resident coverage separately from the intersection used for numeric error.
+    fn report(&self, label: &str) {
+        eprintln!(
+            "{label} surface meshes={} cards={} resident={} pages={} tiles={}",
+            self.meshes.len(),
+            self.cards,
+            self.residents,
+            self.pages,
+            self.tiles
+        );
+    }
+}
+
 #[derive(Default)]
 struct FCardVisibility {
     tiles: std::collections::BTreeMap<[u32; 2], [u8; 64]>,
@@ -163,7 +467,7 @@ impl FCardVisibility {
     }
 
     /// Compare visibility on common tile addresses and report unmatched work separately.
-    fn compare(left: &Frame, right: &Frame) -> Outcome<bool> {
+    fn compare(left: &Frame, right: &Frame, layout: &FSurfaceCorrespondence) -> Outcome<bool> {
         let Some(b) = Self::read(right).map_err(|e| format!("Candidate card shadows: {e}"))? else {
             return Ok(false);
         };
@@ -176,7 +480,10 @@ impl FCardVisibility {
         let mut covered = 0usize;
         let mut incomplete = 0usize;
         for (key, x) in &a.tiles {
-            let Some(y) = b.tiles.get(key) else {
+            let Some(y) = layout
+                .shadow_key(*key)
+                .and_then(|mapped| b.tiles.get(&mapped))
+            else {
                 continue;
             };
             matched += 1;
@@ -214,6 +521,367 @@ impl FCardVisibility {
             );
         }
         Ok(covered > 0)
+    }
+}
+
+#[derive(Default)]
+struct FSurfaceCorrespondence {
+    pairs: Vec<[FCardPhysicalPage; 2]>,
+    page_indices: std::collections::BTreeMap<usize, usize>,
+    common_meshes: usize,
+    common_faces: usize,
+    common_tiles: usize,
+    geometry_peak: [f32; 2],
+    one_sided: [usize; 2],
+    different_mips: usize,
+}
+
+impl FSurfaceCorrespondence {
+    /// Resolve matching card projections without comparing arbitrary physical page numbers.
+    fn build(left: &Frame, right: &Frame) -> Outcome<Option<Self>> {
+        let Some(a) = FSurfaceCacheLayout::read(left)
+            .map_err(|e| format!("Reference surface layout: {e}"))?
+        else {
+            return Ok(None);
+        };
+        let Some(b) = FSurfaceCacheLayout::read(right)
+            .map_err(|e| format!("Candidate surface layout: {e}"))?
+        else {
+            return Ok(None);
+        };
+        a.report("reference");
+        b.report("candidate");
+        let mut result = Self::default();
+        let mut reverse = std::collections::BTreeSet::new();
+        for (index, mesh) in a.meshes.iter().enumerate() {
+            let Some(candidate) = b.candidate(mesh) else {
+                continue;
+            };
+            let other = &b.meshes[candidate];
+            if a.candidate(other) != Some(index) {
+                continue;
+            }
+            result.common_meshes += 1;
+            for direction in 0..6 {
+                let left_faces = mesh.faces.iter().filter(|f| f.direction == direction);
+                let right_faces = other.faces.iter().filter(|f| f.direction == direction);
+                if left_faces.clone().count() != right_faces.clone().count() {
+                    continue;
+                }
+                for (x, y) in left_faces.zip(right_faces) {
+                    if x.axes == y.axes {
+                        result.add_face(x, y);
+                    }
+                }
+            }
+        }
+        for [reference, candidate] in &result.pairs {
+            if result
+                .page_indices
+                .insert(reference.index, candidate.index)
+                .is_some()
+                || !reverse.insert(candidate.index)
+            {
+                return Err(format!(
+                    "Ambiguous surface page {} -> {}",
+                    reference.index, candidate.index
+                ));
+            }
+        }
+        eprintln!(
+            "Surface correspondence meshes={} faces={} pages={} tiles={} reference_only_tiles={} candidate_only_tiles={} unmatched_residency={:?} changed_mips={} peak_center_extent={:?}",
+            result.common_meshes,
+            result.common_faces,
+            result.pairs.len(),
+            result.common_tiles,
+            a.tiles - result.common_tiles,
+            b.tiles - result.common_tiles,
+            result.one_sided,
+            result.different_mips,
+            result.geometry_peak
+        );
+        Ok(Some(result))
+    }
+
+    /// Pair identical virtual rectangles only, without resizing or translating texels.
+    fn add_face(&mut self, left: &FCardProjection, right: &FCardProjection) {
+        self.common_faces += 1;
+        for (peak, delta) in self
+            .geometry_peak
+            .iter_mut()
+            .zip(left.geometry_error(right))
+        {
+            *peak = peak.max(delta);
+        }
+        match (left.pages.is_empty(), right.pages.is_empty()) {
+            (true, true) => return,
+            (true, false) => {
+                self.one_sided[1] += 1;
+                return;
+            }
+            (false, true) => {
+                self.one_sided[0] += 1;
+                return;
+            }
+            (false, false) => {}
+        }
+        let mut projections = std::collections::BTreeMap::new();
+        for page in &right.pages {
+            projections
+                .entry(page.projection)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(*page));
+        }
+        let start = self.pairs.len();
+        for page in &left.pages {
+            if let Some(Some(other)) = projections.remove(&page.projection) {
+                self.pairs.push([*page, other]);
+                self.common_tiles += page.tiles();
+            }
+        }
+        let matched = self.pairs.len() - start;
+        if matched != left.pages.len() || matched != right.pages.len() {
+            self.different_mips += 1;
+        }
+    }
+
+    /// Preserve light, view and tile-local coordinates while translating the virtual page.
+    fn shadow_key(&self, [light, packed]: [u32; 2]) -> Option<[u32; 2]> {
+        let page = (packed & 0x00ff_ffff) as usize;
+        let candidate = *self.page_indices.get(&page)?;
+        if candidate > 0x00ff_ffff {
+            return None;
+        }
+        Some([light, (packed & 0xff00_0000) | candidate as u32])
+    }
+
+    /// Identify persistent atlas layers whose physical allocation is private to each capture.
+    fn is_layer(name: &str) -> bool {
+        matches!(
+            name,
+            "Lumen.SceneDepth"
+                | "Lumen.SceneAlbedo"
+                | "Lumen.SceneNormal"
+                | "Lumen.SceneEmissive"
+                | "Lumen.SceneDirectLighting"
+                | "Lumen.SceneIndirectLighting"
+                | "Lumen.SceneFinalLighting"
+        )
+    }
+
+    /// Associate temporary render rectangles with their persistent physical destinations.
+    fn capture_origins(
+        frame: &Frame,
+    ) -> Outcome<std::collections::BTreeMap<[usize; 4], [usize; 2]>> {
+        let mut map = std::collections::BTreeMap::new();
+        let Some((desc, _, _)) = frame.locate("Lumen.CardCaptureRects") else {
+            return Ok(map);
+        };
+        if frame.locate("Lumen.SurfaceCacheRects").is_none() {
+            return Ok(map);
+        }
+        let local = FSurfaceCacheLayout::stream::<4>(frame, "Lumen.CardCaptureRects")
+            .map_err(|e| format!("Read temporary rectangles: {e}"))?;
+        let physical = FSurfaceCacheLayout::stream::<4>(frame, "Lumen.SurfaceCacheRects")
+            .map_err(|e| format!("Read destination rectangles: {e}"))?;
+        let count = frame
+            .capture_count(desc, local.len())
+            .map_err(|e| format!("Resolve material captures: {e}"))?;
+        if count > physical.len() || count > local.len() {
+            return Err(format!(
+                "Incomplete capture rectangle pairs for {count} pages"
+            ));
+        }
+        for (dst, src) in physical.iter().zip(&local).take(count) {
+            let [x, y, r, b] = src.map(|v| v as usize);
+            let [u, v, s, t] = dst.map(|v| v as usize);
+            if x >= r || y >= b || u >= s || v >= t || r - x != s - u || b - y != t - v {
+                return Err(format!("Mismatched surface copy {src:?} -> {dst:?}"));
+            }
+            if map.insert([u, v, s - u, t - v], [x, y]).is_some() {
+                return Err(format!("Repeated surface destination {dst:?}"));
+            }
+        }
+        Ok(map)
+    }
+
+    /// Project the common resident pages back into the transient pass that produced them.
+    fn capture_layout(&self, left: &Frame, right: &Frame) -> Outcome<Self> {
+        let a = Self::capture_origins(left)
+            .map_err(|e| format!("Reference capture projection: {e}"))?;
+        let b = Self::capture_origins(right)
+            .map_err(|e| format!("Candidate capture projection: {e}"))?;
+        let mut result = Self::default();
+        for &[mut x, mut y] in &self.pairs {
+            let key = |page: &FCardPhysicalPage| {
+                let [u, v] = page.origin;
+                let [w, h] = page.projection.size;
+                [u, v, w, h]
+            };
+            if let (Some(&source), Some(&dest)) = (a.get(&key(&x)), b.get(&key(&y))) {
+                x.origin = source;
+                y.origin = dest;
+                result.pairs.push([x, y]);
+            }
+        }
+        eprintln!(
+            "Transient surface pages common={} reference={} candidate={}",
+            result.pairs.len(),
+            a.len(),
+            b.len()
+        );
+        Ok(result)
+    }
+
+    /// Gather directly corresponding samples in stable page and row order.
+    fn compare_layer(
+        &self,
+        name: &str,
+        reference: &Surface,
+        candidate: &Surface,
+        output: Option<&Path>,
+    ) -> Outcome<bool> {
+        if self.pairs.is_empty() {
+            return Ok(false);
+        }
+        let mut result = FCardLayerError::new(name, reference, output.is_some());
+        let stride = card_capture_stride(name).unwrap_or(1);
+        for &[mut a, mut b] in &self.pairs {
+            for page in [&mut a, &mut b] {
+                page.origin = page.origin.map(|v| v / stride);
+            }
+            let [width, height] = a.projection.size.map(|v| v / stride);
+            for (page, surface) in [(&a, reference), (&b, candidate)] {
+                if page.origin[0] + width > surface.width
+                    || page.origin[1] + height > surface.height
+                {
+                    return Err(format!("Card page {} outside {name} extent", page.index));
+                }
+            }
+            for y in 0..height {
+                let source = (a.origin[1] + y) * reference.width + a.origin[0];
+                let dest = (b.origin[1] + y) * candidate.width + b.origin[0];
+                for x in 0..width {
+                    let left = Self::sample(reference, source + x)
+                        .map_err(|e| format!("Read reference page {}: {e}", a.index))?;
+                    let right = Self::sample(candidate, dest + x)
+                        .map_err(|e| format!("Read candidate page {}: {e}", b.index))?;
+                    result.add(source + x, left, right);
+                }
+            }
+        }
+        result
+            .report(name, reference, output)
+            .map_err(|e| format!("Report aligned card samples: {e}"))
+    }
+
+    /// Decode the storage format at a validated physical texel.
+    fn sample(surface: &Surface, index: usize) -> Outcome<[f32; 4]> {
+        let offset = index * surface.stride;
+        dump_gpu::pixel(&surface.format, &surface.bytes[offset..])
+            .ok_or_else(|| format!("Invalid {} sample at {index}", surface.format))
+    }
+}
+
+struct FCardLayerError {
+    channels: usize,
+    count: u64,
+    exact: u64,
+    invalid: u64,
+    depth_coverage: Option<[u64; 4]>,
+    absolute: [f64; 3],
+    signed: [f64; 3],
+    square: f64,
+    peak: (f64, usize),
+    preview: Option<Vec<u8>>,
+}
+
+impl FCardLayerError {
+    /// Allocate a reference-space preview only when a difference directory was requested.
+    fn new(name: &str, surface: &Surface, preview: bool) -> Self {
+        let channels = match name {
+            "Lumen.SceneDepth" => 1,
+            "Lumen.SceneNormal" => 2,
+            _ => 3,
+        };
+        Self {
+            channels,
+            count: 0,
+            exact: 0,
+            invalid: 0,
+            depth_coverage: (channels == 1).then_some([0; 4]),
+            absolute: [0.; 3],
+            signed: [0.; 3],
+            square: 0.,
+            peak: (0., 0),
+            preview: preview.then(|| vec![0; surface.width * surface.height * 3]),
+        }
+    }
+
+    /// Count valid depth disagreements separately from errors in the depth values.
+    fn add(&mut self, index: usize, a: [f32; 4], b: [f32; 4]) {
+        if a[..self.channels]
+            .iter()
+            .chain(&b[..self.channels])
+            .any(|v| !v.is_finite())
+        {
+            self.invalid += 1;
+            return;
+        }
+        if let Some(coverage) = self.depth_coverage.as_mut() {
+            coverage[usize::from(a[0] < 1.) * 2 + usize::from(b[0] < 1.)] += 1;
+        }
+        self.count += 1;
+        self.exact += u64::from(a[..self.channels] == b[..self.channels]);
+        for channel in 0..self.channels {
+            let delta = f64::from(b[channel]) - f64::from(a[channel]);
+            self.absolute[channel] += delta.abs();
+            self.signed[channel] += delta;
+            self.square += delta * delta;
+            if delta.abs() > self.peak.0 {
+                self.peak = (delta.abs(), index);
+            }
+            if let Some(image) = self.preview.as_mut() {
+                let byte = (delta.abs() * 255.).round().min(255.) as u8;
+                if self.channels == 1 {
+                    image[index * 3..index * 3 + 3].fill(byte);
+                } else {
+                    image[index * 3 + channel] = byte;
+                }
+            }
+        }
+    }
+
+    /// Emit errors in stored linear units over the common resident projection set.
+    fn report(self, name: &str, surface: &Surface, output: Option<&Path>) -> Outcome<bool> {
+        if self.count == 0 {
+            return Ok(false);
+        }
+        let n = self.count as f64 * self.channels as f64;
+        let mae = self.absolute.iter().sum::<f64>() / n;
+        let rmse = (self.square / n).sqrt();
+        let bias = self.signed.map(|v| v / self.count as f64);
+        let x = self.peak.1 % surface.width;
+        let y = self.peak.1 / surface.width;
+        eprintln!(
+            "{name} aligned valid={} skipped={} exact={} MAE={mae:.7} RMSE={rmse:.7} bias={bias:.7?} peak={:.7} at {x},{y}",
+            self.count, self.invalid, self.exact, self.peak.0
+        );
+        if let Some([empty, extra, missing, both]) = self.depth_coverage {
+            eprintln!(
+                "Card depth empty={empty} reference_only={missing} candidate_only={extra} common={both}"
+            );
+        }
+        if let (Some(dir), Some(pixels)) = (output, self.preview) {
+            let path = dir.join(format!("{name}.png"));
+            dump_gpu::preview(
+                &path,
+                [surface.width as u32, surface.height as u32],
+                &pixels,
+            )
+            .map_err(|e| format!("Write {name} atlas difference: {e}"))?;
+        }
+        Ok(true)
     }
 }
 
@@ -309,6 +977,12 @@ fn semantic(name: &str) -> &str {
         "Lumen.ScreenProbeGather.ScreenProbeRadiance" => "ScreenProbeRadianceAtlas",
         "Lumen.ScreenProbeGather.ScreenProbeHitDistance" => "ScreenProbeHitDistance",
         "Lumen.ScreenProbeGather.ScreenProbeFilteredRadiance" => "ScreenProbeFilteredRadiance",
+        "Lumen.CardPhysicalRects" => "Lumen.SurfaceCacheRects",
+        "Lumen.SurfaceCache.Depth" => "Lumen.SceneDepth",
+        "Lumen.SurfaceCache.Albedo" => "Lumen.SceneAlbedo",
+        "Lumen.SurfaceCache.Normal" => "Lumen.SceneNormal",
+        "Lumen.SurfaceCache.Emissive" => "Lumen.SceneEmissive",
+        "Lumen.Radiosity.SceneIndirectLighting" => "Lumen.SceneIndirectLighting",
         "SceneDepthZ" => "SceneDepth",
         "Lumen.ScreenProbeGather.ShortRangeAO" => "ScreenSpaceBentNormal",
         "Lumen.ScreenProbeGather.TemporalShortRangeAO" => "TemporalScreenSpaceBentNormal",
@@ -451,6 +1125,23 @@ impl Frame {
         Ok(mask)
     }
 
+    /// Discard the padding of native power-of-two upload buffers.
+    fn capture_count(&self, desc: &Value, length: usize) -> Outcome<usize> {
+        if desc["Format"] == "StructuredUint4" {
+            return Ok(length);
+        }
+        self.passes
+            .iter()
+            .filter_map(|p| p["ParentEventScopes"].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|label| label.strip_prefix("LumenSceneUpdate: "))
+            .find_map(|s| s.split_once(" card captures").map(|v| v.0))
+            .ok_or("Missing LumenSceneUpdate capture count")?
+            .parse::<usize>()
+            .map_err(|e| format!("Decode Lumen card count: {e}"))
+    }
+
     /// Restrict transient card targets to the rectangles submitted by the capture pass.
     fn card_mask(&self, width: usize, height: usize, stride: usize) -> Outcome<Option<Vec<bool>>> {
         let Some((desc, file, _)) = self.locate("Lumen.CardCaptureRects") else {
@@ -462,20 +1153,9 @@ impl Frame {
         if !tail.is_empty() {
             return Err("Truncated Lumen rectangle list".into());
         }
-        let count = if desc["Format"] == "StructuredUint4" {
-            rects.len()
-        } else {
-            self.passes
-                .iter()
-                .filter_map(|p| p["ParentEventScopes"].as_array())
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter_map(|label| label.strip_prefix("LumenSceneUpdate: "))
-                .find_map(|s| s.split_once(" card captures").map(|v| v.0))
-                .ok_or("Missing LumenSceneUpdate capture count")?
-                .parse::<usize>()
-                .map_err(|e| format!("Decode Lumen card count: {e}"))?
-        };
+        let count = self
+            .capture_count(desc, rects.len())
+            .map_err(|e| format!("Read capture count: {e}"))?;
         let active = rects
             .get(..count)
             .ok_or_else(|| format!("Expected {count} Lumen rectangles, got {}", rects.len()))?;
@@ -986,6 +1666,14 @@ impl Frame {
         let path = self.folder.join("Resources").join(file);
         let mut bytes = fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
         let mut format = desc["Format"].as_str().unwrap_or_default().to_owned();
+        // Native DumpGPU expands block-compressed resources before copying to staging.
+        if desc["Desc"] == "FRDGTextureDesc" && desc["File"].is_null() {
+            format = match format.as_str() {
+                "PF_BC5" => "PF_G16R16F".into(),
+                "PF_BC6H" | "PF_BC7" => "PF_FloatRGBA".into(),
+                _ => format,
+            };
+        }
         let mut width = desc["ExtentX"].as_u64().unwrap_or(0) as usize;
         let mut rows = desc["ExtentY"].as_u64().unwrap_or(0) as usize;
         if let Some((plane, mip)) = hierarchy_mip(name)
@@ -1574,17 +2262,34 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         .map_err(|e| format!("Load visibility: {e}"))?;
     let mut cache_rays = output.map(|_| cache_rays::CacheRays::default());
     let mut compared = 0;
+    let cards = if args.get(2).is_none_or(|name| {
+        card_capture_stride(name).is_some()
+            || FSurfaceCorrespondence::is_layer(semantic(name))
+            || name == "Lumen.DirectLighting.ShadowMaskTiles"
+    }) {
+        FSurfaceCorrespondence::build(&left, &right)
+            .map_err(|e| format!("Match surface cache projections: {e}"))?
+    } else {
+        None
+    };
+    let captures = cards
+        .as_ref()
+        .filter(|_| args.get(2).is_none_or(|n| card_capture_stride(n).is_some()))
+        .map(|layout| layout.capture_layout(&left, &right))
+        .transpose()
+        .map_err(|e| format!("Match transient captures: {e}"))?;
     if (args.len() == 2
         || args
             .get(2)
             .is_some_and(|name| name == "Lumen.DirectLighting.ShadowMaskTiles"))
-        && FCardVisibility::compare(&left, &right)
+        && let Some(layout) = &cards
+        && FCardVisibility::compare(&left, &right, layout)
             .map_err(|e| format!("Compare direct lighting queues: {e}"))?
     {
         compared += 1;
     }
     let names = if let Some(one) = args.get(2) {
-        vec![one.as_str()]
+        vec![semantic(one)]
     } else {
         right
             .resources
@@ -1615,6 +2320,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         ) {
             continue;
         }
+        if FSurfaceCorrespondence::is_layer(name) && cards.is_none() {
+            eprintln!("{name} missing card mappings, skipping physical atlas comparison");
+            continue;
+        }
         let Some(mut a) = left
             .surface(name)
             .map_err(|e| format!("Reference {name}: {e}"))?
@@ -1629,6 +2338,28 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             eprintln!("{name} missing compatible candidate output");
             continue;
         };
+        if let Some(layout) = &captures
+            && card_capture_stride(name).is_some()
+        {
+            if layout
+                .compare_layer(name, &a, &b, output)
+                .map_err(|e| format!("Compare captured {name}: {e}"))?
+            {
+                compared += 1;
+            }
+            continue;
+        }
+        if let Some(layout) = &cards
+            && FSurfaceCorrespondence::is_layer(name)
+        {
+            if layout
+                .compare_layer(name, &a, &b, output)
+                .map_err(|e| format!("Compare aligned {name}: {e}"))?
+            {
+                compared += 1;
+            }
+            continue;
+        }
         if matches!(
             name,
             "RayInfosForTracing"

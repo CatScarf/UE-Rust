@@ -28,6 +28,7 @@ pub(crate) struct FMeshCardBuild {
     proxy: FPrimitiveSceneProxy,
     opaque_or_masked: bool,
     task: Arc<FAsyncCardRepresentationTask>,
+    resource: Arc<str>,
     pub range: std::ops::Range<usize>,
     pub local: FTransform,
     pub transform: FTransform,
@@ -192,6 +193,7 @@ impl FCardRepresentationAsyncQueue {
         {
             return Err(format!("Overlapping component ranges for {}", source.path));
         }
+        let resource = Arc::<str>::from(source.path.as_str());
         let mut first = source.range.start;
         for pose in source.poses {
             let range = first..first + count;
@@ -204,6 +206,7 @@ impl FCardRepresentationAsyncQueue {
             let opaque_or_masked = Self::is_opaque_or_masked(instance, &range);
             instance.card_build.push(FMeshCardBuild {
                 proxy: source.proxy,
+                resource: resource.clone(),
                 opaque_or_masked,
                 task,
                 range,
@@ -344,6 +347,51 @@ impl FStaticMeshInstance {
         self.card_build
             .iter()
             .map(|build| (build.task.bounds, build.transform))
+    }
+
+    /// Resolve the Nanite resource and ordered capture materials independently of draw batching.
+    pub fn lumen_card_sharing_key(&self, index: usize) -> Option<(Arc<str>, Vec<String>)> {
+        let source = self.card_build.get(index)?;
+        let span = &source.range;
+        if self.is_displaced()
+            || !self
+                .nanite_ranges
+                .iter()
+                .any(|range| range.start <= span.start && span.end <= range.end)
+        {
+            return None;
+        }
+        let mut bins = Vec::new();
+        let mut add = |name: &Option<String>,
+                       material: &Option<
+            Result<crate::material_input::FMaterialResource, String>,
+        >| {
+            if let Some(value) = material {
+                let resource = value.as_ref().ok()?;
+                if resource.program.as_ref().is_some_and(|p| {
+                    !p.compatible_with_lumen_card_sharing && p.uses_instance_card_data
+                }) {
+                    return None;
+                }
+            }
+            bins.push(name.clone()?);
+            Some(())
+        };
+        if self.sections().is_empty() {
+            add(&self.material, &self.surface)?;
+        } else {
+            for section in self.sections() {
+                let faces = section.triangles();
+                let start = faces.partition_point(|i| *i < span.start);
+                if faces.get(start).is_some_and(|i| *i < span.end) {
+                    if section.dynamic_material.is_some() {
+                        return None;
+                    }
+                    add(&section.material, &section.surface)?;
+                }
+            }
+        }
+        (!bins.is_empty()).then(|| (source.resource.clone(), bins))
     }
 
     /// Resolve the local record selected by the Lumen scene update.

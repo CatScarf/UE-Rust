@@ -8,6 +8,9 @@ pub struct FAtmosphereSetup {
     pub bottom_radius_km: f32,
     pub top_radius_km: f32,
     pub mie_extinction: [f32; 3],
+    pub rayleigh_scattering: [f32; 3],
+    pub absorption_extinction: [f32; 3],
+    pub transmittance_min_light_elevation_angle: f32,
     pub mie_density_exp_scale: f32,
     pub rayleigh_density_exp_scale: f32,
     pub absorption_density_0_layer_width: f32,
@@ -23,8 +26,14 @@ impl FAtmosphereSetup {
     pub fn new(component: &USkyAtmosphereComponent, translation: [f64; 3]) -> Self {
         let mut setup = Self {
             bottom_radius_km: component.bottom_radius,
-            top_radius_km: component.bottom_radius + component.atmosphere_height,
-            mie_extinction: std::array::from_fn(|i| component.mie[i] + component.absorption[i]),
+            top_radius_km: component.bottom_radius + component.atmosphere_height.max(0.1),
+            rayleigh_scattering: component.rayleigh.map(|v| v.clamp(0., 1e38)),
+            absorption_extinction: component.ozone.map(|v| v.clamp(0., 1e38)),
+            transmittance_min_light_elevation_angle: component
+                .transmittance_min_light_elevation_angle,
+            mie_extinction: std::array::from_fn(|i| {
+                component.mie[i].clamp(0., 1e38) + component.absorption[i].clamp(0., 1e38)
+            }),
             mie_density_exp_scale: -1. / component.mie_height,
             rayleigh_density_exp_scale: -1. / component.rayleigh_height,
             ..Self::default()
@@ -63,6 +72,80 @@ impl FAtmosphereSetup {
         let i = usize::from(height >= self.absorption_density_0_layer_width);
         (self.absorption_density_linear_term[i] * height + self.absorption_density_constant_term[i])
             .clamp(0., 1.)
+    }
+
+    /// Solve the atmospheric shell intersection in single-precision sky coordinates.
+    fn ray_intersect_sphere(
+        origin: [f32; 3],
+        direction: [f32; 3],
+        radius: f32,
+    ) -> Option<[f32; 2]> {
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let a = dot(direction, direction);
+        let b = 2. * dot(direction, origin);
+        let c = dot(origin, origin) - radius * radius;
+        let discriminant = b * b - 4. * a * c;
+        if discriminant < 0. {
+            return None;
+        }
+        let root = discriminant.sqrt();
+        Some([(-b - root) / (2. * a), (-b + root) / (2. * a)])
+    }
+
+    /// Select the nearest forward boundary for a ray starting inside or outside the shell.
+    fn ray_sphere_intersect_nearest(&self, origin: [f32; 3], direction: [f32; 3]) -> Option<f32> {
+        let [near, far] = Self::ray_intersect_sphere(origin, direction, self.top_radius_km)?;
+        match (near < 0., far < 0.) {
+            (true, true) => None,
+            (true, false) => Some(far.max(0.)),
+            (false, true) => Some(near.max(0.)),
+            (false, false) => Some(near.min(far).max(0.)),
+        }
+    }
+
+    /// Integrate extinction in the light proxy's floating-point sample order.
+    fn optical_depth(&self, origin: [f32; 3], direction: [f32; 3]) -> [f32; 3] {
+        let mut optical_depth = [0.; 3];
+        let Some(distance) = self
+            .ray_sphere_intersect_nearest(origin, direction)
+            .filter(|&t| t > 0.)
+        else {
+            return optical_depth;
+        };
+        let step = 1.0_f32 / 15.;
+        let length = step * distance;
+        let mut t = 0.;
+        while t < 1. {
+            let [x, y, z] = std::array::from_fn(|i| origin[i] + direction[i] * (distance * t));
+            let height = (x * x + y * y + z * z).sqrt() - self.bottom_radius_km;
+            let mie = (self.mie_density_exp_scale * height).exp().max(0.);
+            let rayleigh = (self.rayleigh_density_exp_scale * height).exp().max(0.);
+            let ozone = self.absorption_density(height);
+            for (i, channel) in optical_depth.iter_mut().enumerate() {
+                let extinction = mie * self.mie_extinction[i]
+                    + rayleigh * self.rayleigh_scattering[i]
+                    + ozone * self.absorption_extinction[i];
+                *channel += length * extinction;
+            }
+            t += step;
+        }
+        optical_depth
+    }
+
+    /// Resolve the sun proxy's reference transmittance independently of camera altitude.
+    pub fn get_transmittance_at_ground_level(&self, sun_direction: [f32; 3]) -> [f32; 3] {
+        let [x, y, z] = sun_direction.map(f64::from);
+        let square = x * x + y * y + z * z;
+        let sine = if square < 1e-8 {
+            0.
+        } else {
+            z * square.sqrt().recip()
+        };
+        let floor = f64::from(self.transmittance_min_light_elevation_angle.to_radians());
+        let elevation = sine.clamp(-1., 1.).asin().max(floor);
+        let origin = [0., 0., self.bottom_radius_km + 0.5];
+        let direction = [elevation.cos() as f32, 0., elevation.sin() as f32];
+        self.optical_depth(origin, direction).map(|d| (-d).exp())
     }
 
     /// Build a stable local frame for horizon-sensitive sky lookups.

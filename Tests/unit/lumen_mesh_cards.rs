@@ -136,12 +136,18 @@ pub fn run() -> Result<(), String> {
             lighting.direct_tiles
         ));
     }
+    for _ in 0..2 {
+        plan.invalidate_surface_cache(0..mesh.cards.len())
+            .map_err(|e| format!("Invalidate resident plane: {e}"))?;
+    }
     plan.advance(std::slice::from_ref(&mesh))
         .map_err(|e| format!("Refresh captured plane: {e}"))?;
     if plan.pages.len() != 2 || plan.resident_pages() != 2 || plan.atlas.free_pages() != 1023 {
         return Err("Refresh replaced the resident plane pages".into());
     }
     let plane = std::slice::from_ref(&mesh);
+    plan.invalidate_surface_cache(0..mesh.cards.len())
+        .map_err(|e| format!("Invalidate before eviction: {e}"))?;
     plan.advance_view(plane, &[[0.; 3]], &task)
         .map_err(|e| format!("Leave card range: {e}"))?;
     if plan.resident_pages() != 0 || plan.atlas.free_pages() != 1024 || !plan.pages.is_empty() {
@@ -280,6 +286,8 @@ fn check_history_projection() -> Result<(), String> {
     previous[76..80].copy_from_slice(&1u32.to_le_bytes());
     let page = rhi::FRHICardPage {
         resample_last_lighting: true,
+        copy_card_index: None,
+        axis_x_flipped: false,
         retain_in_place: false,
         card_uv_rect: [0.5, 0., 1., 1.],
         card_index: 0,
@@ -297,6 +305,13 @@ fn check_history_projection() -> Result<(), String> {
         page_index: 2,
         ..page.clone()
     };
+    let shared = rhi::FRHICardPage {
+        copy_card_index: Some(0),
+        axis_x_flipped: true,
+        ..fresh.clone()
+    };
+    assert_eq!(shared.history_rows(false)[0], [u32::MAX, 0x8000_0001, 0, 0]);
+    assert_eq!(shared.history_rows(true)[0], [u32::MAX, 0, 0, 0]);
     let mut capture = rhi::FRHICardCapture {
         previous_cards: previous.into(),
         previous_page_table: [0u8; 32].into(),

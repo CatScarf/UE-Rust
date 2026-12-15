@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 /// Material copies and lighting history use the same rectangle vertex shader.
 pub struct FCardCaptureShaders {
     pub rectangles: Vec<u8>,
+    pub material_resample: Vec<u8>,
     pub materials: [Vec<u8>; 4],
     pub resample: Vec<u8>,
     pub wave32: Vec<u8>,
@@ -19,6 +20,8 @@ impl FCardCaptureShaders {
         Ok(Self {
             rectangles: load(FGlobalShader::rasterize_to_rects())
                 .map_err(|e| format!("Load rectangle vertex shader: {e}"))?,
+            material_resample: load(FGlobalShader::lumen_card_resample())
+                .map_err(|e| format!("Load shared card material resampling: {e}"))?,
             materials: [
                 load(depth).map_err(|e| format!("Load card depth copy: {e}"))?,
                 load(albedo).map_err(|e| format!("Load card albedo copy: {e}"))?,

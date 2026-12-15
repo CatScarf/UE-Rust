@@ -280,8 +280,10 @@ use crate::lumen_scene_card_capture::FCardPageRenderData;
 
 pub struct FLumenCardRenderer {
     pub(super) frame: u32,
+    sharing: crate::lumen_scene::FLumenCardSharingInfoMap,
     pending: Vec<FSurfaceCacheRequest>,
     last_capture: ue_core::binary_heap::FBinaryHeap<u32>,
+    pages_to_recapture: ue_core::binary_heap::FBinaryHeap<u32>,
     pub(super) page_owners: crate::lumen_sparse_span_array::TSparseSpanArray<(usize, usize)>,
     pub(super) dirty_pages: Vec<usize>,
     desired_on_alloc: Vec<Option<u32>>,
@@ -318,6 +320,7 @@ impl FLumenCardRenderer {
             self.last_capture
                 .remove(id)
                 .ok_or_else(|| format!("Page {id} has no capture timestamp"))?;
+            self.pages_to_recapture.remove(id);
             mip.unmap_page(local, &mut self.atlas)
                 .map_err(|e| format!("Unmap surface {index}, page {id}: {e}"))?;
         }
@@ -326,6 +329,7 @@ impl FLumenCardRenderer {
             .remove_span(span)
             .map_err(|e| format!("Retire virtual card {index}: {e}"))?;
         self.desired_on_alloc[index] = None;
+        self.sharing.remove(index);
         self.locked_mips[index] = None;
         Ok(())
     }
@@ -417,6 +421,8 @@ impl FLumenCardRenderer {
             .map_err(|e| format!("Reset temporary capture pages: {e}"))?;
         self.allocate_pending(&cards, &mut temporary)
             .map_err(|e| format!("Continue surface capture: {e}"))?;
+        self.process_invalidations(&cards, &mut temporary)
+            .map_err(|e| format!("Recapture invalidated surface pages: {e}"))?;
         self.refresh(&cards, &mut temporary)
             .map_err(|e| format!("Refresh surface capture: {e}"))
     }
@@ -436,9 +442,109 @@ impl FLumenCardRenderer {
                 break;
             }
         }
+        self.sharing
+            .flush_pending_card_sharing_infos()
+            .map_err(|e| format!("Commit card sharing changes: {e}"))?;
         self.pending
             .retain(|request| self.desired_on_alloc[request.card_index] != Some(request.res_level));
         Ok(())
+    }
+
+    /// Retire the old shading bin after the current frame has finished reading it.
+    pub(super) fn retire_shared_material(&mut self, card: usize) {
+        self.sharing.remove(card);
+    }
+
+    /// Queue mapped pages in ascending card and local page order.
+    pub fn invalidate_surface_cache(
+        &mut self,
+        range: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        if range.start > range.end || range.end > self.locked_mips.len() {
+            return Err(format!("Invalid surface cache card span {range:?}"));
+        }
+        for card_index in range {
+            let Some(mip) = self.locked_mips[card_index].as_ref() else {
+                continue;
+            };
+            for (page_index, entry) in mip.span().zip(mip.entries()) {
+                if entry.physical_rect().is_none() {
+                    continue;
+                }
+                if self.pages_to_recapture.key(page_index).is_some() {
+                    self.pages_to_recapture
+                        .update(self.frame, page_index)
+                        .map_err(|e| format!("Reprioritize invalidated page {page_index}: {e}"))?;
+                } else {
+                    self.pages_to_recapture
+                        .add(self.frame, page_index)
+                        .map_err(|e| format!("Invalidate page {page_index}: {e}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Retain the oldest outstanding request when the transient atlas fills.
+    fn process_invalidations(
+        &mut self,
+        cards: &[&FLumenCard],
+        temporary: &mut FLumenSurfaceCacheAllocator,
+    ) -> Result<(), String> {
+        while let Some((index, _)) = self.pages_to_recapture.top() {
+            let captured = self
+                .recapture_card_page(index, cards, temporary, u32::MAX)
+                .map_err(|e| format!("Recapture invalidated page {index}: {e}"))?;
+            if captured.is_none() {
+                break;
+            }
+            self.pages_to_recapture.pop();
+        }
+        Ok(())
+    }
+
+    /// Schedule a resident page against the same temporary allocator used for new captures.
+    fn recapture_card_page(
+        &mut self,
+        index: usize,
+        cards: &[&FLumenCard],
+        temporary: &mut FLumenSurfaceCacheAllocator,
+        remaining_texels: u32,
+    ) -> Result<Option<u32>, String> {
+        let &(card_index, local) = self
+            .page_owners
+            .get(index)
+            .ok_or_else(|| format!("No owner for refresh page {index}"))?;
+        let mip = self.locked_mips[card_index]
+            .as_ref()
+            .ok_or_else(|| format!("Missing mip for page {index}"))?;
+        let entry = &mip.entries()[local];
+        let rect = entry
+            .physical_rect()
+            .ok_or_else(|| format!("No atlas mapping for page {index}"))?;
+        let cost = (rect[1][0] - rect[0][0]) * (rect[1][1] - rect[0][1]);
+        if cost > remaining_texels || !temporary.is_space_available(mip, true) {
+            return Ok(None);
+        }
+        let capture = temporary
+            .capture_rect(mip)
+            .ok_or("Failed to reserve card refresh rectangle")?;
+        let mut page = FCardPageRenderData::new(
+            cards[card_index],
+            card_index,
+            index as u32,
+            entry.card_uv_rect,
+            capture,
+            rect,
+            true,
+        );
+        page.retain_in_place = true;
+        self.last_capture
+            .update(self.frame, index)
+            .map_err(|e| format!("Touch surface page {index}: {e}"))?;
+        self.capture_texels += u64::from(cost);
+        self.pages.push(page);
+        Ok(Some(cost))
     }
 
     /// Revisit the least recently captured pages within both refresh budgets.
@@ -457,43 +563,16 @@ impl FLumenCardRenderer {
             let Some((index, frame)) = self.last_capture.top() else {
                 break;
             };
-            if self.frame.wrapping_sub(frame) == 0 {
+            if self.frame.wrapping_sub(frame) as i32 <= 0 {
                 break;
             }
-            let &(card_index, local) = self
-                .page_owners
-                .get(index)
-                .ok_or_else(|| format!("No owner for refresh page {index}"))?;
-            let mip = self.locked_mips[card_index]
-                .as_ref()
-                .ok_or_else(|| format!("Missing mip for page {index}"))?;
-            let entry = &mip.entries()[local];
-            let rect = entry
-                .physical_rect()
-                .ok_or_else(|| format!("No atlas mapping for page {index}"))?;
-            let cost = (rect[1][0] - rect[0][0]) * (rect[1][1] - rect[0][1]);
-            if cost > texels || !temporary.is_space_available(mip, true) {
+            let Some(cost) = self
+                .recapture_card_page(index, cards, temporary, texels)
+                .map_err(|e| format!("Refresh resident page {index}: {e}"))?
+            else {
                 break;
-            }
-            let capture = temporary
-                .capture_rect(mip)
-                .ok_or("Failed to reserve card refresh rectangle")?;
+            };
             texels -= cost;
-            self.capture_texels += u64::from(cost);
-            let mut page = FCardPageRenderData::new(
-                cards[card_index],
-                card_index,
-                index as u32,
-                entry.card_uv_rect,
-                capture,
-                rect,
-                true,
-            );
-            page.retain_in_place = true;
-            self.pages.push(page);
-            self.last_capture
-                .update(self.frame, index)
-                .map_err(|e| format!("Touch surface page {index}: {e}"))?;
         }
         Ok(())
     }
@@ -537,8 +616,10 @@ impl FLumenCardRenderer {
         let cards: Vec<_> = meshes.iter().flat_map(|mesh| &mesh.cards).collect();
         let mut renderer = Self {
             frame: 1,
+            sharing: Default::default(),
             pending,
             last_capture: Default::default(),
+            pages_to_recapture: Default::default(),
             page_owners: Default::default(),
             dirty_pages: Vec::new(),
             desired_on_alloc: vec![None; cards.len()],
@@ -579,7 +660,26 @@ impl FLumenCardRenderer {
         if !temporary.is_space_available(&mip, false) {
             return Ok(());
         }
-        let resample_last_lighting = self.locked_mips[card_index].is_some();
+        let previous = self.locked_mips[card_index].as_ref();
+        let resample_last_lighting = previous.is_some();
+        let invalidated = previous.is_some_and(|old| {
+            old.span()
+                .any(|page| self.pages_to_recapture.key(page).is_some())
+        });
+        let copy = if invalidated {
+            None
+        } else if previous.is_some_and(|old| level <= old.allocation_level) {
+            Some((card_index, false))
+        } else {
+            self.sharing
+                .find_matching_card_for_copy(card.sharing_id, level)
+                .map(|source| {
+                    (
+                        source.card_index,
+                        source.axis_x_flipped != card.axis_x_flipped,
+                    )
+                })
+        };
         self.free_virtual_surface(card_index)
             .map_err(|e| format!("Replace mip of card {card_index}: {e}"))?;
         let span = self
@@ -608,7 +708,7 @@ impl FLumenCardRenderer {
                 .add(self.frame, page_index)
                 .map_err(|e| format!("Track page {page_index}: {e}"))?;
 
-            self.pages.push(FCardPageRenderData::new(
+            let mut page = FCardPageRenderData::new(
                 card,
                 card_index,
                 first + i as u32,
@@ -616,8 +716,17 @@ impl FLumenCardRenderer {
                 capture_rect,
                 physical_rect,
                 resample_last_lighting,
-            ));
+            );
+            if let Some((source, flipped)) = copy {
+                page.copy_card_index = Some(
+                    u32::try_from(source)
+                        .map_err(|e| format!("Encode source card {source}: {e}"))?,
+                );
+                page.axis_x_flipped = flipped;
+            }
+            self.pages.push(page);
         }
+        self.sharing.add(card, card_index, level);
         self.desired_on_alloc[card_index] = Some(request.res_level);
         self.locked_mips[card_index] = Some(mip);
         Ok(())

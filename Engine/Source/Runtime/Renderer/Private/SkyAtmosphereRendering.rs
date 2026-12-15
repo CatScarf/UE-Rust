@@ -249,6 +249,11 @@ impl FSkyAtmosphereSceneProxy<'_> {
         )
     }
 
+    /// Resolve the atmosphere properties for the selected directional light proxy.
+    pub fn prepare_sun_light_proxy(&self, light: &UDirectionalLightComponent) -> [f32; 3] {
+        FAtmosphereSetup::new(self.sky, [0.; 3]).get_transmittance_at_ground_level(light.direction)
+    }
+
     /// Integrate direct sunlight along the local solar zenith.
     pub fn transmission(&self, h: f32) -> [f32; 3] {
         FAtmosphereLuts::get(self)

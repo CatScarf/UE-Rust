@@ -242,6 +242,8 @@ pub struct FRHIShadowAtlas {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FRHICardPage {
     pub resample_last_lighting: bool,
+    pub copy_card_index: Option<u32>,
+    pub axis_x_flipped: bool,
     pub retain_in_place: bool,
     pub card_uv_rect: [f32; 4],
     pub card_index: usize,
@@ -266,7 +268,10 @@ impl FRHICardPage {
         } else {
             u32::MAX
         };
-        [[source, 0, 0, 0], self.card_uv_rect.map(f32::to_bits)]
+        let copy = self.copy_card_index.filter(|_| !clear).map_or(0, |index| {
+            index.wrapping_add(1) | (u32::from(self.axis_x_flipped) << 31)
+        });
+        [[source, copy, 0, 0], self.card_uv_rect.map(f32::to_bits)]
     }
 
     /// Enumerate the 8 by 8 card tiles using the capture rectangle index as the high field.
@@ -421,9 +426,18 @@ impl FRHICardCapture {
                     ));
                 }
             }
+            if !clear && let Some(source) = page.copy_card_index {
+                if source >= 0x7fff_ffff {
+                    return Err(format!(
+                        "Card copy index {source} overlaps the reflection bit"
+                    ));
+                }
+                self.validate_lookup(source as usize, false)
+                    .map_err(|e| format!("Validate material source for rectangle {index}: {e}"))?;
+            }
             let rows = page.history_rows(clear);
             if !clear && page.resample_last_lighting {
-                self.validate_lookup(page.card_index)
+                self.validate_lookup(page.card_index, true)
                     .map_err(|e| format!("Validate history of rectangle {index}: {e}"))?;
             }
             for word in rows.into_iter().flatten() {
@@ -442,8 +456,8 @@ impl FRHICardCapture {
         Ok((pages, tiles))
     }
 
-    /// Check the high resolution mip referenced by the previous card before issuing a raw load.
-    fn validate_lookup(&self, index: usize) -> Result<(), String> {
+    /// Validate the locked material mip or the high-resolution lighting mip before raw loads.
+    fn validate_lookup(&self, index: usize, high_resolution: bool) -> Result<(), String> {
         let row = index
             .checked_mul(7 * 16)
             .and_then(|v| v.checked_add(4 * 16))
@@ -459,8 +473,9 @@ impl FRHICardCapture {
                     .map_err(|e| format!("Read card word: {e}"))?,
             ))
         };
-        let size = word(row + 8).map_err(|e| format!("Read previous mip size: {e}"))?;
-        let first = word(row + 12).map_err(|e| format!("Read previous mip address: {e}"))?;
+        let mip = row + usize::from(high_resolution) * 8;
+        let size = word(mip).map_err(|e| format!("Read previous mip size: {e}"))?;
+        let first = word(mip + 4).map_err(|e| format!("Read previous mip address: {e}"))?;
         let pages = u64::from(size & 65535) * u64::from(size >> 16);
         if pages == 0 || (u64::from(first) + pages) * 8 > self.previous_page_table.len() as u64 {
             return Err(format!(

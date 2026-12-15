@@ -137,10 +137,12 @@ pub fn parameters() {
         value,
     };
     let child = UMaterialInstance {
+        compatible_with_lumen_card_sharing: Some(false),
         parent: Some("/Game/Parent".into()),
         parameters: vec![parameter(Value::Scalar(0.24))],
     };
     let parent = UMaterialInstance {
+        compatible_with_lumen_card_sharing: Some(true),
         parent: None,
         parameters: vec![
             parameter(Value::Scalar(0.5)),
@@ -148,6 +150,13 @@ pub fn parameters() {
         ],
     };
     let mut chain = [child, parent];
+    assert!(!UMaterialInstance::is_compatible_with_lumen_card_sharing(
+        &chain, true
+    ));
+    assert!(UMaterialInstance::is_compatible_with_lumen_card_sharing(
+        &chain[1..],
+        false
+    ));
     chain[0].parameters.push(parameter(Value::TextureExport {
         index: 7,
         object: "RenderTarget".to_owned(),
@@ -458,6 +467,7 @@ pub fn graph() {
         });
     }
     let instance = UMaterialInstance {
+        compatible_with_lumen_card_sharing: None,
         parent: None,
         parameters: vec![FMaterialOverride {
             info: FMaterialParameterInfo {
@@ -557,6 +567,7 @@ pub fn graph() {
             &bytes,
             &package,
             &[UMaterialInstance {
+                compatible_with_lumen_card_sharing: None,
                 parent: None,
                 parameters: vec![FMaterialOverride {
                     info: FMaterialParameterInfo {

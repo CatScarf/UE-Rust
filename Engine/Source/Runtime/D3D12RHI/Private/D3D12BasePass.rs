@@ -281,6 +281,10 @@ impl FCardPass {
         self.copy
             .dump_upload(dump)
             .map_err(|e| format!("Export card history inputs: {e}"))?;
+        self.atlas.begin(list);
+        self.physical
+            .resample_materials(list, pipeline, &self.atlas, &self.copy, dump)
+            .map_err(|e| format!("Reproject physical material pages: {e}"))?;
         dump.begin(
             "LumenScene/RenderCardCapture",
             &[
@@ -290,8 +294,10 @@ impl FCardPass {
                 "Lumen.PageBuffer",
             ],
         );
-        self.atlas.begin(list);
         for index in 0..self.pages.len() {
+            if !self.clear && self.pages[index].copy_card_index.is_some() {
+                continue;
+            }
             self.draw(list, view, white, index)
                 .map_err(|e| format!("Draw surface cache page {index}: {e}"))?;
         }

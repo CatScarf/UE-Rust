@@ -259,6 +259,15 @@ impl FSceneRenderer {
                 .max_by(|a, b| a.intensity.total_cmp(&b.intensity))?;
             Some(FSkyAtmosphereSceneProxy { sky, sun })
         });
+        let second_light = lights
+            .iter()
+            .filter(|light| {
+                light.visible
+                    && light.affects_world
+                    && light.atmosphere_sun_light
+                    && light.atmosphere_sun_light_index == 1
+            })
+            .max_by(|a, b| a.intensity.total_cmp(&b.intensity));
         let sky_rows = usize::from(atmosphere.is_some())
             * (2 + 3 * FSkyAtmosphereSceneProxy::SAMPLES + FSkyAtmosphereSceneProxy::CAPTURE_ROWS);
         let fog = volumetric_fog::visible(world, view);
@@ -468,15 +477,7 @@ impl FSceneRenderer {
                 .unwrap_or_default();
             let component = translation(proxy.sky.owner)
                 .map_err(|e| format!("Resolve atmosphere center: {e}"))?;
-            let second_light = lights
-                .iter()
-                .filter(|light| {
-                    light.visible
-                        && light.affects_world
-                        && light.atmosphere_sun_light
-                        && light.atmosphere_sun_light_index == 1
-                })
-                .max_by(|a, b| a.intensity.total_cmp(&b.intensity));
+
             proxy.upload_capture(
                 data,
                 sky_atmosphere::FSkyAtmosphereRenderContext {
@@ -579,9 +580,10 @@ impl FSceneRenderer {
             {}
             let mut energy = light.irradiance();
             if let Some(proxy) = &atmosphere
-                && std::ptr::eq(proxy.sun, light)
+                && (std::ptr::eq(proxy.sun, light)
+                    || second_light.is_some_and(|sun| std::ptr::eq(sun, light)))
             {
-                for (channel, t) in energy.iter_mut().zip(proxy.transmission(0.)) {
+                for (channel, t) in energy.iter_mut().zip(proxy.prepare_sun_light_proxy(light)) {
                     *channel *= t;
                 }
             }

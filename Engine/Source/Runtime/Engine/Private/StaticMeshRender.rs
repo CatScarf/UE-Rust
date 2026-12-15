@@ -353,6 +353,7 @@ impl FStaticMeshInstance {
             section.surface.clone_from(&value.surface);
         }
         self.update_shared_material();
+        self.invalidate_lumen_surface_cache();
         Ok(())
     }
 

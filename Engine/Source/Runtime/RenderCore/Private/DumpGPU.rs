@@ -213,7 +213,7 @@ pub fn stride(format: &str) -> Option<usize> {
         "PF_A32B32G32R32F" | "ReflectionHistory" | "LightingPair" => Some(16),
         "PF_FloatRGBA" | "PF_G32R32F" | "ReflectionTrace" => Some(8),
         "PF_FloatRGB" | "PF_FloatR11G11B10" | "PF_R8G8B8A8" | "PF_B8G8R8A8" | "PF_A2B10G10R10"
-        | "PF_G16R16" | "PF_R16G16_UINT" | "PF_DepthStencil" | "PF_R32_FLOAT"
+        | "PF_G16R16F" | "PF_G16R16" | "PF_R16G16_UINT" | "PF_DepthStencil" | "PF_R32_FLOAT"
         | "PF_ShadowDepth" | "PF_R32_UINT" => Some(4),
         "PF_G16" | "PF_R16F" | "PF_R16_UINT" | "PF_R8G8" => Some(2),
         "PF_G8" | "PF_R8" => Some(1),
@@ -248,6 +248,7 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
             let packed = u(0);
             [(packed & 65535) as f32, (packed >> 16) as f32, 0., 1.]
         }
+        "PF_G16R16F" => [h(0), h(2), 0., 1.],
         "PF_G16R16" => {
             let packed = u(0);
             [

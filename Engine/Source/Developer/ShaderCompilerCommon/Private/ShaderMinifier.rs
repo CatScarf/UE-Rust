@@ -1159,10 +1159,19 @@ fn history_addressing(out: &mut Vec<u8>, cards: &str, sampling: &str) -> Result<
 #define SURFACE_CACHE_FEEDBACK 0
 StructuredBuffer<float4> Surface_CardData : register(t0);
 ByteAddressBuffer Surface_PageTableBuffer : register(t1);
+#if MATERIAL_CARD_RESAMPLE
+Texture2D SourceDepthAtlas : register(t2);
+Texture2D SourceAlbedoAtlas : register(t3);
+Texture2D SourceNormalAtlas : register(t4);
+Texture2D SourceEmissiveAtlas : register(t5);
+Buffer<uint4> SourceCardData : register(t6);
+SamplerState GlobalPointClampedSampler : register(s0);
+#else
 Texture2D DirectLightingAtlas : register(t2);
 Texture2D IndirectLightingAtlas : register(t3);
 Texture2D<unorm float> RadiosityNumFramesAccumulatedAtlas : register(t4);
 SamplerState GlobalBilinearClampedSampler : register(s0);
+#endif
 cbuffer History : register(b0) {
     float2 Surface_PhysicalAtlasSize;
     float2 Surface_InvPhysicalAtlasSize;
@@ -1189,6 +1198,44 @@ cbuffer History : register(b0) {
         "struct FCardSampleAccumulator",
     )
     .map_err(|e| format!("Load previous mip lookup: {e}"))
+}
+
+/// Link material history against the same previous-frame card lookup as lighting history.
+pub fn lumen_card_resample(
+    pass: &str,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<u8>, String> {
+    let cards = read("/Engine/Private/Lumen/LumenCardCommon.ush")
+        .map_err(|e| format!("Load card geometry: {e}"))?;
+    let sampling = read("/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCacheSampling.ush")
+        .map_err(|e| format!("Load surface sampling: {e}"))?;
+    let codec = read("/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCache.ush")
+        .map_err(|e| format!("Load surface depth: {e}"))?;
+    let mut out = b"#define MATERIAL_CARD_RESAMPLE 1\n".to_vec();
+    history_addressing(&mut out, &cards, &sampling)
+        .map_err(|e| format!("Resolve old card coordinates: {e}"))?;
+    group(
+        &mut out,
+        &codec,
+        "bool IsSurfaceCacheDepthValid(",
+        "float3 DecodeSurfaceCacheCardSpaceNormal(",
+    )
+    .map_err(|e| format!("Link card depth validation: {e}"))?;
+    group(
+        &mut out,
+        &sampling,
+        "float3 SampleSurfaceCacheAtlas(",
+        "void SampleLumenCard(",
+    )
+    .map_err(|e| format!("Link depth-weighted card sampling: {e}"))?;
+    group(
+        &mut out,
+        pass,
+        "void LumenCardResamplePS(",
+        "#ifdef ClearCompressedAtlasCS",
+    )
+    .map_err(|e| format!("Link card reprojection entry: {e}"))?;
+    Ok(out)
 }
 
 /// Keep the native thread group reduction intact even on adapters without wave size control.

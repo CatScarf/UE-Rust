@@ -286,6 +286,7 @@ pub struct FStaticMeshInstance {
     render_id: u64,
     resident_revision: u64,
     position_revision: u64,
+    surface_cache_revision: u64,
     positions: std::sync::OnceLock<Result<FPositionVertexBuffer, String>>,
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
     vertex_colors: Vec<[[u8; 4]; 3]>,
@@ -487,6 +488,16 @@ impl FStaticMeshInstance {
             .collect()
     }
 
+    /// Request recapture of the resident Lumen pages without rebuilding geometry.
+    pub fn invalidate_lumen_surface_cache(&mut self) {
+        self.surface_cache_revision = self.surface_cache_revision.wrapping_add(1);
+    }
+
+    /// Let each independent view observe material invalidation exactly once.
+    pub fn surface_cache_revision(&self) -> u64 {
+        self.surface_cache_revision
+    }
+
     /// Identify changes that invalidate cached hardware depth geometry.
     pub fn position_revision(&self) -> u64 {
         self.position_revision
@@ -646,6 +657,7 @@ impl FStaticMeshInstance {
             render_id: Self::allocate_render_id(),
             resident_revision: 0,
             position_revision: 0,
+            surface_cache_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
@@ -723,6 +735,7 @@ impl FStaticMeshInstance {
             render_id: Self::allocate_render_id(),
             resident_revision: 0,
             position_revision: 0,
+            surface_cache_revision: 0,
             positions: Default::default(),
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,

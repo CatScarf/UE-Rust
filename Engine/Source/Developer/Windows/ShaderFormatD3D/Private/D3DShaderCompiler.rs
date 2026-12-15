@@ -101,6 +101,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
             FGlobalShader::simple_element_masked(),
             FGlobalShader::particle_depth_fade(),
             FGlobalShader::rasterize_to_rects(),
+            FGlobalShader::lumen_card_resample(),
         ]
         .into_iter()
         .chain(FGlobalShader::lumen_card_copy())

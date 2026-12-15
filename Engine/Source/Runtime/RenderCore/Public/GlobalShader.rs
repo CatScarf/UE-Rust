@@ -364,6 +364,16 @@ impl FGlobalShader {
         ]
     }
 
+    /// Sample the old physical layers into the current frame's temporary capture rectangles.
+    pub fn lumen_card_resample() -> Self {
+        Self {
+            source: "/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCache.usf",
+            entry: "LumenCardResamplePS",
+            profile: "ps_6_0",
+            defines: &["-DPIXELSHADER=1"],
+        }
+    }
+
     /// Select native uncompressed card copies in depth, albedo, normal and emissive order.
     pub fn lumen_card_copy() -> [Self; 4] {
         let permutations: [&'static [&'static str]; 4] = [

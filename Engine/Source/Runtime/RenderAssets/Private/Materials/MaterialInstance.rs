@@ -18,11 +18,56 @@ pub struct FMaterialOverride {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UMaterialInstance {
+    pub compatible_with_lumen_card_sharing: Option<bool>,
     pub parent: Option<String>,
     pub parameters: Vec<FMaterialOverride>,
 }
 
 impl UMaterialInstance {
+    /// Resolve the nearest authored override, including an explicit false on a child.
+    pub fn is_compatible_with_lumen_card_sharing(instances: &[Self], parent: bool) -> bool {
+        instances
+            .iter()
+            .find_map(|instance| instance.compatible_with_lumen_card_sharing)
+            .unwrap_or(parent)
+    }
+
+    /// Decode the tagged flags of FMaterialInstanceBasePropertyOverrides.
+    fn read_card_sharing_override(
+        field: &FPropertyTag<'_>,
+        package: &FPackage,
+    ) -> Result<Option<bool>, String> {
+        let mut data = ue_core::archive::FArchive::new(field.data);
+        let fields = FPropertyTag::fields(
+            &mut data,
+            &package.names,
+            package.summary.property_version(),
+        )
+        .map_err(|e| format!("Read material property overrides: {e}"))?;
+        if data.position != field.data.len() {
+            return Err("Trailing material property override data".into());
+        }
+        let flag = |name: &str| -> Result<bool, String> {
+            let Some(property) = fields.iter().find(|p| p.name == name) else {
+                return Ok(false);
+            };
+            if property.types.first().map(String::as_str) != Some("BoolProperty")
+                || !property.data.is_empty()
+            {
+                return Err(format!("Expected a tagged boolean for {name}"));
+            }
+            Ok(property.flags & 16 != 0)
+        };
+        if !flag("bOverride_CompatibleWithLumenCardSharing")
+            .map_err(|e| format!("Read card override enable: {e}"))?
+        {
+            return Ok(None);
+        }
+        flag("bCompatibleWithLumenCardSharing")
+            .map(Some)
+            .map_err(|e| format!("Read card sharing value: {e}"))
+    }
+
     /// Match a typed global parameter starting at the most derived instance.
     pub fn resolve<'a>(
         instances: &'a [Self],
@@ -116,6 +161,12 @@ impl UMaterialInstance {
                         .imported_package(index)
                         .map_err(|e| format!("Parent package failed: {e}"))?
                         .map(str::to_owned);
+                    continue;
+                }
+                "BasePropertyOverrides" => {
+                    instance.compatible_with_lumen_card_sharing =
+                        Self::read_card_sharing_override(field, package)
+                            .map_err(|e| format!("Decode card sharing override: {e}"))?;
                     continue;
                 }
                 "StaticParametersRuntime" | "StaticParameters" => {

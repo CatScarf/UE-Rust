@@ -117,6 +117,7 @@ impl FStaticMeshScene {
                 mesh.sections[index].surface = Some(Ok(resource));
             }
             mesh.update_shared_material();
+            mesh.invalidate_lumen_surface_cache();
         }
         result.instances = modified.len();
         Ok(result)

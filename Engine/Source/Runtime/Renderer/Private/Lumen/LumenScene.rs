@@ -319,8 +319,132 @@ impl FLumenSurfaceCacheAllocator {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FLumenCardSharingInfo {
+    pub card_index: usize,
+    pub min_allocated_res_level: u32,
+    pub axis_x_flipped: bool,
+}
+
+type CardId = crate::lumen_mesh_cards::FLumenCardId;
+
+#[derive(Default)]
+struct FCardSharingList {
+    entries: Vec<Option<FLumenCardSharingInfo>>,
+    free: Vec<usize>,
+}
+
+impl FCardSharingList {
+    /// Reuse sparse slots in last-freed order without moving surviving cards.
+    fn insert(&mut self, info: FLumenCardSharingInfo) -> usize {
+        if let Some(slot) = self.free.pop() {
+            self.entries[slot] = Some(info);
+            slot
+        } else {
+            let slot = self.entries.len();
+            self.entries.push(Some(info));
+            slot
+        }
+    }
+
+    /// Remove the previous allocation while preserving the lookup order of its peers.
+    fn remove(&mut self, slot: usize, card: usize) -> Result<(), String> {
+        let old = self
+            .entries
+            .get_mut(slot)
+            .ok_or_else(|| format!("Missing sharing slot {slot} for card {card}"))?;
+        if old.is_none_or(|info| info.card_index != card) {
+            return Err(format!(
+                "Sharing slot {slot} does not belong to card {card}"
+            ));
+        }
+        *old = None;
+        self.free.push(slot);
+        Ok(())
+    }
+
+    /// Return the first source at or above the requested level in sparse array order.
+    fn find(&self, level: u32) -> Option<FLumenCardSharingInfo> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|info| level <= info.min_allocated_res_level)
+            .copied()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FLumenCardSharingInfoMap {
+    lists: BTreeMap<CardId, FCardSharingList>,
+    slots: BTreeMap<usize, (CardId, usize)>,
+    pending_adds: Vec<(CardId, FLumenCardSharingInfo)>,
+    pending_removes: Vec<(CardId, usize, usize)>,
+}
+
+impl FLumenCardSharingInfoMap {
+    /// Keep all lookups tied to the immutable atlas at the start of this frame.
+    pub fn find_matching_card_for_copy(
+        &self,
+        id: Option<CardId>,
+        level: u32,
+    ) -> Option<FLumenCardSharingInfo> {
+        self.lists.get(&id?)?.find(level)
+    }
+
+    /// Stage a newly locked card for use by subsequent captures.
+    pub fn add(&mut self, card: &FLumenCard, card_index: usize, level: u32) {
+        if let Some(id) = card.sharing_id {
+            self.pending_adds.push((
+                id,
+                FLumenCardSharingInfo {
+                    card_index,
+                    min_allocated_res_level: level,
+                    axis_x_flipped: card.axis_x_flipped,
+                },
+            ));
+        }
+    }
+
+    /// Defer retirement so an evicted source can still feed other pages this frame.
+    pub fn remove(&mut self, card: usize) {
+        if let Some((id, slot)) = self.slots.remove(&card) {
+            self.pending_removes.push((id, slot, card));
+        }
+    }
+
+    /// Reconcile removals before additions for each resource and projection.
+    pub fn flush_pending_card_sharing_infos(&mut self) -> Result<(), String> {
+        self.pending_removes.sort_by_key(|v| v.0);
+        self.pending_adds.sort_by_key(|v| v.0);
+        for (id, slot, card) in self.pending_removes.drain(..) {
+            let list = self
+                .lists
+                .get_mut(&id)
+                .ok_or_else(|| format!("No sharing group for card {card}"))?;
+            list.remove(slot, card)
+                .map_err(|e| format!("Retire shared projection {id:?}: {e}"))?;
+            if list.entries.len() == list.free.len()
+                && self
+                    .pending_adds
+                    .binary_search_by_key(&id, |v| v.0)
+                    .is_err()
+            {
+                self.lists.remove(&id);
+            }
+        }
+        for (id, info) in self.pending_adds.drain(..) {
+            let slot = self.lists.entry(id).or_default().insert(info);
+            if self.slots.insert(info.card_index, (id, slot)).is_some() {
+                return Err(format!("Duplicate shared card {}", info.card_index));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub struct FLumenSurfaceMipMap {
+    pub(super) allocation_level: u32,
     desc: FLumenMipMapDesc,
     first_page: u32,
     entries: Vec<FLumenPageTableEntry>,
@@ -340,6 +464,7 @@ impl FLumenSurfaceMipMap {
             .map(|i| FLumenPageTableEntry::new([i % width, i / width], desc.size_in_pages))
             .collect();
         Ok(Self {
+            allocation_level: level,
             desc,
             first_page,
             entries,

@@ -62,7 +62,16 @@ pub struct FLumenMipMapDesc {
     pub sub_allocation: bool,
 }
 
+/// Identify compatible projections within one Nanite resource and shading bin set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) struct FLumenCardId {
+    pub custom_id: u32,
+    pub direction: u8,
+    pub res_level_bias: [u32; 2],
+}
+
 pub struct FLumenCard {
+    pub(super) sharing_id: Option<FLumenCardId>,
     pub world_origin: Position,
     pub world_axes: [Vector; 3],
     pub world_extent: Vector,
@@ -125,6 +134,7 @@ impl FLumenCard {
         }
         world_extent[2] = world_extent[2].max(1.);
         Self {
+            sharing_id: None,
             world_origin: t.position(obb.origin.map(f64::from)),
             world_axes,
             world_extent,
@@ -383,12 +393,15 @@ struct FLumenPrimitiveGroup {
     instance: usize,
     slot: usize,
     mesh_cards: Option<u32>,
+    first_card: usize,
+    surface_cache_revision: u64,
     valid: bool,
 }
 
 #[derive(Default)]
 pub(super) struct FLumenSceneData {
     groups: Vec<FLumenPrimitiveGroup>,
+    sharing_resources: BTreeMap<(std::sync::Arc<str>, Vec<String>), u32>,
     additions: crate::lumen_scene_rendering::FLumenSurfaceCacheCullPrimitivesTask,
     instances: Vec<FLumenMeshCards>,
     primitive_indices: Vec<Option<FPrimitiveCardReference>>,
@@ -450,6 +463,8 @@ impl FLumenSceneData {
                             instance,
                             slot: group,
                             mesh_cards: None,
+                            first_card: 0,
+                            surface_cache_revision: mesh.surface_cache_revision(),
                             valid: true,
                         });
                     }
@@ -465,6 +480,44 @@ impl FLumenSceneData {
             .add_mesh_cards(draws)
             .map_err(|e| format!("Populate initial Lumen scene: {e}"))?;
         Ok(scene)
+    }
+
+    /// Observe each component revision once even when the mesh submits many sections.
+    fn invalidate_surface_cache_for_primitives<'a>(
+        &mut self,
+        draws: impl Iterator<Item = Option<FStaticMeshBatch<'a>>>,
+        renderer: &mut crate::lumen_scene_rendering::FLumenCardRenderer,
+    ) -> Result<(), String> {
+        let mut groups = self.groups.iter_mut().peekable();
+        for (draw_index, draw) in draws.enumerate() {
+            while let Some(group) = groups.next_if(|entry| entry.draw == draw_index) {
+                let mesh = draw
+                    .ok_or_else(|| format!("Missing primitive for draw {draw_index}"))?
+                    .mesh;
+                let revision = mesh.surface_cache_revision();
+                if revision == group.surface_cache_revision {
+                    continue;
+                }
+                if let Some(index) = group.mesh_cards {
+                    let cards = &mut self.instances[index as usize].cards;
+                    let span = group.first_card..group.first_card + cards.len();
+                    renderer
+                        .invalidate_surface_cache(span.clone())
+                        .map_err(|e| format!("Invalidate mesh cards {index}: {e}"))?;
+                    // The previous shading bins no longer describe these materials.
+                    for (card_index, card) in span.zip(cards) {
+                        if card.sharing_id.take().is_some() {
+                            renderer.retire_shared_material(card_index);
+                        }
+                    }
+                }
+                group.surface_cache_revision = revision;
+            }
+        }
+        if let Some(group) = groups.next() {
+            return Err(format!("Missing cached draw {}", group.draw));
+        }
+        Ok(())
     }
 
     /// Keep dormant mesh records for re-entry but drop their shader lookup and locked pages.
@@ -531,8 +584,22 @@ impl FLumenSceneData {
                 group.info.emissive_light_source,
             ) {
                 cards.lighting_channel_mask = group.lighting_channel_mask;
+                if let Some(key) = mesh.lumen_card_sharing_key(instance) {
+                    let next = u32::try_from(self.sharing_resources.len())
+                        .map_err(|e| format!("Count card sharing resources: {e}"))?;
+                    let custom_id = *self.sharing_resources.entry(key).or_insert(next);
+                    for card in &mut cards.cards {
+                        card.sharing_id = Some(FLumenCardId {
+                            custom_id,
+                            direction: card.direction,
+                            res_level_bias: card.res_level_bias,
+                        });
+                    }
+                }
                 let index = u32::try_from(self.instances.len())
                     .map_err(|e| format!("Lumen mesh card index: {e}"))?;
+                group.first_card = self.card_count;
+                group.surface_cache_revision = mesh.surface_cache_revision();
                 group.mesh_cards = Some(index);
                 self.instance_indices[group.slot] = index;
                 self.card_count += cards.cards.len();
@@ -585,6 +652,10 @@ impl FLumenSceneFrameTemporaries {
             false,
         );
         if reuse && let Some(cache) = state.as_mut() {
+            cache
+                .scene
+                .invalidate_surface_cache_for_primitives(draws.clone(), &mut cache.renderer)
+                .map_err(|e| format!("Update surface material revisions: {e}"))?;
             let moved = cache.origin != origin || cache.detail != detail;
             let changed = cache.scene.update_surface_cache_primitives(&task, &origins);
             cache
@@ -781,7 +852,7 @@ impl FLumenSceneFrameTemporaries {
             .renderer
             .pages
             .iter()
-            .any(|page| page.resample_last_lighting)
+            .any(|page| page.resample_last_lighting || page.copy_card_index.is_some())
         {
             self.previous_cards = self.packed_cards.bytes().into();
             self.previous_page_table = self.packed_page_table.bytes().into();

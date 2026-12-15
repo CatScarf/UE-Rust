@@ -1476,6 +1476,7 @@ impl FCardCaptureAtlas {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ECardCopyStage {
     Material,
+    Reproject,
     Resample,
     Publish,
 }
@@ -1485,6 +1486,7 @@ impl ECardCopyStage {
     fn resource_count(self) -> u32 {
         match self {
             Self::Material => 4,
+            Self::Reproject => 7,
             Self::Resample => 9,
             Self::Publish => 6,
         }
@@ -1528,6 +1530,8 @@ impl ECardCopyStage {
 pub(super) struct FCardCopyPipeline {
     root: ID3D12RootSignature,
     layers: [ID3D12PipelineState; 4],
+    material_root: ID3D12RootSignature,
+    material_resample: ID3D12PipelineState,
     resample_root: ID3D12RootSignature,
     resample: ID3D12PipelineState,
     publish_root: ID3D12RootSignature,
@@ -1588,12 +1592,15 @@ impl FCardCopyPipeline {
                 Self::table(all, &outputs),
                 Self::constants(all, 5),
             ],
-            ECardCopyStage::Material | ECardCopyStage::Publish => {
+            ECardCopyStage::Material | ECardCopyStage::Publish | ECardCopyStage::Reproject => {
                 let mut params = vec![
                     Self::table(vertex, &rectangles),
                     Self::table(pixel, &resources),
                     Self::constants(vertex, 7),
                 ];
+                if stage == ECardCopyStage::Reproject {
+                    params.push(Self::constants(pixel, 5));
+                }
                 if stage == ECardCopyStage::Publish {
                     params.push(Self::constants(pixel, 4));
                     params.push(Self::table(pixel, &outputs));
@@ -1669,6 +1676,23 @@ impl FCardCopyPipeline {
             .map_err(|e| format!("Create surface layer {layer}: {e}"))
         };
         let layers = [create(0)?, create(1)?, create(2)?, create(3)?];
+        let material_root = Self::signature(device, ECardCopyStage::Reproject)
+            .map_err(|e| format!("Bind material reprojection: {e}"))?;
+        let material_resample = FD3D12DynamicRHI::graphics_pipeline(
+            device,
+            &material_root,
+            &shaders.rectangles,
+            &shaders.material_resample,
+            |desc| {
+                desc.NumRenderTargets = 3;
+                desc.RTVFormats[..3].copy_from_slice(&FCardCaptureAtlas::FORMATS);
+                desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+                desc.DepthStencilState.DepthEnable = TRUE;
+                desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+                desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+            },
+        )
+        .map_err(|e| format!("Create material reprojection PSO: {e}"))?;
         let resample_root = Self::signature(device, ECardCopyStage::Resample)
             .map_err(|e| format!("Bind history resampling: {e}"))?;
         let publish_root = Self::signature(device, ECardCopyStage::Publish)
@@ -1682,6 +1706,8 @@ impl FCardCopyPipeline {
         Ok(Self {
             root,
             layers,
+            material_root,
+            material_resample,
             resample_root,
             resample,
             publish_root,
@@ -2982,6 +3008,7 @@ impl FCardLightingClearRects {
 pub(super) struct FCardCopyBindings {
     upload: FCardHistoryUpload,
     reads_history: bool,
+    material_copy_count: u32,
     diffuse_color_boost: f32,
     lighting_clear: FCardLightingClearRects,
 
@@ -3078,10 +3105,25 @@ impl FCardCopyBindings {
             descriptors
                 .addresses(&upload, count)
                 .map_err(|e| format!("Bind history inputs: {e}"))?;
+            let material_copy_count = if clear {
+                0
+            } else {
+                source
+                    .pages
+                    .iter()
+                    .filter(|p| p.copy_card_index.is_some())
+                    .count() as u32
+            };
+            if material_copy_count != 0 {
+                descriptors
+                    .material_sources(physical, &upload, count)
+                    .map_err(|e| format!("Bind previous surface materials: {e}"))?;
+            }
             descriptors.resample(physical, &atlas.lighting);
             descriptors.publish(physical, atlas);
             Ok(Self {
                 upload,
+                material_copy_count,
                 reads_history: !clear
                     && source.pages.iter().any(|page| page.resample_last_lighting),
                 diffuse_color_boost: source.diffuse_color_boost,
@@ -3108,7 +3150,9 @@ impl FCardHistoryDescriptors<'_> {
     const COMPUTE_UAV: u32 = Self::COMPUTE_SRV + 9;
     const PIXEL_SRV: u32 = Self::COMPUTE_UAV + 4;
     const PIXEL_UAV: u32 = Self::PIXEL_SRV + 6;
-    const COUNT: u32 = Self::PIXEL_UAV + 2;
+    const CAPTURE_RECTS: u32 = Self::PIXEL_UAV + 2;
+    const MATERIAL_SRV: u32 = Self::CAPTURE_RECTS + 2;
+    const COUNT: u32 = Self::MATERIAL_SRV + 7;
 
     /// Address one slot in the shared capture heap.
     fn slot(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
@@ -3183,6 +3227,47 @@ impl FCardHistoryDescriptors<'_> {
         Ok(())
     }
 
+    /// Bind old card geometry and all four physical material layers before any atlas write.
+    fn material_sources(
+        &self,
+        physical: &FSurfaceCacheAtlas,
+        upload: &FCardHistoryUpload,
+        count: u32,
+    ) -> Result<(), String> {
+        let bytes = count
+            .checked_mul(16)
+            .ok_or("Material rectangle range overflow")?;
+        let rects = FCardHistoryRange {
+            offset: u64::from(bytes),
+            bytes,
+        };
+        let rect_view = rects
+            .view(DXGI_FORMAT_R32G32B32A32_UINT, 16)
+            .map_err(|e| format!("Describe material capture bounds: {e}"))?;
+        for index in 0..2 {
+            self.read(
+                Self::CAPTURE_RECTS + index,
+                &upload.buffer,
+                Some(&rect_view),
+            );
+        }
+        let first = Self::MATERIAL_SRV;
+        for (index, range, format, stride) in [
+            (0, upload.cards, DXGI_FORMAT_UNKNOWN, 16),
+            (1, upload.table, DXGI_FORMAT_R32_TYPELESS, 4),
+            (6, upload.pages, DXGI_FORMAT_R32G32B32A32_UINT, 16),
+        ] {
+            let view = range
+                .view(format, stride)
+                .map_err(|e| format!("Describe material history t{index}: {e}"))?;
+            self.read(first + index, &upload.buffer, Some(&view));
+        }
+        for (slot, layer) in (2..6).zip(&physical.images) {
+            self.read(first + slot, layer, None);
+        }
+        Ok(())
+    }
+
     /// Keep physical source views and transient outputs disjoint during reprojection.
     fn resample(&self, physical: &FSurfaceCacheAtlas, lighting: &FCardCaptureLightingAtlas) {
         let read = Self::COMPUTE_SRV;
@@ -3249,7 +3334,7 @@ impl FCardCopyBindings {
                 .map_err(|e| format!("Record rectangle range {name}: {e}"))?;
         }
         let upload = &self.upload;
-        if self.reads_history {
+        if self.reads_history || self.material_copy_count > 0 {
             for (name, format, range) in [
                 ("Lumen.PreviousCardData", "StructuredFloat4", upload.cards),
                 ("Lumen.PreviousPageTable", "ByteAddressBuffer", upload.table),
@@ -3284,6 +3369,35 @@ impl FCardCopyBindings {
         let mut slot = unsafe { self.heap.GetGPUDescriptorHandleForHeapStart() };
         slot.ptr += self.stride * u64::from(index);
         slot
+    }
+
+    /// Draw every rectangle so invalid source records clear the ordinary raster pages.
+    fn draw_materials(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCopyPipeline,
+        capture: [u32; 2],
+        physical: [u32; 2],
+    ) {
+        let [w, h] = capture.map(|n| (n as f32).recip());
+        let vertex = [1., w, h, 0., w, h, 0.];
+        let [width, height] = physical.map(|n| n as f32);
+        let pixel = [width, height, width.recip(), height.recip(), 0.];
+        let rects = self.table(FCardHistoryDescriptors::CAPTURE_RECTS);
+        let materials = self.table(FCardHistoryDescriptors::MATERIAL_SRV);
+        #[allow(unsafe_code)]
+        // SAFETY: Both tables belong to the retained heap and the atlas owns the bound RTVs and DSV.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(self.heap.clone())]);
+            list.SetGraphicsRootSignature(&pipeline.material_root);
+            list.SetGraphicsRootDescriptorTable(0, rects);
+            list.SetGraphicsRootDescriptorTable(1, materials);
+            list.SetGraphicsRoot32BitConstants(2, 7, vertex.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstants(3, 5, pixel.as_ptr().cast(), 0);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list.SetPipelineState(&pipeline.material_resample);
+            list.DrawInstanced(6, self.count, 0, 0);
+        }
     }
 
     /// Record one group per destination tile, including invalid pages that require zero history.
@@ -3339,6 +3453,80 @@ impl FCardCopyBindings {
 
 /// Direct and indirect light are resampled together before any old page can be recycled.
 impl FSurfaceCacheAtlas {
+    /// Preserve physical source pages until the temporary material pass has consumed them.
+    pub(super) fn resample_materials(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCopyPipeline,
+        capture: &FCardCaptureAtlas,
+        bindings: &FCardCopyBindings,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        if bindings.material_copy_count == 0 {
+            return Ok(());
+        }
+        capture
+            .viewport(list, [[0, 0], capture.size])
+            .map_err(|e| format!("Bind material reprojection viewport: {e}"))?;
+        let render = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        let history = [
+            "Lumen.PreviousSceneDepth",
+            "Lumen.PreviousSceneAlbedo",
+            "Lumen.PreviousSceneNormal",
+            "Lumen.PreviousSceneEmissive",
+        ];
+        if dump.active() {
+            dump.begin("LumenScene/ImportMaterialHistory", &[]);
+            dump.end();
+            for (name, layer) in history.into_iter().zip(&self.images) {
+                dump.texture(name, layer, render)
+                    .map_err(|e| format!("Read old material layer {name}: {e}"))?;
+            }
+        }
+        dump.begin(
+            "LumenScene/ResampleLumenCards",
+            &[
+                "Lumen.CardCaptureRects",
+                "Lumen.CardPageResampleDataBuffer",
+                "Lumen.PreviousCardData",
+                "Lumen.PreviousPageTable",
+                history[0],
+                history[1],
+                history[2],
+                history[3],
+            ],
+        );
+        for image in &self.images[..4] {
+            FD3D12DynamicRHI::transition(list, image, render, read);
+        }
+        bindings.draw_materials(list, pipeline, capture.size, self.size);
+        for image in &self.images[..4] {
+            FD3D12DynamicRHI::transition(list, image, read, render);
+        }
+        dump.end();
+        if dump.active() {
+            for (name, image) in [
+                "Lumen.ResampledMaterialAlbedo",
+                "Lumen.ResampledMaterialNormal",
+                "Lumen.ResampledMaterialEmissive",
+            ]
+            .into_iter()
+            .zip(&capture.images)
+            {
+                dump.texture(name, image, render)
+                    .map_err(|e| format!("Capture reprojected layer {name}: {e}"))?;
+            }
+            dump.texture(
+                "Lumen.ResampledMaterialDepth",
+                &capture.depth.resource,
+                D3D12_RESOURCE_STATE_DEPTH_WRITE,
+            )
+            .map_err(|e| format!("Capture reprojected depth: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Move the old physical lighting and per-tile metadata into compute-readable states.
     fn history_read(&self, list: &ID3D12GraphicsCommandList, begin: bool) {
         let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;

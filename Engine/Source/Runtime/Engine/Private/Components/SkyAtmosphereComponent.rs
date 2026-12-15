@@ -89,6 +89,7 @@ pub struct USkyAtmosphereComponent {
     pub absorption: [f32; 3],
     pub ozone: [f32; 3],
     pub luminance: [f32; 3],
+    pub transmittance_min_light_elevation_angle: f32,
     pub anisotropy: f32,
     pub ground_albedo: [f32; 3],
     pub multi_scattering_factor: f32,
@@ -148,6 +149,7 @@ impl USkyAtmosphereComponent {
             absorption: [1.; 3],
             ozone: [0.00065, 0.001881, 0.000085].map(|v| v / 0.001881),
             luminance: [1.; 3],
+            transmittance_min_light_elevation_angle: -90.,
             anisotropy: 0.8,
             ground_albedo: Self::ground_color([170, 170, 170, 255]),
             multi_scattering_factor: 1.,
@@ -216,6 +218,9 @@ impl USkyAtmosphereComponent {
                 "AtmosphereHeight" => &mut sky.atmosphere_height,
                 "RayleighExponentialDistribution" => &mut sky.rayleigh_height,
                 "MieExponentialDistribution" => &mut sky.mie_height,
+                "TransmittanceMinLightElevationAngle" => {
+                    &mut sky.transmittance_min_light_elevation_angle
+                }
                 "MieAnisotropy" => &mut sky.anisotropy,
                 "RayleighScatteringScale" => &mut scales[0],
                 "MieScatteringScale" => &mut scales[1],
@@ -265,14 +270,14 @@ impl USkyAtmosphereComponent {
         [r, g, b]
     }
 
-    /// Reject malformed or negative optical coefficients.
+    /// Validate finite scalars while preserving signed solar elevation.
     fn coefficient(name: &str, bytes: &[u8]) -> Result<f32, String> {
         let value = f32::from_le_bytes(
             bytes
                 .try_into()
                 .map_err(|e| format!("Bad {name} bytes: {e}"))?,
         );
-        if !value.is_finite() || value < 0. {
+        if !value.is_finite() || (value < 0. && name != "TransmittanceMinLightElevationAngle") {
             return Err(format!("Invalid {name} value {value}"));
         }
         Ok(value)

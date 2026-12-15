@@ -47,6 +47,8 @@ pub use dynamic::{EMaterialParameterSource, FMaterialParameterBinding};
 
 #[derive(Clone, Default)]
 pub struct FMaterialProgram {
+    pub uses_instance_card_data: bool,
+    pub compatible_with_lumen_card_sharing: bool,
     pub parameters: Vec<FMaterialParameterBinding>,
     pub sources: BTreeMap<usize, std::sync::Arc<shared::FMaterialTextureData>>,
     pub instructions: Vec<[f32; 4]>,
@@ -1272,6 +1274,14 @@ impl<'a> FMaterialCompiler<'a> {
         let kind = class
             .strip_prefix("MaterialExpression")
             .ok_or("Expected expression node")?;
+        self.program.uses_instance_card_data |= matches!(
+            kind,
+            "PerInstanceRandom"
+                | "PerInstanceCustomData"
+                | "PerInstanceCustomData3Vector"
+                | "WorldPosition"
+                | "ActorPositionWS"
+        );
         let tags = Tag::read(scope.bytes, p, export)
             .map_err(|e| format!("{} tags failed: {e}", export.name))?;
         let input = |this: &mut Self, key: &str| -> Result<usize, String> {

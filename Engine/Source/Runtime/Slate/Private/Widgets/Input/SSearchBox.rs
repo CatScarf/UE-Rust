@@ -1,6 +1,6 @@
 #[path = "../Text/SlateEditableTextLayout.rs"]
 mod editable;
-use crate::{ACCENT, FG, HEADER, MUTED, SCanvas};
+use crate::{ACCENT, FG, SCanvas};
 use slate_core::Rect;
 
 #[derive(Default, Clone)]
@@ -256,11 +256,11 @@ impl SSearchBox {
         let border = if self.focused {
             ACCENT
         } else if r.contains(ui.pointer) {
-            if search { FStyleColors::HOVER } else { MUTED }
+            FStyleColors::HOVER
         } else if search {
             FStyleColors::SECONDARY
         } else {
-            HEADER
+            FStyleColors::INPUT_OUTLINE
         };
         let radius = if search { r.height() as f32 * 0.5 } else { 4. };
         ui.draw
@@ -284,11 +284,25 @@ impl SSearchBox {
                 crate::Icon::ClearSearch
             };
             let image = 14;
-            let padding = 4;
-            let slot = Rect::new(r.min.x, r.min.y, r.min.x + padding + image, r.max.y);
+            let mut glass = slate_core::layout::Slot::auto(image, image);
+            glass.horizontal = slate_core::layout::Align::Center;
+            glass.vertical = slate_core::layout::Align::Center;
+            glass.padding.left = 4;
+            let width = glass.compute_desired_size().x;
+            let slot = Rect::new(r.min.x, r.min.y, r.min.x + width, r.max.y);
+            let bounds = glass.arrange(slot);
             let tint = ui.icon_highlight(slot, icon, FG);
-            ui.brush(slot.max.x - image / 2, mid, icon, tint, Some(image));
-            text.min.x += padding + image;
+            let start = ui.draw.elements.len();
+            ui.brush(
+                bounds.min.x + image / 2,
+                bounds.min.y + image / 2,
+                icon,
+                tint,
+                Some(image),
+            );
+            ui.draw
+                .position_elements(start, [0., glass.vertical_remainder(slot)]);
+            text.min.x += width;
             FSlateFontInfo::NORMAL
         } else {
             if !self.value.is_empty() && r.width() > 48 {
@@ -316,14 +330,27 @@ impl SSearchBox {
             let mut clip = text;
             clip.clip(visible);
             ui.draw.set_clip(clip);
+            let first = ui.draw.elements.len();
+            let caret = Self::caret_width(font);
+            let inset = caret.round() as i32;
+            text = FMargin::symmetric(inset, 0).inset(text);
             if self.value.is_empty() && (!search || !self.focused || history.is_some()) {
-                ui.label(text, placeholder, font, FStyleColors::HOVER);
+                let color = FStyleColors::blend(FG, FStyleColors::INPUT, 0.35);
+                ui.label(text, placeholder, font, color);
             }
             if self.focused || !self.value.is_empty() {
                 self.paint_run(ui, text, font, focus);
             }
+            ui.draw.position_elements(first, [caret - inset as f32, 0.]);
         }
         ui.draw.set_clip(saved);
+    }
+
+    /// Reserve the unscaled font's caret advance on both sides of the editable layout.
+    fn caret_width(font: slate_core::font::FSlateFontInfo) -> f32 {
+        let height = slate_core::font::FSlateFontRenderer::measure("", font)
+            .map_or(i32::from(font.pixels()), |m| m.1);
+        (height as f32 * 0.08).clamp(1., 2.)
     }
 
     /// Keep the caret in view using the measured prefix without modifying the text run.
@@ -338,7 +365,7 @@ impl SSearchBox {
             .transform
             .measure(&self.value[..self.cursor], font)
             .unwrap_or((0, text.height(), 0));
-        let width = ((height * 8 + 50) / 100).clamp(1, 2);
+        let width = Self::caret_width(font).round() as i32;
         if self.focused {
             text.min.x -= (advance + width - text.width()).max(0);
         }

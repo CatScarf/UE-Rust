@@ -168,7 +168,7 @@ impl<A: Copy> SCanvas<A> {
         let tint = match icon {
             Icon::Play | Icon::Add => Style::ACCENT_GREEN,
             Icon::BrowserFolder(_) | Icon::Folder => Style::ACCENT_FOLDER,
-            Icon::Map => 0xf2ac45,
+            Icon::Map => slate_core::app_style::FAppStyle::LEVEL_EDITOR_ASSET_COLOR,
             _ => fg,
         };
         if over_icon {

@@ -48,9 +48,18 @@ impl FRoundedBoxShader {
         let outer = Self::smooth(0.5 - d / width);
         let inner = Self::smooth(0.5 - self.distance(u, v, self.stroke) / width);
         let amount = (1. - inner) * self.blend;
-        let color = std::array::from_fn(|i| {
-            (self.fill[i] as f32 * (1. - amount) + self.border[i] as f32 * amount).round() as u8
-        });
+        let color = if amount == 0. || self.fill == self.border {
+            self.fill
+        } else if amount == 1. {
+            self.border
+        } else {
+            let fill = ue_core::color::FLinearColor::from_bgra(self.fill);
+            let stroke = ue_core::color::FLinearColor::from_bgra(self.border);
+            ue_core::color::FLinearColor(std::array::from_fn(|i| {
+                fill.0[i] * (1. - amount) + stroke.0[i] * amount
+            }))
+            .to_bgra()
+        };
         (color, outer.max(inner))
     }
 }

@@ -39,7 +39,7 @@ impl FSlateLayoutTransform {
     /// Preserve exact advances when several auto-width slots share a row.
     pub fn text_width(self, text: &str, mut info: crate::font::FSlateFontInfo) -> Option<f32> {
         info.dpi = self.dpi;
-        Some(crate::font::FSlateFontRenderer::measure(text, info)?.0 as f32 / self.scale())
+        Some(crate::font::FSlateFontRenderer::measure(text, info)?.0 as f32 * self.scale().recip())
     }
 
     /// Return the centered baseline before snapping the run to the pixel grid.
@@ -141,6 +141,12 @@ impl FSlateLayoutTransform {
         (i64::from(n) * i64::from(self.dpi) + 48).div_euclid(96) as i32
     }
 
+    /// Keep the fractional translation independent of the desktop coordinate's magnitude.
+    fn snap_horizontal(self, x: i32, local: f32) -> i32 {
+        let absolute = f64::from(x) + f64::from(local);
+        (absolute * f64::from(self.dpi) / 96. + 0.5).floor() as i32
+    }
+
     /// Transform a local position to its physical edge.
     fn point(self, p: Point) -> Point {
         Point {
@@ -191,7 +197,7 @@ impl FSlateLayoutTransform {
                     .map_or(0., |s| s.remainder);
                 let snap = |n: f32| (n * self.scale() + 0.5).floor() as i32;
                 Point {
-                    x: snap(p.x as f32 + offset[0]),
+                    x: self.snap_horizontal(p.x, offset[0]),
                     y: snap(p.y as f32 + offset[1] + extra),
                 }
             };
@@ -201,8 +207,7 @@ impl FSlateLayoutTransform {
                     point(r.max)
                 } else {
                     let mut edge = point(r.max);
-                    edge.x = ((r.max.x as f32 + offset[0] + offset[2]) * self.scale() + 0.5).floor()
-                        as i32;
+                    edge.x = self.snap_horizontal(r.max.x, offset[0] + offset[2]);
                     edge
                 },
             };

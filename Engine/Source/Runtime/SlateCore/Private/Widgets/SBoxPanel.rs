@@ -42,15 +42,15 @@ pub enum Align {
 }
 
 impl Align {
-    /// Align one desired extent within its allocated span.
-    fn span(self, start: i32, available: i32, wanted: i32) -> (i32, i32) {
+    /// Align against the complete allotment before applying asymmetric slot margins.
+    fn span(self, start: i32, extent: i32, wanted: i32, before: i32, after: i32) -> (i32, i32) {
+        let available = (extent - before - after).max(0);
         let size = wanted.clamp(0, available);
-        let extra = available - size;
         let offset = match self {
-            Self::Fill => return (start, start + available),
-            Self::Start => 0,
-            Self::Center => extra / 2,
-            Self::End => extra,
+            Self::Fill => return (start + before, start + before + available),
+            Self::Start => before,
+            Self::Center => (extent - size).div_euclid(2) + before - after,
+            Self::End => extent - size - after,
         };
         (start + offset, start + offset + size)
     }
@@ -120,8 +120,8 @@ impl Slot {
     /// Preserve half-unit vertical centering until the draw transform snaps to device pixels.
     pub fn vertical_remainder(self, bounds: Rect) -> f32 {
         if matches!(self.vertical, Align::Center) {
-            let slack = (self.padding.inset(bounds).height() - self.desired.y).max(0);
-            (slack % 2) as f32 * 0.5
+            let size = self.desired.y.clamp(0, self.padding.inset(bounds).height());
+            (bounds.height() - size).rem_euclid(2) as f32 * 0.5
         } else {
             0.
         }
@@ -129,13 +129,21 @@ impl Slot {
 
     /// Place content within a padded slot using independent alignment rules.
     pub fn arrange(self, bounds: Rect) -> Rect {
-        let inner = self.padding.inset(bounds);
-        let (x, u) = self
-            .horizontal
-            .span(inner.min.x, inner.width(), self.desired.x);
-        let (y, v) = self
-            .vertical
-            .span(inner.min.y, inner.height(), self.desired.y);
+        let p = self.padding;
+        let (x, u) = self.horizontal.span(
+            bounds.min.x,
+            bounds.width(),
+            self.desired.x,
+            p.left,
+            p.right,
+        );
+        let (y, v) = self.vertical.span(
+            bounds.min.y,
+            bounds.height(),
+            self.desired.y,
+            p.top,
+            p.bottom,
+        );
         Rect::new(x, y, u, v)
     }
 }
@@ -188,6 +196,21 @@ pub struct FArrangedSlot {
 }
 
 impl SBoxPanel<true> {
+    /// Accumulate measured float slots in the panel's double-precision desired size.
+    pub fn desired_width(slots: &[Slot], fractions: &[f32]) -> f32 {
+        slots
+            .iter()
+            .enumerate()
+            .map(|(i, slot)| {
+                let width = slot.desired.x as f32 + fractions.get(i).copied().unwrap_or_default();
+                f64::from(
+                    width.clamp(slot.minimum as f32, slot.maximum as f32)
+                        + (slot.padding.left + slot.padding.right) as f32,
+                )
+            })
+            .sum::<f64>() as f32
+    }
+
     /// Distribute remaining width after measuring all auto slots at full precision.
     pub fn arrange_horizontal(
         bounds: Rect,
@@ -266,6 +289,7 @@ impl<const H: bool> SBoxPanel<H> {
             }
         }
         FlexItem::distribute(&mut sizes, remaining, available > natural);
+
         let mut position = 0_f32;
         slots
             .iter()

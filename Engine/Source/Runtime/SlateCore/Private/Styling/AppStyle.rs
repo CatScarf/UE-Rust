@@ -6,6 +6,7 @@ static ASSET_BRUSHES: OnceLock<HashMap<String, String>> = OnceLock::new();
 pub struct FAppStyle;
 
 impl FAppStyle {
+    pub const LEVEL_EDITOR_ASSET_COLOR: crate::Color = 0xff9c00;
     pub const PROJECT_BADGE_PADDING: crate::layout::FMargin = crate::layout::FMargin {
         left: 32,
         top: 6,
@@ -1133,6 +1134,10 @@ impl FAppStyle {
             "SceneOutliner.FolderOpen" | "SceneOutliner.FolderClosed"
         ) {
             let [b, g, r, _] = crate::style::FStyleColors::ACCENT_FOLDER.to_le_bytes();
+            brush.tint = [r, g, b, 255];
+        }
+        if key == "Zen.Status.Idle" {
+            let [b, g, r, _] = crate::style::FStyleColors::SUCCESS.to_le_bytes();
             brush.tint = [r, g, b, 255];
         }
         if key == "ErrorReporting.Box" {

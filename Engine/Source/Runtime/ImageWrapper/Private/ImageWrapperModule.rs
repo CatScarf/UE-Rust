@@ -22,7 +22,9 @@ impl FImage {
                 Self::jpeg(input).map_err(|e| format!("JPEG decode failed: {e}"))?
             }
             EThumbnailPayload::Png => {
-                Self::png(input).map_err(|e| format!("PNG decode failed: {e}"))?
+                Self::decode_png(&input.compressed, Some((input.width, input.height)))
+                    .map_err(|e| format!("PNG decode failed: {e}"))?
+                    .pixels
             }
             EThumbnailPayload::Bgra8 if input.compressed.len() == count * 4 => {
                 input.compressed.as_chunks::<4>().0.to_vec()
@@ -79,14 +81,18 @@ impl FImage {
     }
 
     /// Expand palettes and normalize native PNG thumbnail samples to eight bits.
-    fn png(input: &FObjectThumbnail) -> Result<Vec<[u8; 4]>, String> {
-        let mut decoder = png::Decoder::new(Cursor::new(&input.compressed));
+    pub fn decode_png(bytes: &[u8], expected: Option<(usize, usize)>) -> Result<Self, String> {
+        let mut decoder = png::Decoder::new(Cursor::new(bytes));
         decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder
             .read_info()
             .map_err(|e| format!("Invalid PNG header: {e}"))?;
         let info = reader.info();
-        if (info.width as usize, info.height as usize) != (input.width, input.height) {
+        let (width, height) = (info.width as usize, info.height as usize);
+        if width == 0 || height == 0 || width.checked_mul(height).is_none_or(|n| n > 4096 * 4096) {
+            return Err(format!("Invalid PNG size {width}x{height}"));
+        }
+        if expected.is_some_and(|extent| extent != (width, height)) {
             return Err("PNG dimensions disagree with package".into());
         }
         let mut buffer = vec![
@@ -98,8 +104,11 @@ impl FImage {
         let output = reader
             .next_frame(&mut buffer)
             .map_err(|e| format!("PNG samples failed: {e}"))?;
+        if output.width as usize != width || output.height as usize != height {
+            return Err("PNG frame extent disagrees with image header".into());
+        }
         let bytes = &buffer[..output.buffer_size()];
-        match output.color_type {
+        let pixels = match output.color_type {
             png::ColorType::Rgba => Ok(bytes
                 .as_chunks::<4>()
                 .0
@@ -121,5 +130,11 @@ impl FImage {
             png::ColorType::Grayscale => Ok(bytes.iter().map(|&v| [v, v, v, 255]).collect()),
             other => Err(format!("Unexpected PNG format {other:?}")),
         }
+        .map_err(|e| format!("PNG pixel conversion: {e}"))?;
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
     }
 }

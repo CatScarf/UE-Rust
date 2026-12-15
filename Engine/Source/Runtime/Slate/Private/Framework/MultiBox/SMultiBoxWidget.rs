@@ -488,15 +488,20 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 Slot::auto(size.x, size.y)
             })
             .collect();
-        for (bar, mut rect) in bars
+        let widths = bars
             .iter()
-            .zip(SHorizontalBox::on_arrange_children(area, &slots))
-        {
+            .map(|bar| bar.blocks.iter().map(|block| block.fractional_width).sum())
+            .collect::<Vec<f32>>();
+        let children = SHorizontalBox::arrange_horizontal(area, &slots, &widths);
+        for (bar, child) in bars.iter().zip(children) {
+            let mut rect = child.rect;
             if rect.min.x >= area.max.x {
                 break;
             }
             rect.max.x = rect.max.x.min(area.max.x);
+            let first = ui.draw.elements.len();
             bar.paint(ui, rect);
+            ui.draw.position_elements(first, [child.leading, 0.]);
         }
     }
 
@@ -582,17 +587,13 @@ impl<A: Copy> SMultiBoxWidget<A> {
                     };
                     ui.draw.rounded(background, tint, 5);
                 } else if block.kind == B::Mode {
-                    ui.draw.rounded(
-                        background,
-                        if hovered {
-                            Style::HOVER
-                        } else {
-                            Style::INPUT_OUTLINE
-                        },
-                        4,
-                    );
+                    let border = if hovered {
+                        Style::HOVER
+                    } else {
+                        Style::INPUT_OUTLINE
+                    };
                     ui.draw
-                        .rounded(FMargin::symmetric(1, 1).inset(background), Style::INPUT, 3);
+                        .outlined_box(background, Style::INPUT, border, 4., 1.);
                 } else {
                     ui.draw
                         .rounded(background, color, if self.style.viewport { 5 } else { 4 });
@@ -611,7 +612,11 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 } else {
                     Style::FOREGROUND_INVERTED
                 }
-            } else if block.action.is_none() {
+            } else if block.action.is_none()
+                && matches!(block.kind, B::Middle | B::Start | B::EndSettings)
+            {
+                Style::disabled(FG, Style::DROPDOWN)
+            } else if block.action.is_none() && self.style.viewport {
                 MUTED
             } else if hovered {
                 0xffffff

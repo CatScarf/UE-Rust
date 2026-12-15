@@ -453,7 +453,7 @@ impl SSceneOutliner<'_> {
                 "{title} {}",
                 FText::localized("SceneOutliner_WorldTreeItem", "EditorPostfix", "(Editor)")
             );
-            ui.centered_label(label, &name, font, FG);
+            ui.label(label, &name, font, FG);
             if extra {
                 let first = ui.draw.elements.len();
                 ui.label(

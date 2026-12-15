@@ -68,6 +68,23 @@ fn toolbar_geometry() {
     assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6], 30), 0..4);
     assert_eq!(Font::middle_ellipsis_range(&[4, 8, 3, 6, 4], 25), 0..5);
     use slate_core::layout::FMargin;
+    let brush = slate_core::style_set::FSlateVectorImageBrush {
+        path: "test.svg",
+        size: 16,
+        tint: [255; 4],
+        box_margin: [0; 4],
+    };
+    let source =
+        br#"<svg width="16" height="16"><rect width="16" height="16" fill="white"/></svg>"#;
+    let Ok(pixels) = brush.rasterize_bytes(source, 24, 24, 0xff9c00) else {
+        panic!("Failed to rasterize a scaled vector brush")
+    };
+    assert_eq!(pixels[12 * 24 + 12], [0, 156, 255, 255]);
+    let gradient=br##"<svg width="16" height="16"><rect width="16" height="16" fill="url(#test)"/><defs><linearGradient id="test" x1="0%" x2="100%"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs></svg>"##;
+    let Ok(colors) = brush.rasterize_bytes(gradient, 16, 16, 0xffffff) else {
+        panic!("Failed to resolve a forward SVG gradient")
+    };
+    assert!(colors[128][2] > colors[143][2]);
     let combo = slate::SComboButton::simple_icon("Icons.Filter", true, FMargin::symmetric(1, 0));
     assert_eq!(combo.slot().compute_desired_size(), Point { x: 42, y: 22 });
     let icon_only = slate::SComboButton::simple_icon("Icons.Settings", false, FMargin::default());
@@ -647,6 +664,10 @@ pub fn run() -> Result<(), String> {
         child.vertical = Align::Center;
         let slots = [child, Slot::fill(1), Slot::fill(2)];
         let bounds = Rect::new(0, 0, 125, 42);
+        let mut glass = Slot::auto(14, 14);
+        glass.horizontal = Align::Center;
+        glass.padding.left = 4;
+        assert_eq!(glass.arrange(Rect::new(0, 0, 18, 20)).min.x, 6);
         let layers = [child, Slot::auto(40, 4)];
         let overlay = slate_core::SOverlay::compute_desired_size(&layers);
         assert_eq!((overlay.x, overlay.y), (40, 18));

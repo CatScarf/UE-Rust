@@ -17,15 +17,32 @@ pub(super) struct FAtmosphereLuts {
 
 impl FOpticalTable {
     /// Evaluate an atmosphere transfer function at texel centers.
-    fn generate(extent: [u32; 2], sample: impl Fn(f32, f32) -> Spectrum) -> Self {
+    fn generate(extent: [u32; 2], sample: impl Fn(f32, f32) -> Spectrum + Sync) -> Self {
         let [w, h] = extent;
-        let mut texels = Vec::with_capacity((w * h) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                let uv = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
-                texels.push(render_core::FFloat3Packed::new(sample(uv[0], uv[1])).rgb());
+        let mut texels = vec![[0.; 3]; (w * h) as usize];
+        let evaluate = |first: usize, rows: &mut [Spectrum]| {
+            for (i, row) in rows.chunks_exact_mut(w as usize).enumerate() {
+                let v = ((first + i) as f32 + 0.5) / h as f32;
+                for (x, texel) in row.iter_mut().enumerate() {
+                    let u = (x as f32 + 0.5) / w as f32;
+                    *texel = render_core::FFloat3Packed::new(sample(u, v)).rgb();
+                }
             }
-        }
+        };
+        // Retain the integration order within each ray while distributing independent scanlines.
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let lines = (h as usize).div_ceil(workers);
+        std::thread::scope(|scope| {
+            let mut chunks = texels.chunks_mut(lines * w as usize).enumerate().rev();
+            let local = chunks.next();
+            for (index, rows) in chunks {
+                let evaluate = &evaluate;
+                scope.spawn(move || evaluate(index * lines, rows));
+            }
+            if let Some((index, rows)) = local {
+                evaluate(index * lines, rows);
+            }
+        });
         Self {
             extent,
             texels: Arc::new(texels),

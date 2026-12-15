@@ -1048,7 +1048,13 @@ impl SLevelEditor {
                 );
                 return;
             }
-            Stack::paint_major(ui, tabs[2], Icon::LevelTab, label, 0xe7a453);
+            Stack::paint_major(
+                ui,
+                tabs[2],
+                Icon::LevelTab,
+                label,
+                slate_core::app_style::FAppStyle::LEVEL_EDITOR_ASSET_COLOR,
+            );
             ui.draw.fill(g.tools, PANEL);
             if self.session.is_some() {
                 self.project_tools(ui, g.tools);
@@ -1063,7 +1069,7 @@ impl SLevelEditor {
             Rect::new(48, 28, 48 + Stack::MAJOR_WIDTH, 28 + Stack::MAJOR_HEIGHT),
             Icon::LevelTab,
             label,
-            0xe7a453,
+            slate_core::app_style::FAppStyle::LEVEL_EDITOR_ASSET_COLOR,
         );
         let strip = Rect::new(3, 59, w - 3, 59 + slate::FToolBarStyle::SLIM.row_height());
         ui.draw.fill(strip, PANEL);

@@ -18,6 +18,8 @@ pub use window::SWindow;
 pub mod style;
 #[path = "../../Private/Styling/SlateStyleSet.rs"]
 pub mod style_set;
+#[path = "../../Private/Rendering/SlateSVGRasterizer.rs"]
+mod svg;
 pub use ue_core::{FIntPoint as Point, FIntRect as Rect};
 
 pub use ue_core::thumbnail::FObjectThumbnail;
@@ -193,6 +195,16 @@ impl FSlateWindowElementList {
     pub fn fill(&mut self, rect: Rect, color: Color) {
         self.elements
             .push((self.clip, FSlateDrawElement::Box(rect, color)));
+    }
+
+    /// Fill an overlay image slot and modulate its brush alpha before rasterization.
+    pub fn fit_brush(&mut self, start: usize, cell: Rect, opacity: f32) {
+        for (_, element) in self.elements.iter_mut().skip(start) {
+            if let FSlateDrawElement::Brush(bounds, brush, _) = element {
+                *bounds = cell;
+                brush.tint[3] = (brush.tint[3] as f32 * opacity.clamp(0., 1.)).round() as u8;
+            }
+        }
     }
 
     /// Append a rounded brush with its corner radius in physical pixels.

@@ -14,7 +14,8 @@ doctest = false
 [dependencies]
 freetype-rs = "0.36"
 tracing = "0.1"
-resvg = { version = "0.45", default-features = false }
+image-wrapper = { path = "../ImageWrapper" }
+nsvg = { version = "0.5.1", default-features = false }
 ue-core = { path = "../Core" }
 
 [lints]

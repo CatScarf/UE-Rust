@@ -189,6 +189,8 @@ impl SStatusBar {
             (row, button)
         });
         let mut input = Slot::auto(0, slate::SSearchBox::desired_height(ui.transform, false));
+        let executor_height = SHorizontalBox::compute_desired_size(&drawer_rows[2].4).y + 2;
+        input.desired.y = input.desired.y.max(executor_height);
         input.vertical = slate_core::layout::Align::Center;
         let command = slate::SBox {
             child: input,
@@ -281,10 +283,7 @@ impl SStatusBar {
                 - rounded;
         }
         if let Some(strip) = slots.get(5).filter(|_| project.is_some()) {
-            let desired = tools
-                .iter()
-                .zip(&widths)
-                .fold(0., |x, (s, w)| x + (s.compute_desired_size().x as f32 + w));
+            let desired = SHorizontalBox::desired_width(&tools, &widths);
             fractions[5] = desired + (style.background.left + style.background.right) as f32
                 - strip.desired.x as f32;
         }
@@ -378,7 +377,8 @@ impl SStatusBar {
                 focus,
                 clear_input,
             );
-            ui.draw.position_elements(first, [cursor, 0.]);
+            ui.draw
+                .position_elements(first, [cursor, command.child.vertical_remainder(cells[3])]);
         }
         if cells[4].width() > 2 * (6 + 5) {
             ui.label(
@@ -397,7 +397,8 @@ impl SStatusBar {
                 .into_iter()
                 .rev()
                 .find(|s| {
-                    s.0 as f32 + widths[..s.1].iter().sum::<f32>()
+                    SHorizontalBox::desired_width(&tools[..s.1], &widths)
+                        + (style.background.left + style.background.right) as f32
                         <= strip.width() as f32 + arranged[5].trailing - arranged[5].leading
                             + f32::EPSILON * strip.width() as f32
                 })
@@ -405,41 +406,31 @@ impl SStatusBar {
             tools.truncate(tool_count);
             widgets.truncate(widget_count);
             dividers.truncate(divider_count);
-            // Measure the toolbar in its local space before composing the parent translation.
-
             let area = style.background.inset(strip);
-            let mut x = 0.;
-            let mut origins = Vec::with_capacity(tools.len() + 1);
-            for (slot, delta) in tools.iter().zip(&widths) {
-                origins.push(x);
-                x +=
-                    slot.desired.x as f32 + delta + (slot.padding.left + slot.padding.right) as f32;
-            }
-            origins.push(x);
-            let anchor = area.min.x as f32 + arranged[5].leading;
             let first = ui.draw.elements.len();
             ui.draw.fill(strip, PANEL);
             ui.draw.arrange_elements(first, arranged[5]);
-            let children = SHorizontalBox::on_arrange_children(area, &tools);
-            for (offset, (child, slot)) in origins.iter_mut().zip(children.iter().zip(&tools)) {
-                *offset = (anchor + *offset) - (child.min.x - slot.padding.left) as f32;
-            }
-            if let Some(end) = origins.last_mut() {
-                *end = anchor + x - area.max.x as f32;
-            }
+            let children = SHorizontalBox::arrange_horizontal(area, &tools, &widths);
+            let parent = arranged[5].leading;
             for index in dividers {
-                let mut line = children[index];
+                let mut line = children[index].rect;
                 line.clip(strip);
                 let start = ui.draw.elements.len();
                 ui.draw
                     .fill(line, slate_core::style::FStyleColors::RECESSED);
-                ui.draw.position_elements(start, [origins[index], 0.]);
+                ui.draw
+                    .position_elements(start, [parent + children[index].leading, 0.]);
             }
             for (((icon, text, menu, _), (slots, button)), index) in
                 info.into_iter().zip(blocks).zip(widgets)
             {
-                let r = children[index];
-                let rects = SHorizontalBox::on_arrange_children(button.inset(r), &slots);
+                let r = children[index].rect;
+                let row = SHorizontalBox::arrange_horizontal(
+                    button.inset(r),
+                    &slots,
+                    &[0., widths[index]],
+                );
+                let rects = row.iter().map(|s| s.rect).collect::<Vec<_>>();
                 let tint = FG;
                 if matches!(icon, Icon::Diagnostics) {
                     ui.hit(r, diagnose);
@@ -453,8 +444,7 @@ impl SStatusBar {
                     ui.icon_highlight(rects[3], Icon::TraceCenter, FG);
                     ui.icon_highlight(rects[4], Icon::TraceSnapshot, FG);
                 }
-                let leading = origins[index];
-                let trailing = origins.get(index + 1).copied().unwrap_or_default();
+                let leading = parent + children[index].leading;
                 let mut image = |index: usize, brush, color| {
                     let start = ui.draw.elements.len();
                     let cell = rects[index];
@@ -464,10 +454,21 @@ impl SStatusBar {
                         brush,
                         color,
                     );
+                    if matches!(brush, Icon::TraceCenter | Icon::TraceOutline) {
+                        ui.draw.fit_brush(
+                            start,
+                            cell,
+                            if matches!(brush, Icon::TraceOutline) {
+                                0.5
+                            } else {
+                                1.
+                            },
+                        );
+                    }
                     ui.draw.position_elements(
                         start,
                         [
-                            if index == 0 { leading } else { trailing },
+                            leading + row[index].leading,
                             slots[index].vertical_remainder(button.inset(r)),
                         ],
                     );
@@ -479,22 +480,17 @@ impl SStatusBar {
                 match icon {
                     Icon::TraceStatus => {
                         image(3, Icon::TraceCenter, 0xffffff);
-                        image(
-                            3,
-                            Icon::TraceOutline,
-                            slate_core::style::FStyleColors::blend(0xffffff, PANEL, 0.5),
-                        );
+                        image(3, Icon::TraceOutline, 0xffffff);
                         image(4, Icon::TraceSnapshot, 0xffffff);
                     }
-                    Icon::ZenBackground(true) => {
-                        image(0, Icon::ZenIdle, slate_core::style::FStyleColors::SUCCESS)
-                    }
+                    Icon::ZenBackground(true) => image(0, Icon::ZenIdle, tint),
                     Icon::ZenBackground(false) => image(0, Icon::ZenUnavailable, FG),
                     _ => {}
                 }
                 let start = ui.draw.elements.len();
                 ui.label(rects[1], text, normal, tint);
-                ui.draw.position_elements(start, [leading, 0.]);
+                ui.draw
+                    .position_elements(start, [leading + row[1].leading, 0.]);
             }
         } else if let Some(&r) = cells.get(5) {
             ui.draw.fill(r, PANEL);

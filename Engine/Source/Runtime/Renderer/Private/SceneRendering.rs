@@ -25,8 +25,16 @@ pub use skeletal_mesh::FSkeletalMeshSceneProxy;
 mod eye_adaptation;
 #[path = "HitProxyRendering.rs"]
 mod hit_proxy_rendering;
+#[path = "Lumen/LumenMeshCards.rs"]
+pub mod lumen_mesh_cards;
 #[path = "Lumen/LumenReflections.rs"]
 mod lumen_reflections;
+#[path = "Lumen/LumenScene.rs"]
+pub mod lumen_scene;
+#[path = "Lumen/LumenSceneCardCapture.rs"]
+pub mod lumen_scene_card_capture;
+#[path = "Lumen/LumenSceneRendering.rs"]
+pub mod lumen_scene_rendering;
 #[path = "Lumen/LumenScreenProbeGather.rs"]
 mod lumen_screen_probe_gather;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
@@ -53,6 +61,7 @@ struct FViewInputs<'a, 'b> {
 
 #[derive(Default)]
 pub struct FRenderTimings {
+    pub planned_card_pages: usize,
     pub gbuffer_triangles: usize,
     pub gbuffer_vertices: usize,
     pub raster_triangles: usize,
@@ -329,6 +338,24 @@ impl FSceneRenderer {
         ray_scene
             .update(&candidates)
             .map_err(|e| format!("Build ray tracing scene: {e}"))?;
+        let card_base = offset;
+        let cards = if ray_scene.row_count() != 0
+            && view.post_process.lumen_hardware_ray_tracing
+            && start == 0
+        {
+            let scene = lumen_mesh_cards::FLumenSceneFrameTemporaries::prepare(
+                &mut state.surface_cache,
+                draws.iter().map(|(_, _, batch)| *batch),
+                view.origin,
+                view.post_process.lumen_scene_detail,
+            )
+            .map_err(|e| format!("Prepare Lumen mesh cards: {e}"))?;
+            timings.planned_card_pages += scene.planned_pages();
+            offset += scene.row_count();
+            Some(scene)
+        } else {
+            None
+        };
         let root = if ray_scene.row_count() == 0 {
             0
         } else {
@@ -620,6 +647,11 @@ impl FSceneRenderer {
                 state.probes.append(&value.to_ne_bytes());
             }
             data.push(face.origin, 0.);
+        }
+        if let Some(cards) = cards {
+            cards
+                .upload(data, card_base)
+                .map_err(|e| format!("Upload Lumen mesh cards: {e}"))?;
         }
         ray_scene.upload(data);
         if fog.is_some_and(|(layer, _)| layer.volumetric) {

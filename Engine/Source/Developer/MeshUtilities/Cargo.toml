@@ -1,0 +1,19 @@
+[package]
+name = "mesh-utilities"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/MeshCardRepresentationUtilities.rs"
+test = false
+doctest = false
+
+[dependencies]
+geometry-core = { path = "../../Runtime/GeometryCore" }
+render-assets = { path = "../../Runtime/RenderAssets" }
+
+[lints]
+workspace = true

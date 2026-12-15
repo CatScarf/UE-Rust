@@ -61,6 +61,8 @@ impl FMeshNaniteSettings {
 }
 
 pub struct FMeshBuildSettings {
+    pub max_lumen_mesh_cards: usize,
+    pub generate_distance_field_as_if_two_sided: bool,
     pub recompute_normals: bool,
     pub weighted_normals: bool,
     pub high_precision_basis: bool,
@@ -72,6 +74,8 @@ impl Default for FMeshBuildSettings {
     /// Use the source model's build defaults before applying serialized overrides.
     fn default() -> Self {
         Self {
+            max_lumen_mesh_cards: 12,
+            generate_distance_field_as_if_two_sided: false,
             recompute_normals: true,
             weighted_normals: false,
             high_precision_basis: false,
@@ -112,6 +116,15 @@ impl FMeshBuildSettings {
         for field in fields {
             let value = field.flags & 16 != 0;
             match field.name.as_str() {
+                "MaxLumenMeshCards" => {
+                    let budget = FArchive::new(field.data)
+                        .i32("MaxLumenMeshCards")
+                        .map_err(|e| format!("Read mesh card budget: {e}"))?;
+                    result.max_lumen_mesh_cards = budget.max(0) as usize;
+                }
+                "bGenerateDistanceFieldAsIfTwoSided" => {
+                    result.generate_distance_field_as_if_two_sided = value
+                }
                 "bRecomputeNormals" => result.recompute_normals = value,
                 "bComputeWeightedNormals" => result.weighted_normals = value,
                 "bUseHighPrecisionTangentBasis" => result.high_precision_basis = value,

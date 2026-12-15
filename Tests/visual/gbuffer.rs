@@ -46,6 +46,7 @@ fn scene_with_basis(
         let mut shape = mesh::FStaticMeshInstance::source(name.into(), &description, transform)
             .map_err(|e| format!("Build {name} triangle: {e}"))?;
         shape.surface = Some(Ok(material_input::FMaterialResource {
+            two_sided: false,
             sky_terms: 0,
             program: None,
             inputs: material_input::FMaterialInputs {

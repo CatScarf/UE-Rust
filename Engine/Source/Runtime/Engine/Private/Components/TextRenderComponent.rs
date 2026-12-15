@@ -428,6 +428,7 @@ impl FTextRenderSceneProxy {
                         roughness: program.roughness,
                     };
                     e.insert(FMaterialResource {
+                        two_sided: false,
                         sky_terms: 0,
                         inputs,
                         program: Some(Arc::new(program)),

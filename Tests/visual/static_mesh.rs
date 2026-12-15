@@ -47,6 +47,7 @@ fn scene() -> Result<UWorld, String> {
                     _ => return Err(format!("Wrong material {path}")),
                 };
                 Ok(material_input::FMaterialResource {
+                    two_sided: false,
                     sky_terms: 0,
                     program: None,
                     inputs: material_input::FMaterialInputs {
@@ -110,6 +111,7 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
                     return Err(format!("Wrong reset target {path}"));
                 }
                 Ok(material_input::FMaterialResource {
+                    two_sided: false,
                     sky_terms: 0,
                     program: None,
                     inputs: material_input::FMaterialInputs {
@@ -201,6 +203,7 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
             |_| {
                 reads += 1;
                 Ok(material_input::FMaterialResource {
+                    two_sided: false,
                     sky_terms: 0,
                     program: None,
                     inputs: material_input::FMaterialInputs {

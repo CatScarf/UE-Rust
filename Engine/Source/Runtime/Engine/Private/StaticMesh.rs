@@ -46,6 +46,7 @@ enum Geometry {
         Vec<FStaticMaterial>,
         UBodySetup,
         bool,
+        crate::engine_types::FMeshBuildSettings,
     ),
 }
 
@@ -53,9 +54,9 @@ impl Geometry {
     /// Decode the single local source model supported by the mesh inspector.
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
         let body = UBodySetup::read(bytes, package).map_err(|e| format!("Source body: {e}"))?;
-        let (mesh, slots, nanite) = load_render_model(bytes, package)
+        let (mesh, slots, nanite, settings) = render_model_with_settings(bytes, package)
             .map_err(|e| format!("Static mesh render data: {e}"))?;
-        Ok(Self::Source(Box::new(mesh), slots, body, nanite))
+        Ok(Self::Source(Box::new(mesh), slots, body, nanite, settings))
     }
 }
 
@@ -72,10 +73,27 @@ pub(crate) fn load_render_model(
     bytes: &[u8],
     package: &core_uobject::package::FPackage,
 ) -> Result<(FMeshDescription, Vec<FStaticMaterial>, bool), String> {
+    render_model_with_settings(bytes, package)
+        .map(|(mesh, slots, nanite, _)| (mesh, slots, nanite))
+        .map_err(|e| format!("Read component render model: {e}"))
+}
+
+type FRenderModel = (
+    FMeshDescription,
+    Vec<FStaticMaterial>,
+    bool,
+    crate::engine_types::FMeshBuildSettings,
+);
+
+/// Preserve LOD build metadata independently of Nanite's vertex packing path.
+fn render_model_with_settings(
+    bytes: &[u8],
+    package: &core_uobject::package::FPackage,
+) -> Result<FRenderModel, String> {
     use crate::engine_types::{FMeshBuildSettings, FMeshNaniteSettings};
     let nanite = FMeshNaniteSettings::read(bytes, package)
         .map_err(|e| format!("Read Nanite geometry flags: {e}"))?;
-    let settings = if nanite.enabled || package.summary.ue5 == 0 {
+    let settings = if package.summary.ue5 == 0 {
         None
     } else {
         FMeshBuildSettings::base_lod(bytes, package)
@@ -84,7 +102,7 @@ pub(crate) fn load_render_model(
     let mut hard = std::collections::BTreeSet::new();
     let edges = settings
         .as_ref()
-        .is_some_and(|s| s.recompute_normals)
+        .is_some_and(|s| !nanite.enabled && s.recompute_normals)
         .then_some(&mut hard);
     let (mut mesh, slots) = source_with_edges(bytes, package, edges)
         .map_err(|e| format!("Decode LOD geometry: {e}"))?;
@@ -100,7 +118,7 @@ pub(crate) fn load_render_model(
             grid.apply(&mut mesh.positions);
         }
         nanite_builder::FNormalEncoding::new(nanite.normal_precision).build(&mut mesh.normals);
-    } else if let Some(settings) = settings {
+    } else if let Some(settings) = &settings {
         if settings.recompute_normals {
             static_mesh_description::FStaticMeshOperations::recompute_normals(
                 &mut mesh,
@@ -112,7 +130,7 @@ pub(crate) fn load_render_model(
         settings.pack_basis(&mut mesh);
         settings.pack_uvs(&mut mesh);
     }
-    Ok((mesh, slots, nanite.enabled))
+    Ok((mesh, slots, nanite.enabled, settings.unwrap_or_default()))
 }
 
 /// Decode source data and optionally retain the edge constraints for the mesh builder.
@@ -259,6 +277,7 @@ impl FPositionVertexBuffer {
 }
 
 pub struct FStaticMeshInstance {
+    pub(crate) card_build: Option<crate::mesh_card_build::FMeshCardBuild>,
     pub landscape: Option<Box<landscape::ALandscapeProxy>>,
     original: Option<Box<Self>>,
     procedural_source: Option<Box<FMeshDescription>>,
@@ -537,6 +556,9 @@ impl FStaticMeshInstance {
         self.faces = faces;
         self.normals = normals;
         self.tangents = Self::world_tangents(&self.local_tangents, next);
+        if let Some(build) = &mut self.card_build {
+            build.transform = next;
+        }
         Ok(())
     }
 
@@ -608,6 +630,7 @@ impl FStaticMeshInstance {
             package,
             center,
             size,
+            card_build: None,
             packed: Default::default(),
             original: None,
             procedural_source: None,
@@ -684,6 +707,7 @@ impl FStaticMeshInstance {
             package,
             center,
             size,
+            card_build: None,
             packed: Default::default(),
             original: None,
             procedural_source: None,
@@ -807,6 +831,7 @@ impl FStaticMeshScene {
             });
         let profiles = crate::collision_profile::UCollisionProfile::load(content)
             .map_err(|e| format!("Scene collision profiles: {e}"))?;
+        let mut card_queue = crate::mesh_card_build::FCardRepresentationAsyncQueue::default();
         let mut cache = BTreeMap::new();
         let mut materials = BTreeMap::new();
         let mut components = Vec::new();
@@ -875,7 +900,7 @@ impl FStaticMeshScene {
                         &resolve,
                     )
                     .map_err(|e| format!("Root {}: {e}", a.label))?;
-                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite))) =
+                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite, _))) =
                         cache.get(&component.mesh)
                     {
                         collision
@@ -994,7 +1019,7 @@ impl FStaticMeshScene {
                     };
                     Self::cache_geometry(mode, &path, &mut cache, &mut unresolved, &resolve)
                         .map_err(|e| format!("Child {}: {e}", child.name))?;
-                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite))) =
+                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite, _))) =
                         cache.get(&path)
                     {
                         let deformed;
@@ -1106,6 +1131,7 @@ impl FStaticMeshScene {
                     merged.slots,
                     Default::default(),
                     false,
+                    Default::default(),
                 );
                 (a.label.clone(), &combined, merged.overrides)
             } else if let Some(component) = &root {
@@ -1117,7 +1143,7 @@ impl FStaticMeshScene {
                 else {
                     continue;
                 };
-                if let Geometry::Source(mesh, _, setup, _) = model {
+                if let Geometry::Source(mesh, _, setup, _, _) = model {
                     collision
                         .append(
                             0,
@@ -1146,7 +1172,7 @@ impl FStaticMeshScene {
             };
             components[i] = match model {
                 Geometry::Collision(body) => FStaticMeshInstance::build(name, body, *transform),
-                Geometry::Source(mesh, slots, _, nanite) => {
+                Geometry::Source(mesh, slots, _, nanite, settings) => {
                     let render = if *nanite {
                         instance_data::FActorMesh::render_pose(*transform)
                             .map_err(|e| format!("Pack static mesh {}: {e}", a.label))?
@@ -1228,6 +1254,12 @@ impl FStaticMeshScene {
                     instance.component_materials.slots = component_slots;
                     instance.landscape = terrain;
                     instance.spline_sources = spline_sources;
+                    if instance.landscape.is_none()
+                        && instance.labels.is_empty()
+                        && instance.spline_sources.is_empty()
+                    {
+                        instance.card_build = card_queue.enqueue(mesh, &instance, render, settings);
+                    }
                     for section in &mut instance.sections {
                         section.dynamic_material = section
                             .material_index

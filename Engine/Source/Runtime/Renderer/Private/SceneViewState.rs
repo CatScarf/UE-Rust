@@ -20,6 +20,7 @@ struct History {
 
 #[derive(Default)]
 pub struct FSceneViewState {
+    pub(crate) surface_cache: Option<crate::lumen_mesh_cards::FLumenSceneFrameTemporaries>,
     pub ray_scene: crate::ray_tracing_scene::FRayTracingScene,
     pub(crate) probes: crate::lumen_screen_probe_gather::FScreenProbeGatherTemporalState,
     pub culling: FInstanceCullingHistory,

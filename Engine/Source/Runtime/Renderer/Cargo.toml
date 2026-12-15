@@ -12,6 +12,8 @@ test = false
 doctest = false
 
 [dependencies]
+render-assets = { path = "../RenderAssets" }
+ue-core = { path = "../Core" }
 rhi = { path = "../RHI" }
 render-core = { path = "../RenderCore" }
 ue-engine = { path = "../Engine" }

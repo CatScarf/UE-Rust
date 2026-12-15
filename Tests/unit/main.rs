@@ -10,6 +10,7 @@ mod culling;
 mod enhanced_input;
 mod latent;
 mod light;
+mod lumen_mesh_cards;
 mod movie_scene;
 mod reference_skeleton;
 mod rig_vm;
@@ -319,6 +320,7 @@ fn stacked_geometry() {
 
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
+    lumen_mesh_cards::run().map_err(|e| format!("Lumen cards: {e}"))?;
     audio::run().map_err(|e| format!("Audio playback: {e}"))?;
     rig_vm::run().map_err(|e| format!("RigVM flow: {e}"))?;
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;

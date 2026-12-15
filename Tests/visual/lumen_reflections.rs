@@ -41,6 +41,7 @@ fn scene(roughness: f32) -> Result<UWorld, String> {
                 roughness,
                 specular: 0.5,
             },
+            two_sided: false,
             sky_terms: 0,
             program: (!metal).then(|| {
                 std::sync::Arc::new(FMaterialProgram {

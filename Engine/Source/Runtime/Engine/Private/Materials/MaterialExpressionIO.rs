@@ -463,6 +463,7 @@ impl FMaterialInputs {
 
 #[derive(Clone)]
 pub struct FMaterialResource {
+    pub two_sided: bool,
     pub sky_terms: u8,
     pub inputs: FMaterialInputs,
     pub program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
@@ -559,6 +560,7 @@ impl FMaterialResource {
             .map_err(|e| format!("Sky surface failed: {e}"))?;
         Ok(Self {
             inputs,
+            two_sided: false,
             sky_terms,
             program: None,
         })
@@ -597,6 +599,9 @@ impl FMaterialResource {
             return Self::sky(bytes, package, instances)
                 .map_err(|e| format!("Sky material failed: {e}"));
         }
+        let two_sided = props
+            .iter()
+            .any(|tag| tag.name == "TwoSided" && tag.flags & 16 != 0);
         let uniform = if props.iter().any(|tag| tag.name == "BlendMode") {
             Err("Material needs a blend policy".to_owned())
         } else {
@@ -605,6 +610,7 @@ impl FMaterialResource {
         match uniform {
             Ok(inputs) => Ok(Self {
                 inputs,
+                two_sided,
                 sky_terms: 0,
                 program: None,
             }),
@@ -621,6 +627,7 @@ impl FMaterialResource {
                 };
                 Ok(Self {
                     inputs,
+                    two_sided,
                     sky_terms: 0,
                     program: Some(std::sync::Arc::new(program)),
                 })
@@ -688,13 +695,24 @@ impl FMaterialGraph {
             resolve,
             |bytes, package, instances, resolve| {
                 let chain: Vec<_> = std::iter::once(local).chain(instances).cloned().collect();
+                let asset = package
+                    .exports
+                    .iter()
+                    .find(|e| e.asset)
+                    .ok_or("Missing MID base material")?;
+                let flags = FPropertyTag::read(bytes, package, asset)
+                    .map_err(|e| format!("Read MID base flags: {e}"))?;
+                let two_sided = flags
+                    .iter()
+                    .any(|tag| tag.name == "TwoSided" && tag.flags & 16 != 0);
                 crate::material_compiler::FMaterialCompiler::compile_dynamic(
                     bytes, package, &chain, resolve, custom,
                 )
+                .map(|program| (program, two_sided))
             },
         )
         .map_err(|e| format!("MID parent {root}: {e}"))?;
-        let program = program.map_err(|e| format!("MID program {root}: {e}"))?;
+        let (program, two_sided) = program.map_err(|e| format!("MID program {root}: {e}"))?;
         let inputs = FMaterialInputs {
             base_color: [0.; 3],
             roughness: program.roughness,
@@ -702,6 +720,7 @@ impl FMaterialGraph {
             specular: program.specular,
         };
         Ok(FMaterialResource {
+            two_sided,
             sky_terms: 0,
             inputs,
             program: Some(std::sync::Arc::new(program)),

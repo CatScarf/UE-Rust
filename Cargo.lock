@@ -415,6 +415,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mesh-utilities"
+version = "0.1.0"
+dependencies = [
+ "geometry-core",
+ "render-assets",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -611,9 +619,11 @@ dependencies = [
 name = "renderer"
 version = "0.1.0"
 dependencies = [
+ "render-assets",
  "render-core",
  "rhi",
  "shader-format-d3d",
+ "ue-core",
  "ue-engine",
 ]
 
@@ -962,6 +972,7 @@ dependencies = [
  "image-wrapper",
  "landscape",
  "mesh-description",
+ "mesh-utilities",
  "movie-scene",
  "nanite-builder",
  "procedural-mesh-component",
@@ -1001,6 +1012,7 @@ dependencies = [
  "landscape",
  "level-editor",
  "material-editor",
+ "mesh-utilities",
  "movie-scene",
  "nanite-builder",
  "niagara",

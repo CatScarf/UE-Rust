@@ -1,5 +1,7 @@
 #[path = "MaterialDefaultPaths.rs"]
 mod defaults;
+#[path = "../../Public/MeshCardRepresentation.rs"]
+pub mod mesh_card_representation;
 #[path = "../../Public/Materials/MaterialParameters.rs"]
 mod parameters;
 pub use defaults::FMaterialDefaultPaths;

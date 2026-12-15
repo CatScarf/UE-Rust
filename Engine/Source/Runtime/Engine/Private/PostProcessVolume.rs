@@ -175,6 +175,7 @@ pub struct FPostProcessOverrides {
     pub lumen_gi: Option<bool>,
     pub lumen_final_gather_quality: Option<f32>,
     pub lumen_final_gather_lighting_update_speed: Option<f32>,
+    pub lumen_scene_detail: Option<f32>,
     pub lumen_max_trace_distance: Option<f32>,
     pub lumen_reflection_quality: Option<f32>,
     pub reflection_method: Option<crate::EReflectionMethod>,
@@ -311,6 +312,7 @@ impl FPostProcessOverrides {
                     &mut values.lumen_reflection_quality,
                     defaults.lumen_reflection_quality,
                 ),
+                "LumenSceneDetail" => (&mut values.lumen_scene_detail, defaults.lumen_scene_detail),
                 "LumenMaxTraceDistance" => (
                     &mut values.lumen_max_trace_distance,
                     defaults.lumen_max_trace_distance,
@@ -419,6 +421,7 @@ impl FPostProcessOverrides {
                 &mut settings.lumen_reflection_quality,
                 self.lumen_reflection_quality,
             ),
+            (&mut settings.lumen_scene_detail, self.lumen_scene_detail),
             (
                 &mut settings.lumen_max_trace_distance,
                 self.lumen_max_trace_distance,

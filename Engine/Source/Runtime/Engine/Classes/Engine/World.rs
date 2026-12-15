@@ -113,6 +113,8 @@ pub mod level;
 mod level_actor;
 #[path = "../../Private/StaticMesh.rs"]
 pub mod mesh;
+#[path = "../../Private/MeshCardBuild.rs"]
+mod mesh_card_build;
 #[path = "../../Private/WorldPartition/WorldPartition.rs"]
 pub mod partition;
 #[path = "../../Private/PostProcessVolume.rs"]

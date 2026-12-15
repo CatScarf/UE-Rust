@@ -7,8 +7,8 @@ const DELAY_RESET_FADE_LENGTH_SAMPLES: i32 = 64;
 pub struct FDelay {
     audio_buffer: Vec<f32>,
     audio_buffer_size: usize,
-    read_index: usize,
-    write_index: usize,
+    pub(crate) read_index: usize,
+    pub(crate) write_index: usize,
     sample_rate: f32,
     delay_in_samples: f32,
     max_buffer_length_samples: usize,

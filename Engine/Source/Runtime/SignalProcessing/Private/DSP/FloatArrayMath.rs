@@ -149,3 +149,46 @@ pub fn array_multiply_in_place(left: &mut [f32], right: &[f32]) {
         *l *= *r;
     }
 }
+
+/// Mix one buffer into another with a constant gain.
+pub fn array_mix_in(input: &[f32], destination: &mut [f32], gain: f32) {
+    assert!(
+        input.len() == destination.len(),
+        "Mixed buffers must have equal length"
+    );
+    if gain == 0.0 {
+        return;
+    }
+    for (dst, src) in destination.iter_mut().zip(input.iter()) {
+        *dst += *src * gain;
+    }
+}
+
+/// Mix one buffer into another with a linearly interpolated gain.
+pub fn array_mix_in_fade(input: &[f32], destination: &mut [f32], start_gain: f32, end_gain: f32) {
+    assert!(
+        input.len() == destination.len(),
+        "Mixed buffers must have equal length"
+    );
+    if start_gain == end_gain {
+        array_mix_in(input, destination, start_gain);
+        return;
+    }
+    let num = input.len();
+    if num == 0 {
+        return;
+    }
+    let delta = (end_gain - start_gain) / num as f32;
+    let mut gain = start_gain;
+    for (dst, src) in destination.iter_mut().zip(input.iter()) {
+        *dst += *src * gain;
+        gain += delta;
+    }
+}
+
+/// Subtract one buffer from another in place.
+pub fn array_subtract_in_place(left: &mut [f32], right: &[f32]) {
+    for (l, r) in left.iter_mut().zip(right.iter()) {
+        *l -= *r;
+    }
+}

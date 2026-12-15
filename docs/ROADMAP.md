@@ -25,6 +25,7 @@ Directly open the unmodified official Unreal Engine 6 `Content Examples` project
 
 ### Milestone 1.3 — Full `Content Examples` Map Coverage & Non-Rendering White-Box Parity (In Progress)
 - Expand verified visual and runtime parity across all remaining `Content Examples` showcase maps:
+  - **Render Dependency Graph (RDG) & Safe Shader Parameters**: Branded-lifetime (`'graph`) `FRDGBuilder` (`RenderCore/Public/RenderGraphBuilder.rs`) with pass-scoped `Srv`/`Uav`/`Rtv` handles, automated D3D12 barrier transitions/culling, `#[derive(FShaderParameters)]` + `bytemuck::Pod` GPU buffers, and `FFrameArena<'frame>` transient frame allocations.
   - **Rendering & Graphics**: Lighting, Materials, Post-Processing, Decals, Landscapes, Procedural/Spline Meshes, full **Nanite** (cluster DAG, VisBuffer, software/hardware rasterization), **Virtual Shadow Maps (VSM)**, and **TSR**.
   - **Chaos Physics**: 1:1 `TAABBTree` / `TBoundingVolumeHierarchy`, collision manifolds, PBD rigid-body evolution, islands, joints, CCD, character ground constraints, rigid clustering, XPBD cloth, implicit shapes/heightfields, and vehicle suspension, verified against white-box UE 6 `SimOracle` snapshots.
   - **Audio (`SignalProcessing` & `AudioMixer`)**: 1:1 DSP filters, delays, envelopes, dynamics, reverb/FDN, modulation, FFT, Ambisonics, submix DAG, buses, effects, and XAudio2 output, verified sample-by-sample against UE 6 golden responses.

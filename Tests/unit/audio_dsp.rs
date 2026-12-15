@@ -816,6 +816,34 @@ impl IFFTAlgorithm for FTestDft {
     }
 }
 
+/// Verify file-backed WAV writer output.
+fn audio_file_writer() -> Result<(), String> {
+    use signal_processing::file_encoder::FAudioFileWriter;
+    use signal_processing::i_audio_encoder::FSoundQualityInfo;
+    let quality_info = FSoundQualityInfo {
+        quality: 0,
+        num_channels: 1,
+        sample_rate: 48000,
+        sample_data_size: 8,
+        duration: 0.0,
+        b_streaming: false,
+        debug_name: String::new(),
+    };
+    let path =
+        std::env::temp_dir().join(format!("ue_rust_file_encoder_{}.wav", std::process::id()));
+    let path_string = path.to_string_lossy().into_owned();
+    let mut writer = FAudioFileWriter::new(&path_string, &quality_info);
+    let input = vec![0.25f32; 4097];
+    assert!(writer.push_audio(&input, 4097, true));
+    assert!(writer.finalize());
+    let bytes = std::fs::read(&path).map_err(|error| format!("Read WAV output: {error}"))?;
+    assert_eq!(bytes.len(), 44 + 4096 * 2);
+    assert_eq!(&bytes[0..4], b"RIFF");
+    assert_eq!(&bytes[8..12], b"WAVE");
+    let _ = std::fs::remove_file(&path);
+    Ok(())
+}
+
 /// Verify WAV header encoding, chunk encoding and encoder buffering.
 fn wav_encoder() -> Result<(), String> {
     use signal_processing::i_audio_encoder::{FSoundQualityInfo, IAudioEncoder};
@@ -1420,6 +1448,7 @@ pub fn run() -> Result<(), String> {
     uniform_partition_convolution()
         .map_err(|error| format!("Uniform partition convolution: {error}"))?;
     wav_encoder().map_err(|error| format!("WAV encoder: {error}"))?;
+    audio_file_writer().map_err(|error| format!("Audio file writer: {error}"))?;
     passive_filter().map_err(|error| format!("Passive filter: {error}"))?;
     voice_processing().map_err(|error| format!("Voice processing: {error}"))?;
     wavetable_and_distance().map_err(|error| format!("Wavetable and attenuation: {error}"))?;

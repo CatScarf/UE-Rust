@@ -501,6 +501,103 @@ fn constant_q() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify audio channel ordering, weights and ambisonic weights.
+fn audio_channel_utils() -> Result<(), String> {
+    use signal_processing::audio_channel_utils::{
+        EAudioMixerChannel, get_channel_type_at_index, get_channel_weight, get_channel_weights,
+        get_first_order_ambisonic_channel_weights,
+    };
+    assert_eq!(
+        get_channel_type_at_index(0),
+        Some(EAudioMixerChannel::FrontLeft)
+    );
+    assert_eq!(
+        get_channel_type_at_index(3),
+        Some(EAudioMixerChannel::LowFrequency)
+    );
+    assert_eq!(get_channel_type_at_index(8), None);
+    assert_eq!(EAudioMixerChannel::FrontLeft.to_string(), "FrontLeft");
+    assert_eq!(
+        EAudioMixerChannel::from_name("SideRight"),
+        Some(EAudioMixerChannel::SideRight)
+    );
+    assert!(close(
+        get_channel_weight(EAudioMixerChannel::LowFrequency),
+        0.0
+    ));
+    assert!(close(
+        get_channel_weight(EAudioMixerChannel::SideLeft),
+        std::f32::consts::SQRT_2
+    ));
+    let weights = get_channel_weights(&[
+        EAudioMixerChannel::FrontLeft,
+        EAudioMixerChannel::LowFrequency,
+    ]);
+    assert_eq!(weights.len(), 2);
+    assert!(close(weights[0], 1.0));
+    assert!(close(weights[1], 0.0));
+    assert_eq!(
+        get_first_order_ambisonic_channel_weights(),
+        vec![1.0, 0.0, 0.0, 0.0]
+    );
+    Ok(())
+}
+
+/// Verify channel mix matrix conversion and gain fades.
+fn audio_channel_format_converter() -> Result<(), String> {
+    use signal_processing::audio_channel_format_converter::{
+        FBaseChannelFormatConverter, FChannelMixEntry, FInputFormat, FOutputFormat,
+    };
+    let entries = [
+        FChannelMixEntry {
+            input_channel_index: 0,
+            output_channel_index: 0,
+            gain: 0.5,
+        },
+        FChannelMixEntry {
+            input_channel_index: 1,
+            output_channel_index: 0,
+            gain: 0.5,
+        },
+        FChannelMixEntry {
+            input_channel_index: 0,
+            output_channel_index: 1,
+            gain: 1.0,
+        },
+    ];
+    let mut converter = FBaseChannelFormatConverter::create_base_format_converter(
+        FInputFormat { num_channels: 2 },
+        FOutputFormat { num_channels: 2 },
+        &entries,
+        4,
+    )
+    .ok_or_else(|| "Converter creation failed".to_string())?;
+    let input = vec![vec![1.0f32, 2.0, 3.0, 4.0], vec![5.0, 6.0, 7.0, 8.0]];
+    let mut output = Vec::new();
+    converter.process_audio(&input, &mut output);
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[0], vec![3.0, 4.0, 5.0, 6.0]);
+    assert_eq!(output[1], vec![1.0, 2.0, 3.0, 4.0]);
+    converter.set_mix_gain(1, 0, 1.0, true);
+    assert!(close(converter.get_target_mix_gain(1, 0), 1.0));
+    converter.process_audio(&input, &mut output);
+    assert!(close(output[0][0], 3.0));
+    assert!(close(output[0][3], 10.0));
+    assert!(close(converter.get_target_mix_gain(1, 0), 1.0));
+    converter.set_output_gain(0.5, false);
+    assert!(close(converter.get_target_output_gain(), 0.5));
+    assert!(
+        FBaseChannelFormatConverter::create_base_format_converter(
+            FInputFormat { num_channels: 0 },
+            FOutputFormat { num_channels: 1 },
+            &entries,
+            4,
+        )
+        .is_none()
+    );
+    Ok(())
+}
+
 /// Verify audio debugging threshold helpers accept quiet buffers.
 fn audio_debugging_utilities() -> Result<(), String> {
     break_when_audible(&[0.0f32; 4]);
@@ -903,6 +1000,8 @@ pub fn run() -> Result<(), String> {
     buffer_diagnostics().map_err(|e| format!("Buffer diagnostics: {e}"))?;
     audio_buffer_slot_pool().map_err(|e| format!("Audio buffer slot pool: {e}"))?;
     audio_debugging_utilities().map_err(|e| format!("Audio debugging utilities: {e}"))?;
+    audio_channel_format_converter().map_err(|e| format!("Audio channel format converter: {e}"))?;
+    audio_channel_utils().map_err(|e| format!("Audio channel utils: {e}"))?;
     constant_q().map_err(|e| format!("Constant Q: {e}"))?;
     directed_graph_algo().map_err(|e| format!("Directed graph algorithms: {e}"))?;
     checked_audio_buffer().map_err(|e| format!("Checked audio buffer: {e}"))?;

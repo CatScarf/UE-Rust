@@ -14,6 +14,10 @@ pub mod amp;
 pub mod audio_buffer_distance_attenuation;
 #[path = "AudioBufferSlotPool.rs"]
 pub mod audio_buffer_slot_pool;
+#[path = "AudioChannelFormatConverter.rs"]
+pub mod audio_channel_format_converter;
+#[path = "AudioChannelUtils.rs"]
+pub mod audio_channel_utils;
 #[path = "AudioDebuggingUtilities.rs"]
 pub mod audio_debugging_utilities;
 #[path = "AudioFFT.rs"]
@@ -82,6 +86,8 @@ pub mod event_quantizer;
 pub mod feedback_delay_network;
 #[path = "FFTAlgorithm.rs"]
 pub mod fft_algorithm;
+#[path = "FileEncoder.rs"]
+pub mod file_encoder;
 #[path = "Filter.rs"]
 pub mod filter;
 #[path = "Flanger.rs"]

@@ -17,6 +17,7 @@ impl FPointerBindings {
     /// Resolve native actors and components without requiring a generated owner class.
     pub(super) fn gather(
         &mut self,
+        content: &std::path::Path,
         bytes: &[u8],
         map: &FPackage,
         partition: &crate::partition::UWorldPartition,
@@ -47,9 +48,23 @@ impl FPointerBindings {
             let tags = FPropertyTag::read(bytes, map, e)
                 .map_err(|err| format!("Pointer target {}: {err}", e.name))?;
             if camera {
-                if let Some(lens) = UCameraComponent::read(map, None, &tags)
+                if let Some(mut lens) = UCameraComponent::read(map, None, &tags)
                     .map_err(|err| format!("Camera {}: {err}", e.name))?
                 {
+                    lens.post_process
+                        .resolve_exposure_curve(map, bytes, |package| {
+                            let relative = package.strip_prefix("/Game/").ok_or_else(|| {
+                                format!("Unresolved camera curve mount {package}")
+                            })?;
+                            if relative
+                                .split('/')
+                                .any(|part| part.is_empty() || part.contains(['.', ':', '\\']))
+                            {
+                                return Err(format!("Invalid camera curve package {package}"));
+                            }
+                            Ok(content.join(relative).with_extension("uasset"))
+                        })
+                        .map_err(|err| format!("Camera curve {}: {err}", e.name))?;
                     let parent = super::ULevel::reference(&tags, "AttachParent")
                         .map_err(|err| format!("Camera attachment: {err}"))?;
                     let anchor = if parent > 0 {

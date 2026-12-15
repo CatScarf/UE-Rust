@@ -17,6 +17,8 @@ pub struct FMeteringParameters {
     pub slopes: [f32; 2],
     pub delta: f32,
     pub force_target: bool,
+    pub compensation_settings: f32,
+    pub compensation_transform: Option<(f32, [f32; 2])>,
 }
 
 /// Time source for deterministic GPU captures, independent of renderer wall time.
@@ -837,6 +839,10 @@ impl FCapture {
             "DeltaWorldTime":view.delta,
             "StartDistance":view.start_distance,
             "Slopes":view.slopes,
+            "ExposureCompensationSettings":view.compensation_settings,
+            "ExposureCompensationCurve":1.0,
+            "LuminanceMax":view.compensation_transform.map(|(limit,_)|limit),
+            "EV100ToExposureCompensationCurveLUTScaleBias":view.compensation_transform.map(|(_,transform)|transform),
             "ForceTarget":u32::from(view.force_target)
         });
         fs::write(self.root.join("Base/Metering.json"), params.to_string())

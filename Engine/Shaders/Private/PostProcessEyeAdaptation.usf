@@ -66,12 +66,46 @@ void SceneColorHalfResCS(uint3 id:SV_DispatchThreadID)
     SceneOutput[index/2]=uint2(first,second);
 }
 
+// Fetch a native half-precision curve sample through the pass-local byte-address view.
+float ExposureCurveTexel(uint index)
+{
+    uint word=FrameInput.Load(4*(index>>1));
+    return f16tof32((word>>(16*(index&1)))&0xffffu);
+}
+
+// Emulate the clamped linear lookup of the one-row exposure compensation texture.
+float ExposureCurveSample(float u)
+{
+    uint count=ReflectionTraceFlags;
+    if(count==0)return 1.0f;
+    float x=clamp(u*count-0.5f,0.0f,float(count-1));
+    uint i=(uint)x;
+    return lerp(ExposureCurveTexel(i),ExposureCurveTexel(min(i+1,count-1)),frac(x));
+}
+
 // Share one distribution per scanline segment before scattering to the global counters.
 groupshared uint HistogramCounts[64];
+#if UE_EXTERNAL_BRDF
+// Read the entire previous float4 into every texel of the second histogram row.
+float4 PreviousExposureRecord()
+{
+    if(ExposureHistory==0)return 0;
+    return asfloat(uint4(SceneInput[0],SceneInput[1]));
+}
+
+// Preserve the four-channel texel order on a two-word structured UAV.
+void WriteHistogramRecord(uint texel,float4 value)
+{
+    SceneOutput[2*texel]=asuint(value.xy);
+    SceneOutput[2*texel+1]=asuint(value.zw);
+}
+
+#include "/Engine/Generated/PostProcessEyeAdaptation.ush"
+#else
 groupshared float HistogramWeights[64];
 
 // Preserve sub-bin precision and reject the black bucket before reduction.
-void MeterRadiance(float3 value)
+void MeterRadiance(float3 value,uint lane)
 {
     float luminance=dot(value,XY01.xyz);
     float logValue=log2(max(luminance,exp2(ExposureLogRange.x)));
@@ -87,6 +121,8 @@ void MeterRadiance(float3 value)
     if(upper>0)InterlockedAdd(HistogramCounts[min(bin+1,63u)],upper);
 }
 
+#endif
+
 // Reset the two-word counters without a CPU upload or descriptor heap clear.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(64,1,1)]
@@ -95,19 +131,20 @@ void HistogramClearCS(uint lane:SV_GroupIndex)
     SceneOutput[lane]=0;
 }
 
-// Bound each LDS sum below 2^32 even for a uniformly lit ultrawide view.
+// Each group owns one complete half-resolution scanline.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(64,1,1)]
 void HistogramCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
+#if UE_EXTERNAL_BRDF
+    MainAtomicCS(group,uint3(lane,0,0));
+#else
     HistogramCounts[lane]=0;
     GroupMemoryBarrierWithGroupSync();
     uint2 extent=(PrimaryExtent+1)/2;
     float inverse=rcp(PostProcessPreExposure());
-    uint start=group.y*4096;
-    uint end=min(start+4096,extent.x);
-    [loop]for(uint x=start+lane;x<end;x+=64)
-        MeterRadiance(ReadPostProcessRGB(group.x*extent.x+x)*inverse);
+    [loop]for(uint x=lane;x<extent.x;x+=64)
+        MeterRadiance(ReadPostProcessRGB(group.x*extent.x+x)*inverse,lane);
     GroupMemoryBarrierWithGroupSync();
     uint contribution=HistogramCounts[lane];
     if(contribution!=0)
@@ -116,26 +153,41 @@ void HistogramCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         InterlockedAdd(SceneOutput[lane].x,contribution,old);
         if(old>0xffffffffu-contribution)InterlockedAdd(SceneOutput[lane].y,1u);
     }
+#endif
 }
 
 // Convert paired low and high counter words to normalized histogram weights.
 [RootSignature(DEFERRED_ROOT)]
-[numthreads(32,1,1)]
+[numthreads(64,1,1)]
 void HistogramConvertCS(uint lane:SV_GroupIndex)
 {
+#if UE_EXTERNAL_BRDF
+    ConvertExposureHistogram(uint3(lane,0,0));
+#else
+    if(lane>=32)return;
     uint2 extent=(PrimaryExtent+1)/2;
     uint2 even=ReflectionSceneColor[2*lane];
     uint2 odd=ReflectionSceneColor[2*lane+1];
     uint2 low=uint2(even.x,odd.x);
     uint2 high=uint2(even.y,odd.y);
-    float2 values=(float2(high)*8192.0+float2(low)/524288.0);
-    float norm=0.5/(float(extent.x)*float(extent.y));
+    float2 values=float2(high)*8192.0+float2(low)/524288.0;
+    float2 inverse=rcp(float2(extent));
+    float norm=0.5*(inverse.x*inverse.y);
     SceneOutput[lane]=asuint(values*norm);
     uint2 history=0;
     if(ExposureHistory!=0)history=SceneInput[lane&1];
     SceneOutput[32+lane]=history;
+#endif
 }
 
+#if UE_EXTERNAL_BRDF
+
+// Reduce the clipped histogram using the mounted eye adaptation kernel.
+float MeteredAverage(uint lane,float weight)
+{
+    return ComputeEyeAdaptationExposure(lane,weight);
+}
+#else
 // Match the response on either side of the EV transition using the per-view coefficients.
 float AdaptWhitePoint(float last,float target)
 {
@@ -213,6 +265,8 @@ float MeteredAverage(uint lane,float weight)
     return exp2(moments.x/moments.y);
 }
 
+#endif
+
 // Stage a scale change for the following scene without altering this frame's sky capture.
 float2 UpdateSkyLutExposure(float viewPreExposure)
 {
@@ -241,22 +295,34 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
         if(lane/2<SceneInput[4].y)SceneOutput[7+lane]=SceneInput[5+lane];
     }
     if(lane!=0)return;
-    float compensation=ExposureCompensation();
-    float target=clamp(luminance,ExposureLuminance.x,ExposureLuminance.y)/0.18;
     float previous=asfloat(ReflectionSceneColor[32].x);
+#if UE_EXTERNAL_BRDF
+    float4 exposureData=EyeAdaptationCommon(luminance,previous);
+    uint2 scales=asuint(exposureData.xy);
+    SceneOutput[1]=asuint(exposureData.zw);
+#else
+    float compensation=ExposureCompensation();
+    if(ReflectionTraceFlags>0)
+    {
+        float ev=log2((luminance/0.18f)/ReflectionIntensity);
+        compensation*=ExposureCurveSample(ev*ReflectionMaxRoughness+ReflectionFadeLength);
+    }
+    float target=clamp(luminance,ExposureLuminance.x,ExposureLuminance.y)/0.18;
     float adapted=target;
     if(ExposureHistory!=0 && previous>0 && ExposureLuminance.x<ExposureLuminance.y)
         adapted=AdaptWhitePoint(compensation/previous,target);
     adapted=clamp(adapted,ExposureLuminance.x/0.18,ExposureLuminance.y/0.18);
-    SceneOutput[0]=asuint(compensation*rcp(max(float2(adapted,target),0.0001)));
+    uint2 scales=asuint(compensation*rcp(max(float2(adapted,target),0.0001)));
     SceneOutput[1]=asuint(float2(luminance,compensation));
+#endif
+    SceneOutput[0]=scales;
     // Local exposure is neutral when its bilateral pass is disabled.
     SceneOutput[2]=asuint(float2(1.0,0.0));
     SceneOutput[3]=0;
     uint count=1;
     if(ExposureHistory!=0)count=min(32u,SceneInput[4].y+1);
     SceneOutput[4]=uint2(asuint(previous),count);
-    SceneOutput[5]=asuint(compensation*rcp(max(float2(adapted,target),0.0001)));
+    SceneOutput[5]=scales;
     SceneOutput[6]=asuint(float2(luminance,ExposureDelta));
     SceneOutput[69]=asuint(UpdateSkyLutExposure(previous));
 }

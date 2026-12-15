@@ -851,6 +851,290 @@ pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String>
     Ok(output)
 }
 
+/// Require each texture access to match the mounted permutation before changing its binding.
+fn bind_histogram_access(
+    kernel: &mut String,
+    expression: &str,
+    access: &str,
+) -> Result<(), String> {
+    let spans = tokens(kernel).map_err(|e| format!("Index histogram accesses: {e}"))?;
+    let pattern = tokens(expression).map_err(|e| format!("Index histogram operand: {e}"))?;
+    if pattern.is_empty() {
+        return Err("Empty histogram operand".into());
+    }
+    let mut found = spans.windows(pattern.len()).filter(|window| {
+        window
+            .iter()
+            .zip(&pattern)
+            .all(|(a, b)| kernel[a.clone()] == expression[b.clone()])
+    });
+    let Some(first) = found.next() else {
+        return Err(format!("Missing histogram reference to {expression}"));
+    };
+    if found.next().is_some() {
+        return Err(format!("Ambiguous histogram reference to {expression}"));
+    }
+    kernel.replace_range(first[0].start..first[first.len() - 1].end, access);
+    Ok(())
+}
+
+/// Adapt scatter, carry and gather operations to a contiguous pair of words per bucket.
+fn link_histogram_gather(
+    out: &mut Vec<u8>,
+    source: &str,
+    definitions: &FShaderDefinitions<'_>,
+) -> Result<(), String> {
+    let first = source
+        .lines()
+        .find(|line| line.trim() == "#define GatherType uint")
+        .ok_or("Missing 32-bit histogram gather permutation")?;
+    let (_, gather) = source
+        .rsplit_once(first)
+        .ok_or("Histogram gather source changed")?;
+    let gather_definitions = FShaderDefinitions::parse(gather.as_bytes())
+        .map_err(|e| format!("Index 32-bit gather: {e}"))?;
+    let carry = gather_definitions
+        .conditional("InterlockedAddToTexture", &["uint", "GatherType"])
+        .map_err(|e| format!("Link atomic carry: {e}"))?;
+    let mut atomics = std::str::from_utf8(carry)
+        .map_err(|e| format!("Decode atomic carry: {e}"))?
+        .to_owned();
+    for (word, lane) in ["x", "y"].into_iter().enumerate() {
+        let texture = format!("HistogramScatter32Output[uint2(index*2 + {word} , 0)]");
+        let packed = format!("SceneOutput[index].{lane}");
+        bind_histogram_access(&mut atomics, &texture, &packed)
+            .map_err(|e| format!("Bind histogram word {word}: {e}"))?;
+    }
+    out.extend_from_slice(b"\n#define GatherType uint\n");
+    out.extend_from_slice(atomics.as_bytes());
+    for name in [
+        "GatherWeightsFromLDSToTempTexture_Helper",
+        "GatherWeightsFromLDSToTempTexture",
+    ] {
+        out.push(b'\n');
+        out.extend_from_slice(
+            definitions
+                .conditional(name, &["uint"])
+                .map_err(|e| format!("Link histogram gather {name}: {e}"))?,
+        );
+    }
+    Ok(())
+}
+
+/// Link the mounted scanline kernel with the half-resolution scene buffer.
+fn link_atomic_histogram(out: &mut Vec<u8>, source: &str) -> Result<(), String> {
+    let mut kernel = compute_kernel(source, "MainAtomicCS")
+        .map_err(|e| format!("Find scanline histogram entry: {e}"))?;
+    for (expression, access) in [
+        (
+            "InputTexture.Load(int3(TexelPos, 0)).rgb",
+            "ReadPostProcessRGB(TexelPos.y*Input_ViewportSize.x+TexelPos.x)",
+        ),
+        ("View.OneOverPreExposure", "rcp(PostProcessPreExposure())"),
+        // The unmasked permutation binds the system white texture.
+        ("AdaptationWeightTexture(ScreenUV)", "1.0f"),
+    ] {
+        bind_histogram_access(&mut kernel, expression, access)
+            .map_err(|e| format!("Bind scanline histogram: {e}"))?;
+    }
+    out.extend_from_slice(
+        br#"
+#define Input_ViewportMin uint2(0,0)
+#define Input_ViewportSize ((PrimaryExtent+1u)/2u)
+#define Input_ViewportMax Input_ViewportSize
+#define Input_ViewportSizeInverse rcp(float2(Input_ViewportSize))
+#define UNROLL_N(count) [unroll(count)]
+#define USE_APPROX_ILLUMINANCE 0
+#define USE_PRECALCULATED_LUMINANCE 0
+#define USE_DEBUG_OUTPUT 0
+"#,
+    );
+    out.extend_from_slice(kernel.as_bytes());
+    out.push(b'\n');
+    Ok(())
+}
+
+/// Preserve the original float4 conversion order while addressing pairs of structured words.
+fn link_histogram_convert(out: &mut Vec<u8>, source: &str) -> Result<(), String> {
+    let mut kernel = compute_kernel(source, "HistogramConvertCS")
+        .map_err(|e| format!("Find histogram converter: {e}"))?;
+    for channel in 0..4 {
+        for (part, lane) in ["x", "y"].into_iter().enumerate() {
+            let operand = format!(
+                "HistogramScatter32Texture[uint2((index * 4 + {channel}) * 2 + {part}, 0)]"
+            );
+            let input = format!("ReflectionSceneColor[index*4+{channel}].{lane}");
+            bind_histogram_access(&mut kernel, &operand, &input)
+                .map_err(|e| format!("Bind histogram component {channel}.{lane}: {e}"))?;
+        }
+    }
+    for (expression, access) in [
+        ("void HistogramConvertCS(", "void ConvertExposureHistogram("),
+        ("EyeAdaptationBuffer[0]", "PreviousExposureRecord()"),
+        (
+            "HistogramOutput[uint2(index, 0)] = Val * NormalizeFactor;",
+            "WriteHistogramRecord(index,Val*NormalizeFactor);",
+        ),
+        (
+            "HistogramOutput[uint2(index, 1)] = OldExposureScale;",
+            "WriteHistogramRecord(16+index,OldExposureScale);",
+        ),
+    ] {
+        bind_histogram_access(&mut kernel, expression, access)
+            .map_err(|e| format!("Bind histogram output: {e}"))?;
+    }
+    out.extend_from_slice(kernel.as_bytes());
+    out.push(b'\n');
+    Ok(())
+}
+
+/// Resolve both atomic entry points against a single indexed shader source.
+fn link_histogram_kernels(
+    out: &mut Vec<u8>,
+    bytes: &[u8],
+    definitions: &FShaderDefinitions<'_>,
+) -> Result<(), String> {
+    let source =
+        std::str::from_utf8(bytes).map_err(|e| format!("Decode histogram kernels: {e}"))?;
+    link_histogram_gather(out, source, definitions)
+        .map_err(|e| format!("Link gather stage: {e}"))?;
+    link_atomic_histogram(out, source).map_err(|e| format!("Link atomic stage: {e}"))?;
+    link_histogram_convert(out, source).map_err(|e| format!("Link conversion stage: {e}"))
+}
+
+/// Select the histogram and adaptation definitions from the mounted post-process sources.
+pub fn eye_adaptation(
+    common: &[u8],
+    histogram: &[u8],
+    adaptation: &[u8],
+) -> Result<Vec<u8>, String> {
+    let shared = FShaderDefinitions::parse(common)
+        .map_err(|e| format!("Index histogram parameters: {e}"))?;
+    let scatter =
+        FShaderDefinitions::parse(histogram).map_err(|e| format!("Index atomic histogram: {e}"))?;
+    let eye = FShaderDefinitions::parse(adaptation)
+        .map_err(|e| format!("Index adaptation kernel: {e}"))?;
+    let mut out = br#"
+#define EyeAdaptation_LuminanceWeights XY01.xyz
+#define EyeAdaptation_LuminanceMin exp2(ExposureLogRange.x)
+#define EyeAdaptation_HistogramScale rcp(ExposureLogRange.y-ExposureLogRange.x)
+#define EyeAdaptation_HistogramBias (-ExposureLogRange.x*EyeAdaptation_HistogramScale)
+#define EyeAdaptation_BlackHistogramBucketInfluence XY01.w
+#define EyeAdaptation_ExposureLowPercent ExposurePercentiles.x
+#define EyeAdaptation_ExposureHighPercent ExposurePercentiles.y
+#define EyeAdaptation_MinAverageLuminance ExposureLuminance.x
+#define EyeAdaptation_MaxAverageLuminance ExposureLuminance.y
+#define EyeAdaptation_ExposureSpeedUp AdaptationSpeed.x
+#define EyeAdaptation_ExposureSpeedDown AdaptationSpeed.y
+#define EyeAdaptation_ExponentialUpM XY2.x
+#define EyeAdaptation_ExponentialDownM XY2.y
+#define EyeAdaptation_StartDistance asfloat(MeterScene)
+#define EyeAdaptation_ForceTarget float(DeferredPassMode!=0)
+#define HISTOGRAM_SIZE 64
+#define THREADGROUP_SIZE 64
+#define THREADGROUP_SIZEX 64
+#define HISTOGRAMS_PER_THREAD 1
+#define DO_64BIT_ATOMICS 0
+#define PerThreadGroupHistogramLDS32 HistogramCounts
+#define COMPILER_SUPPORTS_WAVE_VOTE 1
+#define PLATFORM_SUPPORTS_SM6_0_WAVE_OPERATIONS 1
+#define ToScalarMemory(v) WaveReadLaneFirst(v)
+#define WaveGetActiveLaneIndexLast() (WaveActiveCountBits(true)-1u)
+#define EyeAdaptation_LuminanceMax ReflectionIntensity
+#define EyeAdaptation_EV100ToExposureCompensationCurveLUTScaleBias float2(ReflectionMaxRoughness,ReflectionFadeLength)
+#define EyeAdaptation_ExposureCompensationSettings ExposureCompensation()
+#define EyeAdaptation_ExposureCompensationCurve 1.0f
+#define EyeAdaptation_DeltaWorldTime ExposureDelta
+#define BRANCH [branch]
+#define UNROLL [unroll]
+groupshared float SharedScratchMemory[THREADGROUP_SIZE];
+groupshared float SharedScratchMemory2[THREADGROUP_SIZE];
+"#.to_vec();
+    shared
+        .append(
+            &mut out,
+            &[
+                ("CalculateEyeAdaptationLuminance", &["float3"]),
+                ("ComputeHistogramPositionFromLogLuminance", &["float"]),
+                ("ComputeHistogramPositionFromLuminance", &["float"]),
+                ("ComputeLogLuminanceFromHistogramPosition", &["float"]),
+                ("ExponentialAdaption", &["float"; 5]),
+                ("LinearAdaption", &["float"; 4]),
+                ("ComputeEyeAdaptation", &["float"; 3]),
+            ],
+        )
+        .map_err(|e| format!("Link luminance and adaptation functions: {e}"))?;
+    scatter
+        .append(
+            &mut out,
+            &[
+                ("PackFloatToUINT32", &["float"]),
+                ("Unpack2UINT32ToFloat", &["uint"; 2]),
+                (
+                    "CalculateBucketsAndWeights",
+                    &["float", "float", "float", "uint", "uint"],
+                ),
+            ],
+        )
+        .map_err(|e| format!("Link atomic bucket codec: {e}"))?;
+    for (name, args) in [
+        ("ClearLDS", &["uint"][..]),
+        (
+            "ScatterWeightsToLDS",
+            &["uint", "uint", "float", "float", "float", "uint"][..],
+        ),
+    ] {
+        out.push(b'\n');
+        out.extend_from_slice(
+            scatter
+                .conditional(name, args)
+                .map_err(|e| format!("Link histogram operation {name}: {e}"))?,
+        );
+    }
+    link_histogram_kernels(&mut out, histogram, &scatter)
+        .map_err(|e| format!("Bind mounted histogram: {e}"))?;
+    out.push(b'\n');
+    out.extend_from_slice(
+        eye.conditional("ComputeGroupSum", &["uint", "float2"])
+            .map_err(|e| format!("Link exposure wave sum: {e}"))?,
+    );
+    eye.append(
+        &mut out,
+        &[
+            ("ComputeHistogramInclusivePrefixSum", &["uint", "float"]),
+            (
+                "ComputeAverageLuminanceWithoutOutlier",
+                &["uint", "float", "float", "float"],
+            ),
+            ("ComputeEyeAdaptationExposure", &["uint", "float"]),
+        ],
+    )
+    .map_err(|e| format!("Link exposure reduction: {e}"))?;
+    out.extend_from_slice(b"\n");
+    let state = eye
+        .definition("EyeAdaptationCommon", Some(&["float", "float"]))
+        .map_err(|e| format!("Find exposure scale function: {e}"))?;
+    let state = std::str::from_utf8(state).map_err(|e| format!("Decode exposure function: {e}"))?;
+    let sample = "Texture2DSampleLevel(EyeAdaptation_ExposureCompensationCurveLUT, EyeAdaptation_ExposureCompensationCurveSampler, float2(LUT_U, 0.5f), 0).x";
+    if !state.contains(sample) {
+        return Err("Exposure compensation lookup changed".into());
+    }
+    let body = state.replacen(sample, "ExposureCurveSample(LUT_U)", 1);
+    out.extend_from_slice(body.as_bytes());
+    out.push(b'\n');
+    for line in std::str::from_utf8(&out)
+        .map_err(|e| format!("Read exposure bindings: {e}"))?
+        .lines()
+        .filter_map(|line| line.strip_prefix("#define "))
+        .filter_map(|definition| definition.split([' ', '(']).next())
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+    {
+        out.extend_from_slice(format!("#undef {line}\n").as_bytes());
+    }
+    Ok(out)
+}
+
 /// Link the mounted two-word feedback kernels against a shared structured UAV.
 pub fn lumen_feedback_compaction(hash: &[u8], compaction: &[u8]) -> Result<Vec<u8>, String> {
     let functions = FShaderDefinitions::parse(hash)

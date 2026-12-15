@@ -17,6 +17,7 @@ members = [
     "Engine/Source/Programs/UnrealBuildTool/Modes",
     "Tests",
     "Engine/Source/Runtime/Core",
+    "Engine/Source/Runtime/Curves",
     "Engine/Source/Runtime/MovieScene",
     "Engine/Source/Runtime/Landscape",
     "Engine/Source/Runtime/Launch",

@@ -76,6 +76,14 @@ pub(super) fn parameters(
         ]
     });
     Some(FRHIEyeAdaptationParameters {
+        compensation_settings: settings.auto_exposure_bias.exp2(),
+        compensation_curve: settings.auto_exposure_bias_curve.map(|curve| {
+            rhi::FRHIExposureCompensationCurve {
+                samples: curve.samples,
+                scale_bias: curve.scale_bias(),
+                luminance_max,
+            }
+        }),
         bloom: rhi::FRHIBloomParameters {
             kernels,
             stages,

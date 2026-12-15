@@ -199,6 +199,7 @@ struct FSceneShaderLibrary {
     surface_sampling: Vec<u8>,
     hzb_tracing: Vec<u8>,
     feedback_compaction: Vec<u8>,
+    eye_adaptation: Vec<u8>,
     radiance_cache: Vec<u8>,
     sky_atmosphere: Vec<u8>,
     reflection_environment: Vec<u8>,
@@ -516,6 +517,15 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Read radiance cache update pass: {e}"))?,
     )
     .map_err(|e| format!("Build mounted probe library: {e}"))?;
+    let eye_adaptation = shader_compiler_common::minifier::eye_adaptation(
+        &read("/Engine/Private/PostProcessHistogramCommon.ush")
+            .map_err(|e| format!("Read luminance functions: {e}"))?,
+        &read("/Engine/Private/Histogram.usf")
+            .map_err(|e| format!("Read histogram scatter: {e}"))?,
+        &read("/Engine/Private/PostProcessEyeAdaptation.usf")
+            .map_err(|e| format!("Read exposure reduction: {e}"))?,
+    )
+    .map_err(|e| format!("Build exposure library: {e}"))?;
     let feedback_compaction = shader_compiler_common::minifier::lumen_feedback_compaction(
         &read("/Engine/Private/Hash.ush").map_err(|e| format!("Read feedback hash: {e}"))?,
         &read("/Engine/Private/GPUFeedbackCompaction.usf")
@@ -530,6 +540,7 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
     Ok(FSceneShaderLibrary {
         hzb_tracing,
         feedback_compaction,
+        eye_adaptation,
         radiance_cache,
         reflection_environment,
         radiosity,
@@ -704,6 +715,7 @@ fn compile_stage(
         key.append(&bytes.surface_sampling);
         key.append(&bytes.hzb_tracing);
         key.append(&bytes.feedback_compaction);
+        key.append(&bytes.eye_adaptation);
         key.append(&bytes.radiance_cache);
         key.append(&bytes.sky_atmosphere);
         key.append(&bytes.reflection_environment);
@@ -797,6 +809,10 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/GPUFeedbackCompaction.ush".into(),
             library.feedback_compaction.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/PostProcessEyeAdaptation.ush".into(),
+            library.eye_adaptation.clone(),
         ));
         generated.push((
             "/Engine/Generated/LumenRadianceCache.ush".into(),

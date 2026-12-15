@@ -916,6 +916,7 @@ impl FSceneRenderer {
                     blue_noise: None,
                     screen_probes: false,
                     probe_history: None,
+                    prev_transforms_reset: true,
                     probe_resolution: Default::default(),
                     radiance_cache: Default::default(),
                     radiance_probe_budget: 0,
@@ -1111,9 +1112,18 @@ impl FSceneRenderer {
                             && l.indirect_lighting_intensity > 0.
                     })
                 }));
+        let prev_transforms_reset = self.states[0].prev_transforms_reset(view, real_time);
         let history = &mut self.states[0].probes;
-        let probe_history = history.update(view, base_pass.as_ref().filter(|_| deferred && probes));
-        let eye_adaptation = eye_adaptation::parameters(view, deferred, self.quality);
+        if prev_transforms_reset && !view.state_prev_view_info_is_read_only {
+            history.invalidate();
+        }
+        let probe_history = history
+            .update(view, base_pass.as_ref().filter(|_| deferred && probes))
+            .filter(|_| !prev_transforms_reset);
+        let mut eye_adaptation = eye_adaptation::parameters(view, deferred, self.quality);
+        if let Some(settings) = &mut eye_adaptation {
+            settings.force_target |= prev_transforms_reset;
+        }
         let fog = eye_adaptation.and(base_pass.as_ref()).and_then(|pass| {
             let [w, h] = display_view.primary_extent();
             volumetric_fog::parameters(world, view, [w, h], pass.transform[3][2])
@@ -1135,6 +1145,7 @@ impl FSceneRenderer {
                     .then(system_textures::FSystemTextures::preintegrated_gf),
                 screen_probes: probes,
                 probe_history,
+                prev_transforms_reset,
                 probe_resolution: lumen_screen_probe_gather::resolution(
                     view,
                     self.quality,
@@ -1215,6 +1226,7 @@ impl FSceneRenderer {
                 format!("Scene pass failed: {e}")
             })?;
         timings.submission = submit.elapsed();
+        self.states[0].commit_view(view, real_time);
         Ok(result)
     }
 }

@@ -11,6 +11,11 @@ pub struct FMaterialPreview {
 
 #[derive(Clone)]
 pub struct FSceneView {
+    pub camera_cut: bool,
+    pub force_camera_visibility_reset: bool,
+    pub state_prev_view_info_is_read_only: bool,
+    pub origin_offset_this_frame: [f64; 3],
+    pub camera_cut_translation_threshold: f32,
     pub editor: bool,
     pub sprite_visibility: Option<[bool; crate::billboard::FSpriteCategory::ALL.len()]>,
     pub show_cameras: bool,
@@ -266,6 +271,11 @@ impl FSceneView {
         ];
         Self {
             editor: false,
+            camera_cut: false,
+            force_camera_visibility_reset: false,
+            state_prev_view_info_is_read_only: false,
+            origin_offset_this_frame: [0.; 3],
+            camera_cut_translation_threshold: 10000.,
             sprite_visibility: None,
             show_cameras: false,
             near_clip_plane: Self::DEFAULT_NEAR_CLIP_PLANE,

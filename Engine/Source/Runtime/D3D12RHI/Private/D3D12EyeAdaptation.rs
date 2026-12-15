@@ -31,6 +31,24 @@ impl FExposureBuffers {
     const HISTORY_BYTES: usize = 40 + 32 * 16;
     const SKY_STATE_BYTES: usize = 8;
     const ALLOCATION_BYTES: usize = Self::HISTORY_BYTES + Self::SKY_STATE_BYTES;
+    /// Size both scene surfaces separately from the persistent histogram and exposure pair.
+    fn allocate_scene(
+        rhi: &FD3D12DynamicRHI,
+        capacity: [usize; 2],
+    ) -> Result<(ID3D12Resource, ID3D12Resource), String> {
+        let allocate = |bytes| {
+            rhi.allocate_buffer(
+                bytes,
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
+        };
+        Ok((
+            allocate(capacity[0]).map_err(|e| format!("Metering source: {e}"))?,
+            allocate(capacity[1]).map_err(|e| format!("Half scene allocation: {e}"))?,
+        ))
+    }
+
     /// Reserve distinct UAVs so exposure can consume the previous frame without a host readback.
     fn new(rhi: &FD3D12DynamicRHI, capacity: [usize; 2]) -> Result<Self, String> {
         let allocate = |bytes| {
@@ -40,9 +58,11 @@ impl FExposureBuffers {
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             )
         };
+        let (scene, half_res) = Self::allocate_scene(rhi, capacity)
+            .map_err(|e| format!("Allocate metering targets: {e}"))?;
         Ok(Self {
-            scene: allocate(capacity[0]).map_err(|e| format!("Metering source: {e}"))?,
-            half_res: allocate(capacity[1]).map_err(|e| format!("Half scene allocation: {e}"))?,
+            scene,
+            half_res,
             histogram: allocate(64 * 8).map_err(|e| format!("Histogram scatter storage: {e}"))?,
             converted: allocate(16 * 2 * 16)
                 .map_err(|e| format!("Histogram reduction storage: {e}"))?,
@@ -55,7 +75,52 @@ impl FExposureBuffers {
     }
 }
 
+/// Retain the sampled curve and its immutable upload for the lifetime of a view.
+struct FExposureCompensationCurve {
+    parameters: rhi::FRHIExposureCompensationCurve,
+    upload: ID3D12Resource,
+}
+
+impl FExposureCompensationCurve {
+    /// Construct a tightly packed R16F table with two samples per load.
+    fn new(
+        rhi: &FD3D12DynamicRHI,
+        parameters: rhi::FRHIExposureCompensationCurve,
+    ) -> Result<Self, String> {
+        if !parameters.luminance_max.is_finite()
+            || parameters.luminance_max <= 0.
+            || !parameters.scale_bias.iter().all(|x| x.is_finite())
+            || parameters.samples.iter().any(|&v| v >= 0x7c00)
+        {
+            return Err("Invalid exposure compensation table".into());
+        }
+        let bytes = parameters.samples.map(u16::to_le_bytes);
+        let data = bytes.as_flattened();
+        let upload = rhi
+            .buffer(data.len(), D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Allocate exposure curve: {e}"))?;
+        FD3D12DynamicRHI::upload_regions(&upload, &[(0, data)])
+            .map_err(|e| format!("Upload exposure curve: {e}"))?;
+        Ok(Self { parameters, upload })
+    }
+
+    /// Keep a resident allocation across frames until the sampled curve changes.
+    fn update(
+        rhi: &mut FD3D12DynamicRHI,
+        params: Option<rhi::FRHIExposureCompensationCurve>,
+    ) -> Result<(), String> {
+        if rhi.eye.curve.as_ref().map(|c| c.parameters) != params {
+            rhi.eye.curve = params
+                .map(|p| Self::new(rhi, p))
+                .transpose()
+                .map_err(|e| format!("Replace exposure curve: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct FEyeAdaptationPass {
+    curve: Option<FExposureCompensationCurve>,
     pub(super) bloom: bloom::FBloomPass,
     view_time: f32,
     downsample: ID3D12PipelineState,
@@ -93,6 +158,7 @@ impl FEyeAdaptationPass {
             adapt: pipeline(&shaders.eye_adaptation).map_err(|e| format!("Adaptation PSO: {e}"))?,
             tonemap: pipeline(&shaders.tonemap).map_err(|e| format!("Tonemap PSO: {e}"))?,
             settings: None,
+            curve: None,
             buffers: None,
             extent: [0; 2],
             last: None,
@@ -100,7 +166,7 @@ impl FEyeAdaptationPass {
         })
     }
 
-    /// Reuse larger allocations but reset the adaptation history on view changes.
+    /// Keep metering history independent of viewport size and transient scene storage.
     pub(super) fn configure(
         rhi: &mut FD3D12DynamicRHI,
         parameters: Option<FRHIEyeAdaptationParameters>,
@@ -114,16 +180,13 @@ impl FEyeAdaptationPass {
         if rhi.eye.last.is_some_and(|last| last > view_time) {
             rhi.eye.last = None;
         }
-        let previous = rhi.eye.settings;
-        let adaptive = |p: FRHIEyeAdaptationParameters| p.luminance[0] < p.luminance[1];
-        if rhi.eye.extent != extent
-            || previous.map(adaptive) != parameters.map(adaptive)
-            || parameters.is_none()
-        {
+        if parameters.is_none() {
             rhi.eye.last = None;
         }
         rhi.eye.pending = None;
         rhi.eye.extent = extent;
+        FExposureCompensationCurve::update(rhi, parameters.and_then(|p| p.compensation_curve))
+            .map_err(|e| format!("Resolve exposure LUT: {e}"))?;
         rhi.eye.settings = parameters;
         let Some(p) = parameters else { return Ok(()) };
         if [p.percentiles, p.luminance, p.log_range, p.speed, p.slopes]
@@ -145,16 +208,27 @@ impl FEyeAdaptationPass {
         bloom::FBloomPass::configure(rhi, p.bloom, extent)
             .map_err(|e| format!("Configure bloom: {e}"))?;
         let needed = storage(extent).map_err(|e| format!("Exposure extent: {e}"))?;
-        if rhi
-            .eye
-            .buffers
-            .as_ref()
-            .is_none_or(|b| needed.iter().zip(b.capacity).any(|(&n, c)| n > c))
-        {
+        if let Some(buffers) = rhi.eye.buffers.as_ref() {
+            let mut capacity = buffers.capacity;
+            for (size, request) in capacity.iter_mut().zip(needed) {
+                *size = (*size).max(request);
+            }
+            if capacity != buffers.capacity {
+                let (scene, half_res) = FExposureBuffers::allocate_scene(rhi, capacity)
+                    .map_err(|e| format!("Grow metering targets: {e}"))?;
+                let current = rhi
+                    .eye
+                    .buffers
+                    .as_mut()
+                    .ok_or("Missing persistent exposure storage")?;
+                current.scene = scene;
+                current.half_res = half_res;
+                current.capacity = capacity;
+            }
+        } else {
             rhi.eye.buffers = Some(
                 FExposureBuffers::new(rhi, needed).map_err(|e| format!("Exposure storage: {e}"))?,
             );
-            rhi.eye.last = None;
         }
         Ok(())
     }
@@ -205,6 +279,43 @@ impl FEyeAdaptationPass {
         unsafe {
             Ok(self.last.map(|_| previous.GetGPUVirtualAddress()))
         }
+    }
+
+    /// Reuse the frame input and reflection parameters after their last scene trace.
+    fn bind_curve(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        previous: &ID3D12Resource,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let mut constants = [0u32, 0, 1_f32.to_bits(), 0];
+        let names = [
+            "Histogram",
+            "PreviousEyeAdaptationBuffer",
+            "ExposureCompensationCurveLUT",
+        ];
+        let (resource, inputs) = if let Some(curve) = &self.curve {
+            let p = curve.parameters;
+            constants = [
+                p.scale_bias[0].to_bits(),
+                p.scale_bias[1].to_bits(),
+                p.luminance_max.to_bits(),
+                p.samples.len() as u32,
+            ];
+            dump.exposure_curve(&curve.upload, constants[3])
+                .map_err(|e| format!("Record exposure compensation input: {e}"))?;
+            (&curve.upload, &names[..])
+        } else {
+            (previous, &names[..2])
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The root SRV and four constants are live for the adaptation dispatch only.
+        unsafe {
+            list.SetComputeRootShaderResourceView(1, resource.GetGPUVirtualAddress());
+            list.SetComputeRoot32BitConstants(9, 4, constants.as_ptr().cast(), 0);
+        }
+        dump.begin("PostProcessing/EyeAdaptation", inputs);
+        Ok(())
     }
 
     /// Expose the live HDR allocation while its producer still owns it.
@@ -376,7 +487,7 @@ impl FEyeAdaptationPass {
                     "PreviousEyeAdaptationBuffer",
                 ],
             );
-            list.Dispatch(hh, hw.div_ceil(4096), 1);
+            list.Dispatch(hh, 1, 1);
             dump.end();
             dump.buffer(
                 "Histogram.Scatter32",
@@ -402,10 +513,8 @@ impl FEyeAdaptationPass {
             list.SetPipelineState(&self.adapt);
             list.SetComputeRootShaderResourceView(8, buffers.converted.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
-            dump.begin(
-                "PostProcessing/EyeAdaptation",
-                &["Histogram", "PreviousEyeAdaptationBuffer"],
-            );
+            self.bind_curve(list, previous, dump)
+                .map_err(|e| format!("Bind exposure LUT: {e}"))?;
             list.Dispatch(1, 1, 1);
             dump.end();
             dump.buffer("EyeAdaptationBuffer", next, "EyeHistory", [2, 1])

@@ -262,6 +262,28 @@ impl FDump {
             .map_err(|e| format!("Capture texture {name}: {e}"))
     }
 
+    /// Export the half-precision compensation samples as a single-row image.
+    pub(super) fn exposure_curve(
+        &mut self,
+        source: &ID3D12Resource,
+        count: u32,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        let bytes = count as usize * 2;
+        frame
+            .copy(
+                source,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                FResource::new("ExposureCompensationCurveLUT", "PF_R16F", [count, 1]),
+                bytes,
+                bytes,
+                FCopySource::Buffer(0),
+            )
+            .map_err(|e| format!("Capture exposure curve: {e}"))
+    }
+
     /// Copy an exact range from an immutable upload heap without changing its generic-read state.
     pub(super) fn upload_range(
         &mut self,
@@ -664,6 +686,10 @@ impl FDump {
                     slopes: p.slopes,
                     delta,
                     force_target: p.force_target,
+                    compensation_settings: p.compensation_settings,
+                    compensation_transform: p
+                        .compensation_curve
+                        .map(|c| (c.luminance_max, c.scale_bias)),
                 })
                 .map_err(|e| format!("Dump histogram constants: {e}"))?;
         }

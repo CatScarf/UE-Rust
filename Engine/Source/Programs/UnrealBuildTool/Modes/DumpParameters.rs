@@ -133,14 +133,30 @@ pub(super) fn eye_scalars(root: &Path, pass: &Value) -> Outcome<serde_json::Map<
                 .to_owned();
             base = offset(member).map_err(|e| format!("Nested {name}: {e}"))?;
         } else {
-            for m in members.filter(|m| m["BaseType"] == "UBMT_FLOAT32" && m["NumColumns"] == 1) {
+            for m in members.filter(|m| m["BaseType"] == "UBMT_FLOAT32") {
                 let name = m["Name"].as_str().ok_or("Unnamed exposure scalar")?;
                 let at = offset(m).map_err(|e| format!("Exposure parameter: {e}"))?;
-                let data = bytes
+                let count = m["NumColumns"]
+                    .as_u64()
+                    .filter(|n| (1..=4).contains(n))
+                    .ok_or_else(|| format!("Invalid exposure component count for {name}"))?
+                    as usize;
+                let raw = bytes
                     .get(at..)
-                    .and_then(|x| x.first_chunk::<4>())
-                    .ok_or_else(|| format!("Missing exposure scalar {name}"))?;
-                fields.insert(name.to_owned(), Value::from(f32::from_le_bytes(*data)));
+                    .and_then(|row| row.get(..4 * count))
+                    .ok_or_else(|| format!("Missing exposure value {name}"))?;
+                let values: Vec<_> = raw
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|word| Value::from(f32::from_le_bytes(*word)))
+                    .collect();
+                let entry = if count == 1 {
+                    values[0].clone()
+                } else {
+                    Value::Array(values)
+                };
+                fields.insert(name.to_owned(), entry);
             }
         }
     }

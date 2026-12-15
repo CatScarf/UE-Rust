@@ -105,6 +105,7 @@ impl UWorldPartition {
                     &bytes,
                     a,
                     result.transforms[i],
+                    assets,
                 )
                 .map_err(|e| format!("Post process volume {}: {e}", a.label))?;
                 result.post_process_volumes.push(volume);

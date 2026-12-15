@@ -128,3 +128,45 @@ impl FSectionVisibility {
         Ok(())
     }
 }
+
+impl crate::scene_view_state::FPreviousViewInfo {
+    /// Test roll, pitch and yaw independently before checking the squared camera displacement.
+    pub fn is_large_camera_movement(
+        &self,
+        view: &ue_engine::FSceneView,
+        rotation_degrees: f32,
+        translation_cm: f32,
+    ) -> bool {
+        let limit = rotation_degrees.to_radians().cos();
+        for (current, previous) in view.view_axes().into_iter().zip(self.axes) {
+            let cosine =
+                current[0] * previous[0] + current[1] * previous[1] + current[2] * previous[2];
+            if (cosine as f32) < limit {
+                return true;
+            }
+        }
+        let [x, y, z] = std::array::from_fn(|i| f64::from(view.origin[i]) - self.origin[i]);
+        x * x + y * y + z * z > f64::from(translation_cm * translation_cm)
+    }
+
+    /// Resolve the shared transform reset predicate before exposure and temporal reconstruction.
+    pub fn reset_camera(mut self, view: &ue_engine::FSceneView, real_time: f32) -> bool {
+        if view.origin_offset_this_frame != [0.; 3] {
+            self.apply_world_offset(view.origin_offset_this_frame);
+        }
+        let delta = real_time - self.last_render_time;
+        delta < -0.0001
+            || self.last_render_time < 0.0001
+            || view.camera_cut
+            || self.is_large_camera_movement(view, 75., view.camera_cut_translation_threshold)
+            || view.force_camera_visibility_reset
+    }
+}
+
+impl crate::scene_view_state::FSceneViewState {
+    /// Keep previous transforms available until a replacement frame has reached the renderer.
+    pub fn prev_transforms_reset(&self, view: &ue_engine::FSceneView, real_time: f32) -> bool {
+        self.prev_frame_view_info
+            .is_none_or(|state| state.reset_camera(view, real_time))
+    }
+}

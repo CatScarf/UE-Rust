@@ -180,7 +180,8 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         self.probe_resolution = frame.probe_resolution;
         let near_clip = frame.base_pass.map(|pass| pass.transform[3][2]);
         let previous = self.previous.take().filter(|state| {
-            state.near_clip == near_clip
+            !frame.prev_transforms_reset
+                && state.near_clip == near_clip
                 && (!frame.screen_probes
                     || (state.probe_resolution == frame.probe_resolution
                         && state.probe_primitives == frame.layout.primitive_labels.len()

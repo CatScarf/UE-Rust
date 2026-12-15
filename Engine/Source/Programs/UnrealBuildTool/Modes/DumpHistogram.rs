@@ -8,19 +8,22 @@ struct Metering {
     weights: [f32; 3],
     black_influence: f32,
     minimum: f64,
+    scale: f32,
+    bias: f32,
+    floor: f32,
 }
 
 impl Metering {
-    /// Read the candidate's constants once to isolate input changes from settings differences.
+    /// Read independent settings for each scene histogram.
     fn load(frame: &Frame) -> Outcome<Option<Self>> {
-        let path = frame.folder.join("Base/Metering.json");
-        let data = match fs::read(&path) {
-            Ok(data) => data,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("Read {}: {e}", path.display())),
+        let Some(settings) =
+            controls(frame).map_err(|e| format!("Read histogram controls: {e}"))?
+        else {
+            return Ok(None);
         };
-        let settings: Value =
-            serde_json::from_slice(&data).map_err(|e| format!("Parse {}: {e}", path.display()))?;
+        if settings["LogRange"].is_null() || settings["Percentiles"].is_null() {
+            return Ok(None);
+        }
         let pair = |key: &str| {
             serde_json::from_value::<[f64; 2]>(settings[key].clone())
                 .map_err(|e| format!("Invalid metering parameter {key}: {e}"))
@@ -48,7 +51,28 @@ impl Metering {
         {
             return Err("Invalid exposure metering weights".into());
         }
+        let scale = settings["HistogramScale"]
+            .as_f64()
+            .map(|v| v as f32)
+            .unwrap_or_else(|| (range[1] as f32 - range[0] as f32).recip());
+        let bias = settings["HistogramBias"]
+            .as_f64()
+            .map_or(-range[0] as f32 * scale, |v| v as f32);
+        let floor = settings["LuminanceMin"]
+            .as_f64()
+            .map_or_else(|| (range[0] as f32).exp2(), |v| v as f32);
+        if !scale.is_finite()
+            || scale <= 0.
+            || !bias.is_finite()
+            || !floor.is_finite()
+            || floor <= 0.
+        {
+            return Err("Invalid histogram mapping".into());
+        }
         Ok(Some(Self {
+            scale,
+            bias,
+            floor,
             range,
             percentiles,
             weights,
@@ -69,10 +93,7 @@ impl Metering {
             return Ok(None);
         };
         let [w, h] = color.active;
-        let [low, high] = self.range.map(|v| v as f32);
-        let scale = (high - low).recip();
-        let bias = -low * scale;
-        let floor = low.exp2();
+        let (scale, bias, floor) = (self.scale, self.bias, self.floor);
         let inverse = exposure.recip();
         let [wr, wg, wb] = self.weights;
         let mut votes = [0_u64; 64];
@@ -93,11 +114,9 @@ impl Metering {
                 votes[(i + 1).min(63)] += (p.fract() * PRECISION) as u64;
             }
         }
-        let normalization = 0.5 / (w as f32 * h as f32);
+        let normalization = (w as f32).recip() * (h as f32).recip();
         Ok(Some(votes.map(|v| {
-            let upper = (v >> 32) as f32 * 8192.;
-            let lower = v as u32 as f32 / PRECISION;
-            f64::from((upper + lower) * normalization)
+            f64::from(unpack_scatter(v) * 0.5 * normalization)
         })))
     }
 
@@ -106,18 +125,16 @@ impl Metering {
         if (self.percentiles[1] - self.percentiles[0]).abs() < 0.0001 {
             return Some(1.);
         }
-        let sum = weights.iter().sum::<f64>();
-        let [low, high] = self.percentiles.map(|v| v * sum);
-        let mut cursor = 0.;
-        let mut weighted = 0.;
-        let mut mass = 0.;
-        for (i, &w) in weights.iter().enumerate() {
-            let next = cursor + w;
-            let retained = (next.min(high) - cursor.max(low)).max(0.);
-            let log = self.range[0] + (self.range[1] - self.range[0]) * i as f64 / 63.;
-            weighted += retained * log;
-            mass += retained;
-            cursor = next;
+        let prefix = inclusive_histogram(weights);
+        let [low, high] = self.percentiles.map(|p| p as f32 * prefix[63]);
+        let mut mass = 0_f64;
+        let mut weighted = 0_f64;
+        for (lane, (&end, &weight)) in prefix.iter().zip(weights).enumerate() {
+            let left = (end - low).clamp(0., weight as f32);
+            let portion = (high - end + left).clamp(0., left);
+            let log = (lane as f32 / 63. - self.bias) / self.scale;
+            weighted += f64::from(log * portion);
+            mass += f64::from(portion);
         }
         if !mass.is_finite() {
             return None;
@@ -183,15 +200,128 @@ fn history(frame: &Frame, name: &str) -> Outcome<Option<Vec<u8>>> {
         .map_err(|e| format!("Load {}: {e}", path.display()))
 }
 
-/// Recover world time from the shader parameters, independent of the frame marker's CPU time.
-fn controls(frame: &Frame) -> Outcome<Option<Value>> {
-    let file = frame.folder.join("Base/Metering.json");
-    if file.is_file() {
-        let bytes = fs::read(&file).map_err(|e| format!("Load metering: {e}"))?;
-        let settings: Value =
-            serde_json::from_slice(&bytes).map_err(|e| format!("Decode metering: {e}"))?;
-        return Ok(settings["DeltaWorldTime"].as_f64().map(|_| settings));
+/// Convert an atomic counter pair in the same order as the histogram converter.
+fn unpack_scatter(counter: u64) -> f32 {
+    let low = counter as u32 as f32 * (1. / 524288.);
+    let high = (counter >> 32) as f32 * 8192.;
+    high + low
+}
+
+/// Check the conversion pass independently from both half-resolution scene colors and adaptation.
+fn inspect_scatter(frame: &Frame, bins: &[f64; 64]) -> Outcome<Value> {
+    let Some(bytes) = history(frame, "Histogram.Scatter32")
+        .map_err(|e| format!("Load histogram carry words: {e}"))?
+    else {
+        return Ok(Value::Null);
+    };
+    let Some(scene) = frame
+        .surface("PostProcessing.SceneColor.HalfRes")
+        .map_err(|e| format!("Read histogram extent: {e}"))?
+    else {
+        return Ok(Value::Null);
+    };
+    let [width, height] = scene.active;
+    if width == 0 || height == 0 || bytes.len() != 64 * 8 {
+        return Err(format!(
+            "Invalid atomic inputs {width}x{height}, {} bytes",
+            bytes.len()
+        ));
     }
+    let scale = (width as f32).recip() * (height as f32).recip();
+    let mut max_gap = 0_f64;
+    let mut sum_gap = 0_f64;
+    let mut peak_bin = 0;
+    let mut carries = 0;
+    let mut exact = 0;
+    for (i, (raw, expected)) in bytes.as_chunks::<8>().0.iter().zip(bins).enumerate() {
+        let counter = u64::from_le_bytes(*raw);
+        carries += counter >> 32;
+        let actual = unpack_scatter(counter) * 0.5 * scale;
+        let delta = (f64::from(actual) - expected).abs();
+        if delta == 0. {
+            exact += 1;
+        }
+        if delta > max_gap {
+            peak_bin = i;
+            max_gap = delta;
+        }
+        sum_gap += delta;
+    }
+    Ok(
+        json!({"CarryCount":carries,"ExactBins":exact,"PeakBin":peak_bin,"Maximum":max_gap,"MAE":sum_gap/64.}),
+    )
+}
+
+/// Reproduce the six inclusive scan stages using f32 addition at each dependency.
+fn inclusive_histogram(weights: &[f64; 64]) -> [f32; 64] {
+    let mut prefix = weights.map(|v| v as f32);
+    for stage in 0..6 {
+        let width = 1usize << stage;
+        for lane in 0..32 {
+            let base = (lane / width) * width * 2;
+            let left = base + width - 1;
+            let right = base + width + lane % width;
+            prefix[right] += prefix[left];
+        }
+    }
+    prefix
+}
+
+/// Sample a captured R16F correction curve at the metered EV100 for this frame.
+fn inspect_curve(
+    frame: &Frame,
+    params: &Value,
+    state: &super::dump_gpu::FEyeAdaptationBuffer,
+) -> Outcome<Value> {
+    let Some(settings) = params["ExposureCompensationSettings"].as_f64() else {
+        return Ok(Value::Null);
+    };
+    let Some(multiplier) = params["ExposureCompensationCurve"].as_f64() else {
+        return Ok(Value::Null);
+    };
+    let mut correction = 1_f32;
+    let mut location = None;
+    if let Some(table) = frame
+        .surface("ExposureCompensationCurveLUT")
+        .map_err(|e| format!("Read compensation LUT: {e}"))?
+    {
+        let [width, height] = table.active;
+        if width == 0 || height != 1 {
+            return Err(format!("Unexpected compensation LUT {width}x{height}"));
+        }
+        let [scale, bias] = serde_json::from_value::<[f32; 2]>(
+            params["EV100ToExposureCompensationCurveLUTScaleBias"].clone(),
+        )
+        .map_err(|e| format!("Read EV100 transform: {e}"))?;
+        let limit = params["LuminanceMax"]
+            .as_f64()
+            .ok_or("Missing compensation white point")? as f32;
+        if limit <= 0. {
+            return Err(format!("Invalid compensation white point {limit}"));
+        }
+        let ev = ((state.luminance / 0.18) / limit).log2();
+        let address = ((ev * scale + bias) * width as f32 - 0.5).clamp(0., (width - 1) as f32);
+        let x = address as usize;
+        let read = |index| {
+            table
+                .sample(index, 0, table.active)
+                .map(|c| c[0])
+                .map_err(|e| format!("Sample exposure curve {index}: {e}"))
+        };
+        let a = read(x)?;
+        let b = read((x + 1).min(width - 1))?;
+        correction = a + (b - a) * address.fract();
+        location = Some(address);
+    }
+    let combined = settings as f32 * multiplier as f32 * correction;
+    Ok(
+        json!({"SamplePosition":location,"CurveMultiplier":correction,"Predicted":combined,
+        "AbsoluteError":(combined-state.compensation).abs()}),
+    )
+}
+
+/// Normalize the mounted shader parameter names without borrowing values from the other frame.
+fn native_metering(frame: &Frame) -> Outcome<Option<Value>> {
     let Some(pass) = frame.passes.iter().find(|p| {
         p["EventName"]
             .as_str()
@@ -202,18 +332,49 @@ fn controls(frame: &Frame) -> Outcome<Option<Value>> {
     if !frame.folder.join("StructuresMetadata").is_dir() {
         return Ok(None);
     }
-    let f = super::parameters::eye_scalars(&frame.folder, pass)
-        .map_err(|e| format!("Native exposure parameters: {e}"))?;
-    if f.is_empty() {
+    let fields = super::parameters::eye_scalars(&frame.folder, pass)
+        .map_err(|e| format!("Read native adaptation constants: {e}"))?;
+    if fields.is_empty() {
         return Ok(None);
     }
-    let field = |k: &str| f.get(k).cloned().unwrap_or(Value::Null);
-    Ok(Some(json!({
-        "DeltaWorldTime":field("DeltaWorldTime"),"Luminance":[field("MinAverageLuminance"),field("MaxAverageLuminance")],
+    let field = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
+    let mut data = json!({
+        "DeltaWorldTime":field("DeltaWorldTime"),
+        "Luminance":[field("MinAverageLuminance"),field("MaxAverageLuminance")],
+        "Percentiles":[field("ExposureLowPercent"),field("ExposureHighPercent")],
         "AdaptationSpeed":[field("ExposureSpeedUp"),field("ExposureSpeedDown")],
         "Slopes":[field("ExponentialUpM"),field("ExponentialDownM")],
-        "StartDistance":field("StartDistance"),"ForceTarget":field("ForceTarget")
-    })))
+        "StartDistance":field("StartDistance"),"ForceTarget":field("ForceTarget"),
+        "BlackHistogramBucketInfluence":field("BlackHistogramBucketInfluence"),
+        "LuminanceWeights":field("LuminanceWeights"),
+        "LuminanceMin":field("LuminanceMin"),"LuminanceMax":field("LuminanceMax"),
+        "ExposureCompensationSettings":field("ExposureCompensationSettings"),
+        "ExposureCompensationCurve":field("ExposureCompensationCurve"),
+        "EV100ToExposureCompensationCurveLUTScaleBias":field("EV100ToExposureCompensationCurveLUTScaleBias"),
+        "HistogramScale":field("HistogramScale"),"HistogramBias":field("HistogramBias")
+    });
+    if let (Some(scale), Some(bias)) = (
+        data["HistogramScale"].as_f64(),
+        data["HistogramBias"].as_f64(),
+    ) {
+        if scale <= 0. {
+            return Err(format!("Invalid histogram scale {scale}"));
+        }
+        data["LogRange"] = json!([-bias / scale, (1. - bias) / scale]);
+    }
+    Ok(Some(data))
+}
+
+/// Recover world time from the shader parameters, independent of the frame marker's CPU time.
+fn controls(frame: &Frame) -> Outcome<Option<Value>> {
+    let file = frame.folder.join("Base/Metering.json");
+    if file.is_file() {
+        let bytes = fs::read(&file).map_err(|e| format!("Load metering: {e}"))?;
+        let settings: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Decode metering: {e}"))?;
+        return Ok(settings["DeltaWorldTime"].as_f64().map(|_| settings));
+    }
+    native_metering(frame).map_err(|e| format!("Read RDG controls: {e}"))
 }
 
 /// Replay the exposure update separately from scene luminance and histogram construction.
@@ -244,12 +405,14 @@ fn replay_eye(frame: &Frame, label: &str) -> Outcome<Value> {
         predict_eye(&params, previous, dt, state.luminance, state.compensation)
             .map_err(|e| format!("Predict {label} exposure: {e}"))?;
     let residual = (predicted - state.exposure).abs();
+    let curve = inspect_curve(frame, &params, &state)
+        .map_err(|e| format!("Inspect {label} compensation: {e}"))?;
     eprintln!(
         "Eye replay {label} dt={dt:.7} previous={previous:.7} predicted={predicted:.7} actual={:.7} error={residual:.8}",
         state.exposure
     );
     Ok(
-        json!({"Controls":params,"Previous":previous,"AverageSceneLuminance":state.luminance,"Compensation":state.compensation,"Predicted":predicted,"Actual":state.exposure,"AbsoluteError":residual,"Target":state.target,"PredictedTarget":state.compensation/target.max(0.0001)}),
+        json!({"CurveReplay":curve,"Controls":params,"Previous":previous,"AverageSceneLuminance":state.luminance,"Compensation":state.compensation,"Predicted":predicted,"Actual":state.exposure,"AbsoluteError":residual,"Target":state.target,"PredictedTarget":state.compensation/target.max(0.0001)}),
     )
 }
 
@@ -390,6 +553,20 @@ pub(super) fn compare(
         data["WassersteinBins"] = json!(distance);
         eprintln!("Histogram max_CDF_gap={peak:.7} Wasserstein_bins={distance:.7}");
     }
+    data["ReferenceScatter"] = inspect_scatter(left, &reference)
+        .map_err(|e| format!("Check reference histogram conversion: {e}"))?;
+    data["CandidateScatter"] = inspect_scatter(right, &candidate)
+        .map_err(|e| format!("Check candidate histogram conversion: {e}"))?;
+    if let Some(settings) =
+        Metering::load(left).map_err(|e| format!("Read reference metering: {e}"))?
+    {
+        data["ReferenceLogRange"] = json!(settings.range);
+        data["ReferencePercentiles"] = json!(settings.percentiles);
+        data["ReferenceLuminanceWeights"] = json!(settings.weights);
+        data["ReferenceReplay"] = settings
+            .inspect("reference", left, &reference)
+            .map_err(|e| format!("Analyze native histogram: {e}"))?;
+    }
     if let Some(settings) =
         Metering::load(right).map_err(|e| format!("Read replay settings: {e}"))?
     {
@@ -397,9 +574,7 @@ pub(super) fn compare(
         data["CandidatePercentiles"] = json!(settings.percentiles);
         data["CandidateLuminanceWeights"] = json!(settings.weights);
         data["BlackHistogramBucketInfluence"] = json!(settings.black_influence);
-        data["ReferenceReplay"] = settings
-            .inspect("reference", left, &reference)
-            .map_err(|e| format!("Analyze native histogram: {e}"))?;
+
         data["CandidateReplay"] = settings
             .inspect("candidate", right, &candidate)
             .map_err(|e| format!("Analyze candidate histogram: {e}"))?;

@@ -136,7 +136,7 @@ impl ULevel {
             .map_err(|e| format!("Resolve level transforms: {e}"))?;
         for (i, root) in components.iter().enumerate() {
             persistent
-                .register(bytes, &package, &mut result, i, root)
+                .register(bytes, &package, &mut result, i, root, assets)
                 .map_err(|e| format!("Register {}: {e}", result.actors[i].label))?;
         }
         let owners: BTreeMap<_, _> = persistent
@@ -580,6 +580,7 @@ impl ULevel {
         world: &mut UWorldPartition,
         i: usize,
         component: &FLevelComponent<'_>,
+        assets: &[asset_registry::FAssetData],
     ) -> Result<(), String> {
         if component.index == 0 {
             return Ok(());
@@ -644,6 +645,7 @@ impl ULevel {
                         bytes,
                         actor,
                         world.transforms[i],
+                        assets,
                     )
                     .map_err(|e| format!("Volume: {e}"))?,
                 )

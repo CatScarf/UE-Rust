@@ -20,6 +20,7 @@ struct History {
 
 #[derive(Default)]
 pub struct FSceneViewState {
+    pub(crate) prev_frame_view_info: Option<FPreviousViewInfo>,
     pub(crate) surface_cache: Option<crate::lumen_mesh_cards::FLumenSceneFrameTemporaries>,
     pub ray_scene: crate::ray_tracing_scene::FRayTracingScene,
     pub(crate) probes: crate::lumen_screen_probe_gather::FScreenProbeGatherTemporalState,
@@ -66,5 +67,40 @@ impl FInstanceCullingHistory {
             masks: FRayTracingInstanceCulling::build(view, size, actors, lights),
         });
         (&state.masks, reuse)
+    }
+}
+
+/// Preserve the submitted camera independently of transient render target allocations.
+#[derive(Clone, Copy, Debug)]
+pub struct FPreviousViewInfo {
+    pub(crate) origin: [f64; 3],
+    pub(crate) axes: [[f64; 3]; 3],
+    pub(crate) last_render_time: f32,
+}
+
+impl FPreviousViewInfo {
+    /// Capture the view matrix columns before constructing jittered raster projections.
+    pub fn capture(view: &FSceneView, real_time: f32) -> Self {
+        Self {
+            origin: view.origin.map(f64::from),
+            axes: view.view_axes(),
+            last_render_time: real_time,
+        }
+    }
+
+    /// Compare cameras in a common world after a world-origin rebase.
+    pub(crate) fn apply_world_offset(&mut self, offset: [f64; 3]) {
+        for (coordinate, delta) in self.origin.iter_mut().zip(offset) {
+            *coordinate += delta;
+        }
+    }
+}
+
+impl FSceneViewState {
+    /// Publish a new previous view only when this camera owns persistent history.
+    pub(crate) fn commit_view(&mut self, view: &FSceneView, real_time: f32) {
+        if !view.state_prev_view_info_is_read_only {
+            self.prev_frame_view_info = Some(FPreviousViewInfo::capture(view, real_time));
+        }
     }
 }

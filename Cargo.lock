@@ -203,6 +203,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "curves"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "ue-core",
+]
+
+[[package]]
 name = "d3d12-rhi"
 version = "0.1.0"
 dependencies = [
@@ -967,6 +975,7 @@ dependencies = [
  "control-rig",
  "core-uobject",
  "core-uobject-macros",
+ "curves",
  "engine-core",
  "geometry-core",
  "image-wrapper",

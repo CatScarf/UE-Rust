@@ -91,6 +91,7 @@ pub fn scalability() {
 
 /// Verify a monotonic response, neutral middle gray and a one-stop exposure change.
 pub fn film() {
+    check_exposure_curve();
     assert_eq!(
         ue_engine::FPostProcessSettings::default().auto_exposure_bias,
         1.
@@ -156,6 +157,44 @@ pub fn film() {
     let bright = settings.film_curve(0.36);
     settings.auto_exposure_bias = 1.;
     assert!((settings.film_curve(0.18) - bright).abs() < 0.0001);
+}
+
+/// Exercise weighted asset sampling and the half-precision exposure curve texture.
+fn check_exposure_curve() {
+    use ue_engine::{curve_float::UCurveFloat, post_process_volume::FExposureCompensationCurve};
+    let raw = concat!(
+        "(EditorCurveData=(PreInfinityExtrap=RCCE_CycleWithOffset,PostInfinityExtrap=RCCE_Oscillate,",
+        "Keys=((Time=-10,Value=-1,InterpMode=RCIM_Cubic,TangentWeightMode=RCTWM_WeightedLeave,LeaveTangentWeight=8),",
+        "(Time=20,Value=1,TangentWeightMode=RCTWM_WeightedArrive,ArriveTangentWeight=8))))"
+    );
+    let Ok(Some(curve)) = UCurveFloat::from_config(raw) else {
+        panic!("Load weighted metering curve")
+    };
+    assert!((curve.eval(5.)).abs() < 1e-5);
+    assert!((curve.eval(-25.) + 2.).abs() < 1e-5);
+    assert!((curve.eval(35.)).abs() < 1e-5);
+    let Ok(table) = FExposureCompensationCurve::sample(&curve) else {
+        panic!("Bake EV table")
+    };
+    assert_eq!([table.samples[0], table.samples[63]], [0x3800, 0x4000]);
+    let [scale, bias] = table.scale_bias();
+    assert!((-10. * scale + bias - 0.5 / 64.).abs() < 1e-6);
+    assert!((20. * scale + bias - 63.5 / 64.).abs() < 1e-6);
+}
+
+/// Reject camera cuts while retaining a view translated by a matching world rebase.
+fn check_camera_cut(view: &ue_engine::FSceneView) {
+    use renderer::scene_view_state::FPreviousViewInfo;
+    let prior = FPreviousViewInfo::capture(view, 1.);
+    assert!(!prior.reset_camera(view, 1.));
+    assert!(prior.reset_camera(view, 0.5));
+    let mut next = view.clone();
+    next.origin[0] += 10001.;
+    assert!(prior.reset_camera(&next, 2.));
+    next.origin_offset_this_frame = [10001., 0., 0.];
+    assert!(!prior.reset_camera(&next, 2.));
+    next.right = next.right.map(|value| -value);
+    assert!(prior.reset_camera(&next, 2.));
 }
 
 /// Check the cosine kernel against uniform illumination and an axial beam.
@@ -323,6 +362,7 @@ pub fn primary_camera() -> Result<(), String> {
     view.near_clip_plane = FSceneView::configured_near_clip(Some(&config))
         .map_err(|e| format!("Resolve camera plane: {e}"))?;
     view.origin = [0.; 3];
+    check_camera_cut(&view);
     view.resolution_fraction = Some(0.75);
     assert!(view.project([0., 4., 0.]).is_none());
     assert!(view.project([0., 5., 0.]).is_some());

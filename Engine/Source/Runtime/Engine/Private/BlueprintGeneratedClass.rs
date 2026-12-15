@@ -199,7 +199,7 @@ impl FLevelScriptBindings {
         let mut linked = Self::default();
         linked
             .pointer
-            .gather(bytes, &map, partition, &mut roots)
+            .gather(content, bytes, &map, partition, &mut roots)
             .map_err(|e| format!("Pointer delegates: {e}"))?;
         let mut scripted_owners = std::collections::BTreeSet::new();
         for component in &map.exports {

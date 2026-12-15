@@ -613,6 +613,8 @@ pub struct FRHIView {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIEyeAdaptationParameters {
+    pub compensation_curve: Option<FRHIExposureCompensationCurve>,
+    pub compensation_settings: f32,
     pub bloom: FRHIBloomParameters,
     pub percentiles: [f32; 2],
     pub luminance: [f32; 2],
@@ -623,6 +625,12 @@ pub struct FRHIEyeAdaptationParameters {
     pub start_distance: f32,
     pub slopes: [f32; 2],
     pub force_target: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIExposureCompensationCurve {
+    pub samples: [u16; 64],
+    pub scale_bias: [f32; 2],
+    pub luminance_max: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -798,6 +806,7 @@ pub struct FRHIFrame<'a> {
     pub blue_noise: Option<&'static FBlueNoiseTexture>,
     pub preintegrated_gf: Option<&'static FPreintegratedGF>,
     pub probe_history: Option<FRHIProbeHistory>,
+    pub prev_transforms_reset: bool,
     pub radiance_probe_budget: u32,
     pub probe_filter: FRHIProbeFilter,
     pub probe_resolution: ERHIProbeResolution,

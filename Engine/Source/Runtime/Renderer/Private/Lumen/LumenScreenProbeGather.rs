@@ -124,7 +124,20 @@ impl FScreenProbeGatherTemporalState {
                     && frame.pixel_aspect == view.focal_y() / view.focal
                     && frame.matches(pass, view.primary_extent())
             })
-            .map(|frame| frame.projection);
+            .map(|frame| {
+                let mut projection = frame.projection;
+                for (coordinate, offset) in projection.rows[0][..3]
+                    .iter_mut()
+                    .zip(view.origin_offset_this_frame)
+                {
+                    *coordinate = (f64::from(*coordinate) + offset) as f32;
+                }
+                projection
+            });
+        if view.state_prev_view_info_is_read_only {
+            self.previous = previous;
+            return projection;
+        }
         let materials = previous.map(|frame| frame.materials).unwrap_or_default();
         self.previous = Some(FProbeFrame::capture(view, pass, materials));
         std::mem::swap(&mut self.lighting, &mut self.pending);

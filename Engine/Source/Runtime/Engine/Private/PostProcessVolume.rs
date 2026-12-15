@@ -63,6 +63,7 @@ impl APostProcessVolume {
         bytes: &[u8],
         desc: &FWorldPartitionActorDesc,
         transform: FTransform,
+        assets: &[asset_registry::FAssetData],
     ) -> Result<Self, String> {
         let package = FPackage::read(bytes).map_err(|e| format!("Read volume package: {e}"))?;
         let tags = crate::AActor::actor_fields(&package, bytes, desc.guid, "PostProcessVolume")
@@ -106,6 +107,10 @@ impl APostProcessVolume {
                 _ => {}
             }
         }
+        volume
+            .overrides
+            .resolve_volume_assets(&package, bytes, assets)
+            .map_err(|e| format!("Read post process curve: {e}"))?;
         Ok(volume)
     }
 
@@ -170,6 +175,131 @@ fn scalar(tag: &FPropertyTag<'_>) -> Result<f32, String> {
     Ok(value)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FExposureCompensationCurve {
+    pub samples: [u16; 64],
+}
+
+impl FExposureCompensationCurve {
+    pub const MIN_EV100: f32 = -10.;
+    pub const MAX_EV100: f32 = 20.;
+
+    /// Sample the exposure multiplier at uniform EV100 intervals in the native R16F format.
+    pub fn sample(curve: &crate::curve_float::UCurveFloat) -> Result<Self, String> {
+        let mut samples = [0u16; 64];
+        let step = (Self::MAX_EV100 - Self::MIN_EV100) / (samples.len() - 1) as f32;
+        for (i, out) in samples.iter_mut().enumerate() {
+            let ev = Self::MIN_EV100 + step * i as f32;
+            let factor = 2_f32.powf(curve.eval(ev));
+            if !factor.is_finite() || factor > 65504. {
+                return Err(format!(
+                    "Exposure multiplier {factor} exceeds half precision at EV100 {ev}"
+                ));
+            }
+            *out = ue_core::float16::FFloat16::encode(factor, false).0;
+        }
+        Ok(Self { samples })
+    }
+
+    /// Map both endpoints to texel centers before linearly sampling the baked curve.
+    pub fn scale_bias(&self) -> [f32; 2] {
+        let count = self.samples.len() as f32;
+        let scale = (count - 1.) / (count * (Self::MAX_EV100 - Self::MIN_EV100));
+        [scale, 0.5 / count - Self::MIN_EV100 * scale]
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum EExposureCurveOverride {
+    Clear,
+    Reference(i32),
+    Sampled(Box<FExposureCompensationCurve>),
+}
+
+impl EExposureCurveOverride {
+    /// Distinguish explicit null assets from disabled overrides.
+    fn read(field: Option<&FPropertyTag<'_>>) -> Result<Self, String> {
+        let Some(tag) = field else {
+            return Ok(Self::Clear);
+        };
+        let bytes = tag
+            .data
+            .try_into()
+            .map_err(|_| format!("Invalid {} reference width {}", tag.name, tag.data.len()))?;
+        Ok(match i32::from_le_bytes(bytes) {
+            0 => Self::Clear,
+            index => Self::Reference(index),
+        })
+    }
+
+    /// Resolve a curve import against the same mount as its owning camera or volume.
+    fn import(
+        package: &FPackage,
+        index: i32,
+        resolve: impl FnOnce(&str) -> Result<std::path::PathBuf, String>,
+    ) -> Result<crate::curve_float::UCurveFloat, String> {
+        let name = package
+            .object(index)
+            .map_err(|e| format!("Resolve curve object {index}: {e}"))?;
+        let path = package
+            .imported_package(index)
+            .map_err(|e| format!("Read curve package {name}: {e}"))?
+            .ok_or_else(|| format!("Missing curve package for {name}"))?;
+        let asset = resolve(path).map_err(|e| format!("Locate exposure curve {path}: {e}"))?;
+        let bytes =
+            std::fs::read(&asset).map_err(|e| format!("Read curve {}: {e}", asset.display()))?;
+        let source =
+            FPackage::read(&bytes).map_err(|e| format!("Decode curve package {path}: {e}"))?;
+        crate::curve_float::UCurveFloat::from_package(&source, &bytes, name)
+            .map_err(|e| format!("Load curve {path}.{name}: {e}"))
+    }
+}
+
+impl FPostProcessOverrides {
+    /// Finish curve imports while the package and its export payload are still available.
+    pub(crate) fn resolve_exposure_curve(
+        &mut self,
+        package: &FPackage,
+        bytes: &[u8],
+        resolve: impl FnOnce(&str) -> Result<std::path::PathBuf, String>,
+    ) -> Result<(), String> {
+        let Some(EExposureCurveOverride::Reference(index)) = self.auto_exposure_bias_curve else {
+            return Ok(());
+        };
+        let curve = if index > 0 {
+            let name = package
+                .object(index)
+                .map_err(|e| format!("Find embedded curve: {e}"))?;
+            crate::curve_float::UCurveFloat::from_package(package, bytes, name)
+                .map_err(|e| format!("Load embedded curve {name}: {e}"))?
+        } else {
+            EExposureCurveOverride::import(package, index, resolve)
+                .map_err(|e| format!("Import exposure curve: {e}"))?
+        };
+        let baked = FExposureCompensationCurve::sample(&curve)
+            .map_err(|e| format!("Sample exposure curve {index}: {e}"))?;
+        self.auto_exposure_bias_curve = Some(EExposureCurveOverride::Sampled(Box::new(baked)));
+        Ok(())
+    }
+
+    /// Prefer registered asset paths for mounted game, engine and plugin packages.
+    pub(crate) fn resolve_volume_assets(
+        &mut self,
+        package: &FPackage,
+        bytes: &[u8],
+        assets: &[asset_registry::FAssetData],
+    ) -> Result<(), String> {
+        self.resolve_exposure_curve(package, bytes, |path| {
+            assets
+                .iter()
+                .find(|asset| asset.package_name.eq_ignore_ascii_case(path))
+                .map(|asset| asset.path.clone())
+                .ok_or_else(|| format!("No registered curve package {path}"))
+        })
+        .map_err(|e| format!("Resolve volume exposure assets: {e}"))
+    }
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct FPostProcessOverrides {
     pub lumen_gi: Option<bool>,
@@ -193,6 +323,7 @@ pub struct FPostProcessOverrides {
     pub film_black_clip: Option<f32>,
     pub film_white_clip: Option<f32>,
     pub auto_exposure_bias: Option<f32>,
+    pub auto_exposure_bias_curve: Option<EExposureCurveOverride>,
     pub histogram_exposure: Option<bool>,
     pub auto_exposure_low_percent: Option<f32>,
     pub auto_exposure_high_percent: Option<f32>,
@@ -226,6 +357,13 @@ impl FPostProcessOverrides {
                 continue;
             }
             let value = fields.iter().find(|p| p.name == key);
+            if key == "AutoExposureBiasCurve" {
+                values.auto_exposure_bias_curve = Some(
+                    EExposureCurveOverride::read(value)
+                        .map_err(|e| format!("Read exposure bias curve: {e}"))?,
+                );
+                continue;
+            }
             if let Some(field) = key.strip_prefix("Bloom")
                 && let Some((digit, kind)) = field.split_at_checked(1)
                 && let Ok(index @ 1..=6) = digit.parse::<usize>()
@@ -419,6 +557,13 @@ impl FPostProcessOverrides {
             return;
         }
         let weight = weight.min(1.);
+        match &self.auto_exposure_bias_curve {
+            Some(EExposureCurveOverride::Clear) => settings.auto_exposure_bias_curve = None,
+            Some(EExposureCurveOverride::Sampled(table)) => {
+                settings.auto_exposure_bias_curve = Some(**table)
+            }
+            _ => {}
+        }
         if let Some(histogram) = self.histogram_exposure {
             settings.histogram_exposure = histogram
         }

@@ -157,8 +157,7 @@ pub mod blueprint_generated_class;
 pub mod character;
 #[path = "../../Private/Components/CharacterMovementComponent.rs"]
 pub mod character_movement;
-#[path = "../../Private/Curves/CurveFloat.rs"]
-pub mod curve_float;
+pub use curves::curve_float;
 #[path = "../../Private/GameModeBase.rs"]
 pub mod game_mode_base;
 #[path = "../../Private/Components/InputComponent.rs"]

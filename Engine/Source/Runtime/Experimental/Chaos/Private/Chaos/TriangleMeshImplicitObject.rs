@@ -103,6 +103,8 @@ pub use cluster_union_manager::{FClusterUnion, FClusterUnionManager};
 pub use pbd_clustered_particles::FConnectivityEdge;
 pub use pbd_rigid_clustering::{FClusterDestoryParameters, FRigidClustering};
 pub use pbd_rigid_clustering_types::EDamageEvaluationModel;
+#[path = "Collision/CollisionConstraintAllocator.rs"]
+pub mod collision_constraint_allocator;
 #[path = "../../Public/Chaos/Cylinder.rs"]
 pub mod cylinder;
 #[path = "../../Public/Chaos/HeightField.rs"]
@@ -113,8 +115,12 @@ pub mod implicit_object_scaled;
 pub mod implicit_object_transformed;
 #[path = "../../Public/Chaos/ImplicitObjectUnion.rs"]
 pub mod implicit_object_union;
+#[path = "Collision/ParticlePairMidPhase.rs"]
+pub mod particle_pair_mid_phase;
 #[path = "PBDAnimDriveConstraint.rs"]
 pub mod pbd_anim_drive_constraint;
+#[path = "PBDCollisionConstraints.rs"]
+pub mod pbd_collision_constraints;
 #[path = "../../Public/Chaos/PBDCollisionSpringConstraints.rs"]
 pub mod pbd_collision_spring_constraints;
 #[path = "../../Public/Chaos/PBDSuspensionConstraintTypes.rs"]

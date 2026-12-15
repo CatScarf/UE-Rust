@@ -2,7 +2,7 @@ use super::*;
 use render_core::dump_gpu::{FCapture, FPass, FResource};
 use std::path::PathBuf;
 
-const QUERIES: u32 = 128;
+const QUERIES: u32 = 256;
 
 pub(super) struct FDump(Option<FFrame>);
 

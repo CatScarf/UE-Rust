@@ -2,6 +2,23 @@ use core_uobject::property::FPropertyTag;
 use ue_core::{color::FLinearColor, transform::FQuat};
 use ue_engine::directional_light::UDirectionalLightComponent;
 
+/// Apply a saved quality level and override the group budget before applying volume speed.
+pub fn scalability() {
+    let mut settings = ue_engine::scalability::FQualityLevels::default();
+    assert_eq!(settings.probe_budget(1.), 150);
+    let Ok(config)=ue_core::config::FConfigFile::parse(
+        b"[ScalabilityGroups]\nsg.GlobalIlluminationQuality=2\n[GlobalIlluminationQuality@2]\nr.Lumen.ScreenProbeGather.RadianceCache.NumProbesToTraceBudget=81\n")
+        else {panic!("Invalid scalability fixture")};
+    if let Err(e) = settings
+        .load_state(&config)
+        .and_then(|()| settings.apply_group(&config))
+    {
+        panic!("Load GI profile: {e}");
+    }
+    assert_eq!(settings.downsample_factor, 32);
+    assert_eq!(settings.probe_budget(1.5), 122);
+}
+
 /// Verify a monotonic response, neutral middle gray and a one-stop exposure change.
 pub fn film() {
     assert_eq!(

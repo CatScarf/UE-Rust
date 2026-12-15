@@ -2,16 +2,29 @@ use rhi::{FRHIBasePass, FRHIIndexedGeometry, FRHIMaterialShader, FRHIProbeHistor
 use std::sync::{Arc, Weak};
 use ue_engine::FSceneView;
 
-/// Select a power-of-two octahedron and halve the tile size for cinematic gathers.
-pub(super) fn resolution(view: &FSceneView) -> rhi::ERHIProbeResolution {
+/// Fit the bordered directional atlas and its adaptive rows within the D3D12 texture limit.
+pub(super) fn resolution(
+    view: &FSceneView,
+    settings: ue_engine::scalability::FQualityLevels,
+    extent: [u32; 2],
+) -> rhi::ERHIProbeResolution {
     use rhi::ERHIProbeResolution;
     let quality = view.post_process.lumen_final_gather_quality.max(0.);
-    let directions = (quality.sqrt() * 8.).clamp(4., 16.) as u32;
-    match directions.next_power_of_two() {
-        4 => ERHIProbeResolution::Low,
-        8 => ERHIProbeResolution::Standard,
-        _ if quality >= 6. => ERHIProbeResolution::Dense,
-        _ => ERHIProbeResolution::High,
+    let requested = (quality.sqrt() * settings.octahedron_resolution as f32).clamp(4., 16.) as u32;
+    let directions = requested.next_power_of_two();
+    let spacing = settings.downsample_factor / if quality >= 6. { 2 } else { 1 };
+    let extent = extent[0].max(extent[1].saturating_add(extent[1] / 2));
+    let min_spacing = extent.saturating_mul(directions + 2).div_ceil(16384);
+    let spacing = spacing.max(min_spacing).clamp(4, 64).next_power_of_two();
+    match (directions, spacing) {
+        (4, 16) => ERHIProbeResolution::Low,
+        (8, 16) => ERHIProbeResolution::Standard,
+        (16, 16) => ERHIProbeResolution::High,
+        (16, 8) => ERHIProbeResolution::Dense,
+        _ => ERHIProbeResolution::Custom {
+            directions: directions as u8,
+            spacing: spacing as u8,
+        },
     }
 }
 

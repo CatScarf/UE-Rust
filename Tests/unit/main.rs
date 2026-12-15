@@ -849,6 +849,7 @@ pub fn run() -> Result<(), String> {
         }
     })
     .map_err(|e| format!("Primary camera check failed: {e}"))?;
+    check("Lumen scalability", light::scalability).map_err(|e| format!("GI settings: {e}"))?;
     check("film curve", light::film).map_err(|e| format!("Film curve failed: {e}"))?;
     check("sky irradiance", light::sky_light).map_err(|e| format!("Sky irradiance failed: {e}"))?;
     check("directional light", light::component)

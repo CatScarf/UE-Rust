@@ -813,6 +813,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         left.pre_exposure, right.pre_exposure
     );
     for (label, frame) in [("reference", &left), ("candidate", &right)] {
+        cache::report(frame, label).map_err(|e| format!("Read {label} radiance schedule: {e}"))?;
         if let Some(meter) = frame
             .resources
             .iter()
@@ -837,7 +838,18 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .collect()
     };
     for name in names {
-        if name == "ProbeTraceData" {
+        if matches!(
+            name,
+            "ProbeTraceData"
+                | "ResidentProbeData"
+                | "MarkedRadianceProbes"
+                | "RetainedRadianceProbes"
+                | "ProbeLastUsedFrame"
+                | "ProbeLastTracedFrame"
+                | "ProbeTraceCost"
+                | "PriorityHistogram"
+                | "MaxUpdateBucket"
+        ) {
             continue;
         }
         let Some(mut a) = left

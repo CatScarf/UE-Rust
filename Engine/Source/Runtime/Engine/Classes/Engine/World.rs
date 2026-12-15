@@ -129,6 +129,7 @@ pub mod spline_mesh_component;
 pub mod spline_mesh_scene_proxy_desc;
 #[path = "../../Private/Components/TextRenderComponent.rs"]
 pub mod text_render;
+pub use engine_core as scalability;
 pub use show_flags::FEngineShowFlags;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;

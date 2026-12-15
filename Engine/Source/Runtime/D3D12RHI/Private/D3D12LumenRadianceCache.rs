@@ -5,7 +5,7 @@ const CLIPMAPS: u32 = 4;
 const CELLS: u32 = RESOLUTION.pow(3) * CLIPMAPS;
 const PROBES: u32 = 4096;
 const SIDE: u32 = 32;
-const HEADER: u32 = 2 + CELLS + 2 * PROBES;
+const HEADER: u32 = 2 + CELLS + 5 * PROBES + 16 + 2;
 const RAW: u32 = HEADER + PROBES * SIDE * SIDE;
 const WORDS: u32 = RAW + PROBES * SIDE * SIDE;
 
@@ -83,8 +83,33 @@ impl FRadianceCache {
                     grid.dispatch(true),
                 ),
                 (
+                    "Scene/Lumen/RadianceCache/UpdateCacheForUsedProbes",
+                    &["MarkedRadianceProbes"][..],
+                    [PROBES.div_ceil(64), 1],
+                ),
+                (
+                    "Scene/Lumen/RadianceCache/AllocateUsedProbes",
+                    &["RetainedRadianceProbes"][..],
+                    [CELLS.div_ceil(64), 1],
+                ),
+                (
+                    "Scene/Lumen/RadianceCache/BuildPriorityHistogram",
+                    &["RadianceCacheAllocation"][..],
+                    [PROBES.div_ceil(64), 1],
+                ),
+                (
+                    "Scene/Lumen/RadianceCache/SelectMaxPriorityBucket",
+                    &["PriorityHistogram"][..],
+                    [1, 1],
+                ),
+                (
+                    "Scene/Lumen/RadianceCache/AllocateProbeTraces",
+                    &["MaxUpdateBucket"][..],
+                    [PROBES.div_ceil(64), 1],
+                ),
+                (
                     "Scene/Lumen/RadianceCache/TraceProbes",
-                    &["RadianceCacheAllocation", "ShadowDepthAtlas"][..],
+                    &["ProbeTraceCost", "ShadowDepthAtlas"][..],
                     [SIDE * SIDE / 64, PROBES],
                 ),
                 (
@@ -94,8 +119,9 @@ impl FRadianceCache {
                 ),
             ];
             for (phase, (event, inputs, groups)) in stages.into_iter().enumerate() {
-                dimensions[7] =
-                    grid.filter_flags(false) | ((phase as u32) << 16) | (budget.min(PROBES) << 18);
+                dimensions[7] = grid.filter_flags(false)
+                    | ((phase as u32) << 16)
+                    | (budget.min(PROBES - 1) << 20);
                 list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                 dump.begin(event, inputs);
                 list.Dispatch(groups[0], groups[1], 1);
@@ -109,8 +135,13 @@ impl FRadianceCache {
                 }]);
                 let (name, words) = match phase {
                     0 => ("RadianceCacheState", 2),
-                    1 => ("RadianceCacheAllocation", HEADER),
-                    2 => ("RadianceCacheSource", RAW),
+                    1 => ("MarkedRadianceProbes", HEADER),
+                    2 => ("RetainedRadianceProbes", HEADER),
+                    3 => ("RadianceCacheAllocation", HEADER),
+                    4 => ("PriorityHistogram", HEADER),
+                    5 => ("MaxUpdateBucket", HEADER),
+                    6 => ("ProbeTraceCost", HEADER),
+                    7 => ("RadianceCacheSource", RAW),
                     _ => ("RadianceCache", WORDS),
                 };
                 dump.buffer(name, storage, "RadianceCache", [words, 1])

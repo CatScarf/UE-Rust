@@ -225,6 +225,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-core"
+version = "0.1.0"
+dependencies = [
+ "ue-core",
+]
+
+[[package]]
 name = "enhanced-input"
 version = "0.1.0"
 dependencies = [
@@ -938,6 +945,7 @@ dependencies = [
  "control-rig",
  "core-uobject",
  "core-uobject-macros",
+ "engine-core",
  "geometry-core",
  "image-wrapper",
  "landscape",

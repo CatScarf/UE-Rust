@@ -481,7 +481,11 @@ impl FCapture {
         const CELLS: usize = 192 * 48 * 48;
         const SLOTS: usize = 4096;
         const HEADER: usize = (CELLS + 2) * 8;
-        const ATLAS: usize = HEADER + SLOTS * 16;
+        const AGE: usize = HEADER + SLOTS * 16;
+        const WORK: usize = AGE + SLOTS * 8;
+        const HISTOGRAM: usize = WORK + SLOTS * 16;
+        const SELECTION: usize = HISTOGRAM + 16 * 8;
+        const ATLAS: usize = SELECTION + 16;
         const PITCH: usize = 32 * 32 * 8;
         if data.len() < ATLAS {
             return Err(format!("Short cache header: {} bytes", data.len()));
@@ -493,6 +497,57 @@ impl FCapture {
             out.pass = r.pass;
             out
         };
+        let mut write = |name: &str, values: &[u8]| {
+            let width = u32::try_from(values.len() / 4).map_err(|e| format!("Size {name}: {e}"))?;
+            self.record(&plane(name, "PF_R32_UINT", [width, 1]), values)
+                .map_err(|e| format!("Write cache field {name}: {e}"))
+        };
+        match r.name.as_str() {
+            "MarkedRadianceProbes" | "RetainedRadianceProbes" => {
+                let marked: Vec<u8> = data[16..HEADER]
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .flat_map(|entry| entry[..4].iter().copied())
+                    .collect();
+                return write(&r.name, &marked);
+            }
+            "PriorityHistogram" => {
+                let values: Vec<u8> = data[HISTOGRAM..SELECTION]
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .flat_map(|entry| entry[..4].iter().copied())
+                    .collect();
+                return write(&r.name, &values);
+            }
+            "MaxUpdateBucket" => return write(&r.name, &data[SELECTION..SELECTION + 8]),
+            "ProbeTraceCost" => {
+                if count == 0 {
+                    return Ok(());
+                }
+                for (name, offset) in [
+                    ("ProbeLastUsedFrame", AGE),
+                    ("ProbeLastTracedFrame", AGE + 4),
+                    ("ProbeTraceCost", WORK + 4),
+                ] {
+                    let values: Vec<u8> = (0..count)
+                        .flat_map(|slot| {
+                            let value = word(&data[offset + slot * 8..]);
+                            (if offset == WORK + 4 {
+                                value & 255
+                            } else {
+                                value
+                            })
+                            .to_le_bytes()
+                        })
+                        .collect();
+                    write(name, &values).map_err(|e| format!("Export {name}: {e}"))?;
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
         if r.name == "RadianceCacheAllocation" {
             let mut index = Vec::with_capacity(CELLS * 4);
             for cell in data[16..HEADER].as_chunks::<8>().0 {
@@ -502,9 +557,36 @@ impl FCapture {
             volume.depth = 48;
             self.record(&volume, &index)
                 .map_err(|e| format!("Write cache indirection: {e}"))?;
+            let mut allocated = 0u32;
+            let mut free = Vec::new();
+            for (slot, entry) in data[HEADER..AGE]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .take(count)
+                .enumerate()
+            {
+                if word(&entry[12..]) < CELLS as u32 {
+                    allocated += 1;
+                } else {
+                    free.extend_from_slice(&(slot as u32).to_le_bytes());
+                }
+            }
+            if !free.is_empty() {
+                self.record(
+                    &plane("ProbeFreeList", "PF_R32_UINT", [(free.len() / 4) as u32, 1]),
+                    &free,
+                )
+                .map_err(|e| format!("Write free probe slots: {e}"))?;
+            }
+            self.record(
+                &plane("ProbeFreeListAllocator", "PF_R32_UINT", [1, 1]),
+                &(count as u32 - allocated).to_le_bytes(),
+            )
+            .map_err(|e| format!("Write free probe count: {e}"))?;
             self.record(
                 &plane("RadianceCacheAllocation", "PF_R32_UINT", [1, 1]),
-                &(count as u32).to_le_bytes(),
+                &allocated.to_le_bytes(),
             )
             .map_err(|e| format!("Write probe count: {e}"))?;
             return Ok(());
@@ -519,30 +601,68 @@ impl FCapture {
             .ok_or("Incomplete cache directions")?;
         let mut radiance = Vec::with_capacity(samples.len());
         let mut depth = Vec::with_capacity(samples.len() / 4);
-        for texel in samples.as_chunks::<8>().0 {
-            radiance.extend_from_slice(&texel[..6]);
-            radiance.extend_from_slice(&0x3c00u16.to_le_bytes());
-            depth.extend_from_slice(&texel[6..]);
+        for (slot, tile) in samples.as_chunks::<PITCH>().0.iter().enumerate() {
+            if word(&data[HEADER + slot * 16 + 12..]) >= CELLS as u32 {
+                radiance.resize(radiance.len() + PITCH, 0);
+                depth.resize(depth.len() + PITCH / 4, 0);
+                continue;
+            }
+            for texel in tile.as_chunks::<8>().0 {
+                radiance.extend_from_slice(&texel[..6]);
+                radiance.extend_from_slice(&0x3c00u16.to_le_bytes());
+                depth.extend_from_slice(&texel[6..]);
+            }
         }
         let extent = [32, 32 * count as u32];
         if source {
             let mut centers = Vec::with_capacity(count * 16);
-            for (slot, entry) in data[HEADER..ATLAS]
+            let mut resident = Vec::with_capacity(count * 16);
+            for (slot, entry) in data[HEADER..AGE]
                 .as_chunks::<16>()
                 .0
                 .iter()
                 .take(count)
                 .enumerate()
             {
-                let level = (word(&entry[12..]) / 48) % 4;
-                centers.extend_from_slice(&entry[..12]);
-                centers.extend_from_slice(&((level << 24) | slot as u32).to_le_bytes());
+                let cell = word(&entry[12..]);
+                if cell >= CELLS as u32 {
+                    continue;
+                }
+                let level = (cell / 48) % 4;
+                resident.extend_from_slice(&entry[..12]);
+                resident.extend_from_slice(&((level << 24) | slot as u32).to_le_bytes());
+                if word(&data[WORK + slot * 8 + 4..]) & 255 != 0 {
+                    centers.extend_from_slice(&resident[resident.len() - 16..]);
+                }
+            }
+            if !resident.is_empty() {
+                self.record(
+                    &plane(
+                        "ResidentProbeData",
+                        "PF_A32B32G32R32F",
+                        [(resident.len() / 16) as u32, 1],
+                    ),
+                    &resident,
+                )
+                .map_err(|e| format!("Write resident probe positions: {e}"))?;
+            }
+            let traced = centers.len() / 16;
+            if traced > 0 {
+                self.record(
+                    &plane("ProbeTraceData", "PF_A32B32G32R32F", [traced as u32, 1]),
+                    &centers,
+                )
+                .map_err(|e| format!("Write cache positions: {e}"))?;
             }
             self.record(
-                &plane("ProbeTraceData", "PF_A32B32G32R32F", [count as u32, 1]),
-                &centers,
+                &plane(
+                    "Lumen.RadianceCache.ProbeTraceAllocator",
+                    "PF_R32_UINT",
+                    [1, 1],
+                ),
+                &(traced as u32).to_le_bytes(),
             )
-            .map_err(|e| format!("Write cache positions: {e}"))?;
+            .map_err(|e| format!("Write trace allocation: {e}"))?;
             self.record(
                 &plane("DepthProbeAtlasTexture", "PF_R16_UINT", extent),
                 &depth,

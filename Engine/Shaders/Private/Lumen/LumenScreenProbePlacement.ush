@@ -106,16 +106,16 @@ void MarkAdaptivePlacement(uint2 size,uint pairIndex,uint lane)
     GroupMemoryBarrierWithGroupSync();
 }
 
-// Materialize one receiver per group and invalidate empty adaptive slots after camera cuts.
-void SpawnScreenProbe(uint2 size,uint probe,uint lane)
+// Select a receiver without sampling path history during world cache marking.
+uint2 PlaceScreenProbe(uint2 size,uint probe,uint lane)
 {
     uint count=size.x*size.y;
     bool adaptive=probe>=count;
     if(adaptive)MarkAdaptivePlacement(size,probe-count,lane);
+    uint2 tile=uint2(probe%size.x,probe/size.x);
     if(lane==0)
     {
         FProbeReceiver receiver=(FProbeReceiver)0;
-        uint2 tile=uint2(probe%size.x,probe/size.x);
         if(!adaptive)
         {
             receiver=LoadProbeReceiver(UniformProbeCenter(tile));
@@ -130,6 +130,16 @@ void SpawnScreenProbe(uint2 size,uint probe,uint lane)
         ProbeNormal=receiver.normal;
         ProbeRoughness=receiver.roughness;
         ReceiverId=receiver.primitive;
+    }
+    return tile;
+}
+
+// Extend placement with path reprojection and sampling for the trace pass.
+void SpawnScreenProbe(uint2 size,uint probe,uint lane)
+{
+    uint2 tile=PlaceScreenProbe(size,probe,lane);
+    if(lane==0)
+    {
         ReprojectScreenProbe(size,tile);
         // Keep the original angular sample when reusing a path from a previous frame.
         if(HistoryAge!=0)

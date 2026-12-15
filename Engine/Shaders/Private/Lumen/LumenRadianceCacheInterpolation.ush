@@ -5,7 +5,14 @@ static const uint CacheCells=CacheLevels*CacheGrid*CacheGrid*CacheGrid;
 static const uint CacheSlots=4096;
 static const uint CacheSide=32;
 static const uint CacheMetadata=2+CacheCells;
-static const uint CacheAtlas=CacheMetadata+2*CacheSlots;
+static const uint CacheBuckets=16;
+static const uint CacheLit=256;
+static const uint CacheAge=CacheMetadata+2*CacheSlots;
+static const uint CacheWork=CacheAge+CacheSlots;
+static const uint CacheFree=CacheWork+CacheSlots;
+static const uint CacheHistogram=CacheFree+CacheSlots;
+static const uint CacheSelection=CacheHistogram+CacheBuckets;
+static const uint CacheAtlas=CacheSelection+2;
 static const uint CacheFiltered=CacheAtlas+CacheSlots*CacheSide*CacheSide;
 
 struct FCacheCoverage
@@ -31,7 +38,7 @@ FCacheCoverage CacheCoverage(float3 position)
     {
         float cell=CacheSpacing(level);
         float3 coord=position/cell-floor(Scene[0].xyz/cell)+CacheGrid/2;
-        if(all(coord>=0) && all(coord<CacheGrid-1))
+        if(all(coord>0) && all(coord<CacheGrid-1))
         {
             result.level=level;
             result.lower=int3(floor(coord));

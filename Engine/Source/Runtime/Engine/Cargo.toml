@@ -30,6 +30,7 @@ mesh-description = { path = "../MeshDescription" }
 landscape = { path = "../Landscape" }
 raw-mesh = { path = "../RawMesh" }
 asset-registry = { path = "../AssetRegistry" }
+engine-core = { path = "../EngineCore" }
 ue-core = { path = "../Core" }
 core-uobject = { path = "../CoreUObject" }
 

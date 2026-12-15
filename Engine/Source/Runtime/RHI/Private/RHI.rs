@@ -322,6 +322,10 @@ pub enum ERHIProbeResolution {
     Standard,
     High,
     Dense,
+    Custom {
+        directions: u8,
+        spacing: u8,
+    },
 }
 
 impl ERHIProbeResolution {
@@ -331,12 +335,19 @@ impl ERHIProbeResolution {
             Self::Low => 4,
             Self::Standard => 8,
             Self::High | Self::Dense => 16,
+            Self::Custom { directions, .. } => {
+                u32::from(directions).clamp(4, 16).next_power_of_two()
+            }
         }
     }
 
     /// Return the screen tile size in primary pixels.
     pub fn spacing(self) -> u32 {
-        if self == Self::Dense { 8 } else { 16 }
+        match self {
+            Self::Dense => 8,
+            Self::Custom { spacing, .. } => u32::from(spacing).clamp(4, 64).next_power_of_two(),
+            _ => 16,
+        }
     }
 }
 

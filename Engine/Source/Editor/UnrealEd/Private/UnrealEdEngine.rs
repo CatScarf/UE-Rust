@@ -253,6 +253,9 @@ impl<'w> EditorWindow<'w> {
         };
         let next =
             Self::load_level(window, &options).map_err(|e| format!("Open recent project: {e}"))?;
+        self.scene.quality =
+            ue_engine::scalability::FQualityLevels::load(options.project.as_deref(), true)
+                .map_err(|e| format!("Switch project quality settings: {e}"))?;
         self.zen = zen::FServiceInstanceManager::new(options.project);
         self.editor = next;
         Ok(())
@@ -329,7 +332,14 @@ impl<'w> EditorWindow<'w> {
             anchor: None,
             frustum: None,
             asset_drag: None,
-            scene: renderer::FSceneRenderer::new(Box::new(backend)).with_material(material),
+            scene: {
+                let mut scene =
+                    renderer::FSceneRenderer::new(Box::new(backend)).with_material(material);
+                scene.quality =
+                    ue_engine::scalability::FQualityLevels::load(options.project.as_deref(), true)
+                        .map_err(|e| format!("Load editor scalability settings: {e}"))?;
+                scene
+            },
         })
     }
 

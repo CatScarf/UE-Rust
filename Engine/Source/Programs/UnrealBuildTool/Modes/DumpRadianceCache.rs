@@ -43,8 +43,8 @@ fn trace_count(frame: &Frame, file: &str) -> Outcome<usize> {
 }
 
 /// Read translated centers and atlas slots, ignoring unused allocation tails.
-fn positions(frame: &Frame) -> Outcome<Vec<Probe>> {
-    let Some((desc, file, _)) = frame.locate("ProbeTraceData") else {
+fn positions(frame: &Frame, name: &str) -> Outcome<Vec<Probe>> {
+    let Some((desc, file, _)) = frame.locate(name) else {
         return Ok(Vec::new());
     };
     let count = if desc["Desc"] == "FRDGBufferDesc" {
@@ -139,6 +139,136 @@ fn gather(field: &mut Surface, slots: impl Iterator<Item = usize>, name: &str) -
     Ok(())
 }
 
+/// Decode a small RDG scheduling buffer, including its exact producer version.
+fn counters(frame: &Frame, file: &str) -> Outcome<Vec<u32>> {
+    let path = frame.folder.join("Resources").join(file);
+    let bytes = fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+    let (words, tail) = bytes.as_chunks::<4>();
+    if !tail.is_empty() || words.is_empty() {
+        return Err(format!("Invalid counter array {file}"));
+    }
+    Ok(words.iter().copied().map(u32::from_le_bytes).collect())
+}
+
+/// Resolve an RDG counter by input or output identity within one cache instance.
+fn binding<'a>(
+    frame: &'a Frame,
+    pass: &serde_json::Value,
+    side: &str,
+    label: &str,
+) -> Option<&'a str> {
+    let ids = pass[side].as_array()?;
+    frame
+        .resources
+        .iter()
+        .filter(|r| r["Name"] == label)
+        .filter_map(|r| r["UniqueResourceName"].as_str())
+        .find(|id| {
+            id.bytes().all(|b| b.is_ascii_hexdigit())
+                && ids.iter().any(|key| key.as_str() == Some(*id))
+        })
+}
+
+/// Find the latest writer of a buffer before a selected consumer.
+fn producer(frame: &Frame, before: usize, id: &str) -> Option<(usize, String)> {
+    frame.passes[..before]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, p)| {
+            let ptr = p["Pointer"].as_str()?;
+            if !ptr.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            p["OutputResources"]
+                .as_array()?
+                .iter()
+                .any(|key| key.as_str() == Some(id))
+                .then(|| (index, format!("{id}.v{ptr}.bin")))
+        })
+}
+
+/// Follow the trace allocator back to its histogram without mixing translucency and screen probes.
+fn native_schedule(frame: &Frame, file: &str) -> Option<(String, String, String)> {
+    let (_, suffix) = file.split_once(".v")?;
+    let ptr = suffix.strip_suffix(".bin")?;
+    let index = frame.passes.iter().position(|p| p["Pointer"] == ptr)?;
+    let pass = &frame.passes[index];
+    let bucket = binding(
+        frame,
+        pass,
+        "InputResources",
+        "Lumen.RadianceCache.MaxUpdateBucket",
+    )?;
+    let limit = binding(
+        frame,
+        pass,
+        "InputResources",
+        "Lumen.RadianceCache.MaxTracesFromMaxUpdateBucket",
+    )?;
+    let (selection, bucket_file) = producer(frame, index, bucket)?;
+    let (_, limit_file) = producer(frame, index, limit)?;
+    let histogram = binding(
+        frame,
+        &frame.passes[selection],
+        "InputResources",
+        "Lumen.RadianceCache.PriorityHistogram",
+    )?;
+    let (_, histogram_file) = producer(frame, selection, histogram)?;
+    Some((histogram_file, bucket_file, limit_file))
+}
+
+/// Report the selected trace budget in quarter-probe units for both capture layouts.
+pub(super) fn report(frame: &Frame, label: &str) -> Outcome<()> {
+    let Some((desc, file, _)) = frame.locate("ProbeTraceData") else {
+        return Ok(());
+    };
+    let (histogram, bucket, limit, updates) = if desc["Desc"] == "FRDGBufferDesc" {
+        let Some((h, b, l)) = native_schedule(frame, &file) else {
+            return Ok(());
+        };
+        if [&h, &b, &l]
+            .iter()
+            .any(|f| !frame.folder.join("Resources").join(f).is_file())
+        {
+            return Ok(());
+        }
+        (
+            counters(frame, &h).map_err(|e| format!("Priority bins: {e}"))?,
+            counters(frame, &b).map_err(|e| format!("Selected tier: {e}"))?[0],
+            counters(frame, &l).map_err(|e| format!("Selected cost: {e}"))?[0],
+            trace_count(frame, &file).map_err(|e| format!("Read update count: {e}"))?,
+        )
+    } else {
+        let (Some((_, h, _)), Some((_, b, _))) = (
+            frame.locate("PriorityHistogram"),
+            frame.locate("MaxUpdateBucket"),
+        ) else {
+            return Ok(());
+        };
+        let selection = counters(frame, &b).map_err(|e| format!("Priority threshold: {e}"))?;
+        let [bucket, limit, ..] = selection.as_slice() else {
+            return Err("Missing priority tier budget".into());
+        };
+        (
+            counters(frame, &h).map_err(|e| format!("Cache priorities: {e}"))?,
+            *bucket,
+            *limit,
+            desc["ExtentX"].as_u64().ok_or("Missing trace width")? as usize,
+        )
+    };
+    let tiers = histogram
+        .get(..bucket as usize)
+        .ok_or("Selected priority outside histogram")?;
+    let before = tiers.iter().copied().map(u64::from).sum::<u64>();
+    let demand = histogram.iter().copied().map(u64::from).sum::<u64>();
+    let budget = before + u64::from(limit);
+    eprintln!(
+        "{label} radiance cache updates={updates} demand={demand} budget={budget} bucket={bucket} remainder={limit} histogram={histogram:?}"
+    );
+    Ok(())
+}
+
 /// Pair translated positions within the rounding precision of the clipmap transform.
 pub(super) fn align(
     left: &Frame,
@@ -147,9 +277,21 @@ pub(super) fn align(
     b: &mut Surface,
     name: &str,
 ) -> Outcome<bool> {
-    let source = positions(left).map_err(|e| format!("Read reference world probes: {e}"))?;
-    let target = positions(right).map_err(|e| format!("Read candidate world probes: {e}"))?;
+    let source = positions(left, "ProbeTraceData")
+        .map_err(|e| format!("Read reference world probes: {e}"))?;
+    let updated =
+        positions(right, "ProbeTraceData").map_err(|e| format!("Read candidate updates: {e}"))?;
+    let residents =
+        positions(right, "ResidentProbeData").map_err(|e| format!("Read resident probes: {e}"))?;
+    let target = if residents.is_empty() {
+        &updated
+    } else {
+        &residents
+    };
+    let active: std::collections::BTreeSet<_> = updated.iter().map(|p| p.slot).collect();
     let mut pairs = Vec::new();
+    let mut refreshed = 0;
+    let mut occupied = std::collections::BTreeSet::new();
     for p in &source {
         if let Some(q) = target.iter().find(|q| {
             p.level == q.level
@@ -158,14 +300,19 @@ pub(super) fn align(
                     .zip(q.position)
                     .all(|(x, y)| (x - y).abs() < 0.01)
         }) {
+            if !occupied.insert(q.slot) {
+                return Err(format!("Repeated cache match at slot {}", q.slot));
+            }
+            refreshed += usize::from(active.contains(&q.slot));
             pairs.push((p.slot, q.slot));
         }
     }
     eprintln!(
-        "{name} matched {} world probes of {} reference updates and {} candidate slots",
+        "{name} matched {} world probes of {} reference updates and {} candidate slots ({refreshed} refreshed, {} retained)",
         pairs.len(),
         source.len(),
-        target.len()
+        target.len(),
+        pairs.len() - refreshed
     );
     if pairs.is_empty() {
         return Ok(false);

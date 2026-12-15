@@ -26,6 +26,7 @@ members = [
     "Engine/Source/Runtime/SlateCore",
     "Engine/Source/Runtime/Slate",
     "Engine/Source/Runtime/SlateRHIRenderer",
+    "Engine/Source/Runtime/EngineCore",
     "Engine/Source/Runtime/Engine",
     "Engine/Source/Runtime/RenderAssets",
     "Engine/Source/Runtime/ImageCore",

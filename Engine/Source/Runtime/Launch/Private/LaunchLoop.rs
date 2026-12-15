@@ -25,6 +25,8 @@ pub fn run(
     let backend = d3d12_rhi::FD3D12DynamicRHI::new(window, &shaders)
         .map_err(|e| format!("D3D12 runtime initialization failed: {e}"))?;
     let mut scene = renderer::FSceneRenderer::new(Box::new(backend));
+    scene.quality = ue_engine::scalability::FQualityLevels::load(options.project.as_deref(), false)
+        .map_err(|e| format!("Load runtime scalability settings: {e}"))?;
     let mut slate = FSlateRHIRenderer::default();
     let (center, extent) = world.frame(None).ok_or("No visible actors")?;
     let (mut yaw, mut pitch, mut zoom) = (0.62_f32, 0.63_f32, 1_f32);

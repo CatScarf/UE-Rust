@@ -79,6 +79,7 @@ pub struct FRenderTimings {
 }
 
 pub struct FSceneRenderer {
+    pub quality: ue_engine::scalability::FQualityLevels,
     pub backend: Box<dyn FDynamicRHI>,
     states: Vec<FSceneViewState>,
     mesh_pass: mesh_pass::FMeshPassProcessor,
@@ -121,6 +122,7 @@ impl FSceneRenderer {
         Self {
             backend,
             states: Vec::new(),
+            quality: Default::default(),
             upload: Default::default(),
             material: None,
             mesh_pass: Default::default(),
@@ -933,7 +935,8 @@ impl FSceneRenderer {
         let bytes = self.upload.bytes();
         timings.scene = begin.elapsed();
         timings.scene_bytes = layout.byte_count();
-        let probes = view.post_process.lumen_gi
+        let probes = self.quality.diffuse_indirect
+            && view.post_process.lumen_gi
             && !view.parallel
             && matches!(
                 view.mode,
@@ -984,13 +987,14 @@ impl FSceneRenderer {
                     .then(system_textures::FSystemTextures::preintegrated_gf),
                 screen_probes: probes,
                 probe_history,
-                probe_resolution: lumen_screen_probe_gather::resolution(view),
-                radiance_probe_budget: (100.0
-                    * view
-                        .post_process
-                        .lumen_final_gather_lighting_update_speed
-                        .clamp(0.5, 4.))
-                .round() as u32,
+                probe_resolution: lumen_screen_probe_gather::resolution(
+                    view,
+                    self.quality,
+                    display_view.primary_extent(),
+                ),
+                radiance_probe_budget: self
+                    .quality
+                    .probe_budget(view.post_process.lumen_final_gather_lighting_update_speed),
                 reflections: lumen_reflections::parameters(view, deferred),
                 eye_adaptation,
                 fog,

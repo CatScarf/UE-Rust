@@ -287,7 +287,7 @@ impl FDump {
             ("ReflectionTemporal", _) | (_, "ReflectionTrace" | "GatherHistory") => Some(24usize),
             (_, "RadianceCache") => Some(8),
             (_, "PF_FloatRGB") => Some(4),
-            (_, "ReflectionHistory" | "LightingPair") => Some(16),
+            (_, "ReflectionHistory" | "LightingPair" | "ScreenTraceHistory") => Some(16),
             ("ReflectionSpatial" | "SceneColorBeforeFog" | "SceneColor", _) => Some(8),
             _ => None,
         }

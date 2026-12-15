@@ -687,7 +687,7 @@ float3 BilinearUpscale(float2 position)
 float4 MainPS(float4 pos : SV_Position) : SV_Target0
 {
     uint address = 4*((uint)pos.y*(uint)Scene[4].z+(uint)pos.x);
-    uint packed = Slate.Load(address);
+    uint packed = FrameInput.Load(address);
     float4 ui = float4((packed>>16)&255,(packed>>8)&255,packed&255,packed>>24)/255.0;
     if(ui.a>=1.0)return ui;
     float3 scene;

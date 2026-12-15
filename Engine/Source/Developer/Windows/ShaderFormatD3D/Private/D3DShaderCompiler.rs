@@ -135,6 +135,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::reflections(),
         FGlobalShader::reflection_world(),
         FGlobalShader::reflection_resolve(),
+        FGlobalShader::screen_trace_history(),
         FGlobalShader::reflection_temporal(),
         FGlobalShader::reflection_filter(),
         FGlobalShader::diffuse_indirect_composite(),

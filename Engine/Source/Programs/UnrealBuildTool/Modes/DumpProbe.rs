@@ -188,13 +188,17 @@ pub(super) fn align(frame: &Frame, field: &mut Surface, side: usize, name: &str)
                 ));
             }
             let span = 1 << level;
-            let value = if density {
+            let mut value = if density {
                 [1. / (span * span) as f32; 4]
             } else {
                 field
                     .sample(x, y, field.active)
                     .map_err(|e| format!("Read radiance {x},{y}: {e}"))?
             };
+            if name == "ScreenProbeScreenHit" {
+                // Leave uncovered angular bins transparent so a missing ray is distinct from a miss.
+                value[3] = 1.;
+            }
             let x0 = x / side * side * 2 + dx * span;
             let y0 = y / side * side * 2 + dy * span;
             for row in y0..y0 + span {

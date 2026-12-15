@@ -146,8 +146,9 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     texel=0;
     primitive=0;
     distance=0;
-    if(!cacheTrace)
-        screen=TraceProbeScreen(origin,direction,48,max(1.0/1024,1.0/Scene[0].w),texel,distance,n,primitive);
+    float2 hitPixel;
+    if(!cacheTrace && DeferredPassMode==0)
+        screen=TraceProbeScreen(origin,direction,48,max(1.0/1024,1.0/Scene[0].w),texel,distance,n,primitive,hitPixel);
     uint hit;
     screen=screen && distance<=maximum;
     if(screen)
@@ -424,6 +425,34 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         {
             // Bias the origin along the receiver normal even for grazing and inward rays.
             float3 origin=ProbePosition+0.1*ProbeNormal;
+#ifdef DEFERRED_SCREEN_PROBES
+            if(DeferredPassMode!=0)
+            {
+                int3 texel;
+                float3 normal,lighting;
+                float distance;
+                uint primitive;
+                float2 hitPixel;
+                uint width=ProbeDirectionWidth();
+                uint2 coord=tile.xy*width+uint2(sampleIndex%width,sampleIndex/width);
+                float depth=dot(ProbePosition-Scene[0].xyz,Scene[3].xyz);
+                float3 start=ScreenRayOrigin(ProbePosition,ProbeNormal,depth);
+                if(TraceProbeScreen(start,ray,48,0.02,texel,distance,normal,primitive,hitPixel)
+                    && (!covered || distance<2*sqrt(3.)*grid.cell)
+                    && ReadScreenHit(coord,hitPixel,texel,lighting))
+                {
+                    update.primitive=primitive+1;
+                    update.radiance=lighting;
+                    MeasureProbeMotion(size,first,update.primitive);
+                    // Keep trace provenance in the unused high bit until the surface history is built.
+                    update.primitive|=0x80000000u;
+                    StoreSurfaceLighting(size,probe,sampleIndex,update);
+                    SceneOutput[address]=asuint(lighting.xy);
+                    SceneOutput[address+1]=asuint(float2(lighting.z,distance));
+                    continue;
+                }
+            }
+#endif
             float3 weight=1;
             uint firstPrimitive=0;
             float3 firstHit=0,firstNormal=0,firstEmission=0;

@@ -11,6 +11,7 @@ pub(super) struct FReflectionPass {
     composite: ID3D12PipelineState,
     history: Option<[ID3D12Resource; 2]>,
     previous: [[f32; 4]; 4],
+    use_screen_history: bool,
     phase: u32,
     traces: Option<ID3D12Resource>,
     linear: Option<(ID3D12Resource, usize)>,
@@ -45,6 +46,7 @@ impl FReflectionPass {
             )?,
             history: None,
             previous: [[0.; 4]; 4],
+            use_screen_history: false,
             phase: 0,
             traces: None,
             linear: None,
@@ -131,6 +133,11 @@ impl FReflectionPass {
             self.previous = frame.rows;
             self.previous[3][3] = self.phase as f32;
         }
+    }
+
+    /// Select the pre-exposure buffer when the trace samples the previous opaque frame.
+    pub(super) fn use_history(&mut self, enabled: bool) {
+        self.use_screen_history = enabled;
     }
 
     /// Report whether this dispatch was allowed to reproject earlier samples.
@@ -250,12 +257,20 @@ impl FReflectionPass {
             list.SetComputeRootShaderResourceView(11, previous.GetGPUVirtualAddress());
             list.SetComputeRoot32BitConstants(12, 16, self.previous.as_ptr().cast(), 0);
             list.SetPipelineState(&self.pipeline);
-            list.SetComputeRootShaderResourceView(8, radiance.GetGPUVirtualAddress());
+            let lighting = if self.history_valid() && self.use_screen_history {
+                exposure_input
+            } else {
+                radiance.GetGPUVirtualAddress()
+            };
+            list.SetComputeRootShaderResourceView(8, lighting);
             list.SetComputeRootUnorderedAccessView(5, traces.GetGPUVirtualAddress());
             let [x, y] = self.layout.groups;
             dump.begin(
                 "Scene/Lumen/ReflectionTraceScreen",
                 &[
+                    "PreviousEyeAdaptationBuffer",
+                    "PreviousSceneColor",
+                    "StochasticLighting.DepthHistory",
                     "DeferredLighting",
                     "HZB",
                     "BlueNoiseVec2",
@@ -267,6 +282,7 @@ impl FReflectionPass {
             );
             list.Dispatch(x, y, 1);
             dump.end();
+            list.SetComputeRoot32BitConstant(14, 0, 11);
             dump.buffer("ReflectionScreen", traces, "ReflectionTrace", extent)
                 .map_err(|e| format!("Dump SSR: {e}"))?;
             if self.parameters.is_some_and(|p| p.world_trace_distance > 0.) {

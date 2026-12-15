@@ -324,7 +324,9 @@ impl<T: SDockTab> SDockingTabStack<T> {
             leading.padding.right += 5;
             let mut text = Slot::fill(1);
             text.padding = FMargin::symmetric(0, 1);
-            let cells = SHorizontalBox::on_arrange_children(inner, &[leading, text, image]);
+            // The close button wraps its image-sized spacer with asymmetric content padding.
+            let (button, edges) = image.centered_height(inner, 1.5);
+            let cells = SHorizontalBox::on_arrange_children(inner, &[leading, text, button]);
             let (icon, title) = tab.label();
             let tint = if active { FG } else { MUTED };
             ui.draw.set_clip(rect);
@@ -340,12 +342,15 @@ impl<T: SDockTab> SDockingTabStack<T> {
                 let close_rect = cells[2];
                 ui.hit(close_rect, close(tab));
                 let tint = ui.icon_highlight(close_rect, crate::Icon::TabClose, FG);
+                let start = ui.draw.elements.len();
                 ui.icon(
-                    close_rect.min.x + 8,
-                    close_rect.min.y + 8,
+                    close_rect.min.x + close_rect.width() / 2,
+                    close_rect.min.y + close_rect.height() / 2,
                     crate::Icon::TabClose,
                     tint,
                 );
+                ui.draw.fit_brush(start, close_rect, 1.);
+                ui.draw.arrange_vertical(start, edges[0], edges[1]);
             }
             ui.draw.set_clip(r);
         }

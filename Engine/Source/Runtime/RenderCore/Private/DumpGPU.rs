@@ -409,6 +409,32 @@ impl FCapture {
             )
             .map_err(|e| format!("Publish exposure history: {e}"));
         }
+        if resource.format == "ScreenTraceHistory" {
+            let (records, tail) = data.as_chunks::<16>();
+            if !tail.is_empty() || records.len() != count {
+                return Err(format!(
+                    "Invalid previous view of {} bytes for {size:?}",
+                    data.len()
+                ));
+            }
+            let mut color = Vec::with_capacity(count * 8);
+            let mut depth = Vec::with_capacity(count * 4);
+            let mut primitives = Vec::with_capacity(count * 4);
+            for item in records {
+                color.extend_from_slice(&item[..8]);
+                depth.extend_from_slice(&item[8..12]);
+                primitives.extend_from_slice(&item[12..]);
+            }
+            for (name, format, data) in [
+                ("PreviousSceneColor", "PF_FloatRGBA", color),
+                ("StochasticLighting.DepthHistory", "PF_R32_FLOAT", depth),
+                ("PreviousPrimitiveId", "PF_R32_FLOAT", primitives),
+            ] {
+                self.record(&plane(name, format, size), &data)
+                    .map_err(|e| format!("Export {name}: {e}"))?;
+            }
+            return Ok(());
+        }
         if resource.format == "GatherHistory" {
             let (records, tail) = data.as_chunks::<24>();
             if !tail.is_empty() || records.len() != count {
@@ -613,10 +639,17 @@ impl FCapture {
                     {
                         let mut lit = Vec::with_capacity(length);
                         let mut ids = Vec::with_capacity(length / 4);
+                        let mut hits = Vec::with_capacity(length / 16);
+                        let mut screen = Vec::with_capacity(length);
                         for hit in samples.as_chunks::<16>().0 {
                             lit.extend_from_slice(&hit[..12]);
                             lit.extend_from_slice(&1f32.to_le_bytes());
-                            ids.extend_from_slice(&hit[12..]);
+                            let id = u32::from_le_bytes([hit[12], hit[13], hit[14], hit[15]]);
+                            ids.extend_from_slice(&(id & 0x7fff_ffff).to_le_bytes());
+                            let accepted = id & 0x8000_0000 != 0;
+                            hits.push(if accepted { 255 } else { 0 });
+                            screen.extend_from_slice(if accepted { &hit[..12] } else { &[0; 12] });
+                            screen.extend_from_slice(&1f32.to_le_bytes());
                         }
                         self.record(
                             &plane("ScreenProbeSurfaceLighting", format, [width, cap]),
@@ -628,6 +661,16 @@ impl FCapture {
                             &ids,
                         )
                         .map_err(|e| format!("Probe hit primitives: {e}"))?;
+                        let extent = size.map(|v| v * side);
+                        for (name, encoding, source, step) in [
+                            ("ScreenProbeScreenHit", "PF_R8", hits, 1),
+                            ("ScreenProbeScreenRadiance", format, screen, 16),
+                        ] {
+                            let tiled = Self::probe_tiles(&source, size, side as usize, step)
+                                .map_err(|e| format!("Arrange {name}: {e}"))?;
+                            self.record(&plane(name, encoding, extent), &tiled)
+                                .map_err(|e| format!("Write {name}: {e}"))?;
+                        }
                     }
                 }
                 let extent = [

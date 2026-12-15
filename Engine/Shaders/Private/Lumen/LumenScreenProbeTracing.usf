@@ -1,3 +1,10 @@
+// Project the depth texel diagonal onto the receiver normal for HZB traversal.
+float3 ScreenRayOrigin(float3 position,float3 normal,float depth)
+{
+    float3 diagonal=(Scene[1].xyz-Scene[2].xyz)*(depth/Scene[0].w);
+    return position+normal*abs(dot(diagonal,normal));
+}
+
 // Project a world-space direction into a line whose parameter is distance in screen pixels.
 bool ProjectProbeRay(float3 origin,float3 direction,out float3 start,out float3 slope)
 {
@@ -29,12 +36,13 @@ float NextCell(float2 pixel,float2 slope,uint level)
 }
 
 // Reject screen-space ambiguity at silhouettes, back faces and hidden depth layers.
-bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float relativeThickness,out int3 at,out float travel,out float3 normal,out uint primitive)
+bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float relativeThickness,out int3 at,out float travel,out float3 normal,out uint primitive,out float2 hitPixel)
 {
     at=0;
     travel=0;
     normal=0;
     primitive=0;
+    hitPixel=0;
     float3 start,slope;
     if(!ProjectProbeRay(origin,direction,start,slope))return false;
     float walked=NextCell(start.xy,slope.xy,0);
@@ -77,6 +85,7 @@ bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float re
         if(dot(normal,direction)>=0)return false;
         travel=length(Scene[0].xyz-origin+axis*closest);
         primitive=(uint)value.w-1;
+        hitPixel=crossing.xy;
         return true;
     }
     return false;

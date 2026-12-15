@@ -7,6 +7,44 @@ cbuffer ScreenProbeHistory : register(b5)
     float4 PreviousForward;
 };
 
+// Fade the outer fifth of either view before accepting a screen-space hit.
+float ScreenHitCoverage(float2 uv)
+{
+    float2 edge=saturate(5*abs(2*uv-1)-4);
+    return saturate(1-dot(edge,edge));
+}
+
+// Rotate interleaved gradient noise over eight frames in the dispatch's trace lattice.
+float ScreenHitNoise(uint2 pixel)
+{
+    float2 p=pixel+0.5+((uint)PreviousForward.w&7)*0.695*float2(47,17);
+    return frac(52.9829189*frac(dot(float2(0.06711056,0.00583715),p)));
+}
+
+// Check the previous reversed depth at the point-sampled reprojection before using its lighting.
+bool ReadScreenHit(uint2 tracePixel,float2 hitPixel,int3 texel,out float3 radiance)
+{
+    radiance=0;
+    if(DeferredPassMode==0 || PreviousForward.w<=0)return false;
+    float2 center=float2(Scene[1].w,Scene[2].w);
+    float2 delta=(hitPixel+ViewMin-center)/Scene[0].w;
+    float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x-Scene[2].xyz*delta.y;
+    float3 relative=(Scene[0].xyz-PreviousEye.xyz)+axis*SceneViewDepth(texel);
+    float depth=dot(relative,PreviousForward.xyz);
+    if(depth<=NearClip)return false;
+    float2 offset=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
+    float2 previous=(float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w/depth))/ViewExtent;
+    float noise=ScreenHitNoise(tracePixel);
+    if(any(previous<0) || any(previous>=1) ||
+       min(ScreenHitCoverage(hitPixel/ViewExtent),ScreenHitCoverage(previous))<noise)return false;
+    uint2 p=min((uint2)(previous*PrimaryExtent),PrimaryExtent-1);
+    uint4 record=FrameInput.Load4(16*(p.y*PrimaryExtent.x+p.x));
+    float historyDepth=asfloat(record.z);
+    if(historyDepth<=0 || abs(historyDepth-NearClip/depth)>=0.005*lerp(0.5,2.,noise))return false;
+    radiance=f16tof32(uint3(record.x&65535,record.x>>16,record.y&65535));
+    return all(isfinite(radiance));
+}
+
 static const uint InvalidHistoryProbe=0xffffffffu;
 groupshared uint HistoryNeighbors[4];
 groupshared uint StableFrames;

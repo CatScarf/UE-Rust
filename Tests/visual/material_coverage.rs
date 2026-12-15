@@ -371,7 +371,12 @@ fn emissive_bounce(
                 .gpu_timings()
                 .is_some_and(|gpu| gpu.probe_history)
         };
-        if sample(renderer) {
+        if sample(renderer)
+            || renderer
+                .backend
+                .gpu_timings()
+                .is_some_and(|gpu| gpu.screen_trace_history)
+        {
             return Err(format!("Retained stale radiance at power {power}"));
         }
         if power > 0. {
@@ -385,6 +390,11 @@ fn emissive_bounce(
                     .gpu_timings()
                     .ok_or("Missing probe counters")?;
                 reused += gpu.reused_probes;
+                if !gpu.screen_trace_history {
+                    return Err(format!(
+                        "Missing screen trace history at camera step {step}"
+                    ));
+                }
                 if !sample(renderer) || moving[0] <= reds[0] || gpu.oldest_probe > 3 {
                     return Err(format!("Lost moving probe history at {step}: {moving:?}"));
                 }
@@ -394,13 +404,24 @@ fn emissive_bounce(
             }
             let (idle, _) =
                 center(renderer, &view, &world).map_err(|e| format!("Idle probe view: {e}"))?;
-            if sample(renderer) || idle[0] <= reds[0] {
+            if sample(renderer)
+                || renderer
+                    .backend
+                    .gpu_timings()
+                    .is_some_and(|gpu| gpu.screen_trace_history)
+                || idle[0] <= reds[0]
+            {
                 return Err(format!("Unexpected stationary gather: {idle:?}"));
             }
             let original = view.resolution_fraction;
             view.resolution_fraction = Some(0.75);
             center(renderer, &view, &world).map_err(|e| format!("Resize probe atlas: {e}"))?;
-            if sample(renderer) {
+            if sample(renderer)
+                || renderer
+                    .backend
+                    .gpu_timings()
+                    .is_some_and(|gpu| gpu.screen_trace_history)
+            {
                 return Err("Sampled stale atlas after resolution change".into());
             }
             view.resolution_fraction = original;

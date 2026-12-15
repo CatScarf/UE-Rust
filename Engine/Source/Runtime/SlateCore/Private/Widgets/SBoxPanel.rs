@@ -117,6 +117,18 @@ impl Slot {
         }
     }
 
+    /// Center a child after adding fractional button padding to its desired height.
+    pub fn centered_height(mut self, bounds: Rect, padding: f32) -> (Self, [f32; 2]) {
+        let available = self.padding.inset(bounds).height().max(0) as f32;
+        let height = (self.desired.y as f32 + padding).clamp(0., available);
+        self.vertical = Align::Center;
+        self.desired.y = height.round() as i32;
+        let cell = self.arrange(bounds);
+        let top = (bounds.height() as f32 - height) * 0.5
+            + (bounds.min.y + self.padding.top - self.padding.bottom - cell.min.y) as f32;
+        (self, [top, top + height - cell.height() as f32])
+    }
+
     /// Preserve half-unit vertical centering until the draw transform snaps to device pixels.
     pub fn vertical_remainder(self, bounds: Rect) -> f32 {
         if matches!(self.vertical, Align::Center) {

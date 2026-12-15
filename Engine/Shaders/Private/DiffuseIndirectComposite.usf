@@ -1,3 +1,15 @@
+// Retain unexposed lighting and full-precision device depth in primary-view coordinates.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void StoreScreenTraceHistoryCS(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    uint index=id.y*PrimaryExtent.x+id.x;
+    int3 texel=int3(ReflectionCoord(id.xy),0);
+    SceneOutput[index*2]=ReflectionSceneColor[index];
+    SceneOutput[index*2+1]=uint2(asuint(SceneDepthTexture.Load(texel)),asuint(PrimitiveIdTexture.Load(texel)));
+}
+
 // Apply the receiver BRDF once before exposure and display conversion.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(8,8,1)]

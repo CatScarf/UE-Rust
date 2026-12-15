@@ -126,6 +126,24 @@ pub(super) fn eye_scalars(root: &Path, pass: &Value) -> Outcome<serde_json::Map<
     Ok(fields)
 }
 
+/// Convert the previous frame's inverse exposure independently of the current view.
+pub(super) fn previous_scene_exposure(root: &Path, passes: &[Value]) -> Outcome<Option<f32>> {
+    if !root.join("StructuresMetadata").is_dir() {
+        return Ok(None);
+    }
+    for pass in passes {
+        if pass["EventName"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("ComputeLightingPDF"))
+            && let Some(inverse) = scalar(root, pass, "PrevInvPreExposure")
+                .map_err(|e| format!("Read screen history exposure: {e}"))?
+        {
+            return checked(inverse.recip()).map_err(|e| format!("Validate prior exposure: {e}"));
+        }
+    }
+    Ok(None)
+}
+
 /// Reject invalid capture scales before converting any HDR samples.
 fn checked(scale: f32) -> Outcome<Option<f32>> {
     if scale.is_finite() && scale > 0. {

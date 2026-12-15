@@ -139,6 +139,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Save opaque lighting for the next frame's screen traces.
+    pub fn screen_trace_history() -> Self {
+        Self {
+            entry: "StoreScreenTraceHistoryCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Reproject the reflection history and constrain it to the current neighborhood.
     pub fn reflection_temporal() -> Self {
         Self {

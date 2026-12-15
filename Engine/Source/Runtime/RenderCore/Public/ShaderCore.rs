@@ -31,6 +31,7 @@ pub struct FShaderMap {
     pub reflections: Vec<u8>,
     pub reflection_world: Vec<u8>,
     pub reflection_resolve: Vec<u8>,
+    pub screen_trace_history: Vec<u8>,
     pub reflection_temporal: Vec<u8>,
     pub reflection_filter: Vec<u8>,
     pub diffuse_indirect_composite: Vec<u8>,
@@ -87,6 +88,8 @@ impl FShaderMap {
                 .map_err(|e| format!("EyeAdaptationCS shader: {e}"))?,
             tonemap: load(FGlobalShader::tonemap())
                 .map_err(|e| format!("TonemapCS shader: {e}"))?,
+            screen_trace_history: load(FGlobalShader::screen_trace_history())
+                .map_err(|e| format!("Load screen history shader: {e}"))?,
             reflection_temporal: load(FGlobalShader::reflection_temporal())
                 .map_err(|e| format!("Load reflection temporal shader: {e}"))?,
             diffuse_indirect_composite: load(FGlobalShader::diffuse_indirect_composite())

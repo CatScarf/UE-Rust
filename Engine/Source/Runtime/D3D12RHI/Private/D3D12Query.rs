@@ -198,6 +198,7 @@ impl FD3D12QueryHeap {
             shadow_faces: 0,
             cached_shadow_faces: 0,
             base_pass: elapsed(2),
+            screen_trace_history: false,
             probe_history: false,
             reflection_history: false,
             hardware_ray_tracing: false,

@@ -234,7 +234,7 @@ void StoreProbeHits(uint2 size,uint probe,uint lane,uint rays)
         uint2 tail=PreviousProbeAtlas[surface+1];
         uint3 bits=f32tof16(clamp(asfloat(uint3(PreviousProbeAtlas[surface],tail.x)),0,65504));
         SceneOutput[address]=asuint(position.xy);
-        SceneOutput[address+1]=uint2(asuint(position.z),tail.y);
+        SceneOutput[address+1]=uint2(asuint(position.z),tail.y&0x7fffffffu);
         SceneOutput[address+2]=uint2(bits.x|(bits.y<<16),bits.z);
     }
 }

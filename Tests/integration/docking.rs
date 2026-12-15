@@ -134,12 +134,13 @@ pub fn run() -> Result<(), String> {
     let control = canvas
         .anchor(Action::Close(Panel::Content))
         .ok_or("Missing close brush")?;
-    assert_eq!((control.width(), control.height()), (16, 16));
+    // The button includes the spacer's 1.5-unit content inset in its logical hit bounds.
+    assert_eq!((control.width(), control.height()), (16, 18));
     let close = hit(
         &e,
         Point {
-            x: control.min.x + 8,
-            y: control.min.y + 8,
+            x: control.min.x + control.width() / 2,
+            y: control.max.y - 1,
         },
     )
     .map_err(|e| format!("Close control: {e}"))?;

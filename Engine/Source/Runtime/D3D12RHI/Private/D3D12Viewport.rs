@@ -330,6 +330,18 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     self.probes = Some(([input, output, history], size));
                 }
             }
+            if !reuse && deferred {
+                let track = frame.screen_probes && self.eye.linear_target().is_some();
+                screen_tracing::FScreenTraceHistory::configure(
+                    self,
+                    [x, y],
+                    track,
+                    self.probe_history.is_some(),
+                )
+                .map_err(|e| format!("Configure previous scene: {e}"))?;
+            }
+            self.reflections
+                .use_history(self.screen_history.available());
             let bytes = x as usize * y as usize * 8;
             if self
                 .primary
@@ -382,6 +394,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             };
         }
         if !reuse && deferred {
+            self.screen_history.complete();
             self.view_frame_index = self.view_frame_index.wrapping_add(1);
         }
         self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
@@ -623,6 +636,13 @@ impl FD3D12DynamicRHI {
                     } else {
                         None
                     };
+                    let screen_history = if deferred.is_some() {
+                        self.screen_history
+                            .begin(&list, &mut dump)
+                            .map_err(|e| format!("Import screen trace history: {e}"))?
+                    } else {
+                        None
+                    };
                     if screen_probes {
                         let (pair, _) = self.probes.as_ref().ok_or("No allocated probe atlas")?;
                         let atlas = &pair[0];
@@ -677,6 +697,15 @@ impl FD3D12DynamicRHI {
                                     &mut dump,
                                 )
                                 .map_err(|e| format!("Update radiance cache: {e}"))?;
+                            list.SetComputeRootShaderResourceView(
+                                1,
+                                screen_history.unwrap_or(scene.device.GetGPUVirtualAddress()),
+                            );
+                            list.SetComputeRoot32BitConstant(
+                                14,
+                                u32::from(screen_history.is_some()),
+                                11,
+                            );
                             let primitives = frame.map_or(0, |f| f.layout.primitive_labels.len());
                             dimensions[7] |= (primitives.min(0x7fffff) as u32) << 9;
                             list.SetPipelineState(
@@ -691,6 +720,8 @@ impl FD3D12DynamicRHI {
                         dump.begin(
                             "Scene/Lumen/ScreenProbeGather/TraceScreenProbes",
                             &[
+                                "PreviousSceneColor",
+                                "StochasticLighting.DepthHistory",
                                 "PreviousEyeAdaptationBuffer",
                                 "RadianceCache",
                                 "HZB",
@@ -961,6 +992,15 @@ impl FD3D12DynamicRHI {
                             self.depth_hierarchy
                                 .bind(&list)
                                 .map_err(|e| format!("Reflection trace inputs: {e}"))?;
+                            list.SetComputeRootShaderResourceView(
+                                1,
+                                screen_history.unwrap_or(scene_address),
+                            );
+                            list.SetComputeRoot32BitConstant(
+                                14,
+                                u32::from(screen_history.is_some()),
+                                11,
+                            );
                             self.reflections
                                 .resolve(
                                     &list,
@@ -976,6 +1016,9 @@ impl FD3D12DynamicRHI {
                         self.fog
                             .apply(&list, self.eye.linear_target(), exposure_input, &mut dump)
                             .map_err(|e| format!("Compose view fog: {e}"))?;
+                        self.screen_history
+                            .store(&list, self.eye.linear_target(), &mut dump)
+                            .map_err(|e| format!("Store screen trace history: {e}"))?;
                         self.eye
                             .finish(&list, source, &mut dump)
                             .map_err(|e| format!("Resolve exposure: {e}"))?;
@@ -1201,6 +1244,8 @@ impl FD3D12DynamicRHI {
             times.probe_resolution = self.probe_resolution;
             times.hardware_ray_tracing = hardware;
             times.acceleration_structure_built = building;
+            times.screen_trace_history =
+                primary.is_some() && !reuse && screen_probes && self.screen_history.available();
             times.reflection_history = primary.is_some()
                 && !reuse
                 && self.reflections.active()

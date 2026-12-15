@@ -20,7 +20,7 @@ cbuffer ExposureParameters:register(b6)
     float ExposureDelta;
     uint ExposureHistory;
     uint MeterScene;
-    uint DumpGPUEnabled;
+    uint DeferredPassMode;
 };
 StructuredBuffer<uint2> ReflectionSceneColor:register(t10);
 
@@ -267,11 +267,11 @@ float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
         depth=SceneViewDepth(at)/max(1e-6,dot(ray,Scene[3].xyz));
         FDeferredSurface surface=LoadDeferredSurface(at,Scene[0].xyz+ray*depth,normalId,hdr.rgb);
         if(dot(surface.normal,ray)>0)surface.normal=-surface.normal;
-        if(DumpGPUEnabled==4)return DeferredDirect(surface,-ray,lights,localStart,first,primary,bins);
+        if(DeferredPassMode==4)return DeferredDirect(surface,-ray,lights,localStart,first,primary,bins);
         color=DeferredIndirect(surface,pixel,depth,-ray,film,environment>=9,specular);
         color+=DeferredDirect(surface,-ray,lights,localStart,first,primary,bins)+surface.emission;
     }
-    else if(DumpGPUEnabled!=4 && skyRows>0)color=AtmosphereView(header+1,skyRows,ray,true);
+    else if(DeferredPassMode!=4 && skyRows>0)color=AtmosphereView(header+1,skyRows,ray,true);
     return color;
 }
 
@@ -311,13 +311,13 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
     float2 pixel=ViewMin+(float2(id.xy)+0.5)*ViewExtent/PrimaryExtent;
     uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
     uint index=id.y*PrimaryExtent.x+id.x;
-    if(DumpGPUEnabled==4)
+    if(DeferredPassMode==4)
     {
         float3 unused;
         SceneOutput[index]=EncodeSceneColor(DeferredScene(coord,pixel,unused));
         return;
     }
-    if(DumpGPUEnabled!=0)
+    if(DeferredPassMode!=0)
     {
         int3 at=int3(coord,0);
         float z=SceneViewDepth(at);
@@ -330,12 +330,12 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
             float3 axis=Scene[3].xyz+Scene[1].xyz*xy.x+Scene[2].xyz*xy.y;
             float3 view=-normalize(axis);
             if(dot(n,view)<0)n=-n;
-            if(DumpGPUEnabled==1)
+            if(DeferredPassMode==1)
             {
                 FScreenBentNormal bent=ScreenSpaceBentNormal(pixel,n,view,z);
                 encoded=float4(bent.direction*bent.visibility*0.5+0.5,bent.visibility);
             }
-            else if(DumpGPUEnabled==5)
+            else if(DeferredPassMode==5)
             {
                 uint2 grid=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
                 uint4 selected;
@@ -347,7 +347,7 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
                 float3 pos=Scene[0].xyz+axis*z;
                 float3 glossy;
                 float4 irradiance=GatherIndirect(pixel,pos,n,z*length(axis),GBufferB.Load(at).z,glossy);
-                encoded=DumpGPUEnabled==2?irradiance:float4(glossy,irradiance.w);
+                encoded=DeferredPassMode==2?irradiance:float4(glossy,irradiance.w);
             }
         }
         uint2 result=EncodeSceneColor(encoded.rgb);

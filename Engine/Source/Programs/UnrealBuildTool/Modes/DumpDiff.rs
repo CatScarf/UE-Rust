@@ -152,6 +152,13 @@ impl Frame {
     /// Select the producer explicitly for multiply-written geometry and exposure resources.
     fn locate(&self, name: &str) -> Option<(&Value, String, String)> {
         // RDG reuses the same debug name for each spatial pass. Select by producer order.
+        let screen_source = match name {
+            "ScreenProbeScreenHit" => Some("Lumen.ScreenProbeGather.TraceHit"),
+            "ScreenProbeScreenRadiance" => Some("Lumen.ScreenProbeGather.TraceRadiance"),
+            "ReflectionScreen" => Some("Lumen.Reflections.TraceRadiance"),
+            "ReflectionScreenMask" => Some("Lumen.Reflections.TraceHit"),
+            _ => None,
+        };
         let version = match name {
             "SpatialFilter0Atlas" => Some(0),
             "SpatialFilter1Atlas" => Some(1),
@@ -182,7 +189,8 @@ impl Frame {
             let blur = matches!(label, "BloomX" | "BloomY")
                 && name.starts_with(label)
                 && post_divisor(name).is_some();
-            if !spatial && !repaired && !blur && semantic(label) != name {
+            let screen = screen_source == Some(label);
+            if !screen && !spatial && !repaired && !blur && semantic(label) != name {
                 continue;
             }
             let uid = d["UniqueResourceName"].as_str()?;
@@ -195,7 +203,7 @@ impl Frame {
             } else {
                 uid.to_owned()
             };
-            if !spatial && !gather && best.is_none() {
+            if !screen && !spatial && !gather && best.is_none() {
                 let initial = format!("{single}.v{}.bin", "0".repeat(uid.len()));
                 if self.folder.join("Resources").join(&initial).is_file() {
                     best = Some((d, initial, "External".into()));
@@ -214,6 +222,9 @@ impl Frame {
                     continue;
                 };
                 let event = p["EventName"].as_str()?;
+                if screen && !event.starts_with("TraceScreen(") {
+                    continue;
+                }
                 if blur
                     && event.starts_with("GaussianBlur.")
                     && let Some(view) = self.view
@@ -344,18 +355,148 @@ impl Frame {
         Ok(None)
     }
 
+    /// Match the external scene color bound to Lumen rather than a same-named current target.
+    fn previous_scene(&self) -> Outcome<Option<Surface>> {
+        for pass in self
+            .passes
+            .iter()
+            .filter(|p| p["EventName"] == "TraceScreen(Scene)")
+        {
+            let Some(inputs) = pass["InputResources"].as_array() else {
+                continue;
+            };
+            for desc in self.resources.iter().filter(|r| r["Name"] == "SceneColor") {
+                let Some(uid) = desc["UniqueResourceName"].as_str() else {
+                    continue;
+                };
+                if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    continue;
+                }
+                let sub = format!("{uid}.mip0");
+                if !inputs.iter().any(|v| v.as_str() == Some(&sub)) {
+                    continue;
+                }
+                let file = format!("{sub}.v{}.bin", "0".repeat(uid.len()));
+                if !self.folder.join("Resources").join(&file).is_file() {
+                    continue;
+                }
+                let mut previous = self
+                    .decode("PreviousSceneColor", desc, file, "External".into())
+                    .map_err(|e| format!("Decode previous screen input: {e}"))?;
+                if let Some(image) = previous.as_mut() {
+                    image.pre_exposure =
+                        parameters::previous_scene_exposure(&self.folder, &self.passes)
+                            .map_err(|e| format!("Read previous scene exposure: {e}"))?;
+                }
+                return Ok(previous);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Extract the signed half hit flag or the explicit Rust trace acceptance bit.
+    fn reflection_mask(&self) -> Outcome<Option<Surface>> {
+        let key = "ReflectionScreenMask";
+        let Some((desc, file, pass)) = self.locate(key).or_else(|| self.locate("ReflectionScreen"))
+        else {
+            return Ok(None);
+        };
+        let Some(mut field) = self
+            .decode(key, desc, file, pass)
+            .map_err(|e| format!("Decode reflection hit flags: {e}"))?
+        else {
+            return Ok(None);
+        };
+        let pixels = field
+            .width
+            .checked_mul(field.height)
+            .ok_or("Reflection extent overflow")?;
+        let mask = match field.format.as_str() {
+            "PF_R16F" => field
+                .bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .take(pixels)
+                .map(|sample| if sample[1] & 128 != 0 { 255 } else { 0 })
+                .collect(),
+            "ReflectionTrace" => {
+                let offset = pixels
+                    .checked_mul(16)
+                    .ok_or("Reflection trace offset overflow")?;
+                let traces = field
+                    .bytes
+                    .get(offset..)
+                    .ok_or("Missing reflection trace depth")?;
+                if traces.len() < pixels * 8 {
+                    return Err("Short reflection trace depth".into());
+                }
+                field.valid_trace = Some(
+                    traces
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .take(pixels)
+                        .map(|p| f32::from_le_bytes([p[4], p[5], p[6], p[7]]) > 0.)
+                        .collect(),
+                );
+                field
+                    .bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .take(pixels)
+                    .map(|sample| if sample[6] & 1 != 0 { 255 } else { 0 })
+                    .collect()
+            }
+            _ => return Ok(None),
+        };
+        field.bytes = mask;
+        field.format = "PF_R8".into();
+        field.stride = 1;
+        Ok(Some(field))
+    }
+
     /// Load a validated texture version, keeping allocation and view dimensions separate.
     fn surface(&self, name: &str) -> Outcome<Option<Surface>> {
+        if name == "ReflectionScreenMask" {
+            return self
+                .reflection_mask()
+                .map_err(|e| format!("Read {name}: {e}"));
+        }
         let Some((desc, file, pass)) = self.locate(name) else {
-            return if name == "DirectLighting" {
+            return if name == "PreviousSceneColor" {
+                self.previous_scene()
+                    .map_err(|e| format!("Locate external scene history: {e}"))
+            } else if name == "DirectLighting" {
                 self.direct_light()
                     .map_err(|e| format!("Extract light accumulation: {e}"))
             } else {
                 Ok(None)
             };
         };
-        self.decode(name, desc, file, pass)
-            .map_err(|e| format!("Decode {name}: {e}"))
+        let mut field = self
+            .decode(name, desc, file, pass)
+            .map_err(|e| format!("Decode {name}: {e}"))?;
+        if name == "ReflectionScreen"
+            && let Some(view) = field.as_mut()
+            && let Some(mask) = self
+                .reflection_mask()
+                .map_err(|e| format!("Trace visibility: {e}"))?
+        {
+            if mask.active != view.active || mask.width != view.width || mask.height != view.height
+            {
+                return Err(format!("Incompatible hit flags for {name}"));
+            }
+            let mut valid = mask
+                .valid_trace
+                .unwrap_or_else(|| vec![true; mask.bytes.len()]);
+            for (keep, bit) in valid.iter_mut().zip(mask.bytes) {
+                *keep &= bit != 0;
+            }
+            view.valid_trace = Some(valid);
+        }
+        Ok(field)
     }
 
     /// Ignore unwritten RDG tiles using the signed depth emitted by reflection ray generation.
@@ -461,6 +602,18 @@ impl Frame {
             bytes = terms;
             width = columns * 8;
         }
+        if name == "ScreenProbeScreenHit" && format == "PF_R32_UINT" {
+            if !bytes.len().is_multiple_of(4) {
+                return Err(format!("Truncated trace hit flags in {}", path.display()));
+            }
+            bytes = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| if word[0] & 1 == 0 { 0 } else { 255 })
+                .collect();
+            format = "PF_R8".into();
+        }
         if name == "ScreenSpaceBentNormal" && format == "PF_R32_UINT" {
             let mut rgb = Vec::with_capacity(bytes.len() * 4);
             for word in bytes.as_chunks::<4>().0 {
@@ -549,6 +702,8 @@ impl Frame {
         let valid_trace = if matches!(
             name,
             "ReflectionScreenRayData"
+                | "ReflectionScreen"
+                | "ReflectionScreenMask"
                 | "ReflectionSpatial"
                 | "ReflectionWorld"
                 | "ReflectionResolveDepth"
@@ -639,12 +794,14 @@ fn radiance(name: &str) -> bool {
                 | "ScreenProbeRadianceSHAmbient"
                 | "ScreenProbeRadianceSHDirectional"
                 | "ScreenProbeTraceAtlas"
+                | "ScreenProbeScreenRadiance"
                 | "ScreenProbeRadianceAtlas"
                 | "SpatialFilter0Atlas"
                 | "SpatialFilter1Atlas"
                 | "ScreenProbeFilteredRadiance"
                 | "PostProcessing.SceneColor.HalfRes"
                 | "SceneColor"
+                | "PreviousSceneColor"
                 | "Emissive"
                 | "VolumetricFog.LightScattering"
                 | "VolumetricFog.IntegratedLightScattering"
@@ -686,11 +843,14 @@ fn measure(
     let mut linear_sum = 0.;
     let mut linear_squared = 0.;
     let mut count = 0u64;
+    let hit_mask = matches!(name, "ReflectionScreenMask" | "ScreenProbeScreenHit");
+    let mut outcomes = [0u64; 4];
     let reflection = matches!(
         name,
         "ReflectionWorld"
             | "ReflectionResolve"
             | "ReflectionScreen"
+            | "ReflectionScreenMask"
             | "ReflectionSpatial"
             | "ReflectionTemporal"
             | "ReflectionScreenRayData"
@@ -723,6 +883,9 @@ fn measure(
                 .map_err(|e| format!("Candidate: {e}"))?;
             if reflection && (!valid(left, a) || !valid(right, b)) {
                 continue;
+            }
+            if hit_mask && (name != "ScreenProbeScreenHit" || (a[3] > 0. && b[3] > 0.)) {
+                outcomes[2 * usize::from(a[0] > 0.) + usize::from(b[0] > 0.)] += 1;
             }
             if a[..3] == b[..3] {
                 exact_pixels += 1;
@@ -764,6 +927,13 @@ fn measure(
     }
     if count == 0 {
         return Err(format!("No shared valid pixels for {name}"));
+    }
+    if hit_mask {
+        let [miss, extra, lost, hit] = outcomes;
+        let shared = miss + extra + lost + hit;
+        eprintln!(
+            "{name} common_samples={shared} both_hit={hit} reference_only={lost} candidate_only={extra} both_miss={miss}"
+        );
     }
     let n = count as f64 * 3.;
     let sampled = if left.active == right.active {
@@ -893,6 +1063,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .resources
             .iter()
             .filter_map(|d| d["Name"].as_str().map(semantic))
+            .flat_map(|n| {
+                std::iter::once(n)
+                    .chain((n == "ReflectionScreen").then_some("ReflectionScreenMask"))
+            })
             .collect()
     };
     for name in names {
@@ -931,9 +1105,11 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
                 | "ScreenProbeMoving"
                 | "BRDFProbabilityDensityFunctionSH"
                 | "ScreenProbeHitDistance"
+                | "ScreenProbeScreenHit"
                 | "ScreenProbeRadianceSHAmbient"
                 | "ScreenProbeRadianceSHDirectional"
                 | "ScreenProbeTraceAtlas"
+                | "ScreenProbeScreenRadiance"
                 | "ScreenProbeRadianceAtlas"
                 | "SpatialFilter0Atlas"
                 | "SpatialFilter1Atlas"
@@ -949,7 +1125,13 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             // Adaptive indices are allocation-specific and cannot be compared as uniform receivers.
             a.active = b.active;
         }
-        if matches!(name, "RayInfosForTracing" | "ScreenProbeTraceAtlas") {
+        if matches!(
+            name,
+            "RayInfosForTracing"
+                | "ScreenProbeTraceAtlas"
+                | "ScreenProbeScreenRadiance"
+                | "ScreenProbeScreenHit"
+        ) {
             let Some((info, _, _)) = right.locate("RayInfosForTracing") else {
                 continue;
             };

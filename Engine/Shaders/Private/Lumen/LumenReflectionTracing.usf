@@ -164,15 +164,13 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     ray.direction=reflect(-v,n);
     float3 position=Scene[0].xyz+ray.depth*axis;
     ray.origin=ShadowOrigin(position,n,ray.direction);
-    // Project the texel corner onto the normal before closest-depth traversal.
-    float3 diagonal=(Scene[1].xyz-Scene[2].xyz)*(ray.depth/Scene[0].w);
-    ray.screenOrigin=position+n*abs(dot(diagonal,n));
+    ray.screenOrigin=ScreenRayOrigin(position,n,ray.depth);
     ray.throughput=EnvBRDF(f0,ray.roughness,saturate(dot(n,v)))*albedo.a;
     return ray;
 }
 
 // Keep screen-only reflections independent of off-screen continuation.
-bool TraceReflection(FReflectionRay ray,out float3 incoming,out float travel)
+bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out float travel)
 {
     travel=0;
     incoming=0;
@@ -180,10 +178,18 @@ bool TraceReflection(FReflectionRay ray,out float3 incoming,out float travel)
     int3 hit;
     float3 normal;
     uint primitive;
+    float2 hitPixel;
     uint iterations=ReflectionTraceFlags&255;
-    if(iterations>0 && TraceProbeScreen(ray.screenOrigin,ray.direction,iterations,0.005,hit,travel,normal,primitive)
+    if(iterations>0 && TraceProbeScreen(ray.screenOrigin,ray.direction,iterations,0.005,hit,travel,normal,primitive,hitPixel)
         && (ReflectionTraceDistance<=0 || travel<=ReflectionTraceDistance))
     {
+        if(DeferredPassMode!=0 && PreviousForward.w>0)
+        {
+            if(!ReadScreenHit(tracePixel,hitPixel,hit,incoming))return false;
+            float peak=max(incoming.r,max(incoming.g,incoming.b))*LightingPreExposure();
+            incoming*=min(1,40/max(peak,1e-6));
+            return true;
+        }
         incoming=FilterReflection(hit,travel,ray.roughness);
         return true;
     }
@@ -294,7 +300,7 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
         direction=ray.direction;
         float3 incoming;
         float distanceToHit;
-        bool valid=TraceReflection(ray,incoming,distanceToHit);
+        bool valid=TraceReflection(ray,id.xy,incoming,distanceToHit);
         SceneOutput[2*area+index]=asuint(float2(valid?distanceToHit:0,ray.weight>0?ray.depth:0));
         uint2 encoded=EncodeSceneColor(incoming);
         encoded.y|=valid?0x10000u:0;

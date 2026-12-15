@@ -426,6 +426,7 @@ pub struct FGPUTimings {
     pub shadow_depth: std::time::Duration,
     pub shadow_faces: usize,
     pub cached_shadow_faces: usize,
+    pub screen_trace_history: bool,
     pub probe_history: bool,
     pub reflection_history: bool,
     pub hardware_ray_tracing: bool,

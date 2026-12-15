@@ -53,6 +53,8 @@ mod ray_tracing;
 mod reflections;
 #[path = "D3D12LumenScreenProbeGather.rs"]
 mod screen_probe;
+#[path = "D3D12LumenScreenTracing.rs"]
+mod screen_tracing;
 #[path = "D3D12UniformBuffer.rs"]
 mod uniform_buffer;
 #[path = "D3D12VolumetricFog.rs"]
@@ -116,6 +118,7 @@ pub struct FD3D12DynamicRHI {
     ray_tracing: Option<ray_tracing::FRayTracingPipeline>,
     deferred_pipeline: ID3D12PipelineState,
     radiance_cache: radiance_cache::FRadianceCache,
+    screen_history: screen_tracing::FScreenTraceHistory,
     gather_temporal: gather_temporal::FScreenProbeGatherTemporalState,
     deferred_probe_pipeline: ID3D12PipelineState,
     depth_hierarchy: hzb::FHierarchicalZBuffer,
@@ -251,6 +254,9 @@ impl FD3D12DynamicRHI {
             .map_err(|e| format!("Reflection pipeline: {e}"))?;
         let radiance_cache = radiance_cache::FRadianceCache::new(&device, &deferred_root, shaders)
             .map_err(|e| format!("Radiance cache pipeline: {e}"))?;
+        let screen_history =
+            screen_tracing::FScreenTraceHistory::new(&device, &deferred_root, shaders)
+                .map_err(|e| format!("Create screen trace history: {e}"))?;
         let gather_temporal =
             gather_temporal::FScreenProbeGatherTemporalState::new(&device, &deferred_root, shaders)
                 .map_err(|e| format!("Create gather temporal state: {e}"))?;
@@ -340,6 +346,7 @@ impl FD3D12DynamicRHI {
             ray_tracing,
             deferred_pipeline,
             radiance_cache,
+            screen_history,
             gather_temporal,
             deferred_probe_pipeline,
             depth_hierarchy,

@@ -3,7 +3,8 @@ cbuffer ScreenPercentage : register(b2) { uint2 ViewMin; uint2 ViewExtent; uint2
 RWStructuredBuffer<uint2> SceneOutput : register(u0);
 StructuredBuffer<uint2> SceneInput : register(t2);
 StructuredBuffer<float4> Scene : register(t0);
-ByteAddressBuffer Slate : register(t1);
+// The final compositor binds Slate, while deferred tracing binds the previous opaque view.
+ByteAddressBuffer FrameInput : register(t1);
 cbuffer Positions : register(b1) { float4 XY01; float2 XY2; };
 
 // Intersect a ray with an axis-aligned primitive in world coordinates.

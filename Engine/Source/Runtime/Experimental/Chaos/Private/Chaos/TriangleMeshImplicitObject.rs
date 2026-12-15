@@ -103,6 +103,8 @@ pub use cluster_union_manager::{FClusterUnion, FClusterUnionManager};
 pub use pbd_clustered_particles::FConnectivityEdge;
 pub use pbd_rigid_clustering::{FClusterDestoryParameters, FRigidClustering};
 pub use pbd_rigid_clustering_types::EDamageEvaluationModel;
+#[path = "BlendedXPBDCorotatedConstraints.rs"]
+pub mod blended_xpbd_corotated_constraints;
 #[path = "Collision/CollisionConstraintAllocator.rs"]
 pub mod collision_constraint_allocator;
 #[path = "../../Public/Chaos/Cylinder.rs"]
@@ -123,16 +125,24 @@ pub mod pbd_anim_drive_constraint;
 pub mod pbd_collision_constraints;
 #[path = "../../Public/Chaos/PBDCollisionSpringConstraints.rs"]
 pub mod pbd_collision_spring_constraints;
+#[path = "../../Public/Chaos/PBDShapeConstraints.rs"]
+pub mod pbd_shape_constraints;
+#[path = "PBDSpringConstraints.rs"]
+pub mod pbd_spring_constraints;
 #[path = "../../Public/Chaos/PBDSuspensionConstraintTypes.rs"]
 pub mod pbd_suspension_constraint_types;
 #[path = "PBDSuspensionConstraints.rs"]
 pub mod pbd_suspension_constraints;
+#[path = "../../Public/Chaos/PBDVolumeConstraint.rs"]
+pub mod pbd_volume_constraint;
 #[path = "../../Public/Chaos/Sphere.rs"]
 pub mod sphere;
 #[path = "VelocityField.rs"]
 pub mod velocity_field;
 #[path = "XPBDAnisotropicBendingConstraints.rs"]
 pub mod xpbd_anisotropic_bending_constraints;
+#[path = "XPBDSpringConstraints.rs"]
+pub mod xpbd_spring_constraints;
 #[path = "XPBDStretchBiasElementConstraints.rs"]
 pub mod xpbd_stretch_bias_element_constraints;
 

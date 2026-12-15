@@ -10,6 +10,7 @@ mod chaos_collision_solver;
 mod chaos_dynamics;
 mod chaos_implicit_suspension;
 mod chaos_joints;
+mod chaos_softs;
 mod chaos_sweep;
 mod collision;
 mod compact_binary;
@@ -344,6 +345,7 @@ pub fn run() -> Result<(), String> {
     chaos_implicit_suspension::run()
         .map_err(|e| format!("Chaos implicit shapes and suspension: {e}"))?;
     chaos_collision_solver::run().map_err(|e| format!("Chaos collision solver: {e}"))?;
+    chaos_softs::run().map_err(|e| format!("Chaos softs: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
     reference_skeleton::run().map_err(|e| format!("Reference hierarchy: {e}"))?;
     movie_scene::run().map_err(|e| format!("MovieScene: {e}"))?;

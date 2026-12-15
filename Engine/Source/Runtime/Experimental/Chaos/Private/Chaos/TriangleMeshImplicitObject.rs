@@ -18,6 +18,14 @@ pub mod bounding_volume_hierarchy;
 pub mod box3;
 #[path = "../../Public/Chaos/BVHParticles.rs"]
 pub mod bvh_particles;
+#[path = "../../Public/Chaos/Capsule.rs"]
+pub mod capsule;
+#[path = "../../Public/Chaos/ConvexContact.rs"]
+mod convex_contact;
+#[path = "../../Public/Chaos/ConvexHull.rs"]
+pub mod convex_hull;
+#[path = "../../Public/Chaos/CollisionOneShotManifolds.rs"]
+pub mod one_shot_manifolds;
 #[path = "TriangleMeshRaycast.rs"]
 mod raycast;
 pub use aabb_tree::{FAABBTree, FAABBTreeConfig, FAABBTreeStats, TAABBTree};
@@ -25,6 +33,8 @@ pub use bounding_volume::{FAABB3, FAABBRaycast, FSphere3};
 pub use bounding_volume_hierarchy::{FBVHNode, TBoundingVolumeHierarchy};
 pub use box3::FBox3;
 pub use bvh_particles::FBVHParticles;
+pub use convex_hull::FConvexHull;
+pub use one_shot_manifolds::{FCollisionShape, FContactPoint, FManifold};
 
 use geometry_core::TMeshAABBTree3;
 

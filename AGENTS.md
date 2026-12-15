@@ -4,7 +4,7 @@ This repository hosts UE-Rust, a Rust rewrite of Unreal Engine 6 (latest `ue6-ma
 
 ## 1. Mission & Parity Requirements
 
-- Project Context: Before starting a new subsystem, review `README.md`, `docs/PARITY.md`, `docs/MAPPING.md`, `docs/ROADMAP.md`, and recent commit history so changes build cleanly on existing architecture and conventions.
+- Project Context: Before starting a new subsystem, review `README.md`, `docs/MAPPING.md`, `docs/ROADMAP.md`, and recent commit history so changes build cleanly on existing architecture and conventions.
 - Iterative Engineering Workflow:
   - Prioritize tangible, compilable, runnable vertical slices over speculative boilerplate and iteratively deepen functionality and visual fidelity.
   - Complete Cohesive Subsystems Before Verifying: When implementing or aligning a missing feature or rendering pass against Unreal Engine 6, study the related upstream UE 6 files together and implement the cohesive subsystem cluster (types, parameter bindings, scheduling, and shader logic) before compiling, capturing, and tuning.
@@ -99,4 +99,4 @@ This repository hosts UE-Rust, a Rust rewrite of Unreal Engine 6 (latest `ue6-ma
 - Cohesive Milestone Commits:
   - Group closely related subsystem files into a single cohesive, compilable milestone commit before running the full verification gate.
   - Quality Gate: Never commit broken builds, formatting errors, Clippy warnings, or failing tests. Keep each commit compilable and test-passing.
-  - Keep documentation concise and milestone-driven rather than writing verbose per-commit narrative logs: update `docs/PARITY.md`, `docs/MAPPING.md`, `docs/DEVIATIONS.md`, and the English 4-column progress table in `README.md` when meaningful subsystem progress or structural adaptations land (keeping `README.md` concise: intro, link to `AGENTS.md`, dual-license line, `## Run`, and that single table with repeating category names left blank after the first row of each group).
+  - Keep documentation concise and milestone-driven rather than writing verbose per-commit narrative logs: update `docs/MAPPING.md`, `docs/ROADMAP.md`, `docs/DEVIATIONS.md`, and the English 4-column progress table in `README.md` when meaningful subsystem progress or structural adaptations land (keeping `README.md` concise: intro, link to `AGENTS.md`, dual-license line, `## Run`, and that single table with repeating category names left blank after the first row of each group).

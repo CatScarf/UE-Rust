@@ -157,6 +157,111 @@ impl FInterpolatedLPF {
     }
 }
 
+impl FInterpolatedLPF {
+    /// Return the channel count.
+    pub(crate) fn block_iir_num_channels(&self) -> usize {
+        self.num_channels
+    }
+
+    /// Return whether the filter coefficient is non-interpolating.
+    pub(crate) fn block_iir_is_enabled(&self) -> bool {
+        self.b1_delta == 0.0
+    }
+
+    /// Return the current low-pass coefficient.
+    pub(crate) fn block_iir_b1_curr(&self) -> f32 {
+        self.b1_curr
+    }
+
+    /// Return one channel's low-pass delay state.
+    pub(crate) fn block_iir_get_z1(&self, channel: usize) -> Option<f32> {
+        self.z1.get(channel).copied()
+    }
+
+    /// Replace one channel's low-pass delay state.
+    pub(crate) fn block_iir_set_z1(&mut self, channel: usize, value: f32) {
+        if let Some(slot) = self.z1.get_mut(channel) {
+            *slot = value;
+        }
+    }
+
+    /// Process a strided channel slice using the one-pole low-pass formula.
+    pub(crate) fn block_iir_process_unoptimized(
+        &mut self,
+        channel: usize,
+        in_samples: &[f32],
+        out_samples: &mut [f32],
+        num_frames: i32,
+        stride: i32,
+    ) {
+        let mut z1 = self.block_iir_get_z1(channel).unwrap_or(0.0);
+        let stride = stride.max(1) as usize;
+        for frame in 0..num_frames.max(0) as usize {
+            let index = frame * stride;
+            let input = in_samples.get(index).copied().unwrap_or(0.0);
+            let output = input + self.b1_curr * (z1 - input);
+            z1 = output;
+            if let Some(slot) = out_samples.get_mut(index) {
+                *slot = output;
+            }
+        }
+        self.block_iir_set_z1(channel, z1);
+    }
+}
+
+impl FInterpolatedHPF {
+    /// Return the channel count.
+    pub(crate) fn block_iir_num_channels(&self) -> usize {
+        self.num_channels
+    }
+
+    /// Return whether the filter coefficient is non-interpolating.
+    pub(crate) fn block_iir_is_enabled(&self) -> bool {
+        self.a0_delta == 0.0
+    }
+
+    /// Return the current high-pass coefficient.
+    pub(crate) fn block_iir_a0_curr(&self) -> f32 {
+        self.a0_curr
+    }
+
+    /// Return one channel's high-pass delay state.
+    pub(crate) fn block_iir_get_z1(&self, channel: usize) -> Option<f32> {
+        self.z1.get(channel).copied()
+    }
+
+    /// Replace one channel's high-pass delay state.
+    pub(crate) fn block_iir_set_z1(&mut self, channel: usize, value: f32) {
+        if let Some(slot) = self.z1.get_mut(channel) {
+            *slot = value;
+        }
+    }
+
+    /// Process a strided channel slice using the one-pole high-pass formula.
+    pub(crate) fn block_iir_process_unoptimized(
+        &mut self,
+        channel: usize,
+        in_samples: &[f32],
+        out_samples: &mut [f32],
+        num_frames: i32,
+        stride: i32,
+    ) {
+        let mut z1 = self.block_iir_get_z1(channel).unwrap_or(0.0);
+        let stride = stride.max(1) as usize;
+        for frame in 0..num_frames.max(0) as usize {
+            let index = frame * stride;
+            let input = in_samples.get(index).copied().unwrap_or(0.0);
+            let v = (input - z1) * self.a0_curr;
+            let low_pass = v + z1;
+            z1 = v + low_pass;
+            if let Some(slot) = out_samples.get_mut(index) {
+                *slot = input - low_pass;
+            }
+        }
+        self.block_iir_set_z1(channel, z1);
+    }
+}
+
 /// A one-pole high-pass filter with coefficient interpolation between frequency changes.
 pub struct FInterpolatedHPF {
     cutoff_frequency: f32,

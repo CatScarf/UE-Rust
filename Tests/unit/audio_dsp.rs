@@ -1,19 +1,31 @@
 #![allow(clippy::excessive_precision)]
 use signal_processing::all_pass_fractional_delay::FAllPassFractionalDelay;
 use signal_processing::audio_buffer_distance_attenuation as attenuation;
+use signal_processing::audio_fft::EWindowType;
 use signal_processing::audio_linear_curve::FLinearCurve;
 use signal_processing::biquad::FBiquad;
+use signal_processing::block_correlator::{FBlockCorrelator, FBlockCorrelatorSettings};
+use signal_processing::block_iir_filter::TBlockIIRFilter;
 use signal_processing::buffer_one_pole_lpf::FBufferOnePoleLPF;
 use signal_processing::delay::FDelay;
 use signal_processing::delay_stereo::FDelayStereo;
 use signal_processing::dsp;
+use signal_processing::dynamic_state_variable_filter::{
+    EDynamicFilterType, FDynamicStateVariableFilter,
+};
 use signal_processing::dynamics_processor::FDynamicsProcessor;
 use signal_processing::envelope::FEnvelope;
 use signal_processing::envelope_follower as follower;
+use signal_processing::fft_algorithm::{EFFTScaling, IFFTAlgorithm};
 use signal_processing::filter::{EBiquadFilter, FBiquadFilter};
 use signal_processing::integer_delay::FIntegerDelay;
 use signal_processing::interpolated_one_pole::{FInterpolatedHPF, FInterpolatedLPF};
 use signal_processing::modulation_matrix::{FModulationMatrix, FPatch};
+use signal_processing::passive_filter;
+use signal_processing::reference_delay_estimator::{FReferenceDelayEstimator, FSettings};
+use signal_processing::voice_processing::{
+    FMovingAverager, FMovingVectorAverager, FSilenceDetection, FSlowAdaptiveGainControl,
+};
 use signal_processing::wave_table_osc::{EWaveTable, FWaveTableOsc};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -725,6 +737,473 @@ fn wavetable_and_distance() -> Result<(), String> {
     Ok(())
 }
 
+struct FTestDft {
+    size: usize,
+}
+
+impl IFFTAlgorithm for FTestDft {
+    /// Return the transform size.
+    fn size(&self) -> i32 {
+        self.size as i32
+    }
+
+    /// Report unscaled forward output.
+    fn forward_scaling(&self) -> EFFTScaling {
+        EFFTScaling::None
+    }
+
+    /// Report inverse scaling by the transform size.
+    fn inverse_scaling(&self) -> EFFTScaling {
+        EFFTScaling::DividedByFFTSize
+    }
+
+    /// Compute the packed real DFT with direct summation.
+    fn forward_real_to_complex(&mut self, in_real: &[f32], out_complex: &mut [f32]) {
+        let n = self.size;
+        for k in 0..=n / 2 {
+            let mut real = 0.0f32;
+            let mut imag = 0.0f32;
+            for (index, sample) in in_real.iter().copied().take(n).enumerate() {
+                let angle = -2.0 * std::f32::consts::PI * k as f32 * index as f32 / n as f32;
+                real += sample * angle.cos();
+                imag += sample * angle.sin();
+            }
+            if let Some(slot) = out_complex.get_mut(2 * k) {
+                *slot = real;
+            }
+            if let Some(slot) = out_complex.get_mut(2 * k + 1) {
+                *slot = imag;
+            }
+        }
+    }
+
+    /// Compute the inverse real DFT from packed bins.
+    fn inverse_complex_to_real(&mut self, in_complex: &[f32], out_real: &mut [f32]) {
+        let n = self.size;
+        for (index, sample) in out_real.iter_mut().enumerate().take(n) {
+            let mut value = 0.0f32;
+            for k in 0..=n / 2 {
+                let real = in_complex.get(2 * k).copied().unwrap_or(0.0);
+                let imag = in_complex.get(2 * k + 1).copied().unwrap_or(0.0);
+                let weight = if k == 0 || 2 * k == n { 1.0 } else { 2.0 };
+                let angle = 2.0 * std::f32::consts::PI * k as f32 * index as f32 / n as f32;
+                value += weight * (real * angle.cos() - imag * angle.sin());
+            }
+            *sample = value / n as f32;
+        }
+    }
+
+    /// Forward-transform each pair independently.
+    fn batch_forward_real_to_complex(
+        &mut self,
+        in_real: &[&[f32]],
+        out_complex: &mut [&mut [f32]],
+    ) {
+        for (input, output) in in_real.iter().zip(out_complex.iter_mut()) {
+            self.forward_real_to_complex(input, output);
+        }
+    }
+
+    /// Inverse-transform each pair independently.
+    fn batch_inverse_complex_to_real(
+        &mut self,
+        in_complex: &[&[f32]],
+        out_real: &mut [&mut [f32]],
+    ) {
+        for (input, output) in in_complex.iter().zip(out_real.iter_mut()) {
+            self.inverse_complex_to_real(input, output);
+        }
+    }
+}
+
+/// Verify constant-Q analyzer settings, linear output and decibel scaling.
+fn constant_q_analyzer() -> Result<(), String> {
+    use signal_processing::audio_fft::ESpectrumType;
+    use signal_processing::constant_q_analyzer::{
+        EConstantQScaling, FConstantQAnalyzer, FConstantQAnalyzerSettings,
+    };
+    let settings = FConstantQAnalyzerSettings {
+        num_bands: 4,
+        num_bands_per_octave: 12.0,
+        kernel_lowest_center_freq: 200.0,
+        band_width_stretch: 1.0,
+        normalization: signal_processing::constant_q::EPseudoConstantQNormalization::EqualEnergy,
+        fft_size: 64,
+        window_type: EWindowType::None,
+        spectrum_type: ESpectrumType::PowerSpectrum,
+        scaling: EConstantQScaling::Linear,
+    };
+    let mut analyzer = FConstantQAnalyzer::with_fft(
+        settings.clone(),
+        48000.0,
+        Some(Box::new(FTestDft { size: 64 })),
+    );
+    assert_eq!(analyzer.get_actual_fft_size(), 64);
+    assert_eq!(analyzer.get_num_useful_fft_bins(), 33);
+    assert_eq!(analyzer.get_sample_rate(), 48000.0);
+    assert_eq!(analyzer.get_settings().fft_size, 64);
+    let mut input = vec![0.0f32; 64];
+    input[0] = 1.0;
+    let mut output = Vec::new();
+    analyzer.calculate_cqt(&input, &mut output);
+    assert_eq!(output.len(), 4);
+    assert!(output.iter().all(|value| value.is_finite()));
+    assert!(output.iter().any(|value| *value > 0.0));
+    let decibel_settings = FConstantQAnalyzerSettings {
+        scaling: EConstantQScaling::Decibel,
+        ..settings
+    };
+    let mut decibel_analyzer = FConstantQAnalyzer::with_fft(
+        decibel_settings,
+        48000.0,
+        Some(Box::new(FTestDft { size: 64 })),
+    );
+    let mut decibel_output = Vec::new();
+    decibel_analyzer.calculate_cqt(&input, &mut decibel_output);
+    assert_eq!(decibel_output.len(), 4);
+    assert!(decibel_output.iter().all(|value| value.is_finite()));
+    Ok(())
+}
+
+/// Verify sample buffer reader interpolation, mapping and clearing.
+fn sample_buffer_reader() -> Result<(), String> {
+    use signal_processing::sample_buffer_reader::{ESeekType, FSampleBufferReader};
+    let mut reader = FSampleBufferReader::new();
+    reader.init(48000);
+    assert!(!reader.has_buffer());
+    let buffer = [0i16, 16384, 32767, -32768, 0];
+    reader.set_buffer(&buffer, 1, 48000);
+    assert_eq!(reader.get_num_channels(), 1);
+    assert_eq!(reader.get_num_frames(), 5);
+    let mut output = vec![0.0f32; 3];
+    assert!(!reader.generate(&mut output, 3, 1, false));
+    close(output[0], 0.0, 1.0e-4);
+    close(output[1], 16384.0 / 32767.0, 1.0e-4);
+    close(output[2], 1.0, 1.0e-4);
+    reader.seek_time(0.0, ESeekType::FromBeginning, false);
+    let mut stereo = vec![0.0f32; 4];
+    assert!(!reader.generate(&mut stereo, 2, 2, false));
+    close(stereo[0], 0.0, 1.0e-4);
+    close(stereo[1], 0.0, 1.0e-4);
+    close(stereo[2], 16384.0 / 32767.0 * 0.5, 1.0e-4);
+    close(stereo[3], 16384.0 / 32767.0 * 0.5, 1.0e-4);
+    reader.clear_buffer();
+    assert!(!reader.has_buffer());
+    let mut zeros = [1.0f32; 4];
+    assert!(!reader.generate(&mut zeros, 2, 2, false));
+    assert!(zeros.iter().all(|value| *value == 0.0));
+    Ok(())
+}
+
+/// Verify spectral pitch-shifter math helpers.
+fn spectral_pitch_shifter_internal() -> Result<(), String> {
+    let (r, i) =
+        signal_processing::spectral_pitch_shifter_internal::complex_multiply(1.0, 2.0, 3.0, 4.0);
+    close(r, -5.0, 1.0e-5);
+    close(i, 10.0, 1.0e-5);
+    let (r, i) = signal_processing::spectral_pitch_shifter_internal::complex_multiply_conj(
+        1.0, 2.0, 3.0, 4.0,
+    );
+    close(r, 11.0, 1.0e-5);
+    close(i, 2.0, 1.0e-5);
+    let mut spectrum = vec![0.0f32; 8];
+    spectrum[2] = 2.0;
+    spectrum[3] = 3.0;
+    let (r, i) = signal_processing::spectral_pitch_shifter_internal::read_bin(&spectrum, 4, 1);
+    close(r, 2.0, 1.0e-6);
+    close(i, 3.0, 1.0e-6);
+    let (r, i) = signal_processing::spectral_pitch_shifter_internal::read_bin(&spectrum, 4, -2);
+    close(r, 2.0, 1.0e-6);
+    close(i, -3.0, 1.0e-6);
+    let (r, i) = signal_processing::spectral_pitch_shifter_internal::get_bin(&spectrum, 4, 1.5);
+    close(r, 1.0, 1.0e-6);
+    close(i, 1.5, 1.0e-6);
+    close(
+        signal_processing::spectral_pitch_shifter_internal::get_energy(&spectrum, 4, 1.0),
+        13.0,
+        1.0e-5,
+    );
+    let (r, i) = signal_processing::spectral_pitch_shifter_internal::generate_complex(
+        4.0, 3.0, 4.0, 0.0, 0.0,
+    );
+    close(r, 1.2, 1.0e-5);
+    close(i, 1.6, 1.0e-5);
+    let (r, i) = signal_processing::spectral_pitch_shifter_internal::generate_complex(
+        4.0, 0.0, 0.0, 1.0, 0.0,
+    );
+    close(r, 2.0, 1.0e-5);
+    close(i, 0.0, 1.0e-5);
+    let (r, i) = signal_processing::spectral_pitch_shifter_internal::scale_angle(1.0, 0.0, 0.5);
+    close(r, 1.0, 1.0e-5);
+    close(i, 0.0, 1.0e-5);
+    let mut rotations = Vec::new();
+    signal_processing::spectral_pitch_shifter_internal::compute_time_shift_rotations(
+        &mut rotations,
+        2,
+        8,
+        1.0,
+    );
+    assert_eq!(rotations.len(), 4);
+    for pair in rotations.as_chunks::<2>().0 {
+        close((pair[0] * pair[0] + pair[1] * pair[1]).sqrt(), 1.0, 1.0e-5);
+    }
+    assert_eq!(
+        signal_processing::spectral_pitch_shifter_internal::get_long_vertical_step(1024, 256),
+        4
+    );
+    let energy = [0.0f32, 1.0, 0.0, 0.0, 0.2, 0.0, 0.0];
+    let estimate =
+        signal_processing::spectral_pitch_shifter_internal::estimate_fundamental_peak(&energy);
+    assert_eq!(estimate.bins, 1);
+    close(estimate.peak_energy, 1.0, 1.0e-6);
+    assert_eq!(
+        signal_processing::spectral_pitch_shifter_internal::estimate_fundamental_peak(&[0.0; 4]),
+        signal_processing::spectral_pitch_shifter_internal::FFundamentalPeakEstimate::default()
+    );
+    Ok(())
+}
+
+/// Verify reference delay estimation locks a known impulse delay.
+fn reference_delay_estimator() -> Result<(), String> {
+    let settings = FSettings {
+        sample_rate: 8000.0,
+        max_delay_ms: 20.0,
+        min_delay_ms: 1.0,
+        acquire_window_seconds: 0.02,
+        decimation_factor: 4,
+        min_peak_to_median: 2.0,
+        min_abs_ncc: 0.1,
+        reattempt_interval_seconds: 0.001,
+        give_up_seconds: 1.0,
+    };
+    let mut estimator =
+        FReferenceDelayEstimator::with_fft(settings, Some(Box::new(FTestDft { size: 256 })));
+    let mut reference = vec![0.0f32; 1600];
+    let mut mic = vec![0.0f32; 1600];
+    reference[1480] = 1.0;
+    mic[1560] = 1.0;
+    estimator.process_block(&mic, &reference, 1600);
+    assert!(
+        estimator.is_locked(),
+        "Estimator did not lock: confidence {}",
+        estimator.get_confidence()
+    );
+    close(estimator.get_locked_delay_ms(), 10.0, 0.5);
+    estimator.reset();
+    assert!(!estimator.is_locked());
+    Ok(())
+}
+
+/// Verify block correlation auto/cross behavior and invalid-FFT fallback.
+fn block_correlator() -> Result<(), String> {
+    let settings = FBlockCorrelatorSettings {
+        log2_num_values_in_block: 2,
+        window_type: EWindowType::None,
+        b_do_normalize: false,
+    };
+    let mut correlator = FBlockCorrelator::new(settings, Some(Box::new(FTestDft { size: 8 })));
+    assert_eq!(correlator.get_num_input_values(), 4);
+    assert_eq!(correlator.get_num_output_values(), 8);
+    let input = [1.0f32, 0.0, 0.0, 0.0];
+    let mut auto_output = vec![0.0f32; 8];
+    correlator.auto_correlate(&input, &mut auto_output);
+    close(auto_output[0], 1.0, 1.0e-4);
+    for sample in &auto_output[1..] {
+        close(*sample, 0.0, 1.0e-4);
+    }
+    let mut cross_output = vec![0.0f32; 8];
+    correlator.cross_correlate(&input, &input, &mut cross_output);
+    for (auto, cross) in auto_output.iter().zip(cross_output.iter()) {
+        close(*cross, *auto, 1.0e-4);
+    }
+    let no_fft_settings = FBlockCorrelatorSettings {
+        b_do_normalize: true,
+        ..settings
+    };
+    let mut no_fft = FBlockCorrelator::new(no_fft_settings, None);
+    let mut no_fft_output = vec![0.0f32; 8];
+    no_fft.auto_correlate(&input, &mut no_fft_output);
+    assert!(no_fft_output.iter().all(|sample| *sample == 0.0));
+    Ok(())
+}
+
+/// Verify block IIR processing matches the direct filter paths.
+fn block_iir_filter() -> Result<(), String> {
+    let channels = 2usize;
+    let frames = 64usize;
+    let input: Vec<f32> = (0..frames * channels)
+        .map(|index| ((index / channels) as f32 * 0.1).sin() * 0.25)
+        .collect();
+    let mut direct = FBiquadFilter::new();
+    direct.init(48000.0, channels, EBiquadFilter::Lowpass, 1000.0, 1.0, 6.0);
+    let mut blocked = FBiquadFilter::new();
+    blocked.init(48000.0, channels, EBiquadFilter::Lowpass, 1000.0, 1.0, 6.0);
+    let mut direct_output = vec![0.0f32; input.len()];
+    direct.process_audio(&input, &mut direct_output);
+    let mut block_output = vec![0.0f32; input.len()];
+    let mut block_filter = TBlockIIRFilter::<FBiquadFilter>::default();
+    block_filter.process_audio(&mut blocked, &input, input.len() as i32, &mut block_output);
+    for (expected, actual) in direct_output.iter().zip(block_output.iter()) {
+        close(*actual, *expected, 1.0e-3);
+    }
+    let mut direct_lpf = FInterpolatedLPF::new();
+    direct_lpf.init(48000.0, channels);
+    direct_lpf.start_frequency_interpolation(1000.0, 1);
+    let mut blocked_lpf = FInterpolatedLPF::new();
+    blocked_lpf.init(48000.0, channels);
+    blocked_lpf.start_frequency_interpolation(1000.0, 1);
+    let mut direct_lpf_output = vec![0.0f32; input.len()];
+    direct_lpf.process_audio_buffer(&input, &mut direct_lpf_output, input.len());
+    let mut block_lpf_output = vec![0.0f32; input.len()];
+    let mut lpf_filter = TBlockIIRFilter::<FInterpolatedLPF>::default();
+    lpf_filter.process_audio(
+        &mut blocked_lpf,
+        &input,
+        input.len() as i32,
+        &mut block_lpf_output,
+    );
+    for (expected, actual) in direct_lpf_output.iter().zip(block_lpf_output.iter()) {
+        close(*actual, *expected, 1.0e-3);
+    }
+    let mut direct_hpf = FInterpolatedHPF::new();
+    direct_hpf.init(48000.0, channels);
+    direct_hpf.start_frequency_interpolation(1000.0, 1);
+    let mut blocked_hpf = FInterpolatedHPF::new();
+    blocked_hpf.init(48000.0, channels);
+    blocked_hpf.start_frequency_interpolation(1000.0, 1);
+    let mut direct_hpf_output = vec![0.0f32; input.len()];
+    direct_hpf.process_audio_buffer(&input, &mut direct_hpf_output, input.len());
+    let mut block_hpf_output = vec![0.0f32; input.len()];
+    let mut hpf_filter = TBlockIIRFilter::<FInterpolatedHPF>::default();
+    hpf_filter.process_audio(
+        &mut blocked_hpf,
+        &input,
+        input.len() as i32,
+        &mut block_hpf_output,
+    );
+    for (expected, actual) in direct_hpf_output.iter().zip(block_hpf_output.iter()) {
+        close(*actual, *expected, 1.0e-3);
+    }
+    Ok(())
+}
+
+/// Verify passive-filter polynomials, frequency gain and FFT filtering.
+fn passive_filter() -> Result<(), String> {
+    close(
+        passive_filter::evaluate_chebyshev_polynomial(1.0, 4),
+        1.0,
+        1.0e-6,
+    );
+    close(
+        passive_filter::evaluate_chebyshev_polynomial(2.0, 0),
+        1.0,
+        1.0e-6,
+    );
+    close(
+        passive_filter::evaluate_chebyshev_polynomial(2.0, 1),
+        2.0,
+        1.0e-6,
+    );
+    close(
+        passive_filter::evaluate_chebyshev_polynomial(2.0, 2),
+        7.0,
+        1.0e-6,
+    );
+    close(
+        passive_filter::evaluate_chebyshev_polynomial(2.0, 3),
+        26.0,
+        1.0e-6,
+    );
+    let params = passive_filter::FPassiveFilterParams::default();
+    close(
+        passive_filter::get_gain_for_frequency(0.8, &params),
+        std::f32::consts::FRAC_1_SQRT_2,
+        1.0e-5,
+    );
+    let mut signal = vec![0.25f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let mut fft = FTestDft { size: 8 };
+    let filter_params = passive_filter::FPassiveFilterParams {
+        b_scale_by_offset: false,
+        ..passive_filter::FPassiveFilterParams::default()
+    };
+    passive_filter::filter_with_fft(&mut signal, &filter_params, &mut fft)
+        .map_err(|error| format!("Passive filter: {error}"))?;
+    assert!(signal.iter().all(|sample| sample.is_finite()));
+    assert!(passive_filter::filter_with_fft(&mut signal[..7], &filter_params, &mut fft).is_err());
+    Ok(())
+}
+
+/// Verify moving averagers, silence detection and adaptive gain behavior.
+fn voice_processing() -> Result<(), String> {
+    let mut moving = FMovingAverager::new(4);
+    let mut output = 0.0f32;
+    let mut sums = Vec::new();
+    for input in [1.0f32, 2.0, 3.0, 4.0, 0.0] {
+        sums.push(moving.process_input(input, &mut output));
+    }
+    assert_eq!(sums, vec![1.0, 3.0, 6.0, 10.0, 9.0]);
+    moving.set_num_samples(2);
+    let mut vector = FMovingVectorAverager::new(8);
+    let mut vector_output = [0.0f32; 4];
+    let amplitude = vector.process_audio([1.0, 2.0, 3.0, 4.0], &mut vector_output);
+    close(amplitude, 1.25, 1.0e-6);
+    assert_eq!(vector_output, [0.0; 4]);
+    let amplitude = vector.process_audio([0.0; 4], &mut vector_output);
+    close(amplitude, 1.25, 1.0e-6);
+    assert_eq!(vector_output, [0.0; 4]);
+    let amplitude = vector.process_audio([0.0; 4], &mut vector_output);
+    close(amplitude, 0.0, 1.0e-6);
+    assert_eq!(vector_output, [1.0, 2.0, 3.0, 4.0]);
+    let mut silence = FSilenceDetection::new(0.5, 0.2, 4, 16);
+    let silent_input = vec![0.0f32; 8];
+    let mut silent_output = vec![0.0f32; 8];
+    assert_eq!(
+        silence.process_buffer(&silent_input, &mut silent_output, 8),
+        0
+    );
+    close(silence.get_current_amplitude(), 0.0, 1.0e-6);
+    let loud_input = vec![1.0f32; 8];
+    let mut loud_output = vec![0.0f32; 8];
+    assert_eq!(silence.process_buffer(&loud_input, &mut loud_output, 8), 4);
+    assert!(silence.get_current_amplitude() > 0.5);
+    let mut adaptive = FSlowAdaptiveGainControl::new(1.0, 4, 0.1, 2.0);
+    let mut voice = vec![1.0f32; 4];
+    let gain = adaptive.process_audio(&mut voice, 4, 1.0);
+    close(gain, 1.0, 1.0e-6);
+    for sample in voice {
+        close(sample, 1.0, 1.0e-6);
+    }
+    adaptive.set_adaptive_rate(2);
+    Ok(())
+}
+
+/// Verify dynamic state-variable filter shapes produce finite audio.
+fn dynamic_state_variable_filter() -> Result<(), String> {
+    for filter_type in [
+        EDynamicFilterType::Bell,
+        EDynamicFilterType::LowShelf,
+        EDynamicFilterType::HighShelf,
+    ] {
+        let mut filter = FDynamicStateVariableFilter::default();
+        filter.init(48000.0, 2);
+        filter.set_filter_type(filter_type);
+        filter.set_gain(6.0);
+        filter.set_threshold(-30.0);
+        filter.set_ratio(4.0);
+        filter.set_knee(6.0);
+        filter.set_dynamic_range(12.0);
+        let input: Vec<f32> = (0..256)
+            .map(|index| (index as f32 * 0.1).sin() * 0.25)
+            .collect();
+        let mut output = vec![0.0f32; input.len()];
+        filter.process_audio(&input, &mut output, input.len());
+        assert!(output.iter().all(|sample| sample.is_finite()));
+        assert!(filter.get_gain_reduction().is_finite());
+        assert!(output.iter().any(|sample| sample.abs() > 1.0e-6));
+    }
+    Ok(())
+}
+
 /// Exercise modulation matrix source, destination and patch accumulation.
 fn modulation_matrix_checks() -> Result<(), String> {
     let mut matrix = FModulationMatrix::new();
@@ -770,6 +1249,17 @@ pub fn run() -> Result<(), String> {
     envelopes().map_err(|error| format!("Envelopes: {error}"))?;
     envelope_followers().map_err(|error| format!("Envelope followers: {error}"))?;
     dynamics().map_err(|error| format!("Dynamics processor: {error}"))?;
+    dynamic_state_variable_filter()
+        .map_err(|error| format!("Dynamic state-variable filter: {error}"))?;
+    block_iir_filter().map_err(|error| format!("Block IIR filter: {error}"))?;
+    block_correlator().map_err(|error| format!("Block correlator: {error}"))?;
+    reference_delay_estimator().map_err(|error| format!("Reference delay estimator: {error}"))?;
+    spectral_pitch_shifter_internal()
+        .map_err(|error| format!("Spectral pitch shifter internals: {error}"))?;
+    sample_buffer_reader().map_err(|error| format!("Sample buffer reader: {error}"))?;
+    constant_q_analyzer().map_err(|error| format!("Constant Q analyzer: {error}"))?;
+    passive_filter().map_err(|error| format!("Passive filter: {error}"))?;
+    voice_processing().map_err(|error| format!("Voice processing: {error}"))?;
     wavetable_and_distance().map_err(|error| format!("Wavetable and attenuation: {error}"))?;
     modulation_matrix_checks().map_err(|error| format!("Modulation matrix: {error}"))?;
     Ok(())

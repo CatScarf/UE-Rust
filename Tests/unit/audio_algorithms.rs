@@ -1,12 +1,34 @@
+use signal_processing::aligned_block_buffer::FAlignedBlockBuffer;
+use signal_processing::audio_buffer_slot_pool::{FAudioBufferSlotCache, FAudioBufferSlotPages};
+use signal_processing::audio_debugging_utilities::{break_when_audible, break_when_too_loud};
+use signal_processing::buffer_diagnostics::{
+    ECheckBufferFlags, check_buffer, find_denormalized, find_infinity, find_nan,
+};
+use signal_processing::checked_audio_buffer::FCheckedAudioBuffer;
 use signal_processing::circular_audio_buffer::TCircularAudioBuffer;
+use signal_processing::constant_q::{
+    EPseudoConstantQNormalization, FPseudoConstantQ, FPseudoConstantQBandSettings,
+    FPseudoConstantQKernelSettings, new_pseudo_constant_q_kernel_transform,
+};
+use signal_processing::convert_deinterleave::{
+    FConvertDeinterleaveParams, create_convert_deinterleave,
+};
+use signal_processing::convolution_algorithm;
+use signal_processing::deinterleave_view::{TAutoDeinterleaveView, TDeinterleaveView};
+use signal_processing::event_quantizer::{
+    EEventQuantization, FEventQuantizationSettings, FEventQuantizer,
+};
 use signal_processing::grain_envelope;
 use signal_processing::interpolated_linear_pitch_shifter::FLinearPitchShifter;
 use signal_processing::lkfs_utils::tune_sliding_window_hop_size;
 use signal_processing::multichannel_buffer;
 use signal_processing::param_interpolator::FParam;
+use signal_processing::sample_buffer::{FSampleBuffer, TSampleBuffer};
+use signal_processing::sliding_window::{TSlidingBuffer, TSlidingWindow};
 use signal_processing::viterbi::{
     FViterbi, IViterbiInitialProbability, IViterbiObservations, IViterbiTransitionProbability,
 };
+use std::sync::Arc;
 
 struct FTestObservations {
     emissions: Vec<[f32; 2]>,
@@ -64,6 +86,202 @@ impl IViterbiTransitionProbability for FTestTransitions {
 /// Compare two floats with a small tolerance.
 fn close(left: f32, right: f32) -> bool {
     (left - right).abs() <= 1.0e-5 * (1.0 + left.abs().max(right.abs()))
+}
+
+struct FTestConvolutionAlgorithm {
+    block_samples: i32,
+    num_inputs: i32,
+    num_outputs: i32,
+}
+
+impl convolution_algorithm::IConvolutionAlgorithm for FTestConvolutionAlgorithm {
+    /// Return the configured block size.
+    fn get_num_samples_in_block(&self) -> i32 {
+        self.block_samples
+    }
+
+    /// Return the configured input count.
+    fn get_num_audio_inputs(&self) -> i32 {
+        self.num_inputs
+    }
+
+    /// Return the configured output count.
+    fn get_num_audio_outputs(&self) -> i32 {
+        self.num_outputs
+    }
+
+    /// Consume one block without processing.
+    fn process_audio_block(&mut self, _in_samples: &[Vec<f32>], _out_samples: &mut [Vec<f32>]) {}
+
+    /// Ignore reset requests.
+    fn reset_audio_history(&mut self) {}
+
+    /// Return no impulse-response capacity.
+    fn get_max_num_impulse_response_samples(&self) -> i32 {
+        0
+    }
+
+    /// Return no impulse responses.
+    fn get_num_impulse_responses(&self) -> i32 {
+        0
+    }
+
+    /// Return no impulse-response samples.
+    fn get_num_impulse_response_samples(&self, _in_impulse_response_index: i32) -> i32 {
+        0
+    }
+
+    /// Ignore impulse-response updates.
+    fn set_impulse_response(&mut self, _in_impulse_response_index: i32, _in_samples: &[f32]) {}
+
+    /// Ignore matrix gain updates.
+    fn set_matrix_gain(
+        &mut self,
+        _in_audio_input_index: i32,
+        _in_impulse_response_index: i32,
+        _in_audio_output_index: i32,
+        _in_gain: f32,
+    ) {
+    }
+
+    /// Return a neutral matrix gain.
+    fn get_matrix_gain(
+        &self,
+        _in_audio_input_index: i32,
+        _in_impulse_response_index: i32,
+        _in_audio_output_index: i32,
+    ) -> f32 {
+        0.0
+    }
+}
+
+struct FTestConvolutionFactory {
+    name: String,
+    hardware_accelerated: bool,
+    hardware_only_block: i32,
+}
+
+impl convolution_algorithm::IConvolutionAlgorithmFactory for FTestConvolutionFactory {
+    /// Return the factory name.
+    fn get_factory_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Return whether the factory is hardware accelerated.
+    fn is_hardware_accelerated(&self) -> bool {
+        self.hardware_accelerated
+    }
+
+    /// Support every block size except non-positive blocks, and restrict the
+    /// hardware-only factory to its preferred block size.
+    fn are_convolution_settings_supported(
+        &self,
+        in_settings: &convolution_algorithm::FConvolutionSettings,
+    ) -> bool {
+        in_settings.block_num_samples > 0
+            && (!self.hardware_accelerated
+                || in_settings.block_num_samples == self.hardware_only_block)
+    }
+
+    /// Create a test algorithm for the requested settings.
+    fn new_convolution_algorithm(
+        &self,
+        in_settings: &convolution_algorithm::FConvolutionSettings,
+    ) -> Option<Box<dyn convolution_algorithm::IConvolutionAlgorithm>> {
+        Some(Box::new(FTestConvolutionAlgorithm {
+            block_samples: in_settings.block_num_samples,
+            num_inputs: in_settings.num_input_channels,
+            num_outputs: in_settings.num_output_channels,
+        }))
+    }
+}
+
+/// Verify convolution factory naming, hardware preference, fallback and registration.
+fn convolution_algorithm_factory() -> Result<(), String> {
+    convolution_algorithm::clear_convolution_factories();
+    let hardware = Arc::new(FTestConvolutionFactory {
+        name: "Hardware".to_string(),
+        hardware_accelerated: true,
+        hardware_only_block: 256,
+    });
+    let software = Arc::new(FTestConvolutionFactory {
+        name: "Software".to_string(),
+        hardware_accelerated: false,
+        hardware_only_block: 256,
+    });
+    convolution_algorithm::register_convolution_factory(hardware);
+    convolution_algorithm::register_convolution_factory(software);
+    let settings = convolution_algorithm::FConvolutionSettings {
+        block_num_samples: 256,
+        num_input_channels: 2,
+        num_output_channels: 2,
+        ..convolution_algorithm::FConvolutionSettings::default()
+    };
+    let Some(algorithm) =
+        convolution_algorithm::FConvolutionFactory::new_convolution_algorithm(&settings, None)
+    else {
+        return Err("No hardware convolution factory selected".into());
+    };
+    assert_eq!(algorithm.get_num_samples_in_block(), 256);
+    let mut software_only = settings;
+    software_only.b_enable_hardware_acceleration = false;
+    let Some(algorithm) =
+        convolution_algorithm::FConvolutionFactory::new_convolution_algorithm(&software_only, None)
+    else {
+        return Err("No software convolution factory selected".into());
+    };
+    assert_eq!(algorithm.get_num_samples_in_block(), 256);
+    let fallback = convolution_algorithm::FConvolutionSettings {
+        block_num_samples: 512,
+        num_input_channels: 2,
+        num_output_channels: 2,
+        ..convolution_algorithm::FConvolutionSettings::default()
+    };
+    let Some(algorithm) =
+        convolution_algorithm::FConvolutionFactory::new_convolution_algorithm(&fallback, None)
+    else {
+        return Err("No fallback convolution factory selected".into());
+    };
+    assert_eq!(algorithm.get_num_samples_in_block(), 512);
+    assert!(
+        convolution_algorithm::FConvolutionFactory::new_convolution_algorithm(
+            &settings,
+            Some("Missing")
+        )
+        .is_none()
+    );
+    convolution_algorithm::clear_convolution_factories();
+    Ok(())
+}
+
+/// Verify checked audio buffer access, sticky failures and reset recovery.
+fn checked_audio_buffer() -> Result<(), String> {
+    let mut checked = FCheckedAudioBuffer::new();
+    checked.set_name("test");
+    checked
+        .set_check_behavior(signal_processing::buffer_diagnostics::EBufferCheckBehavior::Nothing);
+    checked.set_check_flags(ECheckBufferFlags::NAN | ECheckBufferFlags::INFINITY);
+    checked.append(&[1.0, 2.0]);
+    assert_eq!(checked.num(), 2);
+    assert!(!checked.has_failed_checks());
+    assert!(checked.get_failed_flags().is_empty());
+    checked.get_buffer_mut().push(f32::NAN);
+    assert_eq!(checked.num(), 3);
+    assert!(checked.has_failed_checks());
+    assert_eq!(checked.get_failed_flags(), ECheckBufferFlags::NAN);
+    checked.reset(8);
+    assert!(!checked.has_failed_checks());
+    assert!(checked.get_failed_flags().is_empty());
+    assert_eq!(checked.num(), 0);
+    checked.add_zeroed(3);
+    assert_eq!(checked.get_buffer().as_slice(), &[0.0, 0.0, 0.0]);
+    checked.set_num_zeroed(2);
+    assert_eq!(checked.num(), 2);
+    let mut other = FCheckedAudioBuffer::new();
+    other.append(&[3.0]);
+    checked.append_checked(&other);
+    assert_eq!(checked.num(), 3);
+    Ok(())
 }
 
 /// Verify circular audio buffer capacity, wrapping, multi-sample push/pop and retention.
@@ -182,6 +400,348 @@ fn multichannel_buffer() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify constant-Q band frequency, band weights and kernel shape.
+fn constant_q() -> Result<(), String> {
+    let center = FPseudoConstantQ::get_constant_q_center_frequency(12, 40.0, 12.0);
+    assert!((center - 80.0).abs() < 1.0e-4);
+    let bandwidth = FPseudoConstantQ::get_constant_q_band_width(80.0, 12.0, 1.0);
+    assert!((bandwidth - 80.0 * (2.0f32.powf(1.0 / 12.0) - 1.0)).abs() < 1.0e-5);
+    let band_settings = FPseudoConstantQBandSettings {
+        center_freq: 1000.0,
+        band_width: 100.0,
+        fft_size: 1024,
+        sample_rate: 48000.0,
+        normalization: EPseudoConstantQNormalization::EqualAmplitude,
+    };
+    let mut weights = Vec::new();
+    let mut offset = 0;
+    FPseudoConstantQ::fill_array_with_constant_q_band(&band_settings, &mut weights, &mut offset);
+    assert!(!weights.is_empty());
+    assert!(offset >= 0);
+    assert!(weights.iter().all(|value| value.is_finite()));
+    assert!(weights.iter().sum::<f32>() > 0.0);
+    let kernel_settings = FPseudoConstantQKernelSettings {
+        num_bands: 12,
+        num_bands_per_octave: 12.0,
+        kernel_lowest_center_freq: 40.0,
+        band_width_stretch: 1.0,
+        normalization: EPseudoConstantQNormalization::EqualEnergy,
+    };
+    let transform = new_pseudo_constant_q_kernel_transform(&kernel_settings, 1024, 48000.0);
+    assert_eq!(transform.get_num_in_elements(), 513);
+    assert_eq!(transform.get_num_out_elements(), 12);
+    let input = vec![1.0f32; 513];
+    let mut output = Vec::new();
+    transform.transform_array(&input, &mut output);
+    assert_eq!(output.len(), 12);
+    assert!(output.iter().all(|value| value.is_finite()));
+    Ok(())
+}
+
+/// Verify audio debugging threshold helpers accept quiet buffers.
+fn audio_debugging_utilities() -> Result<(), String> {
+    break_when_audible(&[0.0f32; 4]);
+    break_when_audible(&[0.001f32; 4]);
+    break_when_too_loud(&[0.0f32; 4]);
+    break_when_too_loud(&[0.001f32; 4]);
+    Ok(())
+}
+
+/// Verify slot page carving, trimming and per-table cache handoff.
+fn audio_buffer_slot_pool() -> Result<(), String> {
+    let mut pages = FAudioBufferSlotPages::new(1, 64);
+    assert_eq!(pages.get_slot_bytes(), 16);
+    assert_eq!(pages.get_slots_per_page(), 4);
+    let page = pages.allocate_page();
+    assert_eq!(page.len(), 64);
+    pages.add_page(page);
+    assert_eq!(pages.get_num_pages(), 1);
+    let mut slots = Vec::new();
+    assert_eq!(pages.carve(3, &mut slots), 3);
+    assert_eq!(slots, vec![0, 1, 2]);
+    assert_eq!(pages.carve(2, &mut slots), 1);
+    assert_eq!(slots, vec![0, 1, 2, 3]);
+    assert_eq!(pages.carve(1, &mut slots), 0);
+    assert_eq!(pages.get_num_carved(), 4);
+    assert!(!pages.trim(3));
+    assert_eq!(pages.get_num_pages(), 1);
+    assert!(pages.trim(4));
+    assert_eq!(pages.get_num_pages(), 0);
+    assert_eq!(pages.get_num_carved(), 0);
+    let mut cache = FAudioBufferSlotCache::new();
+    assert_eq!(cache.pop(), None);
+    cache.push(1);
+    cache.push(2);
+    cache.append(&[3, 4]);
+    assert_eq!(cache.num(), 4);
+    let mut excess = Vec::new();
+    cache.take_excess(2, &mut excess);
+    assert_eq!(excess, vec![1, 2]);
+    assert_eq!(cache.num(), 2);
+    assert_eq!(cache.pop(), Some(4));
+    assert_eq!(cache.pop(), Some(3));
+    assert_eq!(cache.pop(), None);
+    cache.push(5);
+    let mut all = Vec::new();
+    cache.take_all(&mut all);
+    assert_eq!(all, vec![5]);
+    assert_eq!(cache.num(), 0);
+    Ok(())
+}
+
+/// Verify buffer diagnostics detect denormals, infinities and NaNs.
+fn buffer_diagnostics() -> Result<(), String> {
+    let denormal = f32::from_bits(1);
+    assert!(denormal > 0.0);
+    assert!(signal_processing::buffer_diagnostics::is_denormalized(
+        denormal
+    ));
+    assert!(!signal_processing::buffer_diagnostics::is_denormalized(0.0));
+    let buffer = [0.0f32, f32::INFINITY, f32::NAN, denormal];
+    assert_eq!(find_denormalized(&buffer), Some(3));
+    assert_eq!(find_infinity(&buffer), Some(1));
+    assert_eq!(find_nan(&buffer), Some(2));
+    let mut failed = ECheckBufferFlags::NONE;
+    assert!(!check_buffer(&buffer, ECheckBufferFlags::NAN, &mut failed));
+    assert_eq!(failed, ECheckBufferFlags::NAN);
+    assert!(!check_buffer(
+        &buffer,
+        ECheckBufferFlags::INFINITY,
+        &mut failed
+    ));
+    assert_eq!(failed, ECheckBufferFlags::INFINITY);
+    assert!(!check_buffer(
+        &buffer,
+        ECheckBufferFlags::DENORMALIZED,
+        &mut failed
+    ));
+    assert_eq!(failed, ECheckBufferFlags::DENORMALIZED);
+    assert!(!check_buffer(&buffer, ECheckBufferFlags::ALL, &mut failed));
+    assert_eq!(failed, ECheckBufferFlags::INFINITY);
+    assert!(!check_buffer(
+        &buffer,
+        ECheckBufferFlags::INFINITY | ECheckBufferFlags::NAN,
+        &mut failed
+    ));
+    assert_eq!(failed, ECheckBufferFlags::INFINITY);
+    assert!(check_buffer(
+        &[0.0f32, 1.0],
+        ECheckBufferFlags::ALL,
+        &mut failed
+    ));
+    assert!(failed.is_empty());
+    assert_eq!(
+        signal_processing::buffer_diagnostics::to_delimited_string(
+            ECheckBufferFlags::INFINITY | ECheckBufferFlags::DENORMALIZED
+        ),
+        "Infinity|Denormalized"
+    );
+    Ok(())
+}
+
+/// Verify channel extraction and iteration from an interleaved view.
+fn deinterleave_view() -> Result<(), String> {
+    let interleaved = [1.0f32, 10.0, 2.0, 20.0, 3.0, 30.0];
+    let view = TDeinterleaveView::new(&interleaved, 2);
+    assert_eq!(view.get_num_channels(), 2);
+    assert_eq!(view.get_num_elements_per_channel(), 3);
+    let channels: Vec<_> = view.begin().collect();
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].channel_index, 0);
+    assert_eq!(channels[0].values, vec![1.0, 2.0, 3.0]);
+    assert_eq!(channels[1].channel_index, 1);
+    assert_eq!(channels[1].values, vec![10.0, 20.0, 30.0]);
+    assert_eq!(view.end().get_channel_index(), None);
+    let mut channel = Vec::new();
+    view.fill_channel(1, &mut channel);
+    assert_eq!(channel, vec![10.0, 20.0, 30.0]);
+    let auto_view = TAutoDeinterleaveView::new(&interleaved, 2);
+    let auto_channels: Vec<_> = auto_view.into_iter().collect();
+    assert_eq!(auto_channels.len(), 2);
+    assert_eq!(auto_channels[0].values, vec![1.0, 2.0, 3.0]);
+    Ok(())
+}
+
+/// Verify sliding-buffer retention, overlapping windows and flushed zero padding.
+fn sliding_window() -> Result<(), String> {
+    let mut buffer = TSlidingBuffer::<f32>::new(4, 2);
+    let new_buffer = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let windows: Vec<Vec<f32>> = TSlidingWindow::new(&buffer, &new_buffer, false)
+        .windows()
+        .collect();
+    assert_eq!(
+        windows,
+        vec![vec![1.0, 2.0, 3.0, 4.0], vec![3.0, 4.0, 5.0, 6.0]]
+    );
+    buffer.store_for_future_windows(&new_buffer);
+    assert_eq!(buffer.get_storage(), &[5.0, 6.0, 7.0]);
+    let next_buffer = [8.0f32, 9.0, 10.0, 11.0];
+    let next_windows: Vec<Vec<f32>> = TSlidingWindow::new(&buffer, &next_buffer, false)
+        .windows()
+        .collect();
+    assert_eq!(
+        next_windows,
+        vec![vec![5.0, 6.0, 7.0, 8.0], vec![7.0, 8.0, 9.0, 10.0]]
+    );
+    let flush_buffer = TSlidingBuffer::<f32>::new(4, 2);
+    let flushed: Vec<Vec<f32>> =
+        TSlidingWindow::new(&flush_buffer, &[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], true)
+            .windows()
+            .collect();
+    assert_eq!(
+        flushed,
+        vec![
+            vec![1.0, 2.0, 3.0, 4.0],
+            vec![3.0, 4.0, 5.0, 6.0],
+            vec![5.0, 6.0, 7.0, 0.0],
+        ]
+    );
+    Ok(())
+}
+
+/// Verify event quantization durations and queued bar/BPM notifications.
+fn event_quantizer() -> Result<(), String> {
+    let mut quantizer = FEventQuantizer::new();
+    let settings = FEventQuantizationSettings {
+        sample_rate: 48000,
+        num_channels: 2,
+        beats_per_minute: 120.0,
+        beats_per_bar: 4,
+        global_quantization: EEventQuantization::Bar,
+        beat_division: 4,
+    };
+    quantizer.set_quantization_settings(settings);
+    assert_eq!(quantizer.get_bpm(), 120.0);
+    assert_eq!(quantizer.get_beat_division(), 4);
+    assert_eq!(quantizer.get_duration_in_frames(1, 0.0), 96000);
+    let fired_offsets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_offsets = std::sync::Arc::clone(&fired_offsets);
+    quantizer.enqueue_event(
+        EEventQuantization::Bar,
+        Box::new(move |_quantizer, offset| {
+            if let Ok(mut offsets) = captured_offsets.lock() {
+                offsets.push(offset);
+            }
+        }),
+    );
+    quantizer.notify_events(1);
+    let offsets = fired_offsets
+        .lock()
+        .map(|offsets| offsets.clone())
+        .unwrap_or_default();
+    assert_eq!(offsets, vec![0]);
+    assert!((quantizer.get_playback_time_seconds() - 1.0 / 48000.0).abs() < 1.0e-9);
+    quantizer.set_bpm(60.0);
+    quantizer.notify_events(96000);
+    assert_eq!(quantizer.get_bpm(), 60.0);
+    assert_eq!(quantizer.get_duration_in_frames(1, 0.0), 192000);
+    assert!((quantizer.get_playback_time_seconds() - 2.0).abs() < 1.0e-6);
+    Ok(())
+}
+
+/// Verify deinterleave conversion for stereo and mono upmix inputs.
+fn convert_deinterleave() -> Result<(), String> {
+    let params = FConvertDeinterleaveParams {
+        num_input_channels: 2,
+        num_output_channels: 2,
+        mono_upmix_method: signal_processing::channel_map::EChannelMapMonoUpmixMethod::EqualPower,
+    };
+    let Some(converter) = create_convert_deinterleave(&params) else {
+        return Err("Failed to create stereo deinterleave converter".into());
+    };
+    let input = [1.0f32, 2.0, 3.0, 4.0];
+    let mut output = vec![vec![0.0f32; 2], vec![0.0f32; 2]];
+    converter.process_audio(&input, &mut output);
+    assert_eq!(output, vec![vec![1.0, 3.0], vec![2.0, 4.0]]);
+    let mono_params = FConvertDeinterleaveParams {
+        num_input_channels: 1,
+        num_output_channels: 2,
+        mono_upmix_method: signal_processing::channel_map::EChannelMapMonoUpmixMethod::FullVolume,
+    };
+    let Some(mono_converter) = create_convert_deinterleave(&mono_params) else {
+        return Err("Failed to create mono deinterleave converter".into());
+    };
+    let mono_input = [0.5f32, 0.25];
+    let mut mono_output = vec![vec![0.0f32; 2], vec![0.0f32; 2]];
+    mono_converter.process_audio(&mono_input, &mut mono_output);
+    assert_eq!(mono_output, vec![vec![0.5, 0.25], vec![0.5, 0.25]]);
+    let invalid = FConvertDeinterleaveParams {
+        num_input_channels: 0,
+        num_output_channels: 2,
+        ..FConvertDeinterleaveParams::default()
+    };
+    assert!(create_convert_deinterleave(&invalid).is_none());
+    Ok(())
+}
+
+/// Verify aligned block buffer push, remove, rollover inspection and capacity limits.
+fn aligned_block_buffer() -> Result<(), String> {
+    let mut buffer = FAlignedBlockBuffer::new(8, 4, 16);
+    assert_eq!(buffer.get_sample_capacity(), 8);
+    assert_eq!(buffer.get_max_num_inspect_samples(), 4);
+    buffer.add_samples(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], 9);
+    assert_eq!(buffer.get_num_available(), 8);
+    assert_eq!(buffer.inspect_samples(4, 0), vec![1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(buffer.inspect_samples(4, 4), vec![5.0, 6.0, 7.0, 8.0]);
+    buffer.remove_samples(4);
+    buffer.add_samples(&[9.0, 10.0, 11.0, 12.0], 4);
+    assert_eq!(buffer.get_num_available(), 8);
+    assert_eq!(
+        buffer.inspect_samples(8, 0),
+        vec![5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+    );
+    assert_eq!(buffer.get_max_num_inspect_samples(), 8);
+    buffer.remove_samples(8);
+    assert_eq!(buffer.get_num_available(), 0);
+    buffer.add_zeros(4);
+    assert_eq!(buffer.get_num_available(), 4);
+    assert_eq!(buffer.inspect_samples(4, 0), vec![0.0; 4]);
+    buffer.remove_samples(8);
+    assert_eq!(buffer.get_num_available(), 0);
+    buffer.clear_samples();
+    assert_eq!(buffer.get_num_available(), 0);
+    Ok(())
+}
+
+/// Verify sample buffer metadata, conversions, mixing, padding and interpolation.
+fn sample_buffer() -> Result<(), String> {
+    let pcm16: FSampleBuffer = FSampleBuffer::from_buffer(&[0.5f32, -0.5], 2, 48000);
+    assert_eq!(pcm16.get_num_samples(), 2);
+    assert_eq!(pcm16.get_num_frames(), 1);
+    assert_eq!(pcm16.get_num_channels(), 2);
+    assert_eq!(pcm16.get_sample_rate(), 48000);
+    assert_eq!(pcm16.get_data(), &[16383, -16383]);
+    let mut float_buffer = TSampleBuffer::<f32>::from_buffer(&[0.0f32, 10.0, 20.0, 30.0], 1, 1000);
+    assert_eq!(float_buffer.get_num_frames(), 4);
+    assert!((float_buffer.get_sample_duration() - 0.004).abs() < 1.0e-6);
+    let mut frame = [0.0f32; 1];
+    assert_eq!(
+        float_buffer.get_audio_frame_at_fractional_index(1.5, &mut frame),
+        1.5
+    );
+    assert_eq!(frame[0], 15.0);
+    float_buffer.get_audio_frame_at_phase(0.25, &mut frame);
+    assert_eq!(frame[0], 10.0);
+    float_buffer.get_audio_frame_at_time(0.001, &mut frame);
+    assert_eq!(frame[0], 10.0);
+    float_buffer.clamp(0.5);
+    assert_eq!(float_buffer.get_data()[2], 0.5);
+    let mut mixed = TSampleBuffer::<f32>::from_buffer(&[1.0f32, 2.0, 3.0, 4.0], 2, 48000);
+    mixed.mix_buffer_to_channels(3);
+    assert_eq!(mixed.get_num_frames(), 2);
+    assert_eq!(mixed.get_num_channels(), 3);
+    assert_eq!(mixed.get_data(), &[1.0, 2.0, 0.0, 3.0, 4.0, 0.0]);
+    let mut padded = TSampleBuffer::<f32>::from_buffer(&[1.0f32; 6], 2, 48000);
+    padded.zero_pad(0);
+    assert_eq!(padded.get_num_frames(), 4);
+    assert_eq!(padded.get_num_samples(), 8);
+    padded.set_num_frames(1);
+    assert_eq!(padded.get_num_samples(), 2);
+    padded.reset();
+    assert_eq!(padded.get_num_frames(), 0);
+    Ok(())
+}
+
 /// Verify grain envelope generation and endpoint-safe interpolation.
 fn grain_envelope() -> Result<(), String> {
     let mut triangle = Vec::new();
@@ -274,6 +834,18 @@ pub fn run() -> Result<(), String> {
     interpolated_linear_pitch_shifter()
         .map_err(|e| format!("Interpolated linear pitch shifter: {e}"))?;
     multichannel_buffer().map_err(|e| format!("Multichannel buffer: {e}"))?;
+    sample_buffer().map_err(|e| format!("Sample buffer: {e}"))?;
+    sliding_window().map_err(|e| format!("Sliding window: {e}"))?;
+    aligned_block_buffer().map_err(|e| format!("Aligned block buffer: {e}"))?;
+    buffer_diagnostics().map_err(|e| format!("Buffer diagnostics: {e}"))?;
+    audio_buffer_slot_pool().map_err(|e| format!("Audio buffer slot pool: {e}"))?;
+    audio_debugging_utilities().map_err(|e| format!("Audio debugging utilities: {e}"))?;
+    constant_q().map_err(|e| format!("Constant Q: {e}"))?;
+    checked_audio_buffer().map_err(|e| format!("Checked audio buffer: {e}"))?;
+    convolution_algorithm_factory().map_err(|e| format!("Convolution algorithm: {e}"))?;
+    convert_deinterleave().map_err(|e| format!("Convert deinterleave: {e}"))?;
+    deinterleave_view().map_err(|e| format!("Deinterleave view: {e}"))?;
+    event_quantizer().map_err(|e| format!("Event quantizer: {e}"))?;
     grain_envelope().map_err(|e| format!("Grain envelope: {e}"))?;
     param_interpolator().map_err(|e| format!("Parameter interpolation: {e}"))?;
     viterbi().map_err(|e| format!("Viterbi: {e}"))?;

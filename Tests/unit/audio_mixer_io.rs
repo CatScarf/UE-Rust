@@ -1,7 +1,11 @@
 use audio_mixer::audio_mixer_clock::{FQuartzClock, FQuartzClockTickRate, FQuartzTimeSignature};
 use audio_mixer::bus::EBusSendType;
 use audio_mixer::channel_maps;
+use audio_mixer::loudness_accumulator::{
+    FGatedLoudnessHistogram, FLoudnessHistogram, FLoudnessSlidingWindow, bs1770,
+};
 use audio_mixer::mixer_device::FMixerDevice;
+use audio_mixer::sound_file_io_enums;
 use audio_mixer::source_buffer::{
     ELoopingMode, FMixerSourceBuffer, FMixerSourceBufferInitArgs, FRawPCMDataBuffer,
     MONO_PCM_BUFFER_SAMPLES,
@@ -537,6 +541,205 @@ fn source_decode_task() -> Result<(), String> {
     Ok(())
 }
 
+struct FTestGeneratorSource {
+    playing: bool,
+    stopped: bool,
+    done: bool,
+}
+
+impl audio_mixer::generator_source::IAudioMixerGeneratorSource for FTestGeneratorSource {
+    /// Mark the generator as playing.
+    fn play(&mut self) {
+        self.playing = true;
+    }
+
+    /// Mark the generator as stopped.
+    fn stop(&mut self) {
+        self.stopped = true;
+    }
+
+    /// Return whether the generator has finished.
+    fn is_done(&mut self) -> bool {
+        self.done
+    }
+}
+
+struct FTestRenderStep {
+    name: &'static str,
+    count: u32,
+}
+
+impl audio_mixer::render_step::IAudioMixerRenderStep for FTestRenderStep {
+    /// Increment the render count.
+    fn do_render_step(&mut self) {
+        self.count += 1;
+    }
+
+    /// Return the debug name.
+    fn get_render_step_name(&self) -> &str {
+        self.name
+    }
+}
+
+/// Verify sound file metadata structs and chunk wrapper ownership.
+fn sound_file() -> Result<(), String> {
+    let format = audio_mixer::sound_file::FSoundFileConvertFormat::create_default();
+    assert_eq!(
+        format.format,
+        audio_mixer::sound_file_io_enums::sound_file_format::WAV
+            | audio_mixer::sound_file_io_enums::sound_file_format::PCM_SIGNED_16
+    );
+    assert_eq!(format.sample_rate, 48000);
+    assert!((format.encoding_quality - 1.0).abs() < f64::EPSILON);
+    assert!(!format.b_perform_peak_normalization);
+    let description = audio_mixer::sound_file::FSoundFileDescription::default();
+    assert_eq!(description.num_frames, 0);
+    assert_eq!(description.sample_rate, 0);
+    let cues = audio_mixer::sound_file::FSoundFileCues::default();
+    assert_eq!(cues.cue_count, 0);
+    assert_eq!(cues.cue_points[0].name[0], 0);
+    let mut wrapper = audio_mixer::sound_file::FSoundFileChunkInfoWrapper::default();
+    wrapper.get_ptr_mut().data_length = 4;
+    wrapper.allocate_chunk_data();
+    assert_eq!(wrapper.get_chunk_data().len(), 4);
+    assert_eq!(wrapper.get_ptr().data_length, 4);
+    wrapper.get_chunk_data_mut()[0] = 7;
+    assert_eq!(wrapper.get_chunk_data()[0], 7);
+    Ok(())
+}
+
+/// Verify AudioMixer CVar accessors and their defaults.
+fn audio_mixer_cvars() -> Result<(), String> {
+    let original_scheduler = audio_mixer::audio_mixer_cvars::use_render_scheduler();
+    let original_preallocate = audio_mixer::audio_mixer_cvars::pre_allocate_source_buffers();
+    assert!(original_scheduler);
+    assert!(!original_preallocate);
+    audio_mixer::audio_mixer_cvars::set_use_render_scheduler(false);
+    assert!(!audio_mixer::audio_mixer_cvars::use_render_scheduler());
+    audio_mixer::audio_mixer_cvars::set_pre_allocate_source_buffers(true);
+    assert!(audio_mixer::audio_mixer_cvars::pre_allocate_source_buffers());
+    audio_mixer::audio_mixer_cvars::set_use_render_scheduler(original_scheduler);
+    audio_mixer::audio_mixer_cvars::set_pre_allocate_source_buffers(original_preallocate);
+    Ok(())
+}
+
+/// Verify mixer interface traits and Quartz clock-error configuration.
+fn audio_mixer_interfaces() -> Result<(), String> {
+    use audio_mixer::generator_source::IAudioMixerGeneratorSource;
+    use audio_mixer::render_step::IAudioMixerRenderStep;
+    let mut generator = FTestGeneratorSource {
+        playing: false,
+        stopped: false,
+        done: false,
+    };
+    assert!(!generator.is_done());
+    generator.play();
+    assert!(generator.playing);
+    generator.stop();
+    assert!(generator.stopped);
+    generator.done = true;
+    assert!(generator.is_done());
+    let mut step = FTestRenderStep {
+        name: "Test",
+        count: 0,
+    };
+    assert_eq!(step.get_render_step_name(), "Test");
+    step.do_render_step();
+    assert_eq!(step.count, 1);
+    assert!(audio_mixer::quartz_clock_handle_errors::should_raise_clock_handle_script_errors());
+    audio_mixer::quartz_clock_handle_errors::set_should_raise_clock_handle_script_errors(false);
+    assert!(!audio_mixer::quartz_clock_handle_errors::should_raise_clock_handle_script_errors());
+    audio_mixer::quartz_clock_handle_errors::set_should_raise_clock_handle_script_errors(true);
+    Ok(())
+}
+
+/// Verify sound file error, format, channel, open-mode and state enums.
+fn sound_file_io_enums() -> Result<(), String> {
+    use sound_file_io_enums::sound_file_channel_map::Type as ChannelMap;
+    use sound_file_io_enums::sound_file_error::Type as Error;
+    use sound_file_io_enums::sound_file_format;
+    use sound_file_io_enums::sound_file_open_mode::Type as OpenMode;
+    use sound_file_io_enums::sound_file_seek_mode::Type as SeekMode;
+    use sound_file_io_enums::sound_file_state::Type as FileState;
+    assert_eq!(
+        sound_file_io_enums::sound_file_error::to_string(Error::None),
+        "NONE"
+    );
+    assert_eq!(
+        sound_file_io_enums::sound_file_error::to_string(Error::InvalidSoundFile),
+        "INVALID_SOUND_FILE"
+    );
+    assert_eq!(
+        sound_file_io_enums::sound_file_error::to_string(Error::InvalidChunk),
+        "UNKNOWN"
+    );
+    let flags = sound_file_format::WAV | sound_file_format::PCM_SIGNED_16;
+    assert_eq!(sound_file_format::to_string_major(flags), "WAV");
+    assert_eq!(sound_file_format::to_string_minor(flags), "PCM_SIGNED_16");
+    assert_eq!(sound_file_format::to_string_major(0x030000), "INVALID");
+    assert_eq!(sound_file_format::to_string_minor(0x00FF), "INVALID");
+    assert_eq!(
+        sound_file_io_enums::sound_file_channel_map::to_string(ChannelMap::FrontLeft),
+        "FRONT_LEFT"
+    );
+    assert_eq!(
+        sound_file_io_enums::sound_file_channel_map::to_string(ChannelMap::Invalid),
+        "INVALID"
+    );
+    assert_eq!(OpenMode::Reading as u32, 0x10);
+    assert_eq!(OpenMode::Writing as u32, 0x20);
+    assert_eq!(SeekMode::FromEnd as u8 as u32, 2);
+    assert_eq!(FileState::Uninitialized as u32, 0);
+    Ok(())
+}
+
+/// Verify loudness conversions, sliding windows, histograms and gated loudness.
+fn loudness_accumulator() -> Result<(), String> {
+    let mean_square = 1.0f64;
+    let lufs = bs1770::mean_square_to_lufs(mean_square);
+    assert!(close(lufs, -0.691));
+    let round_trip = bs1770::lufs_to_mean_square(lufs);
+    assert!((round_trip - mean_square).abs() < 1.0e-4);
+    let mut window = FLoudnessSlidingWindow::default();
+    assert!(!window.is_momentary_valid());
+    for block in [1.0f64, 2.0, 3.0, 4.0] {
+        window.add_block(block);
+    }
+    assert!(window.is_momentary_valid());
+    assert!(!window.is_short_term_valid());
+    assert!(close(window.get_momentary_mean_square() as f32, 2.5));
+    for _ in 0..26 {
+        window.add_block(0.0);
+    }
+    assert!(window.is_short_term_valid());
+    assert!(close(
+        window.get_short_term_mean_square() as f32,
+        10.0 / 30.0
+    ));
+    let mut histogram = FLoudnessHistogram::default();
+    assert_eq!(histogram.add(bs1770::lufs_to_mean_square(-80.0)), None);
+    assert_eq!(histogram.get_num_measurements(), 0);
+    assert_eq!(histogram.add(bs1770::lufs_to_mean_square(-60.0)), Some(100));
+    assert_eq!(histogram.get_num_measurements(), 1);
+    assert_eq!(histogram.add(bs1770::lufs_to_mean_square(35.0)), Some(999));
+    assert!(
+        histogram
+            .compute_loudness_range()
+            .map(|range| range.is_finite())
+            .unwrap_or(false)
+    );
+    let mut gated = FGatedLoudnessHistogram::default();
+    let constant_mean_square = bs1770::lufs_to_mean_square(-23.0);
+    for _ in 0..4 {
+        gated.add(constant_mean_square);
+    }
+    let Some(gated_loudness) = gated.compute_gated_loudness() else {
+        return Err("Gated loudness was not computed".into());
+    };
+    assert!(close(gated_loudness, -23.0));
+    Ok(())
+}
+
 /// Verify cached 2D, center-only, Vorbis and invalid channel maps.
 fn channel_map_cache() -> Result<(), String> {
     let mut device = FMixerDevice::new(48000, 2, 256)
@@ -583,5 +786,10 @@ pub fn run() -> Result<(), String> {
     submix_dynamics().map_err(|e| format!("Submix dynamics: {e}"))?;
     source_decode_task().map_err(|e| format!("Source decode: {e}"))?;
     channel_map_cache().map_err(|e| format!("Channel map cache: {e}"))?;
+    loudness_accumulator().map_err(|e| format!("Loudness accumulator: {e}"))?;
+    sound_file_io_enums().map_err(|e| format!("Sound file IO enums: {e}"))?;
+    sound_file().map_err(|e| format!("Sound file metadata: {e}"))?;
+    audio_mixer_interfaces().map_err(|e| format!("Audio mixer interfaces: {e}"))?;
+    audio_mixer_cvars().map_err(|e| format!("Audio mixer CVars: {e}"))?;
     Ok(())
 }

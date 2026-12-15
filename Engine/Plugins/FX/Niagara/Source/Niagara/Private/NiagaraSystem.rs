@@ -11,8 +11,12 @@ pub mod color_curve;
 pub mod compiled_data;
 #[path = "NiagaraDataInterfaceCurlNoise.rs"]
 pub mod curl_noise;
+#[path = "../Public/NiagaraDataChannelVariableBuffer.rs"]
+pub mod data_channel_variable_buffer;
 #[path = "NiagaraDataSet.rs"]
 pub mod dataset;
+#[path = "../Public/NiagaraDeferredMethodQueue.rs"]
+pub mod deferred_method_queue;
 #[path = "NiagaraEmitter.rs"]
 mod emitter;
 #[path = "DataInterface/NiagaraDataInterfaceEmitterProperties.rs"]
@@ -21,8 +25,12 @@ pub mod emitter_properties;
 pub mod grid2d;
 #[path = "NiagaraDataInterfaceGrid3DCollection.rs"]
 pub mod grid3d;
+#[path = "NiagaraDataInterfaceMeshCommon.rs"]
+pub mod mesh_common;
 #[path = "NiagaraDataInterfaceNeighborGrid3D.rs"]
 pub mod neighbor_grid3d;
+#[path = "NiagaraResourceArrayWriter.rs"]
+pub mod resource_array_writer;
 #[path = "NiagaraScriptExecutionContext.rs"]
 pub mod script_execution;
 #[path = "DataInterface/NiagaraDataInterfaceSimpleCounter.rs"]

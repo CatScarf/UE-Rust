@@ -5,14 +5,28 @@ use ue_engine::sound_wave::USoundWave;
 use signal_processing as resampler;
 #[path = "Quartz/AudioMixerClock.rs"]
 pub mod audio_mixer_clock;
+#[path = "AudioMixerCVars.rs"]
+pub mod audio_mixer_cvars;
 #[path = "AudioMixerBus.rs"]
 pub mod bus;
 #[path = "AudioMixerChannelMaps.rs"]
 pub mod channel_maps;
 #[path = "AudioMixerEffectsManager.rs"]
 pub mod effects_manager;
+#[path = "../Public/IAudioMixerGeneratorSource.rs"]
+pub mod generator_source;
+#[path = "LoudnessAccumulator.rs"]
+pub mod loudness_accumulator;
 #[path = "AudioMixerDevice.rs"]
 pub mod mixer_device;
+#[path = "Quartz/QuartzClockHandleErrors.rs"]
+pub mod quartz_clock_handle_errors;
+#[path = "IAudioMixerRenderStep.rs"]
+pub mod render_step;
+#[path = "SoundFileIO/SoundFile.rs"]
+pub mod sound_file;
+#[path = "SoundFileIO/SoundFileIOEnums.rs"]
+pub mod sound_file_io_enums;
 #[path = "AudioMixerSource.rs"]
 mod source;
 #[path = "AudioMixerSourceBuffer.rs"]

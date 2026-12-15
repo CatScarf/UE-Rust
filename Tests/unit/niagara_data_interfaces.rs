@@ -8,14 +8,21 @@ use niagara::audio_spectrum::{
 use niagara::color_curve::FNiagaraDataInterfaceColorCurve;
 use niagara::compiled_data::FNiagaraVariableBase;
 use niagara::curl_noise::FNiagaraDataInterfaceCurlNoise;
+use niagara::data_channel_variable_buffer::FNiagaraDataChannelVariableBuffer;
+use niagara::deferred_method_queue::FNiagaraDeferredMethodQueue;
 use niagara::emitter_properties::{
     FNDIEmitterPropertiesInstanceData, FNiagaraDataInterfaceEmitterProperties,
 };
 use niagara::grid2d::FNiagaraDataInterfaceGrid2DCollection;
 use niagara::grid3d::{ESetResolutionMethod, FNiagaraDataInterfaceGrid3DCollection};
+use niagara::mesh_common::{
+    FMeshTriCoordinate, barycentric_interpolate, barycentric_interpolate_scalar,
+    random_barycentric_coord,
+};
 use niagara::neighbor_grid3d::{
     FNDINeighborGrid3DInstanceData_GT, FNiagaraDataInterfaceNeighborGrid3D,
 };
+use niagara::resource_array_writer::FNiagaraResourceArrayWriter;
 use niagara::simple_counter::{FNDISimpleCounterInstanceData, FNiagaraDataInterfaceSimpleCounter};
 use niagara::simplex_noise::{jacobian_simplex_alu, simplex_noise_offset_from_seed};
 use niagara::simulation_stage_base::FNiagaraSimulationStageGeneric;
@@ -188,6 +195,54 @@ fn neighbor_grid3d() -> Result<(), String> {
     assert!(!instance.b_needs_realloc);
     let other = FNiagaraDataInterfaceNeighborGrid3D::default();
     assert!(interface.equals(&other));
+    Ok(())
+}
+
+/// Verify Niagara resource array writing, offsets and overwrite behavior.
+fn resource_array_writer() -> Result<(), String> {
+    let mut bytes = vec![1u8, 2];
+    let mut writer = FNiagaraResourceArrayWriter::new(&mut bytes, true, true, "TestArchive");
+    assert_eq!(writer.total_size(), 2);
+    assert_eq!(writer.get_archive_name(), "FNiagaraResourceArrayWriter");
+    assert!(writer.is_persistent());
+    assert_eq!(writer.get_source_archive_name(), "TestArchive");
+    writer
+        .serialize(&[3, 4, 5])
+        .map_err(|error| format!("Serialize append: {error}"))?;
+    assert_eq!(writer.get_offset(), 5);
+    drop(writer);
+    assert_eq!(bytes, vec![1, 2, 3, 4, 5]);
+    let mut overwriting = vec![1u8, 2, 3];
+    {
+        let mut writer = FNiagaraResourceArrayWriter::new(&mut overwriting, false, false, "");
+        writer
+            .serialize(&[9, 8])
+            .map_err(|error| format!("Serialize overwrite: {error}"))?;
+        assert_eq!(writer.get_offset(), 2);
+    }
+    assert_eq!(overwriting, vec![9, 8, 3]);
+    Ok(())
+}
+
+/// Verify mesh triangle coordinates, random barycentric weights and interpolation.
+fn mesh_common() -> Result<(), String> {
+    let default_coord = FMeshTriCoordinate::default();
+    assert_eq!(default_coord.tri, -1);
+    assert_eq!(default_coord.bary_coord, [0.0, 0.0, 0.0]);
+    let coordinate = FMeshTriCoordinate::new(3, [0.25, 0.5, 0.25]);
+    assert_eq!(coordinate.tri, 3);
+    let mut rng = FVectorVMRandomStream::new(1234);
+    let bary = random_barycentric_coord(&mut rng);
+    assert!(bary.iter().all(|value| (0.0..=1.0).contains(value)));
+    assert!(close(bary[0] + bary[1] + bary[2], 1.0));
+    assert!(close(
+        barycentric_interpolate_scalar(bary, 2.0, 4.0, 8.0),
+        2.0 * bary[0] + 4.0 * bary[1] + 8.0 * bary[2]
+    ));
+    let interpolated =
+        barycentric_interpolate([0.5, 0.25, 0.25], [1.0, 2.0], [3.0, 4.0], [5.0, 6.0]);
+    assert!(close(interpolated[0], 2.5));
+    assert!(close(interpolated[1], 3.5));
     Ok(())
 }
 
@@ -460,6 +515,57 @@ fn simulation_stage() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify deferred methods execute in order and clear after execution.
+fn deferred_method_queue() -> Result<(), String> {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let mut queue = FNiagaraDeferredMethodQueue::new();
+    let counter = Rc::new(Cell::new(0u32));
+    let first = Rc::clone(&counter);
+    queue.enqueue(move || first.set(first.get() + 1));
+    let second = Rc::clone(&counter);
+    queue.enqueue(move || second.set(second.get() + 10));
+    assert_eq!(queue.num(), 2);
+    queue.execute_and_clear();
+    assert_eq!(counter.get(), 11);
+    assert!(queue.is_empty());
+    queue.execute_and_clear();
+    assert_eq!(counter.get(), 11);
+    Ok(())
+}
+
+/// Verify data channel buffer frame swaps and element byte access.
+fn data_channel_variable_buffer() -> Result<(), String> {
+    let mut buffer = FNiagaraDataChannelVariableBuffer::new();
+    buffer.init_with_size(4);
+    buffer.set_num(2);
+    assert_eq!(buffer.num(), 2);
+    assert_eq!(buffer.get_element_size(), 4);
+    assert!(buffer.write_bytes(1, &[1, 2, 3, 4]));
+    assert!(!buffer.write_bytes(2, &[1, 2, 3, 4]));
+    let mut output = [0u8; 4];
+    assert!(buffer.read_bytes(1, &mut output, false));
+    assert_eq!(output, [1, 2, 3, 4]);
+    buffer.begin_frame(true);
+    assert_eq!(buffer.num(), 0);
+    assert_eq!(buffer.prev_num(), 2);
+    assert!(buffer.read_bytes(1, &mut output, true));
+    assert_eq!(output, [1, 2, 3, 4]);
+    buffer.begin_frame(false);
+    assert_eq!(buffer.num(), 0);
+    assert_eq!(buffer.prev_num(), 2);
+    assert!(!buffer.read_bytes(1, &mut output, false));
+    assert_eq!(output, [0, 0, 0, 0]);
+    buffer.reserve(4);
+    buffer.reset();
+    assert_eq!(buffer.num(), 0);
+    assert_eq!(buffer.prev_num(), 0);
+    buffer.empty();
+    assert!(buffer.get_data().is_empty());
+    assert!(buffer.get_prev_data().is_empty());
+    Ok(())
+}
+
 /// Run all Niagara data interface checks.
 pub fn run() -> Result<(), String> {
     audio_spectrum().map_err(|e| format!("Audio spectrum: {e}"))?;
@@ -468,6 +574,8 @@ pub fn run() -> Result<(), String> {
     system_properties().map_err(|e| format!("System properties: {e}"))?;
     emitter_properties().map_err(|e| format!("Emitter properties: {e}"))?;
     neighbor_grid3d().map_err(|e| format!("Neighbor grid 3D: {e}"))?;
+    mesh_common().map_err(|e| format!("Mesh common: {e}"))?;
+    resource_array_writer().map_err(|e| format!("Resource array writer: {e}"))?;
     simplex_noise().map_err(|e| format!("Simplex noise: {e}"))?;
     curl_noise().map_err(|e| format!("Curl noise: {e}"))?;
     color_curve().map_err(|e| format!("Color curve: {e}"))?;
@@ -476,5 +584,7 @@ pub fn run() -> Result<(), String> {
     static_mesh().map_err(|e| format!("Static mesh: {e}"))?;
     skeletal_mesh().map_err(|e| format!("Skeletal mesh: {e}"))?;
     simulation_stage().map_err(|e| format!("Simulation stage: {e}"))?;
+    deferred_method_queue().map_err(|e| format!("Deferred method queue: {e}"))?;
+    data_channel_variable_buffer().map_err(|e| format!("Data channel variable buffer: {e}"))?;
     Ok(())
 }

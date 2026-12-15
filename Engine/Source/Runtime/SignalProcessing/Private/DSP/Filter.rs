@@ -448,6 +448,53 @@ impl FBiquadFilter {
     }
 }
 
+impl FBiquadFilter {
+    /// Return whether the filter is enabled for processing.
+    pub(crate) fn block_iir_is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Return one channel's direct-form history state.
+    pub(crate) fn block_iir_get_state(&self, channel: usize) -> Option<[f32; 4]> {
+        self.biquad
+            .get(channel)
+            .map(|biquad| [biquad.x_z1, biquad.x_z2, biquad.y_z1, biquad.y_z2])
+    }
+
+    /// Replace one channel's direct-form history state.
+    pub(crate) fn block_iir_set_state(&mut self, channel: usize, state: [f32; 4]) {
+        if let Some(biquad) = self.biquad.get_mut(channel) {
+            biquad.x_z1 = state[0];
+            biquad.x_z2 = state[1];
+            biquad.y_z1 = state[2];
+            biquad.y_z2 = state[3];
+        }
+    }
+
+    /// Process a strided channel slice using the filter's direct-form path.
+    pub(crate) fn block_iir_process_unoptimized(
+        &mut self,
+        channel: usize,
+        in_samples: &[f32],
+        out_samples: &mut [f32],
+        num_frames: i32,
+        stride: i32,
+    ) {
+        let Some(biquad) = self.biquad.get_mut(channel) else {
+            return;
+        };
+        let stride = stride.max(1) as usize;
+        for frame in 0..num_frames.max(0) as usize {
+            let index = frame * stride;
+            let input = in_samples.get(index).copied().unwrap_or(0.0);
+            let output = biquad.process_audio(input);
+            if let Some(slot) = out_samples.get_mut(index) {
+                *slot = output;
+            }
+        }
+    }
+}
+
 /// Modulation-aware base state shared by the synthesis filters.
 pub struct IFilter {
     voice_id: usize,

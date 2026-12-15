@@ -111,6 +111,10 @@ pub mod chaos_marshalling_manager;
 pub mod collision_constraint_allocator;
 #[path = "../../Public/Chaos/Cylinder.rs"]
 pub mod cylinder;
+#[path = "../../Public/Chaos/ExternalCollisionData.rs"]
+pub mod external_collision_data;
+#[path = "GeometryParticles.rs"]
+pub mod geometry_particles;
 #[path = "GeometryQueries.rs"]
 pub mod geometry_queries;
 #[path = "../../Public/Chaos/HeightField.rs"]
@@ -137,6 +141,8 @@ pub mod pbd_collision_constraints;
 pub mod pbd_collision_spring_constraints;
 #[path = "PBDPositionConstraints.rs"]
 pub mod pbd_position_constraints;
+#[path = "PBDRigidDynamicSpringConstraints.rs"]
+pub mod pbd_rigid_dynamic_spring_constraints;
 #[path = "../../Public/Chaos/PBDShapeConstraints.rs"]
 pub mod pbd_shape_constraints;
 #[path = "PBDSphericalConstraint.rs"]
@@ -151,6 +157,8 @@ pub mod pbd_suspension_constraints;
 pub mod pbd_volume_constraint;
 #[path = "Framework/PhysicsSolverBase.rs"]
 pub mod physics_solver_base;
+#[path = "../../Public/Chaos/Evolution/SimulationSpace.rs"]
+pub mod simulation_space;
 #[path = "../../Public/Chaos/SpatialAccelerationCollection.rs"]
 pub mod spatial_acceleration_collection;
 #[path = "../../Public/Chaos/Sphere.rs"]

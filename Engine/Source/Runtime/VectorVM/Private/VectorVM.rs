@@ -6,6 +6,10 @@ pub mod optimized_program;
 pub mod runtime;
 #[path = "VectorVMTypes.rs"]
 pub mod types;
+#[path = "Tests/VVMAssembler.rs"]
+pub mod vvm_assembler;
+#[path = "Tests/VVMTestValues.rs"]
+pub mod vvm_test_values;
 
 use std::any::Any;
 use std::cell::RefCell;

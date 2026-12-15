@@ -36,6 +36,42 @@ fn instruction_name(line: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Verify deterministic VectorVM test value generation.
+fn test_value_generation() -> Result<(), String> {
+    use niagara::vector_vm::vvm_test_values::{EValueKind, is_int_kind, make_column, make_value};
+    assert_eq!(f32::from_bits(make_value(EValueKind::Float, 0, 0)), 0.0);
+    assert_eq!(f32::from_bits(make_value(EValueKind::Float, 0, 1)), 1.0);
+    assert_eq!(make_column(EValueKind::Int, 0, 3), vec![0u32, 1, u32::MAX]);
+    assert!(is_int_kind(EValueKind::Int));
+    assert!(is_int_kind(EValueKind::Shift));
+    assert!(is_int_kind(EValueKind::Bool));
+    assert!(!is_int_kind(EValueKind::Angle));
+    Ok(())
+}
+
+/// Verify assembler bytecode layout and failure replacement.
+fn assembler_round_trip() -> Result<(), String> {
+    use niagara::vector_vm::EVectorVMOp;
+    use niagara::vector_vm::vvm_assembler::{FAssembler, constant, reg};
+    let mut assembler = FAssembler::new();
+    assembler
+        .op(EVectorVMOp::add, &[reg(1), constant(2)], 3)
+        .done();
+    let bytes = assembler.get_bytecode();
+    assert!(assembler.failures().is_empty());
+    assert_eq!(bytes[0], EVectorVMOp::add as u8);
+    assert_eq!(bytes[1], 0b10);
+    assert_eq!(&bytes[2..4], &[1, 0]);
+    assert_eq!(&bytes[4..6], &[8, 0]);
+    assert_eq!(&bytes[6..8], &[3, 0]);
+    assert_eq!(bytes[8], EVectorVMOp::done as u8);
+    let mut invalid = FAssembler::new();
+    invalid.op(EVectorVMOp::add, &[reg(1)], 3).done();
+    assert!(!invalid.failures().is_empty());
+    assert_eq!(invalid.get_bytecode(), &[EVectorVMOp::done as u8]);
+    Ok(())
+}
+
 /// Verify all bytecode instructions listed in one golden file.
 fn check_golden_file(path: &Path, known: &BTreeSet<&str>) -> Result<usize, String> {
     let text = std::fs::read_to_string(path)
@@ -63,6 +99,8 @@ fn check_golden_file(path: &Path, known: &BTreeSet<&str>) -> Result<usize, Strin
 
 /// Cross-check all UE6 VectorVM golden directories when their engine root is provided.
 pub fn run() -> Result<(), String> {
+    assembler_round_trip().map_err(|e| format!("VectorVM assembler: {e}"))?;
+    test_value_generation().map_err(|e| format!("VectorVM test values: {e}"))?;
     let Some(engine_dir) = std::env::var_os("UE_ENGINE_DIR") else {
         return Ok(());
     };

@@ -89,6 +89,16 @@ pub(crate) fn load_render_model(
     let (mut mesh, slots) = source_with_edges(bytes, package, edges)
         .map_err(|e| format!("Decode LOD geometry: {e}"))?;
     if nanite.enabled {
+        // Larger meshes need the partitioner's leaf bounds to choose the grid.
+        if (1..=nanite_builder::FPositionGrid::MAX_TRIANGLES).contains(&mesh.triangles.len()) {
+            let grid = nanite_builder::FPositionGrid::from_leaves(
+                &mesh.positions,
+                [mesh.triangles.as_slice()],
+                nanite.position_precision,
+            )
+            .map_err(|e| format!("Build single-cluster Nanite position grid: {e}"))?;
+            grid.apply(&mut mesh.positions);
+        }
         nanite_builder::FNormalEncoding::new(nanite.normal_precision).build(&mut mesh.normals);
     } else if let Some(settings) = settings {
         if settings.recompute_normals {
@@ -827,6 +837,7 @@ impl FStaticMeshScene {
                 None
             };
             let combined;
+            let transform = world.transforms.get(i).ok_or("Missing actor transform")?;
             let mut nanite_ranges = Vec::new();
             let mut collision = FStaticMeshCollision::default();
             let mut vertex_colors = Vec::new();
@@ -887,7 +898,15 @@ impl FStaticMeshScene {
                                 mesh,
                                 slots,
                                 &component.overrides,
-                                &[FTransform::identity()],
+                                &[if *nanite {
+                                    instance_data::FActorMesh::render_local(
+                                        *transform,
+                                        FTransform::identity(),
+                                    )
+                                    .map_err(|e| format!("Pack root {}: {e}", a.label))?
+                                } else {
+                                    FTransform::identity()
+                                }],
                                 &[],
                             )
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
@@ -1009,13 +1028,27 @@ impl FStaticMeshScene {
                             )
                             .map_err(|e| format!("Collision {}.{}: {e}", a.label, child.name))?;
                         let start = merged.mesh.triangles.len();
+                        let render_instances;
+                        let poses = if *nanite {
+                            render_instances = child
+                                .instances
+                                .iter()
+                                .map(|&local| {
+                                    instance_data::FActorMesh::render_local(*transform, local)
+                                })
+                                .collect::<Result<Vec<_>, _>>()
+                                .map_err(|e| format!("Pack {}.{}: {e}", a.label, child.name))?;
+                            &render_instances
+                        } else {
+                            &child.instances
+                        };
                         merged
                             .append(
                                 (child.export, &child.name),
                                 mesh,
                                 slots,
                                 &bindings,
-                                &child.instances,
+                                poses,
                                 &child.custom_data,
                             )
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
@@ -1111,12 +1144,17 @@ impl FStaticMeshScene {
                 }
                 continue;
             };
-            let transform = world.transforms.get(i).ok_or("Missing actor transform")?;
             components[i] = match model {
                 Geometry::Collision(body) => FStaticMeshInstance::build(name, body, *transform),
                 Geometry::Source(mesh, slots, _, nanite) => {
+                    let render = if *nanite {
+                        instance_data::FActorMesh::render_pose(*transform)
+                            .map_err(|e| format!("Pack static mesh {}: {e}", a.label))?
+                    } else {
+                        *transform
+                    };
                     let mut instance =
-                        FStaticMeshInstance::from_source(name, mesh, *transform, text_sections)
+                        FStaticMeshInstance::from_source(name, mesh, render, text_sections)
                             .map_err(|e| format!("Source transform failed: {e}"))?;
                     if *nanite {
                         nanite_ranges.push(0..mesh.triangles.len());

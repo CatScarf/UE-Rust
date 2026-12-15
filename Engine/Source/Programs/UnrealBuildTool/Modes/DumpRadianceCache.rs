@@ -170,7 +170,7 @@ fn binding<'a>(
 }
 
 /// Find the latest writer of a buffer before a selected consumer.
-fn producer(frame: &Frame, before: usize, id: &str) -> Option<(usize, String)> {
+pub(super) fn producer(frame: &Frame, before: usize, id: &str) -> Option<(usize, String)> {
     frame.passes[..before]
         .iter()
         .enumerate()

@@ -1,3 +1,7 @@
+#[path = "NaniteEncode.rs"]
+mod encode;
+pub use encode::FPositionGrid;
+
 /// Local octahedral coordinates share the same precision in both dimensions.
 #[derive(Clone, Copy)]
 pub struct FNormalEncoding {

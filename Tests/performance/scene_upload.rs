@@ -48,11 +48,25 @@ pub(super) fn measure_build() -> Result<(), String> {
     let encode = std::time::Instant::now();
     nanite_builder::FNormalEncoding::new(-1).build(&mut source.normals);
     let packed = encode.elapsed();
+    let position_start = std::time::Instant::now();
+    let grid = nanite_builder::FPositionGrid::from_leaves(
+        &source.positions,
+        source
+            .triangles
+            .chunks(nanite_builder::FPositionGrid::MAX_TRIANGLES),
+        i32::MIN,
+    )
+    .map_err(|e| format!("Build shared plane grid: {e}"))?;
+    grid.apply(&mut source.positions);
+    let positions = position_start.elapsed();
+    if source.positions[32] != [0., 0., 32.] || grid.precision() != 4 {
+        return Err("Unexpected plane position quantization".into());
+    }
     if source.normals.as_flattened().iter().any(|n| n[1] < 0.9999) {
         return Err("Normal packing changed plane direction".into());
     }
     eprintln!(
-        "Mesh build triangles={} smooth={smooth:?} octahedral={packed:?}",
+        "Mesh build triangles={} smooth={smooth:?} octahedral={packed:?} grid={positions:?}",
         source.triangles.len()
     );
     Ok(())

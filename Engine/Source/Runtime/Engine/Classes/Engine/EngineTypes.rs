@@ -4,6 +4,7 @@ use ue_core::archive::FArchive;
 pub struct FMeshNaniteSettings {
     pub enabled: bool,
     pub normal_precision: i32,
+    pub position_precision: i32,
 }
 
 impl Default for FMeshNaniteSettings {
@@ -12,6 +13,7 @@ impl Default for FMeshNaniteSettings {
         Self {
             enabled: false,
             normal_precision: -1,
+            position_precision: i32::MIN,
         }
     }
 }
@@ -41,6 +43,11 @@ impl FMeshNaniteSettings {
         for field in fields {
             match field.name.as_str() {
                 "bEnabled" => settings.enabled = field.flags & 16 != 0,
+                "PositionPrecision" => {
+                    settings.position_precision = FArchive::new(field.data)
+                        .i32("PositionPrecision")
+                        .map_err(|e| format!("Read Nanite position precision: {e}"))?
+                }
                 "NormalPrecision" => {
                     settings.normal_precision = FArchive::new(field.data)
                         .i32("NormalPrecision")

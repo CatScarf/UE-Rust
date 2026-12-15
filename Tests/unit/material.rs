@@ -23,6 +23,32 @@ fn mesh_formats() {
     assert_eq!(FFloat16::encode(uv, false).value(), 1. + 1. / 1024.);
     assert_eq!(FFloat16::encode(uv, true).value(), 1.);
     assert_eq!(FFloat16::encode(1. + 1. / 2048., false).value(), 1.);
+    let mut positions = [[-0.03125, 0.03125, 0.], [100., 0., 0.], [0., 100., 0.]];
+    let leaf = [[0, 1, 2]];
+    let Ok(grid) =
+        nanite_builder::FPositionGrid::from_leaves(&positions, [leaf.as_slice()], i32::MIN)
+    else {
+        panic!("Failed to build an automatic position grid")
+    };
+    assert_eq!(grid.precision(), 4);
+    grid.apply(&mut positions);
+    assert_eq!(positions[0], [0., 0.0625, 0.]);
+    let Ok(fit) = nanite_builder::FPositionGrid::from_leaves(&positions, [leaf.as_slice()], 43)
+    else {
+        panic!("Failed to fit a position stream")
+    };
+    assert_eq!(fit.precision(), 14);
+    let basis = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let Ok(identity) = render_core::FCompressedTransform::encode(basis) else {
+        panic!("Failed to encode the identity basis")
+    };
+    assert_eq!(identity.0, [0x80008000, 0x4000, 0xc000c000, 0x0080c000]);
+    assert_eq!(identity.decode(), basis);
+    let reflected = [[0., -2., 0.], [-1., 0., 0.], [0., 0., -0.5]];
+    let Ok(instance) = render_core::FCompressedTransform::encode(reflected) else {
+        panic!("Failed to encode reflected axes")
+    };
+    assert_eq!(instance.decode(), reflected);
     let codec = nanite_builder::FNormalEncoding::new(-1);
     for normal in [
         [0., 0., 1.],

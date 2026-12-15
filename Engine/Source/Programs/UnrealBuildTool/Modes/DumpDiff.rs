@@ -14,6 +14,8 @@ mod histogram;
 mod hzb;
 #[path = "DumpRadianceCacheMark.rs"]
 mod marks;
+#[path = "DumpNanite.rs"]
+mod nanite;
 #[path = "DumpParameters.rs"]
 mod parameters;
 #[path = "DumpProbe.rs"]
@@ -1271,6 +1273,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         if name == "ScreenProbeWorldNormal" {
             probes::receivers(&left, &right, &a, &b)
                 .map_err(|e| format!("Compare probe receivers: {e}"))?;
+        }
+        if let ("SceneDepth", Some(dir), Some(report)) = (name, output, attribution.as_ref()) {
+            nanite::compare(&left, &a, &b, report.ids.as_ref(), dir)
+                .map_err(|e| format!("Compare Nanite depth: {e}"))?;
         }
         measure(name, &a, &b, output, attribution.as_mut())
             .map_err(|e| format!("Compare {name}: {e}"))?;

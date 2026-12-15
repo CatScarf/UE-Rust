@@ -2,6 +2,9 @@
 pub mod dump_gpu;
 #[path = "HZB.rs"]
 pub mod hzb;
+#[path = "RenderTransform.rs"]
+mod transform;
+pub use transform::FCompressedTransform;
 #[path = "PackedVector.rs"]
 mod packed;
 pub use packed::FFloat3Packed;

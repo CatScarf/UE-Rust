@@ -154,6 +154,50 @@ pub(super) struct FActorMesh {
 }
 
 impl FActorMesh {
+    /// Round-trip the GPU basis while retaining double-precision translation.
+    pub(super) fn render_pose(pose: FTransform) -> Result<FTransform, String> {
+        if pose.scale.iter().any(|s| s.abs() < 1e-8) {
+            return Ok(pose);
+        }
+        let rows = std::array::from_fn(|i| {
+            let mut axis = [0.; 3];
+            axis[i] = pose.scale[i];
+            pose.rotation.rotate(axis).map(|v| v as f32)
+        });
+        let basis = render_core::FCompressedTransform::encode(rows)
+            .map_err(|e| format!("Encode render instance: {e}"))?
+            .decode();
+        let mut matrix = [[0.; 4]; 4];
+        for (row, axis) in matrix.iter_mut().zip(basis) {
+            row[..3].copy_from_slice(&axis.map(f64::from));
+        }
+        matrix[3][..3].copy_from_slice(&pose.translation);
+        matrix[3][3] = 1.;
+        ue_core::transform::FQuat::instance_transform(matrix)
+            .map_err(|e| format!("Recover render instance pose: {e}"))
+    }
+
+    /// Encode each component in world space before merging the actor's sections.
+    pub(super) fn render_local(
+        parent: FTransform,
+        local: FTransform,
+    ) -> Result<FTransform, String> {
+        if local
+            .scale
+            .iter()
+            .chain(&parent.scale)
+            .any(|s| s.abs() < 1e-8)
+        {
+            return Ok(local);
+        }
+        let world = parent.child(local, [false; 3]);
+        let render =
+            Self::render_pose(world).map_err(|e| format!("Pack component instance: {e}"))?;
+        let mut adjusted = render.relative_to(parent);
+        adjusted.translation = local.translation;
+        Ok(adjusted)
+    }
+
     /// Build the terrain sections only when the world requests source geometry.
     pub(super) fn append_landscape(
         &mut self,

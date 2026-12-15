@@ -60,7 +60,7 @@ impl Region {
 }
 
 pub(super) struct Attribution {
-    ids: Option<Surface>,
+    pub(super) ids: Option<Surface>,
     labels: BTreeMap<u32, Value>,
     pub resources: Vec<Value>,
 }
@@ -144,6 +144,17 @@ pub(super) struct Regions<'a> {
     draws: BTreeMap<u32, Region>,
 }
 
+/// Validate a floating-point draw identifier before grouping samples.
+pub(super) fn primitive(ids: &Surface, x: usize, y: usize) -> Outcome<u32> {
+    let value = ids
+        .sample(x, y, ids.active)
+        .map_err(|e| format!("Sample primitive id: {e}"))?[0];
+    if !value.is_finite() || value.fract() != 0. || !(0.0..=16777216.).contains(&value) {
+        return Err(format!("Invalid primitive id {value} at {x},{y}"));
+    }
+    Ok(value as u32)
+}
+
 impl Regions<'_> {
     /// Track spatial error without counting padding or invalid ray samples.
     pub fn sample(&mut self, xy: [usize; 2], pair: [[f64; 3]; 2]) -> Outcome<()> {
@@ -154,13 +165,8 @@ impl Regions<'_> {
             .add(xy, pair);
         if let Some(ids) = self.ids {
             let [x, y] = xy;
-            let value = ids
-                .sample(x, y, ids.active)
-                .map_err(|e| format!("Sample primitive id: {e}"))?[0];
-            if !value.is_finite() || value.fract() != 0. || !(0.0..=16777216.).contains(&value) {
-                return Err(format!("Invalid primitive id {value} at {x},{y}"));
-            }
-            self.draws.entry(value as u32).or_default().add(xy, pair);
+            let id = primitive(ids, x, y).map_err(|e| format!("Attribute sample: {e}"))?;
+            self.draws.entry(id).or_default().add(xy, pair);
         }
         Ok(())
     }

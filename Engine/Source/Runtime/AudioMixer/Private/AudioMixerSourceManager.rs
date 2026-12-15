@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex};
 use ue_engine::sound_wave::USoundWave;
 
 use signal_processing as resampler;
+#[path = "../Classes/Generators/AudioGenerator.rs"]
+pub mod audio_generator;
 #[path = "Quartz/AudioMixerClock.rs"]
 pub mod audio_mixer_clock;
 #[path = "AudioMixerCVars.rs"]

@@ -118,6 +118,8 @@ pub mod long_delay_apf;
 pub mod mel_scale;
 #[path = "MidiNoteQuantizer.rs"]
 pub mod midi_note_quantizer;
+#[path = "ModifiedRealFFT.rs"]
+pub mod modified_real_fft;
 #[path = "ModulationMatrix.rs"]
 pub mod modulation_matrix;
 #[path = "MultiMono.rs"]

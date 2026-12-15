@@ -816,6 +816,24 @@ impl IFFTAlgorithm for FTestDft {
     }
 }
 
+/// Verify modified real FFT forward/inverse round trip.
+fn modified_real_fft() -> Result<(), String> {
+    use signal_processing::modified_real_fft::FModifiedRealFFT;
+    let mut fft = FModifiedRealFFT::new();
+    assert!(fft.initialize_with_fft(8, Some(Box::new(FTestDft { size: 8 }))));
+    assert_eq!(fft.get_fft_size(), 8);
+    assert_eq!(fft.get_num_bins(), 4);
+    let input = [1.0f32, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0];
+    let mut complex = vec![0.0f32; 8];
+    fft.forward_real_to_complex(&input, &mut complex);
+    let mut output = vec![0.0f32; 8];
+    fft.inverse_complex_to_real(&complex, &mut output);
+    for (expected, actual) in input.iter().zip(output.iter()) {
+        close(*actual, *expected, 1.0e-4);
+    }
+    Ok(())
+}
+
 /// Verify grain envelopes and granulator note generation.
 fn granulator() -> Result<(), String> {
     use signal_processing::granulator::{EGrainEnvelopeType, FGrainEnvelope, FGranularSynth};
@@ -1285,6 +1303,7 @@ pub fn run() -> Result<(), String> {
     sample_buffer_reader().map_err(|error| format!("Sample buffer reader: {error}"))?;
     constant_q_analyzer().map_err(|error| format!("Constant Q analyzer: {error}"))?;
     granulator().map_err(|error| format!("Granulator: {error}"))?;
+    modified_real_fft().map_err(|error| format!("Modified real FFT: {error}"))?;
     passive_filter().map_err(|error| format!("Passive filter: {error}"))?;
     voice_processing().map_err(|error| format!("Voice processing: {error}"))?;
     wavetable_and_distance().map_err(|error| format!("Wavetable and attenuation: {error}"))?;

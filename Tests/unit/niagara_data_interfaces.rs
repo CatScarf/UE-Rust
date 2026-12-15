@@ -515,6 +515,51 @@ fn simulation_stage() -> Result<(), String> {
     Ok(())
 }
 
+struct FTestGraphCachedData;
+
+impl niagara::graph_cached_data_base::FNiagaraGraphCachedDataBase for FTestGraphCachedData {}
+
+/// Verify Niagara tick behavior and graph cache default behavior.
+fn graph_cache_and_tick_behavior() -> Result<(), String> {
+    use niagara::graph_cached_data_base::FNiagaraGraphCachedDataBase;
+    assert_eq!(
+        niagara::tick_behavior::ENiagaraTickBehavior::default(),
+        niagara::tick_behavior::ENiagaraTickBehavior::UsePrereqs
+    );
+    let cache = FTestGraphCachedData;
+    let mut variables = Vec::new();
+    cache.get_static_variables(&mut variables);
+    assert!(variables.is_empty());
+    Ok(())
+}
+
+/// Verify typed Niagara array data interfaces store and expose values.
+fn array_data_interfaces() -> Result<(), String> {
+    let mut floats = niagara::array_float::UNiagaraDataInterfaceArrayFloat::new();
+    floats.set_variant_array_data(&[1.0, 2.0]);
+    floats.set_variant_array_value(2, 3.0, true);
+    assert_eq!(floats.get_array_reference(), &[1.0, 2.0, 3.0]);
+    floats.set_variant_array_value(4, 5.0, false);
+    assert_eq!(floats.get_array_reference(), &[1.0, 2.0, 3.0]);
+    let mut vectors = niagara::array_float::UNiagaraDataInterfaceArrayFloat3::new();
+    vectors.set_variant_array_data(&[[1.0, 2.0, 3.0]]);
+    assert_eq!(vectors.get_array_reference(), &[[1.0, 2.0, 3.0]]);
+    let mut colors = niagara::array_float::UNiagaraDataInterfaceArrayColor::new();
+    colors.set_variant_array_data(&[[1.0, 0.0, 0.0, 1.0]]);
+    assert_eq!(colors.get_array_reference().len(), 1);
+    let mut ints = niagara::array_int::UNiagaraDataInterfaceArrayInt32::new();
+    ints.set_variant_array_data(&[4, 5]);
+    ints.set_variant_array_value(2, 6, true);
+    assert_eq!(ints.get_array_reference(), &[4, 5, 6]);
+    let mut bytes = niagara::array_int::UNiagaraDataInterfaceArrayUInt8::new();
+    bytes.set_variant_array_data(&[1, 2, 3]);
+    assert_eq!(bytes.get_array_reference(), &[1, 2, 3]);
+    let mut bools = niagara::array_int::UNiagaraDataInterfaceArrayBool::new();
+    bools.set_variant_array_data(&[true, false]);
+    assert_eq!(bools.get_array_reference(), &[true, false]);
+    Ok(())
+}
+
 /// Verify deferred methods execute in order and clear after execution.
 fn deferred_method_queue() -> Result<(), String> {
     use std::cell::Cell;
@@ -586,5 +631,8 @@ pub fn run() -> Result<(), String> {
     simulation_stage().map_err(|e| format!("Simulation stage: {e}"))?;
     deferred_method_queue().map_err(|e| format!("Deferred method queue: {e}"))?;
     data_channel_variable_buffer().map_err(|e| format!("Data channel variable buffer: {e}"))?;
+    array_data_interfaces().map_err(|e| format!("Array data interfaces: {e}"))?;
+    graph_cache_and_tick_behavior()
+        .map_err(|e| format!("Niagara graph cache and tick behavior: {e}"))?;
     Ok(())
 }

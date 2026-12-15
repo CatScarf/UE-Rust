@@ -1,6 +1,10 @@
 use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use ue_core::archive::FArchive;
 
+#[path = "../Classes/NiagaraDataInterfaceArrayFloat.rs"]
+pub mod array_float;
+#[path = "../Classes/NiagaraDataInterfaceArrayInt.rs"]
+pub mod array_int;
 #[path = "NiagaraDataInterfaceAudioOscilloscope.rs"]
 pub mod audio_oscilloscope;
 #[path = "NiagaraDataInterfaceAudioSpectrum.rs"]
@@ -21,6 +25,8 @@ pub mod deferred_method_queue;
 mod emitter;
 #[path = "DataInterface/NiagaraDataInterfaceEmitterProperties.rs"]
 pub mod emitter_properties;
+#[path = "../Classes/NiagaraGraphCachedDataBase.rs"]
+pub mod graph_cached_data_base;
 #[path = "NiagaraDataInterfaceGrid2DCollection.rs"]
 pub mod grid2d;
 #[path = "NiagaraDataInterfaceGrid3DCollection.rs"]
@@ -49,6 +55,8 @@ mod stateless;
 pub mod static_mesh;
 #[path = "DataInterface/NiagaraDataInterfaceSystemProperties.rs"]
 pub mod system_properties;
+#[path = "../Public/NiagaraTickBehaviorEnum.rs"]
+pub mod tick_behavior;
 #[path = "../../../../../../Source/Runtime/VectorVM/Private/VectorVM.rs"]
 pub mod vector_vm;
 pub use stateless::{FParticle, UNiagaraStatelessEmitter};

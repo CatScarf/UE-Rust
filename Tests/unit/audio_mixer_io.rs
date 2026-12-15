@@ -581,6 +581,31 @@ impl audio_mixer::render_step::IAudioMixerRenderStep for FTestRenderStep {
     }
 }
 
+/// Verify audio generator delegates and lifecycle metadata.
+fn audio_generator() -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut generator = audio_mixer::audio_generator::UAudioGenerator::new();
+    generator.init(48000, 2);
+    assert_eq!(generator.get_sample_rate(), 48000);
+    assert_eq!(generator.get_num_channels(), 2);
+    assert_eq!(
+        audio_mixer::audio_generator::FAudioGeneratorHandle::default().id,
+        -1
+    );
+    let received = Arc::new(AtomicUsize::new(0));
+    let callback_received = Arc::clone(&received);
+    let handle = generator.add_generator_delegate(move |audio: &[f32]| {
+        callback_received.store(audio.len(), Ordering::Relaxed);
+    });
+    generator.on_generated_audio(&[0.5, 0.25]);
+    assert_eq!(received.load(Ordering::Relaxed), 2);
+    generator.remove_generator_delegate(handle);
+    generator.on_generated_audio(&[0.1]);
+    assert_eq!(received.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
 /// Verify sound file metadata structs and chunk wrapper ownership.
 fn sound_file() -> Result<(), String> {
     let format = audio_mixer::sound_file::FSoundFileConvertFormat::create_default();
@@ -789,6 +814,7 @@ pub fn run() -> Result<(), String> {
     loudness_accumulator().map_err(|e| format!("Loudness accumulator: {e}"))?;
     sound_file_io_enums().map_err(|e| format!("Sound file IO enums: {e}"))?;
     sound_file().map_err(|e| format!("Sound file metadata: {e}"))?;
+    audio_generator().map_err(|e| format!("Audio generator: {e}"))?;
     audio_mixer_interfaces().map_err(|e| format!("Audio mixer interfaces: {e}"))?;
     audio_mixer_cvars().map_err(|e| format!("Audio mixer CVars: {e}"))?;
     Ok(())

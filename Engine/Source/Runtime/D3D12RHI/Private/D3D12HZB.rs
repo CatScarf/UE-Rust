@@ -1,4 +1,5 @@
 use super::*;
+use render_core::hzb::FHZBLayout;
 
 pub(super) struct FHierarchicalZBuffer {
     pipeline: ID3D12PipelineState,
@@ -22,21 +23,11 @@ impl FHierarchicalZBuffer {
         })
     }
 
-    /// Count the packed min/max depth pairs including odd final rows and columns.
-    pub(super) fn storage(mut size: [u32; 2]) -> Result<usize, String> {
-        if size.contains(&0) {
-            return Err(format!("Empty HZB viewport {size:?}"));
-        }
-        let mut bytes = 0usize;
-        for level in 1..=4 {
-            size = size.map(|v| v.div_ceil(2));
-            bytes = (size[0] as usize)
-                .checked_mul(size[1] as usize)
-                .and_then(|n| n.checked_mul(size_of::<[f32; 2]>()))
-                .and_then(|n| bytes.checked_add(n))
-                .ok_or_else(|| format!("HZB storage overflow at level {level}"))?;
-        }
-        Ok(bytes)
+    /// Size the complete closest and furthest hierarchy for a primary view.
+    pub(super) fn storage(size: [u32; 2]) -> Result<usize, String> {
+        FHZBLayout::new(size)
+            .map(FHZBLayout::bytes)
+            .map_err(|e| format!("Plan depth hierarchy: {e}"))
     }
 
     /// Keep the allocation across smaller viewports.
@@ -71,8 +62,9 @@ impl FHierarchicalZBuffer {
         let buffer = self.buffer.as_ref().ok_or("Missing HZB allocation")?;
         let width = dimensions[2];
         let height = dimensions[3];
-        let bytes =
-            Self::storage([width, height]).map_err(|e| format!("Validate HZB range: {e}"))?;
+        let layout =
+            FHZBLayout::new([width, height]).map_err(|e| format!("Validate HZB range: {e}"))?;
+        let bytes = layout.bytes();
         if bytes > self.bytes {
             return Err(format!("HZB needs {bytes} bytes, allocated {}", self.bytes));
         }
@@ -90,7 +82,20 @@ impl FHierarchicalZBuffer {
             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
             list.SetComputeRootUnorderedAccessView(5, address);
             dump.begin("Scene/BuildHZB", &["SceneDepth"]);
-            list.Dispatch(width.div_ceil(16), height.div_ceil(16), 1);
+            for (first, [x, y]) in layout.batches() {
+                if first != 0 {
+                    list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                            UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+                        },
+                        ..Default::default()
+                    }]);
+                }
+                list.SetComputeRoot32BitConstant(4, first, 6);
+                list.Dispatch(x, y, 1);
+            }
+            list.SetComputeRoot32BitConstant(4, dimensions[6], 6);
             dump.end();
             dump.buffer("HZB", buffer, "HZB", [width, height])
                 .map_err(|e| format!("Dump HZB: {e}"))?;

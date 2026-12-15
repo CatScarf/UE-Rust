@@ -10,6 +10,8 @@ use std::{
 mod cache;
 #[path = "DumpHistogram.rs"]
 mod histogram;
+#[path = "DumpHZB.rs"]
+mod hzb;
 #[path = "DumpParameters.rs"]
 mod parameters;
 #[path = "DumpProbe.rs"]
@@ -68,6 +70,16 @@ fn post_divisor(name: &str) -> Option<usize> {
     }
 }
 
+/// Parse the explicit subresource suffix used for standalone depth hierarchy planes.
+fn hierarchy_mip(name: &str) -> Option<(&str, u32)> {
+    let (plane, suffix) = name.split_once(".mip")?;
+    if !matches!(plane, "HZBClosest" | "HZBFurthest") {
+        return None;
+    }
+    let index = suffix.parse::<u32>().ok()?;
+    (index < 16).then_some((plane, index))
+}
+
 /// Normalize the public resource names shared by the two render graphs.
 fn semantic(name: &str) -> &str {
     match name {
@@ -104,6 +116,11 @@ fn semantic(name: &str) -> &str {
         }
         "Lumen.ScreenProbeGather.LightIsMoving" => "LightIsMoving",
         "Lumen.ScreenProbeGather.ScreenProbeMoving" => "ScreenProbeMoving",
+        "Lumen.ScreenProbeGather.ScreenProbeSceneDepth" => "ScreenProbeSceneDepth",
+        "Lumen.ScreenProbeGather.ScreenProbeWorldNormal" => "ScreenProbeWorldNormal",
+        "Lumen.ScreenProbeGather.ScreenProbeTranslatedWorldPosition" => {
+            "ScreenProbeTranslatedWorldPosition"
+        }
         "Lumen.ScreenProbeGather.DiffuseIndirect" => "DiffuseIndirect",
         "Lumen.ScreenProbeGather.RoughSpecularIndirect" => "RoughSpecularIndirect",
         "Lumen.Reflections.ReflectionDownsampledDepth" => "ReflectionTraceDepth",
@@ -189,17 +206,27 @@ impl Frame {
             let blur = matches!(label, "BloomX" | "BloomY")
                 && name.starts_with(label)
                 && post_divisor(name).is_some();
+            let mip = hierarchy_mip(name)
+                .filter(|(plane, index)| {
+                    *plane == label
+                        && d["NumMips"]
+                            .as_u64()
+                            .is_some_and(|levels| u64::from(*index) < levels)
+                })
+                .map(|(_, index)| index);
             let screen = screen_source == Some(label);
-            if !screen && !spatial && !repaired && !blur && semantic(label) != name {
+            if mip.is_none() && !screen && !spatial && !repaired && !blur && semantic(label) != name
+            {
                 continue;
             }
             let uid = d["UniqueResourceName"].as_str()?;
             if !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
                 continue;
             }
-            let array = format!("{uid}.[0].mip0");
+            let level = mip.unwrap_or_default();
+            let array = format!("{uid}.[0].mip{level}");
             let single = if d["Desc"] == "FRDGTextureDesc" {
-                format!("{uid}.mip0")
+                format!("{uid}.mip{level}")
             } else {
                 uid.to_owned()
             };
@@ -559,7 +586,15 @@ impl Frame {
         let mut bytes = fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
         let mut format = desc["Format"].as_str().unwrap_or_default().to_owned();
         let mut width = desc["ExtentX"].as_u64().unwrap_or(0) as usize;
-        let rows = desc["ExtentY"].as_u64().unwrap_or(0) as usize;
+        let mut rows = desc["ExtentY"].as_u64().unwrap_or(0) as usize;
+        if let Some((plane, mip)) = hierarchy_mip(name)
+            && desc["Name"] == plane
+            && width > 0
+            && rows > 0
+        {
+            width = (width >> mip).max(1);
+            rows = (rows >> mip).max(1);
+        }
         let slices = desc["Depth"].as_u64().unwrap_or(1).max(1) as usize;
         let mut height = rows.checked_mul(slices).ok_or("Volume extent overflow")?;
         if name == "BRDFProbabilityDensityFunctionSH" && desc["Desc"] == "FRDGBufferDesc" {
@@ -601,6 +636,9 @@ impl Frame {
             }
             bytes = terms;
             width = columns * 8;
+        }
+        if name == "ScreenProbeSceneDepth" && format == "PF_R32_UINT" {
+            format = "PF_R32_FLOAT".into();
         }
         if name == "ScreenProbeScreenHit" && format == "PF_R32_UINT" {
             if !bytes.len().is_multiple_of(4) {
@@ -1041,6 +1079,13 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         left.pre_exposure, right.pre_exposure
     );
     for (label, frame) in [("reference", &left), ("candidate", &right)] {
+        if args.len() == 2
+            || args
+                .get(2)
+                .is_some_and(|name| hierarchy_mip(name).is_some())
+        {
+            hzb::report(frame, label).map_err(|e| format!("Replay {label} depth pyramid: {e}"))?;
+        }
         cache::report(frame, label).map_err(|e| format!("Read {label} radiance schedule: {e}"))?;
         if let Some(meter) = frame
             .resources
@@ -1103,6 +1148,9 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             "RayInfosForTracing"
                 | "LightingProbabilityDensityFunction"
                 | "ScreenProbeMoving"
+                | "ScreenProbeTranslatedWorldPosition"
+                | "ScreenProbeSceneDepth"
+                | "ScreenProbeWorldNormal"
                 | "BRDFProbabilityDensityFunctionSH"
                 | "ScreenProbeHitDistance"
                 | "ScreenProbeScreenHit"
@@ -1150,6 +1198,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .map_err(|e| format!("Match {name} by probe center: {e}"))?
         {
             continue;
+        }
+        if name == "ScreenProbeWorldNormal" {
+            probes::receivers(&left, &right, &a, &b)
+                .map_err(|e| format!("Compare probe receivers: {e}"))?;
         }
         measure(name, &a, &b, output, attribution.as_mut())
             .map_err(|e| format!("Compare {name}: {e}"))?;

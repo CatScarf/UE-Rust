@@ -17,8 +17,12 @@ float ScreenHitCoverage(float2 uv)
 // Rotate interleaved gradient noise over eight frames in the dispatch's trace lattice.
 float ScreenHitNoise(uint2 pixel)
 {
+#if UE_EXTERNAL_BRDF
+    return InterleavedGradientNoise(pixel+0.5,(uint)PreviousForward.w&7);
+#else
     float2 p=pixel+0.5+((uint)PreviousForward.w&7)*0.695*float2(47,17);
     return frac(52.9829189*frac(dot(float2(0.06711056,0.00583715),p)));
+#endif
 }
 
 // Check the previous reversed depth at the point-sampled reprojection before using its lighting.

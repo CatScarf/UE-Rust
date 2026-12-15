@@ -134,7 +134,12 @@ void GenerateProbeRays(uint2 size,uint probe,uint lane)
     if(lane<9)
     {
         uint base=DirectionAddress(size,probe,0)+count;
-        SceneOutput[base+lane]=uint2(asuint(ReceiverSH[lane]),0);
+        // The transfer coefficients leave a second word per lane for receiver attachments.
+        float3 translated=ReceiverId!=0?ProbePosition-Scene[0].xyz:0;
+        uint payload=lane<3?asuint(translated[min(lane,2u)]):0;
+        if(lane==3)payload=asuint(ProbeReceiverDepth);
+        if(lane==4)payload=ProbeReceiverNormal;
+        SceneOutput[base+lane]=uint2(asuint(ReceiverSH[lane]),payload);
     }
     GroupMemoryBarrierWithGroupSync();
 }

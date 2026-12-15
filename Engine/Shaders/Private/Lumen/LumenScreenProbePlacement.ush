@@ -1,5 +1,33 @@
 static const float MinimumProbeInterpolationWeight=0.01;
 groupshared uint PlacementKey;
+groupshared uint ProbeReceiverNormal;
+groupshared float ProbeReceiverDepth;
+
+// Encode the downsampled normal into the two UNORM channels consumed by tracing.
+uint PackReceiverNormal(float3 normal)
+{
+#if UE_EXTERNAL_BRDF
+    float2 oct=UnitVectorToOctahedron(normal);
+#else
+    float2 oct=normal.xy/max(dot(abs(normal),1),1e-8);
+    if(normal.z<0)oct=(1-abs(oct.yx))*(2*step(0,oct)-1);
+#endif
+    uint2 bits=uint2(round(saturate(oct*0.5+0.5)*255));
+    return bits.x|(bits.y<<8);
+}
+
+// Recover the unit vector at the same precision as the normal atlas.
+float3 UnpackReceiverNormal(uint packed)
+{
+    float2 oct=float2(packed&255,packed>>8)*(2./255.)-1;
+#if UE_EXTERNAL_BRDF
+    return OctahedronToUnitVector(oct);
+#else
+    float3 unit=float3(oct,1-dot(abs(oct),1));
+    unit.xy-=saturate(-unit.z)*(2*step(0,unit.xy)-1);
+    return normalize(unit);
+#endif
+}
 
 struct FProbeReceiver
 {
@@ -127,7 +155,9 @@ uint2 PlaceScreenProbe(uint2 size,uint probe,uint lane)
             receiver=LoadProbeReceiver(pixel);
         }
         ProbePosition=receiver.position;
-        ProbeNormal=receiver.normal;
+        ProbeReceiverDepth=receiver.depth;
+        ProbeReceiverNormal=receiver.primitive!=0?PackReceiverNormal(receiver.normal):0;
+        ProbeNormal=receiver.primitive!=0?UnpackReceiverNormal(ProbeReceiverNormal):0;
         ProbeRoughness=receiver.roughness;
         ReceiverId=receiver.primitive;
     }
@@ -236,7 +266,7 @@ bool SelectScreenProbe(uint2 size,float2 primary,float3 p,float3 n,out uint4 ids
     coverage.w=max(max(weights.x,weights.y),max(weights.z,weights.w));
     if((IntegrateProbes&2048u)!=0)
     {
-        float threshold=min(ScreenNoiseScalar(uint2(primary),(uint)PreviousForward.w),0.99);
+        float threshold=min(ScreenNoiseScalar(uint2(primary),(uint)PreviousForward.w),0.99)*dot(weights,1.);
         float3 cumulative=float3(weights.x,weights.x+weights.y,dot(weights.xyz,1));
         uint chosen=uint(threshold>=cumulative.x)+uint(threshold>=cumulative.y)+uint(threshold>=cumulative.z);
         ids=ids[chosen].xxxx;

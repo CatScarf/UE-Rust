@@ -191,6 +191,17 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
             ][..],
         ),
         (
+            "/Engine/Private/OctahedralCommon.ush",
+            &[
+                ("UnitVectorToOctahedron", &["float3"][..]),
+                ("OctahedronToUnitVector", &["float2"][..]),
+            ][..],
+        ),
+        (
+            "/Engine/Private/RandomInterleavedGradientNoise.ush",
+            &[("InterleavedGradientNoise", &["float2", "float"][..])][..],
+        ),
+        (
             "/Engine/Private/RandomPCG.ush",
             &[("Rand3DPCG16", &["int3"][..])][..],
         ),

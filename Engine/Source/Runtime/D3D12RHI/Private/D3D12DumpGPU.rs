@@ -298,6 +298,17 @@ impl FDump {
                 .filter(|&n| n <= desc.Width as usize)
                 .ok_or_else(|| format!("Invalid {name} readback extent {extent:?}"))
         })?;
+        let bytes = if format == "HZB" {
+            let active = render_core::hzb::FHZBLayout::new(extent)
+                .map_err(|e| format!("Read HZB layout: {e}"))?
+                .bytes();
+            if active > bytes {
+                return Err(format!("HZB requires {active} bytes, available {bytes}"));
+            }
+            active
+        } else {
+            bytes
+        };
         if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER {
             return Err(format!("{name} is not a buffer"));
         }

@@ -35,7 +35,7 @@ float NextCell(float2 pixel,float2 slope,uint level)
     return min(distance.x,distance.y);
 }
 
-// Reject screen-space ambiguity at silhouettes, back faces and hidden depth layers.
+// Intersect the full-resolution reversed depth after descending conservative HZB bounds.
 bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float relativeThickness,out int3 at,out float travel,out float3 normal,out uint primitive,out float2 hitPixel)
 {
     at=0;
@@ -52,10 +52,10 @@ bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float re
         float3 cursor=start+walked*slope;
         if(cursor.z<=0 || any(cursor.xy<0) || any(cursor.xy>=ViewExtent))return false;
         at=int3(uint2(cursor.xy),0);
-        float closest;
-        if(level==0)closest=SceneViewDepth(at);
-        else closest=asfloat(SceneInput[HierarchyAddress(uint2(cursor.xy),level)].x);
-        float tileZ=closest>0?rcp(closest):0;
+        float deviceZ;
+        if(level==0)deviceZ=SceneDepthTexture.Load(at);
+        else deviceZ=f16tof32(SceneInput[HierarchyAddress(uint2(cursor.xy),level)].x);
+        float tileZ=deviceZ/NearClip;
         bool visible=cursor.z>tileZ;
         if(visible)
         {
@@ -64,7 +64,7 @@ bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float re
             if(edge<toDepth)
             {
                 walked+=edge;
-                level=min(level+1,4u);
+                level=min(level+1,HierarchyLevels());
                 continue;
             }
             walked+=toDepth;
@@ -75,14 +75,15 @@ bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float re
             continue;
         }
         float3 crossing=start+walked*slope;
-        if(crossing.z<=0 || closest<=0 || rcp(crossing.z)-closest>=relativeThickness*closest)return false;
+        if(crossing.z<=0 || deviceZ<=0 || tileZ>=crossing.z*(1+relativeThickness))return false;
+        float closest=rcp(tileZ);
         float4 value=LoadNormalAndPrimitive(at);
         if(value.w<=0 || value.w>Scene[4].x)return false;
         normal=normalize(value.xyz*2-1);
         float2 delta=ViewMin+crossing.xy-float2(Scene[1].w,Scene[2].w);
         float3 axis=Scene[3].xyz+(Scene[1].xyz*delta.x-Scene[2].xyz*delta.y)/Scene[0].w;
         if(dot(normal,axis)>0)normal=-normal;
-        if(dot(normal,direction)>=0)return false;
+        if(DeferredPassMode==0 && dot(normal,direction)>=0)return false;
         travel=length(Scene[0].xyz-origin+axis*closest);
         primitive=(uint)value.w-1;
         hitPixel=crossing.xy;

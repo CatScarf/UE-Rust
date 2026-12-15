@@ -1,49 +1,90 @@
-// Pack four levels with independent ceil-rounded row pitches for non-power-of-two viewports.
+// Size the half-resolution base independently on each axis.
+uint2 HierarchyBase()
+{
+    return 1u<<firstbithigh(max(ViewExtent,2u)-1u);
+}
+
+// Stop when the long axis reaches two texels.
+uint HierarchyLevels()
+{
+    uint2 base=HierarchyBase();
+    return max(1u,(uint)firstbithigh(max(base.x,base.y)));
+}
+
+// Sum a geometric series of rectangular levels followed by the one-dimensional tail.
+uint HierarchyOffset(uint mip)
+{
+    uint2 base=HierarchyBase();
+    uint paired=min(mip,(uint)firstbithigh(min(base.x,base.y)));
+    uint area=base.x*base.y;
+    uint packed=4u*(area-(area>>(2*paired)))/3u;
+    uint edge=max(base.x,base.y)>>paired;
+    return packed+2u*(edge-(edge>>(mip-paired)));
+}
+
+// Convert a full-resolution coordinate to a closest-depth mip address.
 uint HierarchyAddress(uint2 pixel,uint level)
 {
-    uint2 size=(ViewExtent+1)>>1;
-    uint offset=0;
-    [unroll] for(uint i=1;i<4;i++)
-    {
-        if(level>i)
-        {
-            offset+=size.x*size.y;
-            size=(size+1)>>1;
-        }
-    }
-    uint2 cell=pixel>>level;
-    return offset+cell.y*size.x+cell.x;
+    uint mip=level-1;
+    uint2 size=max(HierarchyBase()>>mip,1u);
+    uint2 cell=min(pixel>>level,size-1);
+    return HierarchyOffset(mip)+cell.y*size.x+cell.x;
 }
 
 groupshared float2 DepthRange[256];
 
-// Collect the nearest and furthest linear depth on one synchronized tile.
+// Reversed device depth is largest at the nearest visible surface.
 float2 ReduceDepth(uint lane,uint stride)
 {
     float2 a=DepthRange[lane];
     float2 b=DepthRange[lane+stride];
     float2 c=DepthRange[lane+stride*16];
     float2 d=DepthRange[lane+stride*17];
-    return float2(min(min(a.x,b.x),min(c.x,d.x)),max(max(a.y,b.y),max(c.y,d.y)));
+    return float2(max(max(a.x,b.x),max(c.x,d.x)),min(min(a.y,b.y),min(c.y,d.y)));
 }
 
-// Reduce four depth levels without a global barrier or a per-mip descriptor change.
+// Clamp the last two-sample footprint as a pair, including the padded power-of-two region.
+uint2 HierarchySource(uint2 pixel,uint2 size)
+{
+    uint2 base=min(pixel&~1u,max(size,2u)-2);
+    return min(base+(pixel&1u),size-1);
+}
+
+// Read either the hardware depth attachment or the preceding four-level batch.
+float2 LoadHierarchyRange(uint2 pixel,uint first)
+{
+    if(first==0)
+        return SceneDepthTexture.Load(int3(HierarchySource(pixel,ViewExtent),0)).xx;
+    uint2 size=max(HierarchyBase()>>(first-1),1u);
+    uint2 coord=HierarchySource(pixel,size);
+    uint address=HierarchyOffset(first-1)+coord.y*size.x+coord.x;
+    return f16tof32(SceneOutput[address]);
+}
+
+// Keep unrounded reductions within each group and round the closest bound outward on export.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(16,16,1)]
 void BuildHZBCS(uint3 id:SV_DispatchThreadID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
 {
-    bool valid=all(id.xy<ViewExtent);
-    float depth=valid?SceneViewDepth(int3(id.xy,0)):0;
-    DepthRange[lane]=depth>0?depth.xx:float2(1e9,0);
+    uint first=ProbeSpacing;
+    uint levels=HierarchyLevels();
+    DepthRange[lane]=LoadHierarchyRange(id.xy,first);
     GroupMemoryBarrierWithGroupSync();
-    [unroll] for(uint level=1;level<=4;level++)
+    [unroll]for(uint step=0;step<4;step++)
     {
-        uint mask=(1u<<level)-1;
-        if(((local.x|local.y)&mask)==0)
+        uint mip=first+step;
+        uint stride=1u<<step;
+        if(mip<levels && ((local.x|local.y)&(2*stride-1))==0)
         {
-            float2 range=ReduceDepth(lane,1u<<(level-1));
+            float2 range=ReduceDepth(lane,stride);
             DepthRange[lane]=range;
-            if(valid)SceneOutput[HierarchyAddress(id.xy,level)]=asuint(range);
+            uint2 size=max(HierarchyBase()>>mip,1u);
+            uint2 cell=id.xy>>(step+1);
+            if(all(cell<size))
+            {
+                uint index=HierarchyOffset(mip)+cell.y*size.x+cell.x;
+                SceneOutput[index]=f32tof16(range)+uint2(1,0);
+            }
         }
         GroupMemoryBarrierWithGroupSync();
     }

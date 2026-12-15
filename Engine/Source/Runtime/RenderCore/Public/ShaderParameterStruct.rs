@@ -1,5 +1,7 @@
 #[path = "../Private/DumpGPU.rs"]
 pub mod dump_gpu;
+#[path = "HZB.rs"]
+pub mod hzb;
 #[path = "PackedVector.rs"]
 mod packed;
 pub use packed::FFloat3Packed;

@@ -202,7 +202,7 @@ pub fn stride(format: &str) -> Option<usize> {
         | "PF_G16R16" | "PF_DepthStencil" | "PF_R32_FLOAT" | "PF_ShadowDepth" | "PF_R32_UINT" => {
             Some(4)
         }
-        "PF_R16F" | "PF_R16_UINT" => Some(2),
+        "PF_R16F" | "PF_R16_UINT" | "PF_R8G8" => Some(2),
         "PF_G8" | "PF_R8" => Some(1),
         _ => None,
     }
@@ -245,6 +245,7 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
         "PF_R32_UINT" => [u(0) as f32; 4],
         "PF_R16_UINT" => [f32::from(u16::from_le_bytes([bytes[0], bytes[1]])); 4],
         "PF_R16F" => [h(0); 4],
+        "PF_R8G8" => [c(0), c(1), 0., 1.],
         "PF_G8" | "PF_R8" => [c(0); 4],
         _ => return None,
     })
@@ -562,18 +563,23 @@ impl FCapture {
                     .map_err(|e| format!("Glossy plane: {e}"))?;
             }
             "HZB" => {
-                let mut level = size;
+                let layout = crate::hzb::FHZBLayout::new(size)
+                    .map_err(|e| format!("Recover depth mip layout: {e}"))?;
                 let mut offset = 0;
-                for mip in 1..=4 {
-                    level = level.map(|v| v.div_ceil(2));
+                for mip in 0..layout.levels() {
+                    let level = layout.extent(mip);
                     let end = offset + level[0] as usize * level[1] as usize * 8;
-                    let bytes = data.get(offset..end).ok_or("Short hierarchy allocation")?;
-                    self.record(&plane(&format!("HZB{mip}"), "PF_G32R32F", level), bytes)
-                        .map_err(|e| format!("HZB mip {mip}: {e}"))?;
-                    offset = end;
-                    if level == [1, 1] {
-                        break;
+                    let records = data.get(offset..end).ok_or("Truncated HZB pairs")?;
+                    for (kind, channel) in [("Closest", 0), ("Furthest", 4)] {
+                        let mut pixels = Vec::with_capacity(records.len() / 4);
+                        for item in records.as_chunks::<8>().0 {
+                            pixels.extend_from_slice(&item[channel..channel + 2]);
+                        }
+                        let name = format!("HZB{kind}.mip{mip}");
+                        self.record(&plane(&name, "PF_R16F", level), &pixels)
+                            .map_err(|e| format!("Write {name}: {e}"))?;
                     }
+                    offset = end;
                 }
             }
             "ProbeSH" => {
@@ -959,6 +965,9 @@ impl FCapture {
         let mut density = Vec::with_capacity(probes * rays * 2);
         let mut lighting = Vec::with_capacity(probes * rays * 2);
         let mut sh = Vec::with_capacity(probes * 9 * 4);
+        let mut positions = Vec::with_capacity(probes * 16);
+        let mut depths = Vec::with_capacity(probes * 4);
+        let mut normals = Vec::with_capacity(probes * 2);
         for tile in uniform.chunks_exact(pitch) {
             let (trace, coefficients) = tile.split_at(rays * 8);
             for row in trace.as_chunks::<8>().0 {
@@ -966,9 +975,30 @@ impl FCapture {
                 density.extend_from_slice(&row[4..6]);
                 lighting.extend_from_slice(&row[6..]);
             }
-            for term in coefficients.as_chunks::<8>().0 {
+            let terms = coefficients.as_chunks::<8>().0;
+            for term in terms {
                 sh.extend_from_slice(&term[..4]);
             }
+            for term in &terms[..3] {
+                positions.extend_from_slice(&term[4..]);
+            }
+            positions.extend_from_slice(&0f32.to_le_bytes());
+            depths.extend_from_slice(&terms[3][4..]);
+            normals.extend_from_slice(&terms[4][4..6]);
+        }
+        for (name, encoding, payload) in [
+            (
+                "ScreenProbeTranslatedWorldPosition",
+                "PF_A32B32G32R32F",
+                positions,
+            ),
+            ("ScreenProbeSceneDepth", "PF_R32_FLOAT", depths),
+            ("ScreenProbeWorldNormal", "PF_R8G8", normals),
+        ] {
+            let mut field = FResource::new(name, encoding, grid);
+            field.pass = pass;
+            self.record(&field, &payload)
+                .map_err(|e| format!("Record {name}: {e}"))?;
         }
         let mut transfer = FResource::new(
             "BRDFProbabilityDensityFunctionSH",

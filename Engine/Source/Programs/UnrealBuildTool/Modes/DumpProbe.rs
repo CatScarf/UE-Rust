@@ -1,6 +1,85 @@
 use super::{Frame, Outcome, Surface};
 use std::{f64::consts::PI, fs, path::Path};
 
+/// Unfold a two-channel octahedral normal before measuring the angle across seams.
+fn receiver_normal(value: [f32; 4]) -> [f64; 3] {
+    let mut x = 2. * f64::from(value[0]) - 1.;
+    let mut y = 2. * f64::from(value[1]) - 1.;
+    let z = 1. - x.abs() - y.abs();
+    if z < 0. {
+        x += z.copysign(-x);
+        y += z.copysign(-y);
+    }
+    let length = (x * x + y * y + z * z).sqrt();
+    [x / length, y / length, z / length]
+}
+
+/// Separate geometry changes from quantization at a common receiver depth.
+pub(super) fn receivers(left: &Frame, right: &Frame, a: &Surface, b: &Surface) -> Outcome<()> {
+    let (Some(za), Some(zb)) = (
+        left.surface("ScreenProbeSceneDepth")
+            .map_err(|e| format!("Reference receiver depth: {e}"))?,
+        right
+            .surface("ScreenProbeSceneDepth")
+            .map_err(|e| format!("Candidate receiver depth: {e}"))?,
+    ) else {
+        return Ok(());
+    };
+    let [w, h] = b.active;
+    if [za.active, zb.active]
+        .iter()
+        .any(|size| size[0] != w || size[1] < h)
+    {
+        return Err(format!(
+            "Invalid receiver depth grids {:?} and {:?} for {w}x{h}",
+            za.active, zb.active
+        ));
+    }
+    let mut valid = 0usize;
+    let mut matched = 0usize;
+    let mut identical = 0usize;
+    let mut sum = 0.;
+    let mut peak = 0f64;
+    for y in 0..h {
+        for x in 0..w {
+            let z0 = za
+                .sample(x, y, za.active)
+                .map_err(|e| format!("Read left receiver: {e}"))?[0];
+            let z1 = zb
+                .sample(x, y, zb.active)
+                .map_err(|e| format!("Read right receiver: {e}"))?[0];
+            if z0 <= 0. || z1 <= 0. {
+                continue;
+            }
+            valid += 1;
+            if (z0 - z1).abs() > z0 * 0.005 {
+                continue;
+            }
+            let first = a
+                .sample(x, y, a.active)
+                .map_err(|e| format!("Read left normal: {e}"))?;
+            let next = b
+                .sample(x, y, b.active)
+                .map_err(|e| format!("Read right normal: {e}"))?;
+            identical += usize::from(first[..2] == next[..2]);
+            let u = receiver_normal(first);
+            let v = receiver_normal(next);
+            let cosine = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+            let angle = cosine.clamp(-1., 1.).acos().to_degrees();
+            sum += angle;
+            peak = peak.max(angle);
+            matched += 1;
+        }
+    }
+    if matched > 0 {
+        eprintln!(
+            "Probe receivers valid={valid} depth_within_0.5pct={matched} identical_oct={identical} mean_angle_deg={:.6} max_angle_deg={peak:.6}",
+            sum / matched as f64
+        );
+    }
+    Ok(())
+}
+
 /// Evaluate the real SH basis at the center of an equal-area probe texel.
 fn basis(i: usize, side: usize) -> [f64; 9] {
     let coordinate = |p: usize| (2 * p + 1) as f64 / side as f64 - 1.;

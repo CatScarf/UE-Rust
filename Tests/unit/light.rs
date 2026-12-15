@@ -241,6 +241,17 @@ pub fn component() {
 /// Verify GPU frame decoding across native packed data and uncompressed D3D12 targets.
 pub fn dump_gpu() {
     use render_core::dump_gpu::{FCaptureClock, pixel};
+    let Ok(layout) = render_core::hzb::FHZBLayout::new([1307, 706]) else {
+        panic!("Cannot plan an odd-sized depth hierarchy")
+    };
+    assert_eq!(layout.extent(0), [1024, 512]);
+    assert_eq!(layout.extent(layout.levels() - 1), [2, 1]);
+    assert_eq!(
+        layout.batches().collect::<Vec<_>>(),
+        [(0, [128, 64]), (4, [8, 4]), (8, [1, 1])]
+    );
+    assert_eq!(layout.bytes(), 699050 * 8);
+    assert_eq!(pixel("PF_R8G8", &[0, 255]), Some([0., 1., 0., 1.]));
     let Ok(clock) = FCaptureClock::from_history(
         br#"[{"DeltaWorldTime":0},{"DeltaWorldTime":0.125},{"DeltaWorldTime":0.25}]"#,
     ) else {

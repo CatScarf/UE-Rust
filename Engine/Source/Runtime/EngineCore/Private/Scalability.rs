@@ -3,6 +3,9 @@ use ue_core::config::FConfigFile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FQualityLevels {
+    pub post_process_quality: u32,
+    pub bloom_quality: u32,
+    pub filter_scale_milli: u32,
     pub global_illumination_quality: u32,
     pub diffuse_indirect: bool,
     pub stochastic_interpolation: bool,
@@ -16,6 +19,9 @@ impl Default for FQualityLevels {
     /// Use the Epic preset before any device or project overrides are available.
     fn default() -> Self {
         Self {
+            post_process_quality: 3,
+            bloom_quality: 5,
+            filter_scale_milli: 1000,
             global_illumination_quality: 3,
             diffuse_indirect: true,
             stochastic_interpolation: false,
@@ -61,8 +67,24 @@ impl FQualityLevels {
         )
         .map_err(|e| format!("Read GI scalability level: {e}"))?
         .min(4);
+        let post = Self::number(
+            config,
+            "ScalabilityGroups",
+            "sg.PostProcessQuality",
+            self.post_process_quality,
+        )
+        .map_err(|e| format!("Read post process quality: {e}"))?
+        .min(4);
+        if post != self.post_process_quality {
+            self.post_process_quality = post;
+            self.bloom_quality = if post < 2 { 4 } else { 5 };
+            self.filter_scale_milli = [600, 700, 800, 1000, 1000][post as usize];
+        }
         if level != self.global_illumination_quality {
             *self = Self {
+                post_process_quality: self.post_process_quality,
+                bloom_quality: self.bloom_quality,
+                filter_scale_milli: self.filter_scale_milli,
                 global_illumination_quality: level,
                 diffuse_indirect: level >= 2,
                 stochastic_interpolation: level < 3,
@@ -89,6 +111,22 @@ impl FQualityLevels {
             Self::number(config, section, name, default)
                 .map_err(|e| format!("Resolve Lumen quality: {e}"))
         };
+        self.bloom_quality = Self::number(config, section, "r.BloomQuality", self.bloom_quality)
+            .map_err(|e| format!("Read bloom quality: {e}"))?
+            .min(5);
+        if let Some(raw) = config.values(section, "r.Filter.SizeScale").last() {
+            let scale = raw
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .parse::<f32>()
+                .map_err(|e| format!("Invalid filter scale {raw}: {e}"))?;
+            if !scale.is_finite() {
+                return Err(format!("Invalid filter scale {raw}"));
+            }
+            self.filter_scale_milli = (scale.clamp(0.1, 10.) * 1000.).round() as u32;
+        }
         let enabled = read(
             "r.Lumen.DiffuseIndirect.Allow",
             u32::from(self.diffuse_indirect),
@@ -127,6 +165,12 @@ impl FQualityLevels {
 
     /// Apply a mounted base or project scalability layer for the active quality group.
     pub fn apply_group(&mut self, config: &FConfigFile) -> Result<(), String> {
+        let post = match self.post_process_quality {
+            4 => "Cine".to_owned(),
+            n => n.to_string(),
+        };
+        self.apply_section(config, &format!("PostProcessQuality@{post}"))
+            .map_err(|e| format!("Apply post process group {post}: {e}"))?;
         let level = match self.global_illumination_quality {
             4 => "Cine".to_owned(),
             n => n.to_string(),

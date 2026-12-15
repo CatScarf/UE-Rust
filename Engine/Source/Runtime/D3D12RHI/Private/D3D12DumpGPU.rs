@@ -15,7 +15,7 @@ struct FFrame {
     used: u32,
     passes: Vec<FPass>,
     copies: Vec<FReadback>,
-    metering: Option<rhi::FRHIEyeAdaptationParameters>,
+    metering: Option<(rhi::FRHIEyeAdaptationParameters, f32)>,
     output: FCapture,
 }
 
@@ -75,9 +75,9 @@ impl FDump {
     }
 
     /// Keep the exact histogram constants with the selected GPU frame.
-    pub(super) fn metering(&mut self, settings: rhi::FRHIEyeAdaptationParameters) {
+    pub(super) fn metering(&mut self, settings: rhi::FRHIEyeAdaptationParameters, delta: f32) {
         if let Some(frame) = &mut self.0 {
-            frame.metering = Some(settings);
+            frame.metering = Some((settings, delta));
         }
     }
 
@@ -170,6 +170,11 @@ impl FDump {
         #[allow(unsafe_code)]
         // SAFETY: The upload allocation is retained until the queue reaches its frame fence.
         let bytes = unsafe { source.GetDesc() }.Width as usize;
+        let bytes = if name == "PreviousEyeAdaptationBuffer" {
+            bytes.min(32)
+        } else {
+            bytes
+        };
         let state = if written {
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
                 | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
@@ -281,6 +286,7 @@ impl FDump {
         let bytes = match (name, format) {
             ("ReflectionTemporal", _) | (_, "ReflectionTrace" | "GatherHistory") => Some(24usize),
             (_, "RadianceCache") => Some(8),
+            ("EyeAdaptationBuffer", "StructuredFloat4") => Some(16),
             (_, "PF_FloatRGB") => Some(4),
             (_, "ReflectionHistory" | "LightingPair") => Some(16),
             ("ReflectionSpatial" | "SceneColorBeforeFog" | "SceneColor", _) => Some(8),
@@ -352,9 +358,9 @@ impl FDump {
             );
             pass.gpu_ms = end.saturating_sub(start) as f64 * 1000. / f.frequency as f64;
         }
-        if let Some(p) = f.metering {
+        if let Some((p, delta)) = f.metering {
             f.output
-                .write_metering(p.log_range, p.percentiles, p.luminance, p.speed)
+                .write_metering(p.log_range, p.percentiles, p.luminance, p.speed, delta)
                 .map_err(|e| format!("Dump histogram constants: {e}"))?;
         }
         f.output

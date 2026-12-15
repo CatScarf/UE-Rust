@@ -194,7 +194,10 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
     // Local exposure is neutral when its bilateral pass is disabled.
     SceneOutput[2]=asuint(float2(1.0,0.0));
     SceneOutput[3]=0;
+    SceneOutput[4]=uint2(asuint(previous),0);
 }
+
+#include "PostProcessBloom.usf"
 
 // Tone map the metered scene once and leave the Slate backbuffer out of exposure control.
 [RootSignature(DEFERRED_ROOT)]
@@ -206,6 +209,8 @@ void TonemapCS(uint3 id:SV_DispatchThreadID)
     float2 pixel=ViewMin+(id.xy+0.5)*ViewExtent/PrimaryExtent;
     uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
     float3 color=DecodePostColor(ReflectionSceneColor[index]);
+    uint2 bloomSize=BloomExtent(ExposurePercentiles.x);
+    if(all(bloomSize>0))color+=BloomSample((id.xy+0.5)/PrimaryExtent,bloomSize,true,true)/BloomPreExposure();
     float exposure=asfloat(SceneInput[0].x)/max(ExposureCompensation(),1e-8);
     SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color,exposure));
 }

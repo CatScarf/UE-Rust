@@ -59,6 +59,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Filter one level of the pre-exposed Gaussian bloom chain.
+    pub fn bloom() -> Self {
+        Self {
+            entry: "BloomCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Downsample HDR scene color into the packed half-resolution post-process input.
     pub fn scene_half_res() -> Self {
         Self {

@@ -241,10 +241,19 @@ pub struct FRHIView {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIEyeAdaptationParameters {
+    pub bloom: FRHIBloomParameters,
     pub percentiles: [f32; 2],
     pub luminance: [f32; 2],
     pub log_range: [f32; 2],
     pub speed: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIBloomParameters {
+    pub kernels: [[f32; 4]; 6],
+    pub stages: usize,
+    pub threshold: f32,
+    pub filter_scale: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

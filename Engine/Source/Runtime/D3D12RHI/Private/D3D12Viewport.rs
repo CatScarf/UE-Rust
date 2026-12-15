@@ -229,8 +229,13 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             }
             volumetric_fog::FVolumetricFogPass::configure(self, frame.fog, [x, y])
                 .map_err(|e| format!("Configure view fog: {e}"))?;
-            eye_adaptation::FEyeAdaptationPass::configure(self, frame.eye_adaptation, [x, y])
-                .map_err(|e| format!("Configure eye adaptation: {e}"))?;
+            eye_adaptation::FEyeAdaptationPass::configure(
+                self,
+                frame.eye_adaptation,
+                [x, y],
+                frame.base_pass.map_or(0., |p| p.clock[0]),
+            )
+            .map_err(|e| format!("Configure eye adaptation: {e}"))?;
             self.reflections
                 .configure(frame.reflections, [x, y])
                 .map_err(|e| format!("Configure reflections: {e}"))?;

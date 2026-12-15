@@ -228,8 +228,9 @@ impl FCapture {
         percentiles: [f32; 2],
         luminance: [f32; 2],
         speed: [f32; 2],
+        delta: f32,
     ) -> Result<(), String> {
-        let params = json!({"LogRange":log_range,"Percentiles":percentiles,"Luminance":luminance,"AdaptationSpeed":speed});
+        let params = json!({"LogRange":log_range,"Percentiles":percentiles,"Luminance":luminance,"AdaptationSpeed":speed,"DeltaWorldTime":delta});
         fs::write(self.root.join("Base/Metering.json"), params.to_string())
             .map_err(|e| format!("Save histogram constants: {e}"))
     }

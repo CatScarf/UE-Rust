@@ -79,6 +79,53 @@ pub(super) fn resolve(root: &Path, passes: &[Value]) -> Outcome<Option<f32>> {
     Ok(None)
 }
 
+/// Follow the nested RDG eye adaptation layout without assuming C++ field offsets.
+pub(super) fn eye_scalars(root: &Path, pass: &Value) -> Outcome<serde_json::Map<String, Value>> {
+    let mut id = token(pass, "ParametersMetadata")
+        .map_err(|e| format!("Exposure layout: {e}"))?
+        .to_owned();
+    let pointer = token(pass, "Parameters").map_err(|e| format!("Exposure values: {e}"))?;
+    let bytes = fs::read(root.join("Structures").join(format!("{pointer}.bin")))
+        .map_err(|e| format!("Read exposure uniforms: {e}"))?;
+    let mut base = 0usize;
+    let mut fields = serde_json::Map::new();
+    for child in [Some("EyeAdaptation"), Some("Scalars"), None] {
+        let file = root.join("StructuresMetadata").join(format!("{id}.json"));
+        let items = read_stream(&file).map_err(|e| format!("Load exposure metadata {id}: {e}"))?;
+        let mut members = items
+            .iter()
+            .filter_map(|v| v["Members"].as_array())
+            .flatten();
+        let offset = |m: &Value| {
+            m["Offset"]
+                .as_u64()
+                .and_then(|v| usize::try_from(v).ok())
+                .and_then(|v| v.checked_add(base))
+                .ok_or_else(|| format!("Invalid offset for {}", m["Name"]))
+        };
+        if let Some(name) = child {
+            let Some(member) = members.find(|m| m["Name"] == name) else {
+                return Ok(fields);
+            };
+            id = token(member, "StructMetadata")
+                .map_err(|e| format!("Locate {name}: {e}"))?
+                .to_owned();
+            base = offset(member).map_err(|e| format!("Nested {name}: {e}"))?;
+        } else {
+            for m in members.filter(|m| m["BaseType"] == "UBMT_FLOAT32" && m["NumColumns"] == 1) {
+                let name = m["Name"].as_str().ok_or("Unnamed exposure scalar")?;
+                let at = offset(m).map_err(|e| format!("Exposure parameter: {e}"))?;
+                let data = bytes
+                    .get(at..)
+                    .and_then(|x| x.first_chunk::<4>())
+                    .ok_or_else(|| format!("Missing exposure scalar {name}"))?;
+                fields.insert(name.to_owned(), Value::from(f32::from_le_bytes(*data)));
+            }
+        }
+    }
+    Ok(fields)
+}
+
 /// Reject invalid capture scales before converting any HDR samples.
 fn checked(scale: f32) -> Outcome<Option<f32>> {
     if scale.is_finite() && scale > 0. {

@@ -966,7 +966,7 @@ impl FSceneRenderer {
                 }));
         let history = &mut self.states[0].probes;
         let probe_history = history.update(view, base_pass.as_ref().filter(|_| deferred && probes));
-        let eye_adaptation = eye_adaptation::parameters(view, deferred);
+        let eye_adaptation = eye_adaptation::parameters(view, deferred, self.quality);
         let fog = eye_adaptation.and(base_pass.as_ref()).and_then(|pass| {
             let [w, h] = display_view.primary_extent();
             volumetric_fog::parameters(world, view, [w, h], pass.transform[3][2])

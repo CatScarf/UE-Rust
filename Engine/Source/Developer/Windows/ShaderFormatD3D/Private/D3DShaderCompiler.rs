@@ -124,6 +124,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::fog_light(),
         FGlobalShader::fog_integrate(),
         FGlobalShader::height_fog(),
+        FGlobalShader::bloom(),
         FGlobalShader::scene_half_res(),
         FGlobalShader::histogram_clear(),
         FGlobalShader::histogram(),
@@ -343,6 +344,8 @@ fn compile_stage(
         .map_err(|e| format!("Height fog dependency: {e}"))?;
     let volume = resolve(root, "/Engine/Private/VolumetricFog.usf")
         .map_err(|e| format!("Volume shader dependency: {e}"))?;
+    let bloom = resolve(root, "/Engine/Private/PostProcessBloom.usf")
+        .map_err(|e| format!("Resolve bloom: {e}"))?;
     let eye = resolve(root, "/Engine/Private/PostProcessEyeAdaptation.usf")
         .map_err(|e| format!("Exposure include: {e}"))?;
     let reflection_temporal = resolve(
@@ -452,6 +455,7 @@ fn compile_stage(
         &filter,
         &irradiance,
         &hzb,
+        &bloom,
         &eye,
         &height_fog,
         &volume,

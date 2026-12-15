@@ -2,7 +2,11 @@ use rhi::FRHIEyeAdaptationParameters;
 use ue_engine::{EViewModeIndex, FSceneView};
 
 /// Translate blended camera and volume settings into scene-referred luminance and stop ranges.
-pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIEyeAdaptationParameters> {
+pub(super) fn parameters(
+    view: &FSceneView,
+    deferred: bool,
+    quality: ue_engine::scalability::FQualityLevels,
+) -> Option<FRHIEyeAdaptationParameters> {
     let settings = &view.post_process;
     if !deferred || view.mode != EViewModeIndex::Lit || !settings.histogram_exposure {
         return None;
@@ -20,7 +24,28 @@ pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIEyeAda
     let upper = brightness(settings.auto_exposure_max_brightness);
     let lower = brightness(settings.auto_exposure_min_brightness).min(upper);
     let max_log = settings.histogram_log_max;
+    let gain = settings.bloom_intensity.max(0.) * settings.bloom_gaussian_intensity.max(0.) / 6.;
+    let stages = if gain > 0. {
+        [0, 3, 3, 4, 5, 6][quality.bloom_quality.min(5) as usize]
+    } else {
+        0
+    };
+    let kernels = std::array::from_fn(|i| {
+        let [r, g, b] = settings.bloom_tints[i].map(|c| c * gain);
+        [
+            r,
+            g,
+            b,
+            settings.bloom_sizes[i].max(0.) * settings.bloom_size_scale.max(0.),
+        ]
+    });
     Some(FRHIEyeAdaptationParameters {
+        bloom: rhi::FRHIBloomParameters {
+            kernels,
+            stages,
+            threshold: settings.bloom_threshold,
+            filter_scale: quality.filter_scale_milli as f32 * 0.001,
+        },
         percentiles: [low, high],
         luminance: [lower, upper],
         log_range: [settings.histogram_log_min.min(max_log - 1.), max_log],

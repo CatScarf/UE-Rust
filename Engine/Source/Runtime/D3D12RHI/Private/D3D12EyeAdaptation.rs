@@ -1,6 +1,5 @@
 use super::*;
 use rhi::FRHIEyeAdaptationParameters;
-use std::time::Instant;
 
 struct FExposureBuffers {
     scene: ID3D12Resource,
@@ -45,8 +44,8 @@ impl FExposureBuffers {
             converted: allocate(16 * 2 * 16)
                 .map_err(|e| format!("Histogram reduction storage: {e}"))?,
             history: [
-                allocate(32).map_err(|e| format!("Previous exposure: {e}"))?,
-                allocate(32).map_err(|e| format!("Next exposure: {e}"))?,
+                allocate(40).map_err(|e| format!("Previous exposure: {e}"))?,
+                allocate(40).map_err(|e| format!("Next exposure: {e}"))?,
             ],
             capacity,
         })
@@ -54,6 +53,8 @@ impl FExposureBuffers {
 }
 
 pub(super) struct FEyeAdaptationPass {
+    pub(super) bloom: bloom::FBloomPass,
+    view_time: f32,
     downsample: ID3D12PipelineState,
     clear: ID3D12PipelineState,
     histogram: ID3D12PipelineState,
@@ -63,8 +64,8 @@ pub(super) struct FEyeAdaptationPass {
     settings: Option<FRHIEyeAdaptationParameters>,
     buffers: Option<FExposureBuffers>,
     extent: [u32; 2],
-    last: Option<Instant>,
-    pending: Option<Instant>,
+    last: Option<f32>,
+    pending: Option<f32>,
 }
 
 impl FEyeAdaptationPass {
@@ -76,6 +77,9 @@ impl FEyeAdaptationPass {
     ) -> Result<Self, String> {
         let pipeline = |code: &[u8]| uav::compute_pso(device, root, code);
         Ok(Self {
+            bloom: bloom::FBloomPass::new(device, root, shaders)
+                .map_err(|e| format!("Create bloom: {e}"))?,
+            view_time: 0.,
             downsample: pipeline(&shaders.scene_half_res)
                 .map_err(|e| format!("Scene color downsample PSO: {e}"))?,
             clear: pipeline(&shaders.histogram_clear)
@@ -98,7 +102,15 @@ impl FEyeAdaptationPass {
         rhi: &mut FD3D12DynamicRHI,
         parameters: Option<FRHIEyeAdaptationParameters>,
         extent: [u32; 2],
+        view_time: f32,
     ) -> Result<(), String> {
+        if !view_time.is_finite() {
+            return Err("Invalid exposure view clock".into());
+        }
+        rhi.eye.view_time = view_time;
+        if rhi.eye.last.is_some_and(|last| last > view_time) {
+            rhi.eye.last = None;
+        }
         let previous = rhi.eye.settings;
         let adaptive = |p: FRHIEyeAdaptationParameters| p.luminance[0] < p.luminance[1];
         if rhi.eye.extent != extent
@@ -121,6 +133,8 @@ impl FEyeAdaptationPass {
         {
             return Err(format!("Invalid exposure settings {p:?}"));
         }
+        bloom::FBloomPass::configure(rhi, p.bloom, extent)
+            .map_err(|e| format!("Configure bloom: {e}"))?;
         let needed = storage(extent).map_err(|e| format!("Exposure extent: {e}"))?;
         if rhi
             .eye
@@ -188,11 +202,8 @@ impl FEyeAdaptationPass {
         let mut words = [0u32; 12];
         let target = if let Some(p) = self.settings {
             let buffers = self.buffers.as_ref().ok_or("No exposure color")?;
-            let now = Instant::now();
-            self.pending = Some(now);
-            let dt = self
-                .last
-                .map_or(0., |last| now.duration_since(last).as_secs_f32());
+            self.pending = Some(self.view_time);
+            let dt = self.last.map_or(0., |last| self.view_time - last);
             let floats = [
                 p.percentiles[0],
                 p.percentiles[1],
@@ -246,18 +257,16 @@ impl FEyeAdaptationPass {
         display: u64,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
-        if self.settings.is_none() {
+        let Some(settings) = self.settings else {
             return Ok(());
-        }
+        };
         let buffers = self
             .buffers
             .as_ref()
             .ok_or("Missing adaptation resources")?;
         let [w, h] = self.extent;
         let [previous, next] = &buffers.history;
-        if let Some(settings) = self.settings {
-            dump.metering(settings);
-        }
+        dump.metering(settings, self.last.map_or(0., |last| self.view_time - last));
         dump.buffer("SceneColor", &buffers.scene, "PF_FloatRGBA", [w, h])
             .map_err(|e| format!("Dump HDR scene: {e}"))?;
         Self::readable(list, &buffers.scene);
@@ -350,19 +359,26 @@ impl FEyeAdaptationPass {
             dump.buffer("EyeAdaptationBuffer", next, "StructuredFloat4", [2, 1])
                 .map_err(|e| format!("Dump exposure: {e}"))?;
             Self::readable(list, next);
+            list.SetComputeRootShaderResourceView(6, next.GetGPUVirtualAddress());
+            let bloom = self
+                .bloom
+                .apply(list, dump, &buffers.half_res, settings.bloom)
+                .map_err(|e| format!("Apply Gaussian bloom: {e}"))?;
             list.SetPipelineState(&self.tonemap);
             list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
             list.SetComputeRootShaderResourceView(6, next.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, display);
+            let inputs = [
+                "SceneColor",
+                "EyeAdaptationBuffer",
+                "Translucency",
+                "EditorPrimitiveColor",
+                "EditorPrimitivesDepth",
+                bloom.unwrap_or_default(),
+            ];
             dump.begin(
                 "PostProcessing/Tonemap",
-                &[
-                    "SceneColor",
-                    "EyeAdaptationBuffer",
-                    "Translucency",
-                    "EditorPrimitiveColor",
-                    "EditorPrimitivesDepth",
-                ],
+                &inputs[..5 + usize::from(bloom.is_some())],
             );
             list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
             dump.end();

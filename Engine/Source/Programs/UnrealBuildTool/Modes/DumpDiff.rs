@@ -55,9 +55,27 @@ fn view_extent(name: &str) -> Option<[usize; 2]> {
     Some([x.parse().ok()?, y.parse().ok()?])
 }
 
+/// Identify the scene divisor for packed post-processing planes.
+fn post_divisor(name: &str) -> Option<usize> {
+    match name {
+        "BloomSetup" | "PostProcessing.SceneColor.HalfRes" | "BloomX" | "BloomY" => Some(2),
+        "SceneDownsample4" | "BloomX1" | "BloomY1" => Some(4),
+        "SceneDownsample8" | "BloomX2" | "BloomY2" => Some(8),
+        "SceneDownsample16" | "BloomX3" | "BloomY3" => Some(16),
+        "SceneDownsample32" | "BloomX4" | "BloomY4" => Some(32),
+        "SceneDownsample64" | "BloomX5" | "BloomY5" => Some(64),
+        _ => None,
+    }
+}
+
 /// Normalize the public resource names shared by the two render graphs.
 fn semantic(name: &str) -> &str {
     match name {
+        "Scene(1/4)" => "SceneDownsample4",
+        "Scene(1/8)" => "SceneDownsample8",
+        "Scene(1/16)" => "SceneDownsample16",
+        "Scene(1/32)" => "SceneDownsample32",
+        "Scene(1/64)" => "SceneDownsample64",
         "Lumen.RadianceCache.ProbeTraceData" => "ProbeTraceData",
         "Lumen.RadianceCache.DepthProbeAtlasTexture" => "DepthProbeAtlasTexture",
         "Lumen.RadianceCache.RadianceProbeAtlasTextureSource" => "RadianceCacheSource",
@@ -158,7 +176,10 @@ impl Frame {
                     | "Lumen.ScreenProbeGather.RoughSpecularIndirect"
             );
             let repaired = gather && name.strip_suffix("History") == Some(semantic(label));
-            if !spatial && !repaired && semantic(label) != name {
+            let blur = matches!(label, "BloomX" | "BloomY")
+                && name.starts_with(label)
+                && post_divisor(name).is_some();
+            if !spatial && !repaired && !blur && semantic(label) != name {
                 continue;
             }
             let uid = d["UniqueResourceName"].as_str()?;
@@ -190,6 +211,16 @@ impl Frame {
                     continue;
                 };
                 let event = p["EventName"].as_str()?;
+                if blur
+                    && event.starts_with("GaussianBlur.")
+                    && let Some(view) = self.view
+                {
+                    let divisor = post_divisor(name)?;
+                    let [w, h] = view.map(|x| x.div_ceil(divisor));
+                    if !event.starts_with(&format!("GaussianBlur.{label} {w}x{h} ")) {
+                        continue;
+                    }
+                }
                 if gather
                     && ((repaired && event != "HistoryFix")
                         || (!repaired && !event.starts_with("ScreenProbeIntegrate")))
@@ -502,8 +533,8 @@ impl Frame {
         let active = self
             .view
             .map(|extent| {
-                if name == "PostProcessing.SceneColor.HalfRes" {
-                    extent.map(|n| n.div_ceil(2))
+                if let Some(divisor) = post_divisor(name) {
+                    extent.map(|n| n.div_ceil(divisor))
                 } else {
                     extent
                 }
@@ -537,7 +568,7 @@ impl Frame {
             height,
             active,
             pass,
-            pre_exposure: if slices > 1 || name == "PostProcessing.SceneColor.HalfRes" {
+            pre_exposure: if slices > 1 || post_divisor(name).is_some() {
                 self.resources
                     .iter()
                     .find(|r| r["Name"] == "PreviousEyeAdaptationBuffer")
@@ -586,36 +617,37 @@ fn physical(name: &str, value: f32, scale: f32) -> f64 {
 
 /// Identify outputs stored relative to the camera's current pre-exposure.
 fn radiance(name: &str) -> bool {
-    matches!(
-        name,
-        "RadianceCache"
-            | "RadianceCacheSource"
-            | "DiffuseIndirect"
-            | "RoughSpecularIndirect"
-            | "TemporalDiffuseIndirect"
-            | "TemporalRoughSpecularIndirect"
-            | "DiffuseIndirectHistory"
-            | "RoughSpecularIndirectHistory"
-            | "ReflectionWorld"
-            | "ReflectionResolve"
-            | "ReflectionSpatial"
-            | "ReflectionTemporal"
-            | "ReflectionScreen"
-            | "ScreenProbeRadianceSHAmbient"
-            | "ScreenProbeRadianceSHDirectional"
-            | "ScreenProbeTraceAtlas"
-            | "ScreenProbeRadianceAtlas"
-            | "SpatialFilter0Atlas"
-            | "SpatialFilter1Atlas"
-            | "ScreenProbeFilteredRadiance"
-            | "PostProcessing.SceneColor.HalfRes"
-            | "SceneColor"
-            | "Emissive"
-            | "VolumetricFog.LightScattering"
-            | "VolumetricFog.IntegratedLightScattering"
-            | "DeferredLighting"
-            | "DirectLighting"
-    )
+    post_divisor(name).is_some()
+        || matches!(
+            name,
+            "RadianceCache"
+                | "RadianceCacheSource"
+                | "DiffuseIndirect"
+                | "RoughSpecularIndirect"
+                | "TemporalDiffuseIndirect"
+                | "TemporalRoughSpecularIndirect"
+                | "DiffuseIndirectHistory"
+                | "RoughSpecularIndirectHistory"
+                | "ReflectionWorld"
+                | "ReflectionResolve"
+                | "ReflectionSpatial"
+                | "ReflectionTemporal"
+                | "ReflectionScreen"
+                | "ScreenProbeRadianceSHAmbient"
+                | "ScreenProbeRadianceSHDirectional"
+                | "ScreenProbeTraceAtlas"
+                | "ScreenProbeRadianceAtlas"
+                | "SpatialFilter0Atlas"
+                | "SpatialFilter1Atlas"
+                | "ScreenProbeFilteredRadiance"
+                | "PostProcessing.SceneColor.HalfRes"
+                | "SceneColor"
+                | "Emissive"
+                | "VolumetricFog.LightScattering"
+                | "VolumetricFog.IntegratedLightScattering"
+                | "DeferredLighting"
+                | "DirectLighting"
+        )
 }
 
 /// Report native-channel and linear errors with explicit sampling information.

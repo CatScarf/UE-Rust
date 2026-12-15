@@ -132,6 +132,121 @@ fn bins(texture: &Surface) -> Outcome<[f64; 64]> {
     Ok(weights)
 }
 
+/// Read the exposure history paired with these exact histogram bins.
+fn history(frame: &Frame, name: &str) -> Outcome<Option<Vec<u8>>> {
+    let Some((_, file, _)) = frame.locate(name) else {
+        return Ok(None);
+    };
+    let path = frame.folder.join("Resources").join(file);
+    fs::read(&path)
+        .map(Some)
+        .map_err(|e| format!("Load {}: {e}", path.display()))
+}
+
+/// Recover world time from the shader parameters, independent of the frame marker's CPU time.
+fn controls(frame: &Frame) -> Outcome<Option<Value>> {
+    let file = frame.folder.join("Base/Metering.json");
+    if file.is_file() {
+        let bytes = fs::read(&file).map_err(|e| format!("Load metering: {e}"))?;
+        let settings: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Decode metering: {e}"))?;
+        return Ok(settings["DeltaWorldTime"].as_f64().map(|_| settings));
+    }
+    let Some(pass) = frame.passes.iter().find(|p| {
+        p["EventName"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("HistogramEyeAdaptation"))
+    }) else {
+        return Ok(None);
+    };
+    if !frame.folder.join("StructuresMetadata").is_dir() {
+        return Ok(None);
+    }
+    let f = super::parameters::eye_scalars(&frame.folder, pass)
+        .map_err(|e| format!("Native exposure parameters: {e}"))?;
+    if f.is_empty() {
+        return Ok(None);
+    }
+    let field = |k: &str| f.get(k).cloned().unwrap_or(Value::Null);
+    Ok(Some(json!({
+        "DeltaWorldTime":field("DeltaWorldTime"),"Luminance":[field("MinAverageLuminance"),field("MaxAverageLuminance")],
+        "AdaptationSpeed":[field("ExposureSpeedUp"),field("ExposureSpeedDown")],
+        "Slopes":[field("ExponentialUpM"),field("ExponentialDownM")],
+        "StartDistance":field("StartDistance"),"ForceTarget":field("ForceTarget")
+    })))
+}
+
+/// Replay the exposure update separately from scene luminance and histogram construction.
+fn replay_eye(frame: &Frame, label: &str) -> Outcome<Value> {
+    let Some(params) = controls(frame).map_err(|e| format!("Read {label} controls: {e}"))? else {
+        return Ok(Value::Null);
+    };
+    let Some(texture) =
+        history(frame, "Histogram").map_err(|e| format!("Read {label} histogram: {e}"))?
+    else {
+        return Ok(Value::Null);
+    };
+    let Some(output) =
+        history(frame, "EyeAdaptation").map_err(|e| format!("Read {label} eye buffer: {e}"))?
+    else {
+        return Ok(Value::Null);
+    };
+    let Some(raw) = texture.get(256..260) else {
+        return Ok(Value::Null);
+    };
+    let previous = f32::from_le_bytes(raw.try_into().map_err(|_| "Invalid history word")?);
+    let state = super::dump_gpu::FEyeAdaptationBuffer::read(&output)
+        .map_err(|e| format!("Decode {label} eye buffer: {e}"))?;
+    let dt = params["DeltaWorldTime"]
+        .as_f64()
+        .ok_or("Missing world time")? as f32;
+    let [low, high] = serde_json::from_value::<[f32; 2]>(params["Luminance"].clone())
+        .map_err(|e| format!("Luminance range: {e}"))?;
+    if low > high || dt < 0. || !previous.is_finite() {
+        return Err(format!("Invalid {label} exposure inputs"));
+    }
+    let target = state.luminance.clamp(low, high) / 0.18;
+    let mut adapted = target;
+    if previous > 0.
+        && low < high
+        && target > 0.
+        && state.compensation > 0.
+        && params["ForceTarget"].as_f64().unwrap_or(0.) == 0.
+    {
+        let origin = (state.compensation / previous).log2();
+        let error = target.log2() - origin;
+        let index = usize::from(error <= 0.);
+        let speed = params["AdaptationSpeed"][index]
+            .as_f64()
+            .ok_or("Missing exposure speed")? as f32;
+        let distance = params["StartDistance"].as_f64().unwrap_or(1.5) as f32;
+        if speed > 0. {
+            let delta = if error.abs() > distance {
+                error.clamp(-speed * dt, speed * dt)
+            } else {
+                let slope = params["Slopes"][index].as_f64().map_or_else(
+                    || {
+                        let tick = 1. / 60.;
+                        tick / ((distance / speed.max(0.001)) * (1. - (-speed * tick).exp2()))
+                    },
+                    |v| v as f32,
+                );
+                error * (1. - (-speed * dt).exp2()) * slope
+            };
+            adapted = (origin + delta).exp2().clamp(low / 0.18, high / 0.18);
+        }
+    }
+    let predicted = state.compensation / adapted.max(0.0001);
+    let residual = (predicted - state.exposure).abs();
+    eprintln!(
+        "Eye replay {label} dt={dt:.7} previous={previous:.7} predicted={predicted:.7} actual={:.7} error={residual:.8}",
+        state.exposure
+    );
+    Ok(
+        json!({"Controls":params,"Previous":previous,"Predicted":predicted,"Actual":state.exposure,"AbsoluteError":residual,"Target":state.target,"PredictedTarget":state.compensation/target.max(0.0001)}),
+    )
+}
+
 /// Compare absolute metering coverage and the shape of the two normalized distributions.
 pub(super) fn compare(
     left: &Frame,
@@ -169,6 +284,10 @@ pub(super) fn compare(
             .inspect("candidate", right, &candidate)
             .map_err(|e| format!("Analyze candidate histogram: {e}"))?;
     }
+    data["ReferenceEye"] =
+        replay_eye(left, "reference").map_err(|e| format!("Reference exposure replay: {e}"))?;
+    data["CandidateEye"] =
+        replay_eye(right, "candidate").map_err(|e| format!("Candidate exposure replay: {e}"))?;
     if let Some(dir) = dir {
         let path = dir.join("Histogram.json");
         fs::write(&path, data.to_string()).map_err(|e| format!("Write {}: {e}", path.display()))?;

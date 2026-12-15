@@ -1,0 +1,103 @@
+// Reuse the metering root constants after the histogram has been reduced.
+uint2 BloomExtent(float word)
+{
+    uint bits=asuint(word);
+    return uint2(bits&65535,bits>>16);
+}
+
+// Keep the extra pre-exposure word outside the public two-float4 eye buffer.
+float BloomPreExposure()
+{
+    float previous=asfloat(SceneInput[4].x);
+    return ExposureHistory!=0 && previous>0 && isfinite(previous)?previous:1;
+}
+
+// Read either the current level or the accumulated lower-resolution blur.
+float3 BloomLoad(int2 p,uint2 size,bool additive)
+{
+    if(any(p<0)||any(p>=int2(size)))return 0;
+    uint index=uint(p.y)*size.x+uint(p.x);
+    if(!additive)return ReadPostProcessRGB(index);
+    uint bits=PreviousProbeAtlas[index/2][index&1];
+    return f16tof32(uint3((bits&2047)<<4,((bits>>11)&2047)<<4,(bits>>22)<<5));
+}
+
+// Map pixel centers between odd-sized view rectangles using bilinear filtering.
+float3 BloomSample(float2 uv,uint2 size,bool additive,bool clampEdges)
+{
+    float2 p=uv*size-0.5;
+    if(clampEdges)p=clamp(p,0,float2(size)-1);
+    int2 at=int2(floor(p));
+    float2 f=frac(p);
+    float3 top=lerp(BloomLoad(at,size,additive),BloomLoad(at+int2(1,0),size,additive),f.x);
+    float3 bottom=lerp(BloomLoad(at+int2(0,1),size,additive),BloomLoad(at+1,size,additive),f.x);
+    return lerp(top,bottom,f.y);
+}
+
+// Generate a high quality scene mip from four adjacent bilinear footprints.
+float3 BloomDownsample(uint2 p,uint2 src)
+{
+    float2 uv=(2*p+1)/float2(src);
+    float2 d=1./float2(src);
+    float3 sum=BloomSample(uv-d,src,false,true)+BloomSample(uv+d,src,false,true);
+    sum+=BloomSample(uv+float2(-d.x,d.y),src,false,true);
+    sum+=BloomSample(uv+float2(d.x,-d.y),src,false,true);
+    return max(0,sum*0.25);
+}
+
+// Evaluate the full discrete Gaussian used by paired hardware bilinear taps.
+float3 BloomBlur(uint2 p,uint2 size,bool vertical)
+{
+    float radius=clamp(AdaptationSpeed.y,0.00001,31.);
+    int count=int(ceil(clamp(AdaptationSpeed.y*ExposureDelta,0.00001,31.)));
+    int2 axis=vertical?int2(0,1):int2(1,0);
+    float3 sum=BloomLoad(p,size,false);
+    float norm=1;
+    [loop]for(int i=1;i<=count;i++)
+    {
+        float x=i/radius;
+        float weight=exp(-16.7*x*x);
+        sum+=weight*(BloomLoad(int2(p)+axis*i,size,false)+BloomLoad(int2(p)-axis*i,size,false));
+        norm+=weight*2;
+    }
+    float3 result=sum/norm;
+    if(vertical)
+    {
+        result*=float3(ExposureLogRange,AdaptationSpeed.x);
+        uint2 accumulated=BloomExtent(ExposureLuminance.x);
+        if(all(accumulated>0))
+            result+=BloomSample((p+0.5)/size,accumulated,true,false);
+    }
+    return result;
+}
+
+// Apply the configured camera threshold before building the scene pyramid.
+uint BloomPixel(uint index,uint2 extent)
+{
+    uint2 p=uint2(index%extent.x,index/extent.x);
+    uint mode=asuint(ExposureLuminance.y);
+    if(mode==0)
+    {
+        float3 rgb=ReadPostProcessRGB(index);
+        float adapted=asfloat(SceneInput[0].x)/BloomPreExposure();
+        float luminance=dot(rgb,float3(0.3,0.59,0.11))*adapted;
+        return PackPostProcessRGB(rgb*saturate((luminance-ExposureDelta)*0.5));
+    }
+    if(mode==1)return PackPostProcessRGB(BloomDownsample(p,BloomExtent(ExposurePercentiles.x)));
+    return PackPostProcessRGB(BloomBlur(p,extent,mode==3));
+}
+
+// A lane owns both packed colors even when they straddle an odd-width scanline.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(64,1,1)]
+void BloomCS(uint3 id:SV_DispatchThreadID)
+{
+    uint index=id.x+id.y*(65535u*64u);
+    uint2 size=BloomExtent(ExposurePercentiles.y);
+    uint pixels=size.x*size.y;
+    if(2*index>=pixels)return;
+    uint2 pair=0;
+    pair.x=BloomPixel(2*index,size);
+    if(2*index+1<pixels)pair.y=BloomPixel(2*index+1,size);
+    SceneOutput[index]=pair;
+}

@@ -23,6 +23,8 @@ mod buffer;
 use buffer::FD3D12Buffer;
 #[path = "D3D12BasePass.rs"]
 mod base_pass;
+#[path = "D3D12Bloom.rs"]
+mod bloom;
 #[path = "D3D12Commands.rs"]
 mod commands;
 #[path = "D3D12DumpGPU.rs"]

@@ -7,7 +7,7 @@ pub fn scalability() {
     let mut settings = ue_engine::scalability::FQualityLevels::default();
     assert_eq!(settings.probe_budget(1.), 150);
     let Ok(config)=ue_core::config::FConfigFile::parse(
-        b"[ScalabilityGroups]\nsg.GlobalIlluminationQuality=2\n[GlobalIlluminationQuality@2]\nr.Lumen.ScreenProbeGather.RadianceCache.NumProbesToTraceBudget=81\n")
+        b"[ScalabilityGroups]\nsg.GlobalIlluminationQuality=2\nsg.PostProcessQuality=1\n[PostProcessQuality@1]\nr.Filter.SizeScale=0.75\n[GlobalIlluminationQuality@2]\nr.Lumen.ScreenProbeGather.RadianceCache.NumProbesToTraceBudget=81\n")
         else {panic!("Invalid scalability fixture")};
     if let Err(e) = settings
         .load_state(&config)
@@ -15,6 +15,8 @@ pub fn scalability() {
     {
         panic!("Load GI profile: {e}");
     }
+    assert_eq!(settings.bloom_quality, 4);
+    assert_eq!(settings.filter_scale_milli, 750);
     assert_eq!(settings.downsample_factor, 32);
     assert_eq!(settings.probe_budget(1.5), 122);
 }
@@ -49,6 +51,8 @@ pub fn film() {
             size: 8000.,
         }),
         overrides: FPostProcessOverrides {
+            bloom_size_scale: Some(2.),
+            bloom_tints: [Some([1.; 3]); 6],
             auto_exposure_bias: Some(2.),
             auto_exposure_low_percent: Some(30.),
             histogram_log_max: Some(8.),
@@ -63,6 +67,8 @@ pub fn film() {
     };
     let mut view = settings;
     volume.apply([60., 0., 0.], &mut view);
+    assert_eq!(view.bloom_size_scale, 3.);
+    assert!((view.bloom_tints[0][0] - 0.67325).abs() < 0.00001);
     assert_eq!(view.auto_exposure_bias, 1.);
     assert_eq!(view.auto_exposure_low_percent, 20.);
     assert_eq!(view.histogram_log_max, 6.);

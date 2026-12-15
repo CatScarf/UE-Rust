@@ -198,6 +198,12 @@ pub struct FPostProcessOverrides {
     pub auto_exposure_speed_down: Option<f32>,
     pub histogram_log_min: Option<f32>,
     pub histogram_log_max: Option<f32>,
+    pub bloom_intensity: Option<f32>,
+    pub bloom_gaussian_intensity: Option<f32>,
+    pub bloom_threshold: Option<f32>,
+    pub bloom_size_scale: Option<f32>,
+    pub bloom_sizes: [Option<f32>; 6],
+    pub bloom_tints: [Option<[f32; 3]>; 6],
     pub vignette_intensity: Option<f32>,
     pub blue_correction: Option<f32>,
     pub expand_gamut: Option<f32>,
@@ -216,6 +222,38 @@ impl FPostProcessOverrides {
                 continue;
             }
             let value = fields.iter().find(|p| p.name == key);
+            if let Some(field) = key.strip_prefix("Bloom")
+                && let Some((digit, kind)) = field.split_at_checked(1)
+                && let Ok(index @ 1..=6) = digit.parse::<usize>()
+            {
+                let i = index - 1;
+                if kind == "Size" {
+                    values.bloom_sizes[i] = Some(
+                        value
+                            .map(scalar)
+                            .transpose()
+                            .map_err(|e| format!("Read {key}: {e}"))?
+                            .unwrap_or(defaults.bloom_sizes[i]),
+                    );
+                    continue;
+                }
+                if kind == "Tint" {
+                    let mut tint = defaults.bloom_tints[i];
+                    if let Some(tag) = value {
+                        if tag.data.len() != 16 {
+                            return Err(format!("Invalid linear color for {key}"));
+                        }
+                        for (channel, bytes) in tint.iter_mut().zip(tag.data.as_chunks::<4>().0) {
+                            *channel = f32::from_le_bytes(*bytes);
+                            if !channel.is_finite() {
+                                return Err(format!("Non-finite {key}"));
+                            }
+                        }
+                    }
+                    values.bloom_tints[i] = Some(tint);
+                    continue;
+                }
+            }
             if key == "AutoExposureMethod" {
                 values.histogram_exposure = Some(if let Some(method) = value {
                     let name = package
@@ -333,6 +371,13 @@ impl FPostProcessOverrides {
                 "HistogramLogMin" => (&mut values.histogram_log_min, defaults.histogram_log_min),
                 "HistogramLogMax" => (&mut values.histogram_log_max, defaults.histogram_log_max),
                 "AutoExposureBias" => (&mut values.auto_exposure_bias, defaults.auto_exposure_bias),
+                "BloomIntensity" => (&mut values.bloom_intensity, defaults.bloom_intensity),
+                "BloomGaussianIntensity" => (
+                    &mut values.bloom_gaussian_intensity,
+                    defaults.bloom_gaussian_intensity,
+                ),
+                "BloomThreshold" => (&mut values.bloom_threshold, defaults.bloom_threshold),
+                "BloomSizeScale" => (&mut values.bloom_size_scale, defaults.bloom_size_scale),
                 "VignetteIntensity" => {
                     (&mut values.vignette_intensity, defaults.vignette_intensity)
                 }
@@ -434,12 +479,29 @@ impl FPostProcessOverrides {
             (&mut settings.histogram_log_min, self.histogram_log_min),
             (&mut settings.histogram_log_max, self.histogram_log_max),
             (&mut settings.auto_exposure_bias, self.auto_exposure_bias),
+            (&mut settings.bloom_intensity, self.bloom_intensity),
+            (
+                &mut settings.bloom_gaussian_intensity,
+                self.bloom_gaussian_intensity,
+            ),
+            (&mut settings.bloom_threshold, self.bloom_threshold),
+            (&mut settings.bloom_size_scale, self.bloom_size_scale),
             (&mut settings.vignette_intensity, self.vignette_intensity),
             (&mut settings.blue_correction, self.blue_correction),
             (&mut settings.expand_gamut, self.expand_gamut),
         ] {
             if let Some(value) = source {
                 *target += (value - *target) * weight;
+            }
+        }
+        for i in 0..6 {
+            if let Some(size) = self.bloom_sizes[i] {
+                settings.bloom_sizes[i] += (size - settings.bloom_sizes[i]) * weight;
+            }
+            if let Some(tint) = self.bloom_tints[i] {
+                for (channel, value) in settings.bloom_tints[i].iter_mut().zip(tint) {
+                    *channel += (value - *channel) * weight;
+                }
             }
         }
     }

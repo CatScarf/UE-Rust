@@ -2,9 +2,11 @@ use chaos::FCapsule;
 use chaos::FCollisionShape;
 use chaos::FContactPointManifold;
 use chaos::FImplicitBox3;
+use chaos::basic_broad_phase::FBasicBroadPhase;
 use chaos::capsule_convex_contact_point::capsule_convex_contact_point;
 use chaos::capsule_triangle_contact_point::construct_capsule_triangle_one_shot_manifold2;
 use chaos::collision_constraint_flags::{ECollisionConstraintFlags, FIgnoreCollisionManager};
+use chaos::collision_keys::{FCollisionParticlePairKey, FCollisionShapePairKey};
 use chaos::contact_point::{EContactPointType, TContactPoint};
 use chaos::contact_points_misc_shapes::{
     compute_swept_contact_toi_and_phi_at_target_penetration,
@@ -25,15 +27,22 @@ use chaos::gjk_contact_point_swept::generic_convex_convex_contact_point_swept;
 use chaos::gjk_raycast::gjk_raycast;
 use chaos::gjk_shape::{TGJKShape, TGJKShapeTransformed};
 use chaos::gjk_simplex_data::TGJKSimplexData;
+use chaos::particle_handle::FPBDRigidParticles;
 use chaos::pbd_collision_constraints_util::compute_hash_table;
 use chaos::sphere::TSphere;
 use chaos::sphere_convex_contact_point::sphere_convex_contact_point;
 use chaos::sphere_triangle_contact_point::construct_sphere_triangle_one_shot_manifold;
 use chaos::stats_data::{FStatData, FStatHelper};
+use ue_core::transform::FQuat;
 
 /// Compare two floating point values with an absolute tolerance.
 fn close(left: f64, right: f64, tolerance: f64) -> bool {
     (left - right).abs() <= tolerance
+}
+
+/// Build the identity quaternion.
+fn identity() -> FQuat {
+    FQuat([0., 0., 0., 1.])
 }
 
 /// Verify EPA penetration, direction, witnesses and failure results.
@@ -515,6 +524,51 @@ fn triangle_manifolds_and_projection() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify collision keys and the basic broad phase overlap producer.
+fn collision_keys_and_broad_phase() -> Result<(), String> {
+    let empty = FCollisionParticlePairKey::default();
+    assert_eq!(empty.get_key(), 0);
+    let symmetric = FCollisionParticlePairKey::new(1, 2, true);
+    let reversed = FCollisionParticlePairKey::new(2, 1, true);
+    assert_eq!(symmetric, reversed);
+    assert_eq!(symmetric.get_key(), reversed.get_key());
+    let asymmetric = FCollisionParticlePairKey::new(2, 1, false);
+    assert_ne!(asymmetric, reversed);
+    let local = FCollisionParticlePairKey::new_with_local_ids(1, true, 2, false, true);
+    assert_ne!(local.get_key(), symmetric.get_key());
+    assert_eq!(local.get_hash(), local.get_hash());
+    let shape01 = FCollisionShapePairKey::new(0, 1);
+    let shape10 = FCollisionShapePairKey::new(1, 0);
+    assert_ne!(shape01, shape10);
+    assert_eq!(
+        shape01.get_key(),
+        FCollisionShapePairKey::new(0, 1).get_key()
+    );
+
+    let shape = FCollisionShape::sphere(0.5)
+        .map_err(|error| format!("Build broad phase sphere: {error}"))?;
+    let mut particles = FPBDRigidParticles::new();
+    particles
+        .add_dynamic(shape.clone(), 1., [0., 0., 0.], identity())
+        .map_err(|error| format!("Add broad phase particle: {error}"))?;
+    particles
+        .add_dynamic(shape.clone(), 1., [0.5, 0., 0.], identity())
+        .map_err(|error| format!("Add broad phase particle: {error}"))?;
+    particles
+        .add_dynamic(shape, 1., [3., 0., 0.], identity())
+        .map_err(|error| format!("Add broad phase particle: {error}"))?;
+    let broad_phase = FBasicBroadPhase::new(vec![[0, 1], [0, 2]], vec![0], vec![1, 2]);
+    let mut overlaps = Vec::new();
+    broad_phase
+        .produce_overlaps(&particles, &mut overlaps)
+        .map_err(|error| format!("Produce overlaps: {error}"))?;
+    assert_eq!(overlaps.len(), 2);
+    assert!(overlaps.iter().all(|pair| *pair == [0, 1]));
+    let invalid = FBasicBroadPhase::new(vec![[0, 9]], vec![], vec![]);
+    assert!(invalid.produce_overlaps(&particles, &mut overlaps).is_err());
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
@@ -528,5 +582,7 @@ pub fn run() -> Result<(), String> {
         .map_err(|error| format!("Convex contacts and triangles: {error}"))?;
     triangle_manifolds_and_projection()
         .map_err(|error| format!("Triangle manifolds and projection: {error}"))?;
+    collision_keys_and_broad_phase()
+        .map_err(|error| format!("Collision keys and broad phase: {error}"))?;
     Ok(())
 }

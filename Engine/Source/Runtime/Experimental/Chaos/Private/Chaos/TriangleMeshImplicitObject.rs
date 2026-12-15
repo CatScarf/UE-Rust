@@ -103,6 +103,8 @@ pub use cluster_union_manager::{FClusterUnion, FClusterUnionManager};
 pub use pbd_clustered_particles::FConnectivityEdge;
 pub use pbd_rigid_clustering::{FClusterDestoryParameters, FRigidClustering};
 pub use pbd_rigid_clustering_types::EDamageEvaluationModel;
+#[path = "../../Public/Chaos/Collision/BasicBroadPhase.rs"]
+pub mod basic_broad_phase;
 #[path = "BlendedXPBDCorotatedConstraints.rs"]
 pub mod blended_xpbd_corotated_constraints;
 #[path = "../../Public/Chaos/Collision/CapsuleConvexContactPoint.rs"]
@@ -115,6 +117,8 @@ pub mod chaos_marshalling_manager;
 pub mod collision_constraint_allocator;
 #[path = "../../Public/Chaos/Collision/CollisionConstraintFlags.rs"]
 pub mod collision_constraint_flags;
+#[path = "../../Public/Chaos/Collision/CollisionKeys.rs"]
+pub mod collision_keys;
 #[path = "../../Public/Chaos/Collision/ContactPoint.rs"]
 pub mod contact_point;
 #[path = "Collision/ContactPointsMiscShapes.rs"]

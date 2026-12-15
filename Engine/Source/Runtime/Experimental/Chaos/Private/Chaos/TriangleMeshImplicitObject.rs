@@ -165,6 +165,8 @@ pub mod pbd_shape_constraints;
 pub mod pbd_spherical_constraint;
 #[path = "PBDSpringConstraints.rs"]
 pub mod pbd_spring_constraints;
+#[path = "../../Public/Chaos/PBDStiffness.rs"]
+pub mod pbd_stiffness;
 #[path = "../../Public/Chaos/PBDSuspensionConstraintTypes.rs"]
 pub mod pbd_suspension_constraint_types;
 #[path = "PBDSuspensionConstraints.rs"]
@@ -175,6 +177,10 @@ pub mod pbd_volume_constraint;
 pub mod physics_solver_base;
 #[path = "../../Public/Chaos/Evolution/SimulationSpace.rs"]
 pub mod simulation_space;
+#[path = "SoftsEvolution.rs"]
+pub mod softs_evolution;
+#[path = "SoftsEvolutionLinearSystem.rs"]
+pub mod softs_evolution_linear_system;
 #[path = "../../Public/Chaos/SpatialAccelerationCollection.rs"]
 pub mod spatial_acceleration_collection;
 #[path = "../../Public/Chaos/Sphere.rs"]

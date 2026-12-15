@@ -13,6 +13,7 @@ mod chaos_clustering;
 mod chaos_collision_solver;
 mod chaos_deformable;
 mod chaos_dynamics;
+mod chaos_fracture_softs;
 mod chaos_implicit_suspension;
 mod chaos_joints;
 mod chaos_narrowphase;
@@ -366,6 +367,7 @@ pub fn run() -> Result<(), String> {
     chaos_deformable::run().map_err(|e| format!("Chaos deformable: {e}"))?;
     chaos_particles_evolution::run().map_err(|e| format!("Chaos particles and evolution: {e}"))?;
     chaos_narrowphase::run().map_err(|e| format!("Chaos narrowphase: {e}"))?;
+    chaos_fracture_softs::run().map_err(|e| format!("Chaos fracture softs: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
     reference_skeleton::run().map_err(|e| format!("Reference hierarchy: {e}"))?;
     movie_scene::run().map_err(|e| format!("MovieScene: {e}"))?;

@@ -277,6 +277,36 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
             }
         }
     }
+    let sh = read("/Engine/Private/SHCommon.ush")
+        .map_err(|e| format!("Load spherical harmonics: {e}"))?;
+    let definitions =
+        FShaderDefinitions::parse(&sh).map_err(|e| format!("Parse SH shader definitions: {e}"))?;
+    for ty in ["FThreeBandSHVector", "FThreeBandSHVectorRGB"] {
+        bytes.push(b'\n');
+        bytes.extend_from_slice(
+            definitions
+                .structure(ty)
+                .map_err(|e| format!("Link {ty}: {e}"))?,
+        );
+    }
+    let functions: &[(&str, &[&str])] = &[
+        ("DotSH3", &["FThreeBandSHVector", "FThreeBandSHVector"]),
+        ("DotSH3", &["FThreeBandSHVectorRGB", "FThreeBandSHVector"]),
+        ("SHBasisFunction3", &["half3"]),
+        ("CalcDiffuseTransferSH3", &["half3", "half"]),
+        (
+            "EvaluateSHIrradiance",
+            &["float3", "float", "FThreeBandSHVectorRGB"],
+        ),
+    ];
+    for (name, args) in functions {
+        bytes.push(b'\n');
+        bytes.extend_from_slice(
+            definitions
+                .conditional(name, args)
+                .map_err(|e| format!("Link SH operation {name}: {e}"))?,
+        );
+    }
     bytes.push(b'\n');
     Ok(bytes)
 }

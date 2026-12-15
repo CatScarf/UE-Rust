@@ -10,6 +10,8 @@ use std::{
 mod histogram;
 #[path = "DumpParameters.rs"]
 mod parameters;
+#[path = "DumpProbe.rs"]
+mod probes;
 #[path = "DumpRegions.rs"]
 mod regions;
 
@@ -54,6 +56,11 @@ fn view_extent(name: &str) -> Option<[usize; 2]> {
 /// Normalize the public resource names shared by the two render graphs.
 fn semantic(name: &str) -> &str {
     match name {
+        "Lumen.ScreenProbeGather.ScreenProbeRadianceSHAmbient" => "ScreenProbeRadianceSHAmbient",
+        "Lumen.ScreenProbeGather.ScreenProbeRadianceSHDirectional" => {
+            "ScreenProbeRadianceSHDirectional"
+        }
+        "Lumen.ScreenProbeGather.ScreenProbeFilteredRadiance" => "ScreenProbeFilteredRadiance",
         "SceneDepthZ" => "SceneDepth",
         "Lumen.ScreenProbeGather.ShortRangeAO" => "ScreenSpaceBentNormal",
         "Lumen.ScreenProbeGather.DiffuseIndirect" => "DiffuseIndirect",
@@ -324,6 +331,35 @@ impl Frame {
         let rows = desc["ExtentY"].as_u64().unwrap_or(0) as usize;
         let slices = desc["Depth"].as_u64().unwrap_or(1).max(1) as usize;
         let mut height = rows.checked_mul(slices).ok_or("Volume extent overflow")?;
+        if name == "ScreenProbeRadianceSHDirectional" && format == "PF_FloatRGBA" {
+            if !width.is_multiple_of(6)
+                || width == 0
+                || height == 0
+                || width.checked_mul(height).and_then(|n| n.checked_mul(8)) != Some(bytes.len())
+            {
+                return Err(format!(
+                    "Invalid directional SH layout at {}",
+                    path.display()
+                ));
+            }
+            // Convert six per-channel float4 planes to eight RGB coefficient planes, retaining both W terms.
+            let columns = width / 6;
+            let mut terms = Vec::with_capacity(bytes.len());
+            for row in bytes.chunks_exact(width * 8) {
+                for term in 0..8 {
+                    for probe in 0..columns {
+                        for channel in 0..3 {
+                            let column = (channel * 2 + term / 4) * columns + probe;
+                            let at = column * 8 + (term % 4) * 2;
+                            terms.extend_from_slice(&row[at..at + 2]);
+                        }
+                        terms.extend_from_slice(&0u16.to_le_bytes());
+                    }
+                }
+            }
+            bytes = terms;
+            width = columns * 8;
+        }
         if name == "ScreenSpaceBentNormal" && format == "PF_R32_UINT" {
             let mut rgb = Vec::with_capacity(bytes.len() * 4);
             for word in bytes.as_chunks::<4>().0 {
@@ -492,6 +528,9 @@ fn radiance(name: &str) -> bool {
             | "ReflectionSpatial"
             | "ReflectionTemporal"
             | "ReflectionScreen"
+            | "ScreenProbeRadianceSHAmbient"
+            | "ScreenProbeRadianceSHDirectional"
+            | "ScreenProbeFilteredRadiance"
             | "PostProcessing.SceneColor.HalfRes"
             | "SceneColor"
             | "Emissive"
@@ -744,7 +783,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .collect()
     };
     for name in names {
-        let Some(a) = left
+        let Some(mut a) = left
             .surface(name)
             .map_err(|e| format!("Reference {name}: {e}"))?
         else {
@@ -758,8 +797,30 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             eprintln!("{name} missing compatible candidate output");
             continue;
         };
+        if matches!(
+            name,
+            "ScreenProbeRadianceSHAmbient"
+                | "ScreenProbeRadianceSHDirectional"
+                | "ScreenProbeFilteredRadiance"
+        ) {
+            if a.width != b.width || a.height < b.height {
+                eprintln!(
+                    "{name} incompatible probe grids {:?} and {:?}",
+                    a.active, b.active
+                );
+                continue;
+            }
+            // Adaptive indices are allocation-specific and cannot be compared as uniform receivers.
+            a.active = b.active;
+        }
         measure(name, &a, &b, output, attribution.as_mut())
             .map_err(|e| format!("Compare {name}: {e}"))?;
+        if let (Some(dir), "ScreenProbeRadianceSHAmbient") = (output, name) {
+            for (label, frame, ambient) in [("reference", &left, &a), ("candidate", &right, &b)] {
+                probes::replay(frame, ambient, dir, label)
+                    .map_err(|e| format!("Replay {label} probe projection: {e}"))?;
+            }
+        }
         if name == "Histogram" {
             histogram::compare(&left, &right, &a, &b, output)
                 .map_err(|e| format!("Compare histogram distributions: {e}"))?;

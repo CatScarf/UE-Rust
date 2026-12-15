@@ -29,6 +29,7 @@ pub struct FResource {
     pub format: String,
     pub extent: [u32; 2],
     pub depth: u32,
+    pub probe_width: Option<u32>,
     pub pass: usize,
 }
 
@@ -40,6 +41,7 @@ impl FResource {
             format: format.into(),
             extent,
             depth: 1,
+            probe_width: None,
             pass: 0,
         }
     }
@@ -263,6 +265,7 @@ impl FCapture {
             format: format.into(),
             extent,
             depth: 1,
+            probe_width: None,
             pass,
         };
         self.record(&resource, data)
@@ -353,33 +356,24 @@ impl FCapture {
                     }
                 }
             }
-            "ProbeRays" | "ProbeFilter" | "ProbeIrradiance" => {
+            "ProbeSH" => {
+                let side = resource
+                    .probe_width
+                    .ok_or("Missing probe direction width")?;
+                self.record_probe_sh(size, side, pass, data)
+                    .map_err(|e| format!("Unpack screen probe coefficients: {e}"))?;
+            }
+            "ProbeRays" | "ProbeFilter" => {
                 let cap = size[0] + size[0] / 2;
                 let offset = cap as usize * 7 * 8;
-                let (width, format) = if resource.format == "ProbeIrradiance" {
-                    (64, "PF_FloatRGBA")
-                } else {
-                    (size[1] * size[1], "PF_A32B32G32R32F")
-                };
+                let (width, format) = (size[1] * size[1], "PF_A32B32G32R32F");
                 let length = width as usize
                     * cap as usize
                     * stride(format).ok_or("Unsupported probe format")?;
                 let bytes = data
                     .get(offset..offset + length)
                     .ok_or("Short probe atlas")?;
-                if resource.format == "ProbeIrradiance" {
-                    let directions = size[1] * size[1];
-                    let start = offset + length;
-                    let extent = directions as usize * cap as usize * 8;
-                    let radiance = data
-                        .get(start..start + extent)
-                        .ok_or("Short filtered directional atlas")?;
-                    self.record(
-                        &plane("ScreenProbeFilteredRadiance", format, [directions, cap]),
-                        radiance,
-                    )
-                    .map_err(|e| format!("Filtered radiance atlas: {e}"))?;
-                }
+
                 if resource.format == "ProbeRays" && resource.name == "ScreenProbeRadiance" {
                     let start = offset + length;
                     if let Some(samples) = data.get(start..start + length) {
@@ -436,6 +430,67 @@ impl FCapture {
         Ok(())
     }
 
+    /// Transpose GPU records into uniform atlas planes without assigning padded adaptive cells to tiles.
+    fn record_probe_sh(
+        &mut self,
+        grid: [u32; 2],
+        side: u32,
+        pass: usize,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let [width, height] = grid.map(|v| v as usize);
+        let side = side as usize;
+        if width == 0 || height == 0 || !(1..=16).contains(&side) {
+            return Err(format!(
+                "Invalid probe shape {grid:?} with {side} directions per axis"
+            ));
+        }
+        let count = width.checked_mul(height).ok_or("Probe grid overflow")?;
+        let capacity = count.checked_add(count / 2).ok_or("Probe count overflow")?;
+        let expected = capacity
+            .checked_mul(8 * (14 + side * side))
+            .ok_or("Probe record size overflow")?;
+        if data.len() != expected {
+            return Err(format!(
+                "Expected {expected} bytes for probe layout, got {}",
+                data.len()
+            ));
+        }
+        let block = capacity * 7 * 8;
+        let records = &data[block..2 * block];
+        let samples = &data[2 * block..];
+        let mut ambient = Vec::with_capacity(count * 8);
+        let mut directional = vec![0; count * 48];
+        let mut radiance = vec![0; count * side * side * 8];
+        for id in 0..count {
+            let row = id / width;
+            let column = id % width;
+            let coefficients = &records[id * 56..][..56];
+            ambient.extend_from_slice(&coefficients[..8]);
+            for band in 0..6 {
+                let dst = ((row * 6 + band) * width + column) * 8;
+                directional[dst..dst + 8].copy_from_slice(&coefficients[(band + 1) * 8..][..8]);
+            }
+            for line in 0..side {
+                let src = (id * side + line) * side * 8;
+                let dst = ((row * side + line) * width + column) * side * 8;
+                radiance[dst..dst + side * 8].copy_from_slice(&samples[src..src + side * 8]);
+            }
+        }
+        for (name, factors, payload) in [
+            ("ScreenProbeRadianceSHAmbient", [1, 1], ambient),
+            ("ScreenProbeRadianceSHDirectional", [6, 1], directional),
+            ("ScreenProbeFilteredRadiance", [side, side], radiance),
+        ] {
+            let extent = [(width * factors[0]) as u32, (height * factors[1]) as u32];
+            let mut info = FResource::new(name, "PF_FloatRGBA", extent);
+            info.pass = pass;
+            self.record(&info, &payload)
+                .map_err(|e| format!("Write {name} atlas: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Export one version with a preview and finite value range for inspection.
     fn record(&mut self, r: &FResource, bytes: &[u8]) -> Result<(), String> {
         let uid = pointer(0x10000 + self.descriptors.len());
@@ -451,6 +506,9 @@ impl FCapture {
         let mut desc = json!({"Name":r.name,"UniqueResourceName":uid,"ByteSize":bytes.len(),"Format":r.format,
             "ExtentX":w,"ExtentY":h,"Depth":r.depth,"NumMips":1,"NumSamples":1,"ArraySize":1,
             "File":file,"Subresource":sub,"Pass":r.pass,"Flags":[]});
+        if let Some(side) = r.probe_width {
+            desc["ProbeDirectionWidth"] = json!(side);
+        }
         if r.pass == 0 {
             desc["Source"] = json!("ExternalCPU");
         }

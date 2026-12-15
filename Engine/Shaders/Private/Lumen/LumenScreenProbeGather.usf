@@ -442,14 +442,13 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness,out float3 roughSpecular)
 {
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
-    FIrradianceLookup diffuseUV=IrradianceFootprint(n);
 #ifdef DEFERRED_SCREEN_PROBES
     float2 primary=clamp((pixel-ViewMin)*PrimaryExtent/ViewExtent,0,PrimaryExtent-0.5);
     uint id;
     roughSpecular=0;
     float4 coverage;
     if(!SelectScreenProbe(size,primary,p,n,id,coverage))return 0;
-    float3 diffuse=SampleIrradiance(size,id,diffuseUV);
+    float3 diffuse=SampleIrradiance(size,id,n);
     uint base=ProbeRadianceBase(size,id,ProbeDirectionWidth());
     roughSpecular=IntegrateRoughSpecular(base,diffuse,n,normalize(Scene[0].xyz-p),roughness,uint2(primary));
     return float4(diffuse,1);
@@ -471,7 +470,7 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness
         float weight=weights.x*weights.y*saturate(dot(n,normal))*exp2(-10000*separation*separation);
         if(weight>0)
         {
-            total+=float4(SampleIrradiance(size,id,diffuseUV),1)*weight;
+            total+=float4(SampleIrradiance(size,id,n),1)*weight;
         }
     }
     float4 diffuse=total/max(total.a,1e-4);

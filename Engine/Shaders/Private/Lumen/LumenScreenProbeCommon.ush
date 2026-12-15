@@ -1,7 +1,6 @@
-// Store an octahedral irradiance map in the final filter destination.
-static const uint IrradianceWidth=6;
-static const uint IrradiancePitch=IrradianceWidth+2;
-static const uint IrradianceStride=IrradiancePitch*IrradiancePitch;
+// Each probe stores a DC vector and two signed half4 records for each color channel.
+static const uint IrradianceStride=7;
+groupshared float3 ProbeSHCoefficients[9];
 groupshared float3 IncomingRadiance[256];
 groupshared float3 IncomingDirection[256];
 
@@ -29,52 +28,68 @@ float2 WorldToProbe(float3 direction)
     return 0.5+0.5*quadrant*q;
 }
 
-// Reflect edge samples across the opposite octant for hardware-style bilinear interpolation.
-uint2 WrapIrradianceTexel(uint2 coord)
-{
-    int2 local=int2(coord)-1;
-    int high=int(IrradianceWidth)-1;
-    if(local.x<0 || local.x>high)
-    {
-        local.x=clamp(local.x,0,high);
-        local.y=high-local.y;
-    }
-    if(local.y<0 || local.y>high)
-    {
-        local.y=clamp(local.y,0,high);
-        local.x=high-local.x;
-    }
-    return uint2(local);
-}
-
-// Separate the integrated atlas from the compact probe positions in the same UAV.
-uint IrradianceAddress(uint2 size,uint probe,uint2 coord)
+// Keep the coefficient records contiguous and independent of tracing resolution.
+uint ProbeSHAddress(uint2 size,uint probe)
 {
     uint count=size.x*size.y;
-    return ProbeHeaderSize*(count+count/2)+probe*IrradianceStride+coord.y*IrradiancePitch+coord.x;
+    return ProbeHeaderSize*(count+count/2)+probe*IrradianceStride;
 }
 
-// Evaluate the three-band clamped cosine convolution using the spherical harmonic addition theorem.
-float3 ProjectIrradiance(float3 axis,uint samples)
+// Return one normalized real spherical harmonic in the mounted shader's coefficient order.
+float ProbeBasis(float3 direction,uint lane)
 {
-    float3 result=0;
-    [loop]for(uint i=0;i<samples;i++)
-    {
-        float c=dot(axis,IncomingDirection[i]);
-        float transfer=1+2*c+0.625*(3*c*c-1);
-        result+=IncomingRadiance[i]*transfer;
-    }
-    return max(0,result/samples);
+#if UE_EXTERNAL_BRDF
+    FThreeBandSHVector basis=SHBasisFunction3(direction);
+    if(lane<4)return basis.V0[lane];
+    if(lane<8)return basis.V1[lane-4];
+    return basis.V2;
+#else
+    float isotropic=rsqrt(4*3.14159265);
+    if(lane==0)return isotropic;
+    if(lane<4)return sqrt(3.)*isotropic*float3(-direction.y,direction.z,-direction.x)[lane-1];
+    float crossTerm=sqrt(15.)*isotropic;
+    if(lane==4)return crossTerm*direction.x*direction.y;
+    if(lane==5)return -crossTerm*direction.y*direction.z;
+    if(lane==6)return sqrt(5.)*isotropic*0.5*(3*direction.z*direction.z-1);
+    if(lane==7)return -crossTerm*direction.x*direction.z;
+    return crossTerm*0.5*(direction.x*direction.x-direction.y*direction.y);
+#endif
 }
 
-// Convert the complete directional trace set to a border-padded diffuse lobe.
+// Preserve the signs of the directional lobes in half precision.
+uint2 EncodeSHRecord(float4 value)
+{
+    uint4 words=f32tof16(clamp(value,-65504,65504));
+    return words.xz|(words.yw<<16);
+}
+
+// Integrate equal-area directions and transpose color channels into the directional atlas.
 void ConvertToIrradiance(uint2 size,uint probe,uint lane,uint rays)
 {
-    uint2 coord=uint2(lane%IrradiancePitch,lane/IrradiancePitch);
-    float2 uv=(WrapIrradianceTexel(coord)+0.5)/IrradianceWidth;
-    float3 rgb=ProjectIrradiance(ProbeToWorld(uv),rays);
-    uint3 encoded=f32tof16(min(rgb,65504));
-    SceneOutput[IrradianceAddress(size,probe,coord)]=uint2(encoded.x|(encoded.y<<16),encoded.z);
+    if(lane<9)
+    {
+        float3 sum=0;
+        [loop]for(uint i=0;i<rays;i++)
+            sum+=IncomingRadiance[i]*ProbeBasis(IncomingDirection[i],lane);
+        ProbeSHCoefficients[lane]=sum/max(rays,1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint dst=ProbeSHAddress(size,probe);
+    if(lane==0)SceneOutput[dst]=EncodeSHRecord(float4(ProbeSHCoefficients[0],1));
+    if(lane<6)
+    {
+        uint start=1+4*(lane&1);
+        float4 v;
+        [unroll]for(uint i=0;i<4;i++)v[i]=ProbeSHCoefficients[start+i][lane/2];
+        SceneOutput[dst+1+lane]=EncodeSHRecord(v);
+    }
+}
+
+// Restore all four signed components of one spherical harmonic record.
+float4 ReadSHRecord(uint address)
+{
+    uint2 bits=SceneInput[address];
+    return f16tof32(uint4(bits.x&65535,bits.x>>16,bits.y&65535,bits.y>>16));
 }
 
 // Unpack scene-linear radiance without applying display transfer or exposure.
@@ -84,30 +99,43 @@ float3 ReadIrradiance(uint address)
     return f16tof32(uint3(value.x&65535,value.x>>16,value.y));
 }
 
-struct FIrradianceLookup
+#if UE_EXTERNAL_BRDF
+// Assemble one color channel with the corresponding DC term.
+FThreeBandSHVector ProbeChannel(uint base,float dc)
 {
-    uint2 coord;
-    float2 blend;
-};
-
-// Compute the directional footprint once per shaded receiver.
-FIrradianceLookup IrradianceFootprint(float3 axis)
-{
-    float2 texel=WorldToProbe(axis)*IrradianceWidth+0.5;
-    FIrradianceLookup result;
-    result.coord=uint2(texel);
-    result.blend=frac(texel);
-    return result;
+    float4 low=ReadSHRecord(base);
+    float4 high=ReadSHRecord(base+1);
+    FThreeBandSHVector terms=(FThreeBandSHVector)0;
+    terms.V0=float4(dc,low.xyz);
+    terms.V1=float4(low.w,high.xyz);
+    terms.V2=high.w;
+    return terms;
 }
+#endif
 
-// Sample the directional field using the receiver normal rather than the probe's placement normal.
-float3 SampleIrradiance(uint2 size,uint probe,FIrradianceLookup lookup)
+// Evaluate the diffuse convolution at the receiver without interpolating a second directional map.
+float3 SampleIrradiance(uint2 size,uint probe,float3 normal)
 {
-    uint first=IrradianceAddress(size,probe,lookup.coord);
-    float3 a=lerp(ReadIrradiance(first),ReadIrradiance(first+1),lookup.blend.x);
-    uint second=first+IrradiancePitch;
-    float3 b=lerp(ReadIrradiance(second),ReadIrradiance(second+1),lookup.blend.x);
-    return lerp(a,b,lookup.blend.y);
+    uint base=ProbeSHAddress(size,probe);
+    float3 dc=ReadIrradiance(base);
+#if UE_EXTERNAL_BRDF
+    FThreeBandSHVectorRGB lighting;
+    lighting.R=ProbeChannel(base+1,dc.x);
+    lighting.G=ProbeChannel(base+3,dc.y);
+    lighting.B=ProbeChannel(base+5,dc.z);
+    return 4*EvaluateSHIrradiance(normal,1,lighting);
+#else
+    float3 result=dc*(4*3.14159265*ProbeBasis(normal,0));
+    [unroll]for(uint i=1;i<9;i++)
+    {
+        uint at=base+1+(i-1)/4;
+        uint component=(i-1)&3;
+        float3 v=float3(ReadSHRecord(at)[component],ReadSHRecord(at+2)[component],ReadSHRecord(at+4)[component]);
+        float transfer=i<4?8*3.14159265/3:3.14159265;
+        result+=v*(transfer*ProbeBasis(normal,i));
+    }
+    return max(result,0);
+#endif
 }
 
 // Keep filtered directional samples beside the cosine-convolved atlas for glossy lookups.

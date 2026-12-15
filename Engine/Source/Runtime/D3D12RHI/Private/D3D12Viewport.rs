@@ -722,17 +722,18 @@ impl FD3D12DynamicRHI {
                             );
                             list.Dispatch(groups_x, groups_y, 1);
                             dump.end();
-                            dump.buffer(
-                                names[pass + 1],
-                                write,
-                                if pass == 2 {
-                                    "ProbeIrradiance"
-                                } else {
-                                    "ProbeFilter"
-                                },
-                                [grid.uniform as u32, grid.resolution.direction_width()],
-                            )
-                            .map_err(|e| format!("Dump probe filter: {e}"))?;
+                            if pass == 2 {
+                                dump.probe_sh(write, grid.tiles, grid.resolution.direction_width())
+                                    .map_err(|e| format!("Capture integrated probe SH: {e}"))?;
+                            } else {
+                                dump.buffer(
+                                    names[pass + 1],
+                                    write,
+                                    "ProbeFilter",
+                                    [grid.uniform as u32, grid.resolution.direction_width()],
+                                )
+                                .map_err(|e| format!("Dump probe filter: {e}"))?;
+                            }
                             Self::transition(
                                 &list,
                                 write,

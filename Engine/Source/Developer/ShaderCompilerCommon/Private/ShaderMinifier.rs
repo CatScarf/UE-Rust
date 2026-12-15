@@ -253,7 +253,7 @@ impl<'a> FShaderDefinitions<'a> {
         for (i, head) in words.windows(3).enumerate() {
             if head[1] != entry
                 || head[2] != "("
-                || !matches!(
+                || !(matches!(
                     head[0],
                     "void"
                         | "float"
@@ -268,7 +268,9 @@ impl<'a> FShaderDefinitions<'a> {
                         | "half4"
                         | "MaterialFloat4"
                         | "uint3"
-                )
+                ) || words
+                    .windows(3)
+                    .any(|decl| decl == ["struct", head[0], "{"]))
                 || parameters.is_some_and(|p| !matches_parameters(&words[i + 3..], p))
             {
                 continue;

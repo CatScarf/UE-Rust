@@ -419,7 +419,7 @@ pub fn run() -> Result<(), String> {
     check("shader mount", || {
         let mount = std::path::Path::new("Shaders");
         let path = |name| shader_compiler_common::mounted(mount, name);
-        let source = b"half scale(half v){return v;} float scale(float v){return v;} uint3 mask(int3 v,bool enabled=true){return enabled?v:0;}";
+        let source = b"half scale(half v){return v;} float scale(float v){return v;} uint3 mask(int3 v,bool enabled=true){return enabled?v:0;} struct FPair {float2 xy;}; FPair makePair(float2 p){FPair a; a.xy=p; return a;}";
         let Ok(definitions) = shader_compiler_common::minifier::FShaderDefinitions::parse(source)
         else {
             panic!("Shader overload parse failed")
@@ -434,6 +434,7 @@ pub fn run() -> Result<(), String> {
         linked.clear();
         assert!(definitions.append(&mut linked,&[("mask",&["int3","bool"])]).is_ok());
         assert!(linked.starts_with(b"\nuint3 mask("));
+        assert!(definitions.conditional("makePair",&["float2"]).is_ok_and(|body|body.starts_with(b"FPair makePair(")));
         assert_eq!(
             path("/Engine/Public/Platform.ush"),
             Ok(mount.join("Public/Platform.ush"))

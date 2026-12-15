@@ -1,9 +1,9 @@
 pub(super) const HEADER_WORDS: usize = 7;
-const IRRADIANCE_PITCH: usize = 8;
+const SH_RECORDS: usize = 7;
 
 #[derive(Clone, Copy)]
 pub(super) struct FScreenProbeAtlas {
-    tiles: [u32; 2],
+    pub(super) tiles: [u32; 2],
     pub resolution: rhi::ERHIProbeResolution,
     pub uniform: usize,
     pub capacity: usize,
@@ -32,7 +32,7 @@ impl FScreenProbeAtlas {
     pub(super) fn bytes(self) -> usize {
         let rays = (self.resolution.direction_width() as usize).pow(2);
         // Each direction carries a trace and an independently reprojected surface sample.
-        let payload = (rays * 4).max(IRRADIANCE_PITCH.pow(2) + rays);
+        let payload = (rays * 4).max(SH_RECORDS + rays);
         self.capacity * (HEADER_WORDS + payload) * size_of::<[u32; 2]>()
     }
 

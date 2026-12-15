@@ -14,7 +14,8 @@ This repository hosts UE-Rust, a Rust rewrite of Unreal Engine 6 (latest `ue6-ma
   - Operate continuously round after round without pausing to wait for external prompts. Immediately plan and start the next round after each verified commit and push.
   - Treat any external messages as mid-run guidance or course corrections, never as stopping milestones; stop only on unrecoverable external credential or hardware failures.
 - Reference Baseline: Unreal Engine 6 latest development branch (`ue6-main`).
-- 1:1 Structure & Naming Parity: Replicate the UE 6 directory hierarchy, module boundaries, and core conceptual naming 1:1.
+- 1:1 Structure, Algorithm & Naming Parity: Replicate the UE 6 directory hierarchy, module boundaries, core conceptual naming, internal data structures, memory layouts, state machines, mathematical formulas, constants, and iteration order 1:1.
+  - Read the corresponding upstream `ue6-main` `.h`/`.cpp` implementation before authoring any Rust translation, and preserve its actual underlying algorithm in clean-room Rust (never substitute simplified textbook or foreign-engine algorithms, such as replacing UE 6 Chaos's leaf-bucket dirty-rebuild `TAABBTree` with a generic AVL binary tree or replacing flat node arrays with per-node heap `Vec` allocations).
   - Structural adjustments are allowed when required by Rust/Cargo module or compilation constraints, or when splitting a large UE module into sub-crates to maintain fast compile times.
   - Any adapted or split path must remain unmistakably traceable to its original UE path and must be recorded in `docs/MAPPING.md`.
 - Milestone 1 (`Content Examples`): Use the official Unreal Engine 6 `Content Examples` project as the first major acceptance milestone. UE-Rust must directly open the unmodified `Content Examples` project, cover all showcase maps and engine features comprehensively (hardware rasterization BasePass/GBuffer, material graphs and shading models, Lumen, Nanite, shadows/VSM, post-processing, Niagara VFX, Chaos physics, skeletal animation/ControlRig, audio, decals, landscapes, Blueprints, and interactive gameplay), and achieve pixel-for-pixel visual alignment with official UE 6 from every camera viewpoint.
@@ -84,6 +85,11 @@ This repository hosts UE-Rust, a Rust rewrite of Unreal Engine 6 (latest `ue6-ma
 - Performance Tests & Runtime Budget:
   - Place all performance tests under `Tests/performance/`, kept lean and very fast (completing within seconds, never long soak loops) behind a fast, repeatable test target so routine development stays swift.
   - Avoid premature micro-optimization while building out engine subsystems, but do not allow runtime performance to lag severely behind Unreal Engine 6: for equivalent implemented functionality, execution and frame cost must stay within 2x of Unreal Engine 6.
+- White-Box Dual-Side Parity Gate (Rendering `DumpGPU` & Non-Rendering `SimOracle`):
+  - Self-authored unit tests verify internal consistency only and are not sufficient to prove UE 6 parity.
+  - Rendering subsystems must pass pass-by-pass `DumpGPU` intermediate-buffer and final-frame diff verification against official UE 6 captures.
+  - Non-rendering subsystems (Chaos physics, Niagara VFX, SignalProcessing/AudioMixer, Animation/ControlRig, etc.) must pass white-box intermediate-state and end-to-end parity tests under `Tests/integration/` against official UE 6 golden snapshots (`SimOracle`) and real unmodified `Content Examples` assets (e.g., Chaos contact manifolds, normals, penetration depths, and single-step PBD `DeltaX`; Niagara SoA register slices, slot compaction order, and deterministic `FRandomStream` outputs; SignalProcessing biquad coefficients and sample-by-sample float32 impulse/PCM responses).
+  - Wire translated subsystem modules into live `Engine` execution paths promptly rather than leaving isolated unit-tested API islands disconnected from runtime/editor worlds.
 - Visual Regression Tests: Isolate offscreen/windowed pixel-comparison tests for Editor UI parity and multi-viewpoint `Content Examples` scene parity under `Tests/visual/` behind a dedicated test target or feature so standard `cargo test` remains instant.
 
 ## 6. Git & Commit Workflow

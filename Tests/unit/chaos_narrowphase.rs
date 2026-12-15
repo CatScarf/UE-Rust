@@ -1,6 +1,9 @@
+use chaos::FCapsule;
 use chaos::FCollisionShape;
 use chaos::FImplicitBox3;
+use chaos::capsule_convex_contact_point::capsule_convex_contact_point;
 use chaos::collision_constraint_flags::{ECollisionConstraintFlags, FIgnoreCollisionManager};
+use chaos::contact_point::{EContactPointType, TContactPoint};
 use chaos::contact_points_misc_shapes::{
     compute_swept_contact_toi_and_phi_at_target_penetration,
     compute_swept_contact_toi_and_phi_at_target_penetration_from_vectors,
@@ -14,6 +17,8 @@ use chaos::gjk_raycast::gjk_raycast;
 use chaos::gjk_shape::{TGJKShape, TGJKShapeTransformed};
 use chaos::gjk_simplex_data::TGJKSimplexData;
 use chaos::pbd_collision_constraints_util::compute_hash_table;
+use chaos::sphere::TSphere;
+use chaos::sphere_convex_contact_point::sphere_convex_contact_point;
 use chaos::stats_data::{FStatData, FStatHelper};
 
 /// Compare two floating point values with an absolute tolerance.
@@ -324,6 +329,52 @@ fn gjk_data_shapes_flags_stats() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify contact point data and shape-specific contact point helpers.
+fn contact_point_shapes() -> Result<(), String> {
+    let default_contact = TContactPoint::default();
+    assert!(!default_contact.is_set());
+    assert_eq!(default_contact.phi, f64::MAX);
+    assert_eq!(default_contact.face_index, -1);
+    assert_eq!(default_contact.contact_type, EContactPointType::Unknown);
+    assert_eq!(default_contact.local_triangle_edge_index, -1);
+    let positive_contact = TContactPoint {
+        phi: -0.1,
+        contact_type: EContactPointType::VertexPlane,
+        ..Default::default()
+    };
+    assert!(positive_contact.is_set());
+
+    let box_shape = FImplicitBox3::axis_aligned([0.; 3], [1.; 3])
+        .map_err(|error| format!("Build contact box: {error}"))?;
+    let box_pose = make_pose([0.; 3]);
+    let sphere =
+        TSphere::new([0.; 3], 0.5).map_err(|error| format!("Build contact sphere: {error}"))?;
+    let sphere_pose = make_pose([1.3, 0., 0.]);
+    let contact = sphere_convex_contact_point(&sphere, &sphere_pose, &box_shape, &box_pose);
+    assert!(contact.is_set());
+    assert!(contact.phi < 0.);
+    assert!(
+        contact
+            .shape_contact_points
+            .iter()
+            .all(|point| point.iter().all(|value| value.is_finite()))
+    );
+    let miss =
+        sphere_convex_contact_point(&sphere, &make_pose([4., 0., 0.]), &box_shape, &box_pose);
+    assert!(!miss.is_set());
+
+    let capsule =
+        FCapsule::new(0.5, 1.).map_err(|error| format!("Build contact capsule: {error}"))?;
+    let capsule_contact =
+        capsule_convex_contact_point(&capsule, &make_pose([1.2, 0., 0.]), &box_shape, &box_pose);
+    assert!(capsule_contact.is_set());
+    assert!(capsule_contact.phi < 0.);
+    let capsule_miss =
+        capsule_convex_contact_point(&capsule, &make_pose([3., 0., 0.]), &box_shape, &box_pose);
+    assert!(!capsule_miss.is_set());
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
@@ -332,5 +383,6 @@ pub fn run() -> Result<(), String> {
         .map_err(|error| format!("Constraint utils and swept contact: {error}"))?;
     gjk_data_shapes_flags_stats()
         .map_err(|error| format!("GJK data shapes flags stats: {error}"))?;
+    contact_point_shapes().map_err(|error| format!("Contact point shapes: {error}"))?;
     Ok(())
 }

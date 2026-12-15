@@ -1,6 +1,28 @@
 use super::*;
 
 impl FD3D12DynamicRHI {
+    /// Create a dispatch-only signature so indirect execution preserves the deferred root bindings.
+    pub(super) fn dispatch_signature(
+        device: &ID3D12Device,
+    ) -> Result<ID3D12CommandSignature, String> {
+        let argument = D3D12_INDIRECT_ARGUMENT_DESC {
+            Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+            ..Default::default()
+        };
+        let desc = D3D12_COMMAND_SIGNATURE_DESC {
+            ByteStride: std::mem::size_of::<D3D12_DISPATCH_ARGUMENTS>() as u32,
+            NumArgumentDescs: 1,
+            pArgumentDescs: &argument,
+            NodeMask: 0,
+        };
+        let mut result = None;
+        #[allow(unsafe_code)]
+        // SAFETY: The single descriptor lives through creation and contains no root argument.
+        unsafe { device.CreateCommandSignature(&desc, None, &mut result) }
+            .map_err(|e| format!("Create compute dispatch signature: {e}"))?;
+        result.ok_or_else(|| "D3D12 returned an empty dispatch signature".into())
+    }
+
     /// Transition the first subresource of a buffer or swap chain image.
     pub(super) fn transition(
         list: &ID3D12GraphicsCommandList,
@@ -60,11 +82,24 @@ impl FD3D12DynamicRHI {
         pitch: u32,
         format: DXGI_FORMAT,
     ) {
+        Self::copy_surface(list, texture, out, size, pitch, format, (0, 0));
+    }
+
+    /// Copy a chosen array slice and mip to an aligned region of the destination buffer.
+    fn copy_surface(
+        list: &ID3D12GraphicsCommandList,
+        texture: &ID3D12Resource,
+        out: &ID3D12Resource,
+        size: (u32, u32),
+        pitch: u32,
+        format: DXGI_FORMAT,
+        location: (u32, u64),
+    ) {
         let source = D3D12_TEXTURE_COPY_LOCATION {
             pResource: ManuallyDrop::new(Some(texture.clone())),
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                SubresourceIndex: 0,
+                SubresourceIndex: location.0,
             },
         };
         let dest = D3D12_TEXTURE_COPY_LOCATION {
@@ -72,7 +107,7 @@ impl FD3D12DynamicRHI {
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                 PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                    Offset: 0,
+                    Offset: location.1,
                     Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                         Format: format,
                         Width: size.0,
@@ -90,6 +125,46 @@ impl FD3D12DynamicRHI {
         }
         drop(ManuallyDrop::into_inner(source.pResource));
         drop(ManuallyDrop::into_inner(dest.pResource));
+    }
+
+    /// Read six faces in D3D order without changing the states of adjacent mip levels.
+    pub(super) fn copy_cube_mip(
+        list: &ID3D12GraphicsCommandList,
+        texture: &ID3D12Resource,
+        out: &ID3D12Resource,
+        side: u32,
+        pitch: u32,
+        mip: u32,
+        levels: u32,
+    ) {
+        let stride = u64::from(side) * u64::from(pitch);
+        debug_assert!(stride.is_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT)));
+        for face in 0..6 {
+            let index = face * levels + mip;
+            Self::transition_subresource(
+                list,
+                texture,
+                index,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            );
+            Self::copy_surface(
+                list,
+                texture,
+                out,
+                (side, side),
+                pitch,
+                DXGI_FORMAT_R11G11B10_FLOAT,
+                (index, u64::from(face) * stride),
+            );
+            Self::transition_subresource(
+                list,
+                texture,
+                index,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+            );
+        }
     }
 
     /// Wait on the GPU fence before any referenced resources are reused.

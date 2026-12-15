@@ -213,7 +213,7 @@ impl FD3D12DynamicRHI {
             },
             Flags: if !matches!(
                 format,
-                DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R11G11B10_FLOAT
+                DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R11G11B10_FLOAT | DXGI_FORMAT_R16_UINT
             ) {
                 D3D12_RESOURCE_FLAG_NONE
             } else {
@@ -245,6 +245,31 @@ impl FD3D12DynamicRHI {
             desc,
             resource: resource.ok_or("Missing texture resource")?,
         })
+    }
+
+    /// Create a typed single-level atlas in its normal sampleable state.
+    pub(super) fn create_probe_atlas(
+        &self,
+        extent: [u32; 2],
+        format: DXGI_FORMAT,
+    ) -> Result<FD3D12Texture, String> {
+        let desc = FRHITextureDesc {
+            extent,
+            num_mips: 1,
+        };
+        self.allocate_texture_2d(desc, format, 1)
+            .map_err(|e| format!("Create probe atlas {extent:?}: {e}"))
+    }
+
+    /// Allocate a writable cubemap with a complete mip chain in shader-readable state.
+    pub(super) fn create_sky_cube(&self, side: u32) -> Result<FD3D12Texture, String> {
+        let levels = side.checked_ilog2().ok_or("Empty sky cubemap")? + 1;
+        let desc = FRHITextureDesc {
+            extent: [side; 2],
+            num_mips: levels as u16,
+        };
+        self.allocate_texture_2d(desc, DXGI_FORMAT_R11G11B10_FLOAT, 6)
+            .map_err(|e| format!("Create {side}-pixel reflection capture: {e}"))
     }
 
     /// Upload six face-major mip chains to a single cube-compatible default heap resource.

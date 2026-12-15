@@ -8,6 +8,7 @@ void PrepareRadianceCache(uint cell)
         uint frame=reuse?SceneOutput[1].x+1:1;
         SceneOutput[0]=uint2(asuint(LightingPreExposure()),count);
         SceneOutput[1]=uint2(frame,0);
+        SceneOutput[ProbeTraceAllocator]=0;
     }
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
     uint count=size.x*size.y;
@@ -275,6 +276,9 @@ void AllocateProbeTraces(uint slot)
         else InterlockedAdd(SceneOutput[CacheSelection+1].y,cost,previous);
         if(previous+cost>selection.y)return;
     }
+    uint traceIndex;
+    InterlockedAdd(SceneOutput[ProbeTraceAllocator].x,1,traceIndex);
+    SceneOutput[ProbeTraceData+traceIndex]=uint2(slot,cost);
     uint flags=cost;
     if(bucket!=0)flags|=CacheLit;
     SceneOutput[CacheWork+slot].y=flags;

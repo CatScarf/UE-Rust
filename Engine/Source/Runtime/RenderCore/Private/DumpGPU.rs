@@ -1239,7 +1239,7 @@ impl FCapture {
             )
             .map_err(|e| format!("Write trace allocation: {e}"))?;
             self.record(
-                &plane("DepthProbeAtlasTexture", "PF_R16_UINT", extent),
+                &plane("DepthProbeAtlasSource", "PF_R16_UINT", extent),
                 &depth,
             )
             .map_err(|e| format!("Write cache depth: {e}"))?;
@@ -1441,6 +1441,7 @@ impl FCapture {
             let hdr = matches!(
                 r.format.as_str(),
                 "PF_FloatRGBA"
+                    | "PF_FloatR11G11B10"
                     | "PF_FloatRGB"
                     | "PF_A32B32G32R32F"
                     | "ReflectionHistory"

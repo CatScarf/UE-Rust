@@ -98,6 +98,16 @@ float3 ReflectionSkyLighting(FDeferredSurface surface,uint header,uint first,uin
     return blocked?0:albedo*ProbeSky(header,direction);
 }
 
+// Evaluate sky misses at the default Lumen footprint when no reflection cone is available.
+float3 ReflectionSkyMiss(uint header,float3 direction)
+{
+#if UE_EXTERNAL_BRDF
+    if(ProbeSpacing>0)
+        return CacheSkyRadiance(direction,uint(LUMEN_DEFAULT_SKYLIGHT_PREFILTER_CUBEMAP_RESOLUTION));
+#endif
+    return ProbeSky(header,direction);
+}
+
 // Continue through the scene hierarchy when screen depth cannot represent the reflected surface.
 float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel,out float distanceToHit)
 {
@@ -114,7 +124,7 @@ float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel,out float
     distanceToHit=hit==0?ReflectionTraceDistance:length(position-origin);
     float3 radiance;
     if(hit==0)
-        radiance=ProbeSky(header,direction);
+        radiance=ReflectionSkyMiss(header,direction);
     else
     {
         FDeferredSurface surface=ReflectionSurface(first,hit,face,uv,position,normal);

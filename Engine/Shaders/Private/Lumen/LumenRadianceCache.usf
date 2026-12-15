@@ -153,14 +153,80 @@ void FilterRadianceCache(uint slot,uint ray)
     SceneOutput[CacheFiltered+index]=value;
 }
 
+RWTexture2D<float3> RWFinalRadianceAtlasMip0 : register(u17);
+RWTexture2D<uint> RWDepthProbeAtlasTexture : register(u18);
+
+// Translate a padded texel into the canonical equal-area direction tile.
+uint2 WrapCacheBorder(uint2 pixel)
+{
+#if UE_EXTERNAL_BRDF
+    return OctahedralMapWrapBorder(pixel,FinalProbeSide,ProbeBorder);
+#else
+    uint index=FoldRadianceIndex(int2(pixel)-1,CacheSide);
+    return uint2(index%CacheSide,index/CacheSide);
+#endif
+}
+
+// Copy the filtered direction tile and its reflected seam to a native hardware texture.
+void FixupCacheBorders(uint3 group,uint lane)
+{
+    uint slot=SceneOutput[ProbeTraceData+group.z].x;
+    if(slot>=min(CacheSlots,SceneOutput[0].y))return;
+    if(SceneOutput[CacheWork+slot].y==0)return;
+    uint2 pixel=group.xy*8+uint2(lane&7,lane>>3);
+    if(any(pixel>=FinalProbeSide))return;
+    uint2 coord=WrapCacheBorder(pixel);
+    uint index=slot*CacheSide*CacheSide+coord.y*CacheSide+coord.x;
+    uint2 tile=CacheAtlasTile(slot);
+    uint2 record=SceneOutput[CacheFiltered+index];
+    RWFinalRadianceAtlasMip0[tile*FinalProbeSide+pixel]=CacheColor(record)*(1./16.);
+    if(all(pixel>=ProbeBorder)&&all(pixel<FinalProbeSide-ProbeBorder))
+    {
+        RWDepthProbeAtlasTexture[tile*CacheSide+coord]=record.y>>16;
+    }
+}
+
+RWBuffer<uint> RWProbeIndirectArgs : register(u19);
+
+// Write one D3D12 group count triplet for the selected probe stage.
+void WriteProbeDispatch(uint pass,uint2 groups,uint count)
+{
+    RWProbeIndirectArgs[pass*3]=groups.x;
+    RWProbeIndirectArgs[pass*3+1]=groups.y;
+    RWProbeIndirectArgs[pass*3+2]=count;
+}
+
+// Clamp the live allocator to physical capacity before issuing any indirect work.
+void SetupTraceFromProbesIndirectArgs()
+{
+    uint count=min(SceneOutput[ProbeTraceAllocator].x,CacheSlots);
+    uint edge=(CacheSide+7)/8;
+    uint padded=(FinalProbeSide+7)/8;
+    WriteProbeDispatch(0,uint2(edge,edge),count);
+    WriteProbeDispatch(1,uint2(edge,edge),count);
+    WriteProbeDispatch(2,uint2(padded,padded),count);
+}
+
+// Recover an atlas slot and its directional texel from a compact trace dispatch.
+void DispatchProbeTile(uint3 group,uint lane,bool trace)
+{
+    uint slot=SceneOutput[ProbeTraceData+group.z].x;
+    uint2 coord=group.xy*8+uint2(lane&7,lane>>3);
+    if(any(coord>=CacheSide))return;
+    uint index=coord.y*CacheSide+coord.x;
+    if(trace)TraceRadianceCache(slot,index);
+    else FilterRadianceCache(slot,index);
+}
+
 // Execute separate reset, allocation and tracing dispatches with UAV ordering between them.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(64,1,1)]
 void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint mode=(IntegrateProbes>>16)&15u;
-    if(mode==14)CaptureSkyFace(group.y,group.x*64+lane,IntegrateProbes>>20);
-    else if(mode==15)FilterSkyFace(group.y,group.x*64+lane,IntegrateProbes>>20);
+    if(IntegrateProbes==0xffffffffu)FixupCacheBorders(group,lane);
+    else if(IntegrateProbes==0xfffffffeu){if(lane==0)SetupTraceFromProbesIndirectArgs();}
+    else if(mode>=14)DispatchSkyCapture(group.xy,lane,IntegrateProbes>>20,mode==15);
     else if(mode==0)PrepareRadianceCache(group.x*64+lane);
     else if(mode==11)MarkAdaptivePlacement(group.x*64+lane);
     else if(mode==12)SpawnAdaptivePlacement(group.x*64+lane);
@@ -173,6 +239,5 @@ void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     else if(mode==9)RankTraceBlock(group.x,lane);
     else if(mode==10)ScanTraceBlocks(lane);
     else if(mode==6)AllocateProbeTraces(group.x*64+lane);
-    else if(mode==7)TraceRadianceCache(group.y,group.x*64+lane);
-    else FilterRadianceCache(group.y,group.x*64+lane);
+    else DispatchProbeTile(group,lane,mode==7);
 }

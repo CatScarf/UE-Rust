@@ -157,6 +157,9 @@ fn matches_parameters(words: &[&str], parameters: &[&str]) -> bool {
         if matches!(words.get(cursor), Some(&"in" | &"inout" | &"out")) {
             cursor += 1;
         }
+        if words.get(cursor) == Some(&"const") {
+            cursor += 1;
+        }
         if words.get(cursor) != Some(parameter) {
             return false;
         }
@@ -500,21 +503,160 @@ fn lumen_card_lighting(
 }
 
 /// Link a mounted compute body without propagating its platform thread-group attributes.
-fn radiosity_kernel(source: &str, entry: &str) -> Result<String, String> {
+fn compute_kernel(source: &str, entry: &str) -> Result<String, String> {
     let marker = format!("void {entry}(");
     let first = source
         .find(&marker)
-        .ok_or_else(|| format!("Missing radiosity entry {entry}"))?;
+        .ok_or_else(|| format!("Missing compute entry {entry}"))?;
     let block = &source[first..];
     let last = block
         .find("\n}")
-        .ok_or_else(|| format!("Incomplete radiosity kernel {entry}"))?
+        .ok_or_else(|| format!("Incomplete compute kernel {entry}"))?
         + 2;
     let body = &block[..last];
     Ok(body
         .replace(" : SV_DispatchThreadID", "")
         .replace(" : SV_GroupID", "")
         .replace(" : SV_GroupThreadID", ""))
+}
+
+/// Assemble the reflection capture compute permutation and Lumen's explicit footprint lookup.
+pub fn reflection_environment(
+    shaders: &[u8],
+    shared: &[u8],
+    tracing: &[u8],
+) -> Result<Vec<u8>, String> {
+    let shaders =
+        std::str::from_utf8(shaders).map_err(|e| format!("Decode reflection shaders: {e}"))?;
+    let shared =
+        std::str::from_utf8(shared).map_err(|e| format!("Decode reflection definitions: {e}"))?;
+    let tracing =
+        std::str::from_utf8(tracing).map_err(|e| format!("Decode Lumen sky lookup: {e}"))?;
+    let shaders = shaders.replace("\r\n", "\n");
+    let shaders = shaders.as_str();
+    let mut out = Vec::new();
+    for define in [
+        "REFLECTION_CAPTURE_ROUGHEST_MIP",
+        "REFLECTION_CAPTURE_ROUGHNESS_MIP_SCALE",
+    ] {
+        let prefix = format!("#define {define} ");
+        let line = shared
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .ok_or_else(|| format!("Missing reflection constant {define}"))?;
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+    group(
+        &mut out,
+        shared,
+        "float ComputeReflectionCaptureRoughnessFromMip(",
+        "// ReflectionStruct.",
+    )
+    .map_err(|e| format!("Link capture roughness: {e}"))?;
+    group(
+        &mut out,
+        shaders,
+        "float3 GetCubemapVector(",
+        "void GetCubemapTangent(",
+    )
+    .map_err(|e| format!("Link cube projection: {e}"))?;
+    group(
+        &mut out,
+        shaders,
+        "float4 SampleCubemap(",
+        "#ifdef USE_COMPUTE\nint FaceThreadGroupSize",
+    )
+    .map_err(|e| format!("Link cube sampling: {e}"))?;
+    for entry in ["DownsampleCS", "FilterCS"] {
+        let body = compute_kernel(shaders, entry).map_err(|e| format!("Link {entry}: {e}"))?;
+        let (head, rest) = body
+            .split_once("#else // USE_COMPUTE")
+            .ok_or_else(|| format!("Missing pixel branch in {entry}"))?;
+        let (_, tail) = rest
+            .split_once("#endif // USE_COMPUTE")
+            .ok_or_else(|| format!("Missing shared body in {entry}"))?;
+        if !tail.contains("OutTextureMipColor[") || !head.contains("ValidDispatchCoord") {
+            return Err(format!("Unexpected reflection capture bindings in {entry}"));
+        }
+        out.extend_from_slice(head.as_bytes());
+        out.extend_from_slice(tail.as_bytes());
+        out.push(b'\n');
+    }
+    append_sky_irradiance(&mut out, shaders, shared)
+        .map_err(|e| format!("Link diffuse projection: {e}"))?;
+    let default_resolution = tracing
+        .lines()
+        .find(|line| {
+            line.starts_with("#define LUMEN_DEFAULT_SKYLIGHT_PREFILTER_CUBEMAP_RESOLUTION ")
+        })
+        .ok_or("Missing sky trace footprint")?;
+    out.extend_from_slice(default_resolution.as_bytes());
+    out.push(b'\n');
+    append_sky_lookup(&mut out, tracing).map_err(|e| format!("Link probe sky radiance: {e}"))?;
+    Ok(out)
+}
+
+/// Link the mounted 64-thread projection and the matching diffuse polynomial evaluator.
+fn append_sky_irradiance(out: &mut Vec<u8>, shaders: &str, shared: &str) -> Result<(), String> {
+    group(
+        out,
+        shaders,
+        "groupshared FThreeBandSHVectorRGB IrradianceSHShared",
+        "[numthreads(THREADGROUP_SIZE_X, THREADGROUP_SIZE_Y, 1)]",
+    )
+    .map_err(|e| format!("Link irradiance sample kernel: {e}"))?;
+    let body = compute_kernel(shaders, "ComputeSkyEnvMapDiffuseIrradianceCS")
+        .map_err(|e| format!("Read sky reduction kernel: {e}"))?;
+    if !body.contains("OutIrradianceEnvMapSH[7]")
+        || !body.contains("GroupMemoryBarrierWithGroupSync()")
+    {
+        return Err("Unexpected sky SH output layout or reduction".into());
+    }
+    out.extend_from_slice(body.as_bytes());
+    out.push(b'\n');
+    group(
+        out,
+        shared,
+        "float3 GetSkySHDiffuse(",
+        "float3 GetSkySHDiffuseSimple(",
+    )
+    .map_err(|e| format!("Link diffuse sky evaluation: {e}"))
+}
+
+/// Supply the dynamic sky bindings explicitly without introducing a global view uniform.
+fn append_sky_lookup(out: &mut Vec<u8>, tracing: &str) -> Result<(), String> {
+    let signature =
+        "float3 EvaluateSkyRadiance(float3 Direction, float PrefilterCubemapResolution)";
+    let first = tracing
+        .find(signature)
+        .ok_or("Missing sky footprint overload")?;
+    let body = tracing[first..]
+        .split_once("float3 EvaluateSkyRadiance(float3 Direction)")
+        .ok_or("Missing default sky overload")?
+        .0;
+    let mut linked = body.to_owned();
+    for (key, value) in [
+        (
+            signature,
+            "float3 EvaluateSkyRadiance(float3 Direction, float PrefilterCubemapResolution, float3 SkyColor)",
+        ),
+        ("ReflectionStruct.SkyLightParameters.y", "1.0f"),
+        (
+            "ReflectionStruct.SkyLightParameters.x",
+            "float(NumMips - 1)",
+        ),
+        ("ReflectionStruct.SkyLightCubemap", "SourceCubemapTexture"),
+        ("View.SkyLightColor.rgb", "SkyColor"),
+    ] {
+        if !linked.contains(key) {
+            return Err(format!("Missing sky lookup binding {key}"));
+        }
+        linked = linked.replace(key, value);
+    }
+    out.extend_from_slice(linked.as_bytes());
+    out.push(b'\n');
+    Ok(())
 }
 
 /// Assemble the active card filtering and interpolation permutations from the shader mount.
@@ -548,11 +690,11 @@ pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String>
         "[numthreads",
     )
     .map_err(|e| format!("Resolve card plane rejection: {e}"))?;
-    let spatial = radiosity_kernel(kernels, "LumenRadiositySpatialFilterProbeRadiance")
+    let spatial = compute_kernel(kernels, "LumenRadiositySpatialFilterProbeRadiance")
         .map_err(|e| format!("Load spatial filter: {e}"))?;
     output.extend_from_slice(spatial.as_bytes());
     output.push(b'\n');
-    let convert = radiosity_kernel(kernels, "LumenRadiosityConvertToSH")
+    let convert = compute_kernel(kernels, "LumenRadiosityConvertToSH")
         .map_err(|e| format!("Load SH projection: {e}"))?;
     if !convert.contains("TraceRadianceAtlas[") {
         return Err("Missing radiance source for SH projection".into());
@@ -570,7 +712,7 @@ pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String>
         "#ifdef LumenRadiosityIntegrateCS",
     )
     .map_err(|e| format!("Resolve radiosity SH lookup: {e}"))?;
-    let integrate = radiosity_kernel(kernels, "LumenRadiosityIntegrateCS")
+    let integrate = compute_kernel(kernels, "LumenRadiosityIntegrateCS")
         .map_err(|e| format!("Load radiosity integration: {e}"))?;
     let tile = "CardTileData[CardTileIndex]";
     if !integrate.contains(tile) {
@@ -604,7 +746,10 @@ StructuredBuffer<float4> Surface_MeshCardsData : register(t25);
 ByteAddressBuffer Surface_PageTableBuffer : register(t26);
 ByteAddressBuffer Surface_SceneInstanceIndexToMeshCardsIndexBuffer : register(t27);
 ByteAddressBuffer PrimitiveInstanceOffsets : register(t28);
+#ifndef UE_GLOBAL_POINT_SAMPLER
+#define UE_GLOBAL_POINT_SAMPLER 1
 SamplerState GlobalPointClampedSampler : register(s1);
+#endif
 static float2 Surface_PhysicalAtlasSize;
 static float2 Surface_InvPhysicalAtlasSize;
 static uint Surface_NumCards;

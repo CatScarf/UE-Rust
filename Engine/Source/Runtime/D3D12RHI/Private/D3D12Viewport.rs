@@ -752,6 +752,7 @@ impl FD3D12DynamicRHI {
                                     dimensions,
                                     grid,
                                     radiance_cache::FTraceSchedule {
+                                        textures,
                                         radiosity: self
                                             .base_pass
                                             .as_ref()
@@ -800,7 +801,12 @@ impl FD3D12DynamicRHI {
                                 "PreviousSceneColor",
                                 "StochasticLighting.DepthHistory",
                                 "PreviousEyeAdaptationBuffer",
-                                "RadianceCache",
+                                "Lumen.RadianceCache.FinalRadianceAtlas",
+                                "Lumen.RadianceCache.DepthProbeAtlasTexture",
+                                "SkyLight.FilteredMip1",
+                                "SkyLight.FilteredMip2",
+                                "SkyLight.FilteredMip3",
+                                "SkyLight.FilteredMip4",
                                 "AdaptiveScreenProbeData",
                                 "ScreenTileAdaptiveProbeHeader",
                                 "HZB",

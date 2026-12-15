@@ -13,11 +13,17 @@ uint PackProbeDirection(uint2 cell,uint level)
     return cell.x|(cell.y<<6)|(level<<12);
 }
 
+// Recover the cone resolution chosen by structured importance sampling.
+uint ProbeTraceResolution(uint descriptor)
+{
+    return (2*ProbeDirectionWidth())>>((descriptor>>12)&15);
+}
+
 // Read a direction at the angular resolution selected by the BRDF.
 float2 ProbeTraceUV(uint descriptor)
 {
     uint2 cell=uint2(descriptor&63,(descriptor>>6)&63);
-    uint resolution=(2*ProbeDirectionWidth())>>((descriptor>>12)&15);
+    uint resolution=ProbeTraceResolution(descriptor);
     return (cell+ProbeSampleCenter(ProbeSampling))/resolution;
 }
 

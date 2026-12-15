@@ -1,11 +1,53 @@
-// Linear face-major mip storage in the persistent probe buffer.
-uint SkyMipBase(uint mip)
-{
-    return SkyCaptureBase+8*(128u*128u-((128u*128u)>>(2*mip)));
-}
+#include "SkyAtmosphere.usf"
 
+TextureCube<float4> SourceCubemapTexture : register(t41);
+RWTexture2DArray<float4> OutTextureMipColor : register(u15);
+#ifndef UE_GLOBAL_POINT_SAMPLER
+#define UE_GLOBAL_POINT_SAMPLER 1
+SamplerState GlobalPointClampedSampler : register(s1);
+#endif
+#define SourceCubemapSampler GlobalPointClampedSampler
+#define SharedSkyLightCubemapSampler RadianceCacheSampler
+
+static const uint NumMips=8;
+static const int CubeFaceOffset=0;
+static const float SkylightPrefilterMipBias=1.0;
+static uint MipIndex;
+static int2 ValidDispatchCoord;
+static int FaceThreadGroupSize;
+
+#if UE_EXTERNAL_BRDF
+RWStructuredBuffer<float4> OutIrradianceEnvMapSH : register(u16);
+StructuredBuffer<float4> SkyIrradianceEnvironmentMap : register(t42);
+static const float UniformSampleSolidAngle=4.0f*PI/64.0f;
+#define THREADGROUP_SIZE_X 8
+#define THREADGROUP_SIZE_Y 8
+#define THREADGROUP_SIZE (THREADGROUP_SIZE_X*THREADGROUP_SIZE_Y)
+#define USE_COMPUTE 1
+#define ENABLE_DYNAMIC_SKY_LIGHT 1
+#define HammersleyDistribution Hammersley
+#define TextureCubeSampleLevel(tex,samp,dir,level) tex.SampleLevel(samp,dir,level)
+#ifndef UNROLL
+#define UNROLL [unroll]
+#endif
+#ifndef BRANCH
+#define BRANCH [branch]
+#endif
+#ifndef LOOP
+#define LOOP [loop]
+#endif
+#include "/Engine/Generated/ReflectionEnvironment.ush"
+#undef SourceCubemapSampler
+#undef HammersleyDistribution
+#undef TextureCubeSampleLevel
+#undef ENABLE_DYNAMIC_SKY_LIGHT
+#undef USE_COMPUTE
+#undef THREADGROUP_SIZE
+#undef THREADGROUP_SIZE_Y
+#undef THREADGROUP_SIZE_X
+#else
 // Map a D3D cube face to an unnormalized world direction.
-float3 SkyFaceVector(uint face,float2 p)
+float3 GetCubemapVector(float2 p,int face)
 {
     if(face==0)return float3(1,-p.y,-p.x);
     if(face==1)return float3(-1,-p.y,p.x);
@@ -14,69 +56,37 @@ float3 SkyFaceVector(uint face,float2 p)
     return face==4?float3(p.x,-p.y,1):float3(-p.x,-p.y,-1);
 }
 
-// Project a lookup onto the dominant signed axis.
-float2 SkyFaceUV(float3 v,out uint face)
+// Keep an unmounted smoke capture usable without the external lighting library.
+void CopySkyLevel(uint3 id,uint sourceLevel)
 {
-    float3 m=abs(v);
-    float2 uv;
-    if(m.x>=max(m.y,m.z))
-    {
-        face=v.x<0?1:0;
-        uv=float2(v.x<0?v.z:-v.z,-v.y)/m.x;
-    }
-    else if(m.y>=m.z)
-    {
-        face=v.y<0?3:2;
-        uv=float2(v.x,v.y<0?-v.z:v.z)/m.y;
-    }
-    else
-    {
-        face=v.z<0?5:4;
-        uv=float2(v.z<0?-v.x:v.x,-v.y)/m.z;
-    }
-    return uv*0.5+0.5;
+    uint2 pixel=uint2(id.x%uint(FaceThreadGroupSize),id.y);
+    if(any(pixel>=uint2(ValidDispatchCoord)))return;
+    uint face=id.x/uint(FaceThreadGroupSize);
+    float2 p=(float2(pixel)+0.5)*2/float2(ValidDispatchCoord)-1;
+    float3 ray=GetCubemapVector(p,int(face));
+    OutTextureMipColor[uint3(pixel,face)]=SourceCubemapTexture.SampleLevel(SharedSkyLightCubemapSampler,ray,sourceLevel);
 }
 
-// Resolve a bilinear tap across a cube edge before fetching the half-float texel.
-float3 SkyTap(uint base,uint side,uint face,int2 p)
+// Read relative level zero from the single-mip source view.
+void DownsampleCS(uint3 id)
 {
-    if(any(p<0)||any(p>=int(side)))
-    {
-        float3 direction=SkyFaceVector(face,(float2(p)+0.5)*(2.0/side)-1);
-        float2 uv=SkyFaceUV(direction,face);
-        p=clamp(int2(uv*side),0,int(side)-1);
-    }
-    uint2 bits=SceneOutput[base+(face*side+p.y)*side+p.x];
-    return f16tof32(uint3(bits.x&65535,bits.x>>16,bits.y&65535));
+    CopySkyLevel(id,0);
 }
 
-// Sample the face using normalized texel centers.
-float3 SkyBilinear(uint base,uint side,uint face,float2 uv)
+// Retain the original capture levels when the specular integration kernel is unavailable.
+void FilterCS(uint3 id)
 {
-    float2 st=uv*side-0.5;
-    int2 p=int2(floor(st));
-    float2 f=frac(st);
-    float3 a=SkyTap(base,side,face,p);
-    float3 b=SkyTap(base,side,face,p+int2(1,0));
-    float3 c=SkyTap(base,side,face,p+int2(0,1));
-    float3 d=SkyTap(base,side,face,p+int2(1,1));
-    return lerp(lerp(a,b,f.x),lerp(c,d,f.x),f.y);
+    CopySkyLevel(id,MipIndex);
 }
 
-// Interpolate the source radiance pyramid by solid angle.
-float3 SkySource(float3 ray,float lod)
+// Sample the smoke capture with the probe's angular footprint.
+float3 EvaluateSkyRadiance(float3 ray,float side,float3 tint)
 {
-    uint face;
-    float2 uv=SkyFaceUV(ray,face);
-    lod=clamp(lod,0.,7.);
-    uint a=(uint)lod;
-    uint b=min(a+1,7u);
-    float3 first=SkyBilinear(SkyMipBase(a),128u>>a,face,uv);
-    if(frac(lod)==0)return first;
-    return lerp(first,SkyBilinear(SkyMipBase(b),128u>>b,face,uv),frac(lod));
+    float lod=clamp(NumMips-1-SkylightPrefilterMipBias-log2(max(side,0.00001)),0.,float(NumMips-1));
+    return SourceCubemapTexture.SampleLevel(SharedSkyLightCubemapSampler,ray,lod).rgb*tint;
 }
+#endif
 
-#include "SkyAtmosphere.usf"
 
 // Apply the lower hemisphere override and height fog in the capture's coordinate system.
 float3 CaptureSkyRadiance(uint header,float3 direction,float2 pixel)
@@ -104,112 +114,47 @@ float3 CaptureSkyRadiance(uint header,float3 direction,float2 pixel)
     return radiance;
 }
 
-// Capture the sky without a solar disk and build subsequent levels from the preceding face.
-void CaptureSkyFace(uint face,uint index,uint mip)
+// Generate one source texel in the capture camera's cube projection.
+void CaptureSkyFace(uint3 id)
 {
-    uint side=128u>>mip;
-    if(index>=side*side)return;
-    uint2 coord=uint2(index%side,index/side);
-    float2 uv=(coord+0.5)/side;
-    float3 color;
-    if(mip==0)
-    {
-        uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
-        color=CaptureSkyRadiance(header,normalize(SkyFaceVector(face,uv*2-1)),float2(coord)+0.5);
-    }
-    else color=SkyBilinear(SkyMipBase(mip-1),side*2,face,uv);
-    SceneOutput[SkyMipBase(mip)+face*side*side+index]=EncodeSHRecord(float4(color,1));
+    uint2 pixel=uint2(id.x%uint(FaceThreadGroupSize),id.y);
+    if(any(pixel>=uint2(ValidDispatchCoord)))return;
+    int face=int(id.x)/FaceThreadGroupSize;
+    float2 uv=(float2(pixel)+0.5)/float2(ValidDispatchCoord);
+    float3 direction=normalize(GetCubemapVector(uv*2-1,face));
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    float3 color=CaptureSkyRadiance(header,direction,float2(pixel)+0.5);
+    OutTextureMipColor[uint3(pixel,face)]=float4(color,1);
 }
 
-// Generate a GGX reflection ray and its solid-angle density.
-float3 SkySpecularSample(uint i,uint samples,float alpha2,out float pdf)
+// Remap a linear group to the two-dimensional reflection capture thread layout.
+void DispatchSkyCapture(uint2 group,uint lane,uint mip,bool convolve)
 {
+    MipIndex=mip&255u;
 #if UE_EXTERNAL_BRDF
-    float2 u=Hammersley(i,samples,uint2(0,0));
-    u.y*=0.995;
-    float3 h=ImportanceSampleGGX(u,alpha2).xyz;
-    pdf=0.25*D_GGX(alpha2,h.z);
-#else
-    float v=0.995*reversebits(i)*2.3283064365386963e-10;
-    float cosine=sqrt((1-v)/(1+(alpha2-1)*v));
-    float phi=6.28318530718*i/samples;
-    float3 h=float3(float2(cos(phi),sin(phi))*sqrt(saturate(1-cosine*cosine)),cosine);
-    float denom=1+(alpha2-1)*cosine*cosine;
-    pdf=alpha2/(12.56637061436*denom*denom);
-#endif
-    return 2*h.z*h-float3(0,0,1);
-}
-
-// Convert a local hemisphere sample into a cubemap direction.
-float3 SkyWorldDirection(float3 normal,float3 ray)
-{
-#if UE_EXTERNAL_BRDF
-    return mul(ray,GetTangentBasis(normal));
-#else
-    float signZ=normal.z<0?-1:1;
-    float a=-rcp(signZ+normal.z);
-    float2 w=a*normal.xy;
-    float3 x=float3(1+signZ*w.x*normal.x,signZ*w.x*normal.y,-signZ*normal.x);
-    float3 y=float3(w.x*normal.y,signZ+w.y*normal.y,-normal.y);
-    return ray.x*x+ray.y*y+ray.z*normal;
-#endif
-}
-
-// Select the convolved mip for a square equal-area probe with the Lumen sky prefilter bias.
-float ProbeSkyMip(uint side)
-{
-    return clamp(7.-1.-log2(max(float(side),0.00001)),0.,7.);
-}
-
-// Pack convolved mip levels in descending face size.
-uint SkyFilteredBase(uint mip)
-{
-    return SkyCaptureEnd+8u*(64u*64u-((128u*128u)>>(2u*mip)));
-}
-
-// Integrate specular radiance using the desktop reflection capture sampling distribution.
-void FilterSkyFace(uint face,uint index,uint mip)
-{
-    uint side=128u>>mip;
-    if(index>=side*side)return;
-    float2 uv=(float2(index%side,index/side)+0.5)/side;
-    float3 normal=normalize(SkyFaceVector(face,uv*2-1));
-    float roughness=exp2((float(mip)-6.)/1.2);
-    float alpha2=roughness*roughness*roughness*roughness;
-    uint samples=roughness<0.1?32:64;
-    float4 total=0;
-    float texel=8.*3.14159265359/(6.*128.*128.);
-    [loop]for(uint i=0;i<samples;i++)
+    if((mip&2048u)!=0)
     {
-        float pdf;
-        float3 local=SkySpecularSample(i,samples,alpha2,pdf);
-        if(local.z<=0)continue;
-        float lod=-0.5*log2(samples*pdf*texel);
-        float3 direction=SkyWorldDirection(normal,local);
-        total+=float4(SkySource(direction,lod),1)*local.z;
+        ComputeSkyEnvMapDiffuseIrradianceCS(uint3(lane&7,lane>>3,0));
+        return;
     }
-    SceneOutput[SkyFilteredBase(mip)+face*side*side+index]=EncodeSHRecord(float4(total.rgb/total.w,1));
+#endif
+    int side=int(1u<<(NumMips-1u-MipIndex));
+    ValidDispatchCoord=int2(side,side);
+    FaceThreadGroupSize=(side+7)&~7;
+    uint3 id=uint3(group*8+uint2(lane&7,lane>>3),0);
+    if(convolve)FilterCS(id);
+    else if(mip!=0)DownsampleCS(id);
+    else CaptureSkyFace(id);
 }
 
-// Query the prefiltered cubemap at the trace footprint.
+// Evaluate the filtered sky only for a scene with a captured environment.
 float3 CacheSkyRadiance(float3 ray,uint side)
 {
-    uint face;
-    float2 uv=SkyFaceUV(ray,face);
-    float lod=ProbeSkyMip(side);
-    uint mip=uint(lod);
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint rows=uint(Scene[header].z);
     uint environment=uint(Scene[header].w);
     if(rows==0 || environment<9)return 0;
     uint sh=header+1+rows+environment-9;
     float3 tint=float3(Scene[sh].w,Scene[sh+1].w,Scene[sh+2].w);
-    float3 filtered=SkyBilinear(SkyFilteredBase(mip),128u>>mip,face,uv);
-    if(frac(lod)>0)
-    {
-        uint next=mip+1;
-        float3 upper=SkyBilinear(SkyFilteredBase(next),128u>>next,face,uv);
-        filtered=lerp(filtered,upper,frac(lod));
-    }
-    return filtered*tint;
+    return EvaluateSkyRadiance(ray,float(side),tint);
 }

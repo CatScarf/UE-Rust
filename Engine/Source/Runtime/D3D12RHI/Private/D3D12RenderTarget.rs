@@ -5,6 +5,8 @@ pub(super) struct FSceneTextures {
     pub(super) shadow: Option<shadow_depth::FShadowDepthAtlas>,
     pub(super) images: [ID3D12Resource; 9],
     sky_view: Option<ID3D12Resource>,
+    sky_capture: FSkyLightCapture,
+    probe_atlas: radiance_cache::FProbeAtlas,
     pub(super) depth: ID3D12Resource,
     translucent_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
     pub(super) near_clip: f32,
@@ -18,7 +20,477 @@ pub(super) struct FSceneTextures {
     surface_cache: Option<[ID3D12Resource; 13]>,
 }
 
+/// Retain seven diffuse polynomial vectors and one average brightness vector.
+struct FSkyIrradianceEnvironmentMap {
+    coefficients: ID3D12Resource,
+}
+
+impl FSkyIrradianceEnvironmentMap {
+    const COUNT: u32 = 8;
+    const STRIDE: u32 = std::mem::size_of::<[f32; 4]>() as u32;
+
+    /// Allocate storage shared between the reduction and deferred shading.
+    fn new(device: &ID3D12Device) -> Result<Self, String> {
+        let coefficients = FD3D12DynamicRHI::commit_buffer(
+            device,
+            (Self::COUNT * Self::STRIDE) as usize,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        )
+        .map_err(|e| format!("Allocate sky SH coefficients: {e}"))?;
+        Ok(Self { coefficients })
+    }
+
+    /// Describe the read-only three-band diffuse polynomial.
+    fn srv() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+        D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_UNKNOWN,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_SRV {
+                    NumElements: Self::COUNT,
+                    StructureByteStride: Self::STRIDE,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    /// Describe the structured output of the single-group reduction.
+    fn uav() -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: DXGI_FORMAT_UNKNOWN,
+            ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_UAV {
+                    NumElements: Self::COUNT,
+                    StructureByteStride: Self::STRIDE,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    /// Keep SRV and UAV access mutually exclusive in every sky table.
+    fn install(
+        device: &ID3D12Device,
+        map: Option<&Self>,
+        table: u32,
+        mut slot: D3D12_CPU_DESCRIPTOR_HANDLE,
+        stride: usize,
+    ) {
+        let resource = map.map(|m| &m.coefficients);
+        let input = resource.filter(|_| table == FSkyLightCapture::SAMPLE_TABLE);
+        let output = resource.filter(|_| table == FSkyLightCapture::IRRADIANCE_TABLE);
+        #[allow(unsafe_code)]
+        // SAFETY: Both structured descriptors fit the final two slots of this immutable table.
+        unsafe {
+            device.CreateUnorderedAccessView(output, None, Some(&Self::uav()), slot);
+            slot.ptr += stride;
+            device.CreateShaderResourceView(input, Some(&Self::srv()), slot);
+        }
+    }
+
+    /// Project a 16-texel cube footprint onto the three-band basis using one 8 by 8 group.
+    fn project(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        mut dimensions: [u32; 8],
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let mip = FSkyLightCapture::SIDE.ilog2() - 16u32.ilog2();
+        let source = ESkyLightPass::Convolve(mip).name();
+        dump.begin(
+            "Scene/SkyLight/ComputeSkyEnvMapDiffuseIrradianceCS",
+            &[&source],
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.coefficients,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        dimensions[7] = (14 << 16) | (mip << 20) | (1 << 31);
+        #[allow(unsafe_code)]
+        // SAFETY: All 64 threads share the same projection mode and output buffer.
+        unsafe {
+            list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+            list.Dispatch(1, 1, 1);
+        }
+        dump.end();
+        let result = dump.buffer(
+            "SkyIrradianceEnvironmentMap",
+            &self.coefficients,
+            "PF_A32B32G32R32F",
+            [Self::COUNT, 1],
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.coefficients,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        result.map_err(|e| format!("Capture sky irradiance projection: {e}"))
+    }
+}
+
+/// Retain the capture and convolved cubemaps for probes and surface lighting.
+struct FSkyLightCapture {
+    source: FD3D12Texture,
+    convolved: FD3D12Texture,
+    irradiance: Option<FSkyIrradianceEnvironmentMap>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ESkyLightPass {
+    Capture,
+    Downsample(u32),
+    Convolve(u32),
+}
+
+impl ESkyLightPass {
+    /// Return the destination level in the selected texture.
+    pub(super) fn mip(self) -> u32 {
+        match self {
+            Self::Capture => 0,
+            Self::Downsample(mip) | Self::Convolve(mip) => mip,
+        }
+    }
+
+    /// Reserve immutable descriptor ranges for every dispatch in the submitted frame.
+    fn table(self) -> u32 {
+        match self {
+            Self::Capture => 0,
+            Self::Downsample(mip) => mip,
+            Self::Convolve(mip) => FSkyLightCapture::LEVELS + mip,
+        }
+    }
+
+    /// Identify the producer in the resource graph.
+    pub(super) fn name(self) -> String {
+        let prefix = match self {
+            Self::Capture | Self::Downsample(_) => "Source",
+            Self::Convolve(_) => "Filtered",
+        };
+        format!("SkyLight.{prefix}Mip{}", self.mip())
+    }
+
+    /// Enumerate exactly the mip levels visible to the input view.
+    pub(super) fn inputs(self) -> Vec<String> {
+        match self {
+            Self::Capture => vec![
+                "SkyAtmosphere.RealTimeSkyCapViewLut".into(),
+                "SkyAtmosphere.TransmittanceLut".into(),
+                "SkyAtmosphere.MultiScatteredLuminanceLut".into(),
+            ],
+            Self::Downsample(mip) => vec![format!("SkyLight.SourceMip{}", mip - 1)],
+            Self::Convolve(_) => (0..FSkyLightCapture::LEVELS)
+                .map(|i| format!("SkyLight.SourceMip{i}"))
+                .collect(),
+        }
+    }
+
+    /// Encode the existing cache kernel selector without changing the trace constants.
+    pub(super) fn mode(self) -> u32 {
+        let phase = if matches!(self, Self::Convolve(_)) {
+            15
+        } else {
+            14
+        };
+        (phase << 16) | (self.mip() << 20)
+    }
+
+    /// Return the number of output texels along one edge.
+    pub(super) fn side(self) -> u32 {
+        FSkyLightCapture::SIDE >> self.mip()
+    }
+
+    /// Pack six separately padded faces along the horizontal dispatch dimension.
+    pub(super) fn groups(self) -> [u32; 2] {
+        let edge = self.side().div_ceil(8);
+        [6 * edge, edge]
+    }
+
+    /// Schedule the full source chain before any GGX convolution.
+    pub(super) fn sequence() -> impl Iterator<Item = Self> {
+        std::iter::once(Self::Capture)
+            .chain((1..FSkyLightCapture::LEVELS).map(Self::Downsample))
+            .chain((0..FSkyLightCapture::LEVELS).map(Self::Convolve))
+    }
+}
+
+impl FSkyLightCapture {
+    const SIDE: u32 = 128;
+    const LEVELS: u32 = Self::SIDE.ilog2() + 1;
+    const IRRADIANCE_TABLE: u32 = 2 * Self::LEVELS;
+    const SETUP_TABLE: u32 = Self::IRRADIANCE_TABLE + 1;
+    const FIXUP_TABLE: u32 = Self::SETUP_TABLE + 1;
+    const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
+    const BASE: u32 = 54;
+    const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
+    const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
+    const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
+
+    /// Keep the filtered texture separate so every source level stays readable during convolution.
+    fn new(rhi: &FD3D12DynamicRHI) -> Result<Self, String> {
+        let source = rhi
+            .create_sky_cube(Self::SIDE)
+            .map_err(|e| format!("Sky capture target: {e}"))?;
+        let convolved = rhi
+            .create_sky_cube(Self::SIDE)
+            .map_err(|e| format!("Sky specular target: {e}"))?;
+        let irradiance = rhi
+            .sky_view_pipeline
+            .as_ref()
+            .map(|_| FSkyIrradianceEnvironmentMap::new(&rhi.device))
+            .transpose()
+            .map_err(|e| format!("Create sky irradiance map: {e}"))?;
+        Ok(Self {
+            source,
+            convolved,
+            irradiance,
+        })
+    }
+
+    /// Locate the seven deferred inputs followed by the cube SRV and array UAV.
+    fn offset(table: u32) -> u64 {
+        debug_assert!(table <= Self::SAMPLE_TABLE);
+        u64::from(Self::BASE + table * Self::TABLE_SIZE)
+    }
+
+    /// Select the sky texture written by a capture pass.
+    fn output(&self, pass: ESkyLightPass) -> &ID3D12Resource {
+        match pass {
+            ESkyLightPass::Capture | ESkyLightPass::Downsample(_) => &self.source.resource,
+            ESkyLightPass::Convolve(_) => &self.convolved.resource,
+        }
+    }
+
+    /// Expose one source level for downsampling or the complete chain for explicit LOD sampling.
+    fn input(&self, pass: Option<ESkyLightPass>) -> (Option<&ID3D12Resource>, u32, u32) {
+        match pass {
+            Some(ESkyLightPass::Capture) => (None, 0, 1),
+            Some(ESkyLightPass::Downsample(level)) => (Some(&self.source.resource), level - 1, 1),
+            Some(ESkyLightPass::Convolve(_)) => (Some(&self.source.resource), 0, Self::LEVELS),
+            None => (Some(&self.convolved.resource), 0, Self::LEVELS),
+        }
+    }
+
+    /// Build a cube view whose relative mip zero can refer to any captured level.
+    fn srv(first: u32, count: u32) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+        D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R11G11B10_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURECUBE,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                TextureCube: D3D12_TEXCUBE_SRV {
+                    MostDetailedMip: first,
+                    MipLevels: count,
+                    ResourceMinLODClamp: 0.,
+                },
+            },
+        }
+    }
+
+    /// Address one destination mip across all six cube slices.
+    fn uav(mip: u32) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: DXGI_FORMAT_R11G11B10_FLOAT,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2DARRAY,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Texture2DArray: D3D12_TEX2D_ARRAY_UAV {
+                    MipSlice: mip,
+                    ArraySize: 6,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    /// Install typed null descriptors for unused inputs and outputs on binding tier one.
+    fn install(
+        &self,
+        device: &ID3D12Device,
+        pass: Option<ESkyLightPass>,
+        mut slot: D3D12_CPU_DESCRIPTOR_HANDLE,
+        stride: usize,
+    ) {
+        let (input, first, count) = self.input(pass);
+        let output = pass.map(|p| self.output(p));
+        let srv = Self::srv(first, count);
+        let uav = Self::uav(pass.map_or(0, ESkyLightPass::mip));
+        #[allow(unsafe_code)]
+        // SAFETY: Both slots are reserved in the scene heap and all referenced views outlive submission.
+        unsafe {
+            device.CreateShaderResourceView(input, Some(&srv), slot);
+            slot.ptr += stride;
+            device.CreateUnorderedAccessView(output, None, Some(&uav), slot);
+        }
+    }
+
+    /// Transition all slices of one level while leaving the previous mip readable.
+    fn transition(&self, list: &ID3D12GraphicsCommandList, pass: ESkyLightPass, write: bool) {
+        let states = [
+            D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        ];
+        for face in 0..6 {
+            FD3D12DynamicRHI::transition_subresource(
+                list,
+                self.output(pass),
+                face * Self::LEVELS + pass.mip(),
+                states[usize::from(!write)],
+                states[usize::from(write)],
+            );
+        }
+    }
+}
+
 impl FSceneTextures {
+    /// Recreate the deferred inputs in each table without copying from a shader-visible heap.
+    fn init_sky_tables(&self, device: &ID3D12Device) {
+        let stride = self.srv_stride as usize;
+        let capture = ESkyLightPass::sequence().map(|pass| (pass.table(), Some(pass)));
+        let resolve = [
+            (FSkyLightCapture::IRRADIANCE_TABLE, None),
+            (FSkyLightCapture::SETUP_TABLE, None),
+            (FSkyLightCapture::FIXUP_TABLE, None),
+            (FSkyLightCapture::SAMPLE_TABLE, None),
+        ];
+        for (table, pass) in capture.chain(resolve) {
+            #[allow(unsafe_code)]
+            // SAFETY: Each table owns disjoint descriptors in a freshly allocated scene heap.
+            let mut slot = unsafe { self.srv.GetCPUDescriptorHandleForHeapStart() };
+            slot.ptr += FSkyLightCapture::offset(table) as usize * stride;
+            for index in Self::SAMPLED {
+                let mut view = Self::depth_view();
+                view.Format = Self::FORMATS[index];
+                #[allow(unsafe_code)]
+                // SAFETY: Attachment formats and slots match the deferred GBuffer layout.
+                unsafe {
+                    device.CreateShaderResourceView(&self.images[index], Some(&view), slot);
+                }
+                slot.ptr += stride;
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: The depth SRV occupies the last read-only GBuffer slot.
+            unsafe {
+                device.CreateShaderResourceView(&self.depth, Some(&Self::depth_view()), slot);
+            }
+            slot.ptr += stride;
+            self.sky_capture.install(device, pass, slot, stride);
+            slot.ptr += stride * 2;
+            FSkyIrradianceEnvironmentMap::install(
+                device,
+                self.sky_capture.irradiance.as_ref(),
+                table,
+                slot,
+                stride,
+            );
+            slot.ptr += 2 * stride;
+            self.probe_atlas.install(
+                device,
+                slot,
+                stride,
+                table == FSkyLightCapture::FIXUP_TABLE,
+                table == FSkyLightCapture::SAMPLE_TABLE,
+            );
+            slot.ptr += stride * radiance_cache::FProbeAtlas::ARGUMENT_SLOT;
+            self.probe_atlas
+                .dispatch
+                .install(device, slot, table == FSkyLightCapture::SETUP_TABLE);
+        }
+    }
+
+    /// Switch the cube pair without consuming another root signature DWORD.
+    fn bind_sky_table(&self, list: &ID3D12GraphicsCommandList, table: u32) {
+        #[allow(unsafe_code)]
+        // SAFETY: The scene heap is bound and the selected range is immutable for this submission.
+        unsafe {
+            let mut handle = self.srv.GetGPUDescriptorHandleForHeapStart();
+            handle.ptr += FSkyLightCapture::offset(table) * self.srv_stride;
+            list.SetComputeRootDescriptorTable(7, handle);
+        }
+    }
+
+    /// Bind the next writable level with its non-overlapping input cube.
+    pub(super) fn begin_sky_pass(&self, list: &ID3D12GraphicsCommandList, pass: ESkyLightPass) {
+        self.sky_capture.transition(list, pass, true);
+        self.bind_sky_table(list, pass.table());
+    }
+
+    /// Publish the mip for later dispatches and optional readback.
+    pub(super) fn end_sky_pass(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pass: ESkyLightPass,
+    ) -> &ID3D12Resource {
+        self.sky_capture.transition(list, pass, false);
+        self.sky_capture.output(pass)
+    }
+
+    /// Derive the indirect dispatch sizes after the sparse priority queue closes.
+    pub(super) fn setup_probe_indirect_args(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        dimensions: [u32; 8],
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        self.bind_sky_table(list, FSkyLightCapture::SETUP_TABLE);
+        self.probe_atlas
+            .dispatch
+            .setup(list, dimensions, dump)
+            .map_err(|e| format!("Set up cache dispatches: {e}"))?;
+        self.sample_sky(list);
+        Ok(())
+    }
+
+    /// Run the requested kernel for the compact list of allocated probe traces.
+    pub(super) fn dispatch_cache(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pass: radiance_cache::EProbeDispatch,
+    ) {
+        self.probe_atlas.dispatch.execute(list, pass);
+    }
+
+    /// Switch from temporary cache lighting to the read-only hardware sampling layout.
+    pub(super) fn fixup_probe_borders(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        dimensions: [u32; 8],
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        self.bind_sky_table(list, FSkyLightCapture::FIXUP_TABLE);
+        self.probe_atlas
+            .fixup_borders(list, dimensions, dump)
+            .map_err(|e| format!("Generate final probe atlas: {e}"))?;
+        self.sample_sky(list);
+        Ok(())
+    }
+
+    /// Integrate the filtered sky only when the mounted projection permutation is available.
+    pub(super) fn project_sky_irradiance(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        dimensions: [u32; 8],
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        if let Some(map) = self.sky_capture.irradiance.as_ref() {
+            self.bind_sky_table(list, FSkyLightCapture::IRRADIANCE_TABLE);
+            map.project(list, dimensions, dump)
+                .map_err(|e| format!("Project convolved sky: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Expose the complete filtered pyramid to subsequent lighting passes.
+    pub(super) fn sample_sky(&self, list: &ID3D12GraphicsCommandList) {
+        self.bind_sky_table(list, FSkyLightCapture::SAMPLE_TABLE);
+    }
+
     const SKY_VIEW_EXTENT: [u32; 2] = [192, 104];
     pub(super) const DEFERRED: [usize; 6] = [0, 1, 2, 5, Self::CUSTOM_DATA, Self::PRIMITIVE_ID];
     const PRIMITIVE_ID: usize = 4;
@@ -138,7 +610,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            54,
+            FSkyLightCapture::HEAP_SIZE,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -209,6 +681,10 @@ impl FSceneTextures {
             .map_err(|e| format!("Allocate sky view LUT: {e}"))?;
         let result = Self {
             sky_view,
+            probe_atlas: radiance_cache::FProbeAtlas::new(rhi)
+                .map_err(|e| format!("Create radiance atlas: {e}"))?,
+            sky_capture: FSkyLightCapture::new(rhi)
+                .map_err(|e| format!("Create scene sky targets: {e}"))?,
             shadow: None,
             surface_cache: None,
             color,
@@ -229,6 +705,7 @@ impl FSceneTextures {
             .as_ref()
             .ok_or("Missing BRDF system texture")?;
         result.init_views(device, &table.resource, rhi.blue_noise.as_ref());
+        result.init_sky_tables(device);
         Ok(result)
     }
 
@@ -351,7 +828,7 @@ impl FSceneTextures {
     ) {
         self.surface_cache = atlas.map(|a| a.images.clone());
         #[allow(unsafe_code)]
-        // SAFETY: The 54-slot heap retains the complete atlas set, including null views for empty scenes.
+        // SAFETY: The deferred heap retains the complete atlas set, including null views for empty scenes.
         unsafe {
             let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
             slot.ptr += 19 * self.srv_stride as usize;
@@ -482,7 +959,7 @@ impl FSceneTextures {
             },
         };
         #[allow(unsafe_code)]
-        // SAFETY: The last descriptor names a retained pair of floats or a zero-reading null buffer.
+        // SAFETY: The history descriptor names a retained pair of floats or a zero-reading null buffer.
         unsafe {
             let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
             slot.ptr += 53 * self.srv_stride as usize;
@@ -803,10 +1280,9 @@ impl FSceneTextures {
         // SAFETY: Slots four through ten hold the retained MRT shader views for root table seven.
         unsafe {
             let mut handle = self.srv.GetGPUDescriptorHandleForHeapStart();
-            handle.ptr += 4 * self.srv_stride;
             list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
-            list.SetComputeRootDescriptorTable(7, handle);
-            handle.ptr += 7 * self.srv_stride;
+            self.bind_sky_table(list, FSkyLightCapture::SAMPLE_TABLE);
+            handle.ptr += 11 * self.srv_stride;
             list.SetComputeRootDescriptorTable(13, handle);
             list.SetComputeRoot32BitConstant(10, self.near_clip.to_bits(), 0);
         }
@@ -1206,26 +1682,6 @@ struct FCardRadiosityDispatch {
 impl FCardRadiosityDispatch {
     const ARGUMENT_WORDS: u32 = 15;
 
-    /// Create a dispatch-only signature so indirect execution preserves the deferred root bindings.
-    fn signature(device: &ID3D12Device) -> Result<ID3D12CommandSignature, String> {
-        let argument = D3D12_INDIRECT_ARGUMENT_DESC {
-            Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
-            ..Default::default()
-        };
-        let desc = D3D12_COMMAND_SIGNATURE_DESC {
-            ByteStride: std::mem::size_of::<D3D12_DISPATCH_ARGUMENTS>() as u32,
-            NumArgumentDescs: 1,
-            pArgumentDescs: &argument,
-            NodeMask: 0,
-        };
-        let mut result = None;
-        #[allow(unsafe_code)]
-        // SAFETY: The single descriptor lives through creation and contains no root argument.
-        unsafe { device.CreateCommandSignature(&desc, None, &mut result) }
-            .map_err(|e| format!("Create radiosity dispatch signature: {e}"))?;
-        result.ok_or_else(|| "D3D12 returned an empty dispatch signature".into())
-    }
-
     /// Allocate one entry per possible sub-tile and reserve a separate counter word.
     fn new(device: &ID3D12Device, layout: rhi::FRHIRadiosityLayout) -> Result<Self, String> {
         let capacity = layout.tile_capacity;
@@ -1243,7 +1699,7 @@ impl FCardRadiosityDispatch {
             tiles: allocate(1 + capacity).map_err(|e| format!("Allocate tile queue: {e}"))?,
             arguments: allocate(Self::ARGUMENT_WORDS)
                 .map_err(|e| format!("Allocate dispatch records: {e}"))?,
-            signature: Self::signature(device)
+            signature: FD3D12DynamicRHI::dispatch_signature(device)
                 .map_err(|e| format!("Initialize indirect dispatch: {e}"))?,
             layout,
         })

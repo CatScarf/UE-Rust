@@ -1,5 +1,5 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=19), UAV(u1,numDescriptors=2), SRV(t31,numDescriptors=3), UAV(u3,numDescriptors=3), SRV(t34,numDescriptors=6), UAV(u6,numDescriptors=9), SRV(t40,numDescriptors=1)), RootConstants(num32BitConstants=12,b6), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7), SRV(t41), UAV(u15,numDescriptors=2), SRV(t42), UAV(u17,numDescriptors=2), SRV(t43,numDescriptors=2), UAV(u19)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=19), UAV(u1,numDescriptors=2), SRV(t31,numDescriptors=3), UAV(u3,numDescriptors=3), SRV(t34,numDescriptors=6), UAV(u6,numDescriptors=9), SRV(t40,numDescriptors=1)), RootConstants(num32BitConstants=12,b6), StaticSampler(s2,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
 #if !UE_EXTERNAL_BRDF
 Texture2D<float2> PreIntegratedGF : register(t18);
 SamplerState PreIntegratedGFSampler : register(s0);
@@ -230,7 +230,20 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
 {
     specular=0;
     float3 diffuse=s.base*(1-s.metallic);
-    float3 lighting=sky?diffuse*SkyDiffuse(film-9,s.normal):0;
+    float3 lighting=0;
+    if(sky)
+    {
+#if UE_EXTERNAL_BRDF
+        if(ProbeSpacing>0)
+        {
+            uint sh=film-9;
+            float3 tint=float3(Scene[sh].w,Scene[sh+1].w,Scene[sh+2].w);
+            lighting=diffuse*GetSkySHDiffuse(s.normal)*tint;
+        }
+        else
+#endif
+        lighting=diffuse*SkyDiffuse(film-9,s.normal);
+    }
     if(ProbeSpacing>0)
     {
         uint2 primary=min(uint2((pixel-ViewMin)*PrimaryExtent/ViewExtent),PrimaryExtent-1);

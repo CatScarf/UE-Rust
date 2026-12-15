@@ -7,6 +7,9 @@ groupshared float3 IncomingDirection[256];
 // Fold the equal-area projection across the equator without introducing an azimuth seam.
 float3 ProbeToWorld(float2 uv)
 {
+#if UE_EXTERNAL_BRDF
+    return EquiAreaSphericalMapping(uv);
+#else
     float2 q=uv*2-1;
     float side=1-dot(abs(q),1.0.xx);
     float radius=1-abs(side);
@@ -14,11 +17,15 @@ float3 ProbeToWorld(float2 uv)
     float angle=0.7853981634*(radius+abs(q.y)-abs(q.x))/max(1e-6,radius);
     float2 circle=float2(cos(angle),sin(angle));
     return float3(sign(q)*abs(circle)*sqrt(saturate(1-z*z)),z);
+#endif
 }
 
 // Invert the equal-area map on a normalized world direction.
 float2 WorldToProbe(float3 direction)
 {
+#if UE_EXTERNAL_BRDF
+    return InverseEquiAreaSphericalMapping(direction,false);
+#else
     float3 v=abs(direction);
     float radius=sqrt(saturate(1-v.z));
     float turn=atan2(v.y,max(v.x,1e-10))*0.63661977237;
@@ -26,6 +33,7 @@ float2 WorldToProbe(float3 direction)
     if(direction.z<0)q=1-q.yx;
     float2 quadrant=float2(direction.x<0?-1:1,direction.y<0?-1:1);
     return 0.5+0.5*quadrant*q;
+#endif
 }
 
 // Keep the coefficient records contiguous and independent of tracing resolution.

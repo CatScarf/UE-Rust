@@ -8,6 +8,7 @@ pub(super) struct FDump(Option<FFrame>);
 
 enum FCopySource {
     Texture(DXGI_FORMAT),
+    SkyCube { mip: u32, levels: u32 },
     Buffer(u64),
 }
 
@@ -169,6 +170,7 @@ impl FDump {
             DXGI_FORMAT_R11G11B10_FLOAT => ("PF_FloatR11G11B10", 4),
             DXGI_FORMAT_R8_UNORM => ("PF_G8", 1),
             DXGI_FORMAT_R16_UNORM => ("PF_G16", 2),
+            DXGI_FORMAT_R16_UINT => ("PF_R16_UINT", 2),
             DXGI_FORMAT_R8G8_UNORM => ("PF_R8G8", 2),
             DXGI_FORMAT_R16G16_UNORM => ("PF_G16R16", 4),
             DXGI_FORMAT_R10G10B10A2_UNORM => ("PF_A2B10G10R10", 4),
@@ -388,42 +390,47 @@ impl FDump {
             .map_err(|e| format!("Read {name} placement: {e}"))
     }
 
-    /// Store the six sky faces in D3D slice order as one vertical half-float strip.
+    /// Store one native packed sky mip as a vertical strip of the six hardware cube faces.
     pub(super) fn sky_faces(
         &mut self,
         name: &str,
         source: &ID3D12Resource,
-        start: u32,
-        side: u32,
+        mip: u32,
     ) -> Result<(), String> {
         let Some(frame) = &mut self.0 else {
             return Ok(());
         };
-        let offset = u64::from(start) * 8;
-        let bytes = (side as usize)
-            .checked_pow(2)
-            .and_then(|n| n.checked_mul(48))
-            .ok_or("Sky face readback overflow")?;
         #[allow(unsafe_code)]
-        // SAFETY: The persistent probe allocation is retained until the frame fence signals.
+        // SAFETY: The scene retains both cube textures through readback completion.
         let desc = unsafe { source.GetDesc() };
-        if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
-            || offset
-                .checked_add(bytes as u64)
-                .is_none_or(|end| end > desc.Width)
+        let levels = u32::from(desc.MipLevels);
+        if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            || desc.Format != DXGI_FORMAT_R11G11B10_FLOAT
+            || desc.DepthOrArraySize != 6
+            || desc.Width != u64::from(desc.Height)
+            || desc.SampleDesc.Count != 1
+            || mip >= levels
         {
-            return Err(format!("Sky mip {name} exceeds probe allocation"));
+            return Err(format!("Invalid sky capture {name} mip {mip} of {levels}"));
         }
+        let side = (desc.Height >> mip).max(1);
+        let row = side as usize * 4;
+        let alignment = if side == 1 {
+            D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT
+        } else {
+            D3D12_TEXTURE_DATA_PITCH_ALIGNMENT
+        };
+        let pitch = row.next_multiple_of(alignment as usize);
         frame
             .copy(
                 source,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                FResource::new(name, "PF_FloatRGBA", [side, side * 6]),
-                bytes,
-                bytes,
-                FCopySource::Buffer(offset),
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                FResource::new(name, "PF_FloatR11G11B10", [side, side * 6]),
+                row,
+                pitch,
+                FCopySource::SkyCube { mip, levels },
             )
-            .map_err(|e| format!("Copy {name} faces: {e}"))
+            .map_err(|e| format!("Read sky texture {name} level {mip}: {e}"))
     }
 
     /// Capture a structured buffer at its producer boundary before aliasing or reuse.
@@ -617,7 +624,7 @@ impl FFrame {
         pitch: usize,
         source: FCopySource,
     ) -> Result<(), String> {
-        let height = if matches!(source, FCopySource::Texture(_)) {
+        let height = if !matches!(source, FCopySource::Buffer(_)) {
             info.extent[1] as usize
         } else {
             1
@@ -634,11 +641,23 @@ impl FFrame {
         info.pass = self.passes.len();
         let pass = self.passes.last_mut().ok_or("Missing dump pass")?;
         pass.outputs.push(info.name.clone());
-        let transition = state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0;
+        let transition = !matches!(source, FCopySource::SkyCube { .. })
+            && state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0;
         if transition {
             FD3D12DynamicRHI::transition(&self.list, src, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
         }
         match source {
+            FCopySource::SkyCube { mip, levels } => {
+                FD3D12DynamicRHI::copy_cube_mip(
+                    &self.list,
+                    src,
+                    &resource,
+                    info.extent[0],
+                    pitch as u32,
+                    mip,
+                    levels,
+                );
+            }
             FCopySource::Texture(format) => {
                 FD3D12DynamicRHI::copy_format(
                     &self.list,

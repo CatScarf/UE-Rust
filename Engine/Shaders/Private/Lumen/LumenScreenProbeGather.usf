@@ -489,7 +489,11 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 }
                 if(distance>=1e9)
                 {
+#ifdef DEFERRED_SCREEN_PROBES
+                    float3 sky=weight*CacheSkyRadiance(ray,ProbeTraceResolution(descriptor));
+#else
                     float3 sky=weight*ProbeSky(header,ray);
+#endif
                     color+=sky;
                     break;
                 }

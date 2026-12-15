@@ -14,9 +14,9 @@ static const uint CacheHistogram=CacheFree+CacheSlots;
 static const uint CacheSelection=CacheHistogram+CacheBuckets;
 static const uint CacheAtlas=CacheSelection+2;
 static const uint CacheFiltered=CacheAtlas+CacheSlots*CacheSide*CacheSide;
-static const uint SkyCaptureBase=CacheFiltered+CacheSlots*CacheSide*CacheSide;
-static const uint SkyCaptureEnd=SkyCaptureBase+8*128*128-2;
-static const uint PlacementBase=SkyCaptureEnd+8*(64*64-4);
+static const uint ProbeTraceAllocator=CacheFiltered+CacheSlots*CacheSide*CacheSide;
+static const uint ProbeTraceData=ProbeTraceAllocator+1;
+static const uint PlacementBase=ProbeTraceData+CacheSlots;
 
 struct FCacheCoverage
 {
@@ -74,11 +74,31 @@ float3 CacheCenter(uint id)
     return (float3(cell)-CacheGrid/2+floor(Scene[0].xyz/spacing))*spacing;
 }
 
-// Fetch radiance independently of the point-sampled visibility metadata.
-float3 ReadCacheRadiance(uint index)
+Texture2D<float3> RadianceCacheFinalRadianceAtlas : register(t43);
+Texture2D<uint> RadianceCacheDepthAtlas : register(t44);
+SamplerState RadianceCacheSampler : register(s2);
+
+static const uint ProbeColumns=128;
+static const uint ProbeBorder=1;
+static const uint FinalProbeSide=CacheSide+2*ProbeBorder;
+static const uint2 ProbeAtlasSize=uint2(ProbeColumns,CacheSlots/ProbeColumns);
+
+// Resolve a sparse allocation into its physical probe tile.
+uint2 CacheAtlasTile(uint slot)
 {
-    uint2 words=ReflectionSceneColor[index];
-    return f16tof32(uint3(words.x&65535,words.x>>16,words.y&65535));
+    return uint2(slot%ProbeColumns,slot/ProbeColumns);
+}
+
+// Apply the border scale and bias before composing with the tile's normalized base.
+float2 FinalCacheProbeUV(float3 projected)
+{
+#if UE_EXTERNAL_BRDF
+    float2 uv=InverseEquiAreaSphericalMapping(projected);
+#else
+    float2 uv=WorldToProbe(normalize(projected));
+#endif
+    float2 scaleBias=float2(CacheSide,ProbeBorder)/float(FinalProbeSide);
+    return uv*scaleBias.x+scaleBias.y;
 }
 
 // Decode the depth plane without interpreting the surface bits as distance.
@@ -103,14 +123,15 @@ float4 LookupCacheCorner(uint slot,float3 delta,float3 direction,float radius)
     float root=sqrt(max(0,projection*projection+radius*radius-dot(delta,delta)));
     float distance=root-projection;
     float3 projected=delta+direction*distance;
-    float correction=distance*distance/max(1e-6,radius*root);
-    float3 axis=normalize(projected);
-    FProbeRadianceTap tap=DirectionalFootprint(axis,CacheSide);
-    uint4 address=CacheFiltered+slot*CacheSide*CacheSide+tap.offsets;
-    float3 row0=lerp(ReadCacheRadiance(address.x),ReadCacheRadiance(address.y),tap.fraction.x);
-    float3 row1=lerp(ReadCacheRadiance(address.z),ReadCacheRadiance(address.w),tap.fraction.x);
-    float3 radiance=lerp(row0,row1,tap.fraction.y)*correction;
-    uint depth=ReflectionSceneColor[CacheDepthAddress(slot,axis)].y>>16;
+    float correction=distance*distance/(radius*dot(projected,direction));
+    float2 finalUV=FinalCacheProbeUV(projected);
+    float2 invExtent=rcp(float2(ProbeAtlasSize));
+    float2 baseUV=float2(CacheAtlasTile(slot))*invExtent;
+    float2 uv=finalUV*invExtent+baseUV;
+    float3 radiance=RadianceCacheFinalRadianceAtlas.SampleLevel(RadianceCacheSampler,uv,0)*16.*correction;
+    float2 texel=finalUV*FinalProbeSide-ProbeBorder;
+    uint2 depthCoord=uint2(baseUV*(ProbeAtlasSize*CacheSide)+texel);
+    uint depth=RadianceCacheDepthAtlas.Load(int3(depthCoord,0));
     return float4(radiance,DecodeCacheDepth(depth));
 }
 

@@ -192,6 +192,7 @@ struct FSceneShaderLibrary {
     lighting: Vec<u8>,
     surface_sampling: Vec<u8>,
     sky_atmosphere: Vec<u8>,
+    reflection_environment: Vec<u8>,
     radiosity: Vec<u8>,
 }
 
@@ -232,6 +233,7 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             &[
                 ("HemiOctahedronToUnitVector", &["float2"][..]),
                 ("UnitVectorToOctahedron", &["float3"][..]),
+                ("OctahedralMapWrapBorder", &["uint2", "uint", "uint"][..]),
                 ("OctahedronToUnitVector", &["float2"][..]),
             ][..],
         ),
@@ -262,6 +264,9 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             &[
                 ("GetTangentBasisFrisvad", &["float3"][..]),
                 ("UniformSampleHemisphere", &["float2"][..]),
+                ("EquiAreaSphericalMapping", &["float2"][..]),
+                ("InverseEquiAreaSphericalMapping", &["float3", "bool"][..]),
+                ("UniformSampleSphere", &["float2"][..]),
                 ("CosineSampleHemisphere", &["float2"][..]),
                 ("GetTangentBasis", &["float3"][..]),
                 ("ImportanceSampleGGX", &["float2", "float"][..]),
@@ -388,6 +393,12 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         ("CalcDiffuseTransferSH", &["half3", "half"]),
         ("DotSH3", &["FThreeBandSHVector", "FThreeBandSHVector"]),
         ("DotSH3", &["FThreeBandSHVectorRGB", "FThreeBandSHVector"]),
+        ("MulSH3", &["FThreeBandSHVector", "half"]),
+        ("AddSH3", &["FThreeBandSHVector", "FThreeBandSHVector"]),
+        (
+            "AddSH3",
+            &["FThreeBandSHVectorRGB", "FThreeBandSHVectorRGB"],
+        ),
         ("SHBasisFunction3", &["half3"]),
         ("CalcDiffuseTransferSH3", &["half3", "half"]),
         (
@@ -438,7 +449,17 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Load atmosphere integration: {e}"))?,
     )
     .map_err(|e| format!("Link atmosphere capture: {e}"))?;
+    let reflection_environment = shader_compiler_common::minifier::reflection_environment(
+        &read("/Engine/Private/ReflectionEnvironmentShaders.usf")
+            .map_err(|e| format!("Read sky convolution: {e}"))?,
+        &read("/Engine/Private/ReflectionEnvironmentShared.ush")
+            .map_err(|e| format!("Read capture parameters: {e}"))?,
+        &read("/Engine/Private/Lumen/LumenTracingCommon.ush")
+            .map_err(|e| format!("Read Lumen sky lookup: {e}"))?,
+    )
+    .map_err(|e| format!("Link reflection environment: {e}"))?;
     Ok(FSceneShaderLibrary {
+        reflection_environment,
         radiosity,
         sky_atmosphere,
         lighting: bytes,
@@ -593,6 +614,7 @@ fn compile_stage(
         key.append(&bytes.lighting);
         key.append(&bytes.surface_sampling);
         key.append(&bytes.sky_atmosphere);
+        key.append(&bytes.reflection_environment);
         key.append(&bytes.radiosity);
     }
     for arg in &args {
@@ -679,6 +701,10 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/SkyAtmosphere.ush".into(),
             library.sky_atmosphere.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/ReflectionEnvironment.ush".into(),
+            library.reflection_environment.clone(),
         ));
     }
     input.push_str(&format!("#include \"{}\"\n", shader.source));

@@ -80,6 +80,147 @@ fn positions(frame: &Frame, name: &str) -> Outcome<Vec<Probe>> {
     Ok(probes)
 }
 
+/// Validate the GPU work count against the independently exported allocation records.
+fn validate_dispatches(frame: &Frame, updates: usize) -> Outcome<()> {
+    let Some((desc, file, _)) = frame.locate("Lumen.RadianceCache.ProbeIndirectArgs") else {
+        return Ok(());
+    };
+    if desc["Format"] != "PF_R32_UINT" {
+        return Err("Probe dispatch arguments must be unsigned words".into());
+    }
+    let words =
+        counters(frame, &file).map_err(|e| format!("Read indirect dispatch dimensions: {e}"))?;
+    let (records, tail) = words.as_chunks::<3>();
+    if records.len() != 3 || !tail.is_empty() {
+        return Err(format!(
+            "Expected three dispatch records, found {} words",
+            words.len()
+        ));
+    }
+    let count = u32::try_from(updates).map_err(|e| format!("Convert probe allocation: {e}"))?;
+    let stages = [
+        ("TraceProbes", 32u32),
+        ("FilterProbes", 32),
+        ("FixupBordersAndGenerateMips", 34),
+    ];
+    for ((stage, extent), actual) in stages.into_iter().zip(records) {
+        let edge = extent.div_ceil(8);
+        let expected = [edge, edge, count];
+        if *actual != expected {
+            return Err(format!(
+                "{stage} dispatched {actual:?}, expected {expected:?} for {count} probe updates"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Describe one padded octahedral probe in the physical radiance target.
+struct ProbeTile<'a> {
+    atlas: &'a Surface,
+    origin: [usize; 2],
+}
+
+impl<'a> ProbeTile<'a> {
+    const INTERIOR: usize = 32;
+    const EXTENT: usize = Self::INTERIOR + 2;
+
+    /// Validate the row pitch and slot before looking up any seam texels.
+    fn from_slot(atlas: &'a Surface, slot: usize) -> Outcome<Self> {
+        let side = Self::EXTENT;
+        if !atlas.width.is_multiple_of(side)
+            || !atlas.height.is_multiple_of(side)
+            || atlas.width == 0
+        {
+            return Err(format!(
+                "Invalid bordered atlas {}x{}",
+                atlas.width, atlas.height
+            ));
+        }
+        let columns = atlas.width / side;
+        let row = slot / columns;
+        if row >= atlas.height / side {
+            return Err(format!("Missing probe tile {slot}"));
+        }
+        Ok(Self {
+            atlas,
+            origin: [slot % columns * side, row * side],
+        })
+    }
+
+    /// Locate one encoded RGB texel without applying exposure or display conversion.
+    fn texel(&self, [x, y]: [usize; 2]) -> Outcome<&[u8]> {
+        let field = self.atlas;
+        let address = ((self.origin[1] + y) * field.width + self.origin[0] + x) * field.stride;
+        field
+            .bytes
+            .get(address..address + field.stride)
+            .ok_or_else(|| format!("Short atlas row at {x},{y}"))
+    }
+
+    /// Check an edge sample against its opposite direction in the folded interior.
+    fn compare(&self, edge: [usize; 2], inner: [usize; 2]) -> Outcome<()> {
+        let expected = self
+            .texel(inner)
+            .map_err(|e| format!("Read interior {inner:?}: {e}"))?;
+        let actual = self
+            .texel(edge)
+            .map_err(|e| format!("Read border {edge:?}: {e}"))?;
+        if expected != actual {
+            return Err(format!(
+                "Border {edge:?} has {actual:02x?}, interior {inner:?} has {expected:02x?}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verify all four edges independently and the two-axis reflection at each corner.
+    fn validate(&self) -> Outcome<()> {
+        let n = Self::INTERIOR;
+        let last = Self::EXTENT - 1;
+        for i in 1..=n {
+            let reflected = last - i;
+            for (edge, inner) in [
+                ([0, i], [1, reflected]),
+                ([last, i], [n, reflected]),
+                ([i, 0], [reflected, 1]),
+                ([i, last], [reflected, n]),
+            ] {
+                self.compare(edge, inner)
+                    .map_err(|e| format!("Octahedral edge: {e}"))?;
+            }
+        }
+        for (edge, inner) in [
+            ([0, 0], [n, n]),
+            ([last, 0], [1, n]),
+            ([0, last], [n, 1]),
+            ([last, last], [1, 1]),
+        ] {
+            self.compare(edge, inner)
+                .map_err(|e| format!("Octahedral corner: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Check only populated tiles before discarding the border for world-space comparison.
+fn validate_borders(atlas: &Surface, probes: &[Probe]) -> Outcome<()> {
+    if atlas.width == ProbeTile::INTERIOR {
+        return Ok(());
+    }
+    for probe in probes {
+        let tile = ProbeTile::from_slot(atlas, probe.slot)
+            .map_err(|e| format!("Resolve slot {}: {e}", probe.slot))?;
+        tile.validate().map_err(|e| {
+            format!(
+                "Invalid sky direction wrap at slot {} level {}: {e}",
+                probe.slot, probe.level
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Extract the unpadded 32-square directions for each common world cell.
 fn gather(
     field: &mut Surface,
@@ -265,6 +406,8 @@ pub(super) fn report(frame: &Frame, label: &str) -> Outcome<()> {
             desc["ExtentX"].as_u64().ok_or("Missing trace width")? as usize,
         )
     };
+    validate_dispatches(frame, updates)
+        .map_err(|e| format!("Validate {label} trace dispatches: {e}"))?;
     let tiers = histogram
         .get(..bucket as usize)
         .ok_or("Selected priority outside histogram")?;
@@ -308,6 +451,10 @@ pub(super) fn align(
     } else {
         &residents
     };
+    if name == "RadianceCache" {
+        validate_borders(a, &source).map_err(|e| format!("Check reference radiance seams: {e}"))?;
+        validate_borders(b, target).map_err(|e| format!("Check candidate radiance seams: {e}"))?;
+    }
     let active: std::collections::BTreeSet<_> = updated.iter().map(|p| p.slot).collect();
     let mut pairs = Vec::new();
     let mut refreshed = 0;

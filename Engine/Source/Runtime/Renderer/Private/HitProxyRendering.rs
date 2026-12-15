@@ -68,23 +68,27 @@ impl FHitProxyMesh {
         view: &FSceneView,
         [left, top, right, bottom]: [i32; 4],
     ) -> [[f32; 4]; 4] {
-        let sx = 2. / (right - left) as f32;
-        let sy = 2. / (bottom - top) as f32;
-        let dx = (view.center[0] - left as f32) * sx - 1.;
-        let dy = 1. - (view.center[1] - top as f32) * sy;
+        let sx = 2. / f64::from(right - left);
+        let sy = 2. / f64::from(bottom - top);
+        let dx = f64::from(view.center[0] - left as f32) * sx - 1.;
+        let dy = 1. - f64::from(view.center[1] - top as f32) * sy;
+        let [right, up, forward] = view.view_axes();
+        let [x, y] = view.projection_scale();
+        let x = x * f64::from(view.rect.width()) * sx * 0.5;
+        let y = y * f64::from(view.rect.height()) * sy * 0.5;
         let mut m = [[0.; 4]; 4];
         for (i, row) in m.iter_mut().enumerate().take(3) {
-            let z = view.forward[i];
-            row[0] = view.right[i] * view.focal * sx + dx * z;
-            row[1] = view.up[i] * view.focal_y() * sy + dy * z;
-            row[3] = z;
+            if view.parallel {
+                row[0] = (right[i] * f64::from(view.focal) * sx) as f32;
+                row[1] = (up[i] * f64::from(view.focal_y()) * sy) as f32;
+            } else {
+                row[0] = (right[i] * x + dx * forward[i]) as f32;
+                row[1] = (up[i] * y + dy * forward[i]) as f32;
+                row[3] = forward[i] as f32;
+            }
         }
         if view.parallel {
-            for (i, row) in m.iter_mut().enumerate().take(3) {
-                row[0] = view.right[i] * view.focal * sx;
-                row[1] = view.up[i] * view.focal_y() * sy;
-            }
-            m[3] = [dx, dy, 0.5, 1.];
+            m[3] = [dx as f32, dy as f32, 0.5, 1.];
         } else {
             m[3][2] = view.near_clip_plane;
         }

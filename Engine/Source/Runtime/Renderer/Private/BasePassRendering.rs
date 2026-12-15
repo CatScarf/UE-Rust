@@ -562,6 +562,7 @@ pub(super) fn opaque(
                     );
                 }
                 sections.push(rhi::FRHIGBufferSection {
+                    nanite: deferred && translucent_distance.is_none() && batch.uses_nanite(),
                     shadow_depth,
                     selection_depth,
                     translucent_distance,
@@ -694,6 +695,7 @@ pub(super) fn opaque(
                 );
             }
             sections.push(rhi::FRHIGBufferSection {
+                nanite: deferred && translucent_distance.is_none() && batch.uses_nanite(),
                 shadow_depth,
                 selection_depth,
                 translucent_distance,
@@ -790,15 +792,17 @@ pub(super) fn opaque(
     {
         return Err("Invalid perspective focal length".into());
     }
-    let cx = view.center[0] - r.min.x as f32;
-    let cy = view.center[1] - r.min.y as f32;
+    let cx = f64::from(view.center[0] - r.min.x as f32);
+    let cy = f64::from(view.center[1] - r.min.y as f32);
+    let [right, up, forward] = view.view_axes();
+    let [x, y] = view.projection_scale();
     let mut inverse = [[0.; 4]; 4];
     for axis in 0..3 {
-        let dx = view.right[axis] / view.focal;
-        let dy = -view.up[axis] / view.focal_y();
-        inverse[0][axis] = dx;
-        inverse[1][axis] = dy;
-        inverse[3][axis] = view.forward[axis] - cx * dx - cy * dy;
+        let dx = right[axis] * 2. / (x * f64::from(view.rect.width()));
+        let dy = -up[axis] * 2. / (y * f64::from(view.rect.height()));
+        inverse[0][axis] = dx as f32;
+        inverse[1][axis] = dy as f32;
+        inverse[3][axis] = (forward[axis] - cx * dx - cy * dy) as f32;
     }
     inverse[2][3] = transform[3][2].recip();
     timings.shadow_faces += shadows.projections.len();

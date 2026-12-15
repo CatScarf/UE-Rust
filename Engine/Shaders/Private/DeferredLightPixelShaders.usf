@@ -39,7 +39,8 @@ cbuffer DepthConversion:register(b4){float NearClip;};
 float SceneViewDepth(int3 at)
 {
     float deviceZ=SceneDepthTexture.Load(at);
-    return deviceZ>0?NearClip/deviceZ:0;
+    // ViewUniformShaderParametersSetup keeps infinite reversed-Z finite at the far limit.
+    return deviceZ>0?rcp(deviceZ*rcp(NearClip)+1e-13):0;
 }
 cbuffer ReflectionSettings:register(b3)
 {

@@ -23,7 +23,9 @@ pub struct FSceneView {
     pub rect: FIntRect,
     pub center: [f32; 2],
     pub focal: f32,
-    raster_aspect: f32,
+    raster_aspect: f64,
+    perspective_axes: Option<[[f64; 3]; 3]>,
+    horizontal_scale: Option<(f32, f64)>,
     pub near_clip_plane: f32,
     pub parallel: bool,
     pub origin: [f32; 3],
@@ -96,14 +98,45 @@ impl FSceneView {
                 rect.height(),
             ),
         ];
-        self.focal = self.focal / old.width().max(1) as f32 * rect.width().max(1) as f32;
+        let scale = self.projection_scale()[0];
+        self.focal = (scale * f64::from(rect.width().max(1)) * 0.5) as f32;
+        self.horizontal_scale = Some((self.focal, scale));
         self.raster_aspect = 1.;
         self.rect = rect;
     }
 
-    /// Preserve the display projection when independent extent rounding changes pixel aspect.
+    /// Retain the perspective matrix coefficient before converting it into pixel units.
+    pub fn set_horizontal_fov(&mut self, degrees: f32, zoom: f32) {
+        let half_angle = degrees.max(0.001) * std::f32::consts::PI / 360.;
+        let scale = f64::from(zoom) / f64::from(half_angle).tan();
+        self.focal = self.rect.width().max(1) as f32 * 0.5 * zoom / half_angle.tan();
+        self.horizontal_scale = Some((self.focal, scale));
+    }
+
+    /// Compute the clip transform from the display aspect before rounding the primary extent.
+    pub fn projection_scale(&self) -> [f64; 2] {
+        let width = f64::from(self.rect.width().max(1));
+        let height = f64::from(self.rect.height().max(1));
+        let x = self
+            .horizontal_scale
+            .filter(|&(focal, _)| focal == self.focal)
+            .map(|(_, scale)| scale)
+            .unwrap_or_else(|| f64::from(self.focal) * 2. / width);
+        let aspect = (width / height * self.raster_aspect) as f32;
+        [x, x * f64::from(aspect)]
+    }
+
+    /// Resolve the effective y focal length independently of horizontal raster rounding.
     pub fn focal_y(&self) -> f32 {
-        self.focal * self.raster_aspect
+        (self.projection_scale()[1] * f64::from(self.rect.height().max(1)) * 0.5) as f32
+    }
+
+    /// Preserve rotation precision through matrix multiplication while allowing explicit axis overrides.
+    pub fn view_axes(&self) -> [[f64; 3]; 3] {
+        let axes = [self.right, self.up, self.forward];
+        self.perspective_axes
+            .filter(|basis| basis.map(|v| v.map(|n| n as f32)) == axes)
+            .unwrap_or_else(|| axes.map(|v| v.map(f64::from)))
     }
 
     /// Resize the projection around its local origin while retaining the display camera.
@@ -115,15 +148,17 @@ impl FSceneView {
         }
         let mut raster = self.clone();
         let min = self.rect.min;
-        let sx = w as f32 / width as f32;
-        let sy = h as f32 / height as f32;
+        let sx = f64::from(w) / f64::from(width);
+        let sy = f64::from(h) / f64::from(height);
         raster.rect.max.x = min.x + w as i32;
         raster.rect.max.y = min.y + h as i32;
         raster.center = [
-            min.x as f32 + (self.center[0] - min.x as f32) * sx,
-            min.y as f32 + (self.center[1] - min.y as f32) * sy,
+            (f64::from(min.x) + f64::from(self.center[0] - min.x as f32) * sx) as f32,
+            (f64::from(min.y) + f64::from(self.center[1] - min.y as f32) * sy) as f32,
         ];
-        raster.focal *= sx;
+        let [x, _] = self.projection_scale();
+        raster.focal = (x * f64::from(w) * 0.5) as f32;
+        raster.horizontal_scale = Some((raster.focal, x));
         raster.raster_aspect *= sy / sx;
         raster.resolution_fraction = None;
         raster.screen_percentage = 100;
@@ -244,6 +279,8 @@ impl FSceneView {
             center,
             parallel: false,
             raster_aspect: 1.,
+            perspective_axes: None,
+            horizontal_scale: None,
             focal: rect.width().max(1) as f32 * 0.82 * zoom,
             origin: forward.map(|x| -1200. * x),
             right: [c, -s, 0.],
@@ -265,15 +302,21 @@ impl FSceneView {
 
     /// Set a saved Unreal perspective transform with horizontal field of view and camera roll.
     pub fn perspective(&mut self, pose: crate::FLevelViewportInfo, zoom: f32) {
-        let [pitch, yaw, roll] = pose.cam_rotation.map(f32::to_radians);
+        let [pitch, yaw, roll] = pose.cam_rotation.map(|v| f64::from(v).to_radians());
         let (s, c) = yaw.sin_cos();
         let (p, q) = pitch.sin_cos();
         let (r, t) = roll.sin_cos();
         let right = [-s, c, 0.];
         let up = [-p * c, -p * s, q];
-        self.forward = [q * c, q * s, p];
-        self.right = std::array::from_fn(|i| right[i] * t - up[i] * r);
-        self.up = std::array::from_fn(|i| right[i] * r + up[i] * t);
+        let basis = [
+            std::array::from_fn(|i| right[i] * t - up[i] * r),
+            std::array::from_fn(|i| right[i] * r + up[i] * t),
+            [q * c, q * s, p],
+        ];
+        self.parallel = false;
+        self.horizontal_scale = None;
+        self.perspective_axes = Some(basis);
+        [self.right, self.up, self.forward] = basis.map(|axis| axis.map(|v| v as f32));
         self.origin = pose.cam_position;
         self.focal = self.rect.width().max(1) as f32 * 0.5 * zoom;
         self.center = [
@@ -316,6 +359,8 @@ impl FSceneView {
         let w = self.rect.width().max(1) as f32;
         let h = self.rect.height().max(1) as f32;
         self.parallel = true;
+        self.perspective_axes = None;
+        self.horizontal_scale = None;
         self.right = right;
         self.up = up;
         self.forward = forward;

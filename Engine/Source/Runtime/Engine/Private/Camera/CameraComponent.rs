@@ -288,7 +288,7 @@ impl UCameraProxyMeshComponent {
         let bytes =
             std::fs::read(&path).map_err(|e| format!("Camera mesh {}: {e}", path.display()))?;
         let package = FPackage::read(&bytes).map_err(|e| format!("Camera header: {e}"))?;
-        let (model, slots) = crate::mesh::load_render_model(&bytes, &package)
+        let (model, slots, nanite) = crate::mesh::load_render_model(&bytes, &package)
             .map_err(|e| format!("Camera source: {e}"))?;
         let mut materials = std::collections::BTreeMap::new();
         let mut proxies = Vec::with_capacity(level.camera_attachments.len());
@@ -301,6 +301,9 @@ impl UCameraProxyMeshComponent {
                 transform,
             )
             .map_err(|e| format!("Camera mesh {owner}: {e}"))?;
+            if nanite {
+                mesh.nanite_ranges.push(0..model.triangles.len());
+            }
             mesh.bind_sections(&slots, &[], None, |name| {
                 materials
                     .entry(name.to_owned())

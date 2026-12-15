@@ -106,6 +106,7 @@ impl FMeshParticleCollector<'_> {
         self.timings.particle_triangles += count as usize / 3;
         self.timings.translucent_triangles += count as usize / 3;
         self.sections.push(rhi::FRHIGBufferSection {
+            nanite: false,
             shadow_depth: None,
             selection_depth: None,
             translucent_distance: Some(distance),

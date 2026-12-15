@@ -835,7 +835,11 @@ impl FCapture {
                     .iter()
                     .flat_map(|entry| entry[..4].iter().copied())
                     .collect();
-                return write(&r.name, &marked);
+                let mut volume = plane(&r.name, "PF_R32_UINT", [192, 48]);
+                volume.depth = 48;
+                return self
+                    .record(&volume, &marked)
+                    .map_err(|e| format!("Write {} volume: {e}", r.name));
             }
             "PriorityHistogram" => {
                 let values: Vec<u8> = data[HISTOGRAM..SELECTION]

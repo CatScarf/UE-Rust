@@ -343,5 +343,12 @@ pub fn primary_camera() -> Result<(), String> {
     assert_eq!(raster.center, [242.5, 124.5]);
     assert!((raster.focal - 225.5).abs() < 0.0001);
     assert!((raster.focal_y() - 225.375).abs() < 0.0001);
+    view.set_horizontal_fov(90., 1.);
+    let primary = view
+        .primary_projection()
+        .ok_or("Missing perspective camera")?;
+    assert_eq!(view.projection_scale(), primary.projection_scale());
+    assert_eq!(primary.center, [242.5, 124.5]);
+    assert_eq!(view.rect.width(), 601);
     Ok(())
 }

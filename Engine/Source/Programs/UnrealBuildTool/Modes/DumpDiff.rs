@@ -12,6 +12,8 @@ mod cache;
 mod histogram;
 #[path = "DumpHZB.rs"]
 mod hzb;
+#[path = "DumpRadianceCacheMark.rs"]
+mod marks;
 #[path = "DumpParameters.rs"]
 mod parameters;
 #[path = "DumpProbe.rs"]
@@ -496,7 +498,9 @@ impl Frame {
                 .map_err(|e| format!("Read {name}: {e}"));
         }
         let Some((desc, file, pass)) = self.locate(name) else {
-            return if name == "PreviousSceneColor" {
+            return if name == "MarkedRadianceProbes" {
+                marks::replay(self).map_err(|e| format!("Reconstruct cache requests: {e}"))
+            } else if name == "PreviousSceneColor" {
                 self.previous_scene()
                     .map_err(|e| format!("Locate external scene history: {e}"))
             } else if name == "DirectLighting" {
@@ -601,6 +605,23 @@ impl Frame {
         }
         let slices = desc["Depth"].as_u64().unwrap_or(1).max(1) as usize;
         let mut height = rows.checked_mul(slices).ok_or("Volume extent overflow")?;
+        if name == "MarkedRadianceProbes" && format == "PF_R32_UINT" {
+            if !bytes.len().is_multiple_of(4) {
+                return Err(format!("Truncated cache mark buffer {}", path.display()));
+            }
+            bytes = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|v| if *v == [0; 4] { 0 } else { 255 })
+                .collect();
+            // Older D3D12 captures stored the four 48-cubed clipmaps as a flat buffer.
+            if rows == 1 && width == 192 * 48 * 48 {
+                width = 192;
+                height = 48 * 48;
+            }
+            format = "PF_G8".into();
+        }
         if name == "NumAdaptiveScreenProbes" {
             if bytes.len() != 4 {
                 return Err(format!(
@@ -1156,7 +1177,6 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             name,
             "ProbeTraceData"
                 | "ResidentProbeData"
-                | "MarkedRadianceProbes"
                 | "RetainedRadianceProbes"
                 | "ProbeLastUsedFrame"
                 | "ProbeLastTracedFrame"
@@ -1235,6 +1255,9 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .map_err(|e| format!("Match {name} by probe center: {e}"))?
         {
             continue;
+        }
+        if name == "MarkedRadianceProbes" {
+            marks::compare(&a, &b).map_err(|e| format!("Compare cache occupancy: {e}"))?;
         }
         if name == "AdaptiveScreenProbeData" && a.active == b.active {
             probes::compare_placement(&a, &b);

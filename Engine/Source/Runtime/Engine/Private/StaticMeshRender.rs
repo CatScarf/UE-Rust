@@ -59,6 +59,23 @@ pub struct FStaticMeshBatch<'a> {
 }
 
 impl<'a> FStaticMeshBatch<'a> {
+    /// Match a sorted material section to the source component that owns its triangles.
+    pub fn uses_nanite(self) -> bool {
+        let ranges = &self.mesh.nanite_ranges;
+        if ranges.is_empty() || self.mesh.is_displaced() {
+            return false;
+        }
+        let mut triangles = self.triangles();
+        let Some(first) = triangles.next() else {
+            return false;
+        };
+        let last = triangles.next_back().unwrap_or(first);
+        let index = ranges.partition_point(|r| r.end <= first);
+        ranges
+            .get(index)
+            .is_some_and(|r| r.start <= first && r.end > last)
+    }
+
     /// Separate changing labels from stationary surfaces sharing an actor.
     pub fn is_transient(self) -> bool {
         if self.mesh.motion.is_some() {
@@ -92,7 +109,7 @@ impl<'a> FStaticMeshBatch<'a> {
     }
 
     /// Visit only the source indices assigned to this batch in the original corner order.
-    pub fn triangles(self) -> impl ExactSizeIterator<Item = usize> + 'a {
+    pub fn triangles(self) -> impl ExactSizeIterator<Item = usize> + DoubleEndedIterator + 'a {
         let indices = self.section.map(|s| s.triangles());
         let count = indices.map_or(self.mesh.faces.len(), <[usize]>::len);
         (0..count).map(move |i| indices.map_or(i, |list| list[i]))

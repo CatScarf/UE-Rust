@@ -156,8 +156,7 @@ impl Camera {
                     (rect.min.y + rect.max.y) as f32 * 0.5,
                 ];
             }
-            view.focal = rect.width().max(1) as f32 * 0.5 * self.zoom
-                / (self.fov_angle.to_radians() * 0.5).tan();
+            view.set_horizontal_fov(self.fov_angle, self.zoom);
             for (value, d) in view.origin.iter_mut().zip(self.offset) {
                 *value += d;
             }

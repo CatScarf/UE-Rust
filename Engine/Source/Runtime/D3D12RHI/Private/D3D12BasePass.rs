@@ -65,6 +65,7 @@ struct FSharedResources {
 }
 
 struct FSection {
+    nanite: bool,
     opaque: bool,
     spans: Vec<std::ops::Range<u32>>,
     pipeline: Option<FMaterialPipeline>,
@@ -684,6 +685,7 @@ impl FBasePass {
                 None
             };
             sections.push(FSection {
+                nanite: section.nanite,
                 shadow,
                 selection,
                 opaque: section.translucent_distance.is_none(),
@@ -721,6 +723,35 @@ impl FBasePass {
         }
     }
 
+    /// Fold the Nanite packed view into the vertex matrix for the shared hardware rasterizer.
+    fn packed_view(view: &FPassView) -> ([u32; 2], [[f32; 4]; 4]) {
+        let [_, _, w, h] = view.rect;
+        let extent = [w.next_multiple_of(8), h.next_multiple_of(8)];
+        let [sx, sy] =
+            std::array::from_fn(|i| f64::from([w, h][i]) * f64::from((extent[i] as f32).recip()));
+        let offset = [(sx - 1.) as f32, (1. - sy) as f32];
+        let mut transform = view.transform;
+        for row in &mut transform {
+            row[0] = row[0].mul_add(sx as f32, row[3] * offset[0]);
+            row[1] = row[1].mul_add(sy as f32, row[3] * offset[1]);
+        }
+        (extent, transform)
+    }
+
+    /// Keep the active view scissor while switching between regular and packed raster projections.
+    fn raster_extent(list: &ID3D12GraphicsCommandList, [width, height]: [u32; 2]) {
+        #[allow(unsafe_code)]
+        // SAFETY: The validated view dimensions fit the D3D12 viewport bounds after tile alignment.
+        unsafe {
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                Width: width as f32,
+                Height: height as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]);
+        }
+    }
+
     /// Coalesce adjacent sections with the same SRV without changing depth or primitive order.
     fn draw_sections(
         &self,
@@ -741,6 +772,9 @@ impl FBasePass {
             };
             source.map_or_else(|| white.clone(), |s| s.heap.clone())
         };
+        let [_, _, w, h] = view.rect;
+        let (extent, packed) = Self::packed_view(view);
+        let mut active = [w, h];
         let mut cursor = 0;
         while let Some(section) = view.sections.get(cursor) {
             if cursor == view.boundary() {
@@ -757,6 +791,7 @@ impl FBasePass {
             while let Some(next) = view.sections.get(cursor) {
                 if cursor == view.boundary()
                     || !complete
+                    || next.nanite != section.nanite
                     || !next.opaque
                     || next.first != section.first + count
                     || !next.complete()
@@ -774,6 +809,16 @@ impl FBasePass {
                 count += next.count;
                 cursor += 1;
             }
+            let target = if section.nanite { extent } else { [w, h] };
+            if target != active {
+                Self::raster_extent(list, target);
+                active = target;
+            }
+            let transform = if section.nanite {
+                &packed
+            } else {
+                &view.transform
+            };
             #[allow(unsafe_code)]
             // SAFETY: Verified contiguous vertex ranges and retained heaps survive the submission fence.
             unsafe {
@@ -782,12 +827,12 @@ impl FBasePass {
                     if let Some(buffer) = &pso.uniforms {
                         buffer.bind(list)
                     }
-                    Self::constants(list, &view.transform, None);
+                    Self::constants(list, transform, None);
                     list.SetPipelineState(&pso.state);
                     list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
                 } else {
                     list.SetGraphicsRootSignature(&self.geometry_root);
-                    Self::constants(list, &view.transform, None);
+                    Self::constants(list, transform, None);
                     list.SetPipelineState(default_pipeline);
                 }
                 list.SetDescriptorHeaps(&[Some(binding.clone())]);
@@ -801,6 +846,9 @@ impl FBasePass {
                     section.draw(list);
                 }
             }
+        }
+        if active != [w, h] {
+            Self::raster_extent(list, [w, h]);
         }
     }
 

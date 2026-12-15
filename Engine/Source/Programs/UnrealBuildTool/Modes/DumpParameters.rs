@@ -2,7 +2,7 @@ use super::{Outcome, Value, read_stream};
 use std::{fs, path::Path};
 
 /// Identify pass and metadata files only through opaque RDG pointer tokens.
-fn token<'a>(pass: &'a Value, key: &str) -> Outcome<&'a str> {
+pub(super) fn token<'a>(pass: &'a Value, key: &str) -> Outcome<&'a str> {
     pass[key]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))

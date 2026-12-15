@@ -158,6 +158,7 @@ pub struct FRHIMaterialShader {
 }
 
 pub struct FRHIGBufferSection {
+    pub nanite: bool,
     pub shadow_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub selection_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub translucent_distance: Option<f32>,

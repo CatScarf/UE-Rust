@@ -41,16 +41,21 @@ pub enum EMeshView {
 
 enum Geometry {
     Collision(UBodySetup),
-    Source(Box<FMeshDescription>, Vec<FStaticMaterial>, UBodySetup),
+    Source(
+        Box<FMeshDescription>,
+        Vec<FStaticMaterial>,
+        UBodySetup,
+        bool,
+    ),
 }
 
 impl Geometry {
     /// Decode the single local source model supported by the mesh inspector.
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
         let body = UBodySetup::read(bytes, package).map_err(|e| format!("Source body: {e}"))?;
-        let (mesh, slots) = load_render_model(bytes, package)
+        let (mesh, slots, nanite) = load_render_model(bytes, package)
             .map_err(|e| format!("Static mesh render data: {e}"))?;
-        Ok(Self::Source(Box::new(mesh), slots, body))
+        Ok(Self::Source(Box::new(mesh), slots, body, nanite))
     }
 }
 
@@ -66,7 +71,7 @@ pub fn load_source_model(
 pub(crate) fn load_render_model(
     bytes: &[u8],
     package: &core_uobject::package::FPackage,
-) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
+) -> Result<(FMeshDescription, Vec<FStaticMaterial>, bool), String> {
     use crate::engine_types::{FMeshBuildSettings, FMeshNaniteSettings};
     let nanite = FMeshNaniteSettings::read(bytes, package)
         .map_err(|e| format!("Read Nanite geometry flags: {e}"))?;
@@ -97,7 +102,7 @@ pub(crate) fn load_render_model(
         settings.pack_basis(&mut mesh);
         settings.pack_uvs(&mut mesh);
     }
-    Ok((mesh, slots))
+    Ok((mesh, slots, nanite.enabled))
 }
 
 /// Decode source data and optionally retain the edge constraints for the mesh builder.
@@ -270,6 +275,7 @@ pub struct FStaticMeshInstance {
     pub center: [f32; 3],
     pub size: [f32; 3],
     pub(crate) faces: Vec<Triangle>,
+    pub(crate) nanite_ranges: Vec<std::ops::Range<usize>>,
     local_normals: Vec<Triangle>,
     local_tangents: Vec<FTangentTriangle>,
     tangents: Vec<FTangentTriangle>,
@@ -595,6 +601,7 @@ impl FStaticMeshInstance {
             packed: Default::default(),
             original: None,
             procedural_source: None,
+            nanite_ranges: Vec::new(),
             procedural_revision: 0,
             displaced: None,
             render_id: Self::allocate_render_id(),
@@ -670,6 +677,7 @@ impl FStaticMeshInstance {
             packed: Default::default(),
             original: None,
             procedural_source: None,
+            nanite_ranges: Vec::new(),
             procedural_revision: 0,
             displaced: None,
             render_id: Self::allocate_render_id(),
@@ -819,6 +827,7 @@ impl FStaticMeshScene {
                 None
             };
             let combined;
+            let mut nanite_ranges = Vec::new();
             let mut collision = FStaticMeshCollision::default();
             let mut vertex_colors = Vec::new();
             let mut component_slots = BTreeMap::new();
@@ -855,7 +864,7 @@ impl FStaticMeshScene {
                         &resolve,
                     )
                     .map_err(|e| format!("Root {}: {e}", a.label))?;
-                    if let Some(Some(Geometry::Source(mesh, slots, setup))) =
+                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite))) =
                         cache.get(&component.mesh)
                     {
                         collision
@@ -871,6 +880,7 @@ impl FStaticMeshScene {
                                 },
                             )
                             .map_err(|e| format!("Root collision {}: {e}", a.label))?;
+                        let start = merged.mesh.triangles.len();
                         merged
                             .append(
                                 (component.export, &component.root.name),
@@ -881,6 +891,9 @@ impl FStaticMeshScene {
                                 &[],
                             )
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
+                        if *nanite {
+                            nanite_ranges.push(start..merged.mesh.triangles.len());
+                        }
                     }
                 }
                 if landscape {
@@ -962,7 +975,9 @@ impl FStaticMeshScene {
                     };
                     Self::cache_geometry(mode, &path, &mut cache, &mut unresolved, &resolve)
                         .map_err(|e| format!("Child {}: {e}", child.name))?;
-                    if let Some(Some(Geometry::Source(mesh, slots, setup))) = cache.get(&path) {
+                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite))) =
+                        cache.get(&path)
+                    {
                         let deformed;
                         let mesh = if let Some(params) = spline {
                             let desc=crate::spline_mesh_scene_proxy_desc::FSplineMeshSceneProxyDesc::new(&params,mesh).map_err(|e|format!("Spline {} bounds: {e}",child.name))?;
@@ -993,6 +1008,7 @@ impl FStaticMeshScene {
                                 },
                             )
                             .map_err(|e| format!("Collision {}.{}: {e}", a.label, child.name))?;
+                        let start = merged.mesh.triangles.len();
                         merged
                             .append(
                                 (child.export, &child.name),
@@ -1003,6 +1019,9 @@ impl FStaticMeshScene {
                                 &child.custom_data,
                             )
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
+                        if *nanite {
+                            nanite_ranges.push(start..merged.mesh.triangles.len());
+                        }
                     }
                 }
                 for label in labels.into_iter().flatten() {
@@ -1049,8 +1068,12 @@ impl FStaticMeshScene {
                 component_slots = merged.component_slots;
                 dynamic_slots = merged.dynamic_slots;
                 custom_rows = merged.custom_rows;
-                combined =
-                    Geometry::Source(Box::new(merged.mesh), merged.slots, Default::default());
+                combined = Geometry::Source(
+                    Box::new(merged.mesh),
+                    merged.slots,
+                    Default::default(),
+                    false,
+                );
                 (a.label.clone(), &combined, merged.overrides)
             } else if let Some(component) = &root {
                 Self::cache_geometry(mode, &component.mesh, &mut cache, &mut unresolved, &resolve)
@@ -1061,7 +1084,7 @@ impl FStaticMeshScene {
                 else {
                     continue;
                 };
-                if let Geometry::Source(mesh, _, setup) = model {
+                if let Geometry::Source(mesh, _, setup, _) = model {
                     collision
                         .append(
                             0,
@@ -1091,10 +1114,14 @@ impl FStaticMeshScene {
             let transform = world.transforms.get(i).ok_or("Missing actor transform")?;
             components[i] = match model {
                 Geometry::Collision(body) => FStaticMeshInstance::build(name, body, *transform),
-                Geometry::Source(mesh, slots, _) => {
+                Geometry::Source(mesh, slots, _, nanite) => {
                     let mut instance =
                         FStaticMeshInstance::from_source(name, mesh, *transform, text_sections)
                             .map_err(|e| format!("Source transform failed: {e}"))?;
+                    if *nanite {
+                        nanite_ranges.push(0..mesh.triangles.len());
+                    }
+                    instance.nanite_ranges = nanite_ranges;
                     instance
                         .bind_instance_sections(
                             slots,

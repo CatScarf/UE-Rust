@@ -153,6 +153,25 @@ impl<T: SDockTab> SDockingTabStack<T> {
         }
     }
 
+    /// Share the mounted foreground box between tab roles and keep inactive wells transparent.
+    fn paint_foreground<A: Copy>(ui: &mut SCanvas<A>, bounds: Rect, active: bool) {
+        if std::env::var_os("UE_ENGINE_DIR").is_some_and(|p| !p.is_empty())
+            && let Some(mut brush) =
+                slate_core::app_style::FAppStyle::brush("Docking.Tab.Foreground")
+        {
+            if !active {
+                brush.tint[3] = (0.8f32 * 255.).round() as u8;
+            }
+            ui.draw.elements.push((
+                ui.draw.clip,
+                slate_core::FSlateDrawElement::Brush(bounds, brush, PANEL),
+            ));
+        } else {
+            ui.draw
+                .rounded(bounds, if active { PANEL } else { HEADER }, 4);
+        }
+    }
+
     pub const MAJOR_WIDTH: i32 = 210;
     /// Center an icon-only major tab using the tab style's size override.
     pub fn paint_unlabeled<A: Copy>(
@@ -164,7 +183,7 @@ impl<T: SDockTab> SDockingTabStack<T> {
     ) {
         ui.hit(r, action);
         if active || r.contains(ui.pointer) {
-            ui.draw.rounded(r, if active { PANEL } else { HEADER }, 4);
+            Self::paint_foreground(ui, r, active);
         }
         let tint = ui.icon_highlight(r, icon, if active { 0xffffff } else { FG });
         ui.brush(
@@ -198,9 +217,7 @@ impl<T: SDockTab> SDockingTabStack<T> {
         let mut clip = bounds;
         clip.clip(saved);
         ui.draw.set_clip(clip);
-        let mut background = bounds;
-        background.max.y += 4;
-        ui.draw.rounded(background, PANEL, 4);
+        Self::paint_foreground(ui, bounds, true);
         let content = FMargin {
             left: Self::MAJOR_PADDING,
             right: 10,
@@ -296,23 +313,15 @@ impl<T: SDockTab> SDockingTabStack<T> {
                 right: 10,
                 bottom: 4,
             };
-            let border = crate::SBorder {
-                child: content,
-                color: if active {
-                    PANEL
-                } else if hover {
-                    HEADER
-                } else {
-                    0x1c1c1c
-                },
-                radius: 4,
-                desired_size_scale: [1., 1.],
-            };
+
             let mut accent = Slot::auto(0, 2);
             accent.vertical = Align::Start;
             let [base, line] =
                 slate_core::SOverlay::on_arrange_children(rect, [Slot::fill(1), accent]);
-            let inner = border.paint(ui, base);
+            if active || hover {
+                Self::paint_foreground(ui, base, active);
+            }
+            let inner = content.arrange(base);
             if active && headers.len() > 1 {
                 ui.draw.fill(line, ACCENT);
             }

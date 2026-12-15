@@ -3,6 +3,7 @@ use slate_core::Rect;
 
 pub struct SHeaderRow {
     pub columns: SSplitter,
+    pub fill_remainders: [f32; 2],
 }
 
 impl SHeaderRow {
@@ -33,9 +34,21 @@ impl SHeaderRow {
 
     /// Allocate two fill columns after the fixed slots and scrollbar have taken their space.
     pub fn arrange(area: Rect, share: f32) -> Self {
-        let width = (area.width() - Self::HANDLE).max(0);
-        let preferred = (width as f32 * share).round() as i32;
+        Self::arrange_fractional(area, share, 0.)
+    }
+
+    /// Round splitter origins while retaining each fill column's allotted width for painting.
+    pub fn arrange_fractional(area: Rect, share: f32, remainder: f32) -> Self {
+        let space = (area.width() - Self::HANDLE).max(0);
+        let available = (space as f32 + remainder).max(0.);
+        let first = available * share.clamp(0., 1.);
+        let preferred = (first + Self::HANDLE as f32).round() as i32 - Self::HANDLE;
+        let preferred = preferred.clamp(0, space);
         Self {
+            fill_remainders: [
+                first - preferred as f32,
+                available - first - (space - preferred) as f32,
+            ],
             columns: SSplitter::arrange_with_handle(
                 area,
                 EOrientation::Horizontal,

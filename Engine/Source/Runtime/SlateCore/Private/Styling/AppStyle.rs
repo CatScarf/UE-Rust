@@ -135,6 +135,11 @@ impl FAppStyle {
                 8,
             ),
             (
+                "Docking.Tab.Foreground",
+                "Slate/Starship/Docking/DockTab_Foreground.png",
+                20,
+            ),
+            (
                 "Docking.UnhideTabwellButton",
                 "Slate/Starship/Docking/show-tab-well.svg",
                 8,
@@ -1138,6 +1143,7 @@ impl FAppStyle {
                 },
                 tint: [255; 4],
                 box_margin: [0; 4],
+                raster_margin: None,
             })
         })?;
         if matches!(key, "TreeArrow_Collapsed" | "TreeArrow_Expanded") {
@@ -1154,6 +1160,9 @@ impl FAppStyle {
         if key == "Zen.Status.Idle" {
             let [b, g, r, _] = crate::style::FStyleColors::SUCCESS.to_le_bytes();
             brush.tint = [r, g, b, 255];
+        }
+        if key == "Docking.Tab.Foreground" {
+            brush.box_margin = [4; 4];
         }
         if key == "ErrorReporting.Box" {
             brush.box_margin = [3; 4];

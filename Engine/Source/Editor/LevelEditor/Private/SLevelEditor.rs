@@ -1497,6 +1497,7 @@ impl SLevelEditor {
     fn outliner(&self) -> scene_outliner::SSceneOutliner<'_> {
         scene_outliner::SSceneOutliner {
             height_remainder: 0.,
+            width_remainder: 0.,
             label_share: self.label_share,
             hierarchy: &self.hierarchy,
             world: &self.world,
@@ -4220,6 +4221,7 @@ impl SLevelEditor {
                 Some(Panel::Outliner) => {
                     let mut outliner = self.outliner();
                     outliner.height_remainder = g.well_height_remainders[i];
+                    outliner.width_remainder = g.well_width_remainders[i];
                     outliner.paint(
                         &mut ui,
                         r,

@@ -30,6 +30,7 @@ pub struct FOutlinerActions<'a, A> {
 
 pub struct SSceneOutliner<'a> {
     pub height_remainder: f32,
+    pub width_remainder: f32,
     pub hierarchy: &'a FActorHierarchy,
     pub world: &'a ue_engine::UWorld,
     pub selected: Option<usize>,
@@ -351,10 +352,13 @@ impl SSceneOutliner<'_> {
             right
         };
         let left = (x + pad).min(right);
-        let row = slate::SHeaderRow::arrange(
-            Rect::new(left, header, right, bands[1].max.y),
+        let fill_area = Rect::new(left, header, right, bands[1].max.y);
+        let row = slate::SHeaderRow::arrange_fractional(
+            fill_area,
             self.label_share,
+            self.width_remainder,
         );
+        ui.draw.fill(fill_area, slate::RECESSED);
         let divider = row.columns.first.max.x;
         let type_start = row.columns.second.min.x;
         let split = slate::SHeaderRow::cell_boundary(
@@ -363,7 +367,7 @@ impl SSceneOutliner<'_> {
         );
         let body_type = split.round() as i32;
         let column_origin = split - body_type as f32;
-        for (key, action, title, edge, end) in [
+        for (key, action, title, edge, end, trailing) in [
             (
                 EOutlinerColumn::Label,
                 actions.label,
@@ -374,6 +378,7 @@ impl SSceneOutliner<'_> {
                 ),
                 left,
                 divider,
+                row.fill_remainders[0],
             ),
             (
                 EOutlinerColumn::Type,
@@ -381,13 +386,19 @@ impl SSceneOutliner<'_> {
                 FText::localized("SceneOutlinerPublicTypes", "TypeColumnName", "Type"),
                 type_start,
                 right,
+                row.fill_remainders[1],
             ),
         ] {
             let bounds = Rect::new(edge, header, end, bands[1].max.y);
             ui.hit(bounds, action);
-            if bounds.contains(ui.pointer) {
-                ui.draw.fill(bounds, slate_core::style::FStyleColors::HOVER);
-            }
+            let background = if bounds.contains(ui.pointer) {
+                slate_core::style::FStyleColors::DROPDOWN
+            } else {
+                HEADER
+            };
+            let first = ui.draw.elements.len();
+            ui.draw.fill(bounds, background);
+            ui.draw.arrange_range(first..first + 1, 0., trailing);
             let indicator = self.hierarchy.sort_indicator(key);
             let mut label = Slot::fill(1);
             let inset = slate::SHeaderRow::CONTENT_PADDING;

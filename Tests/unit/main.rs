@@ -73,6 +73,7 @@ fn toolbar_geometry() {
         size: 16,
         tint: [255; 4],
         box_margin: [0; 4],
+        raster_margin: None,
     };
     let source =
         br#"<svg width="16" height="16"><rect width="16" height="16" fill="white"/></svg>"#;
@@ -90,6 +91,23 @@ fn toolbar_geometry() {
         panic!("Failed to resolve a forward SVG gradient")
     };
     assert!(colors[128][2] > colors[143][2]);
+    let mut list = slate_core::FSlateWindowElementList::new(80, 40);
+    let Some(tab) = slate_core::app_style::FAppStyle::brush("Docking.Tab.Foreground") else {
+        panic!("Missing dock style")
+    };
+    list.elements.push((
+        list.clip,
+        slate_core::FSlateDrawElement::Brush(Rect::new(1, 1, 61, 26), tab, 0xffffff),
+    ));
+    let Ok(dpi) = FSlateLayoutTransform::new(144) else {
+        panic!("Invalid tab DPI")
+    };
+    let scaled = dpi.physical(&mut list, 120, 60);
+    let slate_core::FSlateDrawElement::Brush(_, image, _) = &scaled.elements[0].1 else {
+        panic!("Missing physical tab")
+    };
+    assert_eq!(image.box_margin, [4; 4]);
+    assert_eq!(image.raster_margin, Some([6; 4]));
     let combo = slate::SComboButton::simple_icon("Icons.Filter", true, FMargin::symmetric(1, 0));
     assert_eq!(combo.slot().compute_desired_size(), Point { x: 42, y: 22 });
     let icon_only = slate::SComboButton::simple_icon("Icons.Settings", false, FMargin::default());

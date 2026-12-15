@@ -442,6 +442,7 @@ pub(super) struct Geometry {
     pub wells: [Rect; 3],
     pub viewport_width_remainder: f32,
     pub well_height_remainders: [f32; 3],
+    pub well_width_remainders: [f32; 3],
     handles: [Option<SSplitter>; 3],
 }
 
@@ -869,6 +870,12 @@ impl Geometry {
             if project && let Some(ratio) = ratios[0] {
                 let allocated = SSplitter::child_space(main.width()) as f32 * ratio;
                 g.viewport_width_remainder = allocated - side.first.width() as f32;
+                let other = SSplitter::child_space(main.width()) as f32 * (1. - ratio);
+                g.well_width_remainders = [
+                    g.viewport_width_remainder,
+                    other - side.second.width() as f32,
+                    other - side.second.width() as f32,
+                ];
             }
             main = side.first;
             g.handles[0] = Some(side);

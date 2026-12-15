@@ -256,10 +256,31 @@ impl FSlateLayoutTransform {
             match element {
                 Element::Viewport(r)
                 | Element::Gradient(r, _)
-                | Element::Brush(r, ..)
                 | Element::Sprite(r, ..)
                 | Element::Image(r, ..)
                 | Element::Box(r, _) => *r = rect(*r),
+                Element::Brush(r, brush, _) => {
+                    let outer = rect(*r);
+                    if brush.box_margin != [0; 4] {
+                        let [l, t, right, b] = brush.box_margin.map(i32::from);
+                        let inner = rect(Rect::new(
+                            r.min.x + l,
+                            r.min.y + t,
+                            r.max.x - right,
+                            r.max.y - b,
+                        ));
+                        brush.raster_margin = Some(
+                            [
+                                inner.min.x - outer.min.x,
+                                inner.min.y - outer.min.y,
+                                outer.max.x - inner.max.x,
+                                outer.max.y - inner.max.y,
+                            ]
+                            .map(|n| n.clamp(0, i32::from(u16::MAX)) as u16),
+                        );
+                    }
+                    *r = outer;
+                }
                 Element::OutlinedBox(r, _, _, radius, thickness) => {
                     *r = rect(*r);
                     *radius *= self.scale();

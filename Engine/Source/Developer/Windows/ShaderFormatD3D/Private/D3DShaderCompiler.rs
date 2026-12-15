@@ -117,6 +117,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::reflection_world().inline_rays(),
         FGlobalShader::hzb(),
         FGlobalShader::histogram(),
+        FGlobalShader::histogram_convert(),
         FGlobalShader::eye_adaptation(),
         FGlobalShader::tonemap(),
         FGlobalShader::reflections(),

@@ -31,7 +31,8 @@ impl FScreenProbeAtlas {
     /// Include both the fixed-size metadata prefix and all directional path records.
     pub(super) fn bytes(self) -> usize {
         let rays = (self.resolution.direction_width() as usize).pow(2);
-        let payload = (rays * 2).max(IRRADIANCE_PITCH.pow(2));
+        // Each direction carries a trace and an independently reprojected surface sample.
+        let payload = (rays * 4).max(IRRADIANCE_PITCH.pow(2) + rays);
         self.capacity * (HEADER_WORDS + payload) * size_of::<[u32; 2]>()
     }
 

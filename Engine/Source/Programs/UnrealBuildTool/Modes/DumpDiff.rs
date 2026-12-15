@@ -20,6 +20,7 @@ struct Frame {
 }
 
 struct Surface {
+    eye: Option<dump_gpu::FEyeAdaptationBuffer>,
     bytes: Vec<u8>,
     format: String,
     stride: usize,
@@ -279,8 +280,25 @@ impl Frame {
             bytes = rgb;
             format = "PF_A32B32G32R32F".into();
         }
+        if name == "Histogram" && format == "PF_A32B32G32R32F" && width == 16 && height == 2 {
+            bytes = bytes
+                .get(..64 * 4)
+                .ok_or("Incomplete histogram texture")?
+                .to_vec();
+            width = 64;
+            height = 1;
+            format = "PF_R32_FLOAT".into();
+        }
+        let eye = if name == "EyeAdaptation" && desc["Desc"] == "FRDGBufferDesc" {
+            Some(
+                dump_gpu::FEyeAdaptationBuffer::read(&bytes)
+                    .map_err(|e| format!("Read exposure records: {e}"))?,
+            )
+        } else {
+            None
+        };
         if name == "EyeAdaptation" {
-            let offset = if format.is_empty() { 0 } else { 4 };
+            let offset = if format == "PF_G32R32F" { 4 } else { 0 };
             bytes = bytes
                 .get(offset..offset + 4)
                 .ok_or("Missing exposure multiplier")?
@@ -309,6 +327,7 @@ impl Frame {
             })
             .unwrap_or([width, height]);
         Ok(Some(Surface {
+            eye,
             bytes,
             format,
             stride,
@@ -498,6 +517,25 @@ fn measure(
         let path = root.join(format!("{name}.png"));
         dump_gpu::preview(&path, [w as u32, h as u32], &preview)
             .map_err(|e| format!("Write {name} difference image: {e}"))?;
+    }
+    if let (Some(a), Some(b)) = (left.eye, right.eye) {
+        for (label, x, y) in [
+            ("Adapted", a.exposure, b.exposure),
+            ("Target", a.target, b.target),
+            ("AverageSceneLuminance", a.luminance, b.luminance),
+            ("Compensation", a.compensation, b.compensation),
+            ("LocalExposure", a.local_exposure, b.local_exposure),
+        ] {
+            let stops = if x > 0. && y > 0. {
+                format!("{:+.6}", (y / x).log2())
+            } else {
+                "undefined".to_string()
+            };
+            eprintln!(
+                "EyeAdaptation.{label} {x:.8} -> {y:.8} delta={:+.8} stops={stops}",
+                y - x
+            );
+        }
     }
     if name == "EyeAdaptation" {
         eprintln!(

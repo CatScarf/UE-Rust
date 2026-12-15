@@ -122,3 +122,46 @@ void SaveProbeHistory(uint index)
     bool moving=ChangedRays*100>width*width;
     SceneOutput[index+6]=uint2(moving?0:StableFrames,ChangedRays);
 }
+
+// Keep evaluated outgoing lighting separate from the direction currently integrated by the gather.
+uint SurfaceLightingAddress(uint2 size,uint probe,uint lane)
+{
+    uint count=size.x*size.y;
+    uint width=ProbeDirectionWidth();
+    return ProbeRayIndex(size,probe,lane)+2*(count+count/2)*width*width;
+}
+
+struct FProbeSurfaceLighting
+{
+    float3 radiance;
+    uint primitive;
+};
+
+// Fetch only from a reprojected receiver whose geometry and lighting survived invalidation.
+FProbeSurfaceLighting LoadSurfaceLighting(uint2 size,uint lane)
+{
+    FProbeSurfaceLighting result=(FProbeSurfaceLighting)0;
+    if(HistoryProbe!=InvalidHistoryProbe)
+    {
+        uint address=SurfaceLightingAddress(size,HistoryProbe,lane);
+        uint2 tail=PreviousProbeAtlas[address+1];
+        result.radiance=asfloat(uint3(PreviousProbeAtlas[address],tail.x));
+        result.primitive=tail.y;
+    }
+    return result;
+}
+
+// Preserve the sampled hit for the next gather without mixing it into sky visibility.
+void StoreSurfaceLighting(uint2 size,uint probe,uint lane,FProbeSurfaceLighting sampleData)
+{
+    uint address=SurfaceLightingAddress(size,probe,lane);
+    SceneOutput[address]=asuint(sampleData.radiance.xy);
+    SceneOutput[address+1]=uint2(asuint(sampleData.radiance.z),sampleData.primitive);
+}
+
+// Reject a previous shaded hit across disocclusions or transitions between primitives.
+bool MatchSurfaceLighting(FProbeSurfaceLighting previous,uint primitive,float distanceToHit,float previousDistance)
+{
+    if(primitive==0 || previous.primitive!=primitive || previousDistance<=0)return false;
+    return abs(previousDistance-distanceToHit)<=min(ProbeHistoryDistanceThreshold,0.1*distanceToHit);
+}

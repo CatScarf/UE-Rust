@@ -13,6 +13,7 @@ pub struct FShaderMap {
     pub inline_reflections: Vec<u8>,
     pub hzb: Vec<u8>,
     pub histogram: Vec<u8>,
+    pub histogram_convert: Vec<u8>,
     pub eye_adaptation: Vec<u8>,
     pub tonemap: Vec<u8>,
     pub reflections: Vec<u8>,
@@ -53,6 +54,8 @@ impl FShaderMap {
         Ok(Self {
             histogram: load(FGlobalShader::histogram())
                 .map_err(|e| format!("HistogramCS shader: {e}"))?,
+            histogram_convert: load(FGlobalShader::histogram_convert())
+                .map_err(|e| format!("Histogram conversion: {e}"))?,
             eye_adaptation: load(FGlobalShader::eye_adaptation())
                 .map_err(|e| format!("EyeAdaptationCS shader: {e}"))?,
             tonemap: load(FGlobalShader::tonemap())

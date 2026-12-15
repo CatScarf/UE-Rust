@@ -1,3 +1,11 @@
+// Read the same camera compensation as the non-metered film path.
+float ExposureCompensation()
+{
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
+    return Scene[film+33].x;
+}
+
 // One group builds a 64-bin luminance distribution for a 32x32 primary tile.
 groupshared uint HistogramCounts[64];
 groupshared float HistogramWeights[64];
@@ -9,8 +17,10 @@ void MeterRadiance(float3 value)
     float logValue=log2(max(luminance,exp2(ExposureLogRange.x)));
     float address=63*saturate((logValue-ExposureLogRange.x)/(ExposureLogRange.y-ExposureLogRange.x));
     uint bin=min(63u,uint(address));
-    uint upper=uint(round(frac(address)*1024));
-    if(bin>0)InterlockedAdd(HistogramCounts[bin],1024-upper);
+    const float precision=524288.0;
+    uint upper=uint(frac(address)*precision);
+    uint lower=uint((1.0-frac(address))*precision);
+    if(bin>0)InterlockedAdd(HistogramCounts[bin],lower);
     if(upper>0)InterlockedAdd(HistogramCounts[min(bin+1,63u)],upper);
 }
 
@@ -42,21 +52,46 @@ void HistogramCS(uint3 group:SV_GroupID,uint3 local:SV_GroupThreadID,uint lane:S
     if(lane<32)SceneOutput[tile*32+lane]=uint2(HistogramCounts[lane*2],HistogramCounts[lane*2+1]);
 }
 
-// Interpolate in stops with constant speed outside the exponential transition range.
-float AdaptLuminance(float oldValue,float target)
+// Sum tile pairs with explicit carries so each fixed-point bin survives a full-resolution frame.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(32,1,1)]
+void HistogramConvertCS(uint lane:SV_GroupIndex)
 {
-    float start=log2(max(oldValue,1e-4));
-    float end=log2(max(target,1e-4));
-    float error=end-start;
-    float rate=error>0?AdaptationSpeed.x:AdaptationSpeed.y;
-    if(rate<=0)return target;
+    uint2 groups=(PrimaryExtent+31)/32;
+    uint2 low=0;
+    uint2 high=0;
+    [loop]for(uint i=0;i<groups.x*groups.y;i++)
+    {
+        uint2 addend=ReflectionSceneColor[i*32+lane];
+        uint2 next=low+addend;
+        high+=uint2(next<low);
+        low=next;
+    }
+    float2 values=(float2(high)*8192.0+float2(low)/524288.0);
+    float norm=0.5/(float(PrimaryExtent.x)*float(PrimaryExtent.y));
+    SceneOutput[lane]=asuint(values*norm);
+    uint2 history=0;
+    if(ExposureHistory!=0)history=SceneInput[lane&1];
+    SceneOutput[32+lane]=history;
+}
+
+// Match the linear speed at the transition to exponential convergence in EV space.
+float AdaptWhitePoint(float last,float target)
+{
+    float origin=log2(max(last,1e-8));
+    float error=log2(max(target,1e-8))-origin;
+    float speed=error>0?AdaptationSpeed.x:AdaptationSpeed.y;
+    if(speed<=0)return target;
     const float transition=1.5;
-    float distance=abs(error);
-    float linearStep=min(max(0,distance-transition),ExposureDelta*rate);
-    float residual=distance-linearStep;
-    float time=max(0,ExposureDelta-linearStep/rate);
-    float decay=exp(-time*rate/transition);
-    return exp2(end-sign(error)*residual*decay);
+    const float tick=1.0/60.0;
+    float delta=clamp(error,-ExposureDelta*speed,ExposureDelta*speed);
+    if(abs(error)<=transition)
+    {
+        float duration=transition/max(speed,0.001);
+        float slope=tick/(duration*(1.0-exp2(-speed*tick)));
+        delta=error*slope*(1.0-exp2(-ExposureDelta*speed));
+    }
+    return exp2(origin+delta);
 }
 
 // Reduce the histogram by fractional percentile coverage and average in logarithmic luminance.
@@ -77,33 +112,30 @@ float MeteredAverage()
         weight+=amount;
         prefix=next;
     }
-    float measured=weight>0?exp2(total/weight):ExposureLuminance.x/0.18;
-    return clamp(measured,ExposureLuminance.x,ExposureLuminance.y);
+    return weight>0?exp2(total/weight):ExposureLuminance.x/0.18;
 }
 
-// Keep both the adapted average and the compensation-free multiplier on the GPU.
+// Publish the exposure state as two float4 records shared by metering and tonemapping.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(64,1,1)]
 void EyeAdaptationCS(uint lane:SV_GroupIndex)
 {
-    uint2 tiles=(PrimaryExtent+31)/32;
-    float sum=0;
-    [loop]for(uint tile=0;tile<tiles.x*tiles.y;tile++)
-    {
-        uint2 values=ReflectionSceneColor[tile*32+lane/2];
-        sum+=float(values[lane&1]);
-    }
-    HistogramWeights[lane]=sum;
+    HistogramWeights[lane]=asfloat(ReflectionSceneColor[lane/2][lane&1]);
     GroupMemoryBarrierWithGroupSync();
-    if(lane==0)
-    {
-        float target=MeteredAverage();
-        float adapted=target;
-        if(ExposureHistory!=0 && ExposureLuminance.x<ExposureLuminance.y)
-            adapted=AdaptLuminance(asfloat(SceneInput[0].x),target);
-        adapted=clamp(adapted,ExposureLuminance.x,ExposureLuminance.y);
-        SceneOutput[0]=asuint(float2(adapted,0.18/max(1e-4,adapted)));
-    }
+    if(lane!=0)return;
+    float luminance=MeteredAverage();
+    float compensation=ExposureCompensation();
+    float target=clamp(luminance,ExposureLuminance.x,ExposureLuminance.y)/0.18;
+    float previous=asfloat(ReflectionSceneColor[32].x);
+    float adapted=target;
+    if(ExposureHistory!=0 && previous>0 && ExposureLuminance.x<ExposureLuminance.y)
+        adapted=AdaptWhitePoint(compensation/previous,target);
+    adapted=clamp(adapted,ExposureLuminance.x/0.18,ExposureLuminance.y/0.18);
+    SceneOutput[0]=asuint(compensation/max(float2(adapted,target),0.0001));
+    SceneOutput[1]=asuint(float2(luminance,compensation));
+    // Local exposure is neutral when its bilateral pass is disabled.
+    SceneOutput[2]=asuint(float2(1.0,0.0));
+    SceneOutput[3]=0;
 }
 
 // Tone map the metered scene once and leave the Slate backbuffer out of exposure control.
@@ -116,6 +148,6 @@ void TonemapCS(uint3 id:SV_DispatchThreadID)
     float2 pixel=ViewMin+(id.xy+0.5)*ViewExtent/PrimaryExtent;
     uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
     float3 color=DecodePostColor(ReflectionSceneColor[index]);
-    float exposure=asfloat(SceneInput[0].y);
+    float exposure=asfloat(SceneInput[0].x)/max(ExposureCompensation(),1e-8);
     SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color,exposure));
 }

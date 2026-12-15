@@ -60,6 +60,43 @@ fn half(word: u16) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FEyeAdaptationBuffer {
+    pub exposure: f32,
+    pub target: f32,
+    pub luminance: f32,
+    pub compensation: f32,
+    pub local_exposure: f32,
+}
+
+impl FEyeAdaptationBuffer {
+    /// Decode the renderer's two structured float4 values without interpreting unused channels.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let raw = bytes.get(..32).ok_or_else(|| {
+            format!(
+                "Exposure history has {} bytes, expected two float4 records",
+                bytes.len()
+            )
+        })?;
+        let words = raw.as_chunks::<4>().0;
+        let [exposure, target, luminance, compensation, local_exposure] =
+            [0, 1, 2, 3, 4].map(|i| f32::from_le_bytes(words[i]));
+        if ![exposure, target, luminance, compensation, local_exposure]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return Err("Non-finite exposure history".into());
+        }
+        Ok(Self {
+            exposure,
+            target,
+            luminance,
+            compensation,
+            local_exposure,
+        })
+    }
+}
+
 /// Return the byte stride for supported texture dump encodings.
 pub fn stride(format: &str) -> Option<usize> {
     match format {
@@ -252,7 +289,47 @@ impl FCapture {
                 } else {
                     (size[1] * size[1], "PF_A32B32G32R32F")
                 };
-                let bytes = data.get(offset..).ok_or("Short probe atlas")?;
+                let length = width as usize
+                    * cap as usize
+                    * stride(format).ok_or("Unsupported probe format")?;
+                let bytes = data
+                    .get(offset..offset + length)
+                    .ok_or("Short probe atlas")?;
+                if resource.format == "ProbeIrradiance" {
+                    let directions = size[1] * size[1];
+                    let start = offset + length;
+                    let extent = directions as usize * cap as usize * 8;
+                    let radiance = data
+                        .get(start..start + extent)
+                        .ok_or("Short filtered directional atlas")?;
+                    self.record(
+                        &plane("ScreenProbeFilteredRadiance", format, [directions, cap]),
+                        radiance,
+                    )
+                    .map_err(|e| format!("Filtered radiance atlas: {e}"))?;
+                }
+                if resource.format == "ProbeRays" && resource.name == "ScreenProbeRadiance" {
+                    let start = offset + length;
+                    if let Some(samples) = data.get(start..start + length) {
+                        let mut lit = Vec::with_capacity(length);
+                        let mut ids = Vec::with_capacity(length / 4);
+                        for hit in samples.as_chunks::<16>().0 {
+                            lit.extend_from_slice(&hit[..12]);
+                            lit.extend_from_slice(&1f32.to_le_bytes());
+                            ids.extend_from_slice(&hit[12..]);
+                        }
+                        self.record(
+                            &plane("ScreenProbeSurfaceLighting", format, [width, cap]),
+                            &lit,
+                        )
+                        .map_err(|e| format!("Probe hit lighting: {e}"))?;
+                        self.record(
+                            &plane("ScreenProbeHitPrimitive", "PF_R32_UINT", [width, cap]),
+                            &ids,
+                        )
+                        .map_err(|e| format!("Probe hit primitives: {e}"))?;
+                    }
+                }
                 self.record(
                     &plane(&format!("{}Atlas", resource.name), format, [width, cap]),
                     bytes,
@@ -349,9 +426,19 @@ impl FCapture {
             }
         } else {
             desc["Desc"] = json!("FRDGBufferDesc");
-            desc["BytesPerElement"] = json!(4);
-            desc["NumElements"] = json!(bytes.len() / 4);
+            let stride = if r.format == "StructuredFloat4" {
+                16
+            } else {
+                4
+            };
+            desc["BytesPerElement"] = json!(stride);
+            desc["NumElements"] = json!(bytes.len() / stride);
             desc["Usage"] = json!(["StructuredBuffer"]);
+            if r.name == "EyeAdaptationBuffer" {
+                let state = FEyeAdaptationBuffer::read(bytes)
+                    .map_err(|e| format!("Exposure metadata: {e}"))?;
+                desc["Metering"] = json!({"Exposure":state.exposure,"Target":state.target,"AverageSceneLuminance":state.luminance,"Compensation":state.compensation,"LocalExposure":state.local_exposure});
+            }
         }
         self.descriptors.push(desc);
         Ok(())

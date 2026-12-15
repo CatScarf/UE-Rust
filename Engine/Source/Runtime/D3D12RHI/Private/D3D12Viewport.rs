@@ -1,6 +1,12 @@
 use super::*;
 
 impl FDynamicRHI for FD3D12DynamicRHI {
+    /// Preserve valid history while forcing the next frame through the scene pipeline.
+    fn request_temporal_update(&mut self) -> Result<(), String> {
+        self.temporal_update = true;
+        Ok(())
+    }
+
     /// Consume a capture request exactly once at the next frame boundary.
     fn dump_gpu(&mut self, directory: std::path::PathBuf) -> Result<(), String> {
         if self.dump_path.is_some() {
@@ -170,7 +176,8 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     state.deferred && state.probes && Some(state.rect) == frame.primary_view
                 })
         });
-        let reuse = self.dump_path.is_none()
+        let reuse = !std::mem::take(&mut self.temporal_update)
+            && self.dump_path.is_none()
             && previous.as_ref().is_some_and(|state| {
                 unchanged
                     && !ray_changed
@@ -590,7 +597,11 @@ impl FD3D12DynamicRHI {
                         dump.buffer(
                             "ScreenProbeRadiance",
                             atlas,
-                            "ProbeRays",
+                            if deferred.is_some() {
+                                "ProbeRays"
+                            } else {
+                                "ProbeFilter"
+                            },
                             [grid.uniform as u32, grid.resolution.direction_width()],
                         )
                         .map_err(|e| format!("Dump probe rays: {e}"))?;
@@ -660,7 +671,7 @@ impl FD3D12DynamicRHI {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                             );
                         }
-                        dimensions[7] = 0;
+                        dimensions[7] = grid.filter_flags(false);
                         list.SetComputeRootShaderResourceView(6, pair[1].GetGPUVirtualAddress());
                         list.SetPipelineState(&self.primary_pipeline);
                     } else {
@@ -700,6 +711,10 @@ impl FD3D12DynamicRHI {
                             .eye
                             .begin(&list, source)
                             .map_err(|e| format!("Prepare exposure: {e}"))?;
+                        let lighting_target = self
+                            .reflections
+                            .begin(&list, linear)
+                            .map_err(|e| format!("Begin linear lighting: {e}"))?;
                         if dump.active() && screen_probes {
                             list.SetComputeRootUnorderedAccessView(5, source);
                             for (mode, name, event) in [
@@ -752,9 +767,7 @@ impl FD3D12DynamicRHI {
                             }
                             list.SetComputeRoot32BitConstant(14, 0, 11);
                         }
-                        self.reflections
-                            .begin(&list, linear)
-                            .map_err(|e| format!("Begin linear lighting: {e}"))?;
+                        list.SetComputeRootUnorderedAccessView(5, lighting_target);
                         dump.begin(
                             "Scene/DeferredLighting",
                             &[

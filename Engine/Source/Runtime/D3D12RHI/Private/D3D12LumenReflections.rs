@@ -140,7 +140,7 @@ impl FReflectionPass {
         &self,
         list: &ID3D12GraphicsCommandList,
         output: u64,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let mut constants = [0u32; 5];
         let target = if let Some(p) = self.parameters {
             constants = [
@@ -169,12 +169,12 @@ impl FReflectionPass {
             output
         };
         #[allow(unsafe_code)]
-        // SAFETY: The root signature contains a five-word parameter block and the output UAV.
+        // SAFETY: The deferred root signature reserves five words for the reflection settings.
         unsafe {
             list.SetComputeRoot32BitConstants(9, 5, constants.as_ptr().cast(), 0);
-            list.SetComputeRootUnorderedAccessView(5, target);
+            list.SetComputeRoot32BitConstants(12, 16, self.previous.as_ptr().cast(), 0);
         }
-        Ok(())
+        Ok(target)
     }
 
     /// Transition lighting to read-only before tracing and writing the final display color.

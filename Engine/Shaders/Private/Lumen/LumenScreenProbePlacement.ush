@@ -133,8 +133,7 @@ float AdaptiveProbeWeight(uint index,float2 pixel,float3 p,float3 n,float depth)
 
 // Fill interpolation gaps without mixing the same adaptive receiver more than once.
 void GatherAdaptiveProbes(uint2 size,float2 pixel,float2 grid,float3 p,float3 n,float depth,
-    FIrradianceLookup diffuseUV,FIrradianceLookup glossyUV,
-    inout float4 total,inout float3 specular)
+    FIrradianceLookup diffuseUV,inout float4 total,inout FProbeFootprint probes)
 {
     uint count=size.x*size.y;
     uint lastPair=0xffffffffu;
@@ -150,9 +149,8 @@ void GatherAdaptiveProbes(uint2 size,float2 pixel,float2 grid,float3 p,float3 n,
         if(weight>0)
         {
             float3 diffuse=SampleIrradiance(size,count+pairIndex,diffuseUV);
-            float3 glossy=SampleIrradiance(size,count+pairIndex,glossyUV);
             total+=float4(diffuse,1)*weight;
-            specular+=glossy*weight;
+            AppendProbe(probes,size,count+pairIndex,weight);
         }
     }
 }

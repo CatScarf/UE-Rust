@@ -5,6 +5,7 @@ use std::time::Instant;
 struct FExposureBuffers {
     scene: ID3D12Resource,
     histogram: ID3D12Resource,
+    converted: ID3D12Resource,
     history: [ID3D12Resource; 2],
     capacity: [usize; 2],
 }
@@ -35,9 +36,11 @@ impl FExposureBuffers {
         Ok(Self {
             scene: allocate(capacity[0]).map_err(|e| format!("Metering source: {e}"))?,
             histogram: allocate(capacity[1]).map_err(|e| format!("Per-tile histogram: {e}"))?,
+            converted: allocate(16 * 2 * 16)
+                .map_err(|e| format!("Histogram reduction storage: {e}"))?,
             history: [
-                allocate(8).map_err(|e| format!("Previous exposure: {e}"))?,
-                allocate(8).map_err(|e| format!("Next exposure: {e}"))?,
+                allocate(32).map_err(|e| format!("Previous exposure: {e}"))?,
+                allocate(32).map_err(|e| format!("Next exposure: {e}"))?,
             ],
             capacity,
         })
@@ -46,6 +49,7 @@ impl FExposureBuffers {
 
 pub(super) struct FEyeAdaptationPass {
     histogram: ID3D12PipelineState,
+    convert: ID3D12PipelineState,
     adapt: ID3D12PipelineState,
     tonemap: ID3D12PipelineState,
     settings: Option<FRHIEyeAdaptationParameters>,
@@ -65,6 +69,8 @@ impl FEyeAdaptationPass {
         let pipeline = |code: &[u8]| uav::compute_pso(device, root, code);
         Ok(Self {
             histogram: pipeline(&shaders.histogram).map_err(|e| format!("Histogram PSO: {e}"))?,
+            convert: pipeline(&shaders.histogram_convert)
+                .map_err(|e| format!("Histogram conversion PSO: {e}"))?,
             adapt: pipeline(&shaders.eye_adaptation).map_err(|e| format!("Adaptation PSO: {e}"))?,
             tonemap: pipeline(&shaders.tonemap).map_err(|e| format!("Tonemap PSO: {e}"))?,
             settings: None,
@@ -203,7 +209,7 @@ impl FEyeAdaptationPass {
         dump.buffer("SceneColor", &buffers.scene, "PF_FloatRGBA", [w, h])
             .map_err(|e| format!("Dump HDR scene: {e}"))?;
         Self::readable(list, &buffers.scene);
-        for resource in [&buffers.histogram, next] {
+        for resource in [&buffers.histogram, &buffers.converted, next] {
             FD3D12DynamicRHI::transition(
                 list,
                 resource,
@@ -223,25 +229,34 @@ impl FEyeAdaptationPass {
             list.SetPipelineState(&self.histogram);
             list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, buffers.histogram.GetGPUVirtualAddress());
-            dump.begin("PostProcessing/Histogram", &["SceneColor"]);
+            dump.begin("PostProcessing/HistogramTiles", &["SceneColor"]);
             list.Dispatch(w.div_ceil(32), h.div_ceil(32), 1);
             dump.end();
             dump.buffer(
-                "Histogram",
+                "HistogramTiles",
                 &buffers.histogram,
                 "Histogram",
                 [64, w.div_ceil(32) * h.div_ceil(32)],
             )
             .map_err(|e| format!("Dump histogram: {e}"))?;
             Self::readable(list, &buffers.histogram);
-            list.SetPipelineState(&self.adapt);
+            list.SetPipelineState(&self.convert);
             list.SetComputeRootShaderResourceView(8, buffers.histogram.GetGPUVirtualAddress());
             list.SetComputeRootShaderResourceView(6, previous.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, buffers.converted.GetGPUVirtualAddress());
+            dump.begin("PostProcessing/HistogramConvert", &["HistogramTiles"]);
+            list.Dispatch(1, 1, 1);
+            dump.end();
+            dump.buffer("Histogram", &buffers.converted, "PF_A32B32G32R32F", [16, 2])
+                .map_err(|e| format!("Dump converted histogram: {e}"))?;
+            Self::readable(list, &buffers.converted);
+            list.SetPipelineState(&self.adapt);
+            list.SetComputeRootShaderResourceView(8, buffers.converted.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
             dump.begin("PostProcessing/EyeAdaptation", &["Histogram"]);
             list.Dispatch(1, 1, 1);
             dump.end();
-            dump.buffer("EyeAdaptation", next, "PF_G32R32F", [1, 1])
+            dump.buffer("EyeAdaptationBuffer", next, "StructuredFloat4", [2, 1])
                 .map_err(|e| format!("Dump exposure: {e}"))?;
             Self::readable(list, next);
             list.SetPipelineState(&self.tonemap);
@@ -252,7 +267,7 @@ impl FEyeAdaptationPass {
                 "PostProcessing/Tonemap",
                 &[
                     "SceneColor",
-                    "EyeAdaptation",
+                    "EyeAdaptationBuffer",
                     "Translucency",
                     "EditorPrimitiveColor",
                     "EditorPrimitivesDepth",

@@ -111,8 +111,11 @@ float3 DiffuseDirection(uint probe,uint lane,uint bounce,float3 normal)
 
 // Evaluate diffuse radiance leaving a secondary surface towards the probe.
 float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 origin,float3 direction,
-                      out float travel,out float3 throughput,out float3 position,out float3 surfaceNormal)
+                      out float travel,out float3 throughput,out float3 position,out float3 surfaceNormal,
+                      out uint surfaceId,out float3 emissive)
 {
+    surfaceId=0;
+    emissive=0;
     travel=1e9;
     throughput=0;
     position=0;
@@ -208,6 +211,8 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     throughput=saturate(base)*(1-saturate(properties.y));
     position=p;
     surfaceNormal=n;
+    surfaceId=receiver+1;
+    emissive=emission;
     return emission+illumination*throughput/3.14159265;
 }
 
@@ -243,6 +248,67 @@ float3 ProbeSky(uint header,float3 ray)
         return float3(Scene[sh+3].w,Scene[sh+4].w,Scene[sh+5].w);
     float3 tint=float3(Scene[sh].w,Scene[sh+1].w,Scene[sh+2].w);
     return tint*AtmosphereView(header+1,rows,ray,false);
+}
+
+
+// Collect eligible uniform and adaptive probes once for all four reflection directions.
+struct FProbeFootprint
+{
+    uint base[8];
+    float weights[8];
+    uint count;
+};
+
+// Append the directional atlas offset with the same geometric weight used for diffuse lighting.
+void AppendProbe(inout FProbeFootprint probes,uint2 size,uint id,float weight)
+{
+    uint lane=probes.count++;
+    probes.base[lane]=ProbeRadianceBase(size,id,ProbeDirectionWidth());
+    probes.weights[lane]=weight;
+}
+
+// Restrict the sampled lobe to materials not covered by dedicated reflection rays or diffuse GI.
+float RoughDiffuseFraction(float roughness)
+{
+#ifdef DEFERRED_SCREEN_PROBES
+    if(ReflectionTraceDistance>0 && ReflectionIntensity>=1 &&
+        roughness<=ReflectionMaxRoughness-ReflectionFadeLength)return 1;
+#endif
+    return saturate((roughness-0.6)/0.2);
+}
+
+// Integrate visible GGX rays in the compressed luminance domain to limit bright outliers.
+float3 IntegrateRoughSpecular(FProbeFootprint probes,float3 diffuse,float weight,
+    float3 normal,float3 view,float roughness,uint2 pixel)
+{
+#if UE_EXTERNAL_BRDF && defined(DEFERRED_SCREEN_PROBES)
+    float fade=RoughDiffuseFraction(roughness);
+    uint width=ProbeDirectionWidth();
+    if(fade>=1||width==0||weight<=0)return diffuse;
+    float3x3 frame=GetTangentBasis(normal);
+    float3 localView=mul(frame,view);
+    float2 alpha=Pow2(max(roughness,0.2)).xx;
+    uint2 random=Rand3DPCG16(int3(pixel,(uint)PreviousForward.w)).xy;
+    float3 total=0;
+    const float3 luma=float3(0.2126,0.7152,0.0722);
+    [loop]for(uint sampleId=0;sampleId<4;sampleId++)
+    {
+        float2 xi=Hammersley(sampleId,4,random);
+        xi.y=lerp(0.05,0.95,xi.y);
+        float3 h=ImportanceSampleVisibleGGX(xi,alpha,localView,true).xyz;
+        float3 incoming=reflect(-view,mul(h,frame));
+        FProbeRadianceTap tap=DirectionalFootprint(incoming,width);
+        float3 radiance=0;
+        [loop]for(uint index=0;index<probes.count;index++)
+            radiance+=SampleFilteredDirection(probes.base[index],tap)*probes.weights[index];
+        radiance/=max(weight,1e-4);
+        total+=radiance/(1+dot(radiance,luma));
+    }
+    float3 resolved=total/max(4-dot(total,luma),1e-6);
+    return lerp(resolved,diffuse,fade);
+#else
+    return diffuse;
+#endif
 }
 
 #ifdef DEFERRED_SCREEN_PROBES
@@ -301,9 +367,12 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         float3 color=0;
 #ifdef DEFERRED_SCREEN_PROBES
         float4 previous=PreviousProbeRay(size,sampleIndex);
+        FProbeSurfaceLighting cached=LoadSurfaceLighting(size,sampleIndex);
+        FProbeSurfaceLighting update=(FProbeSurfaceLighting)0;
         if(HistoryAge>0 && previous.w>=0 && dot(ProbeNormal,ray)>0)
         {
-            color=previous.rgb;
+            update=cached;
+            color=cached.primitive!=0?cached.radiance:previous.rgb;
             distanceToHit=previous.w;
         }
         else
@@ -312,17 +381,28 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         {
             float3 origin=ShadowOrigin(ProbePosition,ProbeNormal,ray);
             float3 weight=1;
+            float3 uncachedRadiance=0;
+            uint firstPrimitive=0;
             [loop] for(uint bounce=0;bounce<3;++bounce)
             {
                 float distance;
                 float3 albedo,position,normal;
-                float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal);
-                if(bounce==0)distanceToHit=distance;
+                uint surfaceId;
+                float3 emissive;
+                float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal,surfaceId,emissive);
+                if(bounce==0)
+                {
+                    distanceToHit=distance;
+                    firstPrimitive=surfaceId;
+                }
                 if(distance>=1e9)
                 {
-                    color+=weight*ProbeSky(header,ray);
+                    float3 sky=weight*ProbeSky(header,ray);
+                    color+=sky;
+                    uncachedRadiance+=sky;
                     break;
                 }
+                uncachedRadiance+=weight*emissive;
                 color+=weight*incoming;
                 weight*=albedo;
                 if(!any(weight>0) || bounce==2)break;
@@ -331,10 +411,26 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
             }
 #ifdef DEFERRED_SCREEN_PROBES
             float maximum=max(color.r,max(color.g,color.b))*Scene[lights-1].x;
-            if(maximum>10)color*=10/maximum;
-            color=AccumulateProbeRay(previous,color,distanceToHit);
+            if(maximum>10)
+            {
+                color*=10/maximum;
+                uncachedRadiance*=10/maximum;
+            }
+            if(firstPrimitive!=0)
+            {
+                bool valid=MatchSurfaceLighting(cached,firstPrimitive,distanceToHit,previous.w);
+                update.primitive=firstPrimitive;
+                update.radiance=valid?lerp(color,cached.radiance,ProbeHistoryWeight):color;
+                // Sky visibility and emissive hits do not require a resident direct-lighting sample.
+                color=valid?cached.radiance:uncachedRadiance;
+                if(!valid && previous.w>=0)InterlockedAdd(ChangedRays,1);
+            }
+            else color=AccumulateProbeRay(previous,color,distanceToHit);
 #endif
         }
+#ifdef DEFERRED_SCREEN_PROBES
+        StoreSurfaceLighting(size,probe,sampleIndex,update);
+#endif
         SceneOutput[address]=asuint(color.xy);
         SceneOutput[address+1]=asuint(float2(color.z,distanceToHit));
     }
@@ -365,15 +461,8 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness
     float2 grid=((pixel-ViewMin)*PrimaryExtent/ViewExtent)/ProbeSpacing-0.5;
     float2 f=(frac(grid)*ProbeSpacing+1)/(ProbeSpacing+2);
     float4 total=0;
-    roughSpecular=0;
-    float3 incident=normalize(p-Scene[0].xyz);
-    float remaining=1-roughness*roughness;
-    float shift=remaining*(sqrt(remaining)+roughness*roughness);
-    float3 reflected=reflect(incident,n);
-    float3 axis=lerp(n,reflected,shift);
-    axis*=rsqrt(max(1e-8,dot(axis,axis)));
+    FProbeFootprint probes=(FProbeFootprint)0;
     FIrradianceLookup diffuseUV=IrradianceFootprint(n);
-    FIrradianceLookup glossyUV=IrradianceFootprint(axis);
     [unroll] for(uint i=0;i<4;++i)
     {
         int2 stepXY=int2(i&1,i>>1);
@@ -389,13 +478,15 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness
         if(weight>0)
         {
             total+=float4(SampleIrradiance(size,id,diffuseUV),1)*weight;
-            roughSpecular+=SampleIrradiance(size,id,glossyUV)*weight;
+            AppendProbe(probes,size,id,weight);
         }
     }
 #ifdef DEFERRED_SCREEN_PROBES
     if(total.w<MinimumProbeInterpolationWeight)
-        GatherAdaptiveProbes(size,pixel,grid,p,n,depth,diffuseUV,glossyUV,total,roughSpecular);
+        GatherAdaptiveProbes(size,pixel,grid,p,n,depth,diffuseUV,total,probes);
 #endif
-    roughSpecular/=max(total.a,1e-4);
-    return total/max(total.a,1e-4);
+    float4 diffuse=total/max(total.a,1e-4);
+    roughSpecular=IntegrateRoughSpecular(probes,diffuse.rgb,total.a,n,normalize(Scene[0].xyz-p),
+        roughness,uint2((pixel-ViewMin)*PrimaryExtent/ViewExtent));
+    return diffuse;
 }

@@ -4,6 +4,10 @@ use ue_engine::directional_light::UDirectionalLightComponent;
 
 /// Verify a monotonic response, neutral middle gray and a one-stop exposure change.
 pub fn film() {
+    assert_eq!(
+        ue_engine::FPostProcessSettings::default().auto_exposure_bias,
+        1.
+    );
     let Ok(config) = ue_core::config::FConfigFile::parse(
         b"[/Script/Engine.RendererSettings]\nr.DefaultFeature.AutoExposure.Bias=0.0\nr.DynamicGlobalIlluminationMethod=1\nr.ReflectionMethod=2\n",
     ) else {
@@ -230,6 +234,15 @@ pub fn dump_gpu() {
         Some([1., 0.5, 0., 1.])
     );
     assert_eq!(pixel("PF_FloatRGBA", &[0; 7]), None);
+    let bytes = [2f32, 4., 0.09, 2., 1., 0., 0., 0.].map(f32::to_le_bytes);
+    let Ok(meter) = render_core::dump_gpu::FEyeAdaptationBuffer::read(bytes.as_flattened()) else {
+        panic!("Invalid metering record")
+    };
+    assert_eq!(
+        (meter.exposure, meter.target, meter.luminance),
+        (2., 4., 0.09)
+    );
+    assert_eq!(meter.compensation * 0.18 / meter.target, meter.luminance);
 }
 
 /// Exercise reversed-Z camera clipping and fractional primary projection together.

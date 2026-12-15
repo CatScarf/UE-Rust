@@ -485,6 +485,11 @@ pub struct FRHITexturePreview {
 }
 
 pub trait FDynamicRHI {
+    /// Request fresh temporal samples even when the primary camera has not moved.
+    fn request_temporal_update(&mut self) -> Result<(), String> {
+        Err("Temporal refresh is unavailable on this backend".into())
+    }
+
     /// Request GPU resource readback for the next submitted frame.
     fn dump_gpu(&mut self, _directory: std::path::PathBuf) -> Result<(), String> {
         Err("GPU dumps are unavailable on this backend".into())

@@ -13,6 +13,7 @@ use ue_engine::mesh::EMeshView;
 #[derive(Default)]
 struct Options {
     dump_gpu: Option<PathBuf>,
+    dump_frame: Option<std::num::NonZeroU64>,
     capture: Option<PathBuf>,
     on_f9: Option<PathBuf>,
     project: Option<PathBuf>,
@@ -33,6 +34,14 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--dump-gpu-frame" if options.dump_frame.is_none() => {
+                    let index = args.next().ok_or("Missing one-based GPU frame number")?;
+                    options.dump_frame = Some(
+                        index
+                            .parse()
+                            .map_err(|e| format!("Invalid GPU frame {index}: {e}"))?,
+                    );
+                }
                 "--dump-gpu" if options.dump_gpu.is_none() => {
                     options.dump_gpu = Some(PathBuf::from(
                         args.next().ok_or("Missing GPU dump directory")?,
@@ -69,6 +78,9 @@ impl Options {
                 "--exit-after-frame" => options.exit_after_frame = true,
                 _ => return Err(format!("Unknown editor argument {arg}")),
             }
+        }
+        if options.dump_frame.is_some() && options.dump_gpu.is_none() {
+            return Err("--dump-gpu-frame requires --dump-gpu".into());
         }
         if let Some(path) = &options.on_f9 {
             if options.exit_after_frame || options.capture.as_ref() == Some(path) {
@@ -415,7 +427,15 @@ impl<'w> EditorWindow<'w> {
         self.scene
             .backend
             .set_gpu_timing(self.editor.unit_stats.enabled);
-        if let Some(path) = options
+        let warming = options
+            .dump_frame
+            .is_some_and(|n| self.presented_frames + 1 < n.get());
+        if warming {
+            self.scene
+                .backend
+                .request_temporal_update()
+                .map_err(|e| format!("Advance GPU history: {e}"))?;
+        } else if let Some(path) = options
             .dump_gpu
             .take()
             .or_else(|| self.editor.dump_gpu.take())
@@ -424,7 +444,7 @@ impl<'w> EditorWindow<'w> {
                 .backend
                 .dump_gpu(path.clone())
                 .map_err(|e| format!("Request GPU capture {}: {e}", path.display()))?;
-            tracing::info!(directory=%path.display(),"Capturing GPU frame");
+            tracing::info!(directory=%path.display(),frame=self.presented_frames+1,"Capturing GPU frame");
         }
         let mut timings = renderer::FRenderTimings::default();
         let result = self
@@ -434,7 +454,7 @@ impl<'w> EditorWindow<'w> {
                 &self.editor.world,
                 (w, h),
                 ui,
-                options.capture.is_some(),
+                !warming && options.capture.is_some(),
                 &mut timings,
             )
             .map_err(|e| format!("Render failed: {e}"))?;
@@ -451,6 +471,12 @@ impl<'w> EditorWindow<'w> {
                 .record(start.elapsed(), timings.scene, render_time);
         }
         self.presented_frames += 1;
+        if warming {
+            window
+                .invalidate()
+                .map_err(|e| format!("Request next capture frame: {e}"))?;
+            return Ok(true);
+        }
         if options.diagnostic
             && (options.capture.is_some() || self.presented_frames.is_multiple_of(10))
         {

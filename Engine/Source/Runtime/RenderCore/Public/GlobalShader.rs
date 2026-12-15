@@ -35,6 +35,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Reduce per-tile fixed-point counts into the weighted metering texture.
+    pub fn histogram_convert() -> Self {
+        Self {
+            entry: "HistogramConvertCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Bind the EyeAdaptationCS kernel to the deferred scene resources.
     pub fn eye_adaptation() -> Self {
         Self {

@@ -130,6 +130,7 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         float4 filtered=FilterRay(size,probe,sampleIndex,direction);
         if(integrate)
         {
+            StoreFilteredDirection(size,probe,ProbeDirectionWidth(),sampleIndex,filtered.rgb);
             IncomingRadiance[sampleIndex]=filtered.rgb;
             IncomingDirection[sampleIndex]=direction;
         }

@@ -109,3 +109,57 @@ float3 SampleIrradiance(uint2 size,uint probe,FIrradianceLookup lookup)
     float3 b=lerp(ReadIrradiance(second),ReadIrradiance(second+1),lookup.blend.x);
     return lerp(a,b,lookup.blend.y);
 }
+
+// Keep filtered directional samples beside the cosine-convolved atlas for glossy lookups.
+uint ProbeRadianceBase(uint2 size,uint probe,uint width)
+{
+    uint count=size.x*size.y;
+    return (ProbeHeaderSize+IrradianceStride)*(count+count/2)+probe*width*width;
+}
+
+// Store a single mip of the filtered equal-area radiance field.
+void StoreFilteredDirection(uint2 size,uint probe,uint width,uint lane,float3 color)
+{
+    uint3 rgb=f32tof16(clamp(color,0,65504));
+    SceneOutput[ProbeRadianceBase(size,probe,width)+lane]=uint2(rgb.x|(rgb.y<<16),rgb.z|0x3c000000);
+}
+
+// Reflect both coordinates at each octahedral edge, including corners.
+uint FoldRadianceIndex(int2 sampleCoord,int width)
+{
+    int high=width-1;
+    if(sampleCoord.x<0||sampleCoord.x>high)
+        sampleCoord=int2(clamp(sampleCoord.x,0,high),high-sampleCoord.y);
+    if(sampleCoord.y<0||sampleCoord.y>high)
+        sampleCoord=int2(high-sampleCoord.x,clamp(sampleCoord.y,0,high));
+    return sampleCoord.x+width*sampleCoord.y;
+}
+
+struct FProbeRadianceTap
+{
+    uint4 offsets;
+    float2 fraction;
+};
+
+// Prepare shared bilinear coordinates for the four surrounding screen probes.
+FProbeRadianceTap DirectionalFootprint(float3 direction,uint width)
+{
+    float2 sampleCoord=WorldToProbe(direction)*width-0.5;
+    int2 corner=int2(floor(sampleCoord));
+    FProbeRadianceTap tap;
+    tap.fraction=frac(sampleCoord);
+    tap.offsets=uint4(FoldRadianceIndex(corner,width),
+        FoldRadianceIndex(corner+int2(1,0),width),
+        FoldRadianceIndex(corner+int2(0,1),width),
+        FoldRadianceIndex(corner+int2(1,1),width));
+    return tap;
+}
+
+// Interpolate incoming radiance across the equator and octahedral seams.
+float3 SampleFilteredDirection(uint base,FProbeRadianceTap tap)
+{
+    uint4 addresses=base+tap.offsets;
+    float3 low=lerp(ReadIrradiance(addresses.x),ReadIrradiance(addresses.y),tap.fraction.x);
+    float3 high=lerp(ReadIrradiance(addresses.z),ReadIrradiance(addresses.w),tap.fraction.x);
+    return lerp(low,high,tap.fraction.y);
+}

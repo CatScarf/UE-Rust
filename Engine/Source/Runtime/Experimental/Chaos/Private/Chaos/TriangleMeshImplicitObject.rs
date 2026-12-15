@@ -103,10 +103,26 @@ pub use cluster_union_manager::{FClusterUnion, FClusterUnionManager};
 pub use pbd_clustered_particles::FConnectivityEdge;
 pub use pbd_rigid_clustering::{FClusterDestoryParameters, FRigidClustering};
 pub use pbd_rigid_clustering_types::EDamageEvaluationModel;
+#[path = "../../Public/Chaos/Cylinder.rs"]
+pub mod cylinder;
+#[path = "../../Public/Chaos/HeightField.rs"]
+pub mod height_field;
+#[path = "../../Public/Chaos/ImplicitObjectScaled.rs"]
+pub mod implicit_object_scaled;
+#[path = "../../Public/Chaos/ImplicitObjectTransformed.rs"]
+pub mod implicit_object_transformed;
+#[path = "../../Public/Chaos/ImplicitObjectUnion.rs"]
+pub mod implicit_object_union;
 #[path = "PBDAnimDriveConstraint.rs"]
 pub mod pbd_anim_drive_constraint;
 #[path = "../../Public/Chaos/PBDCollisionSpringConstraints.rs"]
 pub mod pbd_collision_spring_constraints;
+#[path = "../../Public/Chaos/PBDSuspensionConstraintTypes.rs"]
+pub mod pbd_suspension_constraint_types;
+#[path = "PBDSuspensionConstraints.rs"]
+pub mod pbd_suspension_constraints;
+#[path = "../../Public/Chaos/Sphere.rs"]
+pub mod sphere;
 #[path = "VelocityField.rs"]
 pub mod velocity_field;
 #[path = "XPBDAnisotropicBendingConstraints.rs"]

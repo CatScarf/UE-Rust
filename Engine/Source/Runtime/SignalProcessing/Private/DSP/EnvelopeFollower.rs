@@ -1038,13 +1038,18 @@ impl FDecimatedEnvelopeFollower {
         self.decimated_buffer.clear();
         self.decimated_buffer.resize(num_decimated_frames, 0.0);
         if num_decimated_frames > 0 {
-            for out_frame in 0..num_decimated_frames {
+            for (out_frame, slot) in self
+                .decimated_buffer
+                .iter_mut()
+                .enumerate()
+                .take(num_decimated_frames)
+            {
                 let group_start = out_frame * num_samples_per_group;
                 let mut max_abs = 0.0f32;
                 for sample_index in 0..num_samples_per_group {
                     max_abs = max_abs.max(in_buffer[group_start + sample_index].abs());
                 }
-                self.decimated_buffer[out_frame] = max_abs;
+                *slot = max_abs;
             }
         }
         self.envelope_follower

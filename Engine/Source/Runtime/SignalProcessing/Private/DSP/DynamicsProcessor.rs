@@ -115,8 +115,8 @@ impl FDynamicsProcessor {
         self.set_num_channels(num_channels);
         self.set_key_num_channels(num_channels);
         let params = self.inline_params();
-        for channel in 0..num_channels {
-            self.env_follower[channel].init(&params);
+        for env_follower in self.env_follower.iter_mut().take(num_channels) {
+            env_follower.init(&params);
         }
         self.input_lowshelf_filter.init(
             sample_rate,
@@ -654,14 +654,14 @@ impl FDynamicsProcessor {
         match self.link_mode {
             EDynamicsProcessorChannelLinkMode::Average => {
                 let mut key_out_linked = 0.0;
-                for channel in 0..key_num_channels {
-                    key_out_linked += self.detector_outs[channel];
+                for detector_out in self.detector_outs.iter().take(key_num_channels) {
+                    key_out_linked += *detector_out;
                 }
                 key_out_linked /= key_num_channels as f32;
                 let detector_out_linked_db = dsp::convert_to_decibels(key_out_linked);
                 let computed_gain = self.compute_gain(detector_out_linked_db);
-                for channel in 0..num_channels {
-                    self.gain[channel] = computed_gain;
+                for gain in self.gain.iter_mut().take(num_channels) {
+                    *gain = computed_gain;
                 }
             }
             EDynamicsProcessorChannelLinkMode::Peak => {
@@ -675,8 +675,8 @@ impl FDynamicsProcessor {
                     0.0
                 });
                 let computed_gain = self.compute_gain(key_out_linked_db);
-                for channel in 0..num_channels {
-                    self.gain[channel] = computed_gain;
+                for gain in self.gain.iter_mut().take(num_channels) {
+                    *gain = computed_gain;
                 }
             }
             EDynamicsProcessorChannelLinkMode::Disabled => {

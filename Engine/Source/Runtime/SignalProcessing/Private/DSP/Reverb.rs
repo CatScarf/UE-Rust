@@ -100,13 +100,13 @@ impl FEarlyReflections {
         let rate = sample_rate as f32;
         let default_delay_length = (0.2 * rate) as i32;
         let _ = default_delay_length;
-        for channel in 0..2 {
-            self.data[channel].pre_delay.init(rate, 1.0);
-            for index in 0..4 {
-                self.data[channel].apf[index].init(rate, 0.2);
+        for channel_data in &mut self.data {
+            channel_data.pre_delay.init(rate, 1.0);
+            for apf in &mut channel_data.apf {
+                apf.init(rate, 0.2);
             }
-            self.data[channel].delay_line_inputs = [0.0; 4];
-            self.data[channel].delay_line_outputs = [0.0; 4];
+            channel_data.delay_line_inputs = [0.0; 4];
+            channel_data.delay_line_outputs = [0.0; 4];
         }
         let left_delays = [5 * 142, 5 * 107, 5 * 379, 5 * 277];
         let right_delays = [5 * 279, 5 * 137, 5 * 213, 5 * 327];

@@ -50,6 +50,30 @@ impl FGlobalShader {
         }
     }
 
+    /// Continue compacted reflection rays outside the view.
+    pub fn reflection_world() -> Self {
+        Self {
+            entry: "LumenReflectionTraceWorldCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Reconstruct irradiance from independently traced reflection samples.
+    pub fn reflection_resolve() -> Self {
+        Self {
+            entry: "LumenReflectionResolveCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Bilaterally filter newly visible reflection samples before compositing.
+    pub fn reflection_filter() -> Self {
+        Self {
+            entry: "LumenReflectionBilateralFilterCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Build a closest and furthest depth hierarchy from the deferred viewport.
     pub fn hzb() -> Self {
         Self {

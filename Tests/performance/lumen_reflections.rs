@@ -98,6 +98,7 @@ pub fn measure(map: &Path, size: (u32, u32)) -> Result<Duration, String> {
                 .ok_or("Missing reflection timing")?;
             if !stats.deferred
                 || gpu.reflections.is_zero()
+                || gpu.reflection_history != (frame > 0 && gpu.probe_history)
                 || !gpu.readback.is_zero()
                 || (frame > 0 && gpu.geometry_upload_bytes != 0)
             {

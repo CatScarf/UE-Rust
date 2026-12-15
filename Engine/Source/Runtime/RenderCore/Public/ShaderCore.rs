@@ -14,6 +14,9 @@ pub struct FShaderMap {
     pub eye_adaptation: Vec<u8>,
     pub tonemap: Vec<u8>,
     pub reflections: Vec<u8>,
+    pub reflection_world: Vec<u8>,
+    pub reflection_resolve: Vec<u8>,
+    pub reflection_filter: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
     pub color_mask: Option<Vec<u8>>,
     pub masked: Option<Vec<u8>>,
@@ -52,6 +55,12 @@ impl FShaderMap {
                 .map_err(|e| format!("EyeAdaptationCS shader: {e}"))?,
             tonemap: load(FGlobalShader::tonemap())
                 .map_err(|e| format!("TonemapCS shader: {e}"))?,
+            reflection_filter: load(FGlobalShader::reflection_filter())
+                .map_err(|e| format!("Reflection bilateral shader: {e}"))?,
+            reflection_world: load(FGlobalShader::reflection_world())
+                .map_err(|e| format!("Reflection scene shader: {e}"))?,
+            reflection_resolve: load(FGlobalShader::reflection_resolve())
+                .map_err(|e| format!("Reflection resolve shader: {e}"))?,
             reflections: load(FGlobalShader::reflections())
                 .map_err(|e| format!("Reflection tracing shader: {e}"))?,
             hzb: load(FGlobalShader::hzb()).map_err(|e| format!("Hierarchy shader: {e}"))?,

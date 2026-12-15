@@ -153,7 +153,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     state.deferred && state.probes && Some(state.rect) == frame.primary_view
                 })
         });
-        let reuse = previous.is_some_and(|state| {
+        let reuse = previous.as_ref().is_some_and(|state| {
             unchanged
                 && Some(state.rect) == frame.primary_view
                 && state.probes == frame.screen_probes
@@ -193,8 +193,28 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                     )
                     .map_err(|e| format!("Allocate reflection radiance: {e}"))?;
-                self.reflections.install(resource, bytes);
+                let traces = self
+                    .allocate_buffer(
+                        self.reflections.trace_bytes(),
+                        D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    )
+                    .map_err(|e| format!("Allocate reflection hits: {e}"))?;
+                let history = || {
+                    self.allocate_buffer(
+                        bytes,
+                        D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    )
+                    .map_err(|e| format!("Allocate reflection history: {e}"))
+                };
+                self.reflections
+                    .install(resource, traces, [history()?, history()?], bytes);
             }
+            self.reflections.reproject(
+                self.probe_history
+                    .filter(|_| previous.is_some_and(|s| s.reflections == frame.reflections)),
+            );
             if (frame.screen_probes || self.reflections.active()) && deferred {
                 let size = hzb::FHierarchicalZBuffer::storage([width, height])
                     .map_err(|e| format!("Depth hierarchy extent: {e}"))?;
@@ -264,6 +284,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             buffer.complete();
         }
         self.eye.complete();
+        if !reuse && deferred && frame.primary_view.is_some() && self.reflections.active() {
+            self.reflections.complete();
+        }
         if !reuse && frame.primary_view.is_some() && frame.screen_probes {
             let (atlases, _) = self
                 .probes
@@ -779,6 +802,10 @@ impl FD3D12DynamicRHI {
                 times.shadow_depth = std::time::Duration::ZERO;
             }
             times.probe_resolution = self.probe_resolution;
+            times.reflection_history = primary.is_some()
+                && !reuse
+                && self.reflections.active()
+                && self.reflections.history_valid();
             times.probe_history =
                 primary.is_some() && !reuse && screen_probes && self.probe_history.is_some();
             if primary.is_none() || reuse || !screen_probes {

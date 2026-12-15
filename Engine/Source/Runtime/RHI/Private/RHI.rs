@@ -316,6 +316,7 @@ pub struct FGPUTimings {
     pub shadow_faces: usize,
     pub cached_shadow_faces: usize,
     pub probe_history: bool,
+    pub reflection_history: bool,
     pub probe_resolution: ERHIProbeResolution,
     pub visible_probes: usize,
     pub adaptive_probes: usize,

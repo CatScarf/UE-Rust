@@ -157,6 +157,12 @@ fn matches_parameters(words: &[&str], parameters: &[&str]) -> bool {
             return false;
         }
         cursor += 2;
+        if words.get(cursor) == Some(&"=") {
+            if *parameter != "bool" || !matches!(words.get(cursor + 1), Some(&"true" | &"false")) {
+                return false;
+            }
+            cursor += 2;
+        }
     }
     words.get(cursor) == Some(&")")
 }
@@ -261,6 +267,7 @@ impl<'a> FShaderDefinitions<'a> {
                         | "float3x3"
                         | "half4"
                         | "MaterialFloat4"
+                        | "uint3"
                 )
                 || parameters.is_some_and(|p| !matches_parameters(&words[i + 3..], p))
             {

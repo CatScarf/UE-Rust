@@ -96,6 +96,8 @@ struct FReflectionRay
     float weight;
     float depth;
     float roughness;
+    float3 normal;
+    float3 view;
 };
 
 FReflectionRay MakeReflectionRay(uint2 coord)
@@ -117,6 +119,8 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     float3 v=-normalize(axis);
     float3 n=normalize(normalId.xyz*2-1);
     if(dot(n,v)<0)n=-n;
+    ray.normal=n;
+    ray.view=v;
     ray.direction=reflect(-v,n);
     ray.origin=ShadowOrigin(Scene[0].xyz+ray.depth*axis,n,ray.direction);
     ray.throughput=EnvBRDFApprox(f0,ray.roughness,saturate(dot(n,v)))*albedo.a;
@@ -139,82 +143,124 @@ bool TraceReflection(FReflectionRay ray,out float3 incoming)
         incoming=FilterReflection(hit,travel,ray.roughness);
         return true;
     }
-    if(ReflectionTraceDistance<=0)return false;
-    incoming=TraceReflectionWorld(ray.origin,ray.direction);
-    return true;
+    return false;
 }
 
-groupshared float4 ReflectionTiles[16];
-groupshared float3 ReflectionAxes[16];
-
-// Interpolate incident light only between depth-compatible, similarly oriented reflection rays.
-float3 ReconstructReflection(FReflectionRay ray,uint2 local,float3 fallback)
+// Select a stratified visible microfacet from the mounted engine sampling library.
+float3 SampleReflectionDirection(FReflectionRay ray,uint2 pixel)
 {
-    float2 grid=(local+0.5)*0.5-0.5;
-    int2 start=int2(floor(grid));
-    float2 f=frac(grid);
-    float4 sum=0;
-    [unroll]for(int y=0;y<2;y++)
+#if UE_EXTERNAL_BRDF
+    if(ReflectionTraceDistance>0 && ray.roughness>=0.001 && ray.weight>0)
     {
-        [unroll]for(int x=0;x<2;x++)
-        {
-            int2 tile=clamp(start+int2(x,y),0,3);
-            uint slot=tile.x+tile.y*4;
-            float4 sample=ReflectionTiles[slot];
-            if(sample.w<=0)continue;
-            float delta=(sample.w-ray.depth)/max(ray.depth,1e-5);
-            float2 pair=lerp(1-f,f,float2(x,y));
-            float angle=1-saturate(dot(ray.direction,ReflectionAxes[slot]));
-            float weight=pair.x*pair.y*exp2(-10000*delta*delta-angle/max(1e-4,ray.roughness*ray.roughness));
-            sum+=float4(sample.rgb,1)*weight;
-        }
+        uint2 scramble=Rand3DPCG16(int3(pixel/8,(uint)PreviousForward.w)).xy;
+        uint lane=(pixel.x&7)+8*(pixel.y&7);
+        float2 xi=Hammersley(lane,64,scramble);
+        xi.y*=0.9;
+        float3x3 basis=GetTangentBasis(ray.normal);
+        float3 wo=mul(basis,ray.view);
+        float2 alpha=Pow2(ray.roughness).xx;
+        float3 h=ImportanceSampleVisibleGGX(xi,alpha,wo,true).xyz;
+        float3 direction=reflect(-ray.view,mul(h,basis));
+        if(dot(direction,ray.normal)>0)return direction;
     }
-    if(sum.w<=1e-5)return fallback;
-    return lerp(fallback,ray.throughput*sum.rgb/sum.w,ray.weight);
+#endif
+    return ray.direction;
 }
 
-// Map a primary pixel into the corresponding depth and material texel.
+// Preserve pixel centers at odd viewport edges and across resolution changes.
 uint2 ReflectionCoord(uint2 id)
 {
     return min((uint2)((id+0.5)*ViewExtent/PrimaryExtent),ViewExtent-1);
 }
 
-// Trace full-resolution rays or compact a half-resolution tile into the first sixteen lanes.
-[RootSignature(DEFERRED_ROOT)]
-[numthreads(8,8,1)]
-void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint lane:SV_GroupIndex)
+groupshared uint PendingRayCount;
+groupshared uint PendingIndices[256];
+groupshared uint DirectionBins[64];
+groupshared uint DirectionBase[64];
+
+// Keep compacted work local to each screen tile for coherent scene traversal.
+uint ReflectionTileOffset(uint2 tile,uint2 extent)
 {
-    bool halfRate=(ReflectionTraceFlags&256)!=0;
-    if(halfRate)
+    return extent.x*extent.y+257*(tile.y*((extent.x+15)/16)+tile.x);
+}
+
+// Bin nearby rays in octahedral direction space before traversing the instance hierarchy.
+uint ReflectionDirectionBin(float3 direction)
+{
+    float2 p=direction.xy/max(dot(abs(direction),float3(1,1,1)),1e-6);
+    if(direction.z<0)p=(1-abs(p.yx))*(step(0,p)*2-1);
+    uint2 cell=min(uint2(saturate(0.5+0.5*p)*8),7u);
+    return cell.x+8*cell.y;
+}
+
+// Give each populated bin a contiguous range, independent of the adapter's wave size.
+void AppendReflectionRays(bool pending,uint index,float3 direction,uint lane)
+{
+    uint bin=ReflectionDirectionBin(direction);
+    uint slot=0;
+    if(pending)InterlockedAdd(DirectionBins[bin],1,slot);
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<64)
     {
-        if(lane<16)
-        {
-            uint2 samplePixel=(id.xy/8)*8+uint2(lane%4,lane/4)*2;
-            samplePixel=min(samplePixel,PrimaryExtent-1);
-            FReflectionRay sampleRay=MakeReflectionRay(ReflectionCoord(samplePixel));
-            float3 incoming;
-            bool valid=TraceReflection(sampleRay,incoming);
-            ReflectionTiles[lane]=float4(incoming,valid?sampleRay.depth:0);
-            ReflectionAxes[lane]=sampleRay.direction;
-        }
-        GroupMemoryBarrierWithGroupSync();
+        uint n=DirectionBins[lane];
+        uint prefix=WavePrefixSum(n);
+        uint count=WaveActiveSum(n);
+        uint start=0;
+        if(WaveIsFirstLane())InterlockedAdd(PendingRayCount,count,start);
+        DirectionBase[lane]=WaveReadLaneFirst(start)+prefix;
     }
-    if(any(id.xy>=PrimaryExtent))return;
-    uint index=id.y*PrimaryExtent.x+id.x;
-    float2 pixel=ViewMin+(id.xy+0.5)*ViewExtent/PrimaryExtent;
-    uint2 coord=ReflectionCoord(id.xy);
-    FReflectionRay ray=MakeReflectionRay(coord);
-    float3 indirect=ReadLighting(index,1);
-    if(halfRate)
+    GroupMemoryBarrierWithGroupSync();
+    if(pending)PendingIndices[DirectionBase[bin]+slot]=index;
+}
+
+// Retire screen hits and compact only the rays that need off-screen continuation.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(16,16,1)]
+void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    if(lane==0)PendingRayCount=0;
+    if(lane<64)DirectionBins[lane]=0;
+    GroupMemoryBarrierWithGroupSync();
+    uint scale=(ReflectionTraceFlags&256)!=0?2:1;
+    uint2 extent=(PrimaryExtent+scale-1)/scale;
+    uint index=id.y*extent.x+id.x;
+    bool pending=false;
+    float3 direction=0;
+    if(all(id.xy<extent))
     {
-        if(ray.weight>0)indirect=ReconstructReflection(ray,id.xy%8,indirect);
-    }
-    else
-    {
+        FReflectionRay ray=MakeReflectionRay(ReflectionCoord(id.xy*scale));
+        ray.direction=SampleReflectionDirection(ray,id.xy);
+        direction=ray.direction;
         float3 incoming;
-        if(TraceReflection(ray,incoming))indirect=lerp(indirect,incoming*ray.throughput,ray.weight);
+        bool valid=TraceReflection(ray,incoming);
+        uint2 encoded=EncodeSceneColor(incoming);
+        encoded.y|=valid?0x10000u:0;
+        SceneOutput[index]=encoded;
+        pending=!valid && ray.weight>0 && ReflectionTraceDistance>0;
     }
-    float3 color=ReadLighting(index,0)+indirect;
-    if(MeterScene!=0)SceneOutput[index]=EncodeSceneColor(color);
-    else SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color,1));
+    AppendReflectionRays(pending,index,direction,lane);
+    GroupMemoryBarrierWithGroupSync();
+    uint start=ReflectionTileOffset(group.xy,extent);
+    if(lane==0)SceneOutput[start]=uint2(PendingRayCount,0);
+    if(lane<PendingRayCount)SceneOutput[start+1+lane]=uint2(PendingIndices[lane],0);
+}
+
+// Recover the deterministic microfacet direction without storing a second ray buffer.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(64,1,1)]
+void LumenReflectionTraceWorldCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    uint scale=(ReflectionTraceFlags&256)!=0?2:1;
+    uint2 extent=(PrimaryExtent+scale-1)/scale;
+    uint start=ReflectionTileOffset(group.xy,extent);
+    uint slot=64*group.z+lane;
+    if(slot>=SceneOutput[start].x)return;
+    uint index=SceneOutput[start+1+slot].x;
+    uint2 q=uint2(index%extent.x,index/extent.x);
+    FReflectionRay ray=MakeReflectionRay(ReflectionCoord(q*scale));
+    float3 direction=SampleReflectionDirection(ray,q);
+    float3 incoming=TraceReflectionWorld(ray.origin,direction);
+    uint2 encoded=EncodeSceneColor(incoming);
+    encoded.y|=0x10000u;
+    SceneOutput[index]=encoded;
 }

@@ -118,6 +118,9 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::eye_adaptation(),
         FGlobalShader::tonemap(),
         FGlobalShader::reflections(),
+        FGlobalShader::reflection_world(),
+        FGlobalShader::reflection_resolve(),
+        FGlobalShader::reflection_filter(),
     ]) {
         if external.is_some() && shader.profile.starts_with("vs_") {
             continue;
@@ -154,6 +157,7 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
         (
             "/Engine/Private/Common.ush",
             &[
+                ("Pow2", &["float"][..]),
                 ("Square", &["float"][..]),
                 ("Pow4", &["float"][..]),
                 ("Pow5", &["float"][..]),
@@ -169,8 +173,13 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
             ][..],
         ),
         (
+            "/Engine/Private/RandomPCG.ush",
+            &[("Rand3DPCG16", &["int3"][..])][..],
+        ),
+        (
             "/Engine/Private/MonteCarlo.ush",
             &[
+                ("GetTangentBasis", &["float3"][..]),
                 ("Hammersley", &["uint", "uint", "uint2"][..]),
                 ("CosineSampleHemisphereWorld", &["float2", "float3"][..]),
             ][..],
@@ -195,10 +204,25 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
         ),
     ] {
         let header = read(path).map_err(|e| format!("Load {path}: {e}"))?;
-        FShaderDefinitions::parse(&header)
-            .map_err(|e| format!("Parse {path}: {e}"))?
+        let definitions =
+            FShaderDefinitions::parse(&header).map_err(|e| format!("Parse {path}: {e}"))?;
+        definitions
             .append(&mut bytes, functions)
             .map_err(|e| format!("Link {path}: {e}"))?;
+        if path.ends_with("/MonteCarlo.ush") {
+            for name in ["VisibleGGXPDF_aniso", "ImportanceSampleVisibleGGX"] {
+                let args = if name == "VisibleGGXPDF_aniso" {
+                    ["float3", "float3", "float2", "bool"]
+                } else {
+                    ["float2", "float2", "float3", "bool"]
+                };
+                let source = definitions
+                    .conditional(name, &args)
+                    .map_err(|e| format!("Link {name}: {e}"))?;
+                bytes.push(b'\n');
+                bytes.extend_from_slice(source);
+            }
+        }
     }
     bytes.push(b'\n');
     Ok(bytes)
@@ -230,6 +254,8 @@ fn compile_stage(
         .map_err(|e| format!("Probe filter include failed: {e}"))?;
     let eye = resolve(root, "/Engine/Private/PostProcessEyeAdaptation.usf")
         .map_err(|e| format!("Exposure include: {e}"))?;
+    let reflection_resolve = resolve(root, "/Engine/Private/Lumen/LumenReflectionResolve.usf")
+        .map_err(|e| format!("Resolve reflection reconstruction: {e}"))?;
     let reflection = resolve(root, "/Engine/Private/Lumen/LumenReflectionTracing.usf")
         .map_err(|e| format!("Resolve reflection shader: {e}"))?;
     let hzb =
@@ -260,6 +286,7 @@ fn compile_stage(
             "2021",
             "-DUE_EXTERNAL_GAMMA=1",
             "-DUE_EXTERNAL_BRDF=1",
+            "-DGGX_BOUNDED_VNDF_SAMPLING=1",
             "-DPI=3.14159265358979323846",
             "-DPLATFORM_PREFER_SRGB_BRANCH=1",
         ]);
@@ -290,6 +317,7 @@ fn compile_stage(
         &hzb,
         &eye,
         &reflection,
+        &reflection_resolve,
         &tracing,
         &temporal,
         &placement,

@@ -209,9 +209,15 @@ impl FD3D12DynamicRHI {
             .map_err(|e| format!("Deferred root: {e}"))?;
         let eye = eye_adaptation::FEyeAdaptationPass::new(&device, &deferred_root, shaders)
             .map_err(|e| format!("Exposure pipelines: {e}"))?;
-        let reflections =
-            reflections::FReflectionPass::new(&device, &deferred_root, &shaders.reflections)
-                .map_err(|e| format!("Reflection pipeline: {e}"))?;
+        let reflections = reflections::FReflectionPass::new(
+            &device,
+            &deferred_root,
+            &shaders.reflections,
+            &shaders.reflection_world,
+            &shaders.reflection_resolve,
+            &shaders.reflection_filter,
+        )
+        .map_err(|e| format!("Reflection pipeline: {e}"))?;
         let depth_hierarchy = hzb::FHierarchicalZBuffer::new(&device, &deferred_root, &shaders.hzb)
             .map_err(|e| format!("Depth hierarchy: {e}"))?;
         let deferred_probe_pipeline =

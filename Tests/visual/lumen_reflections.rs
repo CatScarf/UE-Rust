@@ -4,7 +4,7 @@ use ue_engine::material_input::{FMaterialInputs, FMaterialResource};
 use ue_engine::{EReflectionMethod, FSceneView, UWorld, mesh};
 
 /// Construct a tilted conductor and a red emissive card in the reflected direction.
-fn scene() -> Result<UWorld, String> {
+fn scene(roughness: f32) -> Result<UWorld, String> {
     let mut world = UWorld::default();
     world.partition = Some(Default::default());
     let mut components = Vec::new();
@@ -38,7 +38,7 @@ fn scene() -> Result<UWorld, String> {
             inputs: FMaterialInputs {
                 base_color: [1.; 3],
                 metallic: f32::from(metal),
-                roughness: 0.02,
+                roughness,
                 specular: 0.5,
             },
             sky_terms: 0,
@@ -90,7 +90,7 @@ fn sample(
 
 /// Invalidate stationary output when only reflection settings change.
 pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
-    let mut world = scene().map_err(|e| format!("Reflection geometry: {e}"))?;
+    let mut world = scene(0.02).map_err(|e| format!("Reflection geometry: {e}"))?;
     let mut view = camera.clone();
     view.origin = [0., -200., 0.];
     view.center = [32.5, 32.5];
@@ -127,17 +127,25 @@ pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<
     let screen = sample(renderer, &world, &view).map_err(|e| format!("Offscreen SSR: {e}"))?;
     view.post_process.reflection_method = EReflectionMethod::Lumen;
     view.post_process.lumen_reflections_screen_traces = true;
+    let rough_world = scene(0.3).map_err(|e| format!("Build glossy mirror: {e}"))?;
+    let glossy = sample(renderer, &rough_world, &view)
+        .map_err(|e| format!("Reconstruct glossy reflection: {e}"))?;
+    if glossy[0] <= glossy[1] {
+        return Err(format!("No glossy reflection {glossy:?}"));
+    }
     let scene = sample(renderer, &world, &view).map_err(|e| format!("Offscreen Lumen: {e}"))?;
     let distance = view.post_process.lumen_max_trace_distance;
     view.post_process.lumen_max_trace_distance = 1.;
     let limited =
         sample(renderer, &world, &view).map_err(|e| format!("Short reflection ray: {e}"))?;
-    if scene[0] <= screen[0] || scene[0] <= scene[1] || limited != screen {
+    if scene == glossy || scene[0] <= screen[0] || scene[0] <= scene[1] || limited != screen {
         return Err(format!(
             "Offscreen screen={screen:?} scene={scene:?} limited={limited:?}"
         ));
     }
-    eprintln!("Offscreen reflection screen={screen:?} scene={scene:?} limited={limited:?}");
+    eprintln!(
+        "Offscreen reflection screen={screen:?} scene={scene:?} limited={limited:?} glossy={glossy:?}"
+    );
     view.post_process.lumen_max_trace_distance = distance;
     view.post_process.lumen_reflection_quality = 0.25;
     let reduced =

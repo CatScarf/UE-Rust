@@ -3,10 +3,18 @@ use rhi::FRHIReflectionParameters;
 
 pub(super) struct FReflectionPass {
     pipeline: ID3D12PipelineState,
+    world: ID3D12PipelineState,
+    reconstruct: ID3D12PipelineState,
+    bilateral: ID3D12PipelineState,
+    history: Option<[ID3D12Resource; 2]>,
+    previous: [[f32; 4]; 4],
+    phase: u32,
+    traces: Option<ID3D12Resource>,
     linear: Option<(ID3D12Resource, usize)>,
     parameters: Option<FRHIReflectionParameters>,
     size: [u32; 2],
     bytes: usize,
+    trace_capacity: usize,
 }
 
 impl FReflectionPass {
@@ -15,15 +23,29 @@ impl FReflectionPass {
         device: &ID3D12Device,
         root: &ID3D12RootSignature,
         code: &[u8],
+        world: &[u8],
+        resolve: &[u8],
+        filter: &[u8],
     ) -> Result<Self, String> {
         let pipeline = uav::compute_pso(device, root, code)
             .map_err(|e| format!("Create reflection resolve: {e}"))?;
         Ok(Self {
             pipeline,
+            world: uav::compute_pso(device, root, world)
+                .map_err(|e| format!("Create reflection scene traversal: {e}"))?,
+            reconstruct: uav::compute_pso(device, root, resolve)
+                .map_err(|e| format!("Create reflection reconstruction: {e}"))?,
+            bilateral: uav::compute_pso(device, root, filter)
+                .map_err(|e| format!("Create reflection filter: {e}"))?,
+            history: None,
+            previous: [[0.; 4]; 4],
+            phase: 0,
+            traces: None,
             linear: None,
             parameters: None,
             size: [0; 2],
             bytes: 0,
+            trace_capacity: 0,
         })
     }
 
@@ -60,15 +82,57 @@ impl FReflectionPass {
         self.parameters.is_some()
     }
 
+    /// Allocate a hit per texel and one count plus 256 indices per padded dispatch tile.
+    pub(super) fn trace_bytes(&self) -> usize {
+        let [w, h] = self.size.map(|v| v as usize);
+        (w * h + 257 * w.div_ceil(16) * h.div_ceil(16)) * 8
+    }
+
     /// Reuse the high-water allocation when the view shrinks.
     pub(super) fn missing_storage(&self) -> Option<usize> {
         let capacity = self.linear.as_ref().map_or(0, |(_, bytes)| *bytes);
-        (self.bytes > capacity).then_some(self.bytes)
+        (self.bytes > capacity || (self.active() && self.trace_bytes() > self.trace_capacity))
+            .then_some(self.bytes)
     }
 
     /// Install the new UAV after completing the previous frame.
-    pub(super) fn install(&mut self, buffer: ID3D12Resource, bytes: usize) {
+    pub(super) fn install(
+        &mut self,
+        buffer: ID3D12Resource,
+        traces: ID3D12Resource,
+        history: [ID3D12Resource; 2],
+        bytes: usize,
+    ) {
+        self.trace_capacity = self.trace_bytes();
+        self.traces = Some(traces);
+        self.history = Some(history);
+        self.phase = 0;
         self.linear = Some((buffer, bytes));
+    }
+
+    /// Reject history after camera cuts, scene edits, method switches and resolution changes.
+    pub(super) fn reproject(&mut self, projection: Option<rhi::FRHIProbeHistory>) {
+        self.previous = [[0.; 4]; 4];
+        if let Some(frame) = projection
+            && self.parameters.is_some_and(|p| p.world_trace_distance > 0.)
+            && self.phase > 0
+        {
+            self.previous = frame.rows;
+            self.previous[3][3] = self.phase as f32;
+        }
+    }
+
+    /// Report whether this dispatch was allowed to reproject earlier samples.
+    pub(super) fn history_valid(&self) -> bool {
+        self.previous[3][3] > 0.
+    }
+
+    /// Promote only a successfully submitted history surface.
+    pub(super) fn complete(&mut self) {
+        if let Some(pair) = &mut self.history {
+            pair.swap(0, 1);
+            self.phase = (self.previous[3][3] as u32) % 1024 + 1;
+        }
     }
 
     /// Send linear lighting to scratch storage only when reflections will consume it.
@@ -129,11 +193,73 @@ impl FReflectionPass {
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
         );
+        let traces = self
+            .traces
+            .as_ref()
+            .ok_or("Missing reflection hit buffer")?;
+        let [current, previous] = self.history.as_ref().ok_or("Missing reflection history")?;
+        FD3D12DynamicRHI::transition(
+            list,
+            previous,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            current,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        let scale = if self.parameters.is_some_and(|p| p.downsample) {
+            2
+        } else {
+            1
+        };
+        FD3D12DynamicRHI::transition(
+            list,
+            traces,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
         #[allow(unsafe_code)]
-        // SAFETY: Visibility, depth, and color SRVs remain readable throughout this bounded dispatch.
+        // SAFETY: Each allocation covers the dispatch and the barrier orders trace writes before resolve reads.
         unsafe {
+            list.SetComputeRootShaderResourceView(11, previous.GetGPUVirtualAddress());
+            list.SetComputeRoot32BitConstants(12, 16, self.previous.as_ptr().cast(), 0);
             list.SetPipelineState(&self.pipeline);
             list.SetComputeRootShaderResourceView(8, radiance.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, traces.GetGPUVirtualAddress());
+            let [x, y] = self.size.map(|v| v.div_ceil(16 * scale));
+            list.Dispatch(x, y, 1);
+            if self.parameters.is_some_and(|p| p.world_trace_distance > 0.) {
+                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+                    },
+                    ..Default::default()
+                }]);
+                list.SetPipelineState(&self.world);
+                list.Dispatch(x, y, 4);
+            }
+            FD3D12DynamicRHI::transition(
+                list,
+                traces,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+            list.SetPipelineState(&self.reconstruct);
+            list.SetComputeRootShaderResourceView(6, traces.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, current.GetGPUVirtualAddress());
+            list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
+            FD3D12DynamicRHI::transition(
+                list,
+                current,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+            list.SetPipelineState(&self.bilateral);
+            list.SetComputeRootShaderResourceView(6, current.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, output);
             list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
         }

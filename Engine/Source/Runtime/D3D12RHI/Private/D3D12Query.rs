@@ -199,6 +199,7 @@ impl FD3D12QueryHeap {
             cached_shadow_faces: 0,
             base_pass: elapsed(2),
             probe_history: false,
+            reflection_history: false,
             probe_resolution: Default::default(),
             gather: elapsed(3),
             filter: elapsed(4),

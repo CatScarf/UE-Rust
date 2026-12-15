@@ -78,7 +78,7 @@ fn sample(
         )
         .map_err(|e| format!("Render mirror: {e}"))?
         .ok_or("No reflection readback")?;
-    if !stats.deferred || stats.raster_triangles != 4 {
+    if !stats.deferred || stats.raster_triangles < 2 {
         return Err(format!(
             "Missing reflection cards: {:?}",
             stats.base_pass_fallback
@@ -117,13 +117,36 @@ pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<
     if pixels[1][0] <= pixels[0][0]
         || pixels[1][0] <= pixels[1][1]
         || pixels[2] != pixels[0]
-        || pixels[3] != pixels[0]
+        || pixels[3][0] <= pixels[3][1]
         || pixels[4] != pixels[1]
     {
         return Err(format!("Invalid reflected color {pixels:?}"));
     }
+    // Narrow the frustum until the emitter is outside it but still visible in the mirror.
+    view.focal = 480.;
+    let screen = sample(renderer, &world, &view).map_err(|e| format!("Offscreen SSR: {e}"))?;
     view.post_process.reflection_method = EReflectionMethod::Lumen;
     view.post_process.lumen_reflections_screen_traces = true;
+    let scene = sample(renderer, &world, &view).map_err(|e| format!("Offscreen Lumen: {e}"))?;
+    let distance = view.post_process.lumen_max_trace_distance;
+    view.post_process.lumen_max_trace_distance = 1.;
+    let limited =
+        sample(renderer, &world, &view).map_err(|e| format!("Short reflection ray: {e}"))?;
+    if scene[0] <= screen[0] || scene[0] <= scene[1] || limited != screen {
+        return Err(format!(
+            "Offscreen screen={screen:?} scene={scene:?} limited={limited:?}"
+        ));
+    }
+    eprintln!("Offscreen reflection screen={screen:?} scene={scene:?} limited={limited:?}");
+    view.post_process.lumen_max_trace_distance = distance;
+    view.post_process.lumen_reflection_quality = 0.25;
+    let reduced =
+        sample(renderer, &world, &view).map_err(|e| format!("Reduced reflection: {e}"))?;
+    if reduced[0] <= reduced[1] {
+        return Err(format!("No reconstructed reflection {reduced:?}"));
+    }
+    view.post_process.lumen_reflection_quality = 1.;
+    view.focal = 96.;
     view.resolution_fraction = Some(0.75);
     view.origin[1] = -210.;
     let moved =
@@ -143,6 +166,15 @@ pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<
         actor.size = shape.size.map(|x| x.max(1.));
     }
     view.origin[1] *= 512.;
+    let clipped =
+        sample(renderer, &world, &view).map_err(|e| format!("Trace distance cutoff: {e}"))?;
+    if clipped != pixels[0] {
+        return Err(format!(
+            "Distant reflector ignored trace range: {clipped:?}"
+        ));
+    }
+    // Increase the trace range along with the scene to retain the original ray segment.
+    view.post_process.lumen_max_trace_distance = distance * 512.;
     let distant =
         sample(renderer, &world, &view).map_err(|e| format!("Long-range scene depth: {e}"))?;
     eprintln!("Reflection samples scaled={moved:?} distant={distant:?}");

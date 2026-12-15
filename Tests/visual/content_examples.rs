@@ -888,7 +888,6 @@ fn render(
             .gpu_timings()
             .ok_or("Missing welcome GPU counters")?;
         if view.post_process.reflection_method == ue_engine::EReflectionMethod::Lumen
-            && view.post_process.lumen_reflections_screen_traces
             && view.post_process.lumen_max_roughness_to_trace_reflections > 0.
             && gpu.reflections.is_zero()
         {

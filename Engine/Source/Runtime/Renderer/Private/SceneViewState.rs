@@ -19,6 +19,7 @@ struct History {
 
 #[derive(Default)]
 pub struct FSceneViewState {
+    pub ray_scene: crate::ray_tracing_scene::FRayTracingScene,
     pub(crate) probes: crate::lumen_screen_probe_gather::FScreenProbeGatherTemporalState,
     pub culling: FInstanceCullingHistory,
     pub atmosphere: crate::sky_atmosphere::FSkyAtmosphereViewState,

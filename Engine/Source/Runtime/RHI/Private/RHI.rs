@@ -248,6 +248,8 @@ pub struct FRHIEyeAdaptationParameters {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIReflectionParameters {
+    pub world_trace_distance: f32,
+    pub downsample: bool,
     pub max_roughness: f32,
     pub fade_length: f32,
     pub intensity: f32,

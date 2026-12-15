@@ -8,9 +8,15 @@ pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIReflec
     }
     let settings = &view.post_process;
     let (roughness, intensity, iterations) = match settings.reflection_method {
-        EReflectionMethod::Lumen if settings.lumen_reflections_screen_traces => {
-            (settings.lumen_max_roughness_to_trace_reflections, 1., 50)
-        }
+        EReflectionMethod::Lumen => (
+            settings.lumen_max_roughness_to_trace_reflections,
+            1.,
+            if settings.lumen_reflections_screen_traces {
+                50
+            } else {
+                0
+            },
+        ),
         EReflectionMethod::ScreenSpace if settings.screen_space_reflection_quality > 0. => {
             let quality = settings.screen_space_reflection_quality.clamp(0., 100.);
             (
@@ -25,6 +31,13 @@ pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIReflec
         return None;
     }
     Some(FRHIReflectionParameters {
+        downsample: settings.reflection_method == EReflectionMethod::Lumen
+            && settings.lumen_reflection_quality <= 0.25,
+        world_trace_distance: if settings.reflection_method == EReflectionMethod::Lumen {
+            settings.lumen_max_trace_distance.clamp(0.01, 1048576.)
+        } else {
+            0.
+        },
         max_roughness: roughness.min(1.),
         fade_length: 0.1,
         intensity: intensity.min(1.),

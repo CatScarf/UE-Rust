@@ -34,48 +34,186 @@ float3 FilterReflection(int3 hit,float distanceToHit,float roughness)
     return color/max(weight,1e-6);
 }
 
-// Prefer resolved screen hits where their angular footprint fits within the reflection lobe.
-float3 ScreenSpecular(uint2 coord,float3 fallback)
+// Resolve the material actually intersected by a world ray, including masked geometry.
+FDeferredSurface ReflectionSurface(uint first,uint hit,uint face,float2 uv,float3 p,float3 n)
 {
+    FDeferredSurface surface=(FDeferredSurface)0;
+    surface.position=p;
+    surface.primitive=(hit-first)/5;
+    float4 color=Scene[hit+3];
+    float4 attributes=Scene[hit+4];
+    uint program=(uint)attributes.y;
+    float3 params=float3(color.w,attributes.x,attributes.w-1);
+    surface.base=color.rgb;
+    float3 optics=1;
+    if(program!=0)
+    {
+        float3 mapped=0;
+        surface.base=MaterialColorGrad(program,p,n,0,0,float3x2(uv,0,0,0,0),params,mapped,surface.emission,optics);
+        n=MeshMaterialNormal(program,face,Scene[hit+2].z==5,n,mapped);
+    }
+    surface.normal=n;
+    surface.roughness=saturate(params.x);
+    surface.metallic=saturate(params.y);
+    surface.specular=saturate(params.z);
+    surface.occlusion=optics.z;
+    return surface;
+}
+
+// Continue through the scene hierarchy when screen depth cannot represent the reflected surface.
+float3 TraceReflectionWorld(float3 origin,float3 direction)
+{
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
+    uint lights=film+34;
+    uint localStart=lights+2*(uint)Scene[header].x;
+    uint first=localStart+4*(uint)Scene[lights-1].w;
+    uint end=first+5*(uint)Scene[4].x;
+    float3 position,normal;
+    float2 uv;
+    uint face;
+    uint hit=TraceLumenScene(first,end,origin,direction,ReflectionTraceDistance,position,normal,uv,face);
+    float3 radiance;
+    if(hit==0)
+        radiance=ProbeSky(header,direction);
+    else
+    {
+        FDeferredSurface surface=ReflectionSurface(first,hit,face,uv,position,normal);
+        radiance=surface.emission+DeferredDirect(surface,-direction,lights,localStart,first,0,(uint4)Scene[end]);
+        if(Scene[header].w>=9)
+            radiance+=surface.occlusion*surface.base*(1-surface.metallic)*SkyDiffuse(film-9,surface.normal);
+    }
+    float peak=max(radiance.x,max(radiance.y,radiance.z))*Scene[film+33].x;
+    return radiance*min(1,40/max(1e-6,peak));
+}
+
+// Reconstruct the reflection ray at the hardware depth winner.
+struct FReflectionRay
+{
+    float3 origin;
+    float3 direction;
+    float3 throughput;
+    float weight;
+    float depth;
+    float roughness;
+};
+
+FReflectionRay MakeReflectionRay(uint2 coord)
+{
+    FReflectionRay ray=(FReflectionRay)0;
     int3 at=int3(coord,0);
     float4 normalId=GBufferA.Load(at);
-    if(normalId.w<=0)return fallback;
+    if(normalId.w<=0)return ray;
     float3 material=GBufferB.Load(at).xyz;
-    float roughness=material.z;
-    float blend=saturate((ReflectionMaxRoughness-roughness)/max(ReflectionFadeLength,1e-5));
-    if(blend<=0)return fallback;
+    ray.roughness=material.z;
+    ray.weight=ReflectionIntensity*saturate((ReflectionMaxRoughness-ray.roughness)/max(ReflectionFadeLength,1e-5));
+    if(ray.weight<=0)return ray;
     float4 albedo=GBufferC.Load(at);
     float3 f0=MaterialF0(albedo.xyz,material.x,material.y);
-    float depth=SceneViewDepth(at);
+    ray.depth=SceneViewDepth(at);
     float2 pixel=ViewMin+coord+0.5;
     float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
     float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y;
     float3 v=-normalize(axis);
     float3 n=normalize(normalId.xyz*2-1);
     if(dot(n,v)<0)n=-n;
-    float3 direction=reflect(-v,n);
-    float3 origin=Scene[0].xyz+depth*axis;
-    float3 biased=ShadowOrigin(origin,n,direction);
+    ray.direction=reflect(-v,n);
+    ray.origin=ShadowOrigin(Scene[0].xyz+ray.depth*axis,n,ray.direction);
+    ray.throughput=EnvBRDFApprox(f0,ray.roughness,saturate(dot(n,v)))*albedo.a;
+    return ray;
+}
+
+// Keep screen-only reflections independent of off-screen continuation.
+bool TraceReflection(FReflectionRay ray,out float3 incoming)
+{
+    incoming=0;
+    if(ray.weight<=0)return false;
     int3 hit;
     float travel;
     float3 normal;
     uint primitive;
-    if(!TraceProbeScreen(biased,direction,ReflectionIterations,0.005,hit,travel,normal,primitive))return fallback;
-    float3 incoming=FilterReflection(hit,travel,roughness);
-    float3 brdf=EnvBRDFApprox(f0,roughness,saturate(dot(n,v)));
-    return lerp(fallback,incoming*brdf*albedo.a,blend*ReflectionIntensity);
+    uint iterations=ReflectionTraceFlags&255;
+    if(iterations>0 && TraceProbeScreen(ray.origin,ray.direction,iterations,0.005,hit,travel,normal,primitive)
+        && (ReflectionTraceDistance<=0 || travel<=ReflectionTraceDistance))
+    {
+        incoming=FilterReflection(hit,travel,ray.roughness);
+        return true;
+    }
+    if(ReflectionTraceDistance<=0)return false;
+    incoming=TraceReflectionWorld(ray.origin,ray.direction);
+    return true;
 }
 
-// Read the previous lighting dispatch without sampling the output currently being written.
+groupshared float4 ReflectionTiles[16];
+groupshared float3 ReflectionAxes[16];
+
+// Interpolate incident light only between depth-compatible, similarly oriented reflection rays.
+float3 ReconstructReflection(FReflectionRay ray,uint2 local,float3 fallback)
+{
+    float2 grid=(local+0.5)*0.5-0.5;
+    int2 start=int2(floor(grid));
+    float2 f=frac(grid);
+    float4 sum=0;
+    [unroll]for(int y=0;y<2;y++)
+    {
+        [unroll]for(int x=0;x<2;x++)
+        {
+            int2 tile=clamp(start+int2(x,y),0,3);
+            uint slot=tile.x+tile.y*4;
+            float4 sample=ReflectionTiles[slot];
+            if(sample.w<=0)continue;
+            float delta=(sample.w-ray.depth)/max(ray.depth,1e-5);
+            float2 pair=lerp(1-f,f,float2(x,y));
+            float angle=1-saturate(dot(ray.direction,ReflectionAxes[slot]));
+            float weight=pair.x*pair.y*exp2(-10000*delta*delta-angle/max(1e-4,ray.roughness*ray.roughness));
+            sum+=float4(sample.rgb,1)*weight;
+        }
+    }
+    if(sum.w<=1e-5)return fallback;
+    return lerp(fallback,ray.throughput*sum.rgb/sum.w,ray.weight);
+}
+
+// Map a primary pixel into the corresponding depth and material texel.
+uint2 ReflectionCoord(uint2 id)
+{
+    return min((uint2)((id+0.5)*ViewExtent/PrimaryExtent),ViewExtent-1);
+}
+
+// Trace full-resolution rays or compact a half-resolution tile into the first sixteen lanes.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(8,8,1)]
-void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID)
+void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint lane:SV_GroupIndex)
 {
+    bool halfRate=(ReflectionTraceFlags&256)!=0;
+    if(halfRate)
+    {
+        if(lane<16)
+        {
+            uint2 samplePixel=(id.xy/8)*8+uint2(lane%4,lane/4)*2;
+            samplePixel=min(samplePixel,PrimaryExtent-1);
+            FReflectionRay sampleRay=MakeReflectionRay(ReflectionCoord(samplePixel));
+            float3 incoming;
+            bool valid=TraceReflection(sampleRay,incoming);
+            ReflectionTiles[lane]=float4(incoming,valid?sampleRay.depth:0);
+            ReflectionAxes[lane]=sampleRay.direction;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
     if(any(id.xy>=PrimaryExtent))return;
     uint index=id.y*PrimaryExtent.x+id.x;
     float2 pixel=ViewMin+(id.xy+0.5)*ViewExtent/PrimaryExtent;
-    uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
-    float3 indirect=ScreenSpecular(coord,ReadLighting(index,1));
+    uint2 coord=ReflectionCoord(id.xy);
+    FReflectionRay ray=MakeReflectionRay(coord);
+    float3 indirect=ReadLighting(index,1);
+    if(halfRate)
+    {
+        if(ray.weight>0)indirect=ReconstructReflection(ray,id.xy%8,indirect);
+    }
+    else
+    {
+        float3 incoming;
+        if(TraceReflection(ray,incoming))indirect=lerp(indirect,incoming*ray.throughput,ray.weight);
+    }
     float3 color=ReadLighting(index,0)+indirect;
     if(MeterScene!=0)SceneOutput[index]=EncodeSceneColor(color);
     else SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color,1));

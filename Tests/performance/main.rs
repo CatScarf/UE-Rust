@@ -2,10 +2,12 @@ mod animation;
 mod audio;
 mod base_pass;
 mod landscape;
+mod lumen_reflections;
 mod material_texture;
 mod movement;
 mod niagara;
 mod persona;
+mod ray_tracing_scene;
 mod rig_vm;
 mod scene_upload;
 mod skinning;
@@ -47,6 +49,7 @@ fn compare_reference(median: Duration) -> Result<(), String> {
 fn main() -> Result<(), String> {
     let start = std::time::Instant::now();
     let size = (1920, 1080);
+    ray_tracing_scene::measure().map_err(|e| format!("Ray scene benchmark: {e}"))?;
     landscape::run().map_err(|e| format!("Terrain benchmark: {e}"))?;
     movement::enhanced_actions().map_err(|e| format!("Enhanced input benchmark: {e}"))?;
     movement::convex_casts().map_err(|e| format!("Chaos benchmark: {e}"))?;
@@ -58,6 +61,14 @@ fn main() -> Result<(), String> {
         .nth(1)
         .or_else(|| std::env::var_os("UE_PERFORMANCE_PROJECT"))
         .map(PathBuf::from);
+    if let Some(map) = project.as_deref().filter(|p| {
+        p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("umap"))
+    }) {
+        let median = lumen_reflections::measure(map, size)
+            .map_err(|e| format!("Map lighting benchmark: {e}"))?;
+        return compare_reference(median).map_err(|e| format!("Map reference: {e}"));
+    }
     let mut editor = level_editor::SLevelEditor::new("D3D12".into());
     if let Some(path) = &project {
         editor

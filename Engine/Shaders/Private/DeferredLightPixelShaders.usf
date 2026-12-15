@@ -1,5 +1,5 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=4,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=2)), RootConstants(num32BitConstants=12,b6)"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=2)), RootConstants(num32BitConstants=12,b6)"
 cbuffer ExposureParameters:register(b6)
 {
     float2 ExposurePercentiles;
@@ -26,7 +26,8 @@ cbuffer ReflectionSettings:register(b3)
     float ReflectionMaxRoughness;
     float ReflectionFadeLength;
     float ReflectionIntensity;
-    uint ReflectionIterations;
+    uint ReflectionTraceFlags;
+    float ReflectionTraceDistance;
 };
 Texture2D<float> EditorPrimitivesDepth : register(t8);
 Texture2D<float4> Translucency : register(t7);
@@ -131,7 +132,7 @@ float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,ui
         if((!front && !s.subsurface) || !any(incident.energy>0))continue;
         uint slot=(k-lights)/2;
         uint shadow=end+1+(bins.y+slot*count+s.primitive)*bins.z;
-        uint tileMask=primary+(bins.y+directional*count+slot*bins.y)*bins.z;
+        uint tileMask=primary==0?0:primary+(bins.y+directional*count+slot*bins.y)*bins.z;
         if(k<localStart && Scene[k].w>1)
         {
             incident.energy*=DirectionalShadowVisibility((uint)Scene[k].w,s.position,s.normal);
@@ -223,7 +224,7 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
     uint index=id.y*PrimaryExtent.x+id.x;
     float3 specular;
     float3 sceneColor=DeferredScene(coord,pixel,specular);
-    if(ReflectionIterations>0)
+    if(ReflectionTraceFlags!=0 || ReflectionTraceDistance>0)
     {
         SceneOutput[index*2]=EncodeSceneColor(sceneColor);
         SceneOutput[index*2+1]=EncodeSceneColor(specular);

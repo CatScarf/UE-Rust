@@ -12,17 +12,37 @@ groupshared float3 ProbePosition;
 groupshared float3 ProbeNormal;
 
 // Find the nearest opaque surface for either a probe center or a diffuse ray.
-uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 position,out float3 normal,out float2 texcoord,out uint face)
+uint TraceLumenScene(uint begin,uint end,float3 origin,float3 direction,float maxDistance,out float3 position,out float3 normal,out float2 texcoord,out uint face)
 {
     float3 inverse=(step(0.0,direction)*2-1)/max(abs(direction),1e-7);
-    float distanceToHit=1e9;
+    float distanceToHit=maxDistance;
     uint hit=0;
     normal=0;
     position=0;
     texcoord=0;
     face=0;
-    [loop] for(uint id=begin;id<end;id+=5)
+    uint root=begin<end?asuint(Scene[begin+1].w):0;
+    uint last=root!=0?asuint(Scene[root].w):0;
+    uint cursor=0;
+    [loop]while(cursor<last)
     {
+        float4 lower=Scene[root+cursor];
+        float4 upper=Scene[root+cursor+1];
+        float3 a=(lower.xyz-origin)*inverse;
+        float3 b=(upper.xyz-origin)*inverse;
+        float3 lo=min(a,b);
+        float3 hi=max(a,b);
+        float entry=max(max(lo.x,lo.y),max(lo.z,0));
+        float exitDistance=min(min(hi.x,hi.y),min(hi.z,distanceToHit));
+        if(entry>exitDistance)
+        {
+            cursor=asuint(lower.w);
+            continue;
+        }
+        cursor+=2;
+        uint batch=asuint(upper.w);
+        if(batch==0)continue;
+        uint id=begin+5*(batch-1);
         if(OpticalInputs((uint)Scene[id+4].y).x>=2)continue;
         float3 candidate;
         float2 uv;
@@ -48,6 +68,12 @@ uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 posi
         }
     }
     return hit;
+}
+
+// Retain unbounded traversal for diffuse continuations and primary probe placement.
+uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 position,out float3 normal,out float2 texcoord,out uint face)
+{
+    return TraceLumenScene(begin,end,origin,direction,1e9,position,normal,texcoord,face);
 }
 
 float3 ProbeSky(uint header,float3 ray);

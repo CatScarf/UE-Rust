@@ -678,8 +678,12 @@ float4 MainPS(float4 pos : SV_Position) : SV_Target0
     float4 ui = float4((packed>>16)&255,(packed>>8)&255,packed&255,packed>>24)/255.0;
     if(ui.a>=1.0)return ui;
     float3 scene;
-    [branch] if(PrimaryExtent.x!=0 && all(pos.xy>=ViewMin) && all(pos.xy<ViewMin+ViewExtent))
+    [branch] if(PrimaryExtent.x!=0)
+    {
+        // Secondary viewports have independent scissored draws and their own scene tables.
+        if(any(pos.xy<ViewMin) || any(pos.xy>=ViewMin+ViewExtent))return float4(ui.rgb,1);
         scene=BilinearUpscale(pos.xy);
+    }
     else
         scene=ResolveScene(pos.xy,1.0.xx);
     return float4(ui.rgb+scene*(1.0-ui.a),1);

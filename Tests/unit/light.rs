@@ -33,6 +33,8 @@ pub fn film() {
             histogram_log_max: Some(8.),
             reflection_method: Some(ue_engine::EReflectionMethod::Lumen),
             lumen_max_roughness_to_trace_reflections: Some(0.8),
+            lumen_max_trace_distance: Some(4000.),
+            lumen_reflection_quality: Some(0.25),
             lumen_reflections_screen_traces: Some(false),
             ..Default::default()
         },
@@ -45,10 +47,12 @@ pub fn film() {
     assert_eq!(view.histogram_log_max, 6.);
     assert_eq!(view.reflection_method, ue_engine::EReflectionMethod::Lumen);
     assert!(!view.lumen_reflections_screen_traces);
+    assert_eq!(view.lumen_max_trace_distance, 12000.);
     assert!((view.lumen_max_roughness_to_trace_reflections - 0.6).abs() < 1e-6);
     volume.unbound = true;
     volume.apply([600., 0., 0.], &mut view);
     assert_eq!(view.auto_exposure_bias, 2.);
+    assert_eq!(view.lumen_reflection_quality, 0.25);
     assert_eq!(view.film_slope, settings.film_slope);
     assert!((settings.film_curve(0.18) - 0.18).abs() < 0.0001);
     let table = settings.film_table();

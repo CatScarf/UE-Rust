@@ -23,6 +23,8 @@ mod lumen_reflections;
 mod lumen_screen_probe_gather;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
+#[path = "RayTracing/RayTracingScene.rs"]
+pub mod ray_tracing_scene;
 #[path = "SceneViewState.rs"]
 pub mod scene_view_state;
 use scene_view_state::FSceneViewState;
@@ -302,6 +304,16 @@ impl FSceneRenderer {
         let (local_faces, cascades) = shadows.split_at(local_count);
         let cascade_base = shadow_base + 5 * local_count;
         offset = cascade_base + 7 * cascades.len();
+        let ray_scene = &mut state.ray_scene;
+        ray_scene
+            .update(&candidates)
+            .map_err(|e| format!("Build ray tracing scene: {e}"))?;
+        let root = if ray_scene.row_count() == 0 {
+            0
+        } else {
+            u32::try_from(offset).map_err(|e| format!("Ray scene address: {e}"))?
+        };
+        offset += ray_scene.row_count();
         data.push(
             [
                 count as f32,
@@ -506,7 +518,7 @@ impl FSceneRenderer {
         timings.evicted_mips += evicted;
         for (&(i, _, batch), actor) in draws.iter().zip(&candidates) {
             data.push(actor.location, f32::from(view.is_selected(i)));
-            data.push(actor.size.map(|v| v * 0.5), 0.);
+            data.push(actor.size.map(|v| v * 0.5), f32::from_bits(root));
             let (rows, stride) = batch.map_or((0, 3), |b| b.layout());
             let first = u32::try_from(offset).map_err(|e| format!("Geometry start: {e}"))?;
             let length = u32::try_from(rows).map_err(|e| format!("Geometry size: {e}"))?;
@@ -571,6 +583,7 @@ impl FSceneRenderer {
             }
             data.push(face.origin, 0.);
         }
+        ray_scene.upload(data);
         let code_begin = data.bytes().len();
         for (start, program) in ordered {
             let count = program.instructions.len();

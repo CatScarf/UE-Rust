@@ -40,7 +40,10 @@ impl FReflectionPass {
             if !(0.0..=1.).contains(&p.max_roughness)
                 || !(0.0..=1.).contains(&p.intensity)
                 || !(0.0..=1.).contains(&p.fade_length)
-                || !(1..=100).contains(&p.iterations)
+                || p.iterations > 100
+                || !p.world_trace_distance.is_finite()
+                || p.world_trace_distance < 0.
+                || (p.iterations == 0 && p.world_trace_distance == 0.)
             {
                 return Err(format!("Invalid reflection settings {p:?}"));
             }
@@ -74,13 +77,14 @@ impl FReflectionPass {
         list: &ID3D12GraphicsCommandList,
         output: u64,
     ) -> Result<(), String> {
-        let mut constants = [0u32; 4];
+        let mut constants = [0u32; 5];
         let target = if let Some(p) = self.parameters {
             constants = [
                 p.max_roughness.to_bits(),
                 p.fade_length.to_bits(),
                 p.intensity.to_bits(),
-                p.iterations,
+                p.iterations | (u32::from(p.downsample) << 8),
+                p.world_trace_distance.to_bits(),
             ];
             let (radiance, _) = self
                 .linear
@@ -101,9 +105,9 @@ impl FReflectionPass {
             output
         };
         #[allow(unsafe_code)]
-        // SAFETY: The root signature contains a four-word parameter block and the output UAV.
+        // SAFETY: The root signature contains a five-word parameter block and the output UAV.
         unsafe {
-            list.SetComputeRoot32BitConstants(9, 4, constants.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstants(9, 5, constants.as_ptr().cast(), 0);
             list.SetComputeRootUnorderedAccessView(5, target);
         }
         Ok(())

@@ -107,6 +107,8 @@ pub use pbd_rigid_clustering_types::EDamageEvaluationModel;
 pub mod blended_xpbd_corotated_constraints;
 #[path = "../../Public/Chaos/Collision/CapsuleConvexContactPoint.rs"]
 pub mod capsule_convex_contact_point;
+#[path = "Collision/CapsuleTriangleContactPoint.rs"]
+pub mod capsule_triangle_contact_point;
 #[path = "ChaosMarshallingManager.rs"]
 pub mod chaos_marshalling_manager;
 #[path = "Collision/CollisionConstraintAllocator.rs"]
@@ -119,8 +121,12 @@ pub mod contact_point;
 pub mod contact_points_misc_shapes;
 #[path = "../../Public/Chaos/Collision/ConvexContactPoint.rs"]
 pub mod convex_contact_point;
+#[path = "../../Public/Chaos/Collision/ConvexContactPointUtilities.rs"]
+pub mod convex_contact_point_utilities;
 #[path = "../../Public/Chaos/Collision/ConvexFeature.rs"]
 pub mod convex_feature;
+#[path = "Collision/ConvexTriangleContactPoint.rs"]
+pub mod convex_triangle_contact_point;
 #[path = "../../Public/Chaos/Cylinder.rs"]
 pub mod cylinder;
 #[path = "../../Public/Chaos/EPA.rs"]

@@ -3,6 +3,7 @@ use chaos::FCollisionShape;
 use chaos::FContactPointManifold;
 use chaos::FImplicitBox3;
 use chaos::capsule_convex_contact_point::capsule_convex_contact_point;
+use chaos::capsule_triangle_contact_point::construct_capsule_triangle_one_shot_manifold2;
 use chaos::collision_constraint_flags::{ECollisionConstraintFlags, FIgnoreCollisionManager};
 use chaos::contact_point::{EContactPointType, TContactPoint};
 use chaos::contact_points_misc_shapes::{
@@ -12,7 +13,11 @@ use chaos::contact_points_misc_shapes::{
     sphere_sphere_contact_point,
 };
 use chaos::convex_contact_point::TConvexContactPoint;
+use chaos::convex_contact_point_utilities::{
+    project_capsule_onto_axis, project_triangle_onto_axis,
+};
 use chaos::convex_feature::{EConvexFeatureType, FConvexFeature};
+use chaos::convex_triangle_contact_point::construct_convex_triangle_one_shot_manifold2;
 use chaos::epa::{EEPAResult, epa};
 use chaos::external_collision_data::{FBreakingData, FCollidingData};
 use chaos::geometry_queries::make_pose;
@@ -468,6 +473,48 @@ fn convex_contacts_and_triangles() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify capsule/convex triangle manifolds and axis projection helpers.
+fn triangle_manifolds_and_projection() -> Result<(), String> {
+    let triangle = [[-2., -2., -0.6], [2., -2., -0.6], [0., 2., -0.6]];
+    let capsule =
+        FCapsule::new(0.5, 1.).map_err(|error| format!("Build triangle capsule: {error}"))?;
+    let mut manifold = FContactPointManifold {
+        normal: [0.; 3],
+        points: Vec::new(),
+    };
+    construct_capsule_triangle_one_shot_manifold2(&capsule, &triangle, 0., &mut manifold);
+    assert_eq!(manifold.points.len(), 1);
+    assert!(
+        close(manifold.points[0].separation, -0.4, 1e-9),
+        "capsule separation {}",
+        manifold.points[0].separation
+    );
+    construct_capsule_triangle_one_shot_manifold2(&capsule, &triangle, -0.5, &mut manifold);
+    assert!(manifold.points.is_empty());
+
+    let box_shape = FImplicitBox3::axis_aligned([0.; 3], [0.5; 3])
+        .map_err(|error| format!("Build triangle box: {error}"))?;
+    let flat_triangle = [[-2., -2., 0.], [2., -2., 0.], [0., 2., 0.]];
+    construct_convex_triangle_one_shot_manifold2(&box_shape, &flat_triangle, 0., &mut manifold);
+    assert_eq!(manifold.points.len(), 1);
+    assert!(close(manifold.points[0].separation, -0.5, 1e-9));
+    assert!(manifold.normal[2] > 0.9);
+    construct_convex_triangle_one_shot_manifold2(&box_shape, &flat_triangle, -0.6, &mut manifold);
+    assert!(manifold.points.is_empty());
+
+    let (minimum, maximum, min_index, max_index) =
+        project_triangle_onto_axis(&flat_triangle, [1., 0., 0.], [0.; 3]);
+    assert!(close(minimum, -2., 1e-12));
+    assert!(close(maximum, 2., 1e-12));
+    assert_eq!((min_index, max_index), (0, 1));
+    let (minimum, maximum, min_index, max_index) =
+        project_capsule_onto_axis(&capsule, [0., 0., 1.], [0.; 3]);
+    assert!(close(minimum, -0.5, 1e-12));
+    assert!(close(maximum, 0.5, 1e-12));
+    assert_eq!((min_index, max_index), (0, 1));
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
@@ -479,5 +526,7 @@ pub fn run() -> Result<(), String> {
     contact_point_shapes().map_err(|error| format!("Contact point shapes: {error}"))?;
     convex_contacts_and_triangles()
         .map_err(|error| format!("Convex contacts and triangles: {error}"))?;
+    triangle_manifolds_and_projection()
+        .map_err(|error| format!("Triangle manifolds and projection: {error}"))?;
     Ok(())
 }

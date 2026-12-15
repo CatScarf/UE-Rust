@@ -1,3 +1,4 @@
+mod chaos_ue6_parity;
 mod docking;
 mod material;
 mod partition;
@@ -189,6 +190,7 @@ pub fn run() -> Result<(), String> {
     viewport::run().map_err(|e| format!("Viewport: {e}"))?;
     docking::run().map_err(|e| format!("Docking: {e}"))?;
     partition::run().map_err(|e| format!("Partition preview: {e}"))?;
+    chaos_ue6_parity::run().map_err(|e| format!("Chaos UE6 parity: {e}"))?;
     browser().map_err(|e| format!("Content Browser: {e}"))
 }
 

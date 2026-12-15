@@ -70,6 +70,39 @@ pub use defines::FChaosPhysicsMaterialStrength;
 pub use pbd_bending_constraints::FPBDBendingConstraints;
 pub use pbd_evolution::FPBDEvolution;
 pub use pbd_long_range_constraints::{FPBDLongRangeConstraints, FTether};
+#[path = "../../Public/Chaos/CCDUtilities.rs"]
+pub mod ccd_utilities;
+#[path = "../../Public/Chaos/Character/CharacterGroundConstraint.rs"]
+pub mod character_ground_constraint;
+#[path = "../../Public/Chaos/Character/CharacterGroundConstraintSettings.rs"]
+pub mod character_ground_constraint_settings;
+#[path = "Character/CharacterGroundConstraintSolver.rs"]
+pub mod character_ground_constraint_solver;
+#[path = "../../Public/Chaos/CollisionFilterData.rs"]
+pub mod collision_filter_data;
+pub use ccd_utilities::{FCCDConstraint, FCCDHelpers, FCCDManager, FCCDParticle};
+pub use character_ground_constraint::FCharacterGroundConstraint;
+pub use character_ground_constraint_settings::{
+    FCharacterGroundConstraintDynamicData, FCharacterGroundConstraintSettings,
+};
+pub use character_ground_constraint_solver::FCharacterGroundConstraintSolver;
+#[path = "../../Public/Chaos/ClusterCreationParameters.rs"]
+pub mod cluster_creation_parameters;
+#[path = "ClusterUnionManager.rs"]
+pub mod cluster_union_manager;
+#[path = "../../Public/Chaos/PBDRigidClusteredParticles.rs"]
+pub mod pbd_clustered_particles;
+#[path = "PBDRigidClustering.rs"]
+pub mod pbd_rigid_clustering;
+#[path = "PBDRigidClusteringAlgo.rs"]
+pub mod pbd_rigid_clustering_algo;
+#[path = "../../Public/Chaos/PBDRigidClusteringTypes.rs"]
+pub mod pbd_rigid_clustering_types;
+pub use cluster_creation_parameters::{EConnectionMethod, FClusterCreationParameters};
+pub use cluster_union_manager::{FClusterUnion, FClusterUnionManager};
+pub use pbd_clustered_particles::FConnectivityEdge;
+pub use pbd_rigid_clustering::{FClusterDestoryParameters, FRigidClustering};
+pub use pbd_rigid_clustering_types::EDamageEvaluationModel;
 
 use geometry_core::TMeshAABBTree3;
 

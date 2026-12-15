@@ -1,5 +1,6 @@
 use chaos::FCollisionShape;
 use chaos::FImplicitBox3;
+use chaos::collision_constraint_flags::{ECollisionConstraintFlags, FIgnoreCollisionManager};
 use chaos::contact_points_misc_shapes::{
     compute_swept_contact_toi_and_phi_at_target_penetration,
     compute_swept_contact_toi_and_phi_at_target_penetration_from_vectors,
@@ -9,7 +10,11 @@ use chaos::epa::{EEPAResult, epa};
 use chaos::external_collision_data::{FBreakingData, FCollidingData};
 use chaos::geometry_queries::make_pose;
 use chaos::gjk_contact_point_swept::generic_convex_convex_contact_point_swept;
+use chaos::gjk_raycast::gjk_raycast;
+use chaos::gjk_shape::{TGJKShape, TGJKShapeTransformed};
+use chaos::gjk_simplex_data::TGJKSimplexData;
 use chaos::pbd_collision_constraints_util::compute_hash_table;
+use chaos::stats_data::{FStatData, FStatHelper};
 
 /// Compare two floating point values with an absolute tolerance.
 fn close(left: f64, right: f64, tolerance: f64) -> bool {
@@ -195,11 +200,137 @@ fn constraint_utils_and_swept_contact() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify GJK warm-start data, shape wrappers, raycasts, flags and stats.
+fn gjk_data_shapes_flags_stats() -> Result<(), String> {
+    let mut simplex = TGJKSimplexData::new();
+    assert_eq!(simplex.num_verts, 0);
+    simplex.as_[0] = [2., 0., 0.];
+    simplex
+        .save(1)
+        .map_err(|error| format!("Save simplex: {error}"))?;
+    let (num_verts, normal, distance) = simplex
+        .restore(&make_pose([0.; 3]), 1e-6)
+        .ok_or("Simple GJK restore failed")?;
+    assert_eq!(num_verts, 1);
+    assert!(close(normal[0], 1., 1e-12));
+    assert!(close(distance, 2., 1e-12));
+    simplex.as_[0] = [2., 1., 0.];
+    simplex.as_[1] = [-2., 1., 0.];
+    simplex
+        .save(2)
+        .map_err(|error| format!("Save segment: {error}"))?;
+    let (num_verts, normal, distance) = simplex
+        .restore(&make_pose([0.; 3]), 1e-6)
+        .ok_or("Segment GJK restore failed")?;
+    assert_eq!(num_verts, 2);
+    assert!(close(normal[1], 1., 1e-12));
+    assert!(close(distance, 1., 1e-12));
+    simplex.reset();
+    assert!(simplex.restore(&make_pose([0.; 3]), 1e-6).is_none());
+    assert!(simplex.save(5).is_err());
+
+    let box_shape = FImplicitBox3::axis_aligned([0.; 3], [1.; 3])
+        .map_err(|error| format!("Build GJK box: {error}"))?;
+    let gjk_shape =
+        TGJKShape::new(box_shape, 0.1).map_err(|error| format!("Build GJK shape: {error}"))?;
+    assert!(close(gjk_shape.get_margin(), 0.1, 1e-12));
+    assert!(gjk_shape.is_convex());
+    let support = gjk_shape.support_core([1., 0., 0.], 0.);
+    assert!(close(support[0], 1.1, 1e-12));
+    let transformed = TGJKShapeTransformed::new(gjk_shape, make_pose([2., 0., 0.]));
+    let support = transformed.support_core([1., 0., 0.], 0.);
+    assert!(close(support[0], 3.1, 1e-12));
+    assert!(close(transformed.get_transform().translation[0], 2., 1e-12));
+
+    let sphere =
+        FCollisionShape::sphere(0.5).map_err(|error| format!("Build raycast sphere: {error}"))?;
+    let query_box = FCollisionShape::box_shape([1., 1., 1.])
+        .map_err(|error| format!("Build raycast box: {error}"))?;
+    let hit = gjk_raycast(
+        &sphere,
+        &make_pose([-3., 0., 0.]),
+        &query_box,
+        &make_pose([0.; 3]),
+        [1., 0., 0.],
+        10.,
+        0.,
+    )
+    .map_err(|error| format!("GJK raycast: {error}"))?
+    .ok_or("GJK raycast missed the box")?;
+    assert!(hit.0 > 0. && hit.0 < 0.2);
+    assert!(
+        gjk_raycast(
+            &sphere,
+            &make_pose([-3., 0., 10.]),
+            &query_box,
+            &make_pose([0.; 3]),
+            [1., 0., 0.],
+            10.,
+            0.,
+        )
+        .map_err(|error| format!("GJK raycast miss: {error}"))?
+        .is_none()
+    );
+    assert!(
+        gjk_raycast(
+            &sphere,
+            &make_pose([-3., 0., 0.]),
+            &query_box,
+            &make_pose([0.; 3]),
+            [1., 0., 0.],
+            0.,
+            0.,
+        )
+        .is_err()
+    );
+
+    assert_eq!(ECollisionConstraintFlags::None.bits(), 0);
+    assert_eq!(ECollisionConstraintFlags::SmoothEdgeCollisions.bits(), 2);
+    let mut ignore = FIgnoreCollisionManager::new();
+    ignore.add_ignore_collisions_for(2, 1);
+    assert!(ignore.is_ignored(1, 2));
+    assert_eq!(ignore.num_ignored_pairs(), 1);
+    assert_eq!(ignore.remove_ignore_collisions_for(1, 2), 1);
+    assert_eq!(ignore.remove_ignore_collisions_for(1, 2), 0);
+    ignore.push_producer_storage_data_external(7);
+    assert_eq!(ignore.get_external_timestamp(), 7);
+    ignore.reset();
+    assert_eq!(ignore.num_ignored_pairs(), 0);
+
+    let mut helper = FStatHelper::default();
+    helper.record(3);
+    helper.record(20);
+    assert_eq!(helper.total(), 2);
+    let mut stats = FStatData::new(true);
+    assert!(stats.is_enabled());
+    stats.increment_simulated_particles();
+    stats.record_bounds_data(chaos::FAABB3::new([0.; 3], [1.; 3]));
+    stats.record_broadphase_potentials(4);
+    stats.increment_count_np(2);
+    stats.increment_rejected_np();
+    stats.finalize_data();
+    let imp = stats.get_stat_imp().ok_or("Missing enabled statistics")?;
+    assert_eq!(imp.simulated_particles, 1);
+    assert_eq!(imp.num_potentials, 4);
+    assert_eq!(imp.count_np, 2);
+    assert_eq!(imp.rejected_np, 1);
+    assert_eq!(imp.bounds_distribution.total(), 1);
+    assert_eq!(imp.broadphase_potentials.total(), 1);
+    let mut disabled = FStatData::new(false);
+    assert!(!disabled.is_enabled());
+    disabled.increment_simulated_particles();
+    disabled.increment_rejected_np();
+    assert!(disabled.get_stat_imp().is_none());
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
     swept_contact_helpers().map_err(|error| format!("Swept contact helpers: {error}"))?;
     constraint_utils_and_swept_contact()
         .map_err(|error| format!("Constraint utils and swept contact: {error}"))?;
+    gjk_data_shapes_flags_stats()
+        .map_err(|error| format!("GJK data shapes flags stats: {error}"))?;
     Ok(())
 }

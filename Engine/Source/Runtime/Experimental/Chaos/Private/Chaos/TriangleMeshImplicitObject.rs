@@ -109,6 +109,8 @@ pub mod blended_xpbd_corotated_constraints;
 pub mod chaos_marshalling_manager;
 #[path = "Collision/CollisionConstraintAllocator.rs"]
 pub mod collision_constraint_allocator;
+#[path = "../../Public/Chaos/Collision/CollisionConstraintFlags.rs"]
+pub mod collision_constraint_flags;
 #[path = "Collision/ContactPointsMiscShapes.rs"]
 pub mod contact_points_misc_shapes;
 #[path = "../../Public/Chaos/Cylinder.rs"]
@@ -123,6 +125,12 @@ pub mod geometry_particles;
 pub mod geometry_queries;
 #[path = "Collision/GJKContactPointSwept.rs"]
 pub mod gjk_contact_point_swept;
+#[path = "../../Public/Chaos/GJKRaycast.rs"]
+pub mod gjk_raycast;
+#[path = "../../Public/Chaos/GJKShape.rs"]
+pub mod gjk_shape;
+#[path = "../../Public/Chaos/GJKSimplexData.rs"]
+pub mod gjk_simplex_data;
 #[path = "../../Public/Chaos/HeightField.rs"]
 pub mod height_field;
 #[path = "../../Public/Chaos/ImplicitObjectScaled.rs"]
@@ -171,6 +179,8 @@ pub mod simulation_space;
 pub mod spatial_acceleration_collection;
 #[path = "../../Public/Chaos/Sphere.rs"]
 pub mod sphere;
+#[path = "../../Public/Chaos/Collision/StatsData.rs"]
+pub mod stats_data;
 #[path = "VelocityField.rs"]
 pub mod velocity_field;
 #[path = "XPBDAnisotropicBendingConstraints.rs"]

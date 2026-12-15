@@ -43,6 +43,27 @@ fn scalar(root: &Path, pass: &Value, name: &str) -> Outcome<Option<f32>> {
     Ok(Some(value))
 }
 
+/// Resolve the cache scale from the writer of the selected source atlas.
+pub(super) fn cached_lighting(frame: &super::Frame) -> Outcome<Option<f32>> {
+    if !frame.folder.join("StructuresMetadata").is_dir() {
+        return Ok(None);
+    }
+    let Some((_, file, _)) = frame.locate("RadianceCacheSource") else {
+        return Ok(None);
+    };
+    let Some((_, suffix)) = file.split_once(".v") else {
+        return Ok(None);
+    };
+    let Some(pointer) = suffix.strip_suffix(".bin") else {
+        return Ok(None);
+    };
+    let Some(pass) = frame.passes.iter().find(|p| p["Pointer"] == pointer) else {
+        return Ok(None);
+    };
+    scalar(&frame.folder, pass, "CachedLightingPreExposure")
+        .map_err(|e| format!("Read radiance cache exposure: {e}"))
+}
+
 /// Recover the view multiplier from temporal reprojection and the previous probe PDF.
 pub(super) fn resolve(root: &Path, passes: &[Value]) -> Outcome<Option<f32>> {
     let info = root.join("Base/Infos.json");

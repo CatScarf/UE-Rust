@@ -203,12 +203,27 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
         ),
         (
             "/Engine/Private/RandomPCG.ush",
-            &[("Rand3DPCG16", &["int3"][..])][..],
+            &[
+                ("Rand3DPCG16", &["int3"][..]),
+                ("Rand16ToFloat", &["uint"][..]),
+            ][..],
+        ),
+        (
+            "/Engine/Private/PackUnpack.ush",
+            &[
+                ("PackRGB111110", &["float3"][..]),
+                ("UnpackRGB111110", &["uint"][..]),
+            ][..],
+        ),
+        (
+            "/Engine/Private/Quantization.ush",
+            &[("QuantizeFloatColor", &["float3", "float3", "float"][..])][..],
         ),
         (
             "/Engine/Private/MonteCarlo.ush",
             &[
                 ("GetTangentBasis", &["float3"][..]),
+                ("ImportanceSampleGGX", &["float2", "float"][..]),
                 ("Hammersley", &["uint", "uint", "uint2"][..]),
                 ("Hammersley16", &["uint", "uint", "uint2"][..]),
                 ("ConcentricDiskSamplingHelper", &["float2"][..]),
@@ -219,6 +234,7 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
         (
             "/Engine/Private/StochasticLighting/StochasticLightingCommon.ush",
             &[
+                ("GetSpecularDominantDirFactor", &["float"][..]),
                 ("LumenRGBToYCoCg", &["half3"][..]),
                 ("LumenYCoCgToRGB", &["half3"][..]),
             ][..],
@@ -397,8 +413,20 @@ fn compile_stage(
     .map_err(|e| format!("Probe importance sampling include: {e}"))?;
     let cache = resolve(root, "/Engine/Private/Lumen/LumenRadianceCache.usf")
         .map_err(|e| format!("Resolve radiance cache: {e}"))?;
+    let sky_filter = resolve(root, "/Engine/Private/ReflectionEnvironmentShaders.usf")
+        .map_err(|e| format!("Resolve sky convolution shader: {e}"))?;
     let cache_update = resolve(root, "/Engine/Private/Lumen/LumenRadianceCacheUpdate.usf")
         .map_err(|e| format!("Resolve LumenRadianceCacheUpdate.usf: {e}"))?;
+    let history_common = resolve(
+        root,
+        "/Engine/Private/StochasticLighting/StochasticLightingCommon.ush",
+    )
+    .map_err(|e| format!("Resolve stochastic history encoding: {e}"))?;
+    let classification = resolve(
+        root,
+        "/Engine/Private/StochasticLighting/StochasticLightingTileClassification.usf",
+    )
+    .map_err(|e| format!("Resolve stochastic history classification: {e}"))?;
     let gather_temporal = resolve(
         root,
         "/Engine/Private/Lumen/LumenScreenProbeGatherTemporal.usf",
@@ -483,6 +511,9 @@ fn compile_stage(
         &placement,
         &cache,
         &cache_update,
+        &sky_filter,
+        &history_common,
+        &classification,
         &gather_temporal,
         &history_fix,
         &interpolation,

@@ -73,14 +73,17 @@ groupshared float HistogramWeights[64];
 // Preserve sub-bin precision and reject the black bucket before reduction.
 void MeterRadiance(float3 value)
 {
-    float luminance=dot(value,float3(1.0/3,1.0/3,1.0/3));
+    float luminance=dot(value,XY01.xyz);
     float logValue=log2(max(luminance,exp2(ExposureLogRange.x)));
-    float address=63*saturate((logValue-ExposureLogRange.x)/(ExposureLogRange.y-ExposureLogRange.x));
+    float scale=rcp(ExposureLogRange.y-ExposureLogRange.x);
+    float bias=-ExposureLogRange.x*scale;
+    float address=63*saturate(logValue*scale+bias);
     uint bin=min(63u,uint(address));
     const float precision=524288.0;
     uint upper=uint(frac(address)*precision);
-    uint lower=uint((1.0-frac(address))*precision);
-    if(bin>0)InterlockedAdd(HistogramCounts[bin],lower);
+    float influence=bin==0?XY01.w:1;
+    uint lower=uint((1.0-frac(address))*influence*precision);
+    if(lower>0)InterlockedAdd(HistogramCounts[bin],lower);
     if(upper>0)InterlockedAdd(HistogramCounts[min(bin+1,63u)],upper);
 }
 
@@ -133,44 +136,81 @@ void HistogramConvertCS(uint lane:SV_GroupIndex)
     SceneOutput[32+lane]=history;
 }
 
-// Match the linear speed at the transition to exponential convergence in EV space.
+// Match the response on either side of the EV transition using the per-view coefficients.
 float AdaptWhitePoint(float last,float target)
 {
-    float origin=log2(max(last,1e-8));
-    float error=log2(max(target,1e-8))-origin;
+    if(DeferredPassMode!=0 || last<=0 || target<=0)return target;
+    float origin=log2(last);
+    float goal=log2(target);
+    float error=goal-origin;
     float speed=error>0?AdaptationSpeed.x:AdaptationSpeed.y;
-    if(speed<=0)return target;
-    const float transition=1.5;
-    const float tick=1.0/60.0;
-    float delta=clamp(error,-ExposureDelta*speed,ExposureDelta*speed);
-    if(abs(error)<=transition)
-    {
-        float duration=transition/max(speed,0.001);
-        float slope=tick/(duration*(1.0-exp2(-speed*tick)));
-        delta=error*slope*(1.0-exp2(-ExposureDelta*speed));
-    }
-    return exp2(origin+delta);
+    float slope=error>0?XY2.x:XY2.y;
+    float transition=asfloat(MeterScene);
+    if(speed<=0 || ExposureDelta<=0)return last;
+    float distance=ExposureDelta*speed;
+    float linearEV=error>0?min(goal,origin+distance):max(goal,origin-distance);
+    float response=1-exp2(-distance);
+    float curvedEV=origin+error*response*slope;
+    return exp2(abs(error)>transition?linearEV:curvedEV);
 }
 
-// Reduce the histogram by fractional percentile coverage and average in logarithmic luminance.
-float MeteredAverage()
+// Accumulate the left half of each power-of-two range into every bin on its right.
+float ExposurePrefix(uint lane,float weight)
 {
-    if(abs(ExposurePercentiles.x-ExposurePercentiles.y)<0.0001)return 1;
-    float sum=0;
-    [unroll]for(uint index=0;index<64;index++)sum+=HistogramWeights[index];
-    float2 limits=ExposurePercentiles*sum;
-    float prefix=0;
-    float weight=0;
-    float total=0;
-    [loop]for(uint i=0;i<64;i++)
+    HistogramWeights[lane]=weight;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]for(uint width=1;width<64;width*=2)
     {
-        float next=prefix+HistogramWeights[i];
-        float amount=max(0,min(next,limits.y)-max(prefix,limits.x));
-        total+=amount*lerp(ExposureLogRange.x,ExposureLogRange.y,i/63.0);
-        weight+=amount;
-        prefix=next;
+        if(lane<32)
+        {
+            uint boundary=(lane/width*2+1)*width;
+            uint destination=boundary+lane%width;
+            HistogramWeights[destination]+=HistogramWeights[boundary-1];
+        }
+        GroupMemoryBarrierWithGroupSync();
     }
-    return weight>0?exp2(total/weight):ExposureLuminance.x/0.18;
+    return HistogramWeights[63];
+}
+
+groupshared float2 ExposureMoments[64];
+
+// Reduce log luminance and retained weight together across the hardware waves.
+float2 SumExposureMoments(uint lane,float2 moments)
+{
+    uint count=64;
+#if UE_EXTERNAL_BRDF
+    uint width=WaveGetLaneCount();
+    float2 waveMoment=WaveActiveSum(moments);
+    if(width>=64)return waveMoment;
+    count=64/width;
+    if(WaveIsFirstLane())ExposureMoments[lane/width]=waveMoment;
+#else
+    ExposureMoments[lane]=moments;
+#endif
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=count/2;stride>0;stride/=2)
+    {
+        if(lane<stride)ExposureMoments[lane]+=ExposureMoments[lane+stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    return ExposureMoments[0];
+}
+
+// Keep partial votes at the two percentile boundaries and reconstruct the geometric mean.
+float MeteredAverage(uint lane,float weight)
+{
+    float sum=ExposurePrefix(lane,weight);
+    float end=HistogramWeights[lane];
+    float2 limits=ExposurePercentiles*sum;
+    float retained=clamp(end-limits.x,0,weight);
+    retained=clamp(limits.y-end+retained,0,retained);
+    float scale=rcp(ExposureLogRange.y-ExposureLogRange.x);
+    float bias=-ExposureLogRange.x*scale;
+    float logLuminance=(lane/63.-bias)/scale;
+    float2 moments=SumExposureMoments(lane,float2(logLuminance,1)*retained);
+    if(abs(ExposurePercentiles.x-ExposurePercentiles.y)<0.0001)return 1;
+    if(moments.y==0)return ExposureLuminance.x/0.18;
+    return exp2(moments.x/moments.y);
 }
 
 // Publish the exposure state as two float4 records shared by metering and tonemapping.
@@ -178,15 +218,14 @@ float MeteredAverage()
 [numthreads(64,1,1)]
 void EyeAdaptationCS(uint lane:SV_GroupIndex)
 {
-    HistogramWeights[lane]=asfloat(ReflectionSceneColor[lane/2][lane&1]);
-    GroupMemoryBarrierWithGroupSync();
+    float weight=asfloat(ReflectionSceneColor[lane/2][lane&1]);
+    float luminance=MeteredAverage(lane,weight);
     // Retain the preceding 31 samples in the ping-pong allocation without a host readback.
     if(ExposureHistory!=0 && lane<62)
     {
         if(lane/2<SceneInput[4].y)SceneOutput[7+lane]=SceneInput[5+lane];
     }
     if(lane!=0)return;
-    float luminance=MeteredAverage();
     float compensation=ExposureCompensation();
     float target=clamp(luminance,ExposureLuminance.x,ExposureLuminance.y)/0.18;
     float previous=asfloat(ReflectionSceneColor[32].x);
@@ -194,7 +233,7 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
     if(ExposureHistory!=0 && previous>0 && ExposureLuminance.x<ExposureLuminance.y)
         adapted=AdaptWhitePoint(compensation/previous,target);
     adapted=clamp(adapted,ExposureLuminance.x/0.18,ExposureLuminance.y/0.18);
-    SceneOutput[0]=asuint(compensation/max(float2(adapted,target),0.0001));
+    SceneOutput[0]=asuint(compensation*rcp(max(float2(adapted,target),0.0001)));
     SceneOutput[1]=asuint(float2(luminance,compensation));
     // Local exposure is neutral when its bilateral pass is disabled.
     SceneOutput[2]=asuint(float2(1.0,0.0));
@@ -202,7 +241,7 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
     uint count=1;
     if(ExposureHistory!=0)count=min(32u,SceneInput[4].y+1);
     SceneOutput[4]=uint2(asuint(previous),count);
-    SceneOutput[5]=asuint(compensation/max(float2(adapted,target),0.0001));
+    SceneOutput[5]=asuint(compensation*rcp(max(float2(adapted,target),0.0001)));
     SceneOutput[6]=asuint(float2(luminance,ExposureDelta));
 }
 

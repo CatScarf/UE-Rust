@@ -1,6 +1,28 @@
 use rhi::FRHIEyeAdaptationParameters;
 use ue_engine::{EViewModeIndex, FSceneView};
 
+/// Match the EV rate at the boundary between the two adaptation regimes.
+fn exponential_slope(speed: f32, distance: f32) -> f32 {
+    const INTERVAL: f32 = 1. / 60.;
+    if speed <= 0. || distance <= 0. {
+        return 0.;
+    }
+    let seconds = distance / speed.max(0.001);
+    let response = 1. - (-INTERVAL * speed).exp2();
+    if response > 0. {
+        INTERVAL / (response * seconds)
+    } else {
+        0.
+    }
+}
+
+/// Select the histogram bounds in log luminance before computing the affine mapping.
+fn histogram_range(minimum: f32, maximum: f32, luminance_max: f32) -> [f32; 2] {
+    let offset = luminance_max.log2();
+    let high = maximum + offset;
+    [(minimum + offset).min(high - 1.), high]
+}
+
 /// Translate blended camera and volume settings into scene-referred luminance and stop ranges.
 pub(super) fn parameters(
     view: &FSceneView,
@@ -13,9 +35,11 @@ pub(super) fn parameters(
     }
     let high = settings.auto_exposure_high_percent.clamp(1., 99.) * 0.01;
     let low = (settings.auto_exposure_low_percent.clamp(1., 99.) * 0.01).min(high);
+    let controls = quality.eye_adaptation;
+    let luminance_max = controls.luminance_max(settings.extended_luminance_range);
     let brightness = |v: f32| {
         let white = if settings.extended_luminance_range {
-            v.exp2()
+            luminance_max * v.exp2()
         } else {
             v
         };
@@ -23,7 +47,19 @@ pub(super) fn parameters(
     };
     let upper = brightness(settings.auto_exposure_max_brightness);
     let lower = brightness(settings.auto_exposure_min_brightness).min(upper);
-    let max_log = settings.histogram_log_max;
+    let log_range = histogram_range(
+        settings.histogram_log_min,
+        settings.histogram_log_max,
+        luminance_max,
+    );
+    let start_distance = controls.start_distance();
+    let speed = [
+        settings.auto_exposure_speed_up,
+        settings.auto_exposure_speed_down,
+    ];
+    let force_target = settings.auto_exposure_min_brightness
+        >= settings.auto_exposure_max_brightness
+        || speed.iter().any(|&s| s < 0.);
     let gain = settings.bloom_intensity.max(0.) * settings.bloom_gaussian_intensity.max(0.) / 6.;
     let stages = if gain > 0. {
         [0, 3, 3, 4, 5, 6][quality.bloom_quality.min(5) as usize]
@@ -48,10 +84,12 @@ pub(super) fn parameters(
         },
         percentiles: [low, high],
         luminance: [lower, upper],
-        log_range: [settings.histogram_log_min.min(max_log - 1.), max_log],
-        speed: [
-            settings.auto_exposure_speed_up,
-            settings.auto_exposure_speed_down,
-        ],
+        log_range,
+        speed,
+        luminance_weights: controls.luminance_weights(),
+        black_influence: controls.black_influence(),
+        start_distance,
+        slopes: speed.map(|s| exponential_slope(s, start_distance)),
+        force_target,
     })
 }

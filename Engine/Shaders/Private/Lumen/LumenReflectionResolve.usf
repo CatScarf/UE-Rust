@@ -66,7 +66,7 @@ void GatherReflection(int2 q,FReflectionKernel kernel,FReflectionRay ray,float c
         float3 direction=sampleRay.xyz;
         if(!center)
         {
-            float3 position=ReflectionReceiver(ReflectionCoord(uint2(q)*kernel.scale),hit.y);
+            float3 position=ReflectionReceiver(ReflectionCoord(ReflectionTracePixel(uint2(q),kernel.scale)),hit.y);
             float3 delta=position-kernel.receiver+direction*min(hit.x,kernel.distanceLimit);
             float lengthSquared=dot(delta,delta);
             if(lengthSquared>0)direction=delta*rsqrt(lengthSquared);
@@ -79,8 +79,56 @@ void GatherReflection(int2 q,FReflectionKernel kernel,FReflectionRay ray,float c
     float3 value=CompressReflection(color,kernel.compression);
     sum.sum+=value*weight;
     float distanceToHit=asfloat(SceneInput[2*area+index].x);
+    if(!center)distanceToHit=min(distanceToHit,kernel.distanceLimit);
     sum.minDistance=sum.weight>0?min(sum.minDistance,distanceToHit):distanceToHit;
     sum.weight+=weight;
+}
+
+// Reconstruct a half-rate center from the four traced locations surrounding the receiver.
+FReflectionGather ReconstructTraceCenter(uint2 pixel,FReflectionKernel kernel,FReflectionRay ray,out int2 representative)
+{
+    FReflectionGather result=(FReflectionGather)0;
+    uint2 clamped=max(pixel,1u);
+    uint2 first=(clamped-1)/2;
+    uint area=kernel.extent.x*kernel.extent.y;
+    representative=int2(pixel/2);
+    float largest=0;
+    [unroll]for(uint i=0;i<4;i++)
+    {
+        uint2 q=first+uint2(i&1,i>>1);
+        if(any(q>=kernel.extent))continue;
+        uint index=q.y*kernel.extent.x+q.x;
+        float2 hit=asfloat(SceneInput[2*area+index]);
+        if(hit.y<=0)continue;
+        int2 delta=int2(ReflectionTracePixel(q,2))-int2(clamped);
+        float2 coverage=max(2-abs(delta),0);
+        float weight=coverage.x*coverage.y;
+        if(weight<=0)continue;
+        uint2 sampleBits=SceneInput[index];
+        if((sampleBits.y&0x10000u)==0)continue;
+        float3 color=UnpackReflectionRay(sampleBits).rgb;
+        result.sum+=CompressReflection(color,kernel.compression)*weight;
+        result.weight+=weight;
+        if(weight>largest)
+        {
+            representative=int2(q);
+            largest=weight;
+            result.minDistance=hit.x;
+        }
+    }
+    if(result.weight>0)
+    {
+        result.sum/=result.weight;
+        result.weight=1;
+        if(kernel.spatial)
+        {
+            uint index=representative.y*kernel.extent.x+representative.x;
+            float4 sampleRay=UnpackReflectionRay(SceneInput[area+index]);
+            result.weight=max(0.001,ReflectionSampleWeight(ray,sampleRay.xyz,sampleRay.w));
+            result.sum*=result.weight;
+        }
+    }
+    return result;
 }
 
 // Distribute samples on a frame-scrambled concentric disk in primary-view coordinates.
@@ -102,15 +150,8 @@ FReflectionGather ReconstructReflection(uint2 p,FReflectionRay ray,float compres
     if(kernel.scale==1)GatherReflection(base,kernel,ray,1,true,sum);
     else
     {
-        float2 f=frac(float2(p)/kernel.scale);
-        [unroll]for(int y=0;y<2;y++)
-        {
-            [unroll]for(int x=0;x<2;x++)
-            {
-                float2 pair=lerp(1-f,f,float2(x,y));
-                GatherReflection(base+int2(x,y),kernel,ray,pair.x*pair.y,true,sum);
-            }
-        }
+        sum=ReconstructTraceCenter(p,kernel,ray,base);
+        if(sum.weight>0)kernel.distanceLimit=sum.minDistance;
     }
 #if UE_EXTERNAL_BRDF
     if(kernel.spatial)
@@ -123,7 +164,6 @@ FReflectionGather ReconstructReflection(uint2 p,FReflectionRay ray,float compres
             int2 pixel=int2(float2(p)+offset+0.5);
             if(any(pixel<0)||any(pixel>=int2(PrimaryExtent)))continue;
             int2 neighbor=pixel/int(kernel.scale);
-            if(all(neighbor==base))continue;
             GatherReflection(neighbor,kernel,ray,1,false,sum);
         }
     }

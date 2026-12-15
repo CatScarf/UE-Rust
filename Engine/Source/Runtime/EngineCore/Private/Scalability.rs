@@ -1,8 +1,99 @@
 use std::path::Path;
 use ue_core::config::FConfigFile;
 
+/// Layer exposure controls independently of camera settings and quality presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FEyeAdaptationSettings {
+    method: u32,
+    attenuation: u32,
+    influence: u32,
+    transition: u32,
+}
+
+impl Default for FEyeAdaptationSettings {
+    /// Initialize the renderer CVars before reading any project overrides.
+    fn default() -> Self {
+        Self {
+            method: 0,
+            attenuation: 0.78_f32.to_bits(),
+            influence: 0_f32.to_bits(),
+            transition: 1.5_f32.to_bits(),
+        }
+    }
+}
+
+impl FEyeAdaptationSettings {
+    /// Apply a configuration layer without partially installing invalid metering controls.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let method = FQualityLevels::number(
+            config,
+            section,
+            "r.AutoExposure.LuminanceMethod",
+            self.method,
+        )
+        .map_err(|e| format!("Select exposure luminance calculation: {e}"))?;
+        let attenuation = FQualityLevels::scalar(
+            config,
+            section,
+            "r.EyeAdaptation.LensAttenuation",
+            self.attenuation,
+        )
+        .map_err(|e| format!("Read lens transmission: {e}"))?;
+        let influence = FQualityLevels::scalar(
+            config,
+            section,
+            "r.EyeAdaptation.BlackHistogramBucketInfluence",
+            self.influence,
+        )
+        .map_err(|e| format!("Read black histogram weight: {e}"))?;
+        let transition = FQualityLevels::scalar(
+            config,
+            section,
+            "r.EyeAdaptation.ExponentialTransitionDistance",
+            self.transition,
+        )
+        .map_err(|e| format!("Read adaptation transition: {e}"))?;
+        Ok(Self {
+            method,
+            attenuation,
+            influence,
+            transition,
+        })
+    }
+
+    /// Convert EV100 to the scene white point for the configured lens.
+    pub fn luminance_max(self, extended: bool) -> f32 {
+        if extended {
+            0.78 / f32::from_bits(self.attenuation).max(0.01)
+        } else {
+            1.
+        }
+    }
+
+    /// Select uniform, NTSC or linear sRGB working-space luminance.
+    pub fn luminance_weights(self) -> [f32; 3] {
+        match self.method {
+            1 => [0.3, 0.59, 0.11],
+            2 => [0.212_639, 0.715_168_7, 0.072_192_32],
+            _ => [1. / 3.; 3],
+        }
+    }
+
+    /// Limit the histogram contribution to one fixed-point vote per pixel.
+    pub fn black_influence(self) -> f32 {
+        f32::from_bits(self.influence).clamp(0., 1.)
+    }
+
+    /// A zero transition selects the linear branch for every nonzero EV error.
+    pub fn start_distance(self) -> f32 {
+        f32::from_bits(self.transition).max(0.)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FQualityLevels {
+    pub gather: FScreenProbeGatherSettings,
+    pub eye_adaptation: FEyeAdaptationSettings,
     pub post_process_quality: u32,
     pub bloom_quality: u32,
     pub filter_scale_milli: u32,
@@ -19,6 +110,8 @@ impl Default for FQualityLevels {
     /// Use the Epic preset before any device or project overrides are available.
     fn default() -> Self {
         Self {
+            gather: FScreenProbeGatherSettings::default(),
+            eye_adaptation: FEyeAdaptationSettings::default(),
             post_process_quality: 3,
             bloom_quality: 5,
             filter_scale_milli: 1000,
@@ -33,7 +126,211 @@ impl Default for FQualityLevels {
     }
 }
 
+/// Store the exact finite scalar values so a configuration change invalidates view histories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FScreenProbeGatherSettings {
+    slices: u32,
+    steps: u32,
+    reject_fraction: u32,
+    reject_power: u32,
+    max_albedo: u32,
+    ao_temporal: bool,
+    ao_clamp: u32,
+    fast_clamp: bool,
+    distance: u32,
+    foliage_distance: u32,
+    reject_normal: bool,
+    normal_angle: u32,
+    moving_fraction: u32,
+    max_fast: u32,
+    frames: u32,
+    fix_frames: u32,
+    fix_samples: u32,
+    fix_radius: u32,
+    fix_depth: u32,
+}
+
+impl Default for FScreenProbeGatherSettings {
+    /// Initialize the screen probe CVars before scalability layers are resolved.
+    fn default() -> Self {
+        Self {
+            slices: 2,
+            steps: 3,
+            reject_fraction: 0.3_f32.to_bits(),
+            reject_power: 1_f32.to_bits(),
+            max_albedo: 0.5_f32.to_bits(),
+            ao_temporal: true,
+            ao_clamp: 1_f32.to_bits(),
+            fast_clamp: false,
+            distance: 0.01_f32.to_bits(),
+            foliage_distance: 0.03_f32.to_bits(),
+            reject_normal: false,
+            normal_angle: 45_f32.to_bits(),
+            moving_fraction: 0.1_f32.to_bits(),
+            max_fast: 0.9_f32.to_bits(),
+            frames: 10_f32.to_bits(),
+            fix_frames: 4_f32.to_bits(),
+            fix_samples: 8,
+            fix_radius: 16_f32.to_bits(),
+            fix_depth: 10000_f32.to_bits(),
+        }
+    }
+}
+
+impl FScreenProbeGatherSettings {
+    /// Resolve quality and renderer overrides while retaining values from the preceding layer.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let integer = |name: &str, value| {
+            let key = format!("r.Lumen.ScreenProbeGather.{name}");
+            FQualityLevels::number(config, section, &key, value)
+                .map_err(|e| format!("Resolve {key}: {e}"))
+        };
+        let scalar = |name: &str, value| {
+            let key = format!("r.Lumen.ScreenProbeGather.{name}");
+            FQualityLevels::scalar(config, section, &key, value)
+                .map_err(|e| format!("Resolve {key}: {e}"))
+        };
+        let settings = Self {
+            slices: integer("ShortRangeAO.HorizonSearch.SliceCount", self.slices)?,
+            steps: integer("ShortRangeAO.HorizonSearch.StepsPerSlice", self.steps)?,
+            reject_fraction: scalar(
+                "ShortRangeAO.HorizonSearch.ForegroundSampleRejectDistanceFraction",
+                self.reject_fraction,
+            )?,
+            reject_power: scalar(
+                "ShortRangeAO.HorizonSearch.ForegroundSampleRejectPower",
+                self.reject_power,
+            )?,
+            max_albedo: scalar("ShortRangeAO.MaxMultibounceAlbedo", self.max_albedo)?,
+            ao_temporal: integer("ShortRangeAO.Temporal", u32::from(self.ao_temporal))? != 0,
+            ao_clamp: scalar(
+                "ShortRangeAO.Temporal.NeighborhoodClampScale",
+                self.ao_clamp,
+            )?,
+            distance: scalar("Temporal.DistanceThreshold", self.distance)?,
+            foliage_distance: scalar(
+                "Temporal.DistanceThresholdForFoliage",
+                self.foliage_distance,
+            )?,
+            reject_normal: integer(
+                "Temporal.RejectBasedOnNormal",
+                u32::from(self.reject_normal),
+            )? != 0,
+            normal_angle: scalar("Temporal.NormalThreshold", self.normal_angle)?,
+            fast_clamp: integer(
+                "Temporal.FastUpdateModeUseNeighborhoodClamp",
+                u32::from(self.fast_clamp),
+            )? != 0,
+            moving_fraction: scalar(
+                "Temporal.FractionOfLightingMovingForFastUpdateMode",
+                self.moving_fraction,
+            )?,
+            max_fast: scalar("Temporal.MaxFastUpdateModeAmount", self.max_fast)?,
+            frames: scalar("Temporal.MaxFramesAccumulated", self.frames)?,
+            fix_frames: scalar("HistoryFix.NumFrames", self.fix_frames)?,
+            fix_samples: integer("HistoryFix.NumSamples", self.fix_samples)?,
+            fix_radius: scalar("HistoryFix.KernelRadius", self.fix_radius)?,
+            fix_depth: scalar("HistoryFix.DepthWeightScale", self.fix_depth)?,
+        };
+        if settings.slices == 0
+            || settings.steps == 0
+            || f32::from_bits(settings.reject_fraction) <= 0.
+        {
+            return Err(format!("Invalid horizon search geometry in [{section}]"));
+        }
+        Ok(settings)
+    }
+
+    /// Select the history window using the final gather lighting update speed.
+    pub fn history_frames(self, speed: f32) -> u32 {
+        let scale = speed.clamp(0.5, 8.).sqrt().recip();
+        (f32::from_bits(self.frames) * scale)
+            .round()
+            .clamp(1., 255.) as u32
+    }
+
+    /// Return the sampling counts and foreground distance response for the horizon pass.
+    pub fn horizon(self) -> [f32; 4] {
+        [
+            self.slices as f32,
+            self.steps as f32,
+            f32::from_bits(self.reject_fraction),
+            f32::from_bits(self.reject_power).clamp(0.1, 10.),
+        ]
+    }
+
+    /// Select the material reflectance bound for indirect multibounce.
+    pub fn max_albedo(self) -> f32 {
+        f32::from_bits(self.max_albedo).clamp(0., 1.)
+    }
+
+    /// Resolve motion sensitivity and the per-component AO standard deviation multiplier.
+    pub fn temporal(self) -> [f32; 3] {
+        [
+            f32::from_bits(self.moving_fraction).max(0.001).recip(),
+            f32::from_bits(self.max_fast).clamp(0., 1.),
+            f32::from_bits(self.ao_clamp).max(0.),
+        ]
+    }
+
+    /// Keep temporal lighting and short range accumulation independently selectable.
+    pub fn temporal_ao(self) -> bool {
+        self.ao_temporal
+    }
+
+    /// Request a radiance neighborhood only for the fast update permutation.
+    pub fn fast_clamp(self) -> bool {
+        self.fast_clamp
+    }
+
+    /// Select separate relative depth tolerances for ordinary surfaces and backlit leaves.
+    pub fn distance_thresholds(self) -> [f32; 2] {
+        [self.distance, self.foliage_distance].map(|bits| f32::from_bits(bits).max(0.))
+    }
+
+    /// Convert the configured angular rejection threshold once per view.
+    pub fn normal_threshold(self) -> Option<f32> {
+        self.reject_normal
+            .then(|| f32::from_bits(self.normal_angle).to_radians().cos())
+    }
+
+    /// Disable repair when the sample count or the fade duration is zero.
+    pub fn history_fix(self, frames: u32) -> Option<[f32; 4]> {
+        let duration = f32::from_bits(self.fix_frames).min(frames as f32);
+        if duration <= 0. || self.fix_samples == 0 {
+            return None;
+        }
+        Some([
+            duration,
+            self.fix_samples.min(32).div_ceil(2) as f32,
+            f32::from_bits(self.fix_radius).clamp(1., 64.),
+            f32::from_bits(self.fix_depth).max(0.),
+        ])
+    }
+}
+
 impl FQualityLevels {
+    /// Preserve finite CVar values exactly in the comparable quality state.
+    fn scalar(
+        config: &FConfigFile,
+        section: &str,
+        key: &str,
+        previous: u32,
+    ) -> Result<u32, String> {
+        let values = config.values(section, key);
+        let Some(raw) = values.last() else {
+            return Ok(previous);
+        };
+        let literal = raw.split(';').next().unwrap_or_default().trim();
+        let value = literal
+            .parse::<f32>()
+            .map_err(|e| format!("Parse [{section}] {key}={raw}: {e}"))?;
+        if !value.is_finite() {
+            return Err(format!("Non-finite [{section}] {key}={raw}"));
+        }
+        Ok(value.to_bits())
+    }
+
     /// Read the last scalar assignment and preserve the previous layer for absent keys.
     fn number(
         config: &FConfigFile,
@@ -82,6 +379,8 @@ impl FQualityLevels {
         }
         if level != self.global_illumination_quality {
             *self = Self {
+                gather: self.gather,
+                eye_adaptation: self.eye_adaptation,
                 post_process_quality: self.post_process_quality,
                 bloom_quality: self.bloom_quality,
                 filter_scale_milli: self.filter_scale_milli,
@@ -111,6 +410,14 @@ impl FQualityLevels {
             Self::number(config, section, name, default)
                 .map_err(|e| format!("Resolve Lumen quality: {e}"))
         };
+        self.eye_adaptation = self
+            .eye_adaptation
+            .layered(config, section)
+            .map_err(|e| format!("Resolve eye adaptation settings: {e}"))?;
+        self.gather = self
+            .gather
+            .layered(config, section)
+            .map_err(|e| format!("Resolve screen probe settings: {e}"))?;
         self.bloom_quality = Self::number(config, section, "r.BloomQuality", self.bloom_quality)
             .map_err(|e| format!("Read bloom quality: {e}"))?
             .min(5);

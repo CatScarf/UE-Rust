@@ -307,7 +307,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                         )
                         .map_err(|e| format!("Prepare probe cache: {e}"))?;
                     self.gather_temporal
-                        .prepare(&self.device, [x, y], frame.probe_filter.flags())
+                        .prepare(&self.device, [x, y], frame.probe_filter)
                         .map_err(|e| format!("Allocate integrated lighting: {e}"))?;
                 }
                 let size = FScreenProbeAtlas::new([x, y], frame.probe_resolution)
@@ -693,6 +693,7 @@ impl FD3D12DynamicRHI {
                                     dimensions,
                                     grid,
                                     radiance_cache::FTraceSchedule {
+                                        capture_sky: self.probe_history.is_none(),
                                         budget: frame.map_or(0, |f| f.radiance_probe_budget),
                                         ordered: frame
                                             .is_some_and(|f| f.probe_filter.ordered_cache),
@@ -895,11 +896,6 @@ impl FD3D12DynamicRHI {
                             list.SetComputeRootUnorderedAccessView(5, source);
                             for (mode, name, event) in [
                                 (
-                                    1,
-                                    "ScreenSpaceBentNormal",
-                                    "Scene/Lumen/ScreenSpaceBentNormal",
-                                ),
-                                (
                                     2,
                                     "DiffuseIndirect",
                                     "Scene/Lumen/ScreenProbeGather/DiffuseIndirect",
@@ -930,8 +926,6 @@ impl FD3D12DynamicRHI {
                                             "PrimitiveId",
                                             "ShadowDepthAtlas",
                                         ]
-                                    } else if mode == 1 {
-                                        &["SceneDepth", "GBufferA", "BlueNoiseVec2"]
                                     } else {
                                         &[
                                             "SceneDepth",
@@ -954,6 +948,10 @@ impl FD3D12DynamicRHI {
                             self.gather_temporal
                                 .record(&list, dimensions, self.probe_history.is_some(), &mut dump)
                                 .map_err(|e| format!("Resolve screen probe lighting: {e}"))?;
+                            list.SetComputeRootShaderResourceView(
+                                1,
+                                screen_history.unwrap_or(scene_address),
+                            );
                             list.SetPipelineState(&self.deferred_pipeline);
                             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                         }
@@ -970,6 +968,7 @@ impl FD3D12DynamicRHI {
                                 "ShadowDepthAtlas",
                                 "DiffuseIndirectHistory",
                                 "RoughSpecularIndirectHistory",
+                                "ScreenSpaceBentNormalHistory",
                                 "Emissive",
                                 "PreintegratedGF",
                                 "PreviousEyeAdaptationBuffer",

@@ -222,6 +222,15 @@ uint2 ReflectionCoord(uint2 id)
     return min((uint2)((id+0.5)*ViewExtent/PrimaryExtent),ViewExtent-1);
 }
 
+// Rotate a four-rooks pattern over adjacent half-resolution tiles each frame.
+uint2 ReflectionTracePixel(uint2 tile,uint scale)
+{
+    if(scale==1)return tile;
+    uint phase=(tile.x&1)+((tile.y&1)<<1)+uint(PreviousForward.w);
+    uint2 offset=uint2((phase>>1)&1,1-(phase&1));
+    return tile*2+offset;
+}
+
 groupshared uint PendingRayCount;
 groupshared uint PendingIndices[256];
 groupshared uint DirectionBins[64];
@@ -290,7 +299,7 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
     float3 direction=0;
     if(all(id.xy<extent))
     {
-        FReflectionRay ray=MakeReflectionRay(ReflectionCoord(id.xy*scale));
+        FReflectionRay ray=MakeReflectionRay(ReflectionCoord(ReflectionTracePixel(id.xy,scale)));
         float inversePdf;
         float3 sampled=SampleReflectionDirection(ray,id.xy,inversePdf);
         uint area=extent.x*extent.y;
@@ -326,7 +335,7 @@ void LumenReflectionTraceWorldCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(slot>=SceneOutput[start].x)return;
     uint index=SceneOutput[start+1+slot].x;
     uint2 q=uint2(index%extent.x,index/extent.x);
-    FReflectionRay ray=MakeReflectionRay(ReflectionCoord(q*scale));
+    FReflectionRay ray=MakeReflectionRay(ReflectionCoord(ReflectionTracePixel(q,scale)));
     uint area=extent.x*extent.y;
     float3 direction=UnpackReflectionRay(SceneOutput[area+index]).xyz;
     float distanceToHit;

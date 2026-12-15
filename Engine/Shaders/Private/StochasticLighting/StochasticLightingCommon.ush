@@ -1,0 +1,59 @@
+// Pick a power-of-two subpixel grid independently for each 16-bit coordinate.
+uint2 HistoryGridShift()
+{
+    uint2 capacity=65535u/max(PrimaryExtent,1u);
+    return uint2(firstbithigh(max(capacity,1u)));
+}
+
+// Reserve a complete gather footprint after rounding to the fixed-point grid.
+uint EncodeHistoryPosition(float2 pixel)
+{
+    uint2 grid=uint2(1,1)<<HistoryGridShift();
+    float2 border=max(rcp(float2(grid)),1./512.);
+    float2 last=float2(PrimaryExtent)-1;
+    float2 bounded=clamp(pixel,border,max(last-border,0));
+    uint2 packed=uint2(clamp(bounded*grid+0.5,0.,65535.));
+    return packed.x|(packed.y<<16);
+}
+
+struct FHistoryFootprint
+{
+    uint2 origin;
+    float4 weights;
+};
+
+// Decode the exact texel origin and fractional offset used by the visibility test.
+FHistoryFootprint HistoryFootprint(uint packed)
+{
+    uint2 shift=HistoryGridShift();
+    uint2 bits=uint2(packed&65535,packed>>16);
+    uint2 stepSize=uint2(1,1)<<shift;
+    float2 f=float2(bits&(stepSize-1))/float2(stepSize);
+    FHistoryFootprint footprint;
+    footprint.origin=bits>>shift;
+    footprint.weights=float4(1-f.x,f.x,1-f.x,f.x)*float4(1-f.y,1-f.y,f.y,f.y);
+    return footprint;
+}
+
+// Classify material features that change the interpretation of incident radiance.
+uint HistoryMaterialFlags(uint shadingModel)
+{
+    uint model=shadingModel&15u;
+    bool hair=model==7;
+    bool backface=model==2 || model==6;
+    return uint(hair)|(uint(backface)<<1);
+}
+
+// Store receiver normals in RGB10 and reserve the alpha bits for hair and backlighting.
+uint EncodeHistoryReceiver(float3 normal,uint flags)
+{
+    uint3 packed=uint3(round(saturate(normal*0.5+0.5)*1023));
+    return packed.x|(packed.y<<10)|(packed.z<<20)|((flags&3)<<30);
+}
+
+// Decode the stored UNORM components without a second direction normalization.
+float3 DecodeHistoryNormal(uint packed)
+{
+    uint3 enc=uint3(packed,packed>>10,packed>>20)&1023u;
+    return float3(enc)*(2./1023.)-1.;
+}

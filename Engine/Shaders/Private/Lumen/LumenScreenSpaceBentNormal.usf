@@ -15,9 +15,11 @@ float HorizonCandidate(float2 source,float2 offset,float3 axis,float depth,float
     float z=SceneViewDepth(int3(samplePixel,0));
     if(z<=0)return low;
     float dz=z-depth;
-    float attenuation=saturate(1-abs(dz)/(depth*0.3));
-    float2 snapped=floor(samplePixel)+0.5-source;
-    float3 delta=axis*dz+float3(float2(snapped.x,-snapped.y)*Scene[5].zw,0)*z;
+    float relativeDepth=abs(dz)*rcp(depth*XY01.z);
+    float rejection=XY01.w==1?relativeDepth:pow(relativeDepth,XY01.w);
+    float attenuation=1-saturate(rejection);
+    // Depth is point sampled but the view ray passes through the continuous slice coordinate.
+    float3 delta=axis*dz+float3(float2(offset.x,-offset.y)*Scene[5].zw,0)*z;
     float projection=dot(delta,view)*rsqrt(max(1e-12,dot(delta,delta)));
     return lerp(low,clamp(projection,-1,1),attenuation);
 }
@@ -30,9 +32,9 @@ float2 SearchHorizons(float2 source,float2 direction,float3 axis,float depth,flo
     float2 horizon=low;
     float2 stride=direction*float2(1,-1);
     float2 radius=2.0*ProbeSpacing*float2(ViewExtent)/float2(PrimaryExtent);
-    [unroll] for(uint stepIndex=0;stepIndex<3;stepIndex++)
+    [loop] for(uint stepIndex=0;stepIndex<uint(XY01.y);stepIndex++)
     {
-        float t=(stepIndex+jitter)/3;
+        float t=(stepIndex+jitter)/XY01.y;
         float2 offset=stride*(1+radius*t*t);
         horizon.x=max(horizon.x,HorizonCandidate(source,offset,axis,depth,view,low.x));
         horizon.y=max(horizon.y,HorizonCandidate(source,-offset,axis,depth,view,low.y));
@@ -46,13 +48,17 @@ float2 SearchHorizons(float2 source,float2 direction,float3 axis,float depth,flo
 
 // Evaluate the cosine-weighted arc integral and its first directional moment.
 float IntegrateHorizonArc(float2 arc,float angle,float normalCos,float normalSin,
-                           float3 tangent,float3 view,out float3 moment)
+                           float3 slice,float3 view,out float3 moment)
 {
     float2 relative=arc-angle;
     float2 visibility=normalCos+2*arc*normalSin-cos(arc+relative);
     float2 lateral=6*sin(relative)-sin(3*arc-angle)-3*sin(arc+angle);
-    float2 axial=4*normalCos-cos(3*arc-angle)-3*cos(arc+angle);
-    moment=(tangent*(lateral.x+lateral.y+16*normalSin)+view*(axial.x+axial.y))/12;
+    float2 axial=4*cos(angle)-cos(3*arc-angle)-3*cos(arc+angle);
+    float3 local=(slice*(lateral.x+lateral.y+16*normalSin)-float3(0,0,axial.x+axial.y))/12;
+    // Rotate the integrated slice from camera -Z to the receiver's view vector.
+    float3 rotation=float3(view.y,-view.x,0);
+    moment=abs(view.z)>1.-0.0003?local:
+        local*(-view.z)+cross(rotation,local)+rotation*dot(rotation,local)/(1.-view.z);
     return (visibility.x+visibility.y)*0.25;
 }
 
@@ -68,26 +74,29 @@ FScreenBentNormal ScreenSpaceBentNormal(float2 pixel,float3 normal,float3 worldV
     float total=0;
     float weight=0;
     float3 accumulated=0;
-    [unroll] for(uint slice=0;slice<2;slice++)
+    [loop] for(uint slice=0;slice<uint(XY01.x);slice++)
     {
-        float phi=(slice+random.x)*1.57079632679;
+        float phi=((slice+random.x)/XY01.x)*3.14159265359;
         float2 direction;
         sincos(phi,direction.y,direction.x);
         float3 lateral=float3(direction,0);
-        float3 tangent=normalize(lateral-view*dot(lateral,view));
-        float2 projected=float2(max(0,dot(n,view)),dot(n,tangent));
+        float3 plane=normalize(cross(lateral,view));
+        float3 projected=n-plane*dot(plane,n);
         float scale=length(projected);
         if(scale<=1e-6)continue;
-        float2 trig=clamp(projected/scale,-1,1);
+        float orientation=sign(dot(lateral-view*dot(lateral,view),projected));
+        float cosine=saturate(dot(projected,view)/scale);
+        float2 trig=float2(cosine,orientation*sqrt(1-cosine*cosine));
 #if UE_EXTERNAL_BRDF
-        float angle=sign(trig.y)*acosFast(trig.x);
+        float angle=orientation*acosFast(trig.x);
 #else
-        float angle=sign(trig.y)*acos(trig.x);
+        float angle=orientation*acos(trig.x);
 #endif
         float2 arc=SearchHorizons(source,direction,axis,depth,view,trig.y,random.y);
         float3 moment;
-        total+=scale*IntegrateHorizonArc(arc,angle,trig.x,trig.y,tangent,view,moment);
-        weight+=scale*(trig.x+angle*trig.y);
+        float visibilityWeight=XY01.x==1?1:scale;
+        total+=visibilityWeight*IntegrateHorizonArc(arc,angle,trig.x,trig.y,lateral,view,moment);
+        weight+=visibilityWeight*(trig.x+angle*trig.y);
         accumulated+=moment*scale;
     }
     FScreenBentNormal result;
@@ -101,7 +110,7 @@ void ApplyShortRangeOcclusion(FScreenBentNormal bent,float3 n,float3 v,float rou
                               float3 albedo,inout float3 diffuse,inout float3 specular)
 {
 #if UE_EXTERNAL_BRDF
-    diffuse*=AOMultiBounce(min(albedo,0.5),bent.visibility);
+    diffuse*=AOMultiBounce(min(albedo,XY2.x),bent.visibility);
     specular*=CalculateSpecularOcclusion(n,roughness,bent.visibility,v,bent.direction*bent.visibility);
 #else
     diffuse*=bent.visibility;

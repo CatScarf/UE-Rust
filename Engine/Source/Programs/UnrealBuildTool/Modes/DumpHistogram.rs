@@ -5,6 +5,9 @@ use std::{fs, path::Path};
 struct Metering {
     range: [f64; 2],
     percentiles: [f64; 2],
+    weights: [f32; 3],
+    black_influence: f32,
+    minimum: f64,
 }
 
 impl Metering {
@@ -31,7 +34,27 @@ impl Metering {
         {
             return Err("Invalid histogram constants".into());
         }
-        Ok(Some(Self { range, percentiles }))
+        let weights = match settings.get("LuminanceWeights") {
+            Some(v) => serde_json::from_value::<[f32; 3]>(v.clone())
+                .map_err(|e| format!("Decode luminance weights: {e}"))?,
+            None => [1. / 3.; 3],
+        };
+        let black_influence = settings["BlackHistogramBucketInfluence"]
+            .as_f64()
+            .unwrap_or(0.) as f32;
+        let minimum = settings["Luminance"][0].as_f64().unwrap_or(0.) / 0.18;
+        if !(0.0..=1.).contains(&black_influence)
+            || weights.iter().any(|&v| v < 0. || !v.is_finite())
+        {
+            return Err("Invalid exposure metering weights".into());
+        }
+        Ok(Some(Self {
+            range,
+            percentiles,
+            weights,
+            black_influence,
+            minimum,
+        }))
     }
 
     /// Rebuild the scene histogram from an unpadded half-resolution view before percentile clipping.
@@ -46,33 +69,43 @@ impl Metering {
             return Ok(None);
         };
         let [w, h] = color.active;
-        let [low, high] = self.range;
-        let mut weights = [0.; 64];
+        let [low, high] = self.range.map(|v| v as f32);
+        let scale = (high - low).recip();
+        let bias = -low * scale;
+        let floor = low.exp2();
+        let inverse = exposure.recip();
+        let [wr, wg, wb] = self.weights;
+        let mut votes = [0_u64; 64];
+        const PRECISION: f32 = 524_288.;
         for y in 0..h {
             for x in 0..w {
                 let [r, g, b, _] = color
                     .sample(x, y, color.active)
                     .map_err(|e| format!("Read metering texel {x},{y}: {e}"))?;
-                let l = f64::from((r + g + b) / (3. * exposure));
+                let l = (r * inverse) * wr + (g * inverse) * wg + (b * inverse) * wb;
                 if !l.is_finite() {
                     return Err(format!("Non-finite metering input at {x},{y}"));
                 }
-                if l <= 0. {
-                    continue;
-                }
-                let p = 63. * ((l.log2() - low) / (high - low)).clamp(0., 1.);
-                let i = p.floor() as usize;
-                if i != 0 {
-                    weights[i] += 1. - p.fract();
-                }
-                weights[(i + 1).min(63)] += p.fract();
+                let p = 63. * (l.max(floor).log2() * scale + bias).clamp(0., 1.);
+                let i = p as usize;
+                let influence = if i == 0 { self.black_influence } else { 1. };
+                votes[i] += ((1. - p.fract()) * influence * PRECISION) as u64;
+                votes[(i + 1).min(63)] += (p.fract() * PRECISION) as u64;
             }
         }
-        Ok(Some(weights.map(|v| v * 0.5 / (w * h) as f64)))
+        let normalization = 0.5 / (w as f32 * h as f32);
+        Ok(Some(votes.map(|v| {
+            let upper = (v >> 32) as f32 * 8192.;
+            let lower = v as u32 as f32 / PRECISION;
+            f64::from((upper + lower) * normalization)
+        })))
     }
 
     /// Trim partially covered boundary bins and recover the geometric mean of retained samples.
     fn average(&self, weights: &[f64; 64]) -> Option<f64> {
+        if (self.percentiles[1] - self.percentiles[0]).abs() < 0.0001 {
+            return Some(1.);
+        }
         let sum = weights.iter().sum::<f64>();
         let [low, high] = self.percentiles.map(|v| v * sum);
         let mut cursor = 0.;
@@ -86,7 +119,14 @@ impl Metering {
             mass += retained;
             cursor = next;
         }
-        (mass > 0.).then(|| (weighted / mass).exp2())
+        if !mass.is_finite() {
+            return None;
+        }
+        Some(if mass > 0. {
+            (weighted / mass).exp2()
+        } else {
+            self.minimum
+        })
     }
 
     /// Distinguish errors in the source image from histogram accumulation and percentile reduction.
@@ -241,7 +281,9 @@ fn predict_eye(
             .as_f64()
             .ok_or("Missing exposure speed")? as f32;
         let distance = params["StartDistance"].as_f64().unwrap_or(1.5) as f32;
-        if speed > 0. {
+        if speed == 0. || error == 0. {
+            adapted = origin.exp2().clamp(low / 0.18, high / 0.18);
+        } else if speed > 0. {
             let delta = if error.abs() > distance {
                 error.clamp(-speed * dt, speed * dt)
             } else {
@@ -353,6 +395,8 @@ pub(super) fn compare(
     {
         data["CandidateLogRange"] = json!(settings.range);
         data["CandidatePercentiles"] = json!(settings.percentiles);
+        data["CandidateLuminanceWeights"] = json!(settings.weights);
+        data["BlackHistogramBucketInfluence"] = json!(settings.black_influence);
         data["ReferenceReplay"] = settings
             .inspect("reference", left, &reference)
             .map_err(|e| format!("Analyze native histogram: {e}"))?;

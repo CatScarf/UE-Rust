@@ -153,6 +153,10 @@ fn matches_parameters(words: &[&str], parameters: &[&str]) -> bool {
             }
             cursor += 1;
         }
+        // Explicit input qualifiers do not change the HLSL overload.
+        if words.get(cursor) == Some(&"in") {
+            cursor += 1;
+        }
         if words.get(cursor) != Some(parameter) {
             return false;
         }
@@ -267,7 +271,14 @@ impl<'a> FShaderDefinitions<'a> {
                         | "float3x3"
                         | "half4"
                         | "MaterialFloat4"
+                        | "uint"
+                        | "uint2"
                         | "uint3"
+                        | "uint4"
+                        | "int"
+                        | "int2"
+                        | "int3"
+                        | "int4"
                 ) || words
                     .windows(3)
                     .any(|decl| decl == ["struct", head[0], "{"]))

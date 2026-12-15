@@ -14,7 +14,9 @@ static const uint CacheHistogram=CacheFree+CacheSlots;
 static const uint CacheSelection=CacheHistogram+CacheBuckets;
 static const uint CacheAtlas=CacheSelection+2;
 static const uint CacheFiltered=CacheAtlas+CacheSlots*CacheSide*CacheSide;
-static const uint PlacementBase=CacheFiltered+CacheSlots*CacheSide*CacheSide;
+static const uint SkyCaptureBase=CacheFiltered+CacheSlots*CacheSide*CacheSide;
+static const uint SkyCaptureEnd=SkyCaptureBase+8*128*128-2;
+static const uint PlacementBase=SkyCaptureEnd+6*(64*64+32*32);
 
 struct FCacheCoverage
 {
@@ -72,14 +74,27 @@ float3 CacheCenter(uint id)
     return (float3(cell)-CacheGrid/2+floor(Scene[0].xyz/spacing))*spacing;
 }
 
-// Decode one scene-linear ray with the hit depth stored in alpha.
-float4 ReadCacheTexel(uint index)
+// Fetch radiance independently of the point-sampled visibility metadata.
+float3 ReadCacheRadiance(uint index)
 {
     uint2 words=ReflectionSceneColor[index];
-    uint depth=words.y>>16;
-    float distance=depth==65535u?65503:f16tof32(depth&0x7ffe);
-    return float4(f16tof32(uint3(words.x&65535,words.x>>16,words.y&65535)),distance);
+    return f16tof32(uint3(words.x&65535,words.x>>16,words.y&65535));
 }
+
+// Decode the depth plane without interpreting the surface bits as distance.
+float DecodeCacheDepth(uint depth)
+{
+    if(depth==0xffffu)return 65503.;
+    return f16tof32(depth&0x7ffeu);
+}
+
+// Depth uses an integer texel from the unfiltered probe, including at silhouettes.
+uint CacheDepthAddress(uint slot,float3 direction)
+{
+    uint2 texel=min(uint2(WorldToProbe(direction)*CacheSide),CacheSide-1);
+    return CacheAtlas+slot*CacheSide*CacheSide+texel.y*CacheSide+texel.x;
+}
+
 
 // Reproject onto the probe sphere and correct the solid angle of the sample.
 float4 LookupCacheCorner(uint slot,float3 delta,float3 direction,float radius)
@@ -89,13 +104,14 @@ float4 LookupCacheCorner(uint slot,float3 delta,float3 direction,float radius)
     float distance=root-projection;
     float3 projected=delta+direction*distance;
     float correction=distance*distance/max(1e-6,radius*root);
-    FProbeRadianceTap tap=DirectionalFootprint(normalize(projected),CacheSide);
+    float3 axis=normalize(projected);
+    FProbeRadianceTap tap=DirectionalFootprint(axis,CacheSide);
     uint4 address=CacheFiltered+slot*CacheSide*CacheSide+tap.offsets;
-    float4 row0=lerp(ReadCacheTexel(address.x),ReadCacheTexel(address.y),tap.fraction.x);
-    float4 row1=lerp(ReadCacheTexel(address.z),ReadCacheTexel(address.w),tap.fraction.x);
-    float4 sampleValue=lerp(row0,row1,tap.fraction.y);
-    sampleValue.rgb*=correction;
-    return sampleValue;
+    float3 row0=lerp(ReadCacheRadiance(address.x),ReadCacheRadiance(address.y),tap.fraction.x);
+    float3 row1=lerp(ReadCacheRadiance(address.z),ReadCacheRadiance(address.w),tap.fraction.x);
+    float3 radiance=lerp(row0,row1,tap.fraction.y)*correction;
+    uint depth=ReflectionSceneColor[CacheDepthAddress(slot,axis)].y>>16;
+    return float4(radiance,DecodeCacheDepth(depth));
 }
 
 // Confirm all eight corners before shortening the hardware ray at a cache boundary.
@@ -111,22 +127,36 @@ bool HasProbeCoverage(FCacheCoverage grid)
     return true;
 }
 
-// Blend independently traced probe neighborhoods; uncovered cells fall back to traversal.
+// Sample one Z pair after resolving both sparse indirection entries.
+bool SampleCacheColumn(FCacheCoverage grid,uint2 xy,float3 position,float3 direction,out float4 value)
+{
+    value=0;
+    uint3 coord=uint3(grid.lower)+uint3(xy,0);
+    uint lower=CacheCellID(grid.level,coord);
+    uint upper=CacheCellID(grid.level,coord+uint3(0,0,1));
+    uint2 pair=uint2(ReflectionSceneColor[2+lower].x,ReflectionSceneColor[2+upper].x);
+    if(any(pair==0) || any(pair>CacheSlots))return false;
+    float radius=1.5*sqrt(3.)*grid.cell;
+    float4 a=LookupCacheCorner(pair.x-1,position-CacheCenter(lower),direction,radius);
+    float4 b=LookupCacheCorner(pair.y-1,position-CacheCenter(upper),direction,radius);
+    value=lerp(a,b,grid.blend.z);
+    return true;
+}
+
+// Interpolate in Z, Y and X order after each corner's independent sphere projection.
 bool SampleRadianceCache(FCacheCoverage grid,float3 position,float3 direction,out float4 result)
 {
     result=0;
     if(grid.level>=CacheLevels)return false;
-    [loop]for(uint i=0;i<8;i++)
+    float4 left=0;
+    [loop]for(uint x=0;x<2;x++)
     {
-        uint3 corner=CacheCorner(i);
-        uint cell=CacheCellID(grid.level,uint3(grid.lower)+corner);
-        uint2 entry=ReflectionSceneColor[2+cell];
-        uint encoded=entry.x;
-        if(encoded==0 || encoded>CacheSlots)return false;
-        float3 weights=lerp(1-grid.blend,grid.blend,float3(corner));
-        float3 delta=position-CacheCenter(cell);
-        float4 value=LookupCacheCorner(encoded-1,delta,direction,1.5*sqrt(3.)*grid.cell);
-        result+=value*(weights.x*weights.y*weights.z);
+        float4 bottom,top;
+        if(!SampleCacheColumn(grid,uint2(x,0),position,direction,bottom))return false;
+        if(!SampleCacheColumn(grid,uint2(x,1),position,direction,top))return false;
+        float4 column=lerp(bottom,top,grid.blend.y);
+        if(x==0)left=column;
+        else result=lerp(left,column,grid.blend.x);
     }
     return true;
 }

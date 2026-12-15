@@ -8,10 +8,15 @@ const SIDE: u32 = 32;
 const HEADER: u32 = 2 + CELLS + 5 * PROBES + 16 + 2;
 const RAW: u32 = HEADER + PROBES * SIDE * SIDE;
 const WORDS: u32 = RAW + PROBES * SIDE * SIDE;
+const SKY_SIDE: u32 = 128;
+const SKY_MIPS: u32 = SKY_SIDE.ilog2() + 1;
+const SKY_FILTERED: u32 = WORDS + 8 * SKY_SIDE * SKY_SIDE - 2;
+const PLACEMENT: u32 = SKY_FILTERED + 6 * (64 * 64 + 32 * 32);
 
 pub(super) struct FTraceSchedule {
     pub budget: u32,
     pub ordered: bool,
+    pub capture_sky: bool,
 }
 
 const TRACE_BLOCKS: u32 = CELLS / 128;
@@ -50,7 +55,7 @@ impl FRadianceCache {
                 grid.tiles
             ));
         }
-        let bytes = (WORDS as usize + grid.capacity) * 8;
+        let bytes = (PLACEMENT as usize + grid.capacity) * 8;
         if self
             .storage
             .as_ref()
@@ -68,6 +73,61 @@ impl FRadianceCache {
                 bytes,
             ));
         }
+        Ok(())
+    }
+
+    /// Bind one mip at a time with ordered UAV writes across the six faces.
+    fn capture_sky(
+        list: &ID3D12GraphicsCommandList,
+        storage: &ID3D12Resource,
+        mut dimensions: [u32; 8],
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let mut offset = WORDS;
+        for (phase, mip) in (0..SKY_MIPS).map(|mip| (14, mip)).chain([(15, 1), (15, 2)]) {
+            let side = SKY_SIDE >> mip;
+            let name = if phase == 14 {
+                format!("SkyLight.SourceMip{mip}")
+            } else {
+                format!("SkyLight.FilteredMip{mip}")
+            };
+            let inputs = if phase == 15 {
+                (0..SKY_MIPS)
+                    .map(|i| format!("SkyLight.SourceMip{i}"))
+                    .collect::<Vec<_>>()
+            } else if mip == 0 {
+                vec![
+                    "SkyAtmosphere.TransmittanceLut".to_string(),
+                    "SkyAtmosphere.MultiScatteredLuminanceLut".to_string(),
+                ]
+            } else {
+                vec![format!("SkyLight.SourceMip{}", mip - 1)]
+            };
+            let event = format!("Scene/SkyLight/{name}");
+            dump.begin(
+                &event,
+                &inputs.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            dimensions[7] = (phase << 16) | (mip << 20);
+            #[allow(unsafe_code)]
+            // SAFETY: The cache reserves the full pyramid and both convolution levels before placement data.
+            unsafe {
+                list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+                list.Dispatch((side * side).div_ceil(64), 6, 1);
+                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+                    },
+                    ..Default::default()
+                }]);
+            }
+            dump.end();
+            dump.sky_faces(&name, storage, offset, side)
+                .map_err(|e| format!("Capture {name}: {e}"))?;
+            offset += 6 * side * side;
+        }
+        debug_assert_eq!(offset, PLACEMENT);
         Ok(())
     }
 
@@ -96,6 +156,10 @@ impl FRadianceCache {
         unsafe {
             list.SetPipelineState(inline.unwrap_or(&self.pipeline));
             list.SetComputeRootUnorderedAccessView(5, storage.GetGPUVirtualAddress());
+            if schedule.capture_sky || dump.active() {
+                Self::capture_sky(list, storage, dimensions, dump)
+                    .map_err(|e| format!("Convolve probe environment: {e}"))?;
+            }
             let placement_groups = [(grid.uniform as u32).div_ceil(64), 1];
             let stages = [
                 (
@@ -193,7 +257,12 @@ impl FRadianceCache {
                 (
                     7u32,
                     "Scene/Lumen/RadianceCache/TraceProbes",
-                    &["ProbeTraceCost", "ShadowDepthAtlas"][..],
+                    &[
+                        "ProbeTraceCost",
+                        "ShadowDepthAtlas",
+                        "SkyLight.FilteredMip1",
+                        "SkyLight.FilteredMip2",
+                    ][..],
                     [SIDE * SIDE / 64, PROBES],
                 ),
                 (
@@ -228,7 +297,7 @@ impl FRadianceCache {
                         12 => "AdaptiveProbeSpawnMask",
                         _ => "AdaptiveScreenProbeData",
                     };
-                    dump.placement(name, storage, WORDS as u64 * 8, grid)
+                    dump.placement(name, storage, PLACEMENT as u64 * 8, grid)
                         .map_err(|e| format!("Read back {event}: {e}"))?;
                     continue;
                 }

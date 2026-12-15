@@ -81,7 +81,12 @@ fn positions(frame: &Frame, name: &str) -> Outcome<Vec<Probe>> {
 }
 
 /// Extract the unpadded 32-square directions for each common world cell.
-fn gather(field: &mut Surface, slots: impl Iterator<Item = usize>, name: &str) -> Outcome<()> {
+fn gather(
+    field: &mut Surface,
+    slots: impl Iterator<Item = usize>,
+    name: &str,
+    mut flags: Option<&mut Vec<u16>>,
+) -> Outcome<()> {
     let native = field.width != 32;
     let side = if native && name == "RadianceCache" {
         34
@@ -113,6 +118,9 @@ fn gather(field: &mut Surface, slots: impl Iterator<Item = usize>, name: &str) -
                 }
                 for raw in data.as_chunks::<2>().0 {
                     let bits = u16::from_le_bytes(*raw);
+                    if let Some(out) = &mut flags {
+                        out.push(bits)
+                    }
                     let distance = if bits == u16::MAX {
                         65503.
                     } else {
@@ -135,7 +143,7 @@ fn gather(field: &mut Surface, slots: impl Iterator<Item = usize>, name: &str) -
     field.width = 32;
     field.height = count * 32;
     field.active = [field.width, field.height];
-    field.pre_exposure = Some(if native { 1. / 16. } else { 1. });
+
     Ok(())
 }
 
@@ -276,7 +284,19 @@ pub(super) fn align(
     a: &mut Surface,
     b: &mut Surface,
     name: &str,
+    mut report: Option<&mut super::cache_rays::CacheRays>,
 ) -> Outcome<bool> {
+    if name != "DepthProbeAtlasTexture" {
+        for (frame, surface) in [(left, &mut *a), (right, &mut *b)] {
+            surface.pre_exposure = Some(if surface.width == 32 {
+                1.
+            } else {
+                super::parameters::cached_lighting(frame)
+                    .map_err(|e| format!("Read {name} scaling: {e}"))?
+                    .unwrap_or(1. / 16.)
+            });
+        }
+    }
     let source = positions(left, "ProbeTraceData")
         .map_err(|e| format!("Read reference world probes: {e}"))?;
     let updated =
@@ -317,7 +337,30 @@ pub(super) fn align(
     if pairs.is_empty() {
         return Ok(false);
     }
-    gather(a, pairs.iter().map(|p| p.0), name).map_err(|e| format!("Read reference atlas: {e}"))?;
-    gather(b, pairs.iter().map(|p| p.1), name).map_err(|e| format!("Read candidate atlas: {e}"))?;
+    if let Some(rays) = &mut report {
+        let freshness: Vec<_> = pairs.iter().map(|p| active.contains(&p.1)).collect();
+        if !rays.refreshed.is_empty() && rays.refreshed != freshness {
+            return Err(format!("Inconsistent probe matches for {name}"));
+        }
+        rays.refreshed = freshness;
+    }
+    gather(
+        a,
+        pairs.iter().map(|p| p.0),
+        name,
+        report.as_mut().map(|r| &mut r.depth[0]),
+    )
+    .map_err(|e| format!("Read reference atlas: {e}"))?;
+    gather(
+        b,
+        pairs.iter().map(|p| p.1),
+        name,
+        report.as_mut().map(|r| &mut r.depth[1]),
+    )
+    .map_err(|e| format!("Read candidate atlas: {e}"))?;
+    if let Some(rays) = report {
+        rays.collect(name, a, b)
+            .map_err(|e| format!("Collect {name} samples: {e}"))?;
+    }
     Ok(true)
 }

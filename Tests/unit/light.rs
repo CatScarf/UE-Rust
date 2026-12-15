@@ -7,7 +7,7 @@ pub fn scalability() {
     let mut settings = ue_engine::scalability::FQualityLevels::default();
     assert_eq!(settings.probe_budget(1.), 150);
     let Ok(config)=ue_core::config::FConfigFile::parse(
-        b"[ScalabilityGroups]\nsg.GlobalIlluminationQuality=2\nsg.PostProcessQuality=1\n[PostProcessQuality@1]\nr.Filter.SizeScale=0.75\n[GlobalIlluminationQuality@2]\nr.Lumen.ScreenProbeGather.RadianceCache.NumProbesToTraceBudget=81\n")
+        b"[ScalabilityGroups]\nsg.GlobalIlluminationQuality=2\nsg.PostProcessQuality=1\n[PostProcessQuality@1]\nr.Filter.SizeScale=0.75\nr.AutoExposure.LuminanceMethod=1\nr.EyeAdaptation.LensAttenuation=0.65\nr.EyeAdaptation.BlackHistogramBucketInfluence=0.25\nr.EyeAdaptation.ExponentialTransitionDistance=2.5 ; EV\n[GlobalIlluminationQuality@2]\nr.Lumen.ScreenProbeGather.RadianceCache.NumProbesToTraceBudget=81\nr.Lumen.ScreenProbeGather.HistoryFix.NumSamples=9\nr.Lumen.ScreenProbeGather.HistoryFix.KernelRadius=12\nr.Lumen.ScreenProbeGather.ShortRangeAO.HorizonSearch.SliceCount=1\nr.Lumen.ScreenProbeGather.Temporal.MaxFramesAccumulated=12\nr.Lumen.ScreenProbeGather.Temporal.FastUpdateModeUseNeighborhoodClamp=1\n")
         else {panic!("Invalid scalability fixture")};
     if let Err(e) = settings
         .load_state(&config)
@@ -17,6 +17,19 @@ pub fn scalability() {
     }
     assert_eq!(settings.bloom_quality, 4);
     assert_eq!(settings.filter_scale_milli, 750);
+    let exposure = settings.eye_adaptation;
+    assert_eq!(exposure.luminance_weights(), [0.3, 0.59, 0.11]);
+    assert_eq!(exposure.black_influence(), 0.25);
+    assert_eq!(exposure.start_distance(), 2.5);
+    assert!((exposure.luminance_max(true) - 1.2).abs() < 1e-6);
+    assert_eq!(exposure.luminance_max(false), 1.);
+    let gather = settings.gather;
+    assert_eq!(gather.horizon(), [1., 3., 0.3, 1.]);
+    assert_eq!(gather.history_frames(4.), 6);
+    assert_eq!(gather.history_fix(2), Some([2., 5., 12., 10000.]));
+    assert!(gather.fast_clamp());
+    assert_eq!(gather.distance_thresholds(), [0.01, 0.03]);
+    assert_eq!(gather.normal_threshold(), None);
     assert_eq!(settings.downsample_factor, 32);
     assert_eq!(settings.probe_budget(1.5), 122);
 }

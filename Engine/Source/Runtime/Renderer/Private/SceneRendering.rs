@@ -998,17 +998,43 @@ impl FSceneRenderer {
                     self.quality,
                     display_view.primary_extent(),
                 ),
-                probe_filter: rhi::FRHIProbeFilter {
-                    stochastic: self.quality.stochastic_interpolation,
-                    ordered_cache: self.game_time.is_some(),
-                    history_fix: self.quality.history_fix,
-                    history_frames: (10.
-                        / view
-                            .post_process
-                            .lumen_final_gather_lighting_update_speed
-                            .clamp(0.5, 8.)
-                            .sqrt())
-                    .round() as u32,
+                probe_filter: {
+                    let gather = self.quality.gather;
+                    let speed = view.post_process.lumen_final_gather_lighting_update_speed;
+                    let history_frames = gather.history_frames(speed);
+                    let repair = gather.history_fix(history_frames);
+                    let [slices, steps, fraction, power] = gather.horizon();
+                    let [motion, limit, scale] = gather.temporal();
+                    let [duration, pairs, radius, depth] = repair.unwrap_or_default();
+                    let temporal = f32::from(u8::from(gather.temporal_ao()));
+                    let clamp = f32::from(u8::from(gather.fast_clamp()));
+                    rhi::FRHIProbeFilter {
+                        stochastic: self.quality.stochastic_interpolation,
+                        ordered_cache: self.game_time.is_some(),
+                        history_fix: self.quality.history_fix && repair.is_some(),
+                        history_frames,
+                        horizon_constants: [
+                            slices,
+                            steps,
+                            fraction,
+                            power,
+                            gather.max_albedo(),
+                            0.,
+                        ]
+                        .map(f32::to_bits),
+                        history_distance: gather.distance_thresholds().map(f32::to_bits),
+                        reprojection_constants: [
+                            motion,
+                            limit,
+                            scale,
+                            temporal,
+                            clamp,
+                            gather.normal_threshold().unwrap_or(-2.),
+                        ]
+                        .map(f32::to_bits),
+                        repair_constants: [duration, pairs, radius, depth, temporal, 0.]
+                            .map(f32::to_bits),
+                    }
                 },
                 radiance_probe_budget: self
                     .quality

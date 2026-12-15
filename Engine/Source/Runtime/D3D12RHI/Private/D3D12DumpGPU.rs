@@ -316,6 +316,44 @@ impl FDump {
             .map_err(|e| format!("Read {name} placement: {e}"))
     }
 
+    /// Store the six sky faces in D3D slice order as one vertical half-float strip.
+    pub(super) fn sky_faces(
+        &mut self,
+        name: &str,
+        source: &ID3D12Resource,
+        start: u32,
+        side: u32,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        let offset = u64::from(start) * 8;
+        let bytes = (side as usize)
+            .checked_pow(2)
+            .and_then(|n| n.checked_mul(48))
+            .ok_or("Sky face readback overflow")?;
+        #[allow(unsafe_code)]
+        // SAFETY: The persistent probe allocation is retained until the frame fence signals.
+        let desc = unsafe { source.GetDesc() };
+        if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
+            || offset
+                .checked_add(bytes as u64)
+                .is_none_or(|end| end > desc.Width)
+        {
+            return Err(format!("Sky mip {name} exceeds probe allocation"));
+        }
+        frame
+            .copy(
+                source,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                FResource::new(name, "PF_FloatRGBA", [side, side * 6]),
+                bytes,
+                bytes,
+                FCopySource::Buffer(offset),
+            )
+            .map_err(|e| format!("Copy {name} faces: {e}"))
+    }
+
     /// Capture a structured buffer at its producer boundary before aliasing or reuse.
     pub(super) fn buffer(
         &mut self,
@@ -332,7 +370,9 @@ impl FDump {
         let desc = unsafe { source.GetDesc() };
         // Reused allocations can contain an older, larger viewport and compacted trace queues.
         let bytes = match (name, format) {
-            ("ReflectionTemporal", _) | (_, "ReflectionTrace" | "GatherHistory") => Some(24usize),
+            ("ReflectionTemporal", _) | (_, "ReflectionTrace") => Some(24usize),
+            (_, "GatherHistory") => Some(32),
+            (_, "ShortRangeAO") => Some(8),
             (_, "RadianceCache") => Some(8),
             (_, "PF_FloatRGB") => Some(4),
             (_, "ReflectionHistory" | "LightingPair" | "ScreenTraceHistory") => Some(16),
@@ -418,7 +458,18 @@ impl FDump {
         }
         if let Some((p, delta)) = f.metering {
             f.output
-                .write_metering(p.log_range, p.percentiles, p.luminance, p.speed, delta)
+                .write_metering(&render_core::dump_gpu::FMeteringParameters {
+                    log_range: p.log_range,
+                    luminance: p.luminance,
+                    percentiles: p.percentiles,
+                    weights: p.luminance_weights,
+                    black_influence: p.black_influence,
+                    speed: p.speed,
+                    start_distance: p.start_distance,
+                    slopes: p.slopes,
+                    delta,
+                    force_target: p.force_target,
+                })
                 .map_err(|e| format!("Dump histogram constants: {e}"))?;
         }
         f.output

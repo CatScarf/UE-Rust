@@ -1,16 +1,22 @@
 // Accumulate only samples from a compatible receiver plane and shading model.
 void GatherHistoryNeighbor(int2 pixel,FGatherLighting center,float3 centerPosition,
-    inout float3 diffuse,inout float3 glossy,inout float weight)
+    inout float3 diffuse,inout float3 glossy,inout float4 bent,inout float weight)
 {
     if(any(pixel<0)||any(pixel>=int2(PrimaryExtent)))return;
     FGatherLighting other=LoadGatherLighting(pixel.y*PrimaryExtent.x+pixel.x);
     if(!other.valid || other.shading!=center.shading)return;
     float3 delta=GatherAxis(uint2(pixel))*other.depth-centerPosition;
     float separation=dot(delta,center.normal)/center.depth;
-    float angular=acos(saturate(dot(other.normal,center.normal)));
-    float contribution=exp2(-10000*separation*separation)*saturate(1-angular);
+    float cosine=saturate(dot(other.normal,center.normal));
+#if UE_EXTERNAL_BRDF
+    float angular=acosFast(cosine);
+#else
+    float angular=acos(cosine);
+#endif
+    float contribution=exp2(-XY01.w*separation*separation)*saturate(1-angular);
     diffuse+=other.diffuse*contribution;
     glossy+=other.specular*contribution;
+    bent+=other.bent*contribution;
     weight+=contribution;
 }
 
@@ -22,15 +28,16 @@ void ScreenProbeHistoryFixCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID
     if(any(id.xy>=PrimaryExtent))return;
     uint index=id.y*PrimaryExtent.x+id.x;
     FGatherLighting center=LoadGatherLighting(index);
-    float duration=min(MaxGatherFrames(),4.);
+    float duration=XY01.x;
     if(center.valid && center.depth>0 && center.age<duration)
     {
         float strength=1-center.age/duration;
-        float radius=max(16*strength,1.);
-        uint pairs=uint(ceil(4*strength));
+        float radius=max(XY01.z*strength,1.);
+        uint pairs=uint(ceil(XY01.y*strength));
         float3 centerPosition=GatherAxis(id.xy)*center.depth;
         float3 diffuse=center.diffuse;
         float3 glossy=center.specular;
+        float4 bent=center.bent;
         float weight=1;
 #if UE_EXTERNAL_BRDF
         uint2 seed=Rand3DPCG16(int3(group.xy,(uint)PreviousForward.w)).xy;
@@ -46,11 +53,12 @@ void ScreenProbeHistoryFixCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID
             float2 direction;
             sincos(3.14159265*sampleUV.y,direction.y,direction.x);
             int2 shift=int2(round(direction*distance));
-            GatherHistoryNeighbor(int2(id.xy)+shift,center,centerPosition,diffuse,glossy,weight);
-            GatherHistoryNeighbor(int2(id.xy)-shift,center,centerPosition,diffuse,glossy,weight);
+            GatherHistoryNeighbor(int2(id.xy)+shift,center,centerPosition,diffuse,glossy,bent,weight);
+            GatherHistoryNeighbor(int2(id.xy)-shift,center,centerPosition,diffuse,glossy,bent,weight);
         }
         center.diffuse=diffuse/weight;
         center.specular=glossy/weight;
+        if(XY2.x!=0)center.bent=bent/weight;
     }
     StoreGatherLighting(index,center);
 }

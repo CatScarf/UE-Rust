@@ -247,6 +247,11 @@ pub struct FRHIEyeAdaptationParameters {
     pub luminance: [f32; 2],
     pub log_range: [f32; 2],
     pub speed: [f32; 2],
+    pub luminance_weights: [f32; 3],
+    pub black_influence: f32,
+    pub start_distance: f32,
+    pub slopes: [f32; 2],
+    pub force_target: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -344,6 +349,10 @@ pub struct FRHIProbeFilter {
     pub history_fix: bool,
     pub history_frames: u32,
     pub ordered_cache: bool,
+    pub horizon_constants: [u32; 6],
+    pub history_distance: [u32; 2],
+    pub reprojection_constants: [u32; 6],
+    pub repair_constants: [u32; 6],
 }
 
 impl FRHIProbeFilter {

@@ -1,4 +1,23 @@
 #include "LumenRadianceCacheUpdate.usf"
+#include "../ReflectionEnvironmentShaders.usf"
+
+// Round radiance in the pre-exposed R11G11B10 target before returning to scene units.
+uint2 StoreCacheLighting(float3 value,uint slot,uint2 texel,uint scale,bool filtered)
+{
+    uint frame=(uint)PreviousForward.w&7u;
+    uint2 xy=uint2(slot%128,slot/128)*CacheSide+texel;
+    float3 color=max(value,0.)*(1./16.);
+    float3 precision=float3(1./64.,1./64.,1./32.);
+#if UE_EXTERNAL_BRDF
+    float noise=filtered?ScreenNoiseScalar(xy,frame):Rand16ToFloat(Rand3DPCG16(int3(xy/scale,frame)).x);
+    color=QuantizeFloatColor(color,precision,noise);
+#else
+    float noise=ScreenNoiseScalar(xy/scale,frame);
+    color+=asfloat(asuint(color*precision)&0x7f800000u)*noise;
+#endif
+    uint3 packed=f32tof16(min(color,64512.))&uint3(0x7ff0,0x7ff0,0x7fe0);
+    return EncodeSHRecord(float4(f16tof32(packed)*16.,0));
+}
 
 // Trace one equal-area directional tile starting beyond the cell diagonal.
 void TraceRadianceCache(uint slot,uint ray)
@@ -15,7 +34,7 @@ void TraceRadianceCache(uint slot,uint ray)
     uint level=(cell/CacheGrid)%CacheLevels;
     float minimum=sqrt(3.)*CacheSpacing(level);
     uint2 coord=uint2(ray%side,ray/side);
-    float3 direction=ProbeToWorld((coord+0.5)/side);
+    float3 direction=ProbeToWorld((coord*scale+0.5)/CacheSide);
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
     uint localStart=lights+(uint)Scene[header].x*2;
@@ -26,9 +45,9 @@ void TraceRadianceCache(uint slot,uint ray)
     uint surface;
     float3 radiance=BounceRadiance(lights,localStart,first,end,origin,direction,
         distance,base,position,normal,surface,emission,minimum,65504,true,(flags&CacheLit)==0);
-    if(distance>=1e9)radiance=ProbeSky(header,direction);
+    if(distance>=1e9)radiance=CacheSkyRadiance(direction,side);
     uint depth=distance>=1e9?65535u:((f32tof16(min(abs(distance),65503))&0x7ffe)|(distance>0?32768u:0u));
-    uint2 record=EncodeSHRecord(float4(radiance,0));
+    uint2 record=StoreCacheLighting(radiance,slot,coord*scale,scale,false);
     record.y|=depth<<16;
     uint address=CacheAtlas+slot*CacheSide*CacheSide+scale*(coord.y*CacheSide+coord.x);
     SceneOutput[address]=record;
@@ -43,15 +62,13 @@ void TraceRadianceCache(uint slot,uint ray)
 // Resolve a ray to the nearest unfiltered texel on the equal-area square.
 uint2 CacheNeighborRay(uint slot,float3 direction)
 {
-    uint2 uv=min(uint2(WorldToProbe(normalize(direction))*CacheSide),CacheSide-1);
-    return SceneOutput[CacheAtlas+slot*CacheSide*CacheSide+uv.y*CacheSide+uv.x];
+    return SceneOutput[CacheDepthAddress(slot,normalize(direction))];
 }
 
 // Unpack R16 ray depth while excluding the face and material flags.
 float ProbeDistance(uint2 record)
 {
-    uint depth=record.y>>16;
-    return depth==65535?65503:f16tof32(depth&0x7ffe);
+    return DecodeCacheDepth(record.y>>16);
 }
 
 // Test the diagonal segment against the depth atlas of the source cell.
@@ -81,7 +98,8 @@ void FilterRadianceCache(uint slot,uint ray)
     float minimum=spacing*sqrt(3.);
     uint index=slot*CacheSide*CacheSide+ray;
     uint2 record=SceneOutput[CacheAtlas+index];
-    float3 direction=ProbeToWorld((float2(ray%CacheSide,ray/CacheSide)+0.5)/CacheSide);
+    uint2 coordInProbe=uint2(ray%CacheSide,ray/CacheSide);
+    float3 direction=ProbeToWorld((coordInProbe+0.5)/CacheSide);
     float3 hit=direction*ProbeDistance(record);
     float3 diagonal=2*minimum*direction;
     float4 sum=float4(CacheColor(record),1);
@@ -102,7 +120,12 @@ void FilterRadianceCache(uint slot,uint ray)
         if((adjacent.y&0x80010000u)==0)continue;
         if(CacheOccluded(slot,diagonal+delta)||CacheOccluded(key-1,diagonal-delta))continue;
         float3 projected=delta+cone*ProbeDistance(adjacent);
-        float angle=acos(clamp(dot(normalize(projected),direction),-1,1));
+        float cosine=clamp(dot(projected,direction)/length(projected),-1,1);
+#if UE_EXTERNAL_BRDF
+        float angle=acosFast(cosine);
+#else
+        float angle=acos(cosine);
+#endif
         sum+=float4(CacheColor(adjacent),1)*saturate(1-angle/0.2);
     }
     float3 filtered=sum.rgb/sum.w;
@@ -111,7 +134,7 @@ void FilterRadianceCache(uint slot,uint ray)
         float3 history=CacheColor(SceneOutput[CacheFiltered+index]);
         filtered=lerp(history,filtered,0.25);
     }
-    uint2 value=EncodeSHRecord(float4(filtered,0));
+    uint2 value=StoreCacheLighting(filtered,slot,coordInProbe,1,true);
     value.y|=record.y&0xffff0000u;
     SceneOutput[CacheFiltered+index]=value;
 }
@@ -122,7 +145,9 @@ void FilterRadianceCache(uint slot,uint ray)
 void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint mode=(IntegrateProbes>>16)&15u;
-    if(mode==0)PrepareRadianceCache(group.x*64+lane);
+    if(mode==14)CaptureSkyFace(group.y,group.x*64+lane,IntegrateProbes>>20);
+    else if(mode==15)FilterSkyFace(group.y,group.x*64+lane,IntegrateProbes>>20);
+    else if(mode==0)PrepareRadianceCache(group.x*64+lane);
     else if(mode==11)MarkAdaptivePlacement(group.x*64+lane);
     else if(mode==12)SpawnAdaptivePlacement(group.x*64+lane);
     else if(mode==13)CompactAdaptivePlacement(lane);

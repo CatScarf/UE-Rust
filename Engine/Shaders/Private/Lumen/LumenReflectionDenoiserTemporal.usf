@@ -40,7 +40,8 @@ void LoadReflectionTile(uint2 group,uint lane,float exposure,float compression)
             if((packed.y>>16)!=0)
             {
                 float3 color=UnpackReflectionRay(packed).rgb*exposure;
-                value=float4(ReflectionChannels(CompressReflection(color,compression)),1);
+                float3 channels=ReflectionChannels(CompressReflection(color,compression));
+                value=float4(f16tof32(f32tof16(channels)),1);
             }
         }
         ReflectionNeighborhood[i]=value;
@@ -50,13 +51,13 @@ void LoadReflectionTile(uint2 group,uint lane,float exposure,float compression)
 // Compute the first two moments over the corner-trimmed five-texel window.
 void ReflectionBounds(int center,out float3 mean,out float3 sigma)
 {
-    float4 total=0;
-    float3 squared=0;
+    float4 total=ReflectionNeighborhood[center];
+    float3 squared=total.rgb*total.rgb;
     [unroll]for(int y=-2;y<=2;y++)
     {
         [unroll]for(int x=-2;x<=2;x++)
         {
-            if(abs(x)+abs(y)==4)continue;
+            if((x==0 && y==0)||abs(x)+abs(y)==4)continue;
             float4 sampleValue=ReflectionNeighborhood[center+12*y+x];
             total+=sampleValue;
             squared+=sampleValue.xyz*sampleValue.xyz;
@@ -66,82 +67,160 @@ void ReflectionBounds(int center,out float3 mean,out float3 sigma)
     sigma=sqrt(max(0,squared/max(total.w,1)-mean*mean));
 }
 
-// Validate a projected sample against the stored surface and previous linear view depth.
-float ReflectionHistoryWeight(uint2 data,FReflectionRay ray,float expected)
+struct FReflectionHistorySample
 {
-    float z=asfloat(data.x);
-    float error=abs(z-expected)/max(expected,1e-5);
-    if(z<=0||error>=0.03)return 0;
-    float3 n=float3(data.y&255,(data.y>>8)&255,(data.y>>16)&255)/127.5-1;
-    float roughness=(data.y>>24)/255.0;
-    if(dot(normalize(n),ray.normal)<0.98||abs(roughness-ray.roughness)>0.05)return 0;
-    return saturate(1-error/0.03);
+    float3 lighting;
+    float secondMoment;
+    float age;
+    bool valid;
+};
+
+// Keep zero as the missing-light marker while retaining the full R8 accumulation range.
+float EncodeReflectionAge(float frames)
+{
+    return 1+round(255*saturate(frames/32.));
 }
 
-// Normalize surviving bilinear history samples and their luminance moments.
-float4 PreviousReflection(FReflectionRay ray,out float moment)
+// Recover fractional history age before applying bilinear weights.
+float DecodeReflectionAge(float encoded)
 {
-    moment=0;
-    if(PreviousForward.w<=0)return 0;
-    float3 offset=Scene[0].xyz-ray.view*(ray.depth/max(1e-5,dot(-ray.view,Scene[3].xyz)))-PreviousEye.xyz;
-    float z=dot(offset,PreviousForward.xyz);
-    if(z<=0)return 0;
-    float2 projected=float2(PreviousRight.w,PreviousUp.w)
-        +float2(dot(offset,PreviousRight.xyz),-dot(offset,PreviousUp.xyz))*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/z);
-    float2 p=projected*PrimaryExtent/ViewExtent-0.5;
-    if(any(p< -1)||any(p>=PrimaryExtent))return 0;
-    int2 base=int2(floor(p));
-    float2 f=frac(p);
-    float4 old=0;
-    float weight=0;
-    [unroll]for(int y=0;y<2;y++)
+    return max(encoded-1,0)*(32./255.);
+}
+
+// Reproject the receiver or a virtual point behind it for narrow glossy lobes.
+bool ReflectionHistoryFootprint(FReflectionRay ray,float depth,out float3 projected)
+{
+    projected=0;
+    float viewCos=max(1e-5,dot(-ray.view,Scene[3].xyz));
+    float3 direction=-ray.view/viewCos;
+    float3 relative=(Scene[0].xyz-PreviousEye.xyz)+direction*depth;
+    float z=dot(relative,PreviousForward.xyz);
+    if(z<=0)return false;
+    float2 xy=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
+    float2 focal=PreviousEye.w*float2(1,Scene[5].y/Scene[5].x);
+    float2 pixel=(float2(PreviousRight.w,PreviousUp.w)+xy*focal/z)*PrimaryExtent/ViewExtent;
+    if(any(pixel<0)||any(pixel>PrimaryExtent))return false;
+    float2 inset=min(0.51,float2(PrimaryExtent)*0.5);
+    projected=float3(clamp(pixel,inset,PrimaryExtent-inset)-0.5,z);
+    return true;
+}
+
+// Match the previous denoiser space before correcting both moments for exposure.
+FReflectionHistorySample GatherReflectionHistory(FReflectionRay ray,float depth,bool virtualHit,
+    float noise,float exposure,float compression)
+{
+    FReflectionHistorySample result=(FReflectionHistorySample)0;
+    float3 projected;
+    if(!ReflectionHistoryFootprint(ray,depth,projected))return result;
+    uint2 origin=uint2(projected.xy);
+    float2 f=frac(projected.xy);
+    float threshold=0.03*projected.z*(0.5+noise)/clamp(dot(ray.normal,ray.view),0.1,1.);
+    float sum=0;
+    float largest=0;
+    uint area=PrimaryExtent.x*PrimaryExtent.y;
+    [unroll]for(uint tap=0;tap<4;tap++)
     {
-        [unroll]for(int x=0;x<2;x++)
+        uint2 delta=uint2(tap&1,tap>>1);
+        uint2 q=origin+delta;
+        float2 pair=lerp(1-f,f,float2(delta));
+        float weight=pair.x*pair.y;
+        if(weight<=0 || any(q>=PrimaryExtent))continue;
+        uint i=q.y*PrimaryExtent.x+q.x;
+        uint2 bits=PreviousProbeAtlas[i*2];
+        if((bits.y>>16)==0)continue;
+        if(!virtualHit)
         {
-            int2 q=base+int2(x,y);
-            if(any(q<0)||any(q>=int2(PrimaryExtent)))continue;
-            uint i=2*(q.y*PrimaryExtent.x+q.x);
-            uint2 surface=PreviousProbeAtlas[i+1];
-            float2 pair=lerp(1-f,f,float2(x,y));
-            float w=pair.x*pair.y*ReflectionHistoryWeight(surface,ray,z);
-            if(w<=0)continue;
-            uint2 sampleBits=PreviousProbeAtlas[i];
-            float4 sampleColor=f16tof32(uint4(sampleBits.x&65535,sampleBits.x>>16,sampleBits.y&65535,sampleBits.y>>16));
-            uint priorIndex=2*PrimaryExtent.x*PrimaryExtent.y+i/2;
-            moment+=asfloat(PreviousProbeAtlas[priorIndex].x)*w;
-            old+=sampleColor*w;
-            weight+=w;
+            float sceneDepth=asfloat(PreviousProbeAtlas[i*2+1].x);
+            if(abs(sceneDepth-projected.z)>=threshold)continue;
         }
+        float4 previous=UnpackReflectionRay(bits);
+        float2 moments=asfloat(PreviousProbeAtlas[area*2+i]);
+        if(moments.y<=0)continue;
+        float correction=exposure/moments.y;
+        float3 compressed=CompressReflection(previous.rgb*moments.y,compression);
+        result.lighting+=compressed*(correction*weight);
+        result.secondMoment+=moments.x*(correction*correction)*weight;
+        result.age+=DecodeReflectionAge(previous.w)*weight;
+        largest=max(largest,weight);
+        sum+=weight;
     }
-    if(weight<=1e-5)return 0;
-    old/=weight;
-    moment/=weight;
-    return old;
+    result.valid=largest>0.01;
+    if(result.valid)
+    {
+        result.lighting/=sum;
+        result.secondMoment/=sum;
+        result.age/=sum;
+    }
+    return result;
 }
 
-// Reduce trust in outlying history and retain the temporal luminance second moment.
-float4 AccumulateReflection(FReflectionRay ray,int center,float exposure,float compression,out float moment)
+// Select history in the current YCoCg neighborhood while preserving both second moments.
+FReflectionHistorySample ResolveReflectionHistory(FReflectionHistorySample hit,
+    FReflectionHistorySample surface,float3 mean,float3 sigma)
+{
+    float3 a=ReflectionChannels(hit.lighting);
+    float3 b=ReflectionChannels(surface.lighting);
+    float3 low=mean-sigma;
+    float3 high=mean+sigma;
+    float blend=length(a-mean)>length(b-mean)+0.01?0.8:0.;
+    if(!surface.valid)blend=0;
+    if(!hit.valid)blend=1;
+    float3 original=lerp(a,b,blend);
+    float3 bounded=lerp(clamp(a,low,high),clamp(b,low,high),blend);
+    float error=length((original-bounded)/max(sigma,0.1));
+    float confidence=0.25+0.75*saturate(1-error);
+    FReflectionHistorySample result;
+    result.lighting=ReflectionColor(bounded);
+    result.secondMoment=lerp(hit.secondMoment,surface.secondMoment,blend);
+    result.age=(blend>0.5?surface.age:hit.age)*confidence;
+    result.valid=hit.valid || surface.valid;
+    return result;
+}
+
+// Blend virtual-hit and receiver reprojections before updating the temporal variance.
+float4 AccumulateReflection(uint2 pixel,FReflectionRay ray,int center,float exposure,
+    float compression,out float moment)
 {
     float3 current=ReflectionColor(ReflectionNeighborhood[center].rgb);
     float y=ReflectionLuma(current);
     moment=y*y;
-    float oldMoment;
-    float4 previous=PreviousReflection(ray,oldMoment);
-    float frames=1;
-    if(previous.w>0)
+    float frames=0;
+    if(PreviousForward.w>0)
     {
-        float3 mean,sigma;
-        ReflectionBounds(center,mean,sigma);
-        float3 prior=ReflectionChannels(CompressReflection(previous.rgb*exposure,compression));
-        float3 bounded=clamp(prior,mean-sigma,mean+sigma);
-        float confidence=saturate(1-length((prior-bounded)/max(sigma,0.1)));
-        float limit=lerp(2,12,saturate(ray.roughness/0.05));
-        frames=min(limit,1+previous.w*confidence);
-        float alpha=rcp(frames);
-        current=lerp(ReflectionColor(bounded),current,alpha);
-        moment=lerp(oldMoment,moment,alpha);
+#if UE_EXTERNAL_BRDF
+        float noise=InterleavedGradientNoise(pixel,uint(PreviousForward.w)&7);
+        float dominance=GetSpecularDominantDirFactor(ray.roughness);
+#else
+        float noise=ScreenNoiseScalar(pixel,uint(PreviousForward.w)&7);
+        float smoothness=saturate(1-ray.roughness);
+        float dominance=smoothness*(sqrt(smoothness)+ray.roughness);
+#endif
+        FReflectionHistorySample surface=GatherReflectionHistory(ray,ray.depth,false,noise,exposure,compression);
+        FReflectionHistorySample hit=(FReflectionHistorySample)0;
+        if(dominance>0.5)
+        {
+            uint index=pixel.y*PrimaryExtent.x+pixel.x;
+            float travel=asfloat(SceneInput[index*2+1].x);
+            hit=GatherReflectionHistory(ray,ray.depth+travel,true,noise,exposure,compression);
+        }
+        if(surface.valid || hit.valid)
+        {
+            float3 mean,sigma;
+            ReflectionBounds(center,mean,sigma);
+            bool halfRate=(ReflectionTraceFlags&256)!=0;
+            bool reconstructed=halfRate && any(pixel!=ReflectionTracePixel(pixel/2,2));
+            if(reconstructed)sigma*=2;
+            FReflectionHistorySample prior=ResolveReflectionHistory(hit,surface,mean,sigma);
+            float limit=halfRate?12:lerp(2,12,saturate(ray.roughness/0.05));
+            frames=min(limit,1+prior.age);
+            float alpha=rcp(frames+(reconstructed?4:0));
+            current=lerp(prior.lighting,current,alpha);
+            moment=lerp(prior.secondMoment,moment,alpha);
+        }
     }
-    return float4(ExpandReflection(current,compression)/exposure,frames);
+    if(!isfinite(moment))moment=0;
+    float3 lighting=ExpandReflection(max(0,current),compression)/exposure;
+    return float4(all(isfinite(lighting))?lighting:0,EncodeReflectionAge(frames));
 }
 
 // Publish unexposed lighting while retaining denoiser-space statistics separately.
@@ -162,7 +241,7 @@ void LumenReflectionDenoiserTemporalCS(uint3 id:SV_DispatchThreadID,uint3 group:
     if(ReflectionNeighborhood[center].w>0)
     {
         FReflectionRay ray=MakeReflectionRay(ReflectionCoord(id.xy));
-        history=AccumulateReflection(ray,center,exposure,compression,moment);
+        history=AccumulateReflection(id.xy,ray,center,exposure,compression,moment);
         surface=uint2(asuint(ray.depth),PackReflectionSurface(ray));
     }
     uint2 packed=EncodeSceneColor(history.rgb);

@@ -5,6 +5,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Per-view constants consumed by atomic metering and the temporal exposure update.
+pub struct FMeteringParameters {
+    pub log_range: [f32; 2],
+    pub luminance: [f32; 2],
+    pub percentiles: [f32; 2],
+    pub weights: [f32; 3],
+    pub black_influence: f32,
+    pub speed: [f32; 2],
+    pub start_distance: f32,
+    pub slopes: [f32; 2],
+    pub delta: f32,
+    pub force_target: bool,
+}
+
 /// Time source for deterministic GPU captures, independent of renderer wall time.
 pub struct FCaptureClock {
     times: Vec<f32>,
@@ -199,9 +213,8 @@ pub fn stride(format: &str) -> Option<usize> {
         "PF_A32B32G32R32F" | "ReflectionHistory" | "LightingPair" => Some(16),
         "PF_FloatRGBA" | "PF_G32R32F" | "ReflectionTrace" => Some(8),
         "PF_FloatRGB" | "PF_FloatR11G11B10" | "PF_R8G8B8A8" | "PF_B8G8R8A8" | "PF_A2B10G10R10"
-        | "PF_G16R16" | "PF_DepthStencil" | "PF_R32_FLOAT" | "PF_ShadowDepth" | "PF_R32_UINT" => {
-            Some(4)
-        }
+        | "PF_G16R16" | "PF_R16G16_UINT" | "PF_DepthStencil" | "PF_R32_FLOAT"
+        | "PF_ShadowDepth" | "PF_R32_UINT" => Some(4),
         "PF_R16F" | "PF_R16_UINT" | "PF_R8G8" => Some(2),
         "PF_G8" | "PF_R8" => Some(1),
         _ => None,
@@ -230,6 +243,10 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
         "PF_A32B32G32R32F" => [f(0), f(4), f(8), f(12)],
         "PF_FloatRGBA" | "ReflectionTrace" | "LightingPair" | "ReflectionHistory" => {
             [h(0), h(2), h(4), h(6)]
+        }
+        "PF_R16G16_UINT" => {
+            let packed = u(0);
+            [(packed & 65535) as f32, (packed >> 16) as f32, 0., 1.]
         }
         "PF_G16R16" => {
             let packed = u(0);
@@ -315,15 +332,19 @@ impl FCapture {
     }
 
     /// Export scene-referred histogram parameters for offline exposure replay.
-    pub fn write_metering(
-        &self,
-        log_range: [f32; 2],
-        percentiles: [f32; 2],
-        luminance: [f32; 2],
-        speed: [f32; 2],
-        delta: f32,
-    ) -> Result<(), String> {
-        let params = json!({"LogRange":log_range,"Percentiles":percentiles,"Luminance":luminance,"AdaptationSpeed":speed,"DeltaWorldTime":delta});
+    pub fn write_metering(&self, view: &FMeteringParameters) -> Result<(), String> {
+        let params = json!({
+            "LogRange":view.log_range,
+            "Percentiles":view.percentiles,
+            "Luminance":view.luminance,
+            "LuminanceWeights":view.weights,
+            "BlackHistogramBucketInfluence":view.black_influence,
+            "AdaptationSpeed":view.speed,
+            "DeltaWorldTime":view.delta,
+            "StartDistance":view.start_distance,
+            "Slopes":view.slopes,
+            "ForceTarget":u32::from(view.force_target)
+        });
         fs::write(self.root.join("Base/Metering.json"), params.to_string())
             .map_err(|e| format!("Save histogram constants: {e}"))
     }
@@ -496,12 +517,30 @@ impl FCapture {
             }
             return Ok(());
         }
+        if resource.format == "ShortRangeAO" {
+            let (records, tail) = data.as_chunks::<8>();
+            if !tail.is_empty() || records.len() != count {
+                return Err(format!(
+                    "Invalid short range readback length {}",
+                    data.len()
+                ));
+            }
+            let mut packed = Vec::with_capacity(count * 4);
+            for record in records {
+                packed.extend_from_slice(&record[..4]);
+            }
+            return self
+                .record(&plane(&resource.name, "PF_R32_UINT", size), &packed)
+                .map_err(|e| format!("Write raw short range AO: {e}"));
+        }
         if resource.format == "GatherHistory" {
-            let (records, tail) = data.as_chunks::<24>();
+            let (records, tail) = data.as_chunks::<32>();
             if !tail.is_empty() || records.len() != count {
                 return Err(format!("Invalid gather readback length {}", data.len()));
             }
             let temporal = resource.name == "GatherTemporal";
+            let mut bent = Vec::with_capacity(count * 4);
+            let mut coordinates = Vec::with_capacity(count * 4);
             let labels = if temporal {
                 ["TemporalDiffuseIndirect", "TemporalRoughSpecularIndirect"]
             } else {
@@ -521,7 +560,16 @@ impl FCapture {
                 motion.push(record[15]);
                 depth.extend_from_slice(&record[16..20]);
                 normal.extend_from_slice(&record[20..24]);
+                bent.extend_from_slice(&record[24..28]);
+                coordinates.extend_from_slice(&record[28..32]);
             }
+            let ao = if temporal {
+                "TemporalScreenSpaceBentNormal"
+            } else {
+                "ScreenSpaceBentNormalHistory"
+            };
+            self.record(&plane(ao, "PF_R32_UINT", size), &bent)
+                .map_err(|e| format!("Write {ao}: {e}"))?;
             for (name, bytes) in labels.into_iter().zip([diffuse, glossy]) {
                 self.record(&plane(name, "PF_FloatRGBA", size), &bytes)
                     .map_err(|e| format!("Write {name}: {e}"))?;
@@ -536,7 +584,12 @@ impl FCapture {
                     ("FastUpdateMode_NumFramesAccumulated", "PF_G8", confidence),
                     ("LightIsMoving", "PF_R8", motion),
                     ("GatherHistoryDepth", "PF_R32_FLOAT", depth),
-                    ("GatherHistoryNormal", "PF_R8G8B8A8", normal),
+                    ("GatherHistoryNormal", "PF_A2B10G10R10", normal),
+                    (
+                        "StochasticLighting.EncodedHistoryScreenCoord",
+                        "PF_R16G16_UINT",
+                        coordinates,
+                    ),
                 ] {
                     self.record(&plane(name, format, size), &bytes)
                         .map_err(|e| format!("Write {name}: {e}"))?;
@@ -579,7 +632,23 @@ impl FCapture {
             }
             "ReflectionHistory" if resource.name == "ReflectionTemporal" => {
                 let offset = count.checked_mul(16).ok_or("History size overflow")?;
-                let tail = data.get(offset..).ok_or("Truncated reflection history")?;
+                let (pixels, tail) = data
+                    .split_at_checked(offset)
+                    .ok_or("Truncated reflection history")?;
+                let frames: Vec<u8> = pixels
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|pixel| {
+                        let age = half(u16::from_le_bytes([pixel[6], pixel[7]]));
+                        (age - 1.).max(0.) as u8
+                    })
+                    .collect();
+                self.record(
+                    &plane("ReflectionNumFramesAccumulated", "PF_G8", size),
+                    &frames,
+                )
+                .map_err(|e| format!("Write reflection temporal confidence: {e}"))?;
                 let moments = tail
                     .get(..count * 8)
                     .ok_or("Truncated reflection moments")?;
@@ -1214,15 +1283,37 @@ impl FCapture {
                 r.name.as_str(),
                 "GBufferA" | "Tonemap" | "ScreenSpaceBentNormal"
             );
+            let bent = r.format == "PF_R32_UINT"
+                && matches!(
+                    r.name.as_str(),
+                    "ScreenSpaceBentNormal"
+                        | "TemporalScreenSpaceBentNormal"
+                        | "ScreenSpaceBentNormalHistory"
+                );
             for item in payload.chunks_exact(step) {
-                let rgba = pixel(&r.format, item).ok_or("Invalid preview pixel")?;
+                let rgba = if bent {
+                    let word = u32::from_le_bytes(
+                        item.try_into()
+                            .map_err(|e| format!("Decode bent normal preview: {e}"))?,
+                    );
+                    [
+                        (word >> 21) as f32 / 2047.,
+                        ((word >> 10) & 2047) as f32 / 2047.,
+                        (word & 1023) as f32 / 1023.,
+                        1.,
+                    ]
+                } else {
+                    pixel(&r.format, item).ok_or("Invalid preview pixel")?
+                };
                 for v in &rgba[..3] {
                     if v.is_finite() {
                         minimum = minimum.min(*v);
                         maximum = maximum.max(*v);
                     }
                     let a = v.max(0.);
-                    let encoded = if depth {
+                    let encoded = if r.format == "PF_R16G16_UINT" {
+                        a / 65535.
+                    } else if depth {
                         a.sqrt()
                     } else if hdr {
                         (a / (1. + a)).sqrt()

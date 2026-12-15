@@ -123,10 +123,16 @@ impl FEyeAdaptationPass {
         rhi.eye.extent = extent;
         rhi.eye.settings = parameters;
         let Some(p) = parameters else { return Ok(()) };
-        if [p.percentiles, p.luminance, p.log_range, p.speed]
+        if [p.percentiles, p.luminance, p.log_range, p.speed, p.slopes]
             .into_iter()
             .flatten()
             .any(|v| !v.is_finite())
+            || p.luminance_weights
+                .iter()
+                .any(|v| !v.is_finite() || *v < 0.)
+            || !(0.0..=1.).contains(&p.black_influence)
+            || !p.start_distance.is_finite()
+            || p.start_distance < 0.
             || p.log_range[1] <= p.log_range[0]
             || p.luminance[1] < p.luminance[0]
             || p.percentiles[1] < p.percentiles[0]
@@ -266,7 +272,14 @@ impl FEyeAdaptationPass {
             .ok_or("Missing adaptation resources")?;
         let [w, h] = self.extent;
         let [previous, next] = &buffers.history;
-        dump.metering(settings, self.last.map_or(0., |last| self.view_time - last));
+        let force_target = settings.force_target || self.last.is_none();
+        dump.metering(
+            FRHIEyeAdaptationParameters {
+                force_target,
+                ..settings
+            },
+            self.last.map_or(0., |last| self.view_time - last),
+        );
         dump.buffer("SceneColor", &buffers.scene, "PF_FloatRGBA", [w, h])
             .map_err(|e| format!("Dump HDR scene: {e}"))?;
         Self::readable(list, &buffers.scene);
@@ -318,6 +331,19 @@ impl FEyeAdaptationPass {
                     UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
                 },
             }]);
+            // Reuse the vertex coordinates and deferred flags after the last geometry pass.
+            let [red, green, blue] = settings.luminance_weights;
+            let controls = [
+                red,
+                green,
+                blue,
+                settings.black_influence,
+                settings.slopes[0],
+                settings.slopes[1],
+            ];
+            list.SetComputeRoot32BitConstants(2, 6, controls.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstant(14, settings.start_distance.to_bits(), 10);
+            list.SetComputeRoot32BitConstant(14, u32::from(force_target), 11);
             list.SetPipelineState(&self.histogram);
             list.SetComputeRootShaderResourceView(8, buffers.half_res.GetGPUVirtualAddress());
             dump.begin(
@@ -361,6 +387,8 @@ impl FEyeAdaptationPass {
             dump.end();
             dump.buffer("EyeAdaptationBuffer", next, "EyeHistory", [2, 1])
                 .map_err(|e| format!("Dump exposure: {e}"))?;
+            list.SetComputeRoot32BitConstant(14, 1, 10);
+            list.SetComputeRoot32BitConstant(14, 0, 11);
             Self::readable(list, next);
             list.SetComputeRootShaderResourceView(6, next.GetGPUVirtualAddress());
             let bloom = self

@@ -442,7 +442,7 @@ pub fn run() -> Result<(), String> {
     check("shader mount", || {
         let mount = std::path::Path::new("Shaders");
         let path = |name| shader_compiler_common::mounted(mount, name);
-        let source = b"half scale(half v){return v;} float scale(float v){return v;} uint3 mask(int3 v,bool enabled=true){return enabled?v:0;} struct FPair {float2 xy;}; FPair makePair(float2 p){FPair a; a.xy=p; return a;}";
+        let source = b"half scale(in half v){return v;} float scale(float v){return v;} uint pack(in float3 v){return asuint(v.x);} uint3 mask(int3 v,bool enabled=true){return enabled?v:0;} struct FPair {float2 xy;}; FPair makePair(float2 p){FPair a; a.xy=p; return a;}";
         let Ok(definitions) = shader_compiler_common::minifier::FShaderDefinitions::parse(source)
         else {
             panic!("Shader overload parse failed")
@@ -453,7 +453,10 @@ pub fn run() -> Result<(), String> {
                 .append(&mut linked, &[("scale", &["half"])])
                 .is_ok()
         );
-        assert_eq!(linked, b"\nhalf scale(half v){return v;}");
+        assert_eq!(linked, b"\nhalf scale(in half v){return v;}");
+        linked.clear();
+        assert!(definitions.append(&mut linked,&[("pack",&["float3"])]).is_ok());
+        assert_eq!(linked,b"\nuint pack(in float3 v){return asuint(v.x);}");
         linked.clear();
         assert!(definitions.append(&mut linked,&[("mask",&["int3","bool"])]).is_ok());
         assert!(linked.starts_with(b"\nuint3 mask("));

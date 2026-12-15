@@ -1,0 +1,41 @@
+cbuffer HistoryRejection:register(b0)
+{
+    float2 HistoryDistanceThreshold;
+};
+
+struct FHistoryClassification
+{
+    float depth;
+    float threshold;
+    uint coordinate;
+    bool visible;
+};
+
+// Classify static reprojection with the same quantized position used for the lighting gather.
+FHistoryClassification ClassifyHistoryReceiver(uint2 pixel,float3 position,float3 normal,uint flags)
+{
+    FHistoryClassification result=(FHistoryClassification)0;
+    float3 relative=position-PreviousEye.xyz;
+    result.depth=dot(relative,PreviousForward.xyz);
+    if(result.depth<=0)return result;
+    float2 focal=PreviousEye.w*float2(1,Scene[5].y/Scene[5].x);
+    float2 xy=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
+    float2 center=float2(PreviousRight.w,PreviousUp.w);
+    float2 samplePixel=(center+xy*(focal/result.depth))*PrimaryExtent/ViewExtent;
+    result.visible=all(samplePixel>=0) && all(samplePixel<=float2(PrimaryExtent));
+    result.coordinate=EncodeHistoryPosition(samplePixel-0.5);
+    float facing=saturate(dot(normal,-normalize(GatherAxis(pixel))));
+    float jitter=ScreenNoiseScalar(pixel,uint(PreviousForward.w));
+    float distanceFraction=HistoryDistanceThreshold[(flags>>1)&1];
+    result.threshold=result.depth*distanceFraction*(0.5+jitter)/lerp(0.1,1.,facing);
+    return result;
+}
+
+// Preserve foliage compatibility and apply normal rejection only for the selected permutation.
+bool AcceptHistorySample(FHistoryClassification receiver,FGatherLighting current,FGatherLighting previous)
+{
+    if(!previous.valid || ((current.shading^previous.shading)&2)!=0)return false;
+    if(abs(previous.depth-receiver.depth)>=receiver.threshold)return false;
+    if(XY2.y>=-1. && dot(previous.normal,current.normal)<XY2.y)return false;
+    return true;
+}

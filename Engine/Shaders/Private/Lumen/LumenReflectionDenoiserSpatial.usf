@@ -18,7 +18,7 @@ float3 FilterReflectionHistory(uint2 p,FReflectionRay ray,float4 current)
     float3 value=CompressReflection(current.rgb*exposure,0.1);
     float luminance=ReflectionLuma(value);
     float deviation=sqrt(max(0,moments.x-luminance*luminance));
-    float disocclusion=1-saturate(current.w/2);
+    float disocclusion=1-saturate(DecodeReflectionAge(current.w)/2);
     if(disocclusion<=0.01 && deviation<=0.5*max(luminance,0.1))return current.rgb;
     float3 total=CompressReflection(value,disocclusion);
     float weight=1;

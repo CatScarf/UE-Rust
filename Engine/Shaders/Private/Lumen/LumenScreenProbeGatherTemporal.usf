@@ -1,7 +1,87 @@
+// Keep the signed bent vector in the same UNORM lanes between passes.
+uint PackShortRangeAO(float3 moment)
+{
+    float3 encoded=moment*0.5+0.5;
+#if UE_EXTERNAL_BRDF
+    return PackRGB111110(encoded);
+#else
+    uint3 lanes=uint3(saturate(encoded)*float3(2047,2047,1023)+0.5);
+    return (lanes.x<<21)|(lanes.y<<10)|lanes.z;
+#endif
+}
+
+// Filter unit direction and visibility independently to avoid dimming opposing directions.
+float4 UnpackShortRangeAO(uint bits)
+{
+#if UE_EXTERNAL_BRDF
+    float3 moment=UnpackRGB111110(bits)*2-1;
+#else
+    float3 value=float3(bits>>21,(bits>>10)&2047,bits&1023);
+    float3 moment=value*(2./float3(2047,2047,1023))-1;
+#endif
+    float magnitude=length(moment);
+    return float4(moment/max(magnitude,0.0001),magnitude);
+}
+
+// Restore the filtered visibility after renormalizing the directional history.
+uint EncodeFilteredAO(float4 history,float3 normal)
+{
+    float norm=dot(history.xyz,history.xyz);
+    float3 direction=norm>1e-12?history.xyz*rsqrt(norm):normal;
+    return PackShortRangeAO(direction*history.w);
+}
+
+// Recover the scalar and directional terms after reprojection.
+FScreenBentNormal ResolveShortRangeAO(float4 history,float3 normal)
+{
+    FScreenBentNormal bent;
+    bent.visibility=saturate(history.w);
+    bent.direction=history.w>1e-5?history.xyz:normal;
+    return bent;
+}
+
+// Keep one texel of overlap on every side of the 8x8 reprojection group.
+groupshared float4 ShortRangeAOTile[100];
+
+// Populate the border by replicating the nearest primary view texel.
+void LoadShortRangeAOTile(uint2 group,uint lane)
+{
+    for(uint tile=lane;tile<100;tile+=64)
+    {
+        int2 at=int2(group*8)+int2(tile%10,tile/10)-1;
+        at=clamp(at,0,int2(PrimaryExtent)-1);
+        uint index=uint(at.y)*PrimaryExtent.x+uint(at.x);
+        ShortRangeAOTile[tile]=UnpackShortRangeAO(FrameInput.Load(index*8));
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Bound each history component by the local first and second moments.
+float4 LimitBentNormalHistory(uint tile,float4 history)
+{
+    float4 sum=ShortRangeAOTile[tile];
+    float4 squares=sum*sum;
+    [unroll]for(int row=-1;row<=1;row++)
+    {
+        [unroll]for(int column=-1;column<=1;column++)
+        {
+            if(row==0 && column==0)continue;
+            float4 tap=ShortRangeAOTile[int(tile)+row*10+column];
+            sum+=tap;
+            squares+=tap*tap;
+        }
+    }
+    float4 mean=sum/9.;
+    float4 extent=XY01.z*sqrt(max(0,squares/9.-mean*mean));
+    return clamp(history,mean-extent,mean+extent);
+}
+
 struct FGatherLighting
 {
     float3 diffuse;
     float3 specular;
+    float4 bent;
+    uint historyPosition;
     float age;
     float fast;
     float lightMotion;
@@ -27,9 +107,9 @@ uint PackGatherHistory(float age,float fast)
 // Decode scene-linear history independently of the display exposure.
 FGatherLighting LoadGatherLighting(uint index)
 {
-    uint2 a=PreviousProbeAtlas[3*index];
-    uint2 b=PreviousProbeAtlas[3*index+1];
-    uint2 c=PreviousProbeAtlas[3*index+2];
+    uint2 a=PreviousProbeAtlas[4*index];
+    uint2 b=PreviousProbeAtlas[4*index+1];
+    uint2 c=PreviousProbeAtlas[4*index+2];
     FGatherLighting result;
     result.diffuse=f16tof32(uint3(a.x&65535,a.x>>16,a.y&65535));
     result.specular=f16tof32(uint3(b.x&65535,b.x>>16,b.y&65535));
@@ -40,9 +120,11 @@ FGatherLighting LoadGatherLighting(uint index)
     result.age=(state&15)==15?frames:(state&15)*(min(15.,frames)/15.);
     result.fast=(state>>4)/15.;
     result.depth=asfloat(c.x);
-    result.normal=(float3(uint3(c.y,c.y>>8,c.y>>16)&255)/127.5)-1;
-    result.normal=normalize(result.normal);
-    result.shading=c.y>>24;
+    result.normal=DecodeHistoryNormal(c.y);
+    result.shading=c.y>>30;
+    uint2 moment=PreviousProbeAtlas[4*index+3];
+    result.bent=UnpackShortRangeAO(moment.x);
+    result.historyPosition=moment.y;
     return result;
 }
 
@@ -54,10 +136,11 @@ void StoreGatherLighting(uint index,FGatherLighting sampleData)
     a.y|=sampleData.valid?0x3c000000u:0;
     b.y|=PackGatherHistory(sampleData.age,sampleData.fast)<<16;
     b.y|=uint(round(saturate(sampleData.lightMotion)*255))<<24;
-    uint3 n=uint3(round(saturate(sampleData.normal*0.5+0.5)*255));
-    SceneOutput[3*index]=a;
-    SceneOutput[3*index+1]=b;
-    SceneOutput[3*index+2]=uint2(asuint(sampleData.depth),n.x|(n.y<<8)|(n.z<<16)|(sampleData.shading<<24));
+    uint receiver=EncodeHistoryReceiver(sampleData.normal,sampleData.shading);
+    SceneOutput[4*index+3]=uint2(EncodeFilteredAO(sampleData.bent,sampleData.normal),sampleData.historyPosition);
+    SceneOutput[4*index]=a;
+    SceneOutput[4*index+1]=b;
+    SceneOutput[4*index+2]=uint2(asuint(sampleData.depth),receiver);
 }
 
 // Unproject the primary pixel center to a ray scaled by forward depth.
@@ -81,7 +164,7 @@ FGatherLighting IntegrateGatherLighting(uint2 coord,out float3 position)
     value.normal=normalize(GBufferA.Load(texel).xyz*2-1);
     if(dot(axis,value.normal)>0)value.normal=-value.normal;
     float4 material=GBufferB.Load(texel);
-    value.shading=uint(round(material.w*255));
+    value.shading=HistoryMaterialFlags(uint(round(material.w*255)));
     uint2 grid=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
     uint4 ids;
     float4 weights,coverage;
@@ -95,57 +178,132 @@ FGatherLighting IntegrateGatherLighting(uint2 coord,out float3 position)
     [unroll]for(uint i=0;i<4;i++)
         changing+=weights[i]*(SceneInput[ids[i]*ProbeHeaderSize+6].x>>4);
     value.lightMotion=round(255*max(0.004,changing/(width*width)))/255;
-    float movement=saturate(value.lightMotion/0.1);
-    value.fast=clamp((movement-0.2)/0.8,0,0.9);
+
     return value;
 }
 
+groupshared float3 GatherDiffuseTile[100];
+groupshared float3 GatherSpecularTile[100];
+
+// Publish current lighting for the optional motion-responsive neighborhood clamp.
+void CacheGatherSample(uint slot,FGatherLighting value)
+{
+    GatherDiffuseTile[slot]=value.diffuse;
+    GatherSpecularTile[slot]=value.specular;
+}
+
+// Share the center tile and integrate the extra one-pixel ring only for fast updates.
+void CacheGatherBorder(uint2 group,uint lane)
+{
+    if(lane<36)
+    {
+        uint2 local;
+        if(lane<10)local=uint2(lane,0);
+        else if(lane<20)local=uint2(lane-10,9);
+        else local=uint2((lane&1)*9,1+(lane-20)/2);
+        int2 at=clamp(int2(group*8+local)-1,0,int2(PrimaryExtent)-1);
+        float3 position;
+        FGatherLighting value=IntegrateGatherLighting(uint2(at),position);
+        CacheGatherSample(local.y*10+local.x,value);
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Bound historical irradiance and rough specular independently in scene-linear space.
+void ClampGatherHistory(uint tile,inout float3 diffuse,inout float3 specular)
+{
+    float3 diffuseLow=GatherDiffuseTile[tile];
+    float3 diffuseHigh=diffuseLow;
+    float3 specularLow=GatherSpecularTile[tile];
+    float3 specularHigh=specularLow;
+    [unroll]for(int y=-1;y<=1;y++)
+    {
+        [unroll]for(int x=-1;x<=1;x++)
+        {
+            if(x==0 && y==0)continue;
+            int sampleIndex=int(tile)+y*10+x;
+            float3 d=GatherDiffuseTile[sampleIndex];
+            float3 s=GatherSpecularTile[sampleIndex];
+            diffuseLow=min(diffuseLow,d);
+            diffuseHigh=max(diffuseHigh,d);
+            specularLow=min(specularLow,s);
+            specularHigh=max(specularHigh,s);
+        }
+    }
+    diffuse=clamp(diffuse,diffuseLow,diffuseHigh);
+    specular=clamp(specular,specularLow,specularHigh);
+}
+
+#include "../StochasticLighting/StochasticLightingTileClassification.usf"
+
 // Map a static receiver into the previous view and reject disoccluded bilinear taps.
-void ReprojectGatherLighting(float3 position,inout FGatherLighting current)
+void ReprojectGatherLighting(uint2 pixel,float3 position,uint tile,inout FGatherLighting current)
 {
     if(PreviousForward.w<=0 || current.depth<=0 || (IntegrateProbes&8192u)==0)return;
-    float3 delta=position-PreviousEye.xyz;
-    float z=dot(delta,PreviousForward.xyz);
-    if(z<=0)return;
-    float2 offset=float2(dot(delta,PreviousRight.xyz),-dot(delta,PreviousUp.xyz));
-    float2 p=(float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/z))*PrimaryExtent/ViewExtent-0.5;
-    if(any(p< -0.5)||any(p>float2(PrimaryExtent)-0.5))return;
-    float2 f=frac(p);
+    FHistoryClassification receiver=ClassifyHistoryReceiver(pixel,position,current.normal,current.shading);
+    current.historyPosition=receiver.coordinate;
+    if(!receiver.visible)return;
+    FHistoryFootprint footprint=HistoryFootprint(receiver.coordinate);
     float3 indirect=0,glossy=0;
+    float4 bent=0;
     float age=0,fast=0,total=0;
     [unroll]for(uint i=0;i<4;i++)
     {
-        int2 stepXY=int2(i&1,i>>1);
-        int2 at=int2(floor(p))+stepXY;
-        float2 pair=lerp(1-f,f,float2(stepXY));
-        float w=pair.x*pair.y;
-        if(w<=0 || any(at<0) || any(at>=int2(PrimaryExtent)))continue;
+        uint2 at=footprint.origin+uint2(i&1,i>>1);
+        float w=footprint.weights[i];
+        if(w<=0 || any(at>=PrimaryExtent))continue;
         FGatherLighting previous=LoadGatherLighting(at.y*PrimaryExtent.x+at.x);
-        if(!previous.valid || previous.shading!=current.shading)continue;
-        if(abs(previous.depth-z)>z*0.01 || dot(previous.normal,current.normal)<0.70710678)continue;
+        if(!AcceptHistorySample(receiver,current,previous))continue;
         indirect+=previous.diffuse*w;
         glossy+=previous.specular*w;
-        age+=previous.age*w;
+        bent+=previous.bent*w;
+        age+=(previous.age+1)*w;
         fast+=previous.fast*w;
         total+=w;
     }
     if(total<=0)return;
-    float response=max(current.fast,min(fast/total,0.9));
-    current.age=min(age/total+1,MaxGatherFrames()*(1-response));
+    total=max(total,0.00001);
+    float movement=saturate(current.lightMotion*XY01.x);
+    current.fast=clamp((movement-0.2)/0.8,0,XY01.y);
+    float response=max(current.fast,min(fast/total,XY01.y));
+    current.age=min(age/total,MaxGatherFrames()*(1-response));
     float alpha=rcp(1+current.age*((!current.valid && current.age>=1)?4:1));
-    current.diffuse=lerp(indirect/total,current.diffuse,alpha);
-    current.specular=lerp(glossy/total,current.specular,alpha);
+    indirect/=total;
+    glossy/=total;
+    if(response>0 && XY2.x!=0)ClampGatherHistory(tile,indirect,glossy);
+    current.diffuse=lerp(indirect,current.diffuse,alpha);
+    current.specular=lerp(glossy,current.specular,alpha);
+    if(XY01.w!=0)
+    {
+        float4 history=bent/total;
+        if(XY01.z>0)history=LimitBentNormalHistory(tile,history);
+        current.bent=lerp(history,current.bent,alpha);
+    }
     current.valid=true;
 }
 
 // Reproject lighting before the spatial history repair and deferred material response.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(8,8,1)]
-void ScreenProbeTemporalReprojectionCS(uint3 id:SV_DispatchThreadID)
+void ScreenProbeTemporalReprojectionCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
-    if(any(id.xy>=PrimaryExtent))return;
+    LoadShortRangeAOTile(group.xy,lane);
     float3 position;
-    FGatherLighting current=IntegrateGatherLighting(id.xy,position);
-    ReprojectGatherLighting(position,current);
+    uint tile=(lane/8+1)*10+(lane%8+1);
+    FGatherLighting current;
+    if(XY2.x!=0)
+    {
+        current=IntegrateGatherLighting(min(id.xy,PrimaryExtent-1),position);
+        CacheGatherSample(tile,current);
+        CacheGatherBorder(group.xy,lane);
+        if(any(id.xy>=PrimaryExtent))return;
+    }
+    else
+    {
+        if(any(id.xy>=PrimaryExtent))return;
+        current=IntegrateGatherLighting(id.xy,position);
+    }
+    current.bent=ShortRangeAOTile[tile];
+    ReprojectGatherLighting(id.xy,position,tile,current);
     StoreGatherLighting(id.y*PrimaryExtent.x+id.x,current);
 }

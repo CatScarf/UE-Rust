@@ -362,6 +362,9 @@ impl FReflectionPass {
                 "Scene/Lumen/ReflectionDenoiserTemporal",
                 &[
                     "ReflectionResolve",
+                    "ReflectionResolveDepth",
+                    "PreviousReflectionTemporal",
+                    "PreviousReflectionMoments",
                     "PreviousEyeAdaptationBuffer",
                     "GBufferA",
                     "GBufferB",
@@ -396,6 +399,7 @@ impl FReflectionPass {
                 "Scene/Lumen/ReflectionDenoiserSpatial",
                 &[
                     "ReflectionTemporal",
+                    "ReflectionNumFramesAccumulated",
                     "ReflectionMoments",
                     "GBufferA",
                     "GBufferB",

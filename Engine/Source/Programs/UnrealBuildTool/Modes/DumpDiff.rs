@@ -8,6 +8,8 @@ use std::{
 
 #[path = "DumpRadianceCache.rs"]
 mod cache;
+#[path = "DumpRadianceCacheRays.rs"]
+mod cache_rays;
 #[path = "DumpHistogram.rs"]
 mod histogram;
 #[path = "DumpHZB.rs"]
@@ -117,6 +119,7 @@ fn semantic(name: &str) -> &str {
         "Lumen.ScreenProbeGather.ScreenProbeFilteredRadiance" => "ScreenProbeFilteredRadiance",
         "SceneDepthZ" => "SceneDepth",
         "Lumen.ScreenProbeGather.ShortRangeAO" => "ScreenSpaceBentNormal",
+        "Lumen.ScreenProbeGather.TemporalShortRangeAO" => "TemporalScreenSpaceBentNormal",
         "Lumen.ScreenProbeGather.TemporalDiffuseIndirect" => "TemporalDiffuseIndirect",
         "Lumen.ScreenProbeGather.TemporalRoughSpecularIndirect" => "TemporalRoughSpecularIndirect",
         "Lumen.ScreenProbeGather.HistoryFastUpdateMode_NumFramesAccumulated" => {
@@ -133,6 +136,7 @@ fn semantic(name: &str) -> &str {
         "Lumen.ScreenProbeGather.RoughSpecularIndirect" => "RoughSpecularIndirect",
         "Lumen.Reflections.ReflectionDownsampledDepth" => "ReflectionTraceDepth",
         "Lumen.Reflections.ReflectionRayBuffer" => "ReflectionScreenRayData",
+        "Lumen.Reflections.NumFramesAccumulated" => "ReflectionNumFramesAccumulated",
         "Lumen.Reflections.SpecularAndSecondMoment" => "ReflectionTemporal",
         "Lumen.Reflections.SpecularIndirect" => "ReflectionSpatial",
         "Lumen.Reflections.TraceRadiance" => "ReflectionWorld",
@@ -210,7 +214,9 @@ impl Frame {
                 "Lumen.ScreenProbeGather.DiffuseIndirect"
                     | "Lumen.ScreenProbeGather.RoughSpecularIndirect"
             );
-            let repaired = gather && name.strip_suffix("History") == Some(semantic(label));
+            let bent = label == "Lumen.ScreenProbeGather.ShortRangeAO";
+            let repaired =
+                (gather || bent) && name.strip_suffix("History") == Some(semantic(label));
             let blur = matches!(label, "BloomX" | "BloomY")
                 && name.starts_with(label)
                 && post_divisor(name).is_some();
@@ -238,7 +244,7 @@ impl Frame {
             } else {
                 uid.to_owned()
             };
-            if !screen && !spatial && !gather && best.is_none() {
+            if !screen && !spatial && !gather && !bent && best.is_none() {
                 let initial = format!("{single}.v{}.bin", "0".repeat(uid.len()));
                 if self.folder.join("Resources").join(&initial).is_file() {
                     best = Some((d, initial, "External".into()));
@@ -257,6 +263,12 @@ impl Frame {
                     continue;
                 };
                 let event = p["EventName"].as_str()?;
+                if bent
+                    && ((repaired && event != "HistoryFix")
+                        || (!repaired && !event.starts_with("ShortRangeAO_ScreenSpace")))
+                {
+                    continue;
+                }
                 if screen && !event.starts_with("TraceScreen(") {
                     continue;
                 }
@@ -545,7 +557,10 @@ impl Frame {
             return Ok(None);
         };
         if extent != [depth.width, depth.height] {
-            if !matches!(name, "ReflectionSpatial" | "ReflectionResolveDepth") {
+            if !matches!(
+                name,
+                "ReflectionSpatial" | "ReflectionResolveDepth" | "ReflectionNumFramesAccumulated"
+            ) {
                 return Err(format!("Mismatched trace depth for {extent:?}"));
             }
             let Some(temporal) = self
@@ -712,7 +727,13 @@ impl Frame {
                 .collect();
             format = "PF_R8".into();
         }
-        if name == "ScreenSpaceBentNormal" && format == "PF_R32_UINT" {
+        if matches!(
+            name,
+            "ScreenSpaceBentNormal"
+                | "ScreenSpaceBentNormalHistory"
+                | "TemporalScreenSpaceBentNormal"
+        ) && format == "PF_R32_UINT"
+        {
             let mut rgb = Vec::with_capacity(bytes.len() * 4);
             for word in bytes.as_chunks::<4>().0 {
                 let bits = u32::from_le_bytes(*word);
@@ -804,6 +825,7 @@ impl Frame {
                 | "ReflectionScreenMask"
                 | "ReflectionSpatial"
                 | "ReflectionWorld"
+                | "ReflectionNumFramesAccumulated"
                 | "ReflectionResolveDepth"
         ) && desc["Name"]
             .as_str()
@@ -1160,6 +1182,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         .map(|_| regions::Attribution::open(&right))
         .transpose()
         .map_err(|e| format!("Load visibility: {e}"))?;
+    let mut cache_rays = output.map(|_| cache_rays::CacheRays::default());
     let mut compared = 0;
     let names = if let Some(one) = args.get(2) {
         vec![one.as_str()]
@@ -1253,7 +1276,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         if matches!(
             name,
             "RadianceCache" | "RadianceCacheSource" | "DepthProbeAtlasTexture"
-        ) && !cache::align(&left, &right, &mut a, &mut b, name)
+        ) && !cache::align(&left, &right, &mut a, &mut b, name, cache_rays.as_mut())
             .map_err(|e| format!("Match {name} by probe center: {e}"))?
         {
             continue;
@@ -1291,6 +1314,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
                 .map_err(|e| format!("Compare histogram distributions: {e}"))?;
         }
         compared += 1;
+    }
+    if let (Some(dir), Some(rays)) = (output, cache_rays) {
+        rays.save(dir)
+            .map_err(|e| format!("Report radiance cache visibility: {e}"))?;
     }
     if compared == 0 {
         return Err("No comparable GPU resource versions".into());

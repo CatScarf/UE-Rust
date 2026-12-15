@@ -4,10 +4,11 @@ pub(super) struct FScreenProbeGatherTemporalState {
     temporal: ID3D12PipelineState,
     repair: ID3D12PipelineState,
     extent: [u32; 2],
+    short_range: Option<ID3D12Resource>,
     history: Option<[ID3D12Resource; 2]>,
     read: usize,
     valid: bool,
-    last_filter: u32,
+    last_filter: rhi::FRHIProbeFilter,
 }
 
 impl FScreenProbeGatherTemporalState {
@@ -26,9 +27,10 @@ impl FScreenProbeGatherTemporalState {
             repair,
             extent: [0; 2],
             history: None,
+            short_range: None,
             read: 0,
             valid: false,
-            last_filter: 0,
+            last_filter: Default::default(),
         })
     }
 
@@ -37,7 +39,7 @@ impl FScreenProbeGatherTemporalState {
         &mut self,
         device: &ID3D12Device,
         extent: [u32; 2],
-        filter: u32,
+        filter: rhi::FRHIProbeFilter,
     ) -> Result<(), String> {
         if self.last_filter != filter {
             self.last_filter = filter;
@@ -48,10 +50,10 @@ impl FScreenProbeGatherTemporalState {
         }
         let bytes = extent
             .into_iter()
-            .try_fold(24usize, |n, d| n.checked_mul(d as usize))
+            .try_fold(32usize, |n, d| n.checked_mul(d as usize))
             .filter(|n| *n != 0)
             .ok_or_else(|| format!("Invalid gather size {extent:?}"))?;
-        let allocate = || {
+        let allocate = |bytes| {
             FD3D12DynamicRHI::commit_buffer(
                 device,
                 bytes,
@@ -60,13 +62,70 @@ impl FScreenProbeGatherTemporalState {
                 D3D12_RESOURCE_STATE_COMMON,
             )
         };
+        let short_range = allocate(bytes / 4).map_err(|e| format!("Allocate bent normals: {e}"))?;
         self.history = Some([
-            allocate().map_err(|e| format!("Create gather input: {e}"))?,
-            allocate().map_err(|e| format!("Create gather output: {e}"))?,
+            allocate(bytes).map_err(|e| format!("Create gather input: {e}"))?,
+            allocate(bytes).map_err(|e| format!("Create gather output: {e}"))?,
         ]);
+        self.short_range = Some(short_range);
         self.extent = extent;
         self.read = 0;
         self.valid = false;
+        Ok(())
+    }
+
+    /// Install the active pass parameters in the six root words shared with geometry.
+    fn bind_filter(list: &ID3D12GraphicsCommandList, constants: &[u32; 6]) {
+        #[allow(unsafe_code)]
+        // SAFETY: The deferred root uses the same six-word position range for compute dispatches.
+        unsafe {
+            list.SetComputeRoot32BitConstants(2, 6, constants.as_ptr().cast(), 0)
+        }
+    }
+
+    /// Schedule the horizon search before gathering any previous lighting.
+    fn trace_short_range(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let target = self
+            .short_range
+            .as_ref()
+            .ok_or("Missing short range AO allocation")?;
+        FD3D12DynamicRHI::transition(
+            list,
+            target,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        Self::bind_filter(list, &self.last_filter.horizon_constants);
+        dump.begin(
+            "Scene/Lumen/ScreenSpaceBentNormal",
+            &["SceneDepth", "GBufferA", "BlueNoiseVec2"],
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The deferred pipeline owns the current root signature and the view spans the complete allocation.
+        unsafe {
+            list.SetComputeRoot32BitConstant(14, 1, 11);
+            list.SetComputeRootUnorderedAccessView(5, target.GetGPUVirtualAddress());
+            list.Dispatch(self.extent[0].div_ceil(8), self.extent[1].div_ceil(8), 1);
+            list.SetComputeRoot32BitConstant(14, 0, 11);
+        }
+        dump.end();
+        dump.buffer("ScreenSpaceBentNormal", target, "ShortRangeAO", self.extent)
+            .map_err(|e| format!("Capture horizon search result: {e}"))?;
+        FD3D12DynamicRHI::transition(
+            list,
+            target,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: Temporal reprojection reads the raw moment through the byte-address frame input.
+        unsafe {
+            list.SetComputeRootShaderResourceView(1, target.GetGPUVirtualAddress())
+        }
         Ok(())
     }
 
@@ -78,6 +137,8 @@ impl FScreenProbeGatherTemporalState {
         has_projection: bool,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
+        self.trace_short_range(list, dump)
+            .map_err(|e| format!("Trace short range AO: {e}"))?;
         let pair = self
             .history
             .as_ref()
@@ -89,17 +150,26 @@ impl FScreenProbeGatherTemporalState {
         let common = D3D12_RESOURCE_STATE_COMMON;
         FD3D12DynamicRHI::transition(list, previous, common, srv);
         FD3D12DynamicRHI::transition(list, next, common, uav);
+        Self::bind_filter(list, &self.last_filter.reprojection_constants);
         let reuse = has_projection && self.valid;
         dimensions[7] |= u32::from(reuse) << 13;
         #[allow(unsafe_code)]
-        // SAFETY: Each read and write targets a distinct allocation with three uint2 records per pixel.
+        // SAFETY: Each read and write targets a distinct allocation with four uint2 records per pixel.
         unsafe {
             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstants(
+                3,
+                2,
+                self.last_filter.history_distance.as_ptr().cast(),
+                0,
+            );
             list.SetPipelineState(&self.temporal);
             list.SetComputeRootShaderResourceView(11, previous.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
             let mut inputs = vec![
                 "ScreenProbeIrradiance",
+                "ScreenSpaceBentNormal",
+                "BlueNoiseScalar",
                 "SceneDepth",
                 "GBufferA",
                 "GBufferB",
@@ -108,7 +178,11 @@ impl FScreenProbeGatherTemporalState {
                 "PreviousEyeAdaptationBuffer",
             ];
             if reuse {
-                inputs.push("PreviousGatherHistory");
+                inputs.extend([
+                    "PreviousGatherHistory",
+                    "PreviousGatherHistoryDepth",
+                    "PreviousGatherHistoryNormal",
+                ]);
             }
             dump.begin(
                 "Scene/Lumen/ScreenProbeGather/ScreenProbeTemporalReprojection",
@@ -117,6 +191,11 @@ impl FScreenProbeGatherTemporalState {
             list.Dispatch(self.extent[0].div_ceil(8), self.extent[1].div_ceil(8), 1);
             dump.end();
         }
+        let short_range = self
+            .short_range
+            .as_ref()
+            .ok_or("Missing short range result")?;
+        FD3D12DynamicRHI::transition(list, short_range, srv, common);
         let repair = dimensions[7] & (1 << 12) != 0;
         let name = if repair {
             "GatherTemporal"
@@ -139,6 +218,7 @@ impl FScreenProbeGatherTemporalState {
         unsafe {
             list.SetComputeRootShaderResourceView(11, pair[self.read].GetGPUVirtualAddress());
         }
+        Self::bind_filter(list, &self.last_filter.horizon_constants);
         self.valid = true;
         Ok(())
     }
@@ -157,6 +237,7 @@ impl FScreenProbeGatherTemporalState {
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         );
+        Self::bind_filter(list, &self.last_filter.repair_constants);
         #[allow(unsafe_code)]
         // SAFETY: The input has completed reprojection and both buffers match the primary extent.
         unsafe {
@@ -168,6 +249,7 @@ impl FScreenProbeGatherTemporalState {
                 &[
                     "TemporalDiffuseIndirect",
                     "TemporalRoughSpecularIndirect",
+                    "TemporalScreenSpaceBentNormal",
                     "FastUpdateMode_NumFramesAccumulated",
                 ],
             );

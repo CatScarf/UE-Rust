@@ -165,6 +165,7 @@ uint2 EncodeSceneColor(float3 color)
     return uint2(encoded.x|(encoded.y<<16),encoded.z);
 }
 
+#include "StochasticLighting/StochasticLightingCommon.ush"
 #include "Lumen/LumenScreenProbeGatherTemporal.usf"
 #include "Lumen/LumenScreenProbeHistoryFix.usf"
 
@@ -183,8 +184,7 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
         float3 f0=MaterialF0(s.base,s.metallic,s.specular);
         lighting=lighting*(1-irradiance.a)+diffuse*irradiance.rgb;
         specular=reflection*EnvBRDF(f0,s.roughness,dot(s.normal,v))*s.occlusion;
-        float forwardDepth=dot(s.position-Scene[0].xyz,Scene[3].xyz);
-        FScreenBentNormal bent=ScreenSpaceBentNormal(pixel,s.normal,v,forwardDepth);
+        FScreenBentNormal bent=ResolveShortRangeAO(gather.bent,s.normal);
         ApplyShortRangeOcclusion(bent,s.normal,v,s.roughness,diffuse,lighting,specular);
     }
     return lighting*s.occlusion;
@@ -322,6 +322,11 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
     {
         int3 at=int3(coord,0);
         float z=SceneViewDepth(at);
+        if(z<=0 && DeferredPassMode==1)
+        {
+            SceneOutput[index]=uint2(PackShortRangeAO(0),0);
+            return;
+        }
         float4 encoded=0;
         if(z>0)
         {
@@ -334,7 +339,8 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
             if(DeferredPassMode==1)
             {
                 FScreenBentNormal bent=ScreenSpaceBentNormal(pixel,n,view,z);
-                encoded=float4(bent.direction*bent.visibility*0.5+0.5,bent.visibility);
+                SceneOutput[index]=uint2(PackShortRangeAO(bent.direction*bent.visibility),0);
+                return;
             }
             else if(DeferredPassMode==5)
             {

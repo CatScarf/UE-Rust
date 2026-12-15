@@ -4,7 +4,7 @@ use render_core::vertex::FVertexFactory;
 mod command_list;
 #[path = "RHIResources.rs"]
 mod resources;
-pub use command_list::{FRHISceneLayout, FRHIScenePart};
+pub use command_list::{FRHIRayTracingGeometry, FRHISceneLayout, FRHIScenePart};
 pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
 
 /// Screen selection geometry in camera-relative coordinates.
@@ -318,6 +318,8 @@ pub struct FGPUTimings {
     pub cached_shadow_faces: usize,
     pub probe_history: bool,
     pub reflection_history: bool,
+    pub hardware_ray_tracing: bool,
+    pub acceleration_structure_built: bool,
     pub probe_resolution: ERHIProbeResolution,
     pub visible_probes: usize,
     pub adaptive_probes: usize,

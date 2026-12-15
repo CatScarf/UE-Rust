@@ -53,6 +53,8 @@ pub fn measure(map: &Path, size: (u32, u32)) -> Result<Duration, String> {
         .map_err(|e| format!("Load reflection shaders: {e}"))?;
     let backend = d3d12_rhi::FD3D12DynamicRHI::offscreen(size, &shaders)
         .map_err(|e| format!("Create map device: {e}"))?;
+    eprintln!("Map adapter {:?}", backend.adapter);
+    let inline_capable = backend.adapter.ray_tracing_tier >= 11;
     let mut renderer = FSceneRenderer::new(Box::new(backend));
     renderer.backend.set_gpu_timing(true);
     renderer
@@ -63,6 +65,10 @@ pub fn measure(map: &Path, size: (u32, u32)) -> Result<Duration, String> {
     let transform =
         slate_core::FSlateLayoutTransform::new(96).map_err(|e| format!("Map layout: {e}"))?;
     let mut slate = slate_rhi_renderer::FSlateRHIRenderer::default();
+    eprintln!(
+        "Project hardware tracing requested={}",
+        view.post_process.lumen_hardware_ray_tracing
+    );
     let quality = view.post_process.lumen_reflection_quality;
     let mut reference = Duration::ZERO;
     let origin = view.origin;
@@ -97,6 +103,13 @@ pub fn measure(map: &Path, size: (u32, u32)) -> Result<Duration, String> {
                 .gpu_timings()
                 .ok_or("Missing reflection timing")?;
             if !stats.deferred
+                || (frame > 0 && gpu.acceleration_structure_built)
+                || (frame == 0
+                    && index == 0
+                    && gpu.hardware_ray_tracing
+                    && !gpu.acceleration_structure_built)
+                || (gpu.hardware_ray_tracing
+                    && (!inline_capable || !view.post_process.lumen_hardware_ray_tracing))
                 || gpu.reflections.is_zero()
                 || gpu.reflection_history != (frame > 0 && gpu.probe_history)
                 || !gpu.readback.is_zero()

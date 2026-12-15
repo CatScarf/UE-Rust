@@ -182,6 +182,7 @@ impl FReflectionPass {
         &self,
         list: &ID3D12GraphicsCommandList,
         output: u64,
+        inline: Option<&ID3D12PipelineState>,
     ) -> Result<(), String> {
         let (radiance, _) = self
             .linear
@@ -239,7 +240,7 @@ impl FReflectionPass {
                     },
                     ..Default::default()
                 }]);
-                list.SetPipelineState(&self.world);
+                list.SetPipelineState(inline.unwrap_or(&self.world));
                 list.Dispatch(x, y, 4);
             }
             FD3D12DynamicRHI::transition(

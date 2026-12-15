@@ -200,6 +200,8 @@ impl FD3D12QueryHeap {
             base_pass: elapsed(2),
             probe_history: false,
             reflection_history: false,
+            hardware_ray_tracing: false,
+            acceleration_structure_built: false,
             probe_resolution: Default::default(),
             gather: elapsed(3),
             filter: elapsed(4),

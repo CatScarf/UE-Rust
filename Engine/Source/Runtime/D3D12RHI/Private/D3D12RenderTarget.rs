@@ -118,7 +118,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            14,
+            16,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -218,6 +218,12 @@ impl FSceneTextures {
             device.CreateShaderResourceView(&self.depth, Some(&depth_view), slot);
             slot.ptr += self.srv_stride as usize;
             shadow_depth::FShadowDepthAtlas::install(None, device, slot);
+            // Keep optional entries initialized on resource binding tier one.
+            let (mut ray_slot, stride) = self.ray_views();
+            for _ in 0..2 {
+                device.CreateShaderResourceView(None, Some(&depth_view), ray_slot);
+                ray_slot.ptr += stride;
+            }
         }
         for (index, resource) in self.images.iter().enumerate() {
             let format = Self::FORMATS[index];
@@ -447,6 +453,15 @@ impl FSceneTextures {
         {
             FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
         }
+    }
+
+    /// Reserve the two trailing descriptors for the TLAS and original material addresses.
+    pub(super) fn ray_views(&self) -> (D3D12_CPU_DESCRIPTOR_HANDLE, usize) {
+        #[allow(unsafe_code)]
+        // SAFETY: This heap allocates sixteen SRVs and the last two are private to DXR.
+        let mut slot = unsafe { self.srv.GetCPUDescriptorHandleForHeapStart() };
+        slot.ptr += 14 * self.srv_stride as usize;
+        (slot, self.srv_stride as usize)
     }
 
     /// Rebind retained shader views after switching compute signatures.

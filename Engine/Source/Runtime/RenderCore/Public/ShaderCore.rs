@@ -9,6 +9,8 @@ pub struct FShaderMap {
     pub compute: Vec<u8>,
     pub deferred: Vec<u8>,
     pub deferred_probes: Vec<u8>,
+    pub inline_probes: Vec<u8>,
+    pub inline_reflections: Vec<u8>,
     pub hzb: Vec<u8>,
     pub histogram: Vec<u8>,
     pub eye_adaptation: Vec<u8>,
@@ -64,6 +66,10 @@ impl FShaderMap {
             reflections: load(FGlobalShader::reflections())
                 .map_err(|e| format!("Reflection tracing shader: {e}"))?,
             hzb: load(FGlobalShader::hzb()).map_err(|e| format!("Hierarchy shader: {e}"))?,
+            inline_probes: load(FGlobalShader::deferred_probes().inline_rays())
+                .map_err(|e| format!("Inline probe shader: {e}"))?,
+            inline_reflections: load(FGlobalShader::reflection_world().inline_rays())
+                .map_err(|e| format!("Inline reflection shader: {e}"))?,
             deferred_probes: load(FGlobalShader::deferred_probes())
                 .map_err(|e| format!("Deferred probe shader: {e}"))?,
             deferred: load(FGlobalShader::deferred())

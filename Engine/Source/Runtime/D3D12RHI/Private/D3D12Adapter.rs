@@ -3,6 +3,7 @@ use super::*;
 #[derive(Debug)]
 pub struct FD3D12AdapterDesc {
     pub name: String,
+    pub ray_tracing_tier: i32,
     pub vendor: u32,
     pub device_id: u32,
     pub dedicated_bytes: usize,
@@ -10,6 +11,27 @@ pub struct FD3D12AdapterDesc {
 }
 
 impl FD3D12AdapterDesc {
+    /// Query the inline ray tracing tier without requiring DXR on older drivers.
+    pub(super) fn ray_tracing_tier(device: &ID3D12Device) -> i32 {
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+        #[allow(unsafe_code)]
+        // SAFETY: The output type and length match OPTIONS5.
+        let tier = unsafe {
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS5,
+                std::ptr::from_mut(&mut options).cast(),
+                std::mem::size_of_val(&options) as u32,
+            )
+        };
+        match tier {
+            Ok(()) => options.RaytracingTier.0,
+            Err(e) => {
+                tracing::debug!(reason=%e,"Ray tracing tier unavailable");
+                D3D12_RAYTRACING_TIER_NOT_SUPPORTED.0
+            }
+        }
+    }
+
     /// Walk DXGI's hardware preference order, falling back to ordinary enumeration on older systems.
     pub(super) fn select(factory: &IDXGIFactory4) -> Result<(Self, ID3D12Device), String> {
         let preferred = factory.cast::<IDXGIFactory6>().ok();
@@ -42,7 +64,8 @@ impl FD3D12AdapterDesc {
                 .iter()
                 .position(|&c| c == 0)
                 .unwrap_or(desc.Description.len());
-            let info = Self {
+            let mut info = Self {
+                ray_tracing_tier: D3D12_RAYTRACING_TIER_NOT_SUPPORTED.0,
                 name: String::from_utf16_lossy(&desc.Description[..end]),
                 vendor: desc.VendorId,
                 device_id: desc.DeviceId,
@@ -51,6 +74,7 @@ impl FD3D12AdapterDesc {
             };
             match Self::open(&adapter) {
                 Ok(device) => {
+                    info.ray_tracing_tier = Self::ray_tracing_tier(&device);
                     tracing::info!(gpu=%info.name, vendor=info.vendor, device=info.device_id, index,
                         dedicated_mib=info.dedicated_bytes>>20, high_performance=preferred.is_some(), "Selected D3D12 adapter");
                     return Ok((info, device));

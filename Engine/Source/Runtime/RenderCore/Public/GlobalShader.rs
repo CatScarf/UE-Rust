@@ -8,6 +8,15 @@ pub struct FGlobalShader {
 }
 
 impl FGlobalShader {
+    /// Compile a separate SM 6.5 permutation for Tier 1.1 inline queries.
+    pub fn inline_rays(self) -> Self {
+        Self {
+            profile: "cs_6_5",
+            defines: &["-DUE_INLINE_RAY_TRACING=1"],
+            ..self
+        }
+    }
+
     /// Dispatch deferred lighting from the hardware material attachments.
     pub fn deferred() -> Self {
         Self {

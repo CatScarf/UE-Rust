@@ -39,6 +39,8 @@ mod mesh_preview;
 mod preview;
 #[path = "D3D12Query.rs"]
 mod query;
+#[path = "D3D12RayTracing.rs"]
+mod ray_tracing;
 #[path = "D3D12LumenReflections.rs"]
 mod reflections;
 #[path = "D3D12LumenScreenProbeGather.rs"]
@@ -95,6 +97,7 @@ pub struct FD3D12DynamicRHI {
     pipeline: ID3D12PipelineState,
     primary_pipeline: ID3D12PipelineState,
     deferred_root: ID3D12RootSignature,
+    ray_tracing: Option<ray_tracing::FRayTracingPipeline>,
     deferred_pipeline: ID3D12PipelineState,
     deferred_probe_pipeline: ID3D12PipelineState,
     depth_hierarchy: hzb::FHierarchicalZBuffer,
@@ -209,6 +212,13 @@ impl FD3D12DynamicRHI {
         // SAFETY: The deferred DXIL container embeds the scene signature extended by the scene texture table.
         let deferred_root = unsafe { device.CreateRootSignature(0, &shaders.deferred) }
             .map_err(|e| format!("Deferred root: {e}"))?;
+        let ray_tracing = ray_tracing::FRayTracingPipeline::new(
+            &device,
+            &deferred_root,
+            shaders,
+            adapter.ray_tracing_tier,
+        )
+        .map_err(|e| format!("Create DXR pipelines: {e}"))?;
         let eye = eye_adaptation::FEyeAdaptationPass::new(&device, &deferred_root, shaders)
             .map_err(|e| format!("Exposure pipelines: {e}"))?;
         let reflections = reflections::FReflectionPass::new(
@@ -300,6 +310,7 @@ impl FD3D12DynamicRHI {
             pipeline,
             primary_pipeline,
             deferred_root,
+            ray_tracing,
             deferred_pipeline,
             deferred_probe_pipeline,
             depth_hierarchy,
@@ -408,6 +419,33 @@ impl FD3D12DynamicRHI {
             D3D12_HEAP_TYPE_DEFAULT => D3D12_RESOURCE_STATE_COMMON,
             _ => return Err(format!("Unsupported D3D12 heap type {kind:?}")),
         };
+        self.create_buffer_in_state(bytes, kind, flags, state)
+            .map_err(|e| format!("Allocate buffer in {state:?}: {e}"))
+    }
+
+    /// Select permanent device-local states required by acceleration structures and scratch buffers.
+    fn default_buffer_in_state(
+        &self,
+        bytes: usize,
+        state: D3D12_RESOURCE_STATES,
+    ) -> Result<ID3D12Resource, String> {
+        self.create_buffer_in_state(
+            bytes,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            state,
+        )
+        .map_err(|e| format!("Allocate ray tracing resource: {e}"))
+    }
+
+    /// Commit a buffer after selecting compatible heap, flags and initial state.
+    fn create_buffer_in_state(
+        &self,
+        bytes: usize,
+        kind: D3D12_HEAP_TYPE,
+        flags: D3D12_RESOURCE_FLAGS,
+        state: D3D12_RESOURCE_STATES,
+    ) -> Result<ID3D12Resource, String> {
         let heap = D3D12_HEAP_PROPERTIES {
             Type: kind,
             CreationNodeMask: 1,

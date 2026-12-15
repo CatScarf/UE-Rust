@@ -113,6 +113,8 @@ pub fn compile(root: &Path) -> Result<(), String> {
     for shader in FGlobalShader::scene().into_iter().chain([
         FGlobalShader::deferred(),
         FGlobalShader::deferred_probes(),
+        FGlobalShader::deferred_probes().inline_rays(),
+        FGlobalShader::reflection_world().inline_rays(),
         FGlobalShader::hzb(),
         FGlobalShader::histogram(),
         FGlobalShader::eye_adaptation(),
@@ -270,6 +272,11 @@ fn compile_stage(
         .map_err(|e| format!("Probe reprojection include: {e}"))?;
     let tracing = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeTracing.usf")
         .map_err(|e| format!("Probe trace include: {e}"))?;
+    let inline = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenHardwareRayTracingCommon.ush",
+    )
+    .map_err(|e| format!("Resolve inline ray tracing: {e}"))?;
     let probes = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeGather.usf")
         .map_err(|e| format!("Screen probe include failed: {e}"))?;
     let tonemap = resolve(root, "/Engine/Private/TonemapCommon.ush")
@@ -311,6 +318,7 @@ fn compile_stage(
         &brdf,
         &selection,
         &tonemap,
+        &inline,
         &probes,
         &filter,
         &irradiance,

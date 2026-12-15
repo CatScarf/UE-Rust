@@ -21,6 +21,7 @@ impl EReflectionMethod {
 #[derive(Clone, Copy, Debug)]
 pub struct FPostProcessSettings {
     pub lumen_gi: bool,
+    pub lumen_hardware_ray_tracing: bool,
     pub lumen_final_gather_quality: f32,
     pub lumen_max_trace_distance: f32,
     pub lumen_reflection_quality: f32,
@@ -56,6 +57,7 @@ impl Default for FPostProcessSettings {
     fn default() -> Self {
         Self {
             lumen_gi: false,
+            lumen_hardware_ray_tracing: false,
             lumen_final_gather_quality: 1.,
             lumen_max_trace_distance: 20000.,
             lumen_reflection_quality: 1.,
@@ -169,6 +171,10 @@ impl FPostProcessSettings {
                 }
             };
         }
+        settings.lumen_hardware_ray_tracing = flag("r.RayTracing", false)
+            .map_err(|e| format!("Project ray tracing: {e}"))?
+            && flag("r.Lumen.HardwareRayTracing", false)
+                .map_err(|e| format!("Lumen hardware tracing: {e}"))?;
         if let Some(value) = config
             .values("/Script/Engine.RendererSettings", "r.ReflectionMethod")
             .last()

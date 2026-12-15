@@ -1,0 +1,81 @@
+#if UE_INLINE_RAY_TRACING
+RaytracingAccelerationStructure LumenAccelerationStructure : register(t15);
+StructuredBuffer<uint2> LumenTriangleMap : register(t16);
+
+// Reuse the original scene material and triangle attributes after hardware traversal.
+uint LumenTriangleAddress(uint first,uint triangleIndex,out uint primitive)
+{
+    uint2 record=LumenTriangleMap[triangleIndex];
+    primitive=first+5*record.x;
+    return asuint(Scene[primitive+2].x)+record.y;
+}
+
+// Recover interpolants from the original uncompressed vertex-instance stream.
+float2 LumenHitUV(uint face,uint primitive,float2 bary)
+{
+    if(Scene[primitive+2].z!=5)return 0;
+    float4 a=Scene[face+3];
+    return a.xy+(a.zw-a.xy)*bary.x+(Scene[face+4].xy-a.xy)*bary.y;
+}
+
+// Orient both normals consistently on the back of a two-sided surface.
+float3 LumenFaceNormal(uint face,float3 direction)
+{
+    float3 n=normalize(cross(Scene[face+1].xyz,Scene[face+2].xyz));
+    return dot(n,direction)>0?-n:n;
+}
+
+// Apply the same opacity predicate as the mesh hierarchy before committing a candidate.
+bool AcceptLumenIntersection(uint first,uint triangleIndex,float2 bary,float3 position,float3 direction)
+{
+    uint primitive;
+    uint face=LumenTriangleAddress(first,triangleIndex,primitive);
+    uint program=(uint)Scene[primitive+4].y;
+    float4 optics=OpticalInputs(program);
+    if(optics.x>=2)return false;
+    if(optics.x!=1)return true;
+    return TestMaterialMask(program,optics,position,LumenFaceNormal(face,direction),LumenHitUV(face,primitive,bary));
+}
+
+// Return a closest surface in the same address space as the software traversal.
+uint TraceLumenHardware(uint first,float3 origin,float3 direction,float limit,
+    out float3 position,out float3 normal,out float2 uv,out uint face)
+{
+    position=0;
+    normal=0;
+    uv=0;
+    face=0;
+    RayDesc ray;
+    ray.Origin=origin;
+    ray.Direction=direction;
+    ray.TMin=0.001;
+    ray.TMax=limit;
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,255,ray);
+    while(query.Proceed())
+    {
+        if(query.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
+        {
+            float3 p=origin+direction*query.CandidateTriangleRayT();
+            if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),query.CandidateTriangleBarycentrics(),p,direction))
+                query.CommitNonOpaqueTriangleHit();
+        }
+    }
+    if(query.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return 0;
+    uint primitive;
+    face=LumenTriangleAddress(first,query.CommittedPrimitiveIndex(),primitive);
+    float2 bary=query.CommittedTriangleBarycentrics();
+    uv=LumenHitUV(face,primitive,bary);
+    position=origin+direction*query.CommittedRayT();
+    normal=LumenFaceNormal(face,direction);
+    float3 a=VertexInstanceNormal(face);
+    float3 b=VertexInstanceNormal(face+1);
+    float3 c=VertexInstanceNormal(face+2);
+    if(min(dot(a,a),min(dot(b,b),dot(c,c)))>0)
+    {
+        float3 smooth=a+(b-a)*bary.x+(c-a)*bary.y;
+        if(dot(smooth,smooth)>1e-8)normal=normalize(smooth)*(dot(smooth,normal)<0?-1:1);
+    }
+    return primitive;
+}
+#endif

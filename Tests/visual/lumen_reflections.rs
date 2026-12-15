@@ -220,6 +220,19 @@ pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<
         return Err(format!("No glossy reflection {glossy:?}"));
     }
     let scene = sample(renderer, &world, &view).map_err(|e| format!("Offscreen Lumen: {e}"))?;
+    view.post_process.lumen_hardware_ray_tracing = true;
+    let accelerated =
+        sample(renderer, &world, &view).map_err(|e| format!("Inline reflection query: {e}"))?;
+    let hardware = renderer
+        .backend
+        .gpu_timings()
+        .is_some_and(|gpu| gpu.hardware_ray_tracing);
+    eprintln!("Offscreen reflection hardware={hardware} color={accelerated:?}");
+    if accelerated != scene {
+        return Err(format!(
+            "Inline reflection {accelerated:?} differs from hierarchy {scene:?}"
+        ));
+    }
     let distance = view.post_process.lumen_max_trace_distance;
     view.post_process.lumen_max_trace_distance = 1.;
     let limited =

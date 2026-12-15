@@ -142,6 +142,12 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             .as_ref()
             .and_then(base_pass::FBasePass::deferred)
             .is_some();
+        let mut ray_changed = false;
+        if let Some(mut pipeline) = self.ray_tracing.take() {
+            let result = pipeline.prepare(self, &frame);
+            self.ray_tracing = Some(pipeline);
+            ray_changed = result.map_err(|e| format!("Prepare ray tracing: {e}"))?;
+        }
         self.probe_resolution = frame.probe_resolution;
         let previous = self.previous.take().filter(|state| {
             !frame.screen_probes || state.probe_resolution == frame.probe_resolution
@@ -155,6 +161,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         });
         let reuse = previous.as_ref().is_some_and(|state| {
             unchanged
+                && !ray_changed
                 && !self
                     .base_pass
                     .as_ref()
@@ -288,6 +295,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             buffer.complete();
         }
         self.eye.complete();
+        if let Some(pipeline) = &mut self.ray_tracing {
+            pipeline.complete();
+        }
         if !reuse && deferred && frame.primary_view.is_some() && self.reflections.active() {
             self.reflections.complete();
         }
@@ -413,6 +423,17 @@ impl FD3D12DynamicRHI {
             }
         }
         stamp();
+        let inline = self
+            .ray_tracing
+            .as_ref()
+            .filter(|p| p.active() && primary.is_some() && !reuse);
+        let hardware = inline.is_some();
+        let building = inline.is_some_and(|p| p.building());
+        if let Some(pipeline) = inline {
+            pipeline
+                .record(&list)
+                .map_err(|e| format!("Submit ray tracing builds: {e}"))?;
+        }
         let mut dimensions = [0u32; 8];
         dimensions[..6].copy_from_slice(&primary.unwrap_or_default());
         let mut source = 0;
@@ -494,7 +515,9 @@ impl FD3D12DynamicRHI {
                                 pair[2].GetGPUVirtualAddress(),
                             );
                             list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
-                            list.SetPipelineState(&self.deferred_probe_pipeline);
+                            list.SetPipelineState(
+                                inline.map_or(&self.deferred_probe_pipeline, |p| &p.probes),
+                            );
                         } else {
                             list.SetPipelineState(&self.probe_pipeline);
                         }
@@ -595,7 +618,7 @@ impl FD3D12DynamicRHI {
                                 .bind(&list)
                                 .map_err(|e| format!("Reflection trace inputs: {e}"))?;
                             self.reflections
-                                .resolve(&list, linear)
+                                .resolve(&list, linear, inline.map(|p| &p.reflections))
                                 .map_err(|e| format!("Resolve linear radiance: {e}"))?;
                         }
                         stamp();
@@ -806,6 +829,8 @@ impl FD3D12DynamicRHI {
                 times.shadow_depth = std::time::Duration::ZERO;
             }
             times.probe_resolution = self.probe_resolution;
+            times.hardware_ray_tracing = hardware;
+            times.acceleration_structure_built = building;
             times.reflection_history = primary.is_some()
                 && !reuse
                 && self.reflections.active()

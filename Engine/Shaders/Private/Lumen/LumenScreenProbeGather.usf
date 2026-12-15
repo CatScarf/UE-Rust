@@ -11,9 +11,14 @@ groupshared float ProbeRoughness;
 groupshared float3 ProbePosition;
 groupshared float3 ProbeNormal;
 
+#include "LumenHardwareRayTracingCommon.ush"
+
 // Find the nearest opaque surface for either a probe center or a diffuse ray.
 uint TraceLumenScene(uint begin,uint end,float3 origin,float3 direction,float maxDistance,out float3 position,out float3 normal,out float2 texcoord,out uint face)
 {
+#if UE_INLINE_RAY_TRACING
+    return TraceLumenHardware(begin,origin,direction,maxDistance,position,normal,texcoord,face);
+#else
     float3 inverse=(step(0.0,direction)*2-1)/max(abs(direction),1e-7);
     float distanceToHit=maxDistance;
     uint hit=0;
@@ -68,6 +73,7 @@ uint TraceLumenScene(uint begin,uint end,float3 origin,float3 direction,float ma
         }
     }
     return hit;
+#endif
 }
 
 // Retain unbounded traversal for diffuse continuations and primary probe placement.

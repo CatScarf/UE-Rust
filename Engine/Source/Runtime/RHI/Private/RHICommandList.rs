@@ -10,8 +10,15 @@ pub enum FRHIScenePart<'a> {
     },
 }
 
+pub struct FRHIRayTracingGeometry<'a> {
+    pub source: &'a FShaderParameters,
+    pub primitive: u32,
+    pub stride: usize,
+}
+
 #[derive(Default)]
 pub struct FRHISceneLayout<'a> {
+    pub ray_geometry: Vec<FRHIRayTracingGeometry<'a>>,
     parts: Vec<FRHIScenePart<'a>>,
     header_bytes: usize,
     bytes: usize,

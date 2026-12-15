@@ -620,10 +620,22 @@ impl FSceneRenderer {
             .map_err(|e| format!("View constants: {e}"))?;
         pool.upload(layout)
             .map_err(|e| format!("View textures: {e}"))?;
-        for (_, _, batch) in draws {
+        let inline = start == 0
+            && view.post_process.lumen_hardware_ray_tracing
+            && !draws
+                .iter()
+                .any(|(_, _, batch)| batch.is_some_and(|s| s.is_transient()));
+        for (primitive, (_, _, batch)) in draws.into_iter().enumerate() {
             if let Some(section) = batch
                 && !section.is_empty()
             {
+                if inline {
+                    layout.ray_geometry.push(rhi::FRHIRayTracingGeometry {
+                        source: section.geometry(),
+                        primitive: primitive as u32,
+                        stride: section.layout().1,
+                    });
+                }
                 layout
                     .geometry(section.geometry())
                     .map_err(|e| format!("Draw geometry: {e}"))?;

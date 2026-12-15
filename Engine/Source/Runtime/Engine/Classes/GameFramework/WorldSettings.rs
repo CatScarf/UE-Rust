@@ -78,6 +78,28 @@ impl AWorldSettings {
         Ok(settings)
     }
 
+    /// Resolve the gravity used by scripted bodies from the already loaded map package.
+    pub(crate) fn script_gravity(
+        bytes: &[u8],
+        map: &FPackage,
+        content: &std::path::Path,
+    ) -> Result<f64, String> {
+        let fields = Self::fields(bytes, map).map_err(|e| format!("Read map gravity: {e}"))?;
+        let settings = Self::decode(map, &fields).map_err(|e| format!("Decode gravity: {e}"))?;
+        let path = content.join("../Config/DefaultEngine.ini");
+        let config = if path
+            .try_exists()
+            .map_err(|e| format!("Physics settings path: {e}"))?
+        {
+            FConfigFile::read(&path).map_err(|e| format!("Physics configuration: {e}"))?
+        } else {
+            FConfigFile::default()
+        };
+        settings
+            .gravity_z(&config)
+            .map_err(|e| format!("Simulation gravity: {e}"))
+    }
+
     /// Apply the physics configuration only when the world has no gravity override.
     pub fn gravity_z(&self, config: &FConfigFile) -> Result<f64, String> {
         if let Some(z) = self.global_gravity_z {

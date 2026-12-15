@@ -13,6 +13,7 @@ pub(crate) struct FShapeHit {
     pub hit: chaos::FHit,
 }
 
+#[derive(Clone)]
 struct FShapeSpan {
     first: usize,
     end: usize,
@@ -149,6 +150,41 @@ impl FStaticMeshCollision {
             first = end;
         }
         Ok(())
+    }
+
+    /// Rebuild collision intervals for retained components and report the matching source triangles.
+    pub(crate) fn retained(&self, skip: impl Fn(i32) -> bool) -> (Self, Vec<usize>) {
+        let mut collision = Self::default();
+        let mut indices = Vec::new();
+        for span in self.source.iter().filter(|s| !skip(s.component)) {
+            let start = indices.len();
+            indices.extend(span.first..span.end);
+            collision.source.push(FShapeSpan {
+                first: start,
+                end: indices.len(),
+                ..span.clone()
+            });
+        }
+        for span in self.simple.iter().filter(|s| !skip(s.component)) {
+            let start = collision.local.len();
+            collision
+                .local
+                .extend_from_slice(&self.local[span.first..span.end]);
+            collision.simple.push(FShapeSpan {
+                first: start,
+                end: collision.local.len(),
+                ..span.clone()
+            });
+        }
+        (collision, indices)
+    }
+
+    /// Inherit channel responses when splitting a component into new collision ranges.
+    pub(crate) fn responses(&self, id: i32) -> Option<FCollisionResponseContainer> {
+        self.source
+            .iter()
+            .find(|s| s.component == id)
+            .map(|s| s.responses.as_ref().clone())
     }
 
     /// Locate one non-instanced component's source triangles and original actor-space pose.

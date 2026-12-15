@@ -11,16 +11,46 @@ use core_uobject::{
 pub(super) struct FActorInputBinding {
     delegates: Vec<FBlueprintInputDelegateBinding>,
     pub priority: i32,
+    pub auto_receive: bool,
     pub block: bool,
 }
 
 impl FActorInputBinding {
+    /// Resolve the serialized auto-receive enum for the first local player.
+    pub(super) fn player_zero(
+        package: &core_uobject::package::FPackage,
+        field: &FPropertyTag<'_>,
+    ) -> Result<bool, String> {
+        if let [index] = field.data {
+            return Ok(*index == 1);
+        }
+        let name = package
+            .names
+            .resolve(&mut ue_core::archive::FArchive::new(field.data))
+            .map_err(|e| format!("Receive input enum: {e}"))?;
+        Ok(name.rsplit("::").next() == Some("Player0"))
+    }
+
     /// Gather input declarations in inheritance order, replacing only matching parent chords.
     pub(super) fn load(layers: &[FGeneratedClassData]) -> Result<Self, String> {
         let mut result = Self::default();
         for layer in layers {
             let incoming = FBlueprintInputDelegateBinding::load(layer)
                 .map_err(|e| format!("Input declarations {}: {e}", layer.package_name))?;
+            if !incoming.is_empty() {
+                let cdo = layer
+                    .package
+                    .class_default_object(layer.owner)
+                    .map_err(|e| format!("Input owner {}: {e}", layer.package_name))?;
+                for field in FPropertyTag::read(&layer.bytes, &layer.package, cdo)
+                    .map_err(|e| format!("Input defaults: {e}"))?
+                {
+                    if field.name == "AutoReceiveInput" {
+                        result.auto_receive = Self::player_zero(&layer.package, &field)
+                            .map_err(|e| format!("Class input: {e}"))?;
+                    }
+                }
+            }
             for item in &incoming {
                 if item.override_parent {
                     result

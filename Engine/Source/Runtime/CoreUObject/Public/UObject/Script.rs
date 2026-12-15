@@ -220,7 +220,10 @@ impl<'a> Reader<'a, '_> {
                 Ok(Operand::Object(i))
             }
             Kind::Property
-                if matches!(self.package.summary.property_version(), 425 | 498 | 506) =>
+                if matches!(
+                    self.package.summary.property_version(),
+                    425 | 498 | 506 | 510
+                ) =>
             {
                 let index = self.index().map_err(|e| format!("Legacy property: {e}"))?;
                 self.pc += 8;

@@ -40,7 +40,7 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
         ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(path))
             .map_err(|e| format!("Open {path}: {e}"))?;
     if path == procedural::MAP {
-        procedural::run(&world).map_err(|e| format!("Procedural meshes: {e}"))?
+        procedural::run(content, &mut world).map_err(|e| format!("Procedural meshes: {e}"))?
     } else if path == mouse::MAP {
         mouse::run(content, &mut world).map_err(|e| format!("Mouse: {e}"))?
     } else if path == advanced::MAP {
@@ -352,7 +352,8 @@ pub fn run(project: &Path) -> Result<(), String> {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
         if path == procedural::MAP {
-            procedural::run(&level).map_err(|e| format!("Procedural scene: {e}"))?
+            procedural::run(&folder.join("Content"), &mut level)
+                .map_err(|e| format!("Procedural scene: {e}"))?
         }
         if path == mouse::MAP {
             mouse::run(&folder.join("Content"), &mut level)

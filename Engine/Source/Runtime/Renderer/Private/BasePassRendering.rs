@@ -282,6 +282,7 @@ pub(super) fn opaque(
     let volume = FConvexVolume::from_projection(transform, view.origin);
     let mut resident = mesh_draw_commands::FMeshDrawCommandBuilder::default();
     let mut transient = mesh_draw_commands::FMeshDrawCommandBuilder::default();
+    let mut moving_keys = Vec::new();
     let mut moving = Vec::new();
     let mut draws = Vec::new();
     let mut keys = Vec::new();
@@ -364,14 +365,20 @@ pub(super) fn opaque(
                 .as_ref()
                 .is_some_and(|code| code.tangent_space);
             let primitive = first + ordinal as u32 + 1;
-            if deferred && batch.is_transient() {
-                moving.push((i, batch, primitive, material, tangent_space, visible));
-                continue;
-            }
+            let transient = deferred && batch.is_transient();
             if deferred {
-                keys.push(FDrawKey {
+                let target = if transient {
+                    &mut moving_keys
+                } else {
+                    &mut keys
+                };
+                target.push(FDrawKey {
                     mesh: shape.render_id(),
-                    revision: batch.resident_revision(),
+                    revision: if transient {
+                        shape.position_revision()
+                    } else {
+                        batch.resident_revision()
+                    },
                     inputs: [
                         material.inputs.base_color[0],
                         material.inputs.base_color[1],
@@ -395,7 +402,8 @@ pub(super) fn opaque(
                     triangles: batch.triangles().len(),
                 });
             }
-            draws.push((i, batch, primitive, material, tangent_space, visible));
+            let list = if transient { &mut moving } else { &mut draws };
+            list.push((i, batch, primitive, material, tangent_space, visible));
         }
     }
     let static_count = draws.len();
@@ -433,6 +441,12 @@ pub(super) fn opaque(
     let mut ranges = Vec::new();
     let mut first_dynamic = None;
     let origin = cached.as_ref().map_or(view.origin, |stream| stream.origin);
+    let cache_motion = deferred && !moving_keys.is_empty() && world.mesh_particles.is_empty();
+    let previous_motion = processor
+        .moving_stream
+        .take()
+        .filter(|stream| cache_motion && stream.origin == origin && stream.keys == moving_keys);
+    let mut moving_ranges = Vec::new();
     for (index, (i, batch, primitive, mut material, tangent_space, visible)) in
         draws.into_iter().enumerate()
     {
@@ -507,8 +521,15 @@ pub(super) fn opaque(
                 shadows.animated = true;
             }
         }
-        if !dynamic && let Some(stream) = &cached {
-            let command = &stream.ranges[retained.get(index).copied().unwrap_or(index)];
+        let reuse = if dynamic {
+            previous_motion.as_ref().map(|s| (s, index - static_count))
+        } else {
+            cached
+                .as_ref()
+                .map(|s| (s, retained.get(index).copied().unwrap_or(index)))
+        };
+        if let Some((stream, slot)) = reuse {
+            let command = &stream.ranges[slot];
             let (first, count) = command.range();
             if count != 0 {
                 if translucent_distance.is_some() {
@@ -669,6 +690,8 @@ pub(super) fn opaque(
         }
         if !dynamic {
             ranges.push(command)
+        } else if cache_motion {
+            moving_ranges.push(command)
         }
     }
     if deferred && !world.mesh_particles.is_empty() {
@@ -685,13 +708,32 @@ pub(super) fn opaque(
             .submit(&world.mesh_particles, draw_index)
             .map_err(|e| format!("Mesh particle draws: {e}"))?;
     }
-    let mut dynamic_geometry =
-        first_dynamic
-            .filter(|_| transient.len() != 0)
-            .map(|first_section| rhi::FRHIDynamicGeometry {
-                first_section,
-                geometry: std::sync::Arc::new(transient.finish()),
-            });
+    let mut dynamic_geometry = if let Some(first_section) = first_dynamic {
+        let geometry = if let Some(stream) = previous_motion {
+            let buffer = stream.geometry.clone();
+            processor.moving_stream = Some(stream);
+            Some(buffer)
+        } else if transient.len() != 0 {
+            let geometry = std::sync::Arc::new(transient.finish());
+            if cache_motion {
+                processor.moving_stream = Some(FDeferredStream {
+                    keys: moving_keys,
+                    ranges: moving_ranges,
+                    origin,
+                    geometry: geometry.clone(),
+                });
+            }
+            Some(geometry)
+        } else {
+            None
+        };
+        geometry.map(|geometry| rhi::FRHIDynamicGeometry {
+            first_section,
+            geometry,
+        })
+    } else {
+        None
+    };
     for section in &sections {
         timings.raster_draws += section.spans.len();
         timings.raster_triangles += section

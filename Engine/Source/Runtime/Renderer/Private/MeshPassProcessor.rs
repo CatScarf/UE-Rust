@@ -389,6 +389,7 @@ pub(super) struct FMeshPassProcessor {
     #[cfg(windows)]
     smooth: Option<Arc<rhi::FRHIMaterialShader>>,
     materials: std::collections::BTreeMap<(usize, usize), FMaterialEntry>,
+    pub(super) moving_stream: Option<super::base_pass::FDeferredStream>,
     pub(super) deferred_stream: Option<super::base_pass::FDeferredStream>,
     selection: Option<Arc<rhi::FRHIMaterialShader>>,
     constants: std::collections::BTreeMap<[u32; 6], FMeshMaterialShader>,

@@ -7,7 +7,8 @@ use ue_core::{
 };
 
 pub use procedural_mesh_component::{
-    FProcMeshStreams, UKismetProceduralMeshLibrary, UProceduralMeshComponent,
+    EProcMeshSliceCapOption, FProcMeshSlice, FProcMeshStreams, UKismetProceduralMeshLibrary,
+    UProceduralMeshComponent,
 };
 
 pub struct FLevelMeshComponent {

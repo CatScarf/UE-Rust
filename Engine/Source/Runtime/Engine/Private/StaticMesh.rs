@@ -11,6 +11,8 @@ mod instance_data;
 mod material_instance;
 #[path = "Components/StaticMeshComponentMotion.rs"]
 mod motion;
+#[path = "Components/ProceduralMeshComponentMotion.rs"]
+mod procedural_motion;
 #[path = "StaticMeshSceneProxy.rs"]
 mod scene_proxy;
 #[path = "Components/MeshComponentScript.rs"]
@@ -195,6 +197,9 @@ impl FPositionVertexBuffer {
 }
 
 pub struct FStaticMeshInstance {
+    original: Option<Box<Self>>,
+    procedural_source: Option<Box<FMeshDescription>>,
+    procedural_revision: u64,
     displaced: Option<scene_proxy::FDisplacedMesh>,
     render_id: u64,
     resident_revision: u64,
@@ -540,6 +545,9 @@ impl FStaticMeshInstance {
             center,
             size,
             packed: Default::default(),
+            original: None,
+            procedural_source: None,
+            procedural_revision: 0,
             displaced: None,
             render_id: Self::allocate_render_id(),
             resident_revision: 0,
@@ -611,6 +619,9 @@ impl FStaticMeshInstance {
             center,
             size,
             packed: Default::default(),
+            original: None,
+            procedural_source: None,
+            procedural_revision: 0,
             displaced: None,
             render_id: Self::allocate_render_id(),
             resident_revision: 0,
@@ -1064,6 +1075,9 @@ impl FStaticMeshScene {
                         for index in 0..slots.len() {
                             component_slots.insert((component.export, index), vec![index]);
                         }
+                    }
+                    if !vertex_colors.is_empty() {
+                        instance.procedural_source = Some(mesh.clone())
                     }
                     instance.vertex_colors = vertex_colors;
                     instance.component_materials.slots = component_slots;

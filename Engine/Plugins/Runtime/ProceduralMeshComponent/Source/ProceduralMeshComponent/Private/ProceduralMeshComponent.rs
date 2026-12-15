@@ -2,6 +2,9 @@ use mesh_description::FMeshDescription;
 
 #[path = "KismetProceduralMeshLibrary.rs"]
 mod library;
+#[path = "ProceduralMeshSlice.rs"]
+mod slice;
+pub use slice::{EProcMeshSliceCapOption, FProcMeshSlice};
 #[path = "ProceduralMeshSerialization.rs"]
 mod serialization;
 pub use library::UKismetProceduralMeshLibrary;

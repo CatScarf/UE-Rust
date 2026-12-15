@@ -27,7 +27,7 @@ impl FLevelScriptRuntime<'_> {
         for id in ids {
             let actor = self.actors.get_mut(&id).ok_or("Lost startup actor")?;
             actor.begun = true;
-            if actor.data.class > 0 {
+            if actor.data.class > 0 || actor.data.input.auto_receive {
                 self.input.set_enabled(id, actor.data.input.priority, true);
             }
             if self.classes[&actor.data.class]

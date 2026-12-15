@@ -26,6 +26,13 @@ impl FGameClass {
 
     /// Translate game class packages without allowing paths outside the mounted content.
     pub fn file(&self, content: &Path) -> Result<PathBuf, String> {
+        if !self.package.starts_with("/Game/") {
+            return ue_core::paths::FContentMounts::read(content)
+                .map_err(|e| format!("Class mounts: {e}"))?
+                .resolve(&self.package)
+                .map_err(|e| format!("Class {}: {e}", self.name))?
+                .ok_or_else(|| format!("Missing class package {}", self.package));
+        }
         ue_core::paths::FPaths::game_asset(content, &self.package)
             .map_err(|e| format!("Class {}: {e}", self.name))
     }

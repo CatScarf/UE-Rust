@@ -316,11 +316,27 @@ impl FBasePass {
             {
                 return Err("Invalid dynamic geometry range".into());
             }
-            let upload = FGeometryUpload::new(rhi, extra.geometry.clone(), true)
-                .map_err(|e| format!("Create dynamic vertex stream: {e}"))?;
-            let vertex_stream = upload.stream();
-            self.uploads.push(upload);
-            Some((extra.first_section, vertex_stream))
+            let matches = |view: &FPassView| {
+                view.dynamic
+                    .as_ref()
+                    .is_some_and(|(_, buf)| buf.matches(&extra.geometry, true))
+            };
+            let prior = previous.as_ref().filter(|view| matches(view)).or_else(|| {
+                self.views[..index]
+                    .iter()
+                    .flatten()
+                    .find(|view| matches(view))
+            });
+            let stream = if let Some((_, stream)) = prior.and_then(|v| v.dynamic.as_ref()) {
+                stream.clone()
+            } else {
+                let upload = FGeometryUpload::new(rhi, extra.geometry.clone(), true)
+                    .map_err(|e| format!("Create dynamic vertex stream: {e}"))?;
+                let stream = upload.stream();
+                self.uploads.push(upload);
+                stream
+            };
+            Some((extra.first_section, stream))
         } else {
             None
         };

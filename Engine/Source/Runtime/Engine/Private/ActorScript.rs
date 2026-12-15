@@ -26,7 +26,7 @@ pub(super) struct FActorReceiver<'a, 'b> {
 
 impl FActorReceiver<'_, '_> {
     /// Locate the package responsible for native argument layouts and component templates.
-    fn active_package(&self) -> Option<&core_uobject::package::FPackage> {
+    pub(super) fn active_package(&self) -> Option<&core_uobject::package::FPackage> {
         let &(id, index) = self.stack.last()?;
         Some(
             &self
@@ -423,6 +423,7 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         ("GetOverlappingActors", &[0]),
         ("GetAllActorsOfClass", &[2]),
         ("Array_Get", &[2]),
+        ("SliceProceduralMesh", &[4]),
         ("BreakColor", &[1, 2, 3, 4]),
         ("BreakVector", &[1, 2, 3]),
         ("BreakVector2D", &[1, 2]),
@@ -692,6 +693,11 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .invoke_delay(name, args)
                 .map_err(|e| format!("Actor {} delay: {e}", self.id))?
                 .ok_or_else(|| format!("Invalid {name} arguments {args:?}"));
+        }
+        if name == "SliceProceduralMesh" {
+            return self
+                .slice_mesh(args)
+                .map_err(|e| format!("SliceProceduralMesh: {e}"));
         }
         if name == "AddComponent" {
             return self
@@ -1240,7 +1246,9 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             {
                 return Err(format!("Unknown component {id}"));
             }
-            owner.removed.insert(id);
+            if owner.removed.insert(id) && !owner.data.scene.procedural.meshes.is_empty() {
+                owner.data.scene.procedural.revision += 1;
+            }
             owner.data.timelines.remove(&id);
             return Ok(Value::Void);
         }
@@ -1298,25 +1306,24 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .dispatch(id, name, args)
                 .map_err(|e| format!("Call actor: {e}"));
         }
-        if let ("SetMaterial", [Value::Int(index), Value::Object(material)]) = (name, &*args) {
+        if let ("SetSimulatePhysics", [Value::Bool(enabled)]) = (name, &*args) {
+            let scene = &mut self
+                .actors
+                .get_mut(&self.id)
+                .ok_or("Missing body owner")?
+                .data
+                .scene;
+            scene
+                .procedural
+                .simulate(id, *enabled)
+                .map_err(|e| format!("Simulate {id}: {e}"))?;
+            return Ok(Value::Void);
+        }
+        if let ("SetMaterial", [Value::Int(index), material]) = (name, &*args) {
             let index = usize::try_from(*index).map_err(|e| format!("Material slot: {e}"))?;
-            let binding = if *material == 0 {
-                None
-            } else {
-                let package = self
-                    .active_package()
-                    .ok_or("Missing material import context")?;
-                let path = package
-                    .imported_package(*material)
-                    .map_err(|e| format!("Material package: {e}"))?
-                    .ok_or("Null material package")?
-                    .to_owned();
-                Some(
-                    self.script_materials
-                        .resolve(&path)
-                        .map_err(|e| format!("SetMaterial {id}: {e}"))?,
-                )
-            };
+            let binding = self
+                .script_interface(material)
+                .map_err(|e| format!("SetMaterial {id}: {e}"))?;
             let scene = &mut self
                 .actors
                 .get_mut(&self.id)

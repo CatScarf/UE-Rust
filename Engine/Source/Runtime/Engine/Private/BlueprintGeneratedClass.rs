@@ -36,6 +36,8 @@ mod actor_tick;
 mod particles;
 #[path = "Particles/ParticleSystemComponentBinding.rs"]
 mod placed;
+#[path = "Components/ProceduralMeshComponentScript.rs"]
+pub(crate) mod procedural;
 #[path = "Components/SceneComponentScript.rs"]
 mod scene;
 #[path = "Components/SplineComponentScript.rs"]
@@ -48,6 +50,7 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
+    gravity_z: f64,
     sequences: BTreeMap<i32, sequence::FLevelSequencePlayer>,
     pointer: pointer::FPointerBindings,
     placed: BTreeMap<i32, (i32, String)>,
@@ -88,6 +91,7 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    gravity_z: f64,
     sequences: BTreeMap<i32, sequence::FLevelSequencePlayer>,
     sequence_defaults: &'a BTreeMap<i32, sequence::FLevelSequencePlayer>,
     pointer: &'a pointer::FPointerBindings,
@@ -197,7 +201,7 @@ impl FLevelScriptBindings {
         let mut scripted_owners = std::collections::BTreeSet::new();
         for component in &map.exports {
             match map.object(component.class) {
-                Ok("TextRenderComponent") => {
+                Ok("TextRenderComponent" | "ProceduralMeshComponent") => {
                     scripted_owners.insert(component.outer);
                 }
                 Ok("MaterialInstanceDynamic") if component.outer > 0 => {
@@ -346,6 +350,11 @@ impl FLevelScriptBindings {
                 .bind_hierarchy(bytes, &map, root)
                 .map_err(|e| format!("Hierarchy of {id}: {e}"))?;
             for field in fields {
+                if field.name == "AutoReceiveInput" {
+                    instance.input.auto_receive =
+                        actor_input::FActorInputBinding::player_zero(&map, &field)
+                            .map_err(|e| format!("Actor input: {e}"))?;
+                }
                 if field.name == "PrimaryActorTick" {
                     instance
                         .tick
@@ -525,6 +534,25 @@ impl FLevelScriptBindings {
                         linked.materials.insert(target, item.name.clone());
                     }
                 }
+                let value = if let Value::Object(index) = value
+                    && index < 0
+                    && map
+                        .imports
+                        .get(index.unsigned_abs() as usize - 1)
+                        .is_some_and(|import| import.class_name.starts_with("Material"))
+                {
+                    Value::ExternalObject(
+                        map.imported_package(index)
+                            .map_err(|e| format!("Material reference: {e}"))?
+                            .ok_or("Missing imported material")?
+                            .into(),
+                        map.object(index)
+                            .map_err(|e| format!("Material name: {e}"))?
+                            .into(),
+                    )
+                } else {
+                    value
+                };
                 let value = Self::coerce_override(instance.fields.get(&field.name), value)
                     .map_err(|e| format!("Instance {}.{}: {e}", actor.name, field.name))?;
                 instance.fields.insert(field.name, value);
@@ -568,6 +596,14 @@ impl FLevelScriptBindings {
             }
             linked.actors.insert(id, instance);
         }
+        if linked
+            .actors
+            .values()
+            .any(|actor| !actor.scene.procedural.meshes.is_empty())
+        {
+            linked.gravity_z = crate::AWorldSettings::script_gravity(bytes, &map, content)
+                .map_err(|e| format!("Level gravity: {e}"))?;
+        }
         linked.templates = crate::particle_system::FFXSystem::preload(content, &linked.classes)
             .map_err(|e| format!("Level FX: {e}"))?;
         linked.profiles = Some(profiles);
@@ -582,7 +618,7 @@ impl FLevelScriptBindings {
         let mut fields = BTreeMap::new();
         for layer in layers {
             if layer.package.summary.ue5 < 1002
-                && !matches!(layer.package.summary.property_version(), 425 | 498)
+                && !matches!(layer.package.summary.property_version(), 425 | 498 | 510)
             {
                 continue;
             }
@@ -848,6 +884,7 @@ impl FLevelScriptBindings {
             script_materials: crate::mesh::script_material::FScriptMaterials::open(&self.content)
                 .map_err(|e| format!("Level material cache: {e}"))?,
             profiles: self.profiles.as_ref(),
+            gravity_z: self.gravity_z,
             actors,
             initial_actors: &self.actors,
             classes,
@@ -922,6 +959,9 @@ impl FLevelScriptRuntime<'_> {
         self.set_frame_delta(seconds)
             .map_err(|e| format!("Level tick: {e}"))?;
         self.input.advance_messages(seconds);
+        for actor in self.actors.values_mut().filter(|a| !a.destroyed) {
+            actor.data.scene.procedural.advance(seconds, self.gravity_z);
+        }
         for player in self.sequences.values_mut() {
             player
                 .tick(seconds)
@@ -1070,7 +1110,7 @@ impl FLevelScriptRuntime<'_> {
                 actor
                     .data
                     .scene
-                    .publish(scene)
+                    .publish_actor(scene, &actor.removed)
                     .map_err(|e| format!("Scene component update: {e}"))?
             }
         }

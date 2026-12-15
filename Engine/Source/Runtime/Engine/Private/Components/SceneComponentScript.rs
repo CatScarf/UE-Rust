@@ -6,6 +6,7 @@ use ue_core::transform::{FQuat, FTransform};
 #[derive(Clone)]
 pub(super) struct FSceneComponentBindings {
     pub slot: usize,
+    pub(super) procedural: super::procedural::FProceduralMeshBindings,
     pub(super) materials: crate::mesh::script_material::FScriptMaterialOverrides,
     attached_lights: BTreeMap<usize, (i32, FTransform)>,
     labels: BTreeMap<i32, String>,
@@ -40,6 +41,7 @@ impl FSceneComponentBindings {
         {
             initial.insert(root.export, FTransform::identity());
         }
+        let mut procedural = super::procedural::FProceduralMeshBindings::default();
         let mut splines = super::spline_script::FSplineBindings::default();
         if let Some(components) = partition
             .persistent_level
@@ -51,6 +53,9 @@ impl FSceneComponentBindings {
                     && let [pose] = item.instances.as_slice()
                 {
                     initial.insert(item.export, *pose);
+                    if let Some(mesh) = &item.procedural {
+                        procedural.bind(item.export, mesh)
+                    }
                     if let Some(params) = &item.spline {
                         splines.bind_mesh(item.export, params)
                     }
@@ -69,6 +74,7 @@ impl FSceneComponentBindings {
             initial,
             effects: Default::default(),
             activation: Default::default(),
+            procedural,
             splines,
             overrides: BTreeMap::new(),
         })
@@ -190,6 +196,28 @@ impl FSceneComponentBindings {
                 .map_err(|e| format!("Attachment tags {id}: {e}"))?;
             let parent = crate::level::ULevel::reference(&tags, "AttachParent")
                 .map_err(|e| format!("Parent of {id}: {e}"))?;
+            if parent > 0
+                && parent != root
+                && !self.initial.contains_key(&parent)
+                && !self.procedural.meshes.is_empty()
+            {
+                let owner = crate::level::ULevel::export(package, parent)
+                    .map_err(|e| format!("Pivot export: {e}"))?;
+                let fields = core_uobject::property::FPropertyTag::read(bytes, package, owner)
+                    .map_err(|e| format!("Pivot data: {e}"))?;
+                let pivot = crate::instanced_static_mesh::FLevelMeshComponent::attachment(
+                    bytes,
+                    package,
+                    owner,
+                    root,
+                    self.parent,
+                    &fields,
+                )
+                .map_err(|e| format!("Pivot pose: {e}"))?;
+                self.effects.insert(parent, (pivot, pivot));
+                self.parents.insert(id, parent);
+                relative.insert(id, pose.relative_to(pivot));
+            }
             if parent != root
                 && let Some(&base) = self.initial.get(&parent)
             {
@@ -236,6 +264,9 @@ impl FSceneComponentBindings {
 
     /// Read the current world pose before any subsequent timeline callbacks.
     pub(super) fn world(&self, id: i32) -> Option<FTransform> {
+        if let Some(pose) = self.procedural.meshes.get(&id).and_then(|m| m.detached) {
+            return Some(pose);
+        }
         self.overrides
             .get(&id)
             .or_else(|| self.initial.get(&id))
@@ -256,17 +287,41 @@ impl FSceneComponentBindings {
     }
     /// Send one combined pose per actor to the renderer and physics scene.
     pub(super) fn publish(&self, scene: &mut crate::mesh::FStaticMeshScene) -> Result<(), String> {
+        self.publish_actor(scene, &Default::default())
+            .map_err(|e| format!("Sequence pose: {e}"))
+    }
+    /// Publish live actor components after removing those destroyed by the script.
+    pub(super) fn publish_actor(
+        &self,
+        scene: &mut crate::mesh::FStaticMeshScene,
+        removed: &std::collections::BTreeSet<i32>,
+    ) -> Result<(), String> {
         if self.initial.is_empty() && self.labels.is_empty() && self.materials.is_empty() {
             return Ok(());
         }
         if let Some(mesh) = scene.components.get_mut(self.slot).and_then(Option::as_mut) {
+            mesh.publish_procedural(self.base, &self.procedural, &self.materials, removed)
+                .map_err(|e| format!("Procedural actor {}: {e}", self.slot))?;
             mesh.publish_materials(&self.materials)
                 .map_err(|e| format!("Scene materials {}: {e}", self.slot))?;
             if !self.labels.is_empty() {
                 mesh.update_text(self.parent, &self.text)
                     .map_err(|e| format!("Actor {} labels: {e}", self.slot))?;
             }
-            mesh.update_components(self.base, &self.render_poses(), &self.splines.published)
+            let mut poses = self.render_poses();
+            if !self.procedural.meshes.is_empty() {
+                let current = poses.to_mut();
+                current
+                    .retain(|id, _| !removed.contains(id) && mesh.component_faces(*id).is_some());
+                for (&id, body) in &self.procedural.meshes {
+                    if let Some(pose) = body.detached
+                        && mesh.component_faces(id).is_some()
+                    {
+                        current.insert(id, pose.relative_to(self.base));
+                    }
+                }
+            }
+            mesh.update_components(self.base, &poses, &self.splines.published)
                 .map_err(|e| format!("Actor {} geometry: {e}", self.slot))?
         } else if !self.overrides.is_empty() || !self.text.is_empty() {
             return Err(format!(
@@ -362,6 +417,7 @@ impl FSceneComponentBindings {
         let mut pose = *transform;
         let world = parent.child(pose, [false; 3]);
         match (name, args) {
+            ("GetUpVector", []) => return Ok(Vector(world.rotation.rotate([0., 0., 1.]))),
             ("GetForwardVector", []) => return Ok(Vector(world.rotation.rotate([1., 0., 0.]))),
             ("K2_GetComponentLocation", []) => return Ok(Vector(world.translation)),
             ("K2_GetComponentScale", []) => return Ok(Vector(world.scale)),

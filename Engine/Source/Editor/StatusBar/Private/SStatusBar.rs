@@ -12,6 +12,7 @@ pub struct SStatusBar {
     pub content_drawer: SWidgetDrawer,
     pub log_drawer: SWidgetDrawer,
     pub compiler_available: bool,
+    pub live_link_hub: bool,
     pub zen_ready: bool,
 }
 
@@ -121,7 +122,7 @@ impl SStatusBar {
                 Icon::Diagnostics,
                 FText::localized("EditorPerformance", "Diagnostics", "Diagnostics"),
                 false,
-                6,
+                3,
             ),
             (
                 Icon::TraceStatus,
@@ -168,6 +169,8 @@ impl SStatusBar {
                 record.padding.left = 6 + 4 + 2;
                 record.padding.right = 2;
                 let mut snapshot = record;
+                // The recording label reserves its leading padding even when the label is empty.
+                record.padding.right += 4;
                 snapshot.padding.left = 2 + 4;
                 row.extend([record, snapshot]);
             }
@@ -226,8 +229,10 @@ impl SStatusBar {
             strip.padding = FMargin::symmetric(1, 0);
             for group in [0..1, 1..2, 2..3, 3..5] {
                 for index in group {
-                    if matches!(info[index].0, Icon::AssetStatus(_)) && self.compiler_available {
-                        // The Compile section precedes SourceControl even with no loaded game modules.
+                    if (matches!(info[index].0, Icon::AssetStatus(_)) && self.compiler_available)
+                        || (matches!(info[index].0, Icon::ZenBackground(_)) && self.live_link_hub)
+                    {
+                        // Collapsed LiveLinkHub and Compile entries leave their section separators.
                         dividers.push(tools.len());
                         tools.push(style.section_separator());
                     }
@@ -349,11 +354,28 @@ impl SStatusBar {
             ui.draw.fill(strip, PANEL);
             let children =
                 SHorizontalBox::on_arrange_children(style.background.inset(strip), &tools);
+            // A right-aligned toolbar accumulates fractional auto widths from its trailing edge.
+            let mut origins = vec![0.; tools.len()];
+            let mut remainder = 0.;
+            for i in (0..tools.len()).rev() {
+                if let Some(id) = widgets.iter().position(|&w| w == i) {
+                    let label = info[id].1;
+                    let rounded = blocks[id].0[1].desired.x;
+                    let desired = ui
+                        .transform
+                        .text_width(label, normal)
+                        .unwrap_or(rounded as f32);
+                    remainder += rounded as f32 - desired;
+                }
+                origins[i] = remainder;
+            }
             for index in dividers {
                 let mut line = children[index];
                 line.clip(strip);
+                let start = ui.draw.elements.len();
                 ui.draw
                     .fill(line, slate_core::style::FStyleColors::RECESSED);
+                ui.draw.position_elements(start, [origins[index], 0.]);
             }
             for (((icon, text, menu, _), (slots, button)), index) in
                 info.into_iter().zip(blocks).zip(widgets)
@@ -373,13 +395,20 @@ impl SStatusBar {
                     ui.icon_highlight(rects[3], Icon::TraceCenter, FG);
                     ui.icon_highlight(rects[4], Icon::TraceSnapshot, FG);
                 }
+                let leading = origins[index];
+                let trailing = origins.get(index + 1).copied().unwrap_or_default();
                 let mut image = |index: usize, brush, color| {
+                    let start = ui.draw.elements.len();
                     let cell = rects[index];
                     ui.icon(
                         cell.min.x + cell.width() / 2,
                         cell.min.y + cell.height() / 2,
                         brush,
                         color,
+                    );
+                    ui.draw.position_elements(
+                        start,
+                        [if index == 0 { leading } else { trailing }, 0.],
                     );
                 };
                 image(0, icon, image_tint);
@@ -402,7 +431,9 @@ impl SStatusBar {
                     Icon::ZenBackground(false) => image(0, Icon::ZenUnavailable, FG),
                     _ => {}
                 }
+                let start = ui.draw.elements.len();
                 ui.label(rects[1], text, normal, tint);
+                ui.draw.position_elements(start, [leading, 0.]);
             }
         } else if let Some(&r) = cells.get(5) {
             ui.draw.fill(r, PANEL);

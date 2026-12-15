@@ -881,23 +881,26 @@ impl SLevelEditor {
         app + Self::APP_PADDING.left + Self::APP_PADDING.right
     }
 
-    /// Compute the menu geometry from the active culture and the title bar's leading brush.
-    fn menu_slots(title: Rect, transform: slate_core::FSlateLayoutTransform) -> Vec<Rect> {
-        let x = title.min.x + Self::app_extent();
-        let slots = MENUS.map(|(_, source, ns, key)| {
-            let text = FText::localized(ns, key, source);
-            let (width, height, _) = transform
-                .measure(text, FSlateFontInfo::NORMAL)
-                .unwrap_or_default();
-            let mut slot = Slot::auto(width, height);
-            slot.padding = Self::MENU_PADDING;
-            let size = slot.compute_desired_size();
-            Slot::auto(size.x, size.y)
-        });
-        SHorizontalBox::on_arrange_children(
-            Rect::new(x, title.min.y, title.max.x, title.max.y),
-            &slots,
-        )
+    /// Compute the menu geometry from the physical advances before snapping each boundary.
+    fn menu_slots(title: Rect, transform: slate_core::FSlateLayoutTransform) -> Vec<(Rect, f32)> {
+        let mut x = (title.min.x + Self::app_extent()) as f32;
+        MENUS
+            .into_iter()
+            .map(|(_, source, ns, key)| {
+                let text = FText::localized(ns, key, source);
+                let width = transform
+                    .text_width(text, FSlateFontInfo::NORMAL)
+                    .unwrap_or_default();
+                let begin = x;
+                x += width + (Self::MENU_PADDING.left + Self::MENU_PADDING.right) as f32;
+                let left = begin.round() as i32;
+                let right = x.round() as i32;
+                (
+                    Rect::new(left, title.min.y, right, title.max.y),
+                    begin - left as f32,
+                )
+            })
+            .collect()
     }
 
     /// Lay out the native caption controls and docked level tab.
@@ -933,7 +936,7 @@ impl SLevelEditor {
             );
         }
         let menus = Self::menu_slots(title_bar, ui.transform);
-        for ((id, source, ns, key), &rect) in MENUS.into_iter().zip(&menus) {
+        for ((id, source, ns, key), &(rect, origin)) in MENUS.into_iter().zip(&menus) {
             if rect.max.x > w - 3 * 42 {
                 break;
             }
@@ -950,12 +953,14 @@ impl SLevelEditor {
                     },
                 );
             }
+            let start = ui.draw.elements.len();
             ui.label(
                 Self::MENU_PADDING.inset(rect),
                 label,
                 FSlateFontInfo::NORMAL,
                 if hover { 0xffffff } else { FG },
             );
+            ui.draw.position_elements(start, [origin, 0.]);
         }
         let name = self.project_name().map_or_else(
             || "UE-Rust".to_owned(),
@@ -981,7 +986,7 @@ impl SLevelEditor {
         let mut extension = title[0];
         extension.min.x = menus
             .last()
-            .map_or(extension.min.x, |r| r.max.x)
+            .map_or(extension.min.x, |(r, _)| r.max.x)
             .min(extension.max.x);
         let (width, height, _) = ui
             .transform

@@ -596,8 +596,8 @@ impl FAppStyle {
             ),
             ("Icons.Filter", "Slate/Starship/Common/filter.svg", 16),
             (
-                "SourceControl.Status",
-                "Slate/Starship/SourceControl/SourceControl.svg",
+                "RevisionControl.Icon",
+                "Slate/Starship/SourceControl/Status/RevisionControl.svg",
                 16,
             ),
             ("Icons.Monitor", "Slate/Starship/Common/Monitor.svg", 16),

@@ -623,6 +623,11 @@ impl SLevelEditor {
         self.material = None;
         self.texture = None;
         self.skeleton = None;
+        self.status_bar.live_link_hub = std::env::var_os("UE_ENGINE_DIR").is_some_and(|root| {
+            std::path::Path::new(&root)
+                .join("Plugins/Animation/LiveLinkHub/LiveLinkHub.uplugin")
+                .is_file()
+        });
         self.status_bar.compiler_available = std::env::var_os("PATH").is_some_and(|paths| {
             std::env::split_paths(&paths).any(|dir| {
                 dir.join(format!("rustc{}", std::env::consts::EXE_SUFFIX))

@@ -218,7 +218,7 @@ impl<T: SDockTab> SDockingTabStack<T> {
             icon,
             tint,
         );
-        ui.label(
+        ui.centered_label(
             slots[1],
             title,
             slate_core::font::FSlateFontInfo::NORMAL,

@@ -439,11 +439,13 @@ impl FSlateRHIRenderer {
         typeface: font::Typeface,
         mut visit: impl FnMut(i32, i32, &font::Glyph) -> bool,
     ) -> Result<bool, String> {
-        let mut x = p.x * 4;
+        let mut x = p.x;
         let fonts = font::FCompositeFont::initialize().map_err(|e| format!("Resolve run: {e}"))?;
         let mut prev = None;
         for ch in text.chars() {
-            x += font::FSlateFontRenderer::kerning(fonts, prev, ch, size, typeface);
+            let (kern, _) = font::FSlateFontRenderer::step(fonts, prev, ch, size, typeface)
+                .map_err(|e| format!("Position glyph: {e}"))?;
+            x += kern;
             prev = Some(ch);
             let m = match glyphs.entry((ch, size, typeface)) {
                 std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
@@ -452,17 +454,17 @@ impl FSlateRHIRenderer {
                 ),
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             };
-            let left = (x + 2).div_euclid(4) + m.left;
+            let left = x + m.left;
             let top = p.y - m.top;
             if visit(left, top, m) {
                 return Ok(true);
             }
-            x += m.advance_quarters;
+            x += m.advance;
         }
         Ok(false)
     }
 
-    /// Blend coverage masks onto the current background at fractional advances.
+    /// Blend coverage masks onto the current background at snapped advances.
     fn text(
         &mut self,
         p: Point,

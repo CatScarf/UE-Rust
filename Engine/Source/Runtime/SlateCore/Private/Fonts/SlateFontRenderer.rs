@@ -1,3 +1,5 @@
+#[path = "FontCacheFreeType.rs"]
+mod cache;
 #[path = "CompositeFont.rs"]
 mod composite;
 pub use composite::FCompositeFont;
@@ -15,7 +17,6 @@ pub struct Glyph {
     pub left: i32,
     pub top: i32,
     pub advance: i32,
-    pub advance_quarters: i32,
     pub mask: Vec<u8>,
 }
 
@@ -57,71 +58,77 @@ impl FSlateFontInfo {
 
     /// Round only after applying the monitor scale to the requested point size.
     pub fn pixels(self) -> u16 {
-        ((u64::from(self.points) * u64::from(self.dpi) + 36) / 72).clamp(1, 4096) as u16
+        let unscaled = (u64::from(self.points) * 64 * 96 + 36) / 72;
+        let scale = (u64::from(self.dpi) * 65536 + 48) / 96;
+        let scaled = (unscaled * scale + 32768) >> 16;
+        ((scaled + 32) >> 6).clamp(1, 4096) as u16
     }
 }
 
 pub struct FSlateFontRenderer;
 
 impl FSlateFontRenderer {
-    /// Apply kerning only to adjacent characters from the same font.
-    pub fn kerning(
-        font: &FCompositeFont,
+    /// Resolve the pair adjustment and advance used by both layout and paint.
+    pub fn step(
+        font: &'static FCompositeFont,
         prev: Option<char>,
         ch: char,
         size: u16,
         typeface: Typeface,
-    ) -> i32 {
-        let Some(left) = prev else { return 0 };
-        let face = font.face(ch, typeface);
-        if !std::ptr::eq(face, font.face(left, typeface)) {
-            return 0;
-        }
-        (face
-            .horizontal_kern(left, ch, f32::from(size))
-            .unwrap_or(0.)
-            * 4.)
-            .round() as i32
+    ) -> Result<(i32, i32), String> {
+        font.with_cache(|cache| cache.step(prev, ch, size, typeface))
+            .map_err(|e| format!("Position {ch}: {e}"))
     }
 
-    /// Find the nearest UTF-8 insertion boundary using the same advances as painting.
-    pub fn character_at_offset(text: &str, info: FSlateFontInfo, offset: i32) -> Option<usize> {
-        let font = FCompositeFont::current()?;
-        let size = info.pixels();
-        let mut prev = None;
-        let mut pen = 0_i64;
-        for (index, ch) in text.char_indices() {
-            let kern = Self::kerning(font, prev, ch, size, info.typeface);
-            let metrics = font.face(ch, info.typeface).metrics(ch, f32::from(size));
-            let next = pen + i64::from(kern) + (metrics.advance_width * 4.).round() as i64;
-            if i64::from(offset) * 8 < pen + next {
-                return Some(index);
+    /// Keep font failures observable at optional layout boundaries.
+    fn layout<T>(run: impl FnOnce(&mut cache::FFreeTypeCache) -> Result<T, String>) -> Option<T> {
+        match FCompositeFont::current()?.with_cache(run) {
+            Ok(v) => Some(v),
+            Err(error) => {
+                tracing::error!(%error,"Slate text layout failed");
+                None
             }
-            pen = next;
-            prev = Some(ch);
         }
-        Some(text.len())
     }
 
-    /// Measure the same quarter-pixel advances and baseline used by the renderer.
+    /// Find the nearest UTF-8 insertion boundary along the measured run.
+    pub fn character_at_offset(text: &str, info: FSlateFontInfo, offset: i32) -> Option<usize> {
+        Self::layout(|cache| {
+            let mut pen = 0i64;
+            let mut previous = None;
+            for (index, ch) in text.char_indices() {
+                let (k, a) = cache
+                    .step(previous, ch, info.pixels(), info.typeface)
+                    .map_err(|e| format!("Hit test {ch}: {e}"))?;
+                let next = pen + i64::from(k + a);
+                if i64::from(offset) * 2 < pen + next {
+                    return Ok(index);
+                }
+                previous = Some(ch);
+                pen = next;
+            }
+            Ok(text.len())
+        })
+    }
+
+    /// Return the snapped width, primary height and baseline of a single line.
     pub fn measure(text: &str, info: FSlateFontInfo) -> Option<(i32, i32, i32)> {
-        let font = FCompositeFont::current()?;
-        let size = info.pixels();
-        let px = f32::from(size);
-        let line = font.face('M', info.typeface).horizontal_line_metrics(px)?;
-        let mut advance = 0;
-        let mut prev = None;
-        for ch in text.chars() {
-            let metrics = font.face(ch, info.typeface).metrics(ch, px);
-            advance += Self::kerning(font, prev, ch, size, info.typeface)
-                + (metrics.advance_width * 4.).round() as i32;
-            prev = Some(ch);
-        }
-        Some((
-            (advance + 2) / 4,
-            line.new_line_size.ceil() as i32,
-            line.ascent.round() as i32,
-        ))
+        Self::layout(|cache| {
+            let size = info.pixels();
+            let (height, baseline) = cache
+                .line(size, info.typeface)
+                .map_err(|e| format!("Line metrics: {e}"))?;
+            let mut width = 0i32;
+            let mut previous = None;
+            for ch in text.chars() {
+                let (k, a) = cache
+                    .step(previous, ch, size, info.typeface)
+                    .map_err(|e| format!("Measure {ch}: {e}"))?;
+                width = width.saturating_add(k + a);
+                previous = Some(ch);
+            }
+            Ok((width, height, baseline))
+        })
     }
 
     /// Remove the central glyph first, then alternate toward the left and right edges.
@@ -149,29 +156,25 @@ impl FSlateFontRenderer {
         if text.contains(['\r', '\n']) || Self::measure(text, info)?.0 <= width {
             return None;
         }
-        let font = FCompositeFont::current()?;
-        let size = info.pixels();
         let marker = '…';
-        let advance = |ch| {
-            (font
-                .face(ch, info.typeface)
-                .metrics(ch, f32::from(size))
-                .advance_width
-                * 4.)
-                .round() as i32
-        };
-        let mut previous = None;
-        let advances: Vec<_> = text
-            .chars()
-            .map(|ch| {
-                let value = Self::kerning(font, previous, ch, size, info.typeface) + advance(ch);
+        let (advances, excess) = Self::layout(|cache| {
+            let size = info.pixels();
+            let mut previous = None;
+            let mut advances = Vec::with_capacity(text.len());
+            let (_, mark) = cache
+                .step(None, marker, size, info.typeface)
+                .map_err(|e| format!("Measure ellipsis: {e}"))?;
+            let mut excess = i64::from(mark) - i64::from(width);
+            for ch in text.chars() {
+                let (k, a) = cache
+                    .step(previous, ch, size, info.typeface)
+                    .map_err(|e| format!("Truncate {ch}: {e}"))?;
+                advances.push(k + a);
+                excess += i64::from(k + a);
                 previous = Some(ch);
-                value
-            })
-            .collect();
-        let excess = advances.iter().copied().map(i64::from).sum::<i64>()
-            + i64::from(advance(marker))
-            - 4 * i64::from(width);
+            }
+            Ok((advances, excess))
+        })?;
         let skip = Self::middle_ellipsis_range(&advances, excess);
         let byte = |n| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
         Some(format!(
@@ -184,15 +187,8 @@ impl FSlateFontRenderer {
     /// Rasterize a coverage mask with its origin relative to the text baseline.
     pub fn rasterize(ch: char, size: u16, typeface: Typeface) -> Result<Glyph, String> {
         let font = FCompositeFont::initialize().map_err(|e| format!("Resolve {ch}: {e}"))?;
-        let (m, mask) = font.face(ch, typeface).rasterize(ch, f32::from(size));
-        Ok(Glyph {
-            width: m.width,
-            left: m.xmin,
-            top: m.ymin + m.height as i32,
-            advance: m.advance_width.round() as i32,
-            advance_quarters: (m.advance_width * 4.).round() as i32,
-            mask,
-        })
+        font.with_cache(|cache| cache.rasterize(ch, size, typeface))
+            .map_err(|e| format!("Rasterize {ch}: {e}"))
     }
 }
 

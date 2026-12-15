@@ -92,6 +92,7 @@ pub enum FSlateDrawElement {
 }
 
 pub struct FSlateWindowElementList {
+    translations: std::collections::BTreeMap<usize, [f32; 2]>,
     pub overlay: Option<(usize, Rect, u8)>,
     pub elements: Vec<(Rect, FSlateDrawElement)>,
     pub bounds: Rect,
@@ -124,6 +125,7 @@ impl FSlateWindowElementList {
         let bounds = Rect::new(0, 0, width, height);
         Self {
             overlay: None,
+            translations: Default::default(),
             elements: Vec::new(),
             bounds,
             clip: bounds,
@@ -198,6 +200,17 @@ impl FSlateWindowElementList {
             self.clip,
             FSlateDrawElement::RoundedBox(rect, color, radius),
         ));
+    }
+
+    /// Preserve a slot's fractional origin until the window resolves physical geometry.
+    pub fn position_elements(&mut self, start: usize, translation: [f32; 2]) {
+        if translation != [0., 0.] && start < self.elements.len() {
+            for i in start..self.elements.len() {
+                let delta = self.translations.entry(i).or_default();
+                delta[0] += translation[0];
+                delta[1] += translation[1];
+            }
+        }
     }
 
     /// Retain a point-sized font until the monitor scale is known.

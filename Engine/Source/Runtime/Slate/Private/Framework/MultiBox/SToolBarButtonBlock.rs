@@ -279,7 +279,7 @@ impl<A: Copy> SCanvas<A> {
             Icon::AlignGrid(true) => "ViewportToolbar.AlignGridReset",
             Icon::Magnet => "ViewportToolbar.Snap",
             Icon::Filter => "Icons.Filter",
-            Icon::Branch => "SourceControl.Status",
+            Icon::Branch => "RevisionControl.Icon",
             Icon::Monitor => "Icons.Monitor",
             Icon::Server => "Icons.Server",
             Icon::Scalability => "Icons.Scalability",

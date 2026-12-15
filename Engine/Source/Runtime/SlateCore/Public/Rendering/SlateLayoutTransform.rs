@@ -36,6 +36,24 @@ impl FSlateLayoutTransform {
         ))
     }
 
+    /// Preserve exact advances when several auto-width slots share a row.
+    pub fn text_width(self, text: &str, mut info: crate::font::FSlateFontInfo) -> Option<f32> {
+        info.dpi = self.dpi;
+        Some(crate::font::FSlateFontRenderer::measure(text, info)?.0 as f32 / self.scale())
+    }
+
+    /// Return the centered baseline before snapping the run to the pixel grid.
+    pub fn centered_baseline(
+        self,
+        rect: Rect,
+        mut info: crate::font::FSlateFontInfo,
+    ) -> Option<f32> {
+        info.dpi = self.dpi;
+        let (_, height, baseline) = crate::font::FSlateFontRenderer::measure("", info)?;
+        let center = rect.min.y as f32 + rect.height() as f32 * 0.5;
+        Some(center + (baseline as f32 - height as f32 * 0.5) / self.scale())
+    }
+
     /// Resolve the overflow budget from both snapped ends of the label slot.
     pub fn middle_ellipsis(
         self,
@@ -153,11 +171,34 @@ impl FSlateLayoutTransform {
             rect.clip(out.bounds);
             (index, rect, alpha)
         });
-        if self.dpi == 96 && self.stack.is_none() {
+        let translations = std::mem::take(&mut list.translations);
+        if self.dpi == 96 && self.stack.is_none() && translations.is_empty() {
             return out;
         }
         let size = |v: u16| self.pixel(i32::from(v)).clamp(0, u16::MAX as i32) as u16;
-        for (clip, element) in &mut out.elements {
+        let mut translations = translations.into_iter().peekable();
+        for (index, (clip, element)) in out.elements.iter_mut().enumerate() {
+            let offset = translations
+                .next_if(|(i, _)| *i == index)
+                .map_or([0.; 2], |(_, v)| v);
+            let point = |p: Point| {
+                if offset == [0.; 2] {
+                    return self.point(p);
+                }
+                let extra = self
+                    .stack
+                    .filter(|s| (s.first..s.end).contains(&p.y))
+                    .map_or(0., |s| s.remainder);
+                let snap = |n: f32| (n * self.scale() + 0.5).floor() as i32;
+                Point {
+                    x: snap(p.x as f32 + offset[0]),
+                    y: snap(p.y as f32 + offset[1] + extra),
+                }
+            };
+            let rect = |r: Rect| Rect {
+                min: point(r.min),
+                max: point(r.max),
+            };
             *clip = self.rect(*clip);
             clip.clip(out.bounds);
             match element {
@@ -166,24 +207,24 @@ impl FSlateLayoutTransform {
                 | Element::Brush(r, ..)
                 | Element::Sprite(r, ..)
                 | Element::Image(r, ..)
-                | Element::Box(r, _) => *r = self.rect(*r),
+                | Element::Box(r, _) => *r = rect(*r),
                 Element::RoundedBox(r, _, radius) => {
-                    *r = self.rect(*r);
+                    *r = rect(*r);
                     *radius = size(*radius);
                 }
                 Element::Font(p, _, info, _) => {
-                    *p = self.point(*p);
+                    *p = point(*p);
                     info.dpi = self.dpi;
                 }
                 Element::Text(p, _, height, _) => {
-                    *p = self.point(*p);
+                    *p = point(*p);
                     *height = size(*height);
                 }
                 Element::Line(a, b, _) => {
-                    *a = self.point(*a);
-                    *b = self.point(*b);
+                    *a = point(*a);
+                    *b = point(*b);
                 }
-                Element::Triangle(points, _) => *points = points.map(|p| self.point(p)),
+                Element::Triangle(points, _) => *points = points.map(point),
             }
         }
         out

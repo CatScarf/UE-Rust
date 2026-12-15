@@ -173,6 +173,38 @@ impl<A: Copy> SCanvas<A> {
         self.draw.set_clip(prev);
     }
 
+    /// Place a centered text block with the full precision of its allocated slot.
+    pub fn centered_label(
+        &mut self,
+        bounds: Rect,
+        text: &str,
+        info: slate_core::font::FSlateFontInfo,
+        color: Color,
+    ) {
+        let Some(y) = self.transform.centered_baseline(bounds, info) else {
+            self.label(bounds, text, info, color);
+            return;
+        };
+        let prior = self.draw.clip;
+        let mut clip = bounds;
+        clip.clip(prior);
+        self.draw.set_clip(clip);
+        let start = self.draw.elements.len();
+        let baseline = y.round() as i32;
+        self.draw.styled_text(
+            Point {
+                x: bounds.min.x,
+                y: baseline,
+            },
+            text,
+            info,
+            color,
+        );
+        self.draw
+            .position_elements(start, [0., y - baseline as f32]);
+        self.draw.set_clip(prior);
+    }
+
     /// Find the most recently arranged clickable region for this command.
     pub fn anchor(&self, action: A) -> Option<Rect>
     where

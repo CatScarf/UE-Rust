@@ -102,6 +102,19 @@ fn toolbar_geometry() {
             base.rect(Rect::new(0, 681, 640, 720))
         );
     }
+    let Ok(transform) = FSlateLayoutTransform::new(144) else {
+        panic!("Invalid fractional monitor scale")
+    };
+    let mut list = slate_core::FSlateWindowElementList::new(100, 30);
+    let info = slate_core::font::FSlateFontInfo::NORMAL;
+    list.styled_text(Point { x: 51, y: 12 }, "Actor", info, 0xffffff);
+    list.position_elements(0, [-1. / 3., 0.]);
+    let output = transform.physical(&mut list, 150, 45);
+    let slate_core::FSlateDrawElement::Font(p, _, font, _) = &output.elements[0].1 else {
+        panic!("Missing fractional text run")
+    };
+    assert_eq!(p.x, 76);
+    assert_eq!(font.pixels(), 20);
     let status = FToolBarStyle::STATUS_BAR;
     assert_eq!(status.row_height(), 32);
     let separator = status.section_separator();

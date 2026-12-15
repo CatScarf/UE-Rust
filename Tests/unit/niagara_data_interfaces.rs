@@ -519,6 +519,21 @@ struct FTestGraphCachedData;
 
 impl niagara::graph_cached_data_base::FNiagaraGraphCachedDataBase for FTestGraphCachedData {}
 
+/// Verify Niagara static float buffer deduplication.
+fn system_static_buffers() -> Result<(), String> {
+    let mut buffers = niagara::niagara_system_static_buffers::FNiagaraSystemStaticBuffers::new();
+    assert_eq!(buffers.add_cpu_data(&[1.0, 2.0, 3.0]), 0);
+    assert_eq!(buffers.add_cpu_data(&[2.0, 3.0]), 1);
+    assert_eq!(buffers.add_cpu_data(&[4.0]), 3);
+    assert_eq!(buffers.get_cpu_float_buffer(), &[1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(buffers.add_gpu_data(&[5.0, 6.0]), 0);
+    assert_eq!(buffers.add_gpu_data(&[6.0]), 1);
+    assert_eq!(buffers.get_gpu_float_resource(), &[5.0, 6.0]);
+    buffers.finalize();
+    assert!(buffers.is_finalized());
+    Ok(())
+}
+
 /// Verify Niagara ID arrays and compile-time defines.
 fn array_niagara_id() -> Result<(), String> {
     use niagara::array_niagara_id::{FNiagaraID, UNiagaraDataInterfaceArrayNiagaraID};
@@ -649,5 +664,6 @@ pub fn run() -> Result<(), String> {
     graph_cache_and_tick_behavior()
         .map_err(|e| format!("Niagara graph cache and tick behavior: {e}"))?;
     array_niagara_id().map_err(|e| format!("Niagara ID array: {e}"))?;
+    system_static_buffers().map_err(|e| format!("Niagara static buffers: {e}"))?;
     Ok(())
 }

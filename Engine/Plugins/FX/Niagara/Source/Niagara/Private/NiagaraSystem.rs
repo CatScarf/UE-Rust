@@ -39,6 +39,8 @@ pub mod mesh_common;
 pub mod neighbor_grid3d;
 #[path = "../Public/NiagaraDefines.rs"]
 pub mod niagara_defines;
+#[path = "NiagaraSystemStaticBuffers.rs"]
+pub mod niagara_system_static_buffers;
 #[path = "NiagaraResourceArrayWriter.rs"]
 pub mod resource_array_writer;
 #[path = "NiagaraScriptExecutionContext.rs"]

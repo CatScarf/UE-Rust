@@ -924,6 +924,48 @@ fn uniform_partition_convolution() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify LKFS analysis produces finite channel and overall results.
+fn lkfs_analyzer() -> Result<(), String> {
+    use signal_processing::lkfs_analyzer::{
+        FLKFSAnalyzer, FLKFSAnalyzerResults, FLKFSAnalyzerSettings,
+    };
+    use signal_processing::loudness_analyzer::FLoudnessAnalyzerSettings;
+    let settings = FLKFSAnalyzerSettings {
+        loudness_analyzer_settings: FLoudnessAnalyzerSettings {
+            fft_size: 64,
+            window_type: EWindowType::None,
+            loudness_curve_type: signal_processing::loudness_analyzer::ELoudnessCurveType::None,
+            min_analysis_frequency: 0.0,
+            max_analysis_frequency: 24000.0,
+            window_size: 64,
+            scaling_method:
+                signal_processing::loudness_analyzer::ELoudnessAnalyzerScalingMethod::Corrected,
+        },
+        analysis_period: 0.01,
+        analysis_window_duration: 0.02,
+        short_term_loudness_duration: 0.05,
+        integrated_loudness_analysis_period: 0.02,
+        integrated_loudness_duration: 0.1,
+        b_calculate_per_channel_loudness_range: false,
+        b_calculate_overall_loudness_range: false,
+    };
+    let mut analyzer =
+        FLKFSAnalyzer::with_fft(2, 8000.0, settings, Some(Box::new(FTestDft { size: 64 })));
+    let mut results = FLKFSAnalyzerResults::default();
+    let input = vec![0.25f32; 640];
+    analyzer.analyze(&input, &mut results);
+    assert_eq!(results.get_num_channels(), 2);
+    assert!(!results.get_loudness_results().is_empty());
+    for result in results.get_loudness_results() {
+        assert!(result.loudness.is_finite());
+        assert!(result.energy.is_finite() && result.energy >= 0.0);
+    }
+    analyzer.reset();
+    results.reset();
+    assert!(results.get_loudness_results().is_empty());
+    Ok(())
+}
+
 /// Verify spectral pitch shifter settings and bounded processing.
 fn spectral_pitch_shifter() -> Result<(), String> {
     use signal_processing::spectral_pitch_shifter::{
@@ -1532,6 +1574,7 @@ pub fn run() -> Result<(), String> {
     stft_processor().map_err(|error| format!("STFT processor: {error}"))?;
     loudness_analyzer().map_err(|error| format!("Loudness analyzer: {error}"))?;
     spectral_pitch_shifter().map_err(|error| format!("Spectral pitch shifter: {error}"))?;
+    lkfs_analyzer().map_err(|error| format!("LKFS analyzer: {error}"))?;
     uniform_partition_convolution()
         .map_err(|error| format!("Uniform partition convolution: {error}"))?;
     wav_encoder().map_err(|error| format!("WAV encoder: {error}"))?;

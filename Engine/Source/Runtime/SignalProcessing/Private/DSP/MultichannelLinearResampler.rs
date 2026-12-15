@@ -120,6 +120,8 @@ pub mod lfo;
 pub mod linear_interp_fractional_delay;
 #[path = "LinkwitzRileyBandSplitter.rs"]
 pub mod linkwitz_riley_band_splitter;
+#[path = "LKFSAnalyzer.rs"]
+pub mod lkfs_analyzer;
 #[path = "LKFSUtils.rs"]
 pub mod lkfs_utils;
 #[path = "LongDelayAPF.rs"]
@@ -138,6 +140,8 @@ pub mod modulation_matrix;
 pub mod multi_mono;
 #[path = "MultichannelBuffer.rs"]
 pub mod multichannel_buffer;
+#[path = "MultithreadedPatching.rs"]
+pub mod multithreaded_patching;
 #[path = "Noise.rs"]
 pub mod noise;
 #[path = "OnePole.rs"]

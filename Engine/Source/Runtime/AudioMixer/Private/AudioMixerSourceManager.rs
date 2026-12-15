@@ -21,6 +21,8 @@ pub mod effects_manager;
 pub mod generator_source;
 #[path = "LoudnessAccumulator.rs"]
 pub mod loudness_accumulator;
+#[path = "LoudnessBlockMeter.rs"]
+pub mod loudness_block_meter;
 #[path = "AudioMixerDevice.rs"]
 pub mod mixer_device;
 #[path = "Quartz/QuartzClockHandleErrors.rs"]

@@ -501,6 +501,41 @@ fn constant_q() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify multithreaded patch input, mixer and splitter routing.
+fn multithreaded_patching() -> Result<(), String> {
+    use signal_processing::multithreaded_patching::{
+        FPatchInput, FPatchMixer, FPatchOutput, FPatchSplitter,
+    };
+    use std::sync::Arc;
+    let output = Arc::new(FPatchOutput::new(8, 1.0));
+    let mut input = FPatchInput::new(Some(Arc::clone(&output)));
+    assert_eq!(input.push_audio(Some(&[1.0, 2.0, 3.0]), 3), 3);
+    let mut popped = vec![0.0f32; 2];
+    assert_eq!(output.pop_audio(&mut popped, 2, false), 2);
+    assert!(close(popped[0], 1.0));
+    assert!(close(popped[1], 2.0));
+    let mixer = FPatchMixer::new();
+    let mut mixer_input = mixer.add_new_input(8, 1.0);
+    assert_eq!(
+        mixer_input.push_audio(Some(&[0.5, 0.25, 0.125, 0.0625]), 4),
+        4
+    );
+    let mut mixed = vec![0.0f32; 4];
+    assert_eq!(mixer.pop_audio(&mut mixed, 4, false), 4);
+    assert!(close(mixed[0], 0.5));
+    assert!(close(mixed[3], 0.0625));
+    assert_eq!(mixer.num(), 1);
+    mixer.remove_patch(&mixer_input);
+    assert_eq!(mixer.num(), 0);
+    let splitter = FPatchSplitter::new();
+    let split_output = splitter.add_new_patch(4, 1.0);
+    assert_eq!(splitter.push_audio(Some(&[0.5, -0.5, 0.25, -0.25]), 4), 4);
+    let mut split_popped = vec![0.0f32; 4];
+    assert_eq!(split_output.pop_audio(&mut split_popped, 4, false), 4);
+    assert!(close(split_popped[1], -0.5));
+    Ok(())
+}
+
 /// Verify WAV channel masks, common formats and pretty printing.
 fn wav_format_utils() -> Result<(), String> {
     use signal_processing::audio_channel_utils::EAudioMixerChannel;
@@ -1070,6 +1105,7 @@ pub fn run() -> Result<(), String> {
     audio_channel_format_converter().map_err(|e| format!("Audio channel format converter: {e}"))?;
     audio_channel_utils().map_err(|e| format!("Audio channel utils: {e}"))?;
     wav_format_utils().map_err(|e| format!("WAV format utils: {e}"))?;
+    multithreaded_patching().map_err(|e| format!("Multithreaded patching: {e}"))?;
     constant_q().map_err(|e| format!("Constant Q: {e}"))?;
     directed_graph_algo().map_err(|e| format!("Directed graph algorithms: {e}"))?;
     checked_audio_buffer().map_err(|e| format!("Checked audio buffer: {e}"))?;

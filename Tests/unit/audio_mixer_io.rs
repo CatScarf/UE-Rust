@@ -626,6 +626,83 @@ impl audio_mixer::audio_mixer_generator_source::IGeneratorSourceManager for FTes
     }
 }
 
+struct FZeroFft {
+    size: usize,
+}
+
+impl signal_processing::fft_algorithm::IFFTAlgorithm for FZeroFft {
+    /// Return the transform size.
+    fn size(&self) -> i32 {
+        self.size as i32
+    }
+
+    /// Report unscaled output.
+    fn forward_scaling(&self) -> signal_processing::fft_algorithm::EFFTScaling {
+        signal_processing::fft_algorithm::EFFTScaling::None
+    }
+
+    /// Report unscaled inverse output.
+    fn inverse_scaling(&self) -> signal_processing::fft_algorithm::EFFTScaling {
+        signal_processing::fft_algorithm::EFFTScaling::None
+    }
+
+    /// Fill complex output with zeroes.
+    fn forward_real_to_complex(&mut self, _in_real: &[f32], out_complex: &mut [f32]) {
+        out_complex.fill(0.0);
+    }
+
+    /// Fill real output with zeroes.
+    fn inverse_complex_to_real(&mut self, _in_complex: &[f32], out_real: &mut [f32]) {
+        out_real.fill(0.0);
+    }
+
+    /// Process a batch of zero transforms.
+    fn batch_forward_real_to_complex(
+        &mut self,
+        in_real: &[&[f32]],
+        out_complex: &mut [&mut [f32]],
+    ) {
+        for (input, output) in in_real.iter().zip(out_complex.iter_mut()) {
+            self.forward_real_to_complex(input, output);
+        }
+    }
+
+    /// Process a batch of zero inverse transforms.
+    fn batch_inverse_complex_to_real(
+        &mut self,
+        in_complex: &[&[f32]],
+        out_real: &mut [&mut [f32]],
+    ) {
+        for (input, output) in in_complex.iter().zip(out_real.iter_mut()) {
+            self.inverse_complex_to_real(input, output);
+        }
+    }
+}
+
+/// Verify loudness block metering and block callbacks.
+fn loudness_block_meter() -> Result<(), String> {
+    let mut meter = audio_mixer::loudness_block_meter::FLoudnessBlockMeter::with_fft(
+        &[
+            signal_processing::audio_channel_utils::EAudioMixerChannel::FrontLeft,
+            signal_processing::audio_channel_utils::EAudioMixerChannel::FrontRight,
+        ],
+        1000.0,
+        Some(Box::new(FZeroFft { size: 4096 })),
+    );
+    assert_eq!(meter.get_num_channels(), 2);
+    assert_eq!(meter.get_sample_rate(), 1000.0);
+    assert_eq!(meter.get_num_frames_per_block(), 100);
+    let input = vec![0.5f32; 12000];
+    let mut blocks = Vec::new();
+    meter.process_audio(&input, |block| blocks.push(*block));
+    assert!(!blocks.is_empty());
+    assert!(blocks.iter().all(|block| block.peak.is_finite()));
+    assert_eq!(meter.get_num_frames_in_block(), 0);
+    meter.reset();
+    assert_eq!(meter.get_num_frames_in_block(), 0);
+    Ok(())
+}
+
 /// Verify generator source allocation, play/stop and release.
 fn audio_mixer_generator_source() -> Result<(), String> {
     use std::sync::{Arc, Mutex};
@@ -881,6 +958,7 @@ pub fn run() -> Result<(), String> {
     sound_file().map_err(|e| format!("Sound file metadata: {e}"))?;
     audio_generator().map_err(|e| format!("Audio generator: {e}"))?;
     audio_mixer_generator_source().map_err(|e| format!("Audio mixer generator source: {e}"))?;
+    loudness_block_meter().map_err(|e| format!("Loudness block meter: {e}"))?;
     audio_mixer_interfaces().map_err(|e| format!("Audio mixer interfaces: {e}"))?;
     audio_mixer_cvars().map_err(|e| format!("Audio mixer CVars: {e}"))?;
     Ok(())

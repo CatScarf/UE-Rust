@@ -10,6 +10,7 @@ type Resource = ID3D12Resource;
 
 pub(super) struct FRayTracingPipeline {
     device: ID3D12Device5,
+    pub radiance_cache: ID3D12PipelineState,
     pub probes: ID3D12PipelineState,
     pub reflections: ID3D12PipelineState,
     scene: Option<FScene>,
@@ -284,6 +285,8 @@ impl FRayTracingPipeline {
         if tier < D3D12_RAYTRACING_TIER_1_1.0 {
             return Ok(None);
         }
+        let radiance_cache = uav::compute_pso(device, root, &shaders.inline_radiance_cache)
+            .map_err(|e| format!("Inline radiance cache: {e}"))?;
         let probes = uav::compute_pso(device, root, &shaders.inline_probes)
             .map_err(|e| format!("Inline Lumen probes: {e}"))?;
         let reflections = uav::compute_pso(device, root, &shaders.inline_reflections)
@@ -293,6 +296,7 @@ impl FRayTracingPipeline {
             .map_err(|e| format!("Query ID3D12Device5: {e}"))?;
         Ok(Some(Self {
             device,
+            radiance_cache,
             probes,
             reflections,
             scene: None,

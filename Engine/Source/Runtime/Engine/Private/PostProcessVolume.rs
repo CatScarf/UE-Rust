@@ -174,6 +174,7 @@ fn scalar(tag: &FPropertyTag<'_>) -> Result<f32, String> {
 pub struct FPostProcessOverrides {
     pub lumen_gi: Option<bool>,
     pub lumen_final_gather_quality: Option<f32>,
+    pub lumen_final_gather_lighting_update_speed: Option<f32>,
     pub lumen_max_trace_distance: Option<f32>,
     pub lumen_reflection_quality: Option<f32>,
     pub reflection_method: Option<crate::EReflectionMethod>,
@@ -280,6 +281,10 @@ impl FPostProcessOverrides {
                     &mut values.lumen_final_gather_quality,
                     defaults.lumen_final_gather_quality,
                 ),
+                "LumenFinalGatherLightingUpdateSpeed" => (
+                    &mut values.lumen_final_gather_lighting_update_speed,
+                    defaults.lumen_final_gather_lighting_update_speed,
+                ),
                 "LumenMaxRoughnessToTraceReflections" => (
                     &mut values.lumen_max_roughness_to_trace_reflections,
                     defaults.lumen_max_roughness_to_trace_reflections,
@@ -376,6 +381,10 @@ impl FPostProcessOverrides {
             (
                 &mut settings.lumen_final_gather_quality,
                 self.lumen_final_gather_quality,
+            ),
+            (
+                &mut settings.lumen_final_gather_lighting_update_speed,
+                self.lumen_final_gather_lighting_update_speed,
             ),
             (
                 &mut settings.lumen_max_roughness_to_trace_reflections,

@@ -269,6 +269,11 @@ impl FCapture {
             probe_width: None,
             pass,
         };
+        if resource.format == "RadianceCache" && resource.name != "RadianceCacheState" {
+            return self
+                .record_cache(&resource, data)
+                .map_err(|e| format!("Export {}: {e}", resource.name));
+        }
         self.record(&resource, data)
             .map_err(|e| format!("Write {}: {e}", resource.name))?;
         if resource.name == "GBufferB" {
@@ -469,6 +474,83 @@ impl FCapture {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Export active clipmap entries and exclude unallocated directional memory.
+    fn record_cache(&mut self, r: &FResource, data: &[u8]) -> Result<(), String> {
+        const CELLS: usize = 192 * 48 * 48;
+        const SLOTS: usize = 4096;
+        const HEADER: usize = (CELLS + 2) * 8;
+        const ATLAS: usize = HEADER + SLOTS * 16;
+        const PITCH: usize = 32 * 32 * 8;
+        if data.len() < ATLAS {
+            return Err(format!("Short cache header: {} bytes", data.len()));
+        }
+        let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let count = word(&data[4..]).min(SLOTS as u32) as usize;
+        let plane = |name: &str, format: &str, extent: [u32; 2]| {
+            let mut out = FResource::new(name, format, extent);
+            out.pass = r.pass;
+            out
+        };
+        if r.name == "RadianceCacheAllocation" {
+            let mut index = Vec::with_capacity(CELLS * 4);
+            for cell in data[16..HEADER].as_chunks::<8>().0 {
+                index.extend_from_slice(&word(cell).wrapping_sub(1).to_le_bytes());
+            }
+            let mut volume = plane("RadianceProbeIndirectionTexture", "PF_R32_UINT", [192, 48]);
+            volume.depth = 48;
+            self.record(&volume, &index)
+                .map_err(|e| format!("Write cache indirection: {e}"))?;
+            self.record(
+                &plane("RadianceCacheAllocation", "PF_R32_UINT", [1, 1]),
+                &(count as u32).to_le_bytes(),
+            )
+            .map_err(|e| format!("Write probe count: {e}"))?;
+            return Ok(());
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let source = r.name == "RadianceCacheSource";
+        let base = if source { ATLAS } else { ATLAS + SLOTS * PITCH };
+        let samples = data
+            .get(base..base + count * PITCH)
+            .ok_or("Incomplete cache directions")?;
+        let mut radiance = Vec::with_capacity(samples.len());
+        let mut depth = Vec::with_capacity(samples.len() / 4);
+        for texel in samples.as_chunks::<8>().0 {
+            radiance.extend_from_slice(&texel[..6]);
+            radiance.extend_from_slice(&0x3c00u16.to_le_bytes());
+            depth.extend_from_slice(&texel[6..]);
+        }
+        let extent = [32, 32 * count as u32];
+        if source {
+            let mut centers = Vec::with_capacity(count * 16);
+            for (slot, entry) in data[HEADER..ATLAS]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .take(count)
+                .enumerate()
+            {
+                let level = (word(&entry[12..]) / 48) % 4;
+                centers.extend_from_slice(&entry[..12]);
+                centers.extend_from_slice(&((level << 24) | slot as u32).to_le_bytes());
+            }
+            self.record(
+                &plane("ProbeTraceData", "PF_A32B32G32R32F", [count as u32, 1]),
+                &centers,
+            )
+            .map_err(|e| format!("Write cache positions: {e}"))?;
+            self.record(
+                &plane("DepthProbeAtlasTexture", "PF_R16_UINT", extent),
+                &depth,
+            )
+            .map_err(|e| format!("Write cache depth: {e}"))?;
+        }
+        self.record(&plane(&r.name, "PF_FloatRGBA", extent), &radiance)
+            .map_err(|e| format!("Write cache lighting: {e}"))
     }
 
     /// Split direction descriptors from per-receiver BRDF coefficients and tracing densities.

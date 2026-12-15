@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "DumpRadianceCache.rs"]
+mod cache;
 #[path = "DumpHistogram.rs"]
 mod histogram;
 #[path = "DumpParameters.rs"]
@@ -56,6 +58,10 @@ fn view_extent(name: &str) -> Option<[usize; 2]> {
 /// Normalize the public resource names shared by the two render graphs.
 fn semantic(name: &str) -> &str {
     match name {
+        "Lumen.RadianceCache.ProbeTraceData" => "ProbeTraceData",
+        "Lumen.RadianceCache.DepthProbeAtlasTexture" => "DepthProbeAtlasTexture",
+        "Lumen.RadianceCache.RadianceProbeAtlasTextureSource" => "RadianceCacheSource",
+        "Lumen.RadianceCache.FinalRadianceAtlas" => "RadianceCache",
         "Lumen.ScreenProbeGather.ScreenProbeRadianceSHAmbient" => "ScreenProbeRadianceSHAmbient",
         "Lumen.ScreenProbeGather.ScreenProbeRadianceSHDirectional" => {
             "ScreenProbeRadianceSHDirectional"
@@ -187,7 +193,12 @@ impl Frame {
                     "SceneColor" => event.contains("ComposeTranslucency"),
                     _ => false,
                 };
-                let score = (preferred, d["ExtentX"].as_u64().unwrap_or(0), index);
+                let order = if name == "ProbeTraceData" {
+                    usize::MAX - index
+                } else {
+                    index
+                };
+                let score = (preferred, d["ExtentX"].as_u64().unwrap_or(0), order);
                 if rank.is_none_or(|r| score > r)
                     && self.folder.join("Resources").join(&path).is_file()
                 {
@@ -558,7 +569,9 @@ fn physical(name: &str, value: f32, scale: f32) -> f64 {
 fn radiance(name: &str) -> bool {
     matches!(
         name,
-        "DiffuseIndirect"
+        "RadianceCache"
+            | "RadianceCacheSource"
+            | "DiffuseIndirect"
             | "RoughSpecularIndirect"
             | "ReflectionWorld"
             | "ReflectionResolve"
@@ -824,6 +837,9 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .collect()
     };
     for name in names {
+        if name == "ProbeTraceData" {
+            continue;
+        }
         let Some(mut a) = left
             .surface(name)
             .map_err(|e| format!("Reference {name}: {e}"))?
@@ -872,6 +888,14 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
                 .map_err(|e| format!("Orient reference directions: {e}"))?;
             probes::align(&right, &mut b, side as usize, name)
                 .map_err(|e| format!("Orient candidate directions: {e}"))?;
+        }
+        if matches!(
+            name,
+            "RadianceCache" | "RadianceCacheSource" | "DepthProbeAtlasTexture"
+        ) && !cache::align(&left, &right, &mut a, &mut b, name)
+            .map_err(|e| format!("Match {name} by probe center: {e}"))?
+        {
+            continue;
         }
         measure(name, &a, &b, output, attribution.as_mut())
             .map_err(|e| format!("Compare {name}: {e}"))?;

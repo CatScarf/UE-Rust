@@ -290,6 +290,11 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 }
             }
             if frame.screen_probes {
+                if deferred {
+                    self.radiance_cache
+                        .prepare(&self.device)
+                        .map_err(|e| format!("Prepare probe cache: {e}"))?;
+                }
                 let size = FScreenProbeAtlas::new([x, y], frame.probe_resolution).bytes();
                 if self
                     .probes
@@ -599,6 +604,10 @@ impl FD3D12DynamicRHI {
                     if screen_probes {
                         let (pair, _) = self.probes.as_ref().ok_or("No allocated probe atlas")?;
                         let atlas = &pair[0];
+                        let grid = FScreenProbeAtlas::new([x, y], self.probe_resolution);
+                        let [groups_x, groups_y] = grid.dispatch(deferred.is_some());
+                        dimensions[6] = self.probe_resolution.spacing();
+                        dimensions[7] = grid.filter_flags(false);
                         Self::transition(
                             &list,
                             &pair[2],
@@ -635,22 +644,30 @@ impl FD3D12DynamicRHI {
                                 pair[2].GetGPUVirtualAddress(),
                             );
                             list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
+                            self.radiance_cache
+                                .record(
+                                    &list,
+                                    inline.map(|p| &p.radiance_cache),
+                                    dimensions,
+                                    grid,
+                                    frame.map_or(0, |f| f.radiance_probe_budget),
+                                    &mut dump,
+                                )
+                                .map_err(|e| format!("Update radiance cache: {e}"))?;
                             list.SetPipelineState(
                                 inline.map_or(&self.deferred_probe_pipeline, |p| &p.probes),
                             );
                         } else {
                             list.SetPipelineState(&self.probe_pipeline);
                         }
-                        let grid = FScreenProbeAtlas::new([x, y], self.probe_resolution);
-                        let [groups_x, groups_y] = grid.dispatch(deferred.is_some());
-                        dimensions[6] = self.probe_resolution.spacing();
-                        dimensions[7] = grid.filter_flags(false);
+
                         list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                         list.SetComputeRootUnorderedAccessView(5, atlas.GetGPUVirtualAddress());
                         dump.begin(
                             "Scene/Lumen/ScreenProbeGather/TraceScreenProbes",
                             &[
                                 "PreviousEyeAdaptationBuffer",
+                                "RadianceCache",
                                 "HZB",
                                 "GBufferA",
                                 "PrimitiveId",

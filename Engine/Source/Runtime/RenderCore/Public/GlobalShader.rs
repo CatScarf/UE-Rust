@@ -155,6 +155,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Update sparse world-space lighting probes using the deferred scene bindings.
+    pub fn radiance_cache() -> Self {
+        Self {
+            entry: "UpdateRadianceCacheCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Build a closest and furthest depth hierarchy from the deferred viewport.
     pub fn hzb() -> Self {
         Self {

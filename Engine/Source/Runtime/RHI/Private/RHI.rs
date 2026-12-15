@@ -359,6 +359,7 @@ pub struct FRHIFrame<'a> {
     pub blue_noise: Option<&'static FBlueNoiseTexture>,
     pub preintegrated_gf: Option<&'static FPreintegratedGF>,
     pub probe_history: Option<FRHIProbeHistory>,
+    pub radiance_probe_budget: u32,
     pub probe_resolution: ERHIProbeResolution,
     pub width: u32,
     pub height: u32,

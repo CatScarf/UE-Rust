@@ -429,7 +429,8 @@ impl FSceneRenderer {
                 std::array::from_fn(|j| layer.luminance[j] + layer.ambient[j] * ambient[j]),
                 layer.cutoff,
             );
-            data.push([layer.end, fog_lights as f32, 0.], 0.);
+            let capture_density = sky_light.map_or(0., |(_, height)| layer.density_at(height - z));
+            data.push([layer.end, fog_lights as f32, capture_density], 0.);
         }
         if sh_rows > 0 {
             let mut capture = [0.; 9];
@@ -802,6 +803,7 @@ impl FSceneRenderer {
                     screen_probes: false,
                     probe_history: None,
                     probe_resolution: Default::default(),
+                    radiance_probe_budget: 0,
                     reflections: None,
                     eye_adaptation: None,
                     fog: None,
@@ -983,6 +985,12 @@ impl FSceneRenderer {
                 screen_probes: probes,
                 probe_history,
                 probe_resolution: lumen_screen_probe_gather::resolution(view),
+                radiance_probe_budget: (100.0
+                    * view
+                        .post_process
+                        .lumen_final_gather_lighting_update_speed
+                        .clamp(0.5, 4.))
+                .round() as u32,
                 reflections: lumen_reflections::parameters(view, deferred),
                 eye_adaptation,
                 fog,

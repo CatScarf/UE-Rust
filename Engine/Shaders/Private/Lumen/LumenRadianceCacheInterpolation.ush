@@ -1,0 +1,111 @@
+// Four camera-aligned clipmaps share a sparse table of traced directional probes.
+static const uint CacheLevels=4;
+static const uint CacheGrid=48;
+static const uint CacheCells=CacheLevels*CacheGrid*CacheGrid*CacheGrid;
+static const uint CacheSlots=4096;
+static const uint CacheSide=32;
+static const uint CacheMetadata=2+CacheCells;
+static const uint CacheAtlas=CacheMetadata+2*CacheSlots;
+static const uint CacheFiltered=CacheAtlas+CacheSlots*CacheSide*CacheSide;
+
+struct FCacheCoverage
+{
+    uint level;
+    int3 lower;
+    float3 blend;
+    float cell;
+};
+
+// Keep world grid centers fixed while the camera moves inside one cell.
+float CacheSpacing(uint level)
+{
+    return (5000./CacheGrid)*(1u<<level);
+}
+
+// Locate the first clipmap offering the complete trilinear interpolation footprint.
+FCacheCoverage CacheCoverage(float3 position)
+{
+    FCacheCoverage result=(FCacheCoverage)0;
+    result.level=CacheLevels;
+    [loop]for(uint level=0;level<CacheLevels;level++)
+    {
+        float cell=CacheSpacing(level);
+        float3 coord=position/cell-floor(Scene[0].xyz/cell)+CacheGrid/2;
+        if(all(coord>=0) && all(coord<CacheGrid-1))
+        {
+            result.level=level;
+            result.lower=int3(floor(coord));
+            result.blend=frac(coord);
+            result.cell=cell;
+            break;
+        }
+    }
+    return result;
+}
+
+// Select the three offsets of one trilinear corner.
+uint3 CacheCorner(uint i)
+{
+    return uint3(i&1,(i>>1)&1,i>>2);
+}
+
+// Place clipmaps next to one another along the X axis of the indirection texture.
+uint CacheCellID(uint level,uint3 cell)
+{
+    return cell.x+CacheGrid*(level+CacheLevels*(cell.y+CacheGrid*cell.z));
+}
+
+// Decode the center relative to the current view's world origin.
+float3 CacheCenter(uint id)
+{
+    uint level=(id/CacheGrid)%CacheLevels;
+    uint3 cell=uint3(id%CacheGrid,(id/(CacheGrid*CacheLevels))%CacheGrid,id/(CacheGrid*CacheGrid*CacheLevels));
+    float spacing=CacheSpacing(level);
+    return (float3(cell)-CacheGrid/2+floor(Scene[0].xyz/spacing))*spacing;
+}
+
+// Decode one scene-linear ray with the hit depth stored in alpha.
+float4 ReadCacheTexel(uint index)
+{
+    uint2 words=ReflectionSceneColor[index];
+    uint depth=words.y>>16;
+    float distance=depth==65535u?65503:f16tof32(depth&0x7ffe);
+    return float4(f16tof32(uint3(words.x&65535,words.x>>16,words.y&65535)),distance);
+}
+
+// Reproject onto the probe sphere and correct the solid angle of the sample.
+float4 LookupCacheCorner(uint slot,float3 delta,float3 direction,float radius)
+{
+    float projection=dot(delta,direction);
+    float root=sqrt(max(0,projection*projection+radius*radius-dot(delta,delta)));
+    float distance=root-projection;
+    float3 projected=delta+direction*distance;
+    float correction=distance*distance/max(1e-6,radius*root);
+    FProbeRadianceTap tap=DirectionalFootprint(normalize(projected),CacheSide);
+    uint4 address=CacheFiltered+slot*CacheSide*CacheSide+tap.offsets;
+    float4 row0=lerp(ReadCacheTexel(address.x),ReadCacheTexel(address.y),tap.fraction.x);
+    float4 row1=lerp(ReadCacheTexel(address.z),ReadCacheTexel(address.w),tap.fraction.x);
+    float4 sampleValue=lerp(row0,row1,tap.fraction.y);
+    sampleValue.rgb*=correction;
+    return sampleValue;
+}
+
+// Blend independently traced probe neighborhoods; uncovered cells fall back to traversal.
+bool SampleRadianceCache(FCacheCoverage grid,float3 position,float3 direction,bool requireLighting,out float4 result)
+{
+    result=0;
+    if(grid.level>=CacheLevels)return false;
+    [loop]for(uint i=0;i<8;i++)
+    {
+        uint3 corner=CacheCorner(i);
+        uint cell=CacheCellID(grid.level,uint3(grid.lower)+corner);
+        uint2 entry=ReflectionSceneColor[2+cell];
+        uint encoded=entry.x;
+        if(encoded==0 || encoded>CacheSlots || (requireLighting && entry.y==0))return false;
+        float3 weights=lerp(1-grid.blend,grid.blend,float3(corner));
+        float3 delta=position-CacheCenter(cell);
+        float4 value=LookupCacheCorner(encoded-1,delta,direction,1.5*sqrt(3.)*grid.cell);
+        result+=value*(weights.x*weights.y*weights.z);
+    }
+    return true;
+}

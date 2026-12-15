@@ -280,6 +280,7 @@ impl FDump {
         // Reused allocations can contain an older, larger viewport and compacted trace queues.
         let bytes = match (name, format) {
             ("ReflectionTemporal", _) | (_, "ReflectionTrace") => Some(24usize),
+            (_, "RadianceCache") => Some(8),
             (_, "PF_FloatRGB") => Some(4),
             (_, "ReflectionHistory" | "LightingPair") => Some(16),
             ("ReflectionSpatial" | "SceneColorBeforeFog" | "SceneColor", _) => Some(8),

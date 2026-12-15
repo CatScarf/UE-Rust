@@ -41,6 +41,8 @@ mod mesh_preview;
 mod preview;
 #[path = "D3D12Query.rs"]
 mod query;
+#[path = "D3D12LumenRadianceCache.rs"]
+mod radiance_cache;
 #[path = "D3D12RayTracing.rs"]
 mod ray_tracing;
 #[path = "D3D12LumenReflections.rs"]
@@ -106,6 +108,7 @@ pub struct FD3D12DynamicRHI {
     deferred_root: ID3D12RootSignature,
     ray_tracing: Option<ray_tracing::FRayTracingPipeline>,
     deferred_pipeline: ID3D12PipelineState,
+    radiance_cache: radiance_cache::FRadianceCache,
     deferred_probe_pipeline: ID3D12PipelineState,
     depth_hierarchy: hzb::FHierarchicalZBuffer,
     reflections: reflections::FReflectionPass,
@@ -237,6 +240,8 @@ impl FD3D12DynamicRHI {
             .map_err(|e| format!("Exposure pipelines: {e}"))?;
         let reflections = reflections::FReflectionPass::new(&device, &deferred_root, shaders)
             .map_err(|e| format!("Reflection pipeline: {e}"))?;
+        let radiance_cache = radiance_cache::FRadianceCache::new(&device, &deferred_root, shaders)
+            .map_err(|e| format!("Radiance cache pipeline: {e}"))?;
         let depth_hierarchy = hzb::FHierarchicalZBuffer::new(&device, &deferred_root, &shaders.hzb)
             .map_err(|e| format!("Depth hierarchy: {e}"))?;
         let deferred_probe_pipeline =
@@ -319,6 +324,7 @@ impl FD3D12DynamicRHI {
             deferred_root,
             ray_tracing,
             deferred_pipeline,
+            radiance_cache,
             deferred_probe_pipeline,
             depth_hierarchy,
             reflections,

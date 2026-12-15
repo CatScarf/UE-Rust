@@ -1,0 +1,181 @@
+// Reset allocation when the snapped world lattice changes or view history is invalid.
+bool ResetCache()
+{
+    float stepSize=CacheSpacing(0);
+    return PreviousForward.w<=0 || any(floor(PreviousEye.xyz/stepSize)!=floor(Scene[0].xyz/stepSize));
+}
+
+// Keep the exposure in the first word so the tracing pass can reuse its existing SRV slot.
+void PrepareRadianceCache(uint cell)
+{
+    bool reset=ResetCache();
+    if(cell==0)
+    {
+        uint count=reset?0:min(SceneOutput[0].y,CacheSlots);
+        uint cursor=reset?0:SceneOutput[1].x;
+        SceneOutput[0]=uint2(asuint(LightingPreExposure()),count);
+        SceneOutput[1]=uint2(count>0?(cursor+(IntegrateProbes>>18))%count:0,count);
+    }
+    if(cell<CacheCells && reset)SceneOutput[2+cell]=0;
+}
+
+// Reserve one slot per world cell even if many screen receivers share that corner.
+void MarkCacheCell(uint cell)
+{
+    uint original;
+    InterlockedCompareExchange(SceneOutput[2+cell].x,0,0xffffffffu,original);
+    if(original!=0)return;
+    uint slot;
+    InterlockedAdd(SceneOutput[0].y,1,slot);
+    if(slot>=CacheSlots)
+    {
+        SceneOutput[2+cell].x=0;
+        return;
+    }
+    SceneOutput[2+cell].x=slot+1;
+    uint record=CacheMetadata+slot*2;
+    float3 relative=CacheCenter(cell)-Scene[0].xyz;
+    SceneOutput[record]=asuint(relative.xy);
+    SceneOutput[record+1]=uint2(asuint(relative.z),cell);
+}
+
+// Mark the eight cells needed by the visible uniform and adaptive receivers.
+void MarkRadianceCache(uint2 tile,uint lane)
+{
+    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    uint count=size.x*size.y;
+    uint probe=tile.y*size.x+tile.x;
+    if(probe>=count+count/2)return;
+    SpawnScreenProbe(size,probe,lane);
+    GroupMemoryBarrierWithGroupSync();
+    if(lane>=8 || ReceiverId==0)return;
+    FCacheCoverage grid=CacheCoverage(ProbePosition);
+    if(grid.level<CacheLevels)MarkCacheCell(CacheCellID(grid.level,uint3(grid.lower)+CacheCorner(lane)));
+}
+
+// Trace one equal-area directional tile starting beyond the cell diagonal.
+void TraceRadianceCache(uint slot,uint ray)
+{
+    uint count=min(CacheSlots,SceneOutput[0].y);
+    if(slot>=count)return;
+    uint2 update=SceneOutput[1];
+    uint cell=SceneOutput[CacheMetadata+2*slot+1].y;
+    float3 origin=CacheCenter(cell);
+    if(ray==0)
+    {
+        float3 relative=origin-Scene[0].xyz;
+        SceneOutput[CacheMetadata+2*slot]=asuint(relative.xy);
+        SceneOutput[CacheMetadata+2*slot+1].x=asuint(relative.z);
+    }
+    if(slot<update.y && (slot+count-update.x)%count>=(IntegrateProbes>>18))return;
+    // A new cell has only emissive and sky visibility until its first surface lighting update.
+    if(ray==0 && slot<update.y)SceneOutput[2+cell].y=1;
+    uint level=(cell/CacheGrid)%CacheLevels;
+    float minimum=sqrt(3.)*CacheSpacing(level);
+    uint2 coord=uint2(ray%CacheSide,ray/CacheSide);
+    float3 direction=ProbeToWorld((coord+0.5)/CacheSide);
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
+    uint localStart=lights+(uint)Scene[header].x*2;
+    uint first=localStart+4*(uint)Scene[lights-1].w;
+    uint end=first+5*(uint)Scene[4].x;
+    float3 position,normal,base,emission;
+    float distance;
+    uint surface;
+    float3 radiance=BounceRadiance(lights,localStart,first,end,origin,direction,
+        distance,base,position,normal,surface,emission,minimum,true);
+    if(distance>=1e9)radiance=ProbeSky(header,direction);
+    else if(slot>=update.y)radiance=emission;
+    uint depth=distance>=1e9?65535u:((f32tof16(min(abs(distance),65503))&0x7ffe)|(distance>0?32768u:0u));
+    uint2 record=EncodeSHRecord(float4(radiance,0));
+    record.y|=depth<<16;
+    SceneOutput[CacheAtlas+slot*CacheSide*CacheSide+ray]=record;
+}
+
+// Resolve a ray to the nearest unfiltered texel on the equal-area square.
+uint2 CacheNeighborRay(uint slot,float3 direction)
+{
+    uint2 uv=min(uint2(WorldToProbe(normalize(direction))*CacheSide),CacheSide-1);
+    return SceneOutput[CacheAtlas+slot*CacheSide*CacheSide+uv.y*CacheSide+uv.x];
+}
+
+// Unpack R16 ray depth while excluding the face and material flags.
+float ProbeDistance(uint2 record)
+{
+    uint depth=record.y>>16;
+    return depth==65535?65503:f16tof32(depth&0x7ffe);
+}
+
+// Test the diagonal segment against the depth atlas of the source cell.
+bool CacheOccluded(uint slot,float3 segment)
+{
+    float depth=ProbeDistance(CacheNeighborRay(slot,segment));
+    return depth*depth<dot(segment,segment);
+}
+
+// Decode the linear radiance before combining probes.
+float3 CacheColor(uint2 record)
+{
+    return f16tof32(uint3(record.x&65535,record.x>>16,record.y&65535));
+}
+
+// Use both diagonal visibility tests to prevent neighboring cells from leaking through walls.
+void FilterRadianceCache(uint slot,uint ray)
+{
+    uint count=min(SceneOutput[0].y,CacheSlots);
+    if(slot>=count)return;
+    uint2 state=SceneOutput[1];
+    if(slot<state.y && (slot+count-state.x)%count>=(IntegrateProbes>>18))return;
+    uint cell=SceneOutput[CacheMetadata+slot*2+1].y;
+    uint level=(cell/CacheGrid)%CacheLevels;
+    int3 coord=int3(cell%CacheGrid,(cell/(CacheGrid*CacheLevels))%CacheGrid,cell/(CacheGrid*CacheGrid*CacheLevels));
+    float spacing=CacheSpacing(level);
+    float minimum=spacing*sqrt(3.);
+    uint index=slot*CacheSide*CacheSide+ray;
+    uint2 record=SceneOutput[CacheAtlas+index];
+    float3 direction=ProbeToWorld((float2(ray%CacheSide,ray/CacheSide)+0.5)/CacheSide);
+    float3 hit=direction*ProbeDistance(record);
+    float3 diagonal=2*minimum*direction;
+    float4 sum=float4(CacheColor(record),1);
+    [loop]for(uint axis=0;axis<6;axis++)
+    {
+        int3 stepCell=0;
+        stepCell[axis/2]=(axis&1)?1:-1;
+        int3 other=coord+stepCell;
+        if(any(other<0)||any(other>=int(CacheGrid)))continue;
+        uint key=SceneOutput[2+CacheCellID(level,uint3(other))].x;
+        if(key==0 || key>CacheSlots)continue;
+        float3 delta=spacing*stepCell;
+        float3 toHit=hit-delta;
+        float distance=length(toHit);
+        if(distance<=minimum)continue;
+        float3 cone=toHit/distance;
+        uint2 adjacent=CacheNeighborRay(key-1,cone);
+        if((adjacent.y&0x80010000u)==0)continue;
+        if(CacheOccluded(slot,diagonal+delta)||CacheOccluded(key-1,diagonal-delta))continue;
+        float3 projected=delta+cone*ProbeDistance(adjacent);
+        float angle=acos(clamp(dot(normalize(projected),direction),-1,1));
+        sum+=float4(CacheColor(adjacent),1)*saturate(1-angle/0.2);
+    }
+    float3 filtered=sum.rgb/sum.w;
+    if(slot<state.y)
+    {
+        float3 history=CacheColor(SceneOutput[CacheFiltered+index]);
+        filtered=lerp(history,filtered,0.25);
+    }
+    uint2 value=EncodeSHRecord(float4(filtered,0));
+    value.y|=record.y&0xffff0000u;
+    SceneOutput[CacheFiltered+index]=value;
+}
+
+// Execute separate reset, allocation and tracing dispatches with UAV ordering between them.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(64,1,1)]
+void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    uint mode=(IntegrateProbes>>16)&3u;
+    if(mode==0)PrepareRadianceCache(group.x*64+lane);
+    else if(mode==1)MarkRadianceCache(group.xy,lane);
+    else if(mode==2)TraceRadianceCache(group.y,group.x*64+lane);
+    else FilterRadianceCache(group.y,group.x*64+lane);
+}

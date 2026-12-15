@@ -112,6 +112,8 @@ pub fn compile(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("Global lighting library: {e}"))?;
     for shader in FGlobalShader::scene().into_iter().chain([
         FGlobalShader::deferred(),
+        FGlobalShader::radiance_cache(),
+        FGlobalShader::radiance_cache().inline_rays(),
         FGlobalShader::deferred_probes(),
         FGlobalShader::deferred_probes().inline_rays(),
         FGlobalShader::reflection_world().inline_rays(),
@@ -375,6 +377,13 @@ fn compile_stage(
         "/Engine/Private/Lumen/LumenScreenProbeImportanceSampling.usf",
     )
     .map_err(|e| format!("Probe importance sampling include: {e}"))?;
+    let cache = resolve(root, "/Engine/Private/Lumen/LumenRadianceCache.usf")
+        .map_err(|e| format!("Resolve radiance cache: {e}"))?;
+    let interpolation = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenRadianceCacheInterpolation.ush",
+    )
+    .map_err(|e| format!("Resolve cache interpolation: {e}"))?;
     let placement = resolve(root, "/Engine/Private/Lumen/LumenScreenProbePlacement.ush")
         .map_err(|e| format!("Adaptive probe placement include: {e}"))?;
     let temporal = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeTemporal.ush")
@@ -444,6 +453,8 @@ fn compile_stage(
         &temporal,
         &bent_normal,
         &placement,
+        &cache,
+        &interpolation,
         &importance,
         &gather_data,
         &shadow_projection,

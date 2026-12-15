@@ -84,13 +84,8 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
         "PF_R8G8B8A8" => [c(0), c(1), c(2), c(3)],
         "PF_B8G8R8A8" => [c(2), c(1), c(0), c(3)],
         "PF_FloatRGB" | "PF_FloatR11G11B10" => {
-            let word = u(0);
-            [
-                half(((word & 2047) << 4) as u16),
-                half((((word >> 11) & 2047) << 4) as u16),
-                half(((word >> 22) << 5) as u16),
-                1.,
-            ]
+            let [r, g, b] = crate::FFloat3Packed(u(0)).rgb();
+            [r, g, b, 1.]
         }
         "PF_A2B10G10R10" => {
             let v = u(0);
@@ -173,13 +168,27 @@ impl FCapture {
         })
     }
 
+    /// Index the one-based material draw IDs used by the visibility attachment.
+    pub fn write_primitives(&self, labels: &[(&str, &str)]) -> Result<(), String> {
+        let rows: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(index, (actor, mesh))| json!({"PrimitiveId":index+1,"Actor":actor,"Mesh":mesh}))
+            .collect();
+        stream(&self.root.join("Base/Primitives.json"), &rows)
+            .map_err(|e| format!("Save primitive labels: {e}"))
+    }
+
     /// Save the original allocation and expose fused outputs as separate lossless planes.
     pub fn write(&mut self, resource: FResource, data: &[u8]) -> Result<(), String> {
         if resource.name.is_empty()
+            || resource.name.starts_with('.')
+            || resource.name.ends_with('.')
+            || resource.name.contains("..")
             || !resource
                 .name
                 .bytes()
-                .all(|v| v.is_ascii_alphanumeric() || v == b'_')
+                .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'.'))
         {
             return Err(format!("Invalid dump resource name {}", resource.name));
         }
@@ -283,6 +292,9 @@ impl FCapture {
         let mut desc = json!({"Name":r.name,"UniqueResourceName":uid,"ByteSize":bytes.len(),"Format":r.format,
             "ExtentX":w,"ExtentY":h,"Depth":1,"NumMips":1,"NumSamples":1,"ArraySize":1,
             "File":file,"Subresource":sub,"Pass":r.pass,"Flags":[]});
+        if r.pass == 0 {
+            desc["Source"] = json!("ExternalCPU");
+        }
         if let Some(step) = typed {
             let count = w as usize * h as usize;
             let payload = bytes

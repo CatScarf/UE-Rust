@@ -1,3 +1,6 @@
+#[path = "SkyAtmosphereLut.rs"]
+mod lut;
+use lut::FAtmosphereLuts;
 use render_core::FShaderParameters;
 use ue_engine::sky_light::{FSHVectorRGB3, USkyLightComponent};
 use ue_engine::{
@@ -26,11 +29,31 @@ struct SkyView {
 }
 
 pub struct FSkyAtmosphereLUTs<'a> {
+    optical: std::sync::Arc<FAtmosphereLuts>,
     pub table: &'a FShaderParameters,
     pub ambient: [f32; 3],
     pub irradiance: FSHVectorRGB3,
     pub reused_view: bool,
     pub reused_capture: bool,
+}
+
+impl FSkyAtmosphereLUTs<'_> {
+    /// Retain the actual CPU transfer tables as external inputs to the captured frame.
+    pub fn bind(&self, layout: &mut rhi::FRHISceneLayout<'_>) {
+        for (name, table) in [
+            ("SkyAtmosphere.TransmittanceLut", &self.optical.transmission),
+            (
+                "SkyAtmosphere.MultiScatteredLuminanceLut",
+                &self.optical.multiple,
+            ),
+        ] {
+            layout.external_images.push(rhi::FRHIExternalImage {
+                name,
+                extent: table.extent,
+                texels: table.texels.clone(),
+            });
+        }
+    }
 }
 
 impl FSkyAtmosphereViewState {
@@ -93,6 +116,7 @@ impl FSkyAtmosphereViewState {
             .map(|(_, _, sh)| sh.clone())
             .unwrap_or_default();
         FSkyAtmosphereLUTs {
+            optical: FAtmosphereLuts::get(proxy),
             table: &view.table,
             ambient: view.ambient,
             irradiance,
@@ -141,51 +165,46 @@ impl FSkyAtmosphereSceneProxy<'_> {
 
     /// Integrate direct sunlight along the local solar zenith.
     pub fn transmission(&self, h: f32) -> [f32; 3] {
-        let mu = self.sun.direction[2];
-        let (length, blocked) = self.distance(h, mu);
-        if blocked {
-            return [0.; 3];
-        }
-        let mut depth = [0.; 3];
-        for i in 0..8 {
-            let a = i as f32 / 8.;
-            let b = (i + 1) as f32 / 8.;
-            let d = length * (a * a + b * b) * 0.5;
-            let (ext, _, _) = self.medium(self.altitude(h, mu, d));
-            for j in 0..3 {
-                depth[j] += length * (b * b - a * a) * ext[j];
-            }
-        }
-        depth.map(|v| (-v).exp())
+        FAtmosphereLuts::get(self)
+            .transmission
+            .to_sun(self, h, self.sun.direction[2])
     }
 
-    /// Separate the view integral from the angle-dependent phase functions.
-    fn sample(&self, h: f32, mu: f32, energy: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    /// Integrate single scattering and the isotropic source along one zenith direction.
+    fn sample(&self, h: f32, mu: f32, energy: [f32; 3]) -> [[f32; 3]; 3] {
+        let tables = FAtmosphereLuts::get(self);
         let (length, _) = self.distance(h, mu);
-        let mut r = [0.; 3];
-        let mut m = [0.; 3];
-        let mut weight = energy;
-        for i in 0..24 {
-            let a = i as f32 / 24.;
-            let b = (i + 1) as f32 / 24.;
-            let ds = length * (b * b - a * a);
-            let height = self.altitude(h, mu, length * (a * a + b * b) * 0.5);
-            let (ext, air, dust) = self.medium(height);
-            let sun = self.transmission(height);
-            for j in 0..3 {
-                let attenuation = (-ext[j] * ds).exp();
-                let path = if ext[j] * ds < 0.0001 {
-                    ds
-                } else {
-                    (1. - attenuation) / ext[j]
-                };
-                let incident = weight[j] * sun[j] * path;
-                r[j] += incident * self.sky.rayleigh[j] * air;
-                m[j] += incident * self.sky.mie[j] * dust;
-                weight[j] *= attenuation;
+        let count = 4. + 124. * (length / 150.).min(1.);
+        let whole = count.floor();
+        let edge = |i: usize| {
+            if i > whole as usize {
+                length
+            } else {
+                length * (i * i) as f32 / (whole * count)
+            }
+        };
+        let mut light = [[0.; 3]; 3];
+        let mut through = energy;
+        let cosine = self.sun.direction[2];
+        for i in 0..count.ceil() as usize {
+            let start = edge(i);
+            let step = edge(i + 1) - start;
+            let z = self.altitude(h, mu, start + step * 0.3);
+            let (ext, r, m) = self.medium(z);
+            let direct = tables.transmission.to_sun(self, z, cosine);
+            let scattered = tables.indirect(z, cosine);
+            for c in 0..3 {
+                let t = (-ext[c] * step).exp();
+                let path = through[c] * (1. - t) / ext[c].max(1e-9);
+                let rayleigh = self.sky.rayleigh[c] * r;
+                let aerosol = self.sky.mie[c] * m;
+                light[0][c] += path * direct[c] * rayleigh;
+                light[1][c] += path * direct[c] * aerosol;
+                light[2][c] += path * scattered[c] * (rayleigh + aerosol);
+                through[c] *= t;
             }
         }
-        (r, m)
+        light
     }
 
     /// Integrate the diffuse sky at the capture origin, excluding the direct solar disk.
@@ -200,7 +219,7 @@ impl FSkyAtmosphereSceneProxy<'_> {
         for i in 0..32 {
             let mu = (i as f32 + 0.5) / 16. - 1.;
             let horizontal = (1. - mu * mu).sqrt();
-            let (r, m) = self.sample(h, mu, energy);
+            let [r, m, multiple] = self.sample(h, mu, energy);
             for j in 0..32 {
                 let (sin, cos) = ((j as f32 + 0.5) * pi / 16.).sin_cos();
                 let x = horizontal * cos;
@@ -208,14 +227,14 @@ impl FSkyAtmosphereSceneProxy<'_> {
                 let c = sx * x + sy * y + sz * mu;
                 let rayleigh = 3. * (1. + c * c) / (16. * pi);
                 let mie = (1. - g * g) / (4. * pi * (1. + g * g - 2. * g * c).max(1e-6).powf(1.5));
-                let sky = std::array::from_fn(|k| r[k] * rayleigh + m[k] * mie);
+                let sky = std::array::from_fn(|k| r[k] * rayleigh + m[k] * mie + multiple[k]);
                 result.add_diffuse([x, y, mu], light.radiance(mu, sky), pi / 256.);
             }
         }
         result
     }
 
-    /// Upload the solar disk and paired view samples with denser spacing near the horizon.
+    /// Upload the solar disk and view samples with denser spacing near the horizon.
     pub fn upload(&self, data: &mut FShaderParameters, z: f32, terms: u8) -> [f32; 3] {
         let mut ambient = [0.; 3];
         let h = (z * 0.00001).clamp(0., self.sky.atmosphere_height);
@@ -237,7 +256,7 @@ impl FSkyAtmosphereSceneProxy<'_> {
         );
         for i in 0..Self::SAMPLES {
             let u = 2. * i as f32 / (Self::SAMPLES - 1) as f32 - 1.;
-            let (r, m) = self.sample(h, u * u.abs(), energy);
+            let [r, m, multiple] = self.sample(h, u * u.abs(), energy);
             if u > 0. {
                 let mu = u * u;
                 let sun = self.sun.direction[2];
@@ -253,12 +272,13 @@ impl FSkyAtmosphereSceneProxy<'_> {
                             * std::f32::consts::PI
                             * (1. + g * g - 2. * g * c).max(1e-6).powf(1.5));
                     for k in 0..3 {
-                        ambient[k] += weight * (r[k] * rayleigh + m[k] * mie);
+                        ambient[k] += weight * (r[k] * rayleigh + m[k] * mie + multiple[k]);
                     }
                 }
             }
             data.push(if terms & 1 != 0 { r } else { [0.; 3] }, 0.);
             data.push(if terms & 1 != 0 { m } else { [0.; 3] }, 0.);
+            data.push(if terms & 1 != 0 { multiple } else { [0.; 3] }, 0.);
         }
         ambient
     }

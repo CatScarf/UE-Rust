@@ -197,10 +197,11 @@ float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
         depth=SceneViewDepth(at)/max(1e-6,dot(ray,Scene[3].xyz));
         FDeferredSurface surface=LoadDeferredSurface(at,Scene[0].xyz+ray*depth,normalId,hdr.rgb);
         if(dot(surface.normal,ray)>0)surface.normal=-surface.normal;
+        if(DumpGPUEnabled==4)return DeferredDirect(surface,-ray,lights,localStart,first,primary,bins);
         color=DeferredIndirect(surface,pixel,depth,-ray,film,environment>=9,specular);
         color+=DeferredDirect(surface,-ray,lights,localStart,first,primary,bins)+surface.emission;
     }
-    else if(skyRows>0)color=AtmosphereView(header+1,skyRows,ray,true);
+    else if(DumpGPUEnabled!=4 && skyRows>0)color=AtmosphereView(header+1,skyRows,ray,true);
     return color;
 }
 
@@ -245,6 +246,12 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
     float2 pixel=ViewMin+(float2(id.xy)+0.5)*ViewExtent/PrimaryExtent;
     uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
     uint index=id.y*PrimaryExtent.x+id.x;
+    if(DumpGPUEnabled==4)
+    {
+        float3 unused;
+        SceneOutput[index]=EncodeSceneColor(DeferredScene(coord,pixel,unused));
+        return;
+    }
     if(DumpGPUEnabled!=0)
     {
         int3 at=int3(coord,0);

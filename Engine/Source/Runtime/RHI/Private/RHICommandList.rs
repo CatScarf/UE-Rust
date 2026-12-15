@@ -16,8 +16,17 @@ pub struct FRHIRayTracingGeometry<'a> {
     pub stride: usize,
 }
 
+#[derive(Clone)]
+pub struct FRHIExternalImage {
+    pub name: &'static str,
+    pub extent: [u32; 2],
+    pub texels: Arc<Vec<[f32; 3]>>,
+}
+
 #[derive(Default)]
 pub struct FRHISceneLayout<'a> {
+    pub primitive_labels: Vec<(&'a str, &'a str)>,
+    pub external_images: Vec<FRHIExternalImage>,
     pub ray_geometry: Vec<FRHIRayTracingGeometry<'a>>,
     parts: Vec<FRHIScenePart<'a>>,
     header_bytes: usize,

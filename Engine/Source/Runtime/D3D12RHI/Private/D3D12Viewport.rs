@@ -296,8 +296,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 None,
                 frame.capture,
                 frame.primary_view.map(|rect| (rect, reuse)),
-                frame.screen_probes,
-                frame.additional_views,
+                Some(&frame),
             )
             .map_err(|e| format!("Scene submission failed: {e}"))?;
         if let Some(pass) = &mut self.base_pass {
@@ -352,7 +351,7 @@ impl FD3D12DynamicRHI {
             return Err("Non-finite visibility value".into());
         }
         let geometry = render_core::vertex::FVertexFactory::fullscreen();
-        self.present(geometry.constants(), Some(value), capture, None, false, &[])
+        self.present(geometry.constants(), Some(value), capture, None, None)
             .map_err(|e| format!("Visibility clear failed: {e}"))
     }
 
@@ -363,9 +362,10 @@ impl FD3D12DynamicRHI {
         clear: Option<f32>,
         capture: bool,
         primary: Option<([u32; 6], bool)>,
-        screen_probes: bool,
-        additional_views: &[rhi::FRHIView],
+        frame: Option<&FRHIFrame<'_>>,
     ) -> Result<Option<Vec<u8>>, String> {
+        let additional_views = frame.map_or(&[][..], |f| f.additional_views);
+        let screen_probes = frame.is_some_and(|f| f.screen_probes);
         self.timings = None;
         let mut queries = if capture || self.profile_gpu {
             Some(match self.query_heap.take() {
@@ -430,7 +430,8 @@ impl FD3D12DynamicRHI {
         stamp();
         let (primary, reuse) = primary.unzip();
         let reuse = reuse.unwrap_or_default();
-        dump.begin("Frame/Upload", &[]);
+        let external = frame.map_or(&[][..], |f| f.layout.external_images.as_slice());
+        dump.begin_upload(external);
         if clear.is_none() {
             if let Some(pass) = &self.base_pass {
                 pass.upload_geometry(&list);
@@ -717,11 +718,23 @@ impl FD3D12DynamicRHI {
                                     "RoughSpecularIndirect",
                                     "Scene/Lumen/ScreenProbeGather/RoughSpecularIndirect",
                                 ),
+                                (4, "DirectLighting", "Scene/DeferredLighting/DirectLighting"),
                             ] {
                                 list.SetComputeRoot32BitConstant(14, mode, 11);
                                 dump.begin(
                                     event,
-                                    if mode == 1 {
+                                    if mode == 4 {
+                                        &[
+                                            "Scene",
+                                            "SceneDepth",
+                                            "GBufferA",
+                                            "GBufferB",
+                                            "GBufferC",
+                                            "GBufferD",
+                                            "PrimitiveId",
+                                            "ShadowDepthAtlas",
+                                        ]
+                                    } else if mode == 1 {
                                         &["SceneDepth", "GBufferA"]
                                     } else {
                                         &[
@@ -773,7 +786,13 @@ impl FD3D12DynamicRHI {
                                 .bind(&list)
                                 .map_err(|e| format!("Reflection trace inputs: {e}"))?;
                             self.reflections
-                                .resolve(&list, linear, inline.map(|p| &p.reflections), &mut dump)
+                                .resolve(
+                                    &list,
+                                    linear,
+                                    input,
+                                    inline.map(|p| &p.reflections),
+                                    &mut dump,
+                                )
                                 .map_err(|e| format!("Resolve linear radiance: {e}"))?;
                         }
                         stamp();
@@ -961,7 +980,9 @@ impl FD3D12DynamicRHI {
         };
         self.wait()
             .map_err(|e| format!("Frame synchronization failed: {e}"))?;
-        dump.finish().map_err(|e| format!("Save GPU frame: {e}"))?;
+        let labels = frame.map_or(&[][..], |f| f.layout.primitive_labels.as_slice());
+        dump.finish(external, labels)
+            .map_err(|e| format!("Save GPU frame: {e}"))?;
         drop(allocator);
         if let Some(q) = &queries {
             let mut times = q

@@ -189,6 +189,16 @@ impl FSceneRenderer {
                 }
             }
         }
+        if start == 0 {
+            layout
+                .primitive_labels
+                .extend(draws.iter().map(|(_, actor, batch)| {
+                    (
+                        actor.label.as_str(),
+                        batch.map_or("", |b| b.mesh.package.as_str()),
+                    )
+                }));
+        }
         let count = draws.len();
         let preview = view.material_preview;
         let lights = world
@@ -223,7 +233,7 @@ impl FSceneRenderer {
             Some(FSkyAtmosphereSceneProxy { sky, sun })
         });
         let sky_rows =
-            usize::from(atmosphere.is_some()) * (2 + 2 * FSkyAtmosphereSceneProxy::SAMPLES);
+            usize::from(atmosphere.is_some()) * (2 + 3 * FSkyAtmosphereSceneProxy::SAMPLES);
         let fog = world.partition.as_ref().filter(|_| view.fog).and_then(|p| {
             let layer = p.fogs.iter().find(|f| {
                 f.visible && !view.hidden(world, f.owner) && f.density > 0. && f.opacity > 0.
@@ -392,6 +402,9 @@ impl FSceneRenderer {
             .map_or(3, |m| m.sky_terms);
         let (ambient, sh) = if let Some(proxy) = &atmosphere {
             let result = state.atmosphere.update(proxy, view, terms, sky_light);
+            if start == 0 {
+                result.bind(layout);
+            }
             data.append_rows(result.table);
             (result.ambient, result.irradiance)
         } else {

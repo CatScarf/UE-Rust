@@ -182,6 +182,7 @@ impl FReflectionPass {
         &self,
         list: &ID3D12GraphicsCommandList,
         output: u64,
+        probe_input: u64,
         inline: Option<&ID3D12PipelineState>,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
@@ -258,10 +259,18 @@ impl FReflectionPass {
                     },
                     ..Default::default()
                 }]);
+                // The screen trace consumed HZB through the same slot as the filtered probe atlas.
+                list.SetComputeRootShaderResourceView(6, probe_input);
                 list.SetPipelineState(inline.unwrap_or(&self.world));
                 dump.begin(
                     "Scene/Lumen/ReflectionTraceWorld",
-                    &["ReflectionScreen", "Scene", "ShadowDepthAtlas"],
+                    &[
+                        "ReflectionScreen",
+                        "Scene",
+                        "ShadowDepthAtlas",
+                        "ScreenProbeIrradiance",
+                        "PrimitiveId",
+                    ],
                 );
                 list.Dispatch(x, y, 4);
                 dump.end();

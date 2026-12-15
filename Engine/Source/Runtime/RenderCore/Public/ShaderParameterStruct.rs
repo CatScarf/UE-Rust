@@ -1,5 +1,8 @@
 #[path = "../Private/DumpGPU.rs"]
 pub mod dump_gpu;
+#[path = "PackedVector.rs"]
+mod packed;
+pub use packed::FFloat3Packed;
 #[path = "GlobalShader.rs"]
 pub mod global;
 #[path = "ShaderCore.rs"]

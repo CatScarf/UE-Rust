@@ -60,8 +60,46 @@ FDeferredSurface ReflectionSurface(uint first,uint hit,uint face,float2 uv,float
     return surface;
 }
 
+// Reuse projected irradiance where available and test sky visibility for off-screen receivers.
+float3 ReflectionSkyLighting(FDeferredSurface surface,uint header,uint first,uint end,uint2 pixel)
+{
+    float3 albedo=surface.base*(1-surface.metallic)*surface.occlusion;
+    if(!any(albedo>0))return 0;
+    float3 p=surface.position;
+    float3 relative=p-Scene[0].xyz;
+    float z=dot(relative,Scene[3].xyz);
+    if(ProbeSpacing>0 && z>NearClip)
+    {
+        float2 axis=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
+        float2 projected=float2(Scene[1].w,Scene[2].w)+axis*(Scene[0].w/z);
+        float2 local=projected-ViewMin;
+        if(all(local>=0) && all(local<ViewExtent))
+        {
+            float3 glossy;
+            float4 indirect=GatherIndirect(projected,p,surface.normal,length(relative),surface.roughness,glossy);
+            if(indirect.w>=MinimumProbeInterpolationWeight)return albedo*indirect.rgb;
+        }
+    }
+    uint lane=(pixel.x&7)+8*(pixel.y&7);
+    uint tile=(pixel.y/8)*((PrimaryExtent.x+7)/8)+pixel.x/8;
+    float3 direction=DiffuseDirection(tile,lane,0,surface.normal);
+    float3 origin=ShadowOrigin(surface.position,surface.normal,direction);
+#if UE_INLINE_RAY_TRACING
+    FIncidentLight sky=(FIncidentLight)0;
+    sky.direction=direction;
+    sky.distanceToLight=ReflectionTraceDistance;
+    bool blocked=LumenShadowRay(first,surface.position,surface.normal,sky);
+#else
+    float3 position,normal;
+    float2 uv;
+    uint face;
+    bool blocked=TraceLumenScene(first,end,origin,direction,ReflectionTraceDistance,position,normal,uv,face)!=0;
+#endif
+    return blocked?0:albedo*ProbeSky(header,direction);
+}
+
 // Continue through the scene hierarchy when screen depth cannot represent the reflected surface.
-float3 TraceReflectionWorld(float3 origin,float3 direction)
+float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel)
 {
     uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
@@ -81,7 +119,7 @@ float3 TraceReflectionWorld(float3 origin,float3 direction)
         FDeferredSurface surface=ReflectionSurface(first,hit,face,uv,position,normal);
         radiance=surface.emission+DeferredDirect(surface,-direction,lights,localStart,first,0,(uint4)Scene[end]);
         if(Scene[header].w>=9)
-            radiance+=surface.occlusion*surface.base*(1-surface.metallic)*SkyDiffuse(film-9,surface.normal);
+            radiance+=ReflectionSkyLighting(surface,header,first,end,pixel);
     }
     float peak=max(radiance.x,max(radiance.y,radiance.z))*Scene[film+33].x;
     return radiance*min(1,40/max(1e-6,peak));
@@ -259,7 +297,7 @@ void LumenReflectionTraceWorldCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint2 q=uint2(index%extent.x,index/extent.x);
     FReflectionRay ray=MakeReflectionRay(ReflectionCoord(q*scale));
     float3 direction=SampleReflectionDirection(ray,q);
-    float3 incoming=TraceReflectionWorld(ray.origin,direction);
+    float3 incoming=TraceReflectionWorld(ray.origin,direction,q);
     uint2 encoded=EncodeSceneColor(incoming);
     encoded.y|=0x10000u;
     SceneOutput[index]=encoded;

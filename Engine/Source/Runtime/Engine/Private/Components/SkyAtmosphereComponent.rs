@@ -15,6 +15,8 @@ pub struct USkyAtmosphereComponent {
     pub ozone: [f32; 3],
     pub luminance: [f32; 3],
     pub anisotropy: f32,
+    pub ground_albedo: [f32; 3],
+    pub multi_scattering_factor: f32,
 }
 
 impl USkyAtmosphereComponent {
@@ -42,6 +44,8 @@ impl USkyAtmosphereComponent {
             ozone: [0.00065, 0.001881, 0.000085].map(|v| v / 0.001881),
             luminance: [1.; 3],
             anisotropy: 0.8,
+            ground_albedo: Self::ground_color([170, 170, 170, 255]),
+            multi_scattering_factor: 1.,
         };
         let mut scales = [0.0331, 0.003996, 0.000444, 0.001881];
         for f in fields {
@@ -81,6 +85,20 @@ impl USkyAtmosphereComponent {
                     }
                     continue;
                 }
+                "GroundAlbedo" => {
+                    if kind != Some("StructProperty")
+                        || f.types.get(1).map(String::as_str) != Some("Color")
+                    {
+                        return Err("Expected sky ground FColor".into());
+                    }
+                    let bgra = f
+                        .data
+                        .try_into()
+                        .map_err(|e| format!("Decode ground color: {e}"))?;
+                    sky.ground_albedo = Self::ground_color(bgra);
+                    continue;
+                }
+                "MultiScatteringFactor" => &mut sky.multi_scattering_factor,
                 "BottomRadius" => &mut sky.bottom_radius,
                 "AtmosphereHeight" => &mut sky.atmosphere_height,
                 "RayleighExponentialDistribution" => &mut sky.rayleigh_height,
@@ -126,6 +144,12 @@ impl USkyAtmosphereComponent {
             }
         }
         Ok(sky)
+    }
+
+    /// Convert the ground reflector from serialized sRGB to linear reflectance.
+    fn ground_color(bgra: [u8; 4]) -> [f32; 3] {
+        let [r, g, b, _] = ue_core::color::FLinearColor::from_bgra(bgra).0;
+        [r, g, b]
     }
 
     /// Reject malformed or negative optical coefficients.

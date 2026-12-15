@@ -72,6 +72,14 @@ impl FDump {
         })))
     }
 
+    /// Associate precomputed inputs with the scene upload without attributing CPU work to the GPU.
+    pub(super) fn begin_upload(&mut self, images: &[rhi::FRHIExternalImage]) {
+        if self.active() {
+            let inputs: Vec<_> = images.iter().map(|image| image.name).collect();
+            self.begin("Frame/Upload", &inputs);
+        }
+    }
+
     /// Tell shaders when the diagnostic channels are consumed.
     pub(super) fn active(&self) -> bool {
         self.0.is_some()
@@ -223,7 +231,11 @@ impl FDump {
     }
 
     /// Stream readbacks after the graphics fence and close the manifest last.
-    pub(super) fn finish(self) -> Result<(), String> {
+    pub(super) fn finish(
+        self,
+        external: &[rhi::FRHIExternalImage],
+        labels: &[(&str, &str)],
+    ) -> Result<(), String> {
         let Some(mut f) = self.0 else { return Ok(()) };
         let times = read_rows(&f.times, 8, 8, f.used as usize)
             .map_err(|e| format!("Read timestamps: {e}"))?;
@@ -239,6 +251,24 @@ impl FDump {
                     .map_err(|e| format!("Pass end: {e}"))?,
             );
             pass.gpu_ms = end.saturating_sub(start) as f64 * 1000. / f.frequency as f64;
+        }
+        f.output
+            .write_primitives(labels)
+            .map_err(|e| format!("Dump primitive metadata: {e}"))?;
+        for image in external {
+            let pixels = image.extent.map(|n| n as usize);
+            if pixels[0].checked_mul(pixels[1]) != Some(image.texels.len()) {
+                return Err(format!("Inconsistent imported image {}", image.name));
+            }
+            let info = FResource::new(image.name, "PF_FloatRGB", image.extent);
+            let data: Vec<u8> = image
+                .texels
+                .iter()
+                .flat_map(|&rgb| render_core::FFloat3Packed::new(rgb).0.to_le_bytes())
+                .collect();
+            f.output
+                .write(info, &data)
+                .map_err(|e| format!("Save external {}: {e}", image.name))?;
         }
         for copy in f.copies {
             let data = read_rows(&copy.resource, copy.pitch, copy.row, copy.height)

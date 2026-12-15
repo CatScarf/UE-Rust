@@ -234,22 +234,23 @@ float4 MainVS(uint id : SV_VertexID) : SV_Position
     return float4(id == 0 ? XY01.xy : (id == 1 ? XY01.zw : XY2), 0, 1);
 }
 
-// Reconstruct single scattering and the angular solar disk from the view table.
+// Resolve directional and isotropic atmospheric scattering independently of the solar disk.
 float3 AtmosphereView(uint start,uint rows,float3 ray,bool diskVisible)
 {
     float4 sun=Scene[start];
     float4 disk=Scene[start+1];
     float mu=clamp(dot(sun.xyz,ray),-1.0,1.0);
-    uint last=rows/2-2;
+    uint last=(rows-2)/3-1;
     float t=(0.5+0.5*sign(ray.z)*sqrt(saturate(abs(ray.z))))*last;
-    uint lo=start+2+2*min((uint)t,last-1);
+    uint lo=start+2+3*min((uint)t,last-1);
     float w=t-min((uint)t,last-1);
-    float3 air=lerp(Scene[lo].rgb,Scene[lo+2].rgb,w);
-    float3 dust=lerp(Scene[lo+1].rgb,Scene[lo+3].rgb,w);
+    float3 air=lerp(Scene[lo].rgb,Scene[lo+3].rgb,w);
+    float3 dust=lerp(Scene[lo+1].rgb,Scene[lo+4].rgb,w);
+    float3 isotropic=lerp(Scene[lo+2].rgb,Scene[lo+5].rgb,w);
     float g=disk.w;
     float molecular=3.0*(1.0+mu*mu)/(16.0*3.14159265);
     float aerosol=(1.0-g*g)/(4.0*3.14159265*pow(max(1.0+g*g-2.0*g*mu,1e-6),1.5));
-    return air*molecular+dust*aerosol+(diskVisible && mu>=sun.w ? disk.rgb : 0);
+    return isotropic+air*molecular+dust*aerosol+(diskVisible && mu>=sun.w ? disk.rgb : 0);
 }
 
 #include "../TonemapCommon.ush"

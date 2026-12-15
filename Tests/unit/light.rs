@@ -146,6 +146,22 @@ pub fn component() {
     };
     let initial = state.update(&proxy, &camera, 3, Some((&light, 0.)));
     assert!(!initial.reused_view && !initial.reused_capture);
+    let mut inputs = rhi::FRHISceneLayout::default();
+    initial.bind(&mut inputs);
+    assert_eq!(inputs.external_images.len(), 2);
+    for table in &inputs.external_images {
+        assert_eq!(
+            table.texels.len(),
+            (table.extent[0] * table.extent[1]) as usize
+        );
+        assert!(
+            table
+                .texels
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite() && *v >= 0.)
+        );
+    }
     let first = initial.table.bytes().to_vec();
     camera.origin[2] = 100.;
     let nearby = state.update(&proxy, &camera, 3, Some((&light, 0.)));
@@ -202,6 +218,8 @@ pub fn dump_gpu() {
         pixel("PF_B8G8R8A8", &[255, 0, 255, 255]),
         Some([1., 0., 1., 1.])
     );
+    let values = [0., 1. / 1048576., 64512.];
+    assert_eq!(render_core::FFloat3Packed::new(values).rgb(), values);
     let white = (15u32 << 6) | (15 << 17) | (15 << 27);
     assert_eq!(
         pixel("PF_FloatR11G11B10", &white.to_le_bytes()),

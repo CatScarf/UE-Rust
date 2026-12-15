@@ -4,7 +4,7 @@ use render_core::vertex::FVertexFactory;
 mod command_list;
 #[path = "RHIResources.rs"]
 mod resources;
-pub use command_list::{FRHIRayTracingGeometry, FRHISceneLayout, FRHIScenePart};
+pub use command_list::{FRHIExternalImage, FRHIRayTracingGeometry, FRHISceneLayout, FRHIScenePart};
 pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
 
 /// Screen selection geometry in camera-relative coordinates.

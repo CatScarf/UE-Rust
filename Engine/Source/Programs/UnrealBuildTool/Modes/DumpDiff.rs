@@ -8,6 +8,8 @@ use std::{
 
 #[path = "DumpParameters.rs"]
 mod parameters;
+#[path = "DumpRegions.rs"]
+mod regions;
 
 struct Frame {
     pre_exposure: Option<f32>,
@@ -110,6 +112,12 @@ impl Frame {
             } else {
                 uid.to_owned()
             };
+            if best.is_none() {
+                let initial = format!("{single}.v{}.bin", "0".repeat(uid.len()));
+                if self.folder.join("Resources").join(&initial).is_file() {
+                    best = Some((d, initial, "External".into()));
+                }
+            }
             for (index, p) in self.passes.iter().enumerate() {
                 let Some(sub) = p["OutputResources"].as_array().and_then(|outputs| {
                     outputs
@@ -148,11 +156,109 @@ impl Frame {
         best
     }
 
+    /// Recover the net direct-light contribution from successive native scene color writes.
+    fn direct_light(&self) -> Outcome<Option<Surface>> {
+        for desc in &self.resources {
+            if desc["Name"] != "SceneColor" {
+                continue;
+            }
+            let Some(uid) = desc["UniqueResourceName"].as_str() else {
+                continue;
+            };
+            if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let sub = format!("{uid}.mip0");
+            let mut previous = None;
+            let mut first = None;
+            let mut last = None;
+            for p in &self.passes {
+                if !p["OutputResources"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|r| r == &sub))
+                {
+                    continue;
+                }
+                let event = p["EventName"].as_str().unwrap_or_default();
+                let current = p["Pointer"]
+                    .as_str()
+                    .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_hexdigit()));
+                if event.starts_with("RenderLight ") {
+                    if first.is_none() {
+                        let Some(before) = previous else {
+                            break;
+                        };
+                        first = Some(before);
+                    }
+                    last = current;
+                } else if first.is_some() {
+                    break;
+                }
+                previous = current;
+            }
+            let (Some(start), Some(end)) = (first, last) else {
+                continue;
+            };
+            let file = |ptr: &str| format!("{sub}.v{ptr}.bin");
+            if ![start, end]
+                .iter()
+                .all(|p| self.folder.join("Resources").join(file(p)).is_file())
+            {
+                continue;
+            }
+            let read = |ptr: &str| self.decode("SceneColor", desc, file(ptr), ptr.to_owned());
+            let Some(before) = read(start).map_err(|e| format!("Before direct light: {e}"))? else {
+                continue;
+            };
+            let Some(mut after) = read(end).map_err(|e| format!("After direct light: {e}"))? else {
+                continue;
+            };
+            let mut data = Vec::with_capacity(after.width * after.height * 16);
+            for (x, y) in before
+                .bytes
+                .chunks_exact(before.stride)
+                .zip(after.bytes.chunks_exact(after.stride))
+                .take(after.width * after.height)
+            {
+                let a = dump_gpu::pixel(&before.format, x).ok_or("Invalid pre-light pixel")?;
+                let b = dump_gpu::pixel(&after.format, y).ok_or("Invalid post-light pixel")?;
+                data.extend(
+                    [b[0] - a[0], b[1] - a[1], b[2] - a[2], 1.]
+                        .into_iter()
+                        .flat_map(f32::to_le_bytes),
+                );
+            }
+            after.bytes = data;
+            after.format = "PF_A32B32G32R32F".into();
+            after.stride = 16;
+            after.pass = format!("RenderLight {end} minus {start}");
+            return Ok(Some(after));
+        }
+        Ok(None)
+    }
+
     /// Load a validated texture version, keeping allocation and view dimensions separate.
     fn surface(&self, name: &str) -> Outcome<Option<Surface>> {
         let Some((desc, file, pass)) = self.locate(name) else {
-            return Ok(None);
+            return if name == "DirectLighting" {
+                self.direct_light()
+                    .map_err(|e| format!("Extract light accumulation: {e}"))
+            } else {
+                Ok(None)
+            };
         };
+        self.decode(name, desc, file, pass)
+            .map_err(|e| format!("Decode {name}: {e}"))
+    }
+
+    /// Decode one producer version using the allocation format declared by RDG.
+    fn decode(
+        &self,
+        name: &str,
+        desc: &Value,
+        file: String,
+        pass: String,
+    ) -> Outcome<Option<Surface>> {
         let path = self.folder.join("Resources").join(file);
         let mut bytes = fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
         let mut format = desc["Format"].as_str().unwrap_or_default().to_owned();
@@ -256,14 +362,24 @@ fn radiance(name: &str) -> bool {
             | "SceneColor"
             | "Emissive"
             | "DeferredLighting"
+            | "DirectLighting"
     )
 }
 
 /// Report native-channel and linear errors with explicit sampling information.
-fn measure(name: &str, left: &Surface, right: &Surface, output: Option<&Path>) -> Outcome<()> {
+fn measure(
+    name: &str,
+    left: &Surface,
+    right: &Surface,
+    output: Option<&Path>,
+    attribution: Option<&mut regions::Attribution>,
+) -> Outcome<()> {
     let [w, h] = left.active;
     let mut sum = [0f64; 3];
     let mut means = [[0f64; 3]; 2];
+    let mut regions = attribution
+        .as_deref()
+        .map(|source| source.regions(name, [w, h]));
     let mut peak = (0f64, 0usize, 0usize);
     let mut exact_pixels = 0u64;
     let mut errors = output.map(|_| vec![0_u8; w * h * 3]);
@@ -308,6 +424,7 @@ fn measure(name: &str, left: &Surface, right: &Surface, output: Option<&Path>) -
             if a[..3] == b[..3] {
                 exact_pixels += 1;
             }
+            let mut pair = [[0.; 3]; 2];
             for channel in 0..3 {
                 let (l, r) = (a[channel], b[channel]);
                 if !l.is_finite() || !r.is_finite() {
@@ -319,6 +436,8 @@ fn measure(name: &str, left: &Surface, right: &Surface, output: Option<&Path>) -
                 squared += diff * diff;
                 let reference = physical(name, l, scales[0]);
                 let candidate = physical(name, r, scales[1]);
+                pair[0][channel] = reference;
+                pair[1][channel] = candidate;
                 means[0][channel] += reference;
                 means[1][channel] += candidate;
                 let delta = candidate - reference;
@@ -331,6 +450,11 @@ fn measure(name: &str, left: &Surface, right: &Surface, output: Option<&Path>) -
                 }
                 linear_sum += delta.abs();
                 linear_squared += delta * delta;
+            }
+            if let Some(stats) = regions.as_mut() {
+                stats
+                    .sample([x, y], pair)
+                    .map_err(|e| format!("Attribute {name}: {e}"))?;
             }
             count += 1;
         }
@@ -385,6 +509,13 @@ fn measure(name: &str, left: &Surface, right: &Surface, output: Option<&Path>) -
                 .map_err(|e| format!("Candidate exposure: {e}"))?[0]
         );
     }
+    if let Some(stats) = regions {
+        let source = attribution.as_deref().ok_or("Missing attribution labels")?;
+        let result = stats.report(name, source);
+        if let Some(report) = attribution {
+            report.resources.push(result);
+        }
+    }
     Ok(())
 }
 
@@ -405,6 +536,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         "View pre-exposure {:?} -> {:?}",
         left.pre_exposure, right.pre_exposure
     );
+    let mut attribution = output
+        .map(|_| regions::Attribution::open(&right))
+        .transpose()
+        .map_err(|e| format!("Load visibility: {e}"))?;
     let mut compared = 0;
     let names = if let Some(one) = args.get(2) {
         vec![one.as_str()]
@@ -430,11 +565,17 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             eprintln!("{name} missing compatible candidate output");
             continue;
         };
-        measure(name, &a, &b, output).map_err(|e| format!("Compare {name}: {e}"))?;
+        measure(name, &a, &b, output, attribution.as_mut())
+            .map_err(|e| format!("Compare {name}: {e}"))?;
         compared += 1;
     }
     if compared == 0 {
         return Err("No comparable GPU resource versions".into());
+    }
+    if let (Some(path), Some(report)) = (output, attribution) {
+        report
+            .save(path)
+            .map_err(|e| format!("Publish comparison: {e}"))?;
     }
     eprintln!("Compared {compared} GPU resources");
     Ok(())

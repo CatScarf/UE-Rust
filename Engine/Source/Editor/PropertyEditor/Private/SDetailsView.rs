@@ -924,9 +924,10 @@ impl<A: Copy> SDetailsView<'_, A> {
         let (scrub, lock) = controls;
         let [pitch, yaw, roll] = t.rotation.rotator();
         let editable = self.geometry.is_some_and(|scene| {
-            (drawable || p.has_sprite(index))
+            (drawable || p.has_editor_primitive(index))
                 && self.earlier.iter().all(|&other| {
-                    scene.components.get(other).is_some_and(Option::is_some) || p.has_sprite(other)
+                    scene.components.get(other).is_some_and(Option::is_some)
+                        || p.has_editor_primitive(other)
                 })
         });
         let kind = layout.properties;

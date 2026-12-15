@@ -12,6 +12,7 @@ pub struct FMaterialPreview {
 #[derive(Clone)]
 pub struct FSceneView {
     pub editor: bool,
+    pub show_cameras: bool,
     pub screen_percentage: u32,
     pub resolution_fraction: Option<f32>,
     pub post_process: crate::FPostProcessSettings,
@@ -39,10 +40,65 @@ pub struct FSceneView {
     pub additional_selected: std::collections::BTreeSet<usize>,
 }
 
+pub struct FViewPrimitive<'a> {
+    pub owner: usize,
+    pub actor: &'a AActor,
+    pub mesh: Option<&'a crate::mesh::FStaticMeshInstance>,
+    pub cast_shadow: bool,
+}
+
 impl FSceneView {
+    /// Keep GBuffer primitive IDs and the lighting resource table in identical draw order.
+    pub fn primitives<'a>(&'a self, world: &'a UWorld) -> impl Iterator<Item = FViewPrimitive<'a>> {
+        let ordinary = world
+            .actors
+            .iter()
+            .enumerate()
+            .filter(|(i, actor)| actor.visible && !self.hidden(world, *i))
+            .map(|(owner, actor)| FViewPrimitive {
+                owner,
+                actor,
+                mesh: world
+                    .geometry
+                    .as_ref()
+                    .and_then(|scene| scene.components.get(owner))
+                    .and_then(Option::as_ref),
+                cast_shadow: true,
+            });
+        let cameras = self.camera_proxies(world).map(|proxy| FViewPrimitive {
+            owner: proxy.owner,
+            actor: &world.actors[proxy.owner],
+            mesh: Some(&proxy.mesh),
+            cast_shadow: false,
+        });
+        ordinary.chain(cameras)
+    }
+
     /// Exclude temporary hides only from editor cameras and their hit tests.
     pub fn hidden(&self, world: &UWorld, index: usize) -> bool {
         self.editor && world.editor_visibility(index) == Some(false)
+    }
+
+    /// Keep visualization primitives out of play, game view and collision previews.
+    pub fn camera_proxies<'a>(
+        &'a self,
+        world: &'a UWorld,
+    ) -> impl Iterator<Item = &'a crate::camera_component::UCameraProxyMeshComponent> {
+        world
+            .partition
+            .as_ref()
+            .filter(|_| {
+                self.editor
+                    && self.show_cameras
+                    && world
+                        .geometry
+                        .as_ref()
+                        .is_some_and(|s| s.mode == crate::mesh::EMeshView::Source)
+            })
+            .and_then(|p| p.persistent_level.as_ref())
+            .into_iter()
+            .flat_map(|level| &level.camera_proxies)
+            .filter(|proxy| !self.hidden(world, proxy.owner))
     }
 
     /// Compute the primary extent without changing editor hit coordinates.
@@ -76,6 +132,7 @@ impl FSceneView {
         ];
         Self {
             editor: false,
+            show_cameras: false,
             screen_percentage: 100,
             resolution_fraction: None,
             post_process: Default::default(),
@@ -325,9 +382,23 @@ impl FSceneView {
     pub fn trace(&self, world: &UWorld, point: FIntPoint) -> Option<(usize, f32)> {
         let (origin, ray) = self.cursor_ray(point)?;
         if world.geometry.is_some() {
-            return self
+            let mut closest = self
                 .mesh_hit(world, origin, ray, false)
                 .map(|(i, t, _)| (i, t));
+            for proxy in self.camera_proxies(world) {
+                let shape = &proxy.mesh;
+                let limit = closest.map_or(f32::INFINITY, |(_, t)| t);
+                if let Some((_, t)) =
+                    shape
+                        .tree
+                        .find_nearest_hit_triangle(origin, ray, limit, |id| {
+                            Self::triangle(origin, ray, *shape.faces.get(id)?)
+                        })
+                {
+                    closest = Some((proxy.owner, t));
+                }
+            }
+            return closest;
         }
         world
             .actors

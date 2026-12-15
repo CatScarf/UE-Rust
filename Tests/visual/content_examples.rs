@@ -102,7 +102,21 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
         ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(path))
             .map_err(|e| format!("Open {path}: {e}"))?;
     if path == WELCOME {
-        display_parameters(&world).map_err(|e| format!("Welcome instances: {e}"))?
+        display_parameters(&world).map_err(|e| format!("Welcome instances: {e}"))?;
+        let engine = std::env::var_os("UE_ENGINE_DIR").ok_or("Missing engine mount")?;
+        let partition = world.partition.as_mut().ok_or("Missing camera partition")?;
+        ue_engine::camera_component::UCameraProxyMeshComponent::register(partition, |name| {
+            let path = name
+                .strip_prefix("/Engine/")
+                .ok_or_else(|| format!("Unexpected editor package {name}"))?;
+            Ok(Some(
+                Path::new(&engine)
+                    .join("Content")
+                    .join(path)
+                    .with_extension("uasset"),
+            ))
+        })
+        .map_err(|e| format!("Register editor proxies: {e}"))?;
     }
     if path == landscape::MAP {
         landscape::run(&world).map_err(|e| format!("Landscape: {e}"))?
@@ -125,7 +139,92 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let bytes = std::fs::read(map).map_err(|e| format!("Read saved camera: {e}"))?;
     world.editor_views = ue_engine::FLevelViewportInfo::read(&bytes)
         .map_err(|e| format!("Read map cameras: {e}"))?;
+    if path == WELCOME {
+        camera_proxies(&world).map_err(|e| format!("Welcome visualization: {e}"))?;
+    }
     render_map(&world, path, settings).map_err(|e| format!("Render {path}: {e}"))
+}
+
+/// Exercise saved component attachment, hit selection and game-view isolation.
+fn camera_proxies(world: &UWorld) -> Result<(), String> {
+    let partition = world.partition.as_ref().ok_or("Missing partition")?;
+    let level = partition.persistent_level.as_ref().ok_or("Missing level")?;
+    let hidden: Vec<_> = partition
+        .actors
+        .iter()
+        .filter(|a| level.unlisted_actors.contains(&a.guid))
+        .map(|a| &a.label)
+        .collect();
+    let folders: Vec<_> = partition.folders.values().map(|f| &f.label).collect();
+    if partition.actors.len().checked_sub(hidden.len()) != Some(33)
+        || !partition.folders.values().any(|folder| {
+            folder.label == "Lighting"
+                && partition
+                    .actors
+                    .iter()
+                    .any(|actor| actor.folder == folder.guid)
+        })
+    {
+        return Err(format!(
+            "Welcome Outliner excluded={hidden:?} folders={folders:?}"
+        ));
+    }
+    for &owner in level.arrows.keys() {
+        if matches!(
+            partition.actors[owner].class.as_str(),
+            "PlayerStart" | "SkyAtmosphere" | "DirectionalLight"
+        ) {
+            return Err(format!(
+                "Duplicate native arrow on {}",
+                partition.actors[owner].label
+            ));
+        }
+    }
+    let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 1280, 720), 0., 0., 1.);
+    view.perspective(world.perspective_view().ok_or("Missing saved camera")?, 1.);
+    view.editor = true;
+    view.show_cameras = true;
+    let camera = view
+        .camera_proxies(world)
+        .find(|proxy| partition.actors[proxy.owner].class == "BP_StartupLocation_C")
+        .ok_or_else(|| {
+            format!(
+                "Missing startup proxy for {:?}, arrows {:?}",
+                level.camera_attachments,
+                level.arrows.keys()
+            )
+        })?;
+    let arrows = level
+        .arrows
+        .get(&camera.owner)
+        .ok_or("Missing startup arrow")?;
+    let mut faces = 0;
+    for arrow in arrows {
+        arrow.project(partition.transforms[camera.owner], &view, |_| faces += 1);
+    }
+    let (center, _) = camera.mesh.render_bounds();
+    let point = view
+        .project(center)
+        .ok_or("Startup camera behind viewport")?;
+    let hit = view.trace(world, point);
+    if faces == 0 || hit.map(|(i, _)| i) != Some(camera.owner) {
+        return Err(format!(
+            "Startup proxy owner={} center={center:?} point={point:?} hit={hit:?} arrow faces={faces}",
+            camera.owner
+        ));
+    }
+    eprintln!(
+        "Startup proxy triangles={} arrow faces={faces} point={point:?}",
+        camera.mesh.faces().len()
+    );
+    let owner = camera.owner;
+    view.show_cameras = false;
+    if view.camera_proxies(world).next().is_some()
+        || view.trace(world, point).is_some_and(|(i, _)| i == owner)
+    {
+        return Err("Startup camera remained selectable with camera visualization disabled".into());
+    }
+    Ok(())
 }
 
 mod player;
@@ -171,6 +270,7 @@ pub fn run(project: &Path) -> Result<(), String> {
         ));
     }
     display_parameters(&editor.world).map_err(|e| format!("Welcome instances: {e}"))?;
+    camera_proxies(&editor.world).map_err(|e| format!("Editor visualization: {e}"))?;
     let scripts = blueprint::run(
         &folder.join("Content"),
         editor
@@ -289,6 +389,14 @@ pub fn run(project: &Path) -> Result<(), String> {
         ue_launch::load_world(project, None).map_err(|e| format!("Launch welcome: {e}"))?;
     camera::run(project, &game).map_err(|e| format!("Welcome Player start: {e}"))?;
     player::run(project, &mut game, &scripts).map_err(|e| format!("Welcome Player: {e}"))?;
+    if game
+        .partition
+        .as_ref()
+        .and_then(|p| p.persistent_level.as_ref())
+        .is_some_and(|l| !l.camera_proxies.is_empty())
+    {
+        return Err("Runtime constructed editor camera meshes".into());
+    }
     let scene = game.geometry.as_ref().ok_or("No welcome geometry")?;
     let preview = editor.world.geometry.as_ref().ok_or("No editor geometry")?;
     if game.actors.len() != editor.world.actors.len() || scene.triangles() != preview.triangles() {
@@ -571,7 +679,8 @@ fn render_map(
         .ok_or("Missing saved perspective")?;
     let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
     view.perspective(pose, 1.);
-    view.editor = false;
+    view.editor = path == WELCOME;
+    view.show_cameras = view.editor;
     view.grid = false;
     view.post_process = world.post_process_settings(view.origin, settings);
     let shaders = render_core::shader::FShaderMap::load(&ubt::root())
@@ -602,6 +711,31 @@ fn render_map(
             .all(|p| p[..3] == pixels[..3])
     {
         return Err("Empty map image".into());
+    }
+    if path == WELCOME {
+        let proxy = view
+            .camera_proxies(world)
+            .find(|p| {
+                world
+                    .partition
+                    .as_ref()
+                    .is_some_and(|part| part.actors[p.owner].class == "BP_StartupLocation_C")
+            })
+            .ok_or("No camera draw")?;
+        let point = view
+            .project(proxy.mesh.render_bounds().0)
+            .ok_or("No camera projection")?;
+        if !view.rect.contains(point) {
+            return Err(format!("Camera center is outside the viewport: {point:?}"));
+        }
+        let offset = (point.y as usize * extent.0 as usize + point.x as usize) * 4;
+        let texel = pixels
+            .get(offset..offset + 3)
+            .ok_or("Camera sample outside view")?;
+        eprintln!("Camera proxy readback {texel:?}");
+        if texel.iter().min() == texel.iter().max() {
+            return Err("Camera mesh was not shaded".into());
+        }
     }
     let cold = renderer
         .backend

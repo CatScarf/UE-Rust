@@ -293,6 +293,8 @@ impl<'a> FPropertyTag<'a> {
                     | "CapsuleComponent"
                     | "CharacterMovementComponent"
                     | "CameraComponent"
+                    | "CineCameraComponent"
+                    | "ArrowComponent"
                     | "SpringArmComponent"
                     | "CurveVector"
                     | "CurveLinearColor"

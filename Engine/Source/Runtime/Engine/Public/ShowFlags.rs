@@ -6,6 +6,7 @@ pub struct FEngineShowFlags {
     pub fog: bool,
     pub vignette: bool,
     pub billboard_sprites: bool,
+    pub cameras: bool,
 }
 
 impl FEngineShowFlags {
@@ -18,6 +19,7 @@ impl FEngineShowFlags {
             fog: true,
             vignette: true,
             billboard_sprites: true,
+            cameras: editor,
         }
     }
 }

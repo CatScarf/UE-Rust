@@ -139,6 +139,15 @@ pub(super) fn collect_primitives(
         mesh.append(faces, [0.; 3], i, color)
             .map_err(|e| format!("Wireframe primitive {i}: {e}"))?;
     }
+    for proxy in view.camera_proxies(world).filter(|p| include(p.owner)) {
+        let color = wire_color(EComponentMobility::Movable, view.is_selected(proxy.owner));
+        let positions = proxy
+            .mesh
+            .position_buffer()
+            .map_err(|e| format!("Camera wireframe: {e}"))?;
+        mesh.append(positions, [0.; 3], proxy.owner, color)
+            .map_err(|e| format!("Camera hit proxy: {e}"))?;
+    }
     Ok(mesh)
 }
 
@@ -262,9 +271,9 @@ pub(super) fn opaque(
     {
         return Ok(None);
     }
-    let Some(scene) = &world.geometry else {
+    if world.geometry.is_none() {
         return Ok(None);
-    };
+    }
     let channel = if deferred {
         Channel::Deferred
     } else {
@@ -286,11 +295,9 @@ pub(super) fn opaque(
     let mut moving = Vec::new();
     let mut draws = Vec::new();
     let mut keys = Vec::new();
-    for (i, actor) in world.actors.iter().enumerate() {
-        if !actor.visible || view.hidden(world, i) {
-            continue;
-        }
-        let Some(Some(shape)) = scene.components.get(i) else {
+    for entry in view.primitives(world) {
+        let (i, actor, cast_shadow) = (entry.owner, entry.actor, entry.cast_shadow);
+        let Some(shape) = entry.mesh else {
             return Ok(None);
         };
         let mut batches = shape.batches(view.surface_override.is_some());
@@ -403,7 +410,15 @@ pub(super) fn opaque(
                 });
             }
             let list = if transient { &mut moving } else { &mut draws };
-            list.push((i, batch, primitive, material, tangent_space, visible));
+            list.push((
+                i,
+                batch,
+                primitive,
+                material,
+                tangent_space,
+                visible,
+                cast_shadow,
+            ));
         }
     }
     let static_count = draws.len();
@@ -447,11 +462,12 @@ pub(super) fn opaque(
         .take()
         .filter(|stream| cache_motion && stream.origin == origin && stream.keys == moving_keys);
     let mut moving_ranges = Vec::new();
-    for (index, (i, batch, primitive, mut material, tangent_space, visible)) in
+    for (index, (i, batch, primitive, mut material, tangent_space, visible, cast_shadow)) in
         draws.into_iter().enumerate()
     {
         let selected = deferred && visible && view.is_selected(i);
-        let caster = !shadows.projections.is_empty()
+        let caster = cast_shadow
+            && !shadows.projections.is_empty()
             && material
                 .pixel_shader
                 .as_ref()

@@ -13,6 +13,41 @@ pub struct UActorFolder {
 }
 
 impl UActorFolder {
+    /// Intern legacy FName paths as level-local tree edges without writing synthetic IDs to disk.
+    pub(crate) fn intern_path(
+        folders: &mut BTreeMap<Guid, Self>,
+        edges: &mut BTreeMap<(Guid, String), Guid>,
+        path: &str,
+    ) -> Result<Guid, String> {
+        let mut parent = [0; 4];
+        for label in path.split('/').filter(|part| !part.is_empty()) {
+            let key = (parent, label.to_lowercase());
+            if let Some(id) = edges.get(&key) {
+                parent = *id;
+                continue;
+            }
+            let serial = u32::try_from(folders.len() + 1)
+                .map_err(|e| format!("Folder index for {path}: {e}"))?;
+            let guid = [0, 0, 0, serial];
+            if folders.contains_key(&guid) {
+                return Err(format!("Folder identity collision in {path}"));
+            }
+            folders.insert(
+                guid,
+                Self {
+                    guid,
+                    label: label.to_owned(),
+                    parent,
+                    expanded: true,
+                    deleted: false,
+                },
+            );
+            edges.insert(key, guid);
+            parent = guid;
+        }
+        Ok(parent)
+    }
+
     /// Parse four GUID words in the order used by registry tags.
     fn guid(text: &str) -> Result<Guid, String> {
         if text.len() != 32 || !text.is_ascii() {

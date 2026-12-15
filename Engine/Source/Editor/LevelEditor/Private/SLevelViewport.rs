@@ -164,6 +164,7 @@ impl Camera {
         }
         view.grid = self.flags.grid;
         view.editor = true;
+        view.show_cameras = self.flags.cameras && !self.game_view;
         view.fog = self.flags.fog;
         view.grid_transform = self.alignment.offset();
         view.grid_size = self.widget.increments[0];
@@ -290,7 +291,7 @@ impl Camera {
                 || world
                     .partition
                     .as_ref()
-                    .is_some_and(|p| p.has_sprite(index)))
+                    .is_some_and(|p| p.has_editor_primitive(index)))
             && let Some(p) = view.project(world.pivot(index))
             && rect.contains(p)
         {
@@ -533,6 +534,21 @@ impl super::SLevelEditor {
         visible.sort_by(|a, b| b.0.total_cmp(&a.0));
         let saved = ui.draw.clip;
         ui.draw.set_clip(rect);
+        if let Some(level) = &partition.persistent_level {
+            for (&owner, arrows) in &level.arrows {
+                if view.hidden(&self.world, owner) {
+                    continue;
+                }
+                let Some(&transform) = partition.transforms.get(owner) else {
+                    continue;
+                };
+                for arrow in arrows {
+                    arrow.project(transform, &view, |points| {
+                        ui.draw.triangle(points, arrow.color)
+                    });
+                }
+            }
+        }
         for (_, r, s) in visible {
             let class = &partition.actors[s.owner].class;
             let enabled = |arrow| {
@@ -540,6 +556,10 @@ impl super::SLevelEditor {
                     .is_none_or(|category| camera.sprite_visibility[category as usize])
             };
             if enabled(true)
+                && !partition
+                    .persistent_level
+                    .as_ref()
+                    .is_some_and(|level| level.arrows.contains_key(&s.owner))
                 && let Some(arrow) =
                     ue_engine::arrow::UArrowComponent::for_actor(&self.world, s.owner)
             {

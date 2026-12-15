@@ -33,6 +33,15 @@ impl UWorldPartition {
         })
     }
 
+    /// Allow transform tools to operate on editor components without a runtime mesh.
+    pub fn has_editor_primitive(&self, index: usize) -> bool {
+        self.has_sprite(index)
+            || self.persistent_level.as_ref().is_some_and(|level| {
+                level.arrows.contains_key(&index)
+                    || level.camera_proxies.iter().any(|p| p.owner == index)
+            })
+    }
+
     /// Collect instance descriptors in the selected map's external actor namespace.
     pub fn load(assets: &[FAssetData], package: &str) -> Result<Self, String> {
         let path = package

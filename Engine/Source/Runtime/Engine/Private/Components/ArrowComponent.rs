@@ -1,6 +1,109 @@
 use crate::{FSceneView, UWorld};
 use ue_core::{FIntPoint, color::FLinearColor, transform::FTransform};
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FArrowDefaults {
+    color: Option<u32>,
+    size: Option<f64>,
+    length: Option<f64>,
+    scaled: Option<bool>,
+    screen_size: Option<f64>,
+    visible: Option<bool>,
+}
+
+impl FArrowDefaults {
+    /// Decode native arrow properties without replacing absent template values.
+    pub(crate) fn read(
+        fields: &[core_uobject::property::FPropertyTag<'_>],
+    ) -> Result<Self, String> {
+        let mut result = Self::default();
+        for tag in fields {
+            let scalar = || -> Result<f64, String> {
+                let raw = tag
+                    .data
+                    .try_into()
+                    .map_err(|e| format!("Arrow {} data: {e}", tag.name))?;
+                let value = f32::from_le_bytes(raw);
+                if !value.is_finite() {
+                    return Err(format!("Nonfinite arrow {}", tag.name));
+                }
+                Ok(f64::from(value))
+            };
+            match tag.name.as_str() {
+                "ArrowSize" => {
+                    result.size = Some(scalar().map_err(|e| format!("Arrow scale: {e}"))?)
+                }
+                "ArrowLength" => {
+                    result.length = Some(scalar().map_err(|e| format!("Arrow span: {e}"))?)
+                }
+                "ScreenSize" => {
+                    result.screen_size =
+                        Some(scalar().map_err(|e| format!("Arrow screen extent: {e}"))?)
+                }
+                "ArrowColor" => {
+                    let raw = tag
+                        .data
+                        .try_into()
+                        .map_err(|e| format!("Arrow color: {e}"))?;
+                    result.color = Some(u32::from_le_bytes(raw) & 0xffffff);
+                }
+                "bIsScreenSizeScaled" => result.scaled = Some(tag.flags & 16 != 0),
+                "bVisible" => result.visible = Some(tag.flags & 16 != 0),
+                _ => {}
+            }
+        }
+        Ok(result)
+    }
+
+    /// Fill only properties not serialized by a more derived component.
+    pub(crate) fn inherit(&mut self, base: Self) {
+        self.color = self.color.or(base.color);
+        self.size = self.size.or(base.size);
+        self.length = self.length.or(base.length);
+        self.scaled = self.scaled.or(base.scaled);
+        self.screen_size = self.screen_size.or(base.screen_size);
+        self.visible = self.visible.or(base.visible);
+    }
+
+    /// Store actor-relative geometry so editor transforms can move it without reloading.
+    pub(crate) fn attach(self, relative: FTransform) -> Option<FArrowSceneProxy> {
+        self.visible.unwrap_or(true).then_some(FArrowSceneProxy {
+            relative,
+            size: self.size.unwrap_or(1.),
+            length: self.length.unwrap_or(UArrowComponent::SCALE),
+            color: self.color.unwrap_or(0xff0000),
+            screen_size: self.scaled.unwrap_or(false).then_some(
+                self.screen_size
+                    .unwrap_or(UArrowComponent::DEFAULT_SCREEN_SIZE),
+            ),
+        })
+    }
+}
+
+pub struct FArrowSceneProxy {
+    relative: FTransform,
+    size: f64,
+    length: f64,
+    pub color: u32,
+    screen_size: Option<f64>,
+}
+
+impl FArrowSceneProxy {
+    /// Apply projection scaling only for components which request a screen-space limit.
+    pub fn project(&self, actor: FTransform, view: &FSceneView, emit: impl FnMut([FIntPoint; 3])) {
+        let component = UArrowComponent {
+            transform: actor.child(self.relative, [false; 3]),
+            size: self.size,
+            length: self.length,
+            color: self.color,
+        };
+        let scale = self
+            .screen_size
+            .map_or(1., |size| component.screen_scale(view, size));
+        component.project_scaled(view, scale, emit);
+    }
+}
+
 pub struct UArrowComponent {
     pub transform: FTransform,
     pub color: u32,
@@ -9,6 +112,7 @@ pub struct UArrowComponent {
 }
 
 impl UArrowComponent {
+    const DEFAULT_SCREEN_SIZE: f64 = 0.0025;
     const SCALE: f64 = 80.0;
 
     /// Resolve the editor-only arrow attached to a loaded actor root.
@@ -42,6 +146,11 @@ impl UArrowComponent {
 
     /// Limit perspective growth while preserving authored scale in parallel views.
     pub fn view_scale(&self, view: &FSceneView) -> f64 {
+        self.screen_scale(view, Self::DEFAULT_SCREEN_SIZE)
+    }
+
+    /// Calculate the projected size threshold for a perspective camera.
+    fn screen_scale(&self, view: &FSceneView, size: f64) -> f64 {
         if view.parallel {
             return 1.;
         }
@@ -56,13 +165,18 @@ impl UArrowComponent {
         if zoom == 0. {
             1.
         } else {
-            (depth * 0.0025 / zoom).abs().min(1.)
+            (depth * size / zoom).abs().min(1.)
         }
     }
 
     /// Project the local positive-X shaft and cone into the editor primitive overlay.
-    pub fn project(&self, view: &FSceneView, mut emit: impl FnMut([FIntPoint; 3])) {
-        let scale = self.size * self.view_scale(view);
+    pub fn project(&self, view: &FSceneView, emit: impl FnMut([FIntPoint; 3])) {
+        self.project_scaled(view, self.view_scale(view), emit);
+    }
+
+    /// Build the local shaft and cone using a common scale at the component origin.
+    fn project_scaled(&self, view: &FSceneView, factor: f64, mut emit: impl FnMut([FIntPoint; 3])) {
+        let scale = self.size * factor;
         let project = |x: f64, y: f64, z: f64| {
             let p = self.transform.position([x * scale, y * scale, z * scale]);
             view.project(p.map(|v| v as f32))

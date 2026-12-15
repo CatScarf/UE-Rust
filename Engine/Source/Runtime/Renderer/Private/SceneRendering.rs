@@ -169,27 +169,20 @@ impl FSceneRenderer {
         data.push(view.right, view.center[0]);
         data.push(view.up, view.center[1]);
         data.push(view.forward, view.mode as i32 as f32);
-        let visible = world.actors.iter().enumerate().filter(|(i, a)| {
-            !opaque
-                && view.mode != ue_engine::EViewModeIndex::BrushWireframe
-                && a.visible
-                && !view.hidden(world, *i)
-        });
         let mut draws = Vec::new();
-        for (i, actor) in visible {
-            if let Some(scene) = &world.geometry {
-                let shape = scene
-                    .components
-                    .get(i)
-                    .and_then(Option::as_ref)
-                    .ok_or_else(|| format!("No mesh for actor {i}"))?;
-                draws.extend(
-                    shape
-                        .batches(view.surface_override.is_some())
-                        .map(|batch| (i, actor, Some(batch))),
-                );
-            } else {
-                draws.push((i, actor, None))
+        if !opaque && view.mode != ue_engine::EViewModeIndex::BrushWireframe {
+            for entry in view.primitives(world) {
+                let (i, actor) = (entry.owner, entry.actor);
+                if world.geometry.is_some() {
+                    let shape = entry.mesh.ok_or_else(|| format!("No mesh for actor {i}"))?;
+                    draws.extend(
+                        shape
+                            .batches(view.surface_override.is_some())
+                            .map(|batch| (i, actor, Some(batch))),
+                    );
+                } else {
+                    draws.push((i, actor, None))
+                }
             }
         }
         let count = draws.len();

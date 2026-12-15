@@ -259,3 +259,82 @@ impl UCameraComponent {
         }
     }
 }
+
+pub struct UCameraProxyMeshComponent {
+    pub owner: usize,
+    pub relative: FTransform,
+    pub mesh: crate::mesh::FStaticMeshInstance,
+}
+
+impl UCameraProxyMeshComponent {
+    const CAMERA_MESH: &str = "/Engine/EditorMeshes/MatineeCam_SM";
+
+    /// Instantiate editor visualization meshes outside the level's collision and runtime scene.
+    pub fn register(
+        world: &mut crate::partition::UWorldPartition,
+        resolve: impl Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        let Some(level) = world.persistent_level.as_mut() else {
+            return Ok(());
+        };
+        if level.camera_attachments.is_empty() {
+            return Ok(());
+        }
+        let Some(path) =
+            resolve(Self::CAMERA_MESH).map_err(|e| format!("Camera mesh lookup: {e}"))?
+        else {
+            return Ok(());
+        };
+        let bytes =
+            std::fs::read(&path).map_err(|e| format!("Camera mesh {}: {e}", path.display()))?;
+        let package = FPackage::read(&bytes).map_err(|e| format!("Camera header: {e}"))?;
+        let (model, slots) = crate::mesh::load_source_model(&bytes, &package)
+            .map_err(|e| format!("Camera source: {e}"))?;
+        let mut materials = std::collections::BTreeMap::new();
+        let mut proxies = Vec::with_capacity(level.camera_attachments.len());
+        for &(owner, relative) in &level.camera_attachments {
+            let actor = world.transforms.get(owner).ok_or("Missing camera owner")?;
+            let transform = actor.child(relative, [false; 3]);
+            let mut mesh = crate::mesh::FStaticMeshInstance::source(
+                Self::CAMERA_MESH.into(),
+                &model,
+                transform,
+            )
+            .map_err(|e| format!("Camera mesh {owner}: {e}"))?;
+            mesh.bind_sections(&slots, &[], None, |name| {
+                materials
+                    .entry(name.to_owned())
+                    .or_insert_with(|| {
+                        let path = resolve(name)
+                            .map_err(|e| format!("Camera material {name}: {e}"))?
+                            .ok_or_else(|| format!("Missing camera material {name}"))?;
+                        crate::material_input::FMaterialGraph::load_instance(
+                            &path,
+                            &[],
+                            Some(name),
+                            &resolve,
+                        )
+                        .map_err(|e| format!("Camera graph {name}: {e}"))?
+                        .surface
+                    })
+                    .clone()
+            })
+            .map_err(|e| format!("Bind camera {owner}: {e}"))?;
+            for section in mesh.sections() {
+                section
+                    .surface
+                    .as_ref()
+                    .ok_or("Missing camera material slot")?
+                    .as_ref()
+                    .map_err(|e| format!("Camera material: {e}"))?;
+            }
+            proxies.push(Self {
+                owner,
+                relative,
+                mesh,
+            });
+        }
+        level.camera_proxies = proxies;
+        Ok(())
+    }
+}

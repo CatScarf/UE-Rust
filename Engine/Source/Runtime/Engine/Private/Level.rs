@@ -10,6 +10,10 @@ pub(crate) type FDynamicSlots = BTreeMap<String, BTreeMap<usize, i32>>;
 
 #[derive(Default)]
 pub struct ULevel {
+    pub unlisted_actors: std::collections::BTreeSet<[u32; 4]>,
+    pub camera_attachments: Vec<(usize, FTransform)>,
+    pub camera_proxies: Vec<crate::camera_component::UCameraProxyMeshComponent>,
+    pub arrows: BTreeMap<usize, Vec<crate::arrow::FArrowSceneProxy>>,
     pub material_instances: BTreeMap<i32, crate::materials::UMaterialInstance>,
     pub(crate) dynamic_materials: BTreeMap<usize, FDynamicSlots>,
     pub splines: BTreeMap<i32, std::sync::Arc<crate::spline_component::USplineComponent>>,
@@ -21,6 +25,9 @@ pub struct ULevel {
 }
 
 struct FLevelComponent<'a> {
+    folder_path: Option<String>,
+    listed: bool,
+    brush: bool,
     index: i32,
     fields: Vec<FPropertyTag<'a>>,
 }
@@ -71,6 +78,11 @@ impl ULevel {
         let mut persistent = Self::default();
         let mut ids = BTreeMap::new();
         let mut components = Vec::new();
+        let mut folder_paths = BTreeMap::new();
+        let level_fields = FPropertyTag::read(bytes, &package, level)
+            .map_err(|e| format!("Level editor metadata: {e}"))?;
+        let script = Self::reference(&level_fields, "LevelScriptActor")
+            .map_err(|e| format!("Level script: {e}"))?;
         for slot in 0..count {
             let id = data
                 .i32("Actor")
@@ -83,8 +95,26 @@ impl ULevel {
             if actor.outer != index || ids.contains_key(&id) {
                 return Err(format!("Invalid actor {id} at slot {slot}"));
             }
-            let (desc, root) = Self::actor(bytes, &package, id, actor)
+            let (mut desc, root) = Self::actor(bytes, &package, id, actor)
                 .map_err(|e| format!("Read {}: {e}", actor.name))?;
+            if !root.listed
+                || (slot == 1 && root.brush)
+                || script == id
+                || matches!(
+                    desc.class.as_str(),
+                    "WorldSettings" | "DefaultPhysicsVolume" | "LevelScriptActor"
+                )
+            {
+                persistent.unlisted_actors.insert(desc.guid);
+            }
+            if let Some(path) = &root.folder_path {
+                desc.folder = crate::actor_folder::UActorFolder::intern_path(
+                    &mut result.folders,
+                    &mut folder_paths,
+                    path,
+                )
+                .map_err(|e| format!("Folder of {}: {e}", desc.label))?;
+            }
             ids.insert(id, desc.guid);
             persistent.actor_exports.push(id);
             components.push(root);
@@ -185,6 +215,9 @@ impl ULevel {
                     | "InstancedStaticMeshComponent"
                     | "SplineMeshComponent"
                     | "ProceduralMeshComponent"
+                    | "CameraComponent"
+                    | "CineCameraComponent"
+                    | "ArrowComponent"
             );
             if !spatial {
                 continue;
@@ -208,6 +241,65 @@ impl ULevel {
                     row.insert(value)
                 }
             };
+            if matches!(
+                kind,
+                "CameraComponent" | "CineCameraComponent" | "ArrowComponent"
+            ) {
+                // Native sprite owners construct and configure their own arrow subobjects.
+                if kind == "ArrowComponent"
+                    && matches!(
+                        result.actors[owner].class.as_str(),
+                        "PlayerStart" | "DirectionalLight" | "SkyAtmosphere"
+                    )
+                    && matches!(
+                        item.name.as_str(),
+                        "Arrow" | "ArrowComponent" | "ArrowComponent0"
+                    )
+                {
+                    continue;
+                }
+                let fields = FPropertyTag::read(bytes, &package, item)
+                    .map_err(|e| format!("Visualization {}: {e}", item.name))?;
+                let base = defaults.get(&item.name);
+                let visible = fields
+                    .iter()
+                    .find(|t| t.name == "bVisible")
+                    .map(|t| t.flags & 16 != 0)
+                    .or_else(|| base.and_then(|p| p.visible));
+                if visible == Some(false) {
+                    continue;
+                }
+                let root = components[owner].index;
+                let relative = if root == (j + 1) as i32 {
+                    FTransform::identity()
+                } else {
+                    let pose = crate::light_component::FTemplatePose::resolve(&fields, base)
+                        .map_err(|e| format!("Visualization pose {}: {e}", item.name))?;
+                    crate::instanced_static_mesh::FLevelMeshComponent::attachment_with_pose(
+                        bytes,
+                        &package,
+                        item,
+                        root,
+                        result.transforms[owner],
+                        &fields,
+                        (pose, defaults),
+                    )
+                    .map_err(|e| format!("Visualization attachment {}: {e}", item.name))?
+                };
+                if kind == "ArrowComponent" {
+                    let mut arrow = crate::arrow::FArrowDefaults::read(&fields)
+                        .map_err(|e| format!("Arrow {}: {e}", item.name))?;
+                    if let Some(base) = base {
+                        arrow.inherit(base.arrow);
+                    }
+                    if let Some(proxy) = arrow.attach(relative) {
+                        persistent.arrows.entry(owner).or_default().push(proxy);
+                    }
+                } else {
+                    persistent.camera_attachments.push((owner, relative));
+                }
+                continue;
+            }
             if matches!(kind, "PointLightComponent" | "SpotLightComponent") {
                 let root = components[owner].index;
                 if root != (j + 1) as i32 {
@@ -454,7 +546,30 @@ impl ULevel {
             folder: [0; 4],
             absolute,
         };
-        Ok((desc, FLevelComponent { index, fields }))
+        let folder_path = tags
+            .iter()
+            .find(|f| f.name == "FolderPath")
+            .map(|f| package.names.resolve(&mut FArchive::new(f.data)))
+            .transpose()
+            .map_err(|e| format!("FolderPath of {}: {e}", desc.label))?
+            .filter(|name| !name.is_empty() && name != "None");
+        let listed = tags
+            .iter()
+            .filter(|t| matches!(t.name.as_str(), "bListedInSceneOutliner" | "bEditable"))
+            .all(|t| t.flags & 16 != 0);
+        let brush = desc.class == "Brush"
+            && index != 0
+            && Self::reference(&tags, "Brush").map_err(|e| format!("Builder brush: {e}"))? != 0;
+        Ok((
+            desc,
+            FLevelComponent {
+                index,
+                fields,
+                folder_path,
+                listed,
+                brush,
+            },
+        ))
     }
 
     /// Instantiate registered scene components using the shared map name and import tables.

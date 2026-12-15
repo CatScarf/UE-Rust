@@ -190,12 +190,18 @@ pub fn run() -> Result<(), String> {
             assert_eq!(editor.sprite_category_visible(category), expected);
         }
     }
-    for flag in [Action::Fog, Action::Vignette, Action::BillboardSprites] {
+    for flag in [
+        Action::Fog,
+        Action::Vignette,
+        Action::BillboardSprites,
+        Action::Cameras,
+    ] {
         camera_entry(&mut editor, Action::Menu(8)).map_err(|e| format!("Open show flags: {e}"))?;
         camera_entry(&mut editor, flag).map_err(|e| format!("Change show flags: {e}"))?;
     }
     let flags = editor.view(1920, 1080);
     assert!(!flags.fog);
+    assert!(!flags.show_cameras);
     assert_eq!(flags.post_process.vignette_intensity, 0.);
     editor.execute(Action::GameView);
     let gameplay = editor.view(1920, 1080);

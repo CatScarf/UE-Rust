@@ -19,6 +19,7 @@ pub struct FActorHierarchy {
     column: EOutlinerColumn,
     descending: bool,
     manual: bool,
+    actor_count: usize,
     children: BTreeMap<Option<Item>, Vec<Item>>,
     parents: BTreeMap<Item, Item>,
     collapsed: BTreeSet<Item>,
@@ -55,13 +56,24 @@ impl FActorHierarchy {
                 tree.collapsed.insert(item);
             }
         }
+        let listed = |actor: &ue_engine::partition::FWorldPartitionActorDesc| {
+            partition
+                .persistent_level
+                .as_ref()
+                .is_none_or(|level| !level.unlisted_actors.contains(&actor.guid))
+        };
         let indices: BTreeMap<_, _> = partition
             .actors
             .iter()
             .enumerate()
+            .filter(|(_, a)| listed(a))
             .map(|(i, a)| (a.guid, i))
             .collect();
         for (i, a) in partition.actors.iter().enumerate() {
+            if !listed(a) {
+                continue;
+            }
+            tree.actor_count += 1;
             let parent = indices
                 .get(&a.parent)
                 .copied()
@@ -132,9 +144,19 @@ impl FActorHierarchy {
         }
     }
 
+    /// Count displayable actors before applying text filters or collapsing branches.
+    pub fn actor_count(&self, world: &UWorld) -> usize {
+        if world.partition.is_some() {
+            self.actor_count
+        } else {
+            world.actors.len()
+        }
+    }
+
     /// Refresh parent edges while keeping the active sort and expansion preferences.
     pub fn rebuild(&mut self, world: &UWorld) {
         let tree = Self::load(world);
+        self.actor_count = tree.actor_count;
         self.children = tree.children;
         self.parents = tree.parents;
         self.sort_children(world);

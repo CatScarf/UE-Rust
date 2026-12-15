@@ -292,7 +292,13 @@ impl SSceneOutliner<'_> {
         );
         ui.draw
             .fill(Rect::new(x, header, right, start_y - row_height), HEADER);
-        let count = if extra { 3 } else { 1 };
+        let external = self
+            .world
+            .partition
+            .as_ref()
+            .filter(|p| p.persistent_level.is_none());
+        let package_columns = extra && external.is_some();
+        let count = if package_columns { 3 } else { 1 };
         let gutters =
             SHorizontalBox::on_arrange_children(bands[1], &[Slot::auto(24, 24); 3][..count]);
         let pad = gutters[count - 1].max.x - x;
@@ -531,7 +537,7 @@ impl SSceneOutliner<'_> {
                     )
                 }
             };
-            if extra && let Some(p) = &self.world.partition {
+            if package_columns && let Some(p) = external {
                 let badge = match entry.item {
                     Item::Actor(i) => p.source.get(i).map(|_| self.dirty_actors.contains_key(&i)),
                     Item::Folder(guid) => p
@@ -593,7 +599,7 @@ impl SSceneOutliner<'_> {
             );
         }
         ui.draw.set_clip(r);
-        let total = self.world.actors.len();
+        let total = self.hierarchy.actor_count(self.world);
         let ns = "SceneOutliner_ActorBrowsingMode";
         let caption = if self.search.text().is_empty() && !self.drawable_only && !self.selected_only
         {
@@ -605,7 +611,7 @@ impl SSceneOutliner<'_> {
                 )
                 .replace("{0}", &total.to_string())
                 .replace("{1}", &(1 + self.earlier.len()).to_string())
-            } else if let Some(partition) = &self.world.partition {
+            } else if let Some(partition) = external {
                 FText::localized(ns, "ShowingAllLoadedActorsFmt", "{0} actors ({1} loaded)")
                     .replace("{0}", &total.to_string())
                     .replace("{1}", &partition.transforms.len().to_string())

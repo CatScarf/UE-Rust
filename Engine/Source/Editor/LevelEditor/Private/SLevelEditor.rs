@@ -149,6 +149,7 @@ pub enum Action {
     Fog,
     Vignette,
     BillboardSprites,
+    Cameras,
     SpriteCategory(ue_engine::billboard::FSpriteCategory),
     AllSprites(bool),
     ViewMode(ue_engine::EViewModeIndex),
@@ -890,6 +891,14 @@ impl SLevelEditor {
             } else {
                 tracing::warn!(map=%asset.name,unresolved=?scene.unresolved,"No supported source geometry");
             }
+        }
+        if let (Some(mounts), Some(partition)) = (&self.mounts, &mut world.partition)
+            && let Err(e) = ue_engine::camera_component::UCameraProxyMeshComponent::register(
+                partition,
+                |name| mounts.resolve(name),
+            )
+        {
+            tracing::warn!(reason=%e,"Camera visualization unavailable");
         }
         self.sprites = self.load_sprites(&world);
         self.hierarchy = scene_outliner::FActorHierarchy::load(&world);
@@ -1759,6 +1768,7 @@ impl SLevelEditor {
             ),
             ("show vignette", Action::Vignette),
             ("show fog", Action::Fog),
+            ("show cameras", Action::Cameras),
             ("show billboardsprites", Action::BillboardSprites),
             ("show grid", Action::Grid),
             ("show meshedges", Action::MeshEdges),
@@ -3023,6 +3033,7 @@ impl SLevelEditor {
                 self.camera.sprite_visibility[category as usize] ^= true
             }
             Action::AllSprites(show) => self.camera.sprite_visibility.fill(show),
+            Action::Cameras => self.camera.flags.cameras ^= true,
             Action::BillboardSprites => self.camera.flags.billboard_sprites ^= true,
             Action::ViewMode(ue_engine::EViewModeIndex::BrushWireframe)
                 if !self.wireframe_supported =>
@@ -3828,7 +3839,7 @@ impl SLevelEditor {
                     .world
                     .partition
                     .as_ref()
-                    .is_some_and(|p| p.has_sprite(i)))
+                    .is_some_and(|p| p.has_editor_primitive(i)))
         {
             return Ok(());
         }

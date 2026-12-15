@@ -28,6 +28,8 @@ pub(crate) struct FTemplatePose {
     pose: FTransform,
     absolute: [bool; 3],
     present: [bool; 6],
+    pub(crate) arrow: crate::arrow::FArrowDefaults,
+    pub(crate) visible: Option<bool>,
 }
 
 impl FTemplatePose {
@@ -48,11 +50,18 @@ impl FTemplatePose {
             pose,
             absolute,
             present,
+            arrow: Default::default(),
+            visible: tags
+                .iter()
+                .find(|t| t.name == "bVisible")
+                .map(|t| t.flags & 16 != 0),
         })
     }
 
     /// Fill only properties absent from the more-derived component.
     fn inherit(&mut self, base: &Self) {
+        self.arrow.inherit(base.arrow);
+        self.visible = self.visible.or(base.visible);
         if !self.present[0] {
             self.pose.translation = base.pose.translation
         }
@@ -193,6 +202,9 @@ impl FComponentClass {
                     | "SplineMeshComponent"
                     | "SplineComponent"
                     | "SceneComponent"
+                    | "CameraComponent"
+                    | "CineCameraComponent"
+                    | "ArrowComponent"
             ) {
                 let id = (row + 1) as i32;
                 if let Some(name) = variables
@@ -202,8 +214,12 @@ impl FComponentClass {
                 {
                     let tags = FPropertyTag::read(&bytes, &package, item)
                         .map_err(|e| format!("Scene template {name}: {e}"))?;
-                    let pose =
+                    let mut pose =
                         FTemplatePose::read(&tags).map_err(|e| format!("Defaults {name}: {e}"))?;
+                    if kind == "ArrowComponent" {
+                        pose.arrow = crate::arrow::FArrowDefaults::read(&tags)
+                            .map_err(|e| format!("Arrow template {name}: {e}"))?;
+                    }
                     class.transforms.insert(name.to_owned(), pose);
                 }
                 continue;

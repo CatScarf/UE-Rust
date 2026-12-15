@@ -2480,6 +2480,7 @@ impl SLevelEditor {
                 }
             }
             for (key, label, command, on) in [
+                ("CamerasSF", "Cameras", Action::Cameras, flags.cameras),
                 ("FogSF", "Fog", Action::Fog, flags.fog),
                 ("GridSF", "Grid", Action::Grid, flags.grid),
                 (

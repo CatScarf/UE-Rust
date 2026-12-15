@@ -523,6 +523,13 @@ impl UWorld {
             return Some((actor.location, actor.size));
         }
         let partition = self.partition.as_ref()?;
+        if let Some(camera) = partition
+            .persistent_level
+            .as_ref()
+            .and_then(|level| level.camera_proxies.iter().find(|p| p.owner == row))
+        {
+            return Some(camera.mesh.render_bounds());
+        }
         let descriptor = partition.actors.get(row)?;
         let transform = *partition.transforms.get(row)?;
         let (center, size) = descriptor

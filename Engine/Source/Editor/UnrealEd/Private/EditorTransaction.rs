@@ -607,7 +607,7 @@ impl UTransBuffer {
             .partition
             .as_mut()
             .ok_or("No active map for transform")?;
-        let sprite = partition.has_sprite(i);
+        let visualization = partition.has_editor_primitive(i);
         let pose = partition
             .transforms
             .get_mut(i)
@@ -617,7 +617,7 @@ impl UTransBuffer {
             .get_mut(i)
             .ok_or_else(|| format!("Missing actor bounds {i}"))?;
         if let Some(scene) = &mut world.geometry
-            && !sprite
+            && (!visualization || scene.components.get(i).is_some_and(Option::is_some))
         {
             let instance = scene
                 .components
@@ -641,6 +641,16 @@ impl UTransBuffer {
                 .map_or((saved.translation, [0.; 3]), |b| b.world_box(*saved));
             actor.location = center.map(|x| x as f32);
             actor.size = size.map(|x| x as f32);
+        }
+        if let Some(level) = &mut partition.persistent_level {
+            for proxy in level.camera_proxies.iter_mut().filter(|p| p.owner == i) {
+                let old = pose.child(proxy.relative, [false; 3]);
+                let next = saved.child(proxy.relative, [false; 3]);
+                proxy
+                    .mesh
+                    .transform(old, next)
+                    .map_err(|e| format!("Move camera proxy {i}: {e}"))?;
+            }
         }
         if let Some(light) = partition.lights.iter_mut().find(|light| light.owner == i) {
             light.direction = saved

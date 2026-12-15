@@ -47,6 +47,16 @@ impl SSplitter2x2 {
 
 impl SSplitter {
     pub const HANDLE_SIZE: i32 = 5;
+    pub const MINIMUM_SLOT_HEIGHT: i32 = 20;
+
+    /// Honor the splitter drag minimum separately from passive layout and restoration.
+    pub fn resize_share(span: i32, proposed: i32) -> Option<f32> {
+        if span < 2 {
+            return None;
+        }
+        let minimum = Self::MINIMUM_SLOT_HEIGHT.min(span / 2);
+        Some(proposed.clamp(minimum, span - minimum) as f32 / span as f32)
+    }
 
     /// Remove the physical handle before distributing space to resizable children.
     pub fn child_space(length: i32) -> i32 {

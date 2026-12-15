@@ -148,6 +148,10 @@ impl SStatusBar {
                 5,
             ),
         ];
+        let trace_height = ui
+            .transform
+            .line_height(normal)
+            .map_or(16., |height| (height + 2.).max(16.));
         let blocks = info.map(|(icon, label, menu, gap)| {
             let mut text = Slot::auto(measure(label), 16);
             text.padding.left = gap;
@@ -171,8 +175,7 @@ impl SStatusBar {
                 let mut snapshot = record;
                 // The recording label reserves its leading padding even when the label is empty.
                 record.padding.right += 4;
-                let label_height = ui.transform.measure("", normal).map_or(0, |m| m.1);
-                record.desired.y = record.desired.y.max(label_height + 2);
+                record.desired.y = trace_height.ceil() as i32;
                 snapshot.padding.left = 2 + 4;
                 row.extend([record, snapshot]);
             }
@@ -463,6 +466,11 @@ impl SStatusBar {
                             } else {
                                 1.
                             },
+                        );
+                        ui.draw.arrange_vertical(
+                            start,
+                            cell.height() as f32 - trace_height.min(cell.height() as f32),
+                            0.,
                         );
                     }
                     ui.draw.position_elements(

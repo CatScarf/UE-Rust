@@ -1496,6 +1496,7 @@ impl SLevelEditor {
     /// Share the same filtered order between selection, scrolling and paint.
     fn outliner(&self) -> scene_outliner::SSceneOutliner<'_> {
         scene_outliner::SSceneOutliner {
+            height_remainder: 0.,
             label_share: self.label_share,
             hierarchy: &self.hierarchy,
             world: &self.world,
@@ -4216,29 +4217,33 @@ impl SLevelEditor {
         for (i, &well) in g.wells.iter().enumerate() {
             let r = self.layout.tabs.stacks[i].content(well);
             match self.layout.tabs.active(i) {
-                Some(Panel::Outliner) => self.outliner().paint(
-                    &mut ui,
-                    r,
-                    [Action::Select, |i| Action::BranchVisibility(Item::Actor(i))],
-                    Action::ScrollBar(Panel::Outliner),
-                    scene_outliner::FOutlinerActions {
-                        create_folder: Action::CreateFolder,
-                        select_folder: Action::SelectFolder,
-                        rename: self
-                            .rename_row
-                            .map(|i| (i, &self.name_edit, Action::OutlinerName)),
-                        search: Action::OutlinerSearch,
-                        clear: Action::ClearOutliner,
-                        collapse: Action::Collapse,
-                        filter: Action::DrawableOnly,
-                        settings: Action::Menu(31),
-                        label: Action::SortOutliner(EOutlinerColumn::Label),
-                        kind: Action::SortOutliner(EOutlinerColumn::Type),
-                        history: Action::OutlinerHistory,
-                        resize: Action::ResizeColumn,
-                    },
-                    [Action::Branch, Action::BranchVisibility],
-                ),
+                Some(Panel::Outliner) => {
+                    let mut outliner = self.outliner();
+                    outliner.height_remainder = g.well_height_remainders[i];
+                    outliner.paint(
+                        &mut ui,
+                        r,
+                        [Action::Select, |i| Action::BranchVisibility(Item::Actor(i))],
+                        Action::ScrollBar(Panel::Outliner),
+                        scene_outliner::FOutlinerActions {
+                            create_folder: Action::CreateFolder,
+                            select_folder: Action::SelectFolder,
+                            rename: self
+                                .rename_row
+                                .map(|i| (i, &self.name_edit, Action::OutlinerName)),
+                            search: Action::OutlinerSearch,
+                            clear: Action::ClearOutliner,
+                            collapse: Action::Collapse,
+                            filter: Action::DrawableOnly,
+                            settings: Action::Menu(31),
+                            label: Action::SortOutliner(EOutlinerColumn::Label),
+                            kind: Action::SortOutliner(EOutlinerColumn::Type),
+                            history: Action::OutlinerHistory,
+                            resize: Action::ResizeColumn,
+                        },
+                        [Action::Branch, Action::BranchVisibility],
+                    );
+                }
                 Some(Panel::Details) if self.skeleton.is_some() => {
                     if let Some(editor) = &self.skeleton {
                         editor.paint(
@@ -4268,20 +4273,24 @@ impl SLevelEditor {
                         );
                     }
                 }
-                Some(Panel::Details) => self.details(ui.transform).paint(
-                    &mut ui,
-                    r,
-                    Action::Move,
-                    (
-                        if self.detail_selection().1.is_empty() {
-                            Action::Scrub
-                        } else {
-                            Action::EditNumber
-                        },
-                        Action::PreserveScaleRatio,
-                    ),
-                    Action::Toggle,
-                ),
+                Some(Panel::Details) => {
+                    ui.draw.fill(r, slate::PANEL);
+                    let r = self.panel_body(Panel::Details, r);
+                    self.details(ui.transform).paint(
+                        &mut ui,
+                        r,
+                        Action::Move,
+                        (
+                            if self.detail_selection().1.is_empty() {
+                                Action::Scrub
+                            } else {
+                                Action::EditNumber
+                            },
+                            Action::PreserveScaleRatio,
+                        ),
+                        Action::Toggle,
+                    );
+                }
                 Some(Panel::OutputLog) => {
                     if !self.status_bar.log.open {
                         self.status_bar

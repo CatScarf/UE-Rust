@@ -95,7 +95,7 @@ pub enum FSlateDrawElement {
 }
 
 pub struct FSlateWindowElementList {
-    translations: std::collections::BTreeMap<usize, [f32; 3]>,
+    translations: std::collections::BTreeMap<usize, [f32; 4]>,
     pub overlay: Option<(usize, Rect, u8)>,
     pub elements: Vec<(Rect, FSlateDrawElement)>,
     pub bounds: Rect,
@@ -238,6 +238,18 @@ impl FSlateWindowElementList {
                 delta[0] += translation[0];
                 delta[1] += translation[1];
             }
+        }
+    }
+
+    /// Keep both vertical edges of a fractional child until the window resolves its DPI.
+    pub fn arrange_vertical(&mut self, start: usize, top: f32, bottom: f32) {
+        if top == 0. && bottom == 0. {
+            return;
+        }
+        for index in start..self.elements.len() {
+            let delta = self.translations.entry(index).or_default();
+            delta[1] += top;
+            delta[3] += bottom - top;
         }
     }
 

@@ -9,6 +9,9 @@ pub struct SBorder {
 }
 
 impl SBorder {
+    pub const DEFAULT_PADDING: slate_core::layout::FMargin =
+        slate_core::layout::FMargin::symmetric(2, 2);
+
     /// Scale the padded child request without changing the paint transform.
     pub fn compute_desired_size(&self) -> Point {
         let child = self.child.compute_desired_size();

@@ -1005,7 +1005,13 @@ impl SLevelEditor {
             if project {
                 ui.hit(plate, Action::ProjectBadge);
             }
-            ui.label(padding.inset(plate), &name, FSlateFontInfo::NORMAL, FG);
+            let start = ui.draw.elements.len();
+            let text = padding.inset(plate);
+            let origin = ui
+                .transform
+                .right_aligned_text(text, &name, FSlateFontInfo::NORMAL);
+            ui.label(text, &name, FSlateFontInfo::NORMAL, FG);
+            ui.draw.position_elements(start, [origin, 0.]);
         }
         for ((key, cmd, label), &r) in controls.into_iter().zip(&title[1..]) {
             if std::env::var_os("UE_ENGINE_DIR").is_some_and(|s| !s.is_empty())

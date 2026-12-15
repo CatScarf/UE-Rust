@@ -336,7 +336,11 @@ impl SSearchBox {
             text = FMargin::symmetric(inset, 0).inset(text);
             if self.value.is_empty() && (!search || !self.focused || history.is_some()) {
                 let color = FStyleColors::blend(FG, FStyleColors::INPUT, 0.35);
-                ui.label(text, placeholder, font, color);
+                if search {
+                    ui.label(text, placeholder, font, color);
+                } else {
+                    ui.first_line(text, placeholder, font, color);
+                }
             }
             if self.focused || !self.value.is_empty() {
                 self.paint_run(ui, text, font, focus);
@@ -380,12 +384,12 @@ impl SSearchBox {
             ui.draw
                 .fill(Rect::new(left, text.min.y, right, text.max.y), ACCENT);
         }
-        ui.label(
-            text,
-            &self.value,
-            font,
-            if self.focused { 0xffffff } else { FG },
-        );
+        let color = if self.focused { 0xffffff } else { FG };
+        if font == slate_core::font::FSlateFontInfo::LOG {
+            ui.first_line(text, &self.value, font, color);
+        } else {
+            ui.label(text, &self.value, font, color);
+        }
         if self.focused {
             let x = text.min.x + advance;
             let top = text.min.y + (text.height() - height) / 2;

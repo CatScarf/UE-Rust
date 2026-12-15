@@ -447,6 +447,16 @@ impl FAppStyle {
                 16,
             ),
             (
+                "SystemWideCommands.FindInContentBrowser",
+                "Editor/Slate/Starship/Common/ContentBrowser.svg",
+                20,
+            ),
+            (
+                "AssetEditor.SaveAsset",
+                "Editor/Slate/Starship/Common/SaveCurrent.svg",
+                16,
+            ),
+            (
                 "Icons.ContentBrowser",
                 "Editor/Slate/Starship/Common/ContentBrowser.svg",
                 16,

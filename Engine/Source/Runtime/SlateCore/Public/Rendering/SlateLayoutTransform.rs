@@ -42,6 +42,34 @@ impl FSlateLayoutTransform {
         Some(crate::font::FSlateFontRenderer::measure(text, info)?.0 as f32 * self.scale().recip())
     }
 
+    /// Anchor a measured glyph run to a trailing edge in screen space before returning its local origin.
+    pub fn right_aligned_text(
+        self,
+        bounds: Rect,
+        text: &str,
+        mut info: crate::font::FSlateFontInfo,
+    ) -> f32 {
+        info.dpi = self.dpi;
+        let Some((advance, _, _)) = crate::font::FSlateFontRenderer::measure(text, info) else {
+            return 0.;
+        };
+        let available = self.pixel(bounds.max.x) - advance;
+        (available as f32 - bounds.min.x as f32 * self.scale()).max(0.) / self.scale()
+    }
+
+    /// Use the unrounded line height to arrange text beside stretchable images.
+    pub fn line_height(self, mut info: crate::font::FSlateFontInfo) -> Option<f32> {
+        info.dpi = self.dpi;
+        Some(crate::font::FSlateFontRenderer::measure("", info)?.1 as f32 * self.scale().recip())
+    }
+
+    /// Resolve an editable first-line baseline directly from the scaled font metrics.
+    pub fn first_baseline(self, top: i32, mut info: crate::font::FSlateFontInfo) -> Option<f32> {
+        info.dpi = self.dpi;
+        let (_, _, baseline) = crate::font::FSlateFontRenderer::measure("", info)?;
+        Some(top as f32 + baseline as f32 * self.scale().recip())
+    }
+
     /// Return the centered baseline before snapping the run to the pixel grid.
     pub fn centered_baseline(
         self,
@@ -186,30 +214,24 @@ impl FSlateLayoutTransform {
         for (index, (clip, element)) in out.elements.iter_mut().enumerate() {
             let offset = translations
                 .next_if(|(i, _)| *i == index)
-                .map_or([0.; 3], |(_, v)| v);
-            let point = |p: Point| {
-                if offset == [0.; 3] {
+                .map_or([0.; 4], |(_, v)| v);
+            let project = |p: Point, dx: f32, dy: f32| {
+                if dx == 0. && dy == 0. {
                     return self.point(p);
                 }
                 let extra = self
                     .stack
                     .filter(|s| (s.first..s.end).contains(&p.y))
                     .map_or(0., |s| s.remainder);
-                let snap = |n: f32| (n * self.scale() + 0.5).floor() as i32;
                 Point {
-                    x: self.snap_horizontal(p.x, offset[0]),
-                    y: snap(p.y as f32 + offset[1] + extra),
+                    x: self.snap_horizontal(p.x, dx),
+                    y: ((p.y as f32 + dy + extra) * self.scale() + 0.5).floor() as i32,
                 }
             };
+            let point = |p| project(p, offset[0], offset[1]);
             let rect = |r: Rect| Rect {
                 min: point(r.min),
-                max: if offset[2] == 0. {
-                    point(r.max)
-                } else {
-                    let mut edge = point(r.max);
-                    edge.x = self.snap_horizontal(r.max.x, offset[0] + offset[2]);
-                    edge
-                },
+                max: project(r.max, offset[0] + offset[2], offset[1] + offset[3]),
             };
             *clip = self.rect(*clip);
             clip.clip(out.bounds);

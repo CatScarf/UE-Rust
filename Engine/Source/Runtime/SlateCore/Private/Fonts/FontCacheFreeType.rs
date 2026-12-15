@@ -97,8 +97,17 @@ impl FFreeTypeCache {
             .select(Self::primary(style), px)
             .map_err(|e| format!("Set line size: {e}"))?;
         let m = face.size_metrics().ok_or("Missing FreeType size metrics")?;
-        let height = Self::rounded(m.height);
-        Ok((height, height + Self::rounded(m.descender)))
+        if !face.is_scalable() {
+            let height = Self::rounded(m.height);
+            return Ok((height, height + Self::rounded(m.descender)));
+        }
+        // FreeType rounds size metrics outwards. Scale the design units before snapping instead.
+        let scaled = |value: i16| {
+            let product = i64::from(value) * i64::from(m.y_scale);
+            Self::rounded((product + 0x8000 - i64::from(product < 0)) >> 16)
+        };
+        let height = scaled(face.height());
+        Ok((height, height + scaled(face.descender())))
     }
 
     /// Load scalable outlines using the normal hinting target for the default Slate faces.

@@ -431,6 +431,7 @@ pub(super) struct Geometry {
     viewport_tab: Rect,
     pub viewport: Rect,
     pub wells: [Rect; 3],
+    pub well_height_remainders: [f32; 3],
     handles: [Option<SSplitter>; 3],
 }
 
@@ -849,7 +850,12 @@ impl Geometry {
                 SSplitter::child_space(main.width()),
                 w - (w / 4).clamp(330, 455) - 9,
             );
-            let side = SSplitter::arrange(main, EOrientation::Horizontal, cut, [480, 244]);
+            let side = SSplitter::arrange(
+                main,
+                EOrientation::Horizontal,
+                cut,
+                if project { [0, 0] } else { [480, 244] },
+            );
             main = side.first;
             g.handles[0] = Some(side);
             if upper && lower {
@@ -857,8 +863,17 @@ impl Geometry {
                     side.second,
                     EOrientation::Vertical,
                     preferred(1, SSplitter::child_space(extent), extent * 2 / 5),
-                    [164, 180],
+                    if project { [0, 0] } else { [164, 180] },
                 );
+                if project && let Some(ratio) = ratios[1] {
+                    let tab = slate::SDockingTabStack::<Panel>::MAJOR_DESIRED_HEIGHT;
+                    let fraction = g.major.height() as f32 - tab;
+                    let space = (SSplitter::child_space(extent) as f32 + fraction).max(0.);
+                    // Splitters round successive origins, but the allocated sizes remain fractional.
+                    g.well_height_remainders[1] = space * ratio - split.first.height() as f32;
+                    g.well_height_remainders[2] =
+                        space * (1. - ratio) - split.second.height() as f32;
+                }
                 g.wells[1] = split.first;
                 g.wells[2] = split.second;
                 g.handles[1] = Some(split);
@@ -883,7 +898,12 @@ impl Geometry {
                 SSplitter::child_space(main.height()),
                 main.height() - (h / 4).clamp(150, 300),
             );
-            let split = SSplitter::arrange(main, EOrientation::Vertical, cut, [160, 150]);
+            let split = SSplitter::arrange(
+                main,
+                EOrientation::Vertical,
+                cut,
+                if project { [0, 0] } else { [160, 150] },
+            );
             main = split.first;
             g.wells[0] = split.second;
             g.handles[2] = Some(split);
@@ -1258,6 +1278,19 @@ impl SLevelEditor {
             .map(|(_, r)| r)
     }
 
+    /// Apply the actor Details tab's panel border consistently to layout and hit testing.
+    pub(super) fn panel_body(&self, panel: Panel, area: Rect) -> Rect {
+        if panel == Panel::Details
+            && self.skeleton.is_none()
+            && self.texture.is_none()
+            && self.material.is_none()
+        {
+            slate::SBorder::DEFAULT_PADDING.inset(area)
+        } else {
+            area
+        }
+    }
+
     /// Resolve the foreground body independently of the tab strip for input and preview rendering.
     pub fn panel_content(&self, w: i32, h: i32, tab: Panel) -> Option<Rect> {
         let area = self.panel(w, h, tab)?;
@@ -1266,7 +1299,7 @@ impl SLevelEditor {
             .stacks
             .iter()
             .find(|s| s.foreground() == Some(tab))
-            .map(|s| s.content(area))
+            .map(|s| self.panel_body(tab, s.content(area)))
     }
 
     /// Capture a tab press or remember the grab offset and pre-drag coefficients.
@@ -1359,8 +1392,8 @@ impl SLevelEditor {
                     s.first.height() + s.second.height(),
                 )
             };
-            if span > 1 {
-                self.layout.ratios[i] = Some(delta.clamp(1, span - 1) as f32 / span as f32);
+            if let Some(share) = SSplitter::resize_share(span, delta) {
+                self.layout.ratios[i] = Some(share);
             }
         }
     }

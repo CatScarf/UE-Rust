@@ -185,6 +185,33 @@ impl<A: Copy> SCanvas<A> {
             self.label(bounds, text, info, color);
             return;
         };
+        self.label_at_baseline(bounds, text, info, color, y);
+    }
+
+    /// Paint a text layout whose first line starts at the content area's upper edge.
+    pub fn first_line(
+        &mut self,
+        bounds: Rect,
+        text: &str,
+        info: slate_core::font::FSlateFontInfo,
+        color: Color,
+    ) {
+        let Some(y) = self.transform.first_baseline(bounds.min.y, info) else {
+            self.label(bounds, text, info, color);
+            return;
+        };
+        self.label_at_baseline(bounds, text, info, color, y);
+    }
+
+    /// Preserve the baseline fraction until the containing draw list reaches the monitor.
+    fn label_at_baseline(
+        &mut self,
+        bounds: Rect,
+        text: &str,
+        info: slate_core::font::FSlateFontInfo,
+        color: Color,
+        y: f32,
+    ) {
         let prior = self.draw.clip;
         let mut clip = bounds;
         clip.clip(prior);

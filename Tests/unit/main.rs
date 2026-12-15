@@ -126,11 +126,17 @@ fn toolbar_geometry() {
     let info = slate_core::font::FSlateFontInfo::NORMAL;
     list.styled_text(Point { x: 51, y: 12 }, "Actor", info, 0xffffff);
     list.position_elements(0, [-1. / 3., 0.]);
+    list.fill(Rect::new(0, 2, 16, 20), 0xffffff);
+    list.arrange_vertical(1, 2. / 3., 0.);
     let output = transform.physical(&mut list, 150, 45);
     let slate_core::FSlateDrawElement::Font(p, _, font, _) = &output.elements[0].1 else {
         panic!("Missing fractional text run")
     };
     assert_eq!(p.x, 76);
+    let slate_core::FSlateDrawElement::Box(rect, _) = &output.elements[1].1 else {
+        panic!("Missing fractional overlay")
+    };
+    assert_eq!(*rect, Rect::new(0, 4, 24, 30));
     assert_eq!(font.pixels(), 20);
     let status = FToolBarStyle::STATUS_BAR;
     assert_eq!(status.row_height(), 32);
@@ -234,6 +240,7 @@ fn toolbar_geometry() {
 fn stacked_geometry() {
     use slate::{EOrientation, SSplitter};
     use slate_core::Rect;
+    assert_eq!(SSplitter::resize_share(100, 0), Some(0.2));
     let rect = Rect::new(10, 20, 320, 200);
     let (cells, handles) = SSplitter::arrange_three(rect, EOrientation::Horizontal, [0.25, 0.75]);
     assert_eq!(cells.map(|r| r.width()), [75, 150, 75]);

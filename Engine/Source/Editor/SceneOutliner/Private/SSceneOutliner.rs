@@ -29,6 +29,7 @@ pub struct FOutlinerActions<'a, A> {
 }
 
 pub struct SSceneOutliner<'a> {
+    pub height_remainder: f32,
     pub hierarchy: &'a FActorHierarchy,
     pub world: &'a ue_engine::UWorld,
     pub selected: Option<usize>,
@@ -436,8 +437,8 @@ impl SSceneOutliner<'_> {
             let title = self.world.map_name.as_deref().unwrap_or("Untitled");
             let root = Rect::new(x, start_y - row_height, right, start_y);
             ui.hit(root, actions.collapse);
-            ui.draw
-                .fill(root, Self::row_color(0, false, root.contains(ui.pointer)));
+            let root_color = Self::row_color(0, false, root.contains(ui.pointer));
+            ui.draw.fill(root, root_color);
             let [arrow, icon, label] =
                 Self::primary(Rect::new(left, root.min.y, divider, root.max.y), 0, false);
             slate::SExpanderArrow::paint(
@@ -460,7 +461,7 @@ impl SSceneOutliner<'_> {
                     Rect::new(body_type + 8, root.min.y, right, start_y),
                     FText::localized("SceneOutlinerActorInfoColumn", "WorldTypeName", "World"),
                     font,
-                    MUTED,
+                    Style::subdued(FG, root_color),
                 );
                 ui.draw.position_elements(first, [column_origin, 0.]);
             }
@@ -508,10 +509,8 @@ impl SSceneOutliner<'_> {
                 Item::Actor(i) => self.is_selected(i),
                 Item::Folder(id) => self.folder == Some(id),
             };
-            ui.draw.fill(
-                body,
-                Self::row_color(index + 1, selected, body.contains(ui.pointer)),
-            );
+            let row_color = Self::row_color(index + 1, selected, body.contains(ui.pointer));
+            ui.draw.fill(body, row_color);
             let [arrow, image, bounds] = Self::primary(
                 Rect::new(left, top, divider, bottom),
                 entry.depth + 1,
@@ -633,7 +632,7 @@ impl SSceneOutliner<'_> {
                 Rect::new(body_type + 8, top, right, bottom),
                 kind,
                 font,
-                if selected { 0xffffff } else { MUTED },
+                Style::subdued(if selected { 0xffffff } else { FG }, row_color),
             );
             ui.draw.position_elements(first, [column_origin, 0.]);
         }
@@ -677,15 +676,26 @@ impl SSceneOutliner<'_> {
             .replace("{0}", &shown.to_string())
             .replace("{1}", &total.to_string())
         };
+        let font = slate_core::font::FSlateFontInfo::NORMAL;
+        let height = ui
+            .transform
+            .line_height(font)
+            .map_or(bands[4].height() as f32, |line| line + 2. * 9.);
+        let bottom = self.height_remainder;
+        let top = bottom + bands[4].height() as f32 - height;
         if compact {
+            let first = ui.draw.elements.len();
             ui.draw.fill(bands[4], HEADER);
+            ui.draw.arrange_vertical(first, top, bottom);
         }
-        ui.label(
+        let first = ui.draw.elements.len();
+        ui.centered_label(
             FMargin::symmetric(14, 0).inset(bands[4]),
             &caption,
-            slate_core::font::FSlateFontInfo::NORMAL,
+            font,
             if compact { FG } else { MUTED },
         );
+        ui.draw.position_elements(first, [0., (top + bottom) * 0.5]);
         bar.paint(ui, scroll);
         ui.draw.set_clip(ui.draw.bounds);
     }

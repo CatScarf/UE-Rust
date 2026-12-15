@@ -627,7 +627,10 @@ impl<A: Copy> SMultiBoxWidget<A> {
             let center = rect.min.y + rect.height() / 2;
             let mut x = rect.min.x + block.padding.left;
             if let Some(icon) = block.icon {
-                let tint = if block.active {
+                let tint = if block.kind == B::Mode {
+                    // The mode switcher uses an unmodulated image inside its custom combo content.
+                    0xffffff
+                } else if block.active {
                     0x00bcff
                 } else if matches!(icon, Icon::Play) {
                     Style::ACCENT_GREEN

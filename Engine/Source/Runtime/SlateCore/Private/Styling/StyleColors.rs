@@ -8,6 +8,11 @@ impl FStyleColors {
         Self::blend(color, background, 0.45)
     }
 
+    /// Compose a widget's subdued foreground against its current row background.
+    pub fn subdued(foreground: Color, background: Color) -> Color {
+        Self::blend(foreground, background, 0.6)
+    }
+
     /// Blend a translucent foreground over a known solid Slate panel.
     pub fn blend(color: Color, background: Color, opacity: f32) -> Color {
         let mut rgb = color.to_le_bytes();

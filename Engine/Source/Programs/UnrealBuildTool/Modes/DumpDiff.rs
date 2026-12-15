@@ -92,6 +92,10 @@ fn semantic(name: &str) -> &str {
         "Lumen.RadianceCache.DepthProbeAtlasTexture" => "DepthProbeAtlasTexture",
         "Lumen.RadianceCache.RadianceProbeAtlasTextureSource" => "RadianceCacheSource",
         "Lumen.RadianceCache.FinalRadianceAtlas" => "RadianceCache",
+        "Lumen.ScreenProbeGather.AdaptiveProbePlacementMask" => "AdaptiveProbePlacementMask",
+        "Lumen.ScreenProbeGather.ScreenTileAdaptiveProbeHeader" => "ScreenTileAdaptiveProbeHeader",
+        "Lumen.ScreenProbeGather.AdaptiveScreenProbeData" => "AdaptiveScreenProbeData",
+        "Lumen.ScreenProbeGather.NumAdaptiveScreenProbes" => "NumAdaptiveScreenProbes",
         "Lumen.ScreenProbeGather.ScreenProbeRadianceSHAmbient" => "ScreenProbeRadianceSHAmbient",
         "Lumen.ScreenProbeGather.ScreenProbeRadianceSHDirectional" => {
             "ScreenProbeRadianceSHDirectional"
@@ -597,6 +601,39 @@ impl Frame {
         }
         let slices = desc["Depth"].as_u64().unwrap_or(1).max(1) as usize;
         let mut height = rows.checked_mul(slices).ok_or("Volume extent overflow")?;
+        if name == "NumAdaptiveScreenProbes" {
+            if bytes.len() != 4 {
+                return Err(format!(
+                    "Invalid adaptive probe counter in {}",
+                    path.display()
+                ));
+            }
+            width = 1;
+            height = 1;
+            format = "PF_R32_UINT".into();
+        }
+        if name == "AdaptiveScreenProbeData" {
+            let Some(view) = self.view.or_else(|| {
+                let depth = self
+                    .resources
+                    .iter()
+                    .find(|r| r["Name"] == "SceneDepth" && r["File"].is_string())?;
+                Some([
+                    depth["ExtentX"].as_u64()? as usize,
+                    depth["ExtentY"].as_u64()? as usize,
+                ])
+            }) else {
+                return Ok(None);
+            };
+            bytes = probes::occupancy(self, &bytes, view).map_err(|e| {
+                format!(
+                    "Decode adaptive screen coordinates in {}: {e}",
+                    path.display()
+                )
+            })?;
+            [width, height] = view;
+            format = "PF_R32_UINT".into();
+        }
         if name == "BRDFProbabilityDensityFunctionSH" && desc["Desc"] == "FRDGBufferDesc" {
             if desc["BytesPerElement"] != 2 || !bytes.len().is_multiple_of(18) {
                 return Err(format!(
@@ -1198,6 +1235,9 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .map_err(|e| format!("Match {name} by probe center: {e}"))?
         {
             continue;
+        }
+        if name == "AdaptiveScreenProbeData" && a.active == b.active {
+            probes::compare_placement(&a, &b);
         }
         if name == "ScreenProbeTranslatedWorldPosition" {
             for (label, frame, positions) in [("reference", &left, &a), ("candidate", &right, &b)] {

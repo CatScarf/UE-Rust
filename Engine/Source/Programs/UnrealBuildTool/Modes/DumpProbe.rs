@@ -1,6 +1,76 @@
 use super::{Frame, Outcome, Surface};
 use std::{f64::consts::PI, fs, path::Path};
 
+/// Bin the active prefix by screen position, independent of GPU allocation order.
+pub(super) fn occupancy(
+    frame: &Frame,
+    bytes: &[u8],
+    [width, height]: [usize; 2],
+) -> Outcome<Vec<u8>> {
+    let (_, file, _) = frame
+        .locate("NumAdaptiveScreenProbes")
+        .ok_or("Missing adaptive probe allocator")?;
+    let path = frame.folder.join("Resources").join(file);
+    let counter = fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
+    let requested = u32::from_le_bytes(
+        counter
+            .try_into()
+            .map_err(|_| "Invalid adaptive allocator length")?,
+    ) as usize;
+    let (positions, tail) = bytes.as_chunks::<4>();
+    if !tail.is_empty() {
+        return Err("Unaligned packed screen positions".into());
+    }
+    let length = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(4))
+        .filter(|_| width <= 65536 && height <= 65536)
+        .ok_or("Invalid packed screen extent")?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(length)
+        .map_err(|e| format!("Allocate probe occupancy map: {e}"))?;
+    pixels.resize(length, 0u8);
+    for &word in positions.iter().take(requested) {
+        let coord = u32::from_le_bytes(word);
+        let x = (coord & 65535) as usize;
+        let y = (coord >> 16) as usize;
+        if x >= width || y >= height {
+            return Err(format!("Probe at ({x},{y}) outside {width}x{height}"));
+        }
+        let index = 4 * (y * width + x);
+        let pixel = &mut pixels[index..index + 4];
+        let n = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+        pixel.copy_from_slice(&(n + 1).to_le_bytes());
+    }
+    Ok(pixels)
+}
+
+/// Count coincident receivers including multiplicity without credit for the empty background.
+pub(super) fn compare_placement(left: &Surface, right: &Surface) {
+    let mut reference = 0u64;
+    let mut candidate = 0u64;
+    let mut common = 0u64;
+    for (&a, &b) in left
+        .bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(right.bytes.as_chunks::<4>().0)
+    {
+        let a = u64::from(u32::from_le_bytes(a));
+        let b = u64::from(u32::from_le_bytes(b));
+        reference += a;
+        candidate += b;
+        common += a.min(b);
+    }
+    eprintln!(
+        "Adaptive receivers reference={reference} candidate={candidate} coincident={common} missing={} extra={}",
+        reference - common,
+        candidate - common
+    );
+}
+
 /// Recover pixel focal lengths from translated receiver positions without assuming camera orientation.
 pub(super) fn projection(frame: &Frame, positions: &Surface, label: &str) -> Outcome<()> {
     let [w, h] = positions.active;

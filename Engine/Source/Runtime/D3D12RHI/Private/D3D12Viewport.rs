@@ -301,7 +301,10 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             if frame.screen_probes {
                 if deferred {
                     self.radiance_cache
-                        .prepare(&self.device)
+                        .prepare(
+                            &self.device,
+                            FScreenProbeAtlas::new([x, y], frame.probe_resolution),
+                        )
                         .map_err(|e| format!("Prepare probe cache: {e}"))?;
                     self.gather_temporal
                         .prepare(&self.device, [x, y], frame.probe_filter.flags())
@@ -724,6 +727,8 @@ impl FD3D12DynamicRHI {
                                 "StochasticLighting.DepthHistory",
                                 "PreviousEyeAdaptationBuffer",
                                 "RadianceCache",
+                                "AdaptiveScreenProbeData",
+                                "ScreenTileAdaptiveProbeHeader",
                                 "HZB",
                                 "GBufferA",
                                 "PrimitiveId",

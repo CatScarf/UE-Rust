@@ -10,7 +10,7 @@ pub(super) struct FScreenProbeAtlas {
 }
 
 impl FScreenProbeAtlas {
-    /// Reserve one adaptive receiver for each pair of uniform probes.
+    /// Budget half the uniform grid for a shared pool of adaptive receivers.
     pub(super) fn new(extent: [u32; 2], resolution: rhi::ERHIProbeResolution) -> Self {
         let tiles = extent.map(|v| v.div_ceil(resolution.spacing()));
         let uniform = tiles[0] as usize * tiles[1] as usize;

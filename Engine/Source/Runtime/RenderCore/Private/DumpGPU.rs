@@ -363,6 +363,66 @@ impl FCapture {
             probe_width: None,
             pass,
         };
+        if resource.format == "AdaptivePlacement" {
+            let headers = data.get(..count * 8).ok_or("Truncated placement grid")?;
+            if resource.name != "AdaptiveScreenProbeData" {
+                let channel = if resource.name == "AdaptiveProbePlacementMask" {
+                    0
+                } else {
+                    4
+                };
+                let masks: Vec<_> = headers
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .flat_map(|word| [word[channel], word[channel + 1]])
+                    .collect();
+                return self
+                    .record(&plane(&resource.name, "PF_R16_UINT", size), &masks)
+                    .map_err(|e| format!("Write {}: {e}", resource.name));
+            }
+            let mut counts = Vec::with_capacity(count * 4);
+            let mut allocated = 0u32;
+            for word in headers.as_chunks::<8>().0 {
+                let range = u32::from_le_bytes([word[4], word[5], word[6], word[7]]);
+                if range >> 4 != allocated || range & 15 > 8 {
+                    return Err(format!("Invalid adaptive range {range:#x} at {allocated}"));
+                }
+                let length = range & 15;
+                counts.extend_from_slice(&length.to_le_bytes());
+                allocated += length;
+            }
+            let entries = &data[count * 8..];
+            if entries.len() != count / 2 * 8 || allocated as usize > count / 2 {
+                return Err(format!(
+                    "Invalid placement capacity for {allocated} adaptive probes"
+                ));
+            }
+            self.record(
+                &plane("ScreenTileAdaptiveProbeHeader", "PF_R32_UINT", size),
+                &counts,
+            )
+            .map_err(|e| format!("Write adaptive tile counts: {e}"))?;
+            self.record(
+                &plane("NumAdaptiveScreenProbes", "PF_R32_UINT", [1, 1]),
+                &allocated.to_le_bytes(),
+            )
+            .map_err(|e| format!("Write active probe count: {e}"))?;
+            if !entries.is_empty() {
+                let coords: Vec<_> = entries
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .flat_map(|v| [v[0], v[1], v[2], v[3]])
+                    .collect();
+                self.record(
+                    &plane(&resource.name, "PF_R32_UINT", [(count / 2) as u32, 1]),
+                    &coords,
+                )
+                .map_err(|e| format!("Write adaptive coordinates: {e}"))?;
+            }
+            return Ok(());
+        }
         if resource.format == "EyeHistory" {
             let header = data.get(..40).ok_or("Missing exposure history header")?;
             let samples = u32::from_le_bytes(

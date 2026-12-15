@@ -14,6 +14,7 @@ static const uint CacheHistogram=CacheFree+CacheSlots;
 static const uint CacheSelection=CacheHistogram+CacheBuckets;
 static const uint CacheAtlas=CacheSelection+2;
 static const uint CacheFiltered=CacheAtlas+CacheSlots*CacheSide*CacheSide;
+static const uint PlacementBase=CacheFiltered+CacheSlots*CacheSide*CacheSide;
 
 struct FCacheCoverage
 {

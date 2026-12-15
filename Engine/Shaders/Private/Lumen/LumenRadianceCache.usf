@@ -123,6 +123,9 @@ void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint mode=(IntegrateProbes>>16)&15u;
     if(mode==0)PrepareRadianceCache(group.x*64+lane);
+    else if(mode==11)MarkAdaptivePlacement(group.x*64+lane);
+    else if(mode==12)SpawnAdaptivePlacement(group.x*64+lane);
+    else if(mode==13)CompactAdaptivePlacement(lane);
     else if(mode==1)MarkRadianceCache(group.xy,lane);
     else if(mode==2)UpdateCacheForUsedProbes(group.x*64+lane);
     else if(mode==3)AllocateUsedProbes(group.x*64+lane);

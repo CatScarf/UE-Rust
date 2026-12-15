@@ -9,6 +9,9 @@ void PrepareRadianceCache(uint cell)
         SceneOutput[0]=uint2(asuint(LightingPreExposure()),count);
         SceneOutput[1]=uint2(frame,0);
     }
+    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    uint count=size.x*size.y;
+    if(cell<count/2)SceneOutput[PlacementBase+count+cell]=0;
     if(cell<CacheCells)SceneOutput[2+cell]=0;
     if(cell<CacheBuckets+2)SceneOutput[CacheHistogram+cell]=0;
 }
@@ -27,7 +30,7 @@ void MarkRadianceCache(uint2 tile,uint lane)
     uint count=size.x*size.y;
     uint probe=tile.y*size.x+tile.x;
     if(probe>=count+count/2)return;
-    PlaceScreenProbe(size,probe,lane);
+    if(lane==0)PlaceScreenProbe(size,probe,SceneOutput[PlacementBase+probe]);
     GroupMemoryBarrierWithGroupSync();
     if(lane>=8 || ReceiverId==0)return;
     FCacheCoverage grid=CacheCoverage(ProbePosition);
@@ -164,6 +167,34 @@ uint CacheInclusiveSum(uint lane,uint value)
         GroupMemoryBarrierWithGroupSync();
     }
     return value;
+}
+
+// Scan contiguous tile runs so atlas indices remain stable across GPU scheduling orders.
+void CompactAdaptivePlacement(uint lane)
+{
+    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    uint count=size.x*size.y;
+    uint capacity=count/2;
+    uint span=(count+63)/64;
+    uint start=lane*span;
+    uint end=min(start+span,count);
+    uint total=0;
+    [loop]for(uint i=start;i<end;i++)
+        total+=countbits(SceneOutput[PlacementBase+i].y);
+    uint offset=min(CacheInclusiveSum(lane,total)-total,capacity);
+    [loop]for(uint id=start;id<end;id++)
+    {
+        uint mask=SceneOutput[PlacementBase+id].y;
+        uint length=min(countbits(mask),capacity-offset);
+        SceneOutput[PlacementBase+id].y=(offset<<4)|length;
+        uint2 tile=uint2(id%size.x,id/size.x);
+        [loop]for(uint k=0;k<length;k++)
+        {
+            uint2 coord=PlacementSample(tile,firstbitlow(mask));
+            mask&=mask-1;
+            SceneOutput[PlacementBase+count+offset++]=uint2(coord.x|(coord.y<<16),id+1);
+        }
+    }
 }
 
 // Return a cost only for the two classes of traces that consume a contested budget.

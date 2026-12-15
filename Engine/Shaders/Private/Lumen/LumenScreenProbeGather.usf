@@ -348,9 +348,9 @@ float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
 }
 
 #ifdef DEFERRED_SCREEN_PROBES
+#include "LumenRadianceCacheInterpolation.ush"
 #include "LumenScreenProbePlacement.ush"
 #include "LumenScreenProbeGatherScreenData.usf"
-#include "LumenRadianceCacheInterpolation.ush"
 #include "LumenRadianceCache.usf"
 #include "LumenScreenProbeImportanceSampling.usf"
 #endif
@@ -523,7 +523,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     {
         uint index=probe*ProbeHeaderSize;
 #ifdef DEFERRED_SCREEN_PROBES
-        SaveProbeHistory(index);
+        SaveProbeHistory(index,probe<count?ReflectionSceneColor[PlacementBase+probe].y:0);
 #else
         SceneOutput[index+3]=asuint(float2(ProbeRoughness,0));
         SceneOutput[index+4]=0;

@@ -67,15 +67,25 @@ void SelectNeighbor(uint2 size,uint probe,uint lane)
         float3 origin=ProbeCenter(probe);
         item.id=other;
         item.weight=CandidateWeight(other,origin,item.delta);
-        if(item.weight<=0 && other/2<count/2)
+#ifdef DEFERRED_SCREEN_PROBES
+        if(item.weight<=0)
         {
-            uint adaptive=count+other/2;
-            if(adaptive!=probe && SceneInput[adaptive*ProbeHeaderSize+3].y!=0)
+            uint2 range=AdaptiveRange(other);
+            [loop]for(uint i=0;i<range.y;i++)
             {
-                item.id=adaptive;
-                item.weight=CandidateWeight(adaptive,origin,item.delta);
+                uint adaptive=count+range.x+i;
+                if(adaptive==probe)continue;
+                float3 delta;
+                float weight=CandidateWeight(adaptive,origin,delta);
+                if(weight>item.weight)
+                {
+                    item.id=adaptive;
+                    item.weight=weight;
+                    item.delta=delta;
+                }
             }
         }
+#endif
     }
     Nearby[lane]=item;
 }

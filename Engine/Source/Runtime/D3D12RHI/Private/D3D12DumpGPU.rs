@@ -6,6 +6,11 @@ const QUERIES: u32 = 256;
 
 pub(super) struct FDump(Option<FFrame>);
 
+enum FCopySource {
+    Texture(DXGI_FORMAT),
+    Buffer(u64),
+}
+
 struct FFrame {
     device: ID3D12Device,
     list: ID3D12GraphicsCommandList,
@@ -150,7 +155,7 @@ impl FDump {
                 FResource::new(name, format, extent),
                 row,
                 row.next_multiple_of(256),
-                Some(d.Format),
+                FCopySource::Texture(d.Format),
             )
             .map_err(|e| format!("Capture texture {name}: {e}"))
     }
@@ -188,7 +193,7 @@ impl FDump {
                 FResource::new(name, format, extent),
                 bytes,
                 bytes,
-                None,
+                FCopySource::Buffer(0),
             )
             .map_err(|e| format!("Capture input {name}: {e}"))
     }
@@ -220,7 +225,7 @@ impl FDump {
                 resource,
                 size,
                 size,
-                None,
+                FCopySource::Buffer(0),
             )
             .map_err(|e| format!("Read volume {name}: {e}"))
     }
@@ -263,9 +268,52 @@ impl FDump {
                 info,
                 bytes,
                 bytes,
-                None,
+                FCopySource::Buffer(0),
             )
             .map_err(|e| format!("Read {name} probe buffer: {e}"))
+    }
+
+    /// Read only the placement tail of the cache, before any scratch aliases are reused.
+    pub(super) fn placement(
+        &mut self,
+        name: &str,
+        source: &ID3D12Resource,
+        offset: u64,
+        grid: FScreenProbeAtlas,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        let entries = if name == "AdaptiveScreenProbeData" {
+            grid.capacity
+        } else {
+            grid.uniform
+        };
+        let bytes = entries
+            .checked_mul(8)
+            .ok_or("Placement readback overflow")?;
+        #[allow(unsafe_code)]
+        // SAFETY: The source remains live through submission and the frame fence.
+        let desc = unsafe { source.GetDesc() };
+        if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
+            || offset
+                .checked_add(bytes as u64)
+                .is_none_or(|end| end > desc.Width)
+        {
+            return Err(format!(
+                "Invalid {name} placement range at {offset} for {bytes} bytes"
+            ));
+        }
+        frame
+            .copy(
+                source,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                FResource::new(name, "AdaptivePlacement", grid.tiles),
+                bytes,
+                bytes,
+                FCopySource::Buffer(offset),
+            )
+            .map_err(|e| format!("Read {name} placement: {e}"))
     }
 
     /// Capture a structured buffer at its producer boundary before aliasing or reuse.
@@ -319,7 +367,7 @@ impl FDump {
                 FResource::new(name, format, extent),
                 bytes,
                 bytes,
-                None,
+                FCopySource::Buffer(0),
             )
             .map_err(|e| format!("Capture buffer {name}: {e}"))
     }
@@ -426,9 +474,9 @@ impl FFrame {
         mut info: FResource,
         row: usize,
         pitch: usize,
-        format: Option<DXGI_FORMAT>,
+        source: FCopySource,
     ) -> Result<(), String> {
-        let height = if format.is_some() {
+        let height = if matches!(source, FCopySource::Texture(_)) {
             info.extent[1] as usize
         } else {
             1
@@ -446,21 +494,24 @@ impl FFrame {
         let pass = self.passes.last_mut().ok_or("Missing dump pass")?;
         pass.outputs.push(info.name.clone());
         FD3D12DynamicRHI::transition(&self.list, src, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        if let Some(format) = format {
-            FD3D12DynamicRHI::copy_format(
-                &self.list,
-                src,
-                &resource,
-                (info.extent[0], info.extent[1]),
-                pitch as u32,
-                format,
-            );
-        } else {
-            #[allow(unsafe_code)]
-            // SAFETY: The validated source range fits both the producer and readback allocations.
-            unsafe {
-                self.list
-                    .CopyBufferRegion(&resource, 0, src, 0, size as u64);
+        match source {
+            FCopySource::Texture(format) => {
+                FD3D12DynamicRHI::copy_format(
+                    &self.list,
+                    src,
+                    &resource,
+                    (info.extent[0], info.extent[1]),
+                    pitch as u32,
+                    format,
+                );
+            }
+            FCopySource::Buffer(offset) => {
+                #[allow(unsafe_code)]
+                // SAFETY: The validated source range fits both the producer and readback allocations.
+                unsafe {
+                    self.list
+                        .CopyBufferRegion(&resource, 0, src, offset, size as u64);
+                }
             }
         }
         FD3D12DynamicRHI::transition(&self.list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, state);

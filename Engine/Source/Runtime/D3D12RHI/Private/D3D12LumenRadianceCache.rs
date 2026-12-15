@@ -20,7 +20,7 @@ const _: () =
 
 pub(super) struct FRadianceCache {
     pipeline: ID3D12PipelineState,
-    storage: Option<ID3D12Resource>,
+    storage: Option<(ID3D12Resource, usize)>,
 }
 
 impl FRadianceCache {
@@ -39,18 +39,34 @@ impl FRadianceCache {
     }
 
     /// Allocate persistent storage only for views using deferred probe gathering.
-    pub(super) fn prepare(&mut self, device: &ID3D12Device) -> Result<(), String> {
-        if self.storage.is_none() {
-            self.storage = Some(
+    pub(super) fn prepare(
+        &mut self,
+        device: &ID3D12Device,
+        grid: FScreenProbeAtlas,
+    ) -> Result<(), String> {
+        if grid.capacity - grid.uniform >= 1 << 24 {
+            return Err(format!(
+                "Adaptive probe index overflow for {:?}",
+                grid.tiles
+            ));
+        }
+        let bytes = (WORDS as usize + grid.capacity) * 8;
+        if self
+            .storage
+            .as_ref()
+            .is_none_or(|(_, capacity)| *capacity < bytes)
+        {
+            self.storage = Some((
                 FD3D12DynamicRHI::commit_buffer(
                     device,
-                    WORDS as usize * 8,
+                    bytes,
                     D3D12_HEAP_TYPE_DEFAULT,
                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                     D3D12_RESOURCE_STATE_COMMON,
                 )
                 .map_err(|e| format!("Allocate {PROBES} radiance probes: {e}"))?,
-            );
+                bytes,
+            ));
         }
         Ok(())
     }
@@ -65,7 +81,7 @@ impl FRadianceCache {
         schedule: FTraceSchedule,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
-        let storage = self
+        let (storage, _) = self
             .storage
             .as_ref()
             .ok_or("Missing radiance cache storage")?;
@@ -80,48 +96,92 @@ impl FRadianceCache {
         unsafe {
             list.SetPipelineState(inline.unwrap_or(&self.pipeline));
             list.SetComputeRootUnorderedAccessView(5, storage.GetGPUVirtualAddress());
+            let placement_groups = [(grid.uniform as u32).div_ceil(64), 1];
             let stages = [
                 (
+                    0u32,
                     "Scene/Lumen/RadianceCache/Prepare",
                     &["PreviousEyeAdaptationBuffer"][..],
-                    [CELLS.div_ceil(64), 1],
+                    [
+                        CELLS
+                            .max((grid.capacity - grid.uniform) as u32)
+                            .div_ceil(64),
+                        1,
+                    ],
                 ),
                 (
+                    11u32,
+                    "Scene/Lumen/ScreenProbeGather/AdaptivePlacementMark",
+                    &["GBufferA", "SceneDepth", "PrimitiveId"][..],
+                    placement_groups,
+                ),
+                (
+                    12u32,
+                    "Scene/Lumen/ScreenProbeGather/AdaptivePlacementSpawn",
+                    &[
+                        "AdaptiveProbePlacementMask",
+                        "GBufferA",
+                        "SceneDepth",
+                        "PrimitiveId",
+                    ][..],
+                    placement_groups,
+                ),
+                (
+                    13u32,
+                    "Scene/Lumen/ScreenProbeGather/CompactAdaptivePlacement",
+                    &["AdaptiveProbeSpawnMask"][..],
+                    [1, 1],
+                ),
+                (
+                    1u32,
                     "Scene/Lumen/RadianceCache/MarkRadianceProbes",
-                    &["GBufferA", "GBufferB", "SceneDepth", "PrimitiveId"][..],
+                    &[
+                        "GBufferA",
+                        "GBufferB",
+                        "SceneDepth",
+                        "PrimitiveId",
+                        "AdaptiveScreenProbeData",
+                    ][..],
                     grid.dispatch(true),
                 ),
                 (
+                    2u32,
                     "Scene/Lumen/RadianceCache/UpdateCacheForUsedProbes",
                     &["MarkedRadianceProbes"][..],
                     [PROBES.div_ceil(64), 1],
                 ),
                 (
+                    3u32,
                     "Scene/Lumen/RadianceCache/AllocateUsedProbes",
                     &["RetainedRadianceProbes"][..],
                     [CELLS.div_ceil(64), 1],
                 ),
                 (
+                    4u32,
                     "Scene/Lumen/RadianceCache/BuildPriorityHistogram",
                     &["RadianceCacheAllocation"][..],
                     [PROBES.div_ceil(64), 1],
                 ),
                 (
+                    5u32,
                     "Scene/Lumen/RadianceCache/SelectMaxPriorityBucket",
                     &["PriorityHistogram"][..],
                     [1, 1],
                 ),
                 (
+                    9u32,
                     "Scene/Lumen/RadianceCache/RankTraceBlock",
                     &["MaxUpdateBucket"][..],
                     [TRACE_BLOCKS, 1],
                 ),
                 (
+                    10u32,
                     "Scene/Lumen/RadianceCache/ScanTraceBlocks",
                     &["TraceBlockCosts"][..],
                     [1, 1],
                 ),
                 (
+                    6u32,
                     "Scene/Lumen/RadianceCache/AllocateProbeTraces",
                     if schedule.ordered {
                         &["MaxUpdateBucket", "TraceBlockPrefixes"][..]
@@ -131,19 +191,19 @@ impl FRadianceCache {
                     [PROBES.div_ceil(64), 1],
                 ),
                 (
+                    7u32,
                     "Scene/Lumen/RadianceCache/TraceProbes",
                     &["ProbeTraceCost", "ShadowDepthAtlas"][..],
                     [SIDE * SIDE / 64, PROBES],
                 ),
                 (
+                    8u32,
                     "Scene/Lumen/RadianceCache/FilterProbes",
                     &["RadianceCacheSource"][..],
                     [SIDE * SIDE / 64, PROBES],
                 ),
             ];
-            for (phase, (event, inputs, groups)) in
-                [0, 1, 2, 3, 4, 5, 9, 10, 6, 7, 8].into_iter().zip(stages)
-            {
+            for (phase, event, inputs, groups) in stages {
                 if !schedule.ordered && matches!(phase, 9 | 10) {
                     continue;
                 }
@@ -162,6 +222,16 @@ impl FRadianceCache {
                     },
                     ..Default::default()
                 }]);
+                if let 11..=13 = phase {
+                    let name = match phase {
+                        11 => "AdaptiveProbePlacementMask",
+                        12 => "AdaptiveProbeSpawnMask",
+                        _ => "AdaptiveScreenProbeData",
+                    };
+                    dump.placement(name, storage, WORDS as u64 * 8, grid)
+                        .map_err(|e| format!("Read back {event}: {e}"))?;
+                    continue;
+                }
                 let (name, words) = match phase {
                     0 => ("RadianceCacheState", 2),
                     1 => ("MarkedRadianceProbes", HEADER),

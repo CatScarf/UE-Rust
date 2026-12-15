@@ -1,5 +1,4 @@
 static const float MinimumProbeInterpolationWeight=0.01;
-groupshared uint PlacementKey;
 groupshared uint ProbeReceiverNormal;
 groupshared float ProbeReceiverDepth;
 
@@ -57,14 +56,19 @@ FProbeReceiver LoadProbeReceiver(float2 primary)
     return receiver;
 }
 
-// Locate the eight sub-tile samples in primary pixel coordinates.
-float2 PlacementSample(uint2 size,uint pairIndex,uint candidate)
+// Distribute eight candidates around the jittered uniform sample for this frame.
+uint2 PlacementSample(uint2 tile,uint ordinal)
 {
-    uint id=pairIndex*2+candidate/8;
-    uint2 tile=uint2(id%size.x,id/size.x);
-    uint2 cell=uint2(candidate%4,(candidate/4)%2);
-    float2 fraction=(cell+0.5)/float2(4,2);
-    return floor((tile+fraction)*ProbeSpacing)+0.5;
+    uint frame=(uint)PreviousForward.w&7u;
+#if UE_EXTERNAL_BRDF
+    uint2 rotation=Rand3DPCG16(int3(tile,frame)).xy;
+    float2 sequence=Hammersley16(ordinal,8,rotation);
+#else
+    float2 sequence=frac(float2(ordinal*(1./8.),(reversebits(ordinal)>>29)*(1./8.))
+        +ScreenNoiseVector(tile,frame));
+#endif
+    uint2 subPixel=min(uint2(sequence*ProbeSpacing),ProbeSpacing-1);
+    return tile*ProbeSpacing+ProbeTileJitter(frame)+subPixel-ProbeSpacing/2;
 }
 
 // Use the same integer sample centers for tracing and interpolation.
@@ -109,67 +113,105 @@ float UniformSupport(uint2 size,float2 pixel,FProbeReceiver receiver)
     return support;
 }
 
-// Mark unsupported receivers and elect the least covered candidate within the local budget.
-void MarkAdaptivePlacement(uint2 size,uint pairIndex,uint lane)
+// Record every candidate that lacks support from the uniform lattice.
+void MarkAdaptivePlacement(uint id)
 {
-    if(lane==0)PlacementKey=0xffffffffu;
-    GroupMemoryBarrierWithGroupSync();
-    if(lane<16)
+    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    if(id>=size.x*size.y)return;
+    uint2 tile=uint2(id%size.x,id/size.x);
+    uint mask=0;
+    [loop]for(uint i=0;i<8;i++)
     {
-        float2 pixel=PlacementSample(size,pairIndex,lane);
-        if(all(pixel<PrimaryExtent))
-        {
-            FProbeReceiver receiver=LoadProbeReceiver(pixel);
-            if(receiver.primitive>0 && receiver.depth>0)
-            {
-                float support=UniformSupport(size,pixel,receiver);
-                if(support<MinimumProbeInterpolationWeight)
-                {
-                    uint rank=(uint)(support*65535/MinimumProbeInterpolationWeight);
-                    InterlockedMin(PlacementKey,rank*16+lane);
-                }
-            }
-        }
+        uint2 coord=PlacementSample(tile,i);
+        if(any(coord>=PrimaryExtent))continue;
+        FProbeReceiver receiver=LoadProbeReceiver(coord+0.5);
+        if(receiver.primitive!=0 && receiver.depth>0 &&
+            UniformSupport(size,coord+0.5,receiver)<MinimumProbeInterpolationWeight)
+            mask|=1u<<i;
     }
-    GroupMemoryBarrierWithGroupSync();
+    SceneOutput[PlacementBase+id]=uint2(mask,0);
 }
 
-// Select a receiver without sampling path history during world cache marking.
-uint2 PlaceScreenProbe(uint2 size,uint probe,uint lane)
+// Test the strongest earlier sample in each corner of the receiver footprint.
+bool CoveredByEarlierProbes(uint2 size,uint2 coord,uint ordinal)
 {
-    uint count=size.x*size.y;
-    bool adaptive=probe>=count;
-    if(adaptive)MarkAdaptivePlacement(size,probe-count,lane);
-    uint2 tile=uint2(probe%size.x,probe/size.x);
-    if(lane==0)
+    float2 blend;
+    uint2 base=ProbeCorners(size,coord+0.5,blend);
+    FProbeReceiver receiver=LoadProbeReceiver(coord+0.5);
+    float support=0;
+    [loop]for(uint corner=0;corner<4;corner++)
     {
-        FProbeReceiver receiver=(FProbeReceiver)0;
-        if(!adaptive)
+        uint2 tile=min(base+uint2(corner&1,corner>>1),size-1);
+        uint mask=SceneOutput[PlacementBase+tile.y*size.x+tile.x].x&((1u<<ordinal)-1);
+        float best=0;
+        [loop]while(mask!=0)
         {
-            receiver=LoadProbeReceiver(UniformProbeCenter(tile));
+            uint2 neighbor=PlacementSample(tile,firstbitlow(mask));
+            mask&=mask-1;
+            float2 tent=saturate(1-abs(float2(neighbor)-float2(coord))/ProbeSpacing);
+            FProbeReceiver other=LoadProbeReceiver(neighbor+0.5);
+            float weight=ProbePlaneWeights(other.position-receiver.position,
+                receiver.normal,receiver.depth,tent.x*tent.y).x;
+            best=max(weight,best);
+            if(support+best>=MinimumProbeInterpolationWeight)return true;
         }
-        else if(PlacementKey!=0xffffffffu)
-        {
-            float2 pixel=PlacementSample(size,probe-count,PlacementKey%16);
-            tile=uint2(pixel/ProbeSpacing);
-            receiver=LoadProbeReceiver(pixel);
-        }
-        ProbePosition=receiver.position;
-        ProbeReceiverDepth=receiver.depth;
-        ProbeReceiverNormal=receiver.primitive!=0?PackReceiverNormal(receiver.normal):0;
-        ProbeNormal=receiver.primitive!=0?UnpackReceiverNormal(ProbeReceiverNormal):0;
-        ProbeRoughness=receiver.roughness;
-        ReceiverId=receiver.primitive;
+        support+=best;
     }
+    return false;
+}
+
+// Resolve the local candidate mask without changing any neighbor's mark bits.
+void SpawnAdaptivePlacement(uint id)
+{
+    uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    if(id>=size.x*size.y)return;
+    uint2 tile=uint2(id%size.x,id/size.x);
+    uint mask=SceneOutput[PlacementBase+id].x;
+    uint accepted=0;
+    [loop]while(mask!=0)
+    {
+        uint ordinal=firstbitlow(mask);
+        mask&=mask-1;
+        if(!CoveredByEarlierProbes(size,PlacementSample(tile,ordinal),ordinal))
+            accepted|=1u<<ordinal;
+    }
+    SceneOutput[PlacementBase+id].y=accepted;
+}
+
+// Decode the compact range carried in the uniform probe's history header.
+uint2 AdaptiveRange(uint id)
+{
+    uint packed=SceneInput[id*ProbeHeaderSize+5].x;
+    return uint2(packed>>8,(packed>>4)&15);
+}
+
+// Use the same compacted coordinates for cache requests and path tracing.
+uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry)
+{
+    uint2 tile=uint2(probe%size.x,probe/size.x);
+    FProbeReceiver receiver=(FProbeReceiver)0;
+    if(probe<size.x*size.y)
+        receiver=LoadProbeReceiver(UniformProbeCenter(tile));
+    else if(entry.y!=0)
+    {
+        tile=uint2((entry.y-1)%size.x,(entry.y-1)/size.x);
+        receiver=LoadProbeReceiver(uint2(entry.x&65535,entry.x>>16)+0.5);
+    }
+    ProbePosition=receiver.position;
+    ProbeReceiverDepth=receiver.depth;
+    ProbeReceiverNormal=receiver.primitive!=0?PackReceiverNormal(receiver.normal):0;
+    ProbeNormal=receiver.primitive!=0?UnpackReceiverNormal(ProbeReceiverNormal):0;
+    ProbeRoughness=receiver.roughness;
+    ReceiverId=receiver.primitive;
     return tile;
 }
 
 // Extend placement with path reprojection and sampling for the trace pass.
 void SpawnScreenProbe(uint2 size,uint probe,uint lane)
 {
-    uint2 tile=PlaceScreenProbe(size,probe,lane);
     if(lane==0)
     {
+        uint2 tile=PlaceScreenProbe(size,probe,ReflectionSceneColor[PlacementBase+probe]);
         ReprojectScreenProbe(size);
         uint frame=(uint)PreviousForward.w&7u;
         uint side,height;
@@ -183,7 +225,7 @@ void SpawnScreenProbe(uint2 size,uint probe,uint lane)
 }
 
 // Match each adaptive candidate to the tile that actually spawned it.
-float2 AdaptiveProbeWeight(uint index,uint2 tile,float2 primary,float3 p,float3 n,float depth)
+float2 AdaptiveProbeWeight(uint index,float2 primary,float3 p,float3 n,float depth)
 {
     if(SceneInput[index+3].y==0)return 0;
     float3 center=asfloat(uint3(SceneInput[index],SceneInput[index+1].x));
@@ -193,8 +235,7 @@ float2 AdaptiveProbeWeight(uint index,uint2 tile,float2 primary,float3 p,float3 
     float2 axis=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
     float2 projected=float2(Scene[1].w,Scene[2].w)+axis*(Scene[5].xy/z);
     float2 samplePos=(projected-ViewMin)*PrimaryExtent/ViewExtent;
-    if(any(uint2(samplePos)/ProbeSpacing!=tile))return 0;
-    float2 tent=saturate(1-abs(samplePos-primary)/ProbeSpacing);
+    float2 tent=saturate(1-abs(floor(samplePos)-floor(primary))/ProbeSpacing);
     return ProbePlaneWeights(center-p,n,depth,tent.x*tent.y);
 }
 
@@ -207,17 +248,22 @@ uint ProbeCorner(uint2 size,uint2 tile,float2 primary,float3 p,float3 n,float de
     float3 center=asfloat(uint3(SceneInput[index],SceneInput[index+1].x));
     weight=SceneInput[index+3].y!=0?ProbePlaneWeights(center-p,n,depth,tent):0;
     uint count=size.x*size.y;
-    if(weight.x<MinimumProbeInterpolationWeight && id/2<count/2)
+    uint best=id;
+    if(weight.x<MinimumProbeInterpolationWeight)
     {
-        uint candidate=count+id/2;
-        float2 alternative=AdaptiveProbeWeight(candidate*ProbeHeaderSize,tile,primary,p,n,depth);
-        if(alternative.x>weight.x)
+        uint2 range=AdaptiveRange(id);
+        [loop]for(uint i=0;i<range.y;i++)
         {
-            weight=alternative;
-            return candidate;
+            uint candidate=count+range.x+i;
+            float2 alternative=AdaptiveProbeWeight(candidate*ProbeHeaderSize,primary,p,n,depth);
+            if(alternative.x>weight.x)
+            {
+                weight=alternative;
+                best=candidate;
+            }
         }
     }
-    return id;
+    return best;
 }
 
 // Jitter the footprint only across depths consistent with the original receiver plane.

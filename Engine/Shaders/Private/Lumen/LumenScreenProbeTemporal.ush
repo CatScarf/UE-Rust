@@ -167,11 +167,11 @@ void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive)
 }
 
 // Preserve receiver and motion metadata through every filter pass.
-void SaveProbeHistory(uint index)
+void SaveProbeHistory(uint index,uint adaptiveRange)
 {
     SceneOutput[index+3]=uint2(asuint(ProbeRoughness),ReceiverId);
     SceneOutput[index+4]=uint2(min((uint)Scene[4].x,IntegrateProbes>>9),(uint)PreviousForward.w);
-    SceneOutput[index+5]=uint2((HistoryNeighbors[0]!=InvalidHistoryProbe?1u:0u)
+    SceneOutput[index+5]=uint2((adaptiveRange<<4)|(HistoryNeighbors[0]!=InvalidHistoryProbe?1u:0u)
         |(HistoryNeighbors[1]!=InvalidHistoryProbe?2u:0u)
         |(HistoryNeighbors[2]!=InvalidHistoryProbe?4u:0u)
         |(HistoryNeighbors[3]!=InvalidHistoryProbe?8u:0u),OldestSampleAge);

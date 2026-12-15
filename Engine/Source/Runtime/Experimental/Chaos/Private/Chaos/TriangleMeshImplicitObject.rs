@@ -189,6 +189,16 @@ pub mod pbd_suspension_constraint_types;
 pub mod pbd_suspension_constraints;
 #[path = "../../Public/Chaos/PBDVolumeConstraint.rs"]
 pub mod pbd_volume_constraint;
+#[path = "../../Public/Chaos/PerParticleDampVelocity.rs"]
+pub mod per_particle_damp_velocity;
+#[path = "../../Public/Chaos/PerParticleEulerStepVelocity.rs"]
+pub mod per_particle_euler_step_velocity;
+#[path = "../../Public/Chaos/PerParticleGravity.rs"]
+pub mod per_particle_gravity;
+#[path = "../../Public/Chaos/PerParticleInitForce.rs"]
+pub mod per_particle_init_force;
+#[path = "../../Public/Chaos/PerParticlePBDEulerStep.rs"]
+pub mod per_particle_pbdeuler_step;
 #[path = "Framework/PhysicsSolverBase.rs"]
 pub mod physics_solver_base;
 #[path = "../../Public/Chaos/Collision/SimRaycast.rs"]

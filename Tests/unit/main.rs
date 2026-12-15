@@ -18,6 +18,7 @@ mod chaos_implicit_suspension;
 mod chaos_joints;
 mod chaos_narrowphase;
 mod chaos_particles_evolution;
+mod chaos_per_particle;
 mod chaos_queries_mass;
 mod chaos_softs;
 mod chaos_sweep;
@@ -368,6 +369,7 @@ pub fn run() -> Result<(), String> {
     chaos_particles_evolution::run().map_err(|e| format!("Chaos particles and evolution: {e}"))?;
     chaos_narrowphase::run().map_err(|e| format!("Chaos narrowphase: {e}"))?;
     chaos_fracture_softs::run().map_err(|e| format!("Chaos fracture softs: {e}"))?;
+    chaos_per_particle::run().map_err(|e| format!("Chaos per particle: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
     reference_skeleton::run().map_err(|e| format!("Reference hierarchy: {e}"))?;
     movie_scene::run().map_err(|e| format!("MovieScene: {e}"))?;

@@ -259,6 +259,7 @@ pub struct SLevelEditor {
     label_share: f32,
     hierarchy: scene_outliner::FActorHierarchy,
     pub unit_stats: ue_engine::client::FStatUnitData,
+    pub dump_gpu: Option<std::path::PathBuf>,
     status_bar: status_bar::SStatusBar,
     sound: audio::FPreviewAudioComponent,
     texture: Option<texture_editor::STextureEditorViewport>,
@@ -348,6 +349,7 @@ impl SLevelEditor {
             label_share: 5.0 / 7.0,
             hierarchy: Default::default(),
             unit_stats: Default::default(),
+            dump_gpu: None,
             status_bar: Default::default(),
             sound: Default::default(),
             texture: None,
@@ -4512,6 +4514,28 @@ impl SLevelEditor {
 
     /// Execute the supported editor console commands through normal UI actions.
     fn command(&mut self, command: &str) {
+        let mut parts = command.trim().splitn(2, char::is_whitespace);
+        if parts
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("DumpGPU"))
+        {
+            let path = parts
+                .next()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| std::path::PathBuf::from(p.trim_start_matches("path=").trim_matches('"')))
+                .unwrap_or_else(|| {
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis();
+                    std::path::PathBuf::from("Saved/GPUDumps")
+                        .join(format!("UnrealEditor-WindowsEditor-{stamp}"))
+                });
+            tracing::info!(target:"Cmd",directory=%path.display(),"DumpGPU");
+            self.dump_gpu = Some(path);
+            return;
+        }
         let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some((_, channel)) = Self::BUFFERS
             .iter()

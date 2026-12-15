@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
     pub(super) shadow: Option<shadow_depth::FShadowDepthAtlas>,
-    images: [ID3D12Resource; 9],
+    pub(super) images: [ID3D12Resource; 9],
     pub(super) depth: ID3D12Resource,
     translucent_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
     pub(super) near_clip: f32,

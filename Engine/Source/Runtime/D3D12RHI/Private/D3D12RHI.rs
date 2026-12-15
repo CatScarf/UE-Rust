@@ -25,6 +25,8 @@ use buffer::FD3D12Buffer;
 mod base_pass;
 #[path = "D3D12Commands.rs"]
 mod commands;
+#[path = "D3D12DumpGPU.rs"]
+mod dump_gpu;
 #[path = "D3D12EditorPrimitives.rs"]
 mod editor_primitives;
 #[path = "D3D12EyeAdaptation.rs"]
@@ -87,6 +89,7 @@ struct FPrimaryViewState {
 
 pub struct FD3D12DynamicRHI {
     pub adapter: FD3D12AdapterDesc,
+    dump_path: Option<std::path::PathBuf>,
     profile_gpu: bool,
     query_heap: Option<query::FD3D12QueryHeap>,
     timings: Option<rhi::FGPUTimings>,
@@ -323,6 +326,7 @@ impl FD3D12DynamicRHI {
             probe_phase: 0,
             probe_resolution: Default::default(),
             primary: None,
+            dump_path: None,
             profile_gpu: false,
             query_heap: None,
             timings: None,
@@ -446,6 +450,18 @@ impl FD3D12DynamicRHI {
         flags: D3D12_RESOURCE_FLAGS,
         state: D3D12_RESOURCE_STATES,
     ) -> Result<ID3D12Resource, String> {
+        Self::commit_buffer(&self.device, bytes, kind, flags, state)
+            .map_err(|e| format!("Create committed buffer: {e}"))
+    }
+
+    /// Allocate on the specified device without borrowing mutable frame state.
+    fn commit_buffer(
+        device: &ID3D12Device,
+        bytes: usize,
+        kind: D3D12_HEAP_TYPE,
+        flags: D3D12_RESOURCE_FLAGS,
+        state: D3D12_RESOURCE_STATES,
+    ) -> Result<ID3D12Resource, String> {
         let heap = D3D12_HEAP_PROPERTIES {
             Type: kind,
             CreationNodeMask: 1,
@@ -470,7 +486,7 @@ impl FD3D12DynamicRHI {
         #[allow(unsafe_code)]
         // SAFETY: The buffer descriptor and heap type agree with the initial state and the output is writable.
         unsafe {
-            self.device.CreateCommittedResource(
+            device.CreateCommittedResource(
                 &heap,
                 D3D12_HEAP_FLAG_NONE,
                 &desc,

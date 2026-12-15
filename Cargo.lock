@@ -674,6 +674,8 @@ name = "render-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "png 0.18.1",
+ "serde_json",
 ]
 
 [[package]]
@@ -1086,6 +1088,7 @@ dependencies = [
  "game-project-generation",
  "image-wrapper",
  "png 0.18.1",
+ "render-core",
  "rig-vm",
  "serde_json",
  "shader-format-d3d",

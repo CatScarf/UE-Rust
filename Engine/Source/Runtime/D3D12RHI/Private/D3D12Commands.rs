@@ -48,6 +48,18 @@ impl FD3D12DynamicRHI {
         size: (u32, u32),
         pitch: u32,
     ) {
+        Self::copy_format(list, texture, out, size, pitch, DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
+
+    /// Copy a typed surface into a matching placed readback footprint.
+    pub(super) fn copy_format(
+        list: &ID3D12GraphicsCommandList,
+        texture: &ID3D12Resource,
+        out: &ID3D12Resource,
+        size: (u32, u32),
+        pitch: u32,
+        format: DXGI_FORMAT,
+    ) {
         let source = D3D12_TEXTURE_COPY_LOCATION {
             pResource: ManuallyDrop::new(Some(texture.clone())),
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
@@ -62,7 +74,7 @@ impl FD3D12DynamicRHI {
                 PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                     Offset: 0,
                     Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        Format: format,
                         Width: size.0,
                         Height: size.1,
                         Depth: 1,

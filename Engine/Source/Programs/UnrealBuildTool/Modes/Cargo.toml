@@ -18,6 +18,7 @@ path = "ModeRunner.rs"
 test = false
 
 [dependencies]
+render-core = { path = "../../../Runtime/RenderCore" }
 rig-vm = { path = "../../../../Plugins/Runtime/RigVM/Source/RigVM" }
 enhanced-input = { path = "../../../../Plugins/EnhancedInput/Source/EnhancedInput" }
 game-project-generation = { path = "../../../Editor/GameProjectGeneration" }

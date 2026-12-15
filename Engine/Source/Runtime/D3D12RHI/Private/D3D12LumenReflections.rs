@@ -183,11 +183,14 @@ impl FReflectionPass {
         list: &ID3D12GraphicsCommandList,
         output: u64,
         inline: Option<&ID3D12PipelineState>,
+        dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let (radiance, _) = self
             .linear
             .as_ref()
             .ok_or("Missing linear reflection input")?;
+        dump.buffer("DeferredLighting", radiance, "LightingPair", self.size)
+            .map_err(|e| format!("Dump deferred radiance: {e}"))?;
         FD3D12DynamicRHI::transition(
             list,
             radiance,
@@ -231,7 +234,22 @@ impl FReflectionPass {
             list.SetComputeRootShaderResourceView(8, radiance.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, traces.GetGPUVirtualAddress());
             let [x, y] = self.size.map(|v| v.div_ceil(16 * scale));
+            let extent = self.size.map(|v| v.div_ceil(scale));
+            dump.begin(
+                "Scene/Lumen/ReflectionTraceScreen",
+                &[
+                    "DeferredLighting",
+                    "HZB",
+                    "GBufferA",
+                    "GBufferB",
+                    "GBufferC",
+                    "SceneDepth",
+                ],
+            );
             list.Dispatch(x, y, 1);
+            dump.end();
+            dump.buffer("ReflectionScreen", traces, "ReflectionTrace", extent)
+                .map_err(|e| format!("Dump SSR: {e}"))?;
             if self.parameters.is_some_and(|p| p.world_trace_distance > 0.) {
                 list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
                     Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
@@ -241,7 +259,14 @@ impl FReflectionPass {
                     ..Default::default()
                 }]);
                 list.SetPipelineState(inline.unwrap_or(&self.world));
+                dump.begin(
+                    "Scene/Lumen/ReflectionTraceWorld",
+                    &["ReflectionScreen", "Scene", "ShadowDepthAtlas"],
+                );
                 list.Dispatch(x, y, 4);
+                dump.end();
+                dump.buffer("ReflectionWorld", traces, "ReflectionTrace", extent)
+                    .map_err(|e| format!("Dump world reflections: {e}"))?;
             }
             FD3D12DynamicRHI::transition(
                 list,
@@ -252,7 +277,19 @@ impl FReflectionPass {
             list.SetPipelineState(&self.reconstruct);
             list.SetComputeRootShaderResourceView(6, traces.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, current.GetGPUVirtualAddress());
+            dump.begin(
+                "Scene/Lumen/ReflectionResolve",
+                &[
+                    "ReflectionWorld",
+                    "ReflectionScreen",
+                    "GBufferA",
+                    "SceneDepth",
+                ],
+            );
             list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
+            dump.end();
+            dump.buffer("ReflectionResolve", current, "ReflectionHistory", self.size)
+                .map_err(|e| format!("Dump resolved reflection: {e}"))?;
             FD3D12DynamicRHI::transition(
                 list,
                 current,
@@ -262,7 +299,17 @@ impl FReflectionPass {
             list.SetPipelineState(&self.bilateral);
             list.SetComputeRootShaderResourceView(6, current.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, output);
+            dump.begin(
+                "Scene/Lumen/ReflectionBilateralFilter",
+                &[
+                    "DeferredLighting",
+                    "ReflectionResolve",
+                    "GBufferA",
+                    "SceneDepth",
+                ],
+            );
             list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
+            dump.end();
         }
         Ok(())
     }

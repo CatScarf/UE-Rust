@@ -194,6 +194,27 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
             ][..],
         ),
         (
+            "/Engine/Private/FastMathThirdParty.ush",
+            &[("acosFast", &["float"][..])][..],
+        ),
+        (
+            "/Engine/Private/DeferredShadingCommon.ush",
+            &[("AOMultiBounce", &["half3", "half"][..])][..],
+        ),
+        (
+            "/Engine/Private/Lumen/LumenScreenSpaceBentNormal.ush",
+            &[
+                (
+                    "ApproximateConeConeIntersection",
+                    &["float", "float", "float"][..],
+                ),
+                (
+                    "CalculateSpecularOcclusion",
+                    &["float3", "float", "float", "float3", "float3"][..],
+                ),
+            ][..],
+        ),
+        (
             "/Engine/Private/BRDF.ush",
             &[
                 ("Diffuse_Lambert", &["half3"][..]),
@@ -266,6 +287,8 @@ fn compile_stage(
         .map_err(|e| format!("Cascade projection include: {e}"))?;
     let shadow_projection = resolve(root, "/Engine/Private/ShadowProjectionCommon.ush")
         .map_err(|e| format!("Shadow projection include: {e}"))?;
+    let bent_normal = resolve(root, "/Engine/Private/Lumen/LumenScreenSpaceBentNormal.usf")
+        .map_err(|e| format!("Short range occlusion include: {e}"))?;
     let placement = resolve(root, "/Engine/Private/Lumen/LumenScreenProbePlacement.ush")
         .map_err(|e| format!("Adaptive probe placement include: {e}"))?;
     let temporal = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeTemporal.ush")
@@ -328,6 +351,7 @@ fn compile_stage(
         &reflection_resolve,
         &tracing,
         &temporal,
+        &bent_normal,
         &placement,
         &shadow_projection,
         &cascades,

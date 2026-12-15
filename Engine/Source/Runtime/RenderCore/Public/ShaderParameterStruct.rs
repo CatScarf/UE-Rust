@@ -1,3 +1,5 @@
+#[path = "../Private/DumpGPU.rs"]
+pub mod dump_gpu;
 #[path = "GlobalShader.rs"]
 pub mod global;
 #[path = "ShaderCore.rs"]

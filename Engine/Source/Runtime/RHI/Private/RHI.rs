@@ -485,6 +485,11 @@ pub struct FRHITexturePreview {
 }
 
 pub trait FDynamicRHI {
+    /// Request GPU resource readback for the next submitted frame.
+    fn dump_gpu(&mut self, _directory: std::path::PathBuf) -> Result<(), String> {
+        Err("GPU dumps are unavailable on this backend".into())
+    }
+
     /// Stage an optional depth-tested skeletal preview before presentation.
     fn set_mesh_preview(&mut self, request: Option<FRHIMeshPreview>) -> Result<(), String>;
 

@@ -189,3 +189,27 @@ pub fn component() {
     let bad = field("Intensity", "FloatProperty", &[0, 0, 128, 127]);
     assert!(UDirectionalLightComponent::from_fields(&[bad], 0, rotation).is_err());
 }
+
+/// Verify GPU frame decoding across native packed data and uncompressed D3D12 targets.
+pub fn dump_gpu() {
+    use render_core::dump_gpu::pixel;
+    let packed = 1023u32 | (1023 << 20) | (3 << 30);
+    assert_eq!(
+        pixel("PF_A2B10G10R10", &packed.to_le_bytes()),
+        Some([1., 0., 1., 1.])
+    );
+    assert_eq!(
+        pixel("PF_B8G8R8A8", &[255, 0, 255, 255]),
+        Some([1., 0., 1., 1.])
+    );
+    let white = (15u32 << 6) | (15 << 17) | (15 << 27);
+    assert_eq!(
+        pixel("PF_FloatR11G11B10", &white.to_le_bytes()),
+        Some([1.; 4])
+    );
+    assert_eq!(
+        pixel("PF_FloatRGBA", &[0, 60, 0, 56, 0, 0, 0, 60]),
+        Some([1., 0.5, 0., 1.])
+    );
+    assert_eq!(pixel("PF_FloatRGBA", &[0; 7]), None);
+}

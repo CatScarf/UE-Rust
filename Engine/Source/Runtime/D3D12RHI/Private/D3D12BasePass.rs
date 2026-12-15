@@ -850,7 +850,11 @@ impl FBasePass {
     }
 
     /// Submit opaque and masked sections under a common reversed-Z depth test.
-    pub(super) fn record_deferred(&self, list: &ID3D12GraphicsCommandList) -> Result<(), String> {
+    pub(super) fn record_deferred(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
         let view = self
             .views
             .first()
@@ -861,8 +865,26 @@ impl FBasePass {
             return Err("Missing MRT shader".into());
         }
         view.stream.bind(list);
+        dump.begin("Scene/BasePass", &["Scene"]);
         view.textures.bind_deferred(list);
         self.draw_sections(list, view, 0, &shared.srv, &self.geometry[0]);
+        dump.end();
+        let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let textures = &view.textures;
+        for (name, index) in ["GBufferA", "GBufferB", "GBufferC", "Emissive", "GBufferD"]
+            .into_iter()
+            .zip(FSceneTextures::DEFERRED)
+        {
+            dump.texture(name, &textures.images[index], rt)
+                .map_err(|e| format!("Dump {name}: {e}"))?;
+        }
+        dump.texture(
+            "SceneDepth",
+            &textures.depth,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+        )
+        .map_err(|e| format!("Dump depth: {e}"))?;
+        dump.begin("Scene/Translucency", &["SceneDepth"]);
         view.textures.bind_translucency(list);
         for &(index, _) in &view.translucent {
             view.bind_section(list, index);
@@ -873,8 +895,16 @@ impl FBasePass {
                 .ok_or("Missing translucent material PSO")?;
             Self::draw_material(list, view, section, pso, &shared.srv);
         }
+        dump.end();
+        dump.texture("Translucency", &textures.images[6], rt)
+            .map_err(|e| format!("Dump translucency: {e}"))?;
+        dump.begin("Scene/SimpleElements", &["SceneDepth"]);
         view.textures.bind_editor(list);
         self.editor.draw(list, &shared.srv, &view.transform);
+        dump.end();
+        dump.texture("EditorPrimitiveColor", &textures.images[3], rt)
+            .map_err(|e| format!("Dump editor primitives: {e}"))?;
+        dump.begin("Scene/SelectionDepth", &[]);
         view.textures.bind_selection(list);
         view.textures.finish_translucency(list);
         for (index, section) in view.sections.iter().enumerate() {
@@ -883,6 +913,9 @@ impl FBasePass {
                 Self::draw_material(list, view, section, pso, &shared.srv);
             }
         }
+        dump.end();
+        dump.texture("EditorPrimitivesDepth", &textures.images[7], rt)
+            .map_err(|e| format!("Dump selection: {e}"))?;
         Ok(())
     }
 

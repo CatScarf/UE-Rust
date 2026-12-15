@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>DumpGPU</title>
+<style>
+body{margin:0;display:grid;grid-template-columns:320px 1fr;background:#16191d;color:#e3e8ef;font:14px system-ui}
+nav{border-right:1px solid #353943;height:100vh;overflow:auto}h1,h2,nav p{margin:18px}
+button,a{background:transparent;color:#9ad4ff;padding:9px;border:none;cursor:pointer;text-align:left}
+button:hover,.active{background:#283847}nav button{display:block;width:100%}small{float:right;color:#b2c0d3}
+main{padding:16px;min-width:0}img{max-width:100%;max-height:72vh;image-rendering:pixelated;display:block;margin:12px 0}
+pre{white-space:pre-wrap;color:#afbac5}input{margin:8px 18px;background:#0e1115;border:1px solid #485261;padding:8px;color:white}
+</style>
+<nav><h1>DumpGPU</h1><p id="summary"></p><input placeholder="Filter passes" id="filter"><div id="tree"></div></nav>
+<main><h2 id="title"></h2><pre id="bindings"></pre><section id="tabs"></section><div id="detail"></div></main>
+<script>
+const frame=/*FRAME*/;
+const el=id=>document.getElementById(id);
+el('summary').textContent=frame.passes.length+' GPU scopes · '+frame.resources.length+' resources';
+function view(r){
+ const host=el('detail');host.replaceChildren();
+ const raw=document.createElement('a');raw.href=r.File;raw.textContent=r.Name+' · Download binary';host.append(raw);
+ if(r.Preview){const image=new Image();image.src=r.Preview;image.alt=r.Name;host.append(image)}
+ const fields=document.createElement('pre');fields.textContent=JSON.stringify(r,null,2);host.append(fields);
+}
+function show(pass){
+ el('title').textContent=pass.EventName+' · '+pass.GPUDurationMs.toFixed(3)+' ms';
+ el('bindings').textContent=pass.Pipeline+' · '+pass.Status+'\nInputs  '+pass.Bindings.join(', ');
+ el('tabs').replaceChildren();el('detail').replaceChildren();
+ const outputs=frame.resources.filter(r=>r.Pass===pass.Id+1);
+ for(const r of outputs){const b=document.createElement('button');b.textContent=r.Name;b.onclick=()=>view(r);el('tabs').append(b)}
+ if(outputs.length)view(outputs.find(r=>r.Preview)||outputs[0]);
+}
+for(const pass of frame.passes){
+ const b=document.createElement('button');b.style.paddingLeft=(pass.ParentEventScopes.length*12)+'px';
+ b.textContent=pass.EventName;const ms=document.createElement('small');ms.textContent=pass.GPUDurationMs.toFixed(3);b.append(ms);
+ b.onclick=()=>{document.querySelectorAll('.active').forEach(x=>x.classList.remove('active'));b.classList.add('active');show(pass)};
+ el('tree').append(b);
+}
+el('filter').oninput=e=>{for(const b of el('tree').children)b.style.display=b.textContent.toLowerCase().includes(e.target.value.toLowerCase())?'block':'none'};
+el('tree').lastChild.click();
+</script></html>

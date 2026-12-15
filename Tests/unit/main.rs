@@ -770,6 +770,7 @@ pub fn run() -> Result<(), String> {
     })
     .map_err(|e| format!("Time resolution fraction: {e}"))?;
     resolution_result.map_err(|e| format!("Resolution fraction failed: {e}"))?;
+    check("GPU dump formats", light::dump_gpu).map_err(|e| format!("GPU dump formats: {e}"))?;
     check("film curve", light::film).map_err(|e| format!("Film curve failed: {e}"))?;
     check("sky irradiance", light::sky_light).map_err(|e| format!("Sky irradiance failed: {e}"))?;
     check("directional light", light::component)

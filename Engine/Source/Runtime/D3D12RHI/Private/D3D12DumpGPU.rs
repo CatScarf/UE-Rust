@@ -1,0 +1,348 @@
+use super::*;
+use render_core::dump_gpu::{FCapture, FPass, FResource};
+use std::path::PathBuf;
+
+const QUERIES: u32 = 128;
+
+pub(super) struct FDump(Option<FFrame>);
+
+struct FFrame {
+    device: ID3D12Device,
+    list: ID3D12GraphicsCommandList,
+    heap: ID3D12QueryHeap,
+    times: ID3D12Resource,
+    frequency: u64,
+    used: u32,
+    passes: Vec<FPass>,
+    copies: Vec<FReadback>,
+    output: FCapture,
+}
+
+struct FReadback {
+    resource: ID3D12Resource,
+    pitch: usize,
+    row: usize,
+    height: usize,
+    info: FResource,
+}
+
+impl FDump {
+    /// Allocate independent timestamps only for the frame selected by the editor.
+    pub(super) fn new(
+        rhi: &FD3D12DynamicRHI,
+        list: &ID3D12GraphicsCommandList,
+        path: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let Some(path) = path else {
+            return Ok(Self(None));
+        };
+        let output = FCapture::open(&path).map_err(|e| format!("Open GPU dump: {e}"))?;
+        let mut heap = None;
+        let desc = D3D12_QUERY_HEAP_DESC {
+            Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+            Count: QUERIES,
+            NodeMask: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The heap descriptor is valid and both COM objects remain live for recording.
+        let frequency = unsafe {
+            rhi.device
+                .CreateQueryHeap(&desc, &mut heap)
+                .map_err(|e| format!("Dump query heap: {e}"))?;
+            rhi.queue
+                .GetTimestampFrequency()
+                .map_err(|e| format!("Dump timestamp frequency: {e}"))?
+        };
+        if frequency == 0 {
+            return Err("Invalid GPU timestamp frequency".into());
+        }
+        let times = rhi
+            .buffer(QUERIES as usize * 8, D3D12_HEAP_TYPE_READBACK)
+            .map_err(|e| format!("Dump timestamps: {e}"))?;
+        Ok(Self(Some(FFrame {
+            device: rhi.device.clone(),
+            list: list.clone(),
+            heap: heap.ok_or("Missing dump timestamp heap")?,
+            times,
+            frequency,
+            used: 0,
+            passes: Vec::new(),
+            copies: Vec::new(),
+            output,
+        })))
+    }
+
+    /// Tell shaders when the diagnostic channels are consumed.
+    pub(super) fn active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Begin a timestamp pair after all preceding readbacks.
+    pub(super) fn begin(&mut self, name: &str, inputs: &[&str]) {
+        if let Some(frame) = &mut self.0 {
+            frame.passes.push(FPass::new(name, inputs));
+            frame.stamp();
+        }
+    }
+
+    /// End a pass before issuing capture-only copy commands.
+    pub(super) fn end(&mut self) {
+        if let Some(frame) = &mut self.0 {
+            frame.stamp();
+        }
+    }
+
+    /// Copy a single non-MSAA target using the actual D3D12 storage format.
+    pub(super) fn texture(
+        &mut self,
+        name: &str,
+        source: &ID3D12Resource,
+        state: D3D12_RESOURCE_STATES,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The texture is retained by the current viewport.
+        let d = unsafe { source.GetDesc() };
+        if d.SampleDesc.Count != 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+            return Err(format!("Unsupported dump target {name}"));
+        }
+        let (format, bpp) = match d.Format {
+            DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_FLOAT => {
+                ("PF_R32_FLOAT", 4)
+            }
+            DXGI_FORMAT_R32G32B32A32_FLOAT => ("PF_A32B32G32R32F", 16),
+            DXGI_FORMAT_R16G16B16A16_FLOAT => ("PF_FloatRGBA", 8),
+            DXGI_FORMAT_R8G8B8A8_TYPELESS
+            | DXGI_FORMAT_R8G8B8A8_UNORM
+            | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => ("PF_R8G8B8A8", 4),
+            DXGI_FORMAT_B8G8R8A8_UNORM
+            | DXGI_FORMAT_B8G8R8A8_TYPELESS
+            | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => ("PF_B8G8R8A8", 4),
+            other => return Err(format!("Unsupported {name} capture format {other:?}")),
+        };
+        let extent = [d.Width as u32, d.Height];
+        let row = extent[0] as usize * bpp;
+        frame
+            .copy(
+                source,
+                state,
+                FResource::new(name, format, extent),
+                row,
+                row.next_multiple_of(256),
+                Some(d.Format),
+            )
+            .map_err(|e| format!("Capture texture {name}: {e}"))
+    }
+
+    /// Copy staged inputs in their post-upload state, including unchanged resident pages.
+    pub(super) fn upload(
+        &mut self,
+        name: &str,
+        source: &ID3D12Resource,
+        format: &str,
+        extent: [u32; 2],
+        written: bool,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The upload allocation is retained until the queue reaches its frame fence.
+        let bytes = unsafe { source.GetDesc() }.Width as usize;
+        let state = if written {
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        } else {
+            D3D12_RESOURCE_STATE_COMMON
+        };
+        frame
+            .copy(
+                source,
+                state,
+                FResource::new(name, format, extent),
+                bytes,
+                bytes,
+                None,
+            )
+            .map_err(|e| format!("Capture input {name}: {e}"))
+    }
+
+    /// Capture a structured buffer at its producer boundary before aliasing or reuse.
+    pub(super) fn buffer(
+        &mut self,
+        name: &str,
+        source: &ID3D12Resource,
+        format: &str,
+        extent: [u32; 2],
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The dispatch owns the buffer through completion of this frame.
+        let desc = unsafe { source.GetDesc() };
+        let bytes = desc.Width as usize;
+        if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER {
+            return Err(format!("{name} is not a buffer"));
+        }
+        frame
+            .copy(
+                source,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                FResource::new(name, format, extent),
+                bytes,
+                bytes,
+                None,
+            )
+            .map_err(|e| format!("Capture buffer {name}: {e}"))
+    }
+
+    /// Resolve all timestamp pairs before the viewport command list closes.
+    pub(super) fn resolve(&self) -> Result<(), String> {
+        if let Some(f) = &self.0 {
+            if f.used == 0 || f.used > QUERIES || f.used as usize != 2 * f.passes.len() {
+                return Err("Unbalanced GPU capture scopes".into());
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: Every resolved slot has been written and the destination covers the full heap.
+            unsafe {
+                f.list.ResolveQueryData(
+                    &f.heap,
+                    D3D12_QUERY_TYPE_TIMESTAMP,
+                    0,
+                    f.used,
+                    &f.times,
+                    0,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Stream readbacks after the graphics fence and close the manifest last.
+    pub(super) fn finish(self) -> Result<(), String> {
+        let Some(mut f) = self.0 else { return Ok(()) };
+        let times = read_rows(&f.times, 8, 8, f.used as usize)
+            .map_err(|e| format!("Read timestamps: {e}"))?;
+        for (pass, range) in f.passes.iter_mut().zip(times.as_chunks::<16>().0.iter()) {
+            let start = u64::from_le_bytes(
+                range[..8]
+                    .try_into()
+                    .map_err(|e| format!("Pass start: {e}"))?,
+            );
+            let end = u64::from_le_bytes(
+                range[8..]
+                    .try_into()
+                    .map_err(|e| format!("Pass end: {e}"))?,
+            );
+            pass.gpu_ms = end.saturating_sub(start) as f64 * 1000. / f.frequency as f64;
+        }
+        for copy in f.copies {
+            let data = read_rows(&copy.resource, copy.pitch, copy.row, copy.height)
+                .map_err(|e| format!("Map {}: {e}", copy.info.name))?;
+            f.output
+                .write(copy.info, &data)
+                .map_err(|e| format!("Write GPU resource: {e}"))?;
+        }
+        f.output
+            .finish(&f.passes)
+            .map_err(|e| format!("Publish GPU capture: {e}"))
+    }
+}
+
+impl FFrame {
+    /// Append one bounded direct-queue timestamp.
+    fn stamp(&mut self) {
+        if self.used < QUERIES {
+            #[allow(unsafe_code)]
+            // SAFETY: The counter addresses an unused slot in the allocated heap.
+            unsafe {
+                self.list
+                    .EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, self.used);
+            }
+        }
+        self.used += 1;
+    }
+
+    /// Preserve the producer state across the copy so the ordinary render graph stays unchanged.
+    fn copy(
+        &mut self,
+        src: &ID3D12Resource,
+        state: D3D12_RESOURCE_STATES,
+        mut info: FResource,
+        row: usize,
+        pitch: usize,
+        format: Option<DXGI_FORMAT>,
+    ) -> Result<(), String> {
+        let height = if format.is_some() {
+            info.extent[1] as usize
+        } else {
+            1
+        };
+        let size = pitch.checked_mul(height).ok_or("Readback size overflow")?;
+        let resource = FD3D12DynamicRHI::commit_buffer(
+            &self.device,
+            size,
+            D3D12_HEAP_TYPE_READBACK,
+            D3D12_RESOURCE_FLAG_NONE,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+        )
+        .map_err(|e| format!("Readback storage: {e}"))?;
+        info.pass = self.passes.len();
+        let pass = self.passes.last_mut().ok_or("Missing dump pass")?;
+        pass.outputs.push(info.name.clone());
+        FD3D12DynamicRHI::transition(&self.list, src, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        if let Some(format) = format {
+            FD3D12DynamicRHI::copy_format(
+                &self.list,
+                src,
+                &resource,
+                (info.extent[0], info.extent[1]),
+                pitch as u32,
+                format,
+            );
+        } else {
+            #[allow(unsafe_code)]
+            // SAFETY: The full source buffer and matching readback have identical byte sizes.
+            unsafe {
+                self.list
+                    .CopyBufferRegion(&resource, 0, src, 0, size as u64);
+            }
+        }
+        FD3D12DynamicRHI::transition(&self.list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+        self.copies.push(FReadback {
+            resource,
+            pitch,
+            row,
+            height,
+            info,
+        });
+        Ok(())
+    }
+}
+
+/// Strip the hardware row alignment from a fenced readback heap.
+fn read_rows(
+    resource: &ID3D12Resource,
+    pitch: usize,
+    row: usize,
+    height: usize,
+) -> Result<Vec<u8>, String> {
+    let mut pointer = std::ptr::null_mut();
+    let mut data = Vec::with_capacity(row * height);
+    #[allow(unsafe_code)]
+    // SAFETY: The caller allocated pitch times height bytes, waited for the fence and retains the heap.
+    unsafe {
+        resource
+            .Map(0, None, Some(&mut pointer))
+            .map_err(|e| format!("Map readback: {e}"))?;
+        let bytes = std::slice::from_raw_parts(pointer.cast::<u8>(), pitch * height);
+        for line in bytes.chunks_exact(pitch) {
+            data.extend_from_slice(&line[..row]);
+        }
+        resource.Unmap(0, Some(&D3D12_RANGE::default()));
+    }
+    Ok(data)
+}

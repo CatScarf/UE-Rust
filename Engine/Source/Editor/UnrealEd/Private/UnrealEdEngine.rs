@@ -12,6 +12,7 @@ use ue_engine::mesh::EMeshView;
 
 #[derive(Default)]
 struct Options {
+    dump_gpu: Option<PathBuf>,
     capture: Option<PathBuf>,
     on_f9: Option<PathBuf>,
     project: Option<PathBuf>,
@@ -32,6 +33,11 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--dump-gpu" if options.dump_gpu.is_none() => {
+                    options.dump_gpu = Some(PathBuf::from(
+                        args.next().ok_or("Missing GPU dump directory")?,
+                    ));
+                }
                 "--play-in-editor" => options.play_in_editor = true,
                 "--collision" if options.mode.is_none() => {
                     options.mode = Some(EMeshView::Collision)
@@ -409,6 +415,17 @@ impl<'w> EditorWindow<'w> {
         self.scene
             .backend
             .set_gpu_timing(self.editor.unit_stats.enabled);
+        if let Some(path) = options
+            .dump_gpu
+            .take()
+            .or_else(|| self.editor.dump_gpu.take())
+        {
+            self.scene
+                .backend
+                .dump_gpu(path.clone())
+                .map_err(|e| format!("Request GPU capture {}: {e}", path.display()))?;
+            tracing::info!(directory=%path.display(),"Capturing GPU frame");
+        }
         let mut timings = renderer::FRenderTimings::default();
         let result = self
             .scene

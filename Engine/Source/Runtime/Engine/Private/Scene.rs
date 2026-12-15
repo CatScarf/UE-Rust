@@ -206,11 +206,10 @@ impl FPostProcessSettings {
         };
         let straight_match = (1. - toe) / slope - toe_match;
         let shoulder_match = shoulder / slope - straight_match;
-        let log_color = linear.log10();
+        let log_color = linear.log10() + self.auto_exposure_bias * std::f32::consts::LOG10_2;
         let straight = slope * (log_color + straight_match);
         let toe_color = -black
-            + (2. * toe_scale)
-                / (1. + ((-2. * slope / toe_scale) * (log_color - toe_match)).exp());
+            + (2. * toe_scale) / (1. + ((-2. * slope / toe_scale) * (log_color - toe_match)).exp());
         let shoulder_color = 1. + white
             - (2. * shoulder_scale)
                 / (1. + ((2. * slope / shoulder_scale) * (log_color - shoulder_match)).exp());

@@ -118,6 +118,12 @@ impl FEyeAdaptationPass {
         Ok(())
     }
 
+    /// Expose the live HDR allocation while its producer still owns it.
+    pub(super) fn linear_target(&self) -> Option<&ID3D12Resource> {
+        self.settings.as_ref()?;
+        self.buffers.as_ref().map(|b| &b.scene)
+    }
+
     /// Select the radiance target and bind the metering controls for the current camera.
     pub(super) fn begin(
         &mut self,
@@ -183,6 +189,7 @@ impl FEyeAdaptationPass {
         &self,
         list: &ID3D12GraphicsCommandList,
         display: u64,
+        dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         if self.settings.is_none() {
             return Ok(());
@@ -193,6 +200,8 @@ impl FEyeAdaptationPass {
             .ok_or("Missing adaptation resources")?;
         let [w, h] = self.extent;
         let [previous, next] = &buffers.history;
+        dump.buffer("SceneColor", &buffers.scene, "PF_FloatRGBA", [w, h])
+            .map_err(|e| format!("Dump HDR scene: {e}"))?;
         Self::readable(list, &buffers.scene);
         for resource in [&buffers.histogram, next] {
             FD3D12DynamicRHI::transition(
@@ -214,19 +223,43 @@ impl FEyeAdaptationPass {
             list.SetPipelineState(&self.histogram);
             list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, buffers.histogram.GetGPUVirtualAddress());
+            dump.begin("PostProcessing/Histogram", &["SceneColor"]);
             list.Dispatch(w.div_ceil(32), h.div_ceil(32), 1);
+            dump.end();
+            dump.buffer(
+                "Histogram",
+                &buffers.histogram,
+                "Histogram",
+                [64, w.div_ceil(32) * h.div_ceil(32)],
+            )
+            .map_err(|e| format!("Dump histogram: {e}"))?;
             Self::readable(list, &buffers.histogram);
             list.SetPipelineState(&self.adapt);
             list.SetComputeRootShaderResourceView(8, buffers.histogram.GetGPUVirtualAddress());
             list.SetComputeRootShaderResourceView(6, previous.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
+            dump.begin("PostProcessing/EyeAdaptation", &["Histogram"]);
             list.Dispatch(1, 1, 1);
+            dump.end();
+            dump.buffer("EyeAdaptation", next, "PF_G32R32F", [1, 1])
+                .map_err(|e| format!("Dump exposure: {e}"))?;
             Self::readable(list, next);
             list.SetPipelineState(&self.tonemap);
             list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
             list.SetComputeRootShaderResourceView(6, next.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, display);
+            dump.begin(
+                "PostProcessing/Tonemap",
+                &[
+                    "SceneColor",
+                    "EyeAdaptation",
+                    "Translucency",
+                    "EditorPrimitiveColor",
+                    "EditorPrimitivesDepth",
+                ],
+            );
             list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+            dump.end();
         }
         Ok(())
     }

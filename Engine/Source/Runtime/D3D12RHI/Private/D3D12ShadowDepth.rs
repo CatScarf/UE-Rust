@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) struct FShadowDepthAtlas {
-    resource: ID3D12Resource,
+    pub(super) resource: ID3D12Resource,
     heap: ID3D12DescriptorHeap,
     pub(super) size: [u32; 2],
 }

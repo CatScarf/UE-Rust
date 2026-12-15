@@ -9,7 +9,7 @@ cbuffer ExposureParameters:register(b6)
     float ExposureDelta;
     uint ExposureHistory;
     uint MeterScene;
-    uint ExposurePadding;
+    uint DumpGPUEnabled;
 };
 StructuredBuffer<uint2> ReflectionSceneColor:register(t10);
 Texture2D<float> SceneDepthTexture:register(t9);
@@ -89,6 +89,8 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
     }
     return surface;
 }
+
+#include "Lumen/LumenScreenSpaceBentNormal.usf"
 
 // Integrate screen probes and sky irradiance before applying material occlusion.
 float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uint film,bool sky,out float3 specular)
@@ -225,6 +227,37 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
     float2 pixel=ViewMin+(float2(id.xy)+0.5)*ViewExtent/PrimaryExtent;
     uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
     uint index=id.y*PrimaryExtent.x+id.x;
+    if(DumpGPUEnabled!=0)
+    {
+        int3 at=int3(coord,0);
+        float z=SceneViewDepth(at);
+        float4 encoded=0;
+        if(z>0)
+        {
+            float4 packedNormal=GBufferA.Load(at);
+            float3 n=normalize(packedNormal.xyz*2-1);
+            float2 xy=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+            float3 axis=Scene[3].xyz+Scene[1].xyz*xy.x+Scene[2].xyz*xy.y;
+            float3 view=-normalize(axis);
+            if(dot(n,view)<0)n=-n;
+            if(DumpGPUEnabled==1)
+            {
+                FScreenBentNormal bent=ScreenSpaceBentNormal(pixel,n,view,z);
+                encoded=float4(bent.direction*bent.visibility*0.5+0.5,bent.visibility);
+            }
+            else
+            {
+                float3 pos=Scene[0].xyz+axis*z;
+                float3 glossy;
+                float4 irradiance=GatherIndirect(pixel,pos,n,z*length(axis),GBufferB.Load(at).z,glossy);
+                encoded=DumpGPUEnabled==2?irradiance:float4(glossy,irradiance.w);
+            }
+        }
+        uint2 result=EncodeSceneColor(encoded.rgb);
+        result.y|=f32tof16(encoded.w)<<16;
+        SceneOutput[index]=result;
+        return;
+    }
     float3 specular;
     float3 sceneColor=DeferredScene(coord,pixel,specular);
     if(ReflectionTraceFlags!=0 || ReflectionTraceDistance>0)

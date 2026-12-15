@@ -114,6 +114,11 @@ impl FD3D12Buffer {
         self.dirty.clear();
     }
 
+    /// Identify which device state follows the pending upload.
+    pub(super) fn has_writes(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
     /// Copy modified pages before shader reads and rely on buffer decay after queue execution.
     pub(super) fn copy_to_device(&self, list: &ID3D12GraphicsCommandList) {
         if self.dirty.is_empty() {

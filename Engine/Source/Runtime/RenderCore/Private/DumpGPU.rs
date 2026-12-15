@@ -1,0 +1,395 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+pub struct FPass {
+    pub path: String,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub gpu_ms: f64,
+}
+
+impl FPass {
+    /// Keep the hierarchy separate from the resource version identifiers.
+    pub fn new(path: &str, inputs: &[&str]) -> Self {
+        Self {
+            path: path.into(),
+            inputs: inputs.iter().map(|s| s.to_string()).collect(),
+            outputs: Vec::new(),
+            gpu_ms: 0.,
+        }
+    }
+}
+
+pub struct FResource {
+    pub name: String,
+    pub format: String,
+    pub extent: [u32; 2],
+    pub pass: usize,
+}
+
+impl FResource {
+    /// Describe the producer's logical dimensions separately from allocation length.
+    pub fn new(name: &str, format: &str, extent: [u32; 2]) -> Self {
+        Self {
+            name: name.into(),
+            format: format.into(),
+            extent,
+            pass: 0,
+        }
+    }
+}
+
+pub struct FCapture {
+    root: PathBuf,
+    descriptors: Vec<Value>,
+}
+
+/// Decode IEEE binary16 values including subnormal and special encodings.
+fn half(word: u16) -> f32 {
+    let sign = u32::from(word & 0x8000) << 16;
+    let mantissa = u32::from(word & 1023);
+    let exponent = u32::from(word >> 10) & 31;
+    match exponent {
+        0 => f32::from_bits(sign | 0x33800000) * mantissa as f32,
+        31 => f32::from_bits(sign | 0x7f800000 | (mantissa << 13)),
+        _ => f32::from_bits(sign | ((exponent + 112) << 23) | (mantissa << 13)),
+    }
+}
+
+/// Return the byte stride for supported texture dump encodings.
+pub fn stride(format: &str) -> Option<usize> {
+    match format {
+        "PF_A32B32G32R32F" | "ReflectionHistory" | "LightingPair" => Some(16),
+        "PF_FloatRGBA" | "PF_G32R32F" | "ReflectionTrace" => Some(8),
+        "PF_FloatRGB" | "PF_FloatR11G11B10" | "PF_R8G8B8A8" | "PF_B8G8R8A8" | "PF_A2B10G10R10"
+        | "PF_DepthStencil" | "PF_R32_FLOAT" | "PF_ShadowDepth" | "PF_R32_UINT" => Some(4),
+        "PF_R16F" => Some(2),
+        "PF_G8" | "PF_R8" => Some(1),
+        _ => None,
+    }
+}
+
+/// Decode one tightly packed pixel after validating its physical extent.
+pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
+    let bytes = b.get(..stride(format)?)?;
+    let u = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    let h = |i: usize| half(u16::from_le_bytes([bytes[i], bytes[i + 1]]));
+    let f = |i: usize| f32::from_bits(u(i));
+    let c = |i: usize| f32::from(bytes[i]) / 255.;
+    Some(match format {
+        "PF_R8G8B8A8" => [c(0), c(1), c(2), c(3)],
+        "PF_B8G8R8A8" => [c(2), c(1), c(0), c(3)],
+        "PF_FloatRGB" | "PF_FloatR11G11B10" => {
+            let word = u(0);
+            [
+                half(((word & 2047) << 4) as u16),
+                half((((word >> 11) & 2047) << 4) as u16),
+                half(((word >> 22) << 5) as u16),
+                1.,
+            ]
+        }
+        "PF_A2B10G10R10" => {
+            let v = u(0);
+            let channel = |shift: u32| ((v >> shift) & 1023) as f32 / 1023.;
+            [channel(0), channel(10), channel(20), (v >> 30) as f32 / 3.]
+        }
+        "PF_A32B32G32R32F" => [f(0), f(4), f(8), f(12)],
+        "PF_FloatRGBA" | "ReflectionTrace" | "LightingPair" | "ReflectionHistory" => {
+            [h(0), h(2), h(4), h(6)]
+        }
+        "PF_G32R32F" => [f(0), f(4), 0., 1.],
+        "PF_R32_FLOAT" | "PF_DepthStencil" | "PF_ShadowDepth" => [f(0); 4],
+        "PF_R32_UINT" => [u(0) as f32; 4],
+        "PF_R16F" => [h(0); 4],
+        "PF_G8" | "PF_R8" => [c(0); 4],
+        _ => return None,
+    })
+}
+
+/// Write a PNG preview without applying any display transform to the raw binary.
+fn preview(path: &Path, size: [u32; 2], rgb: &[u8]) -> Result<(), String> {
+    let file = fs::File::create(path).map_err(|e| format!("Create {}: {e}", path.display()))?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size[0], size[1]);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| format!("Preview header: {e}"))?;
+    writer
+        .write_image_data(rgb)
+        .map_err(|e| format!("Preview pixels: {e}"))?;
+    writer
+        .finish()
+        .map_err(|e| format!("Finish {}: {e}", path.display()))
+}
+
+/// Store concatenated JSON objects in the stream format consumed by DumpGPU.
+fn stream(path: &Path, entries: &[Value]) -> Result<(), String> {
+    let mut file = fs::File::create(path).map_err(|e| format!("Create {}: {e}", path.display()))?;
+    for item in entries {
+        serde_json::to_writer(&mut file, item)
+            .map_err(|e| format!("Serialize {}: {e}", path.display()))?;
+    }
+    file.flush()
+        .map_err(|e| format!("Flush {}: {e}", path.display()))
+}
+
+/// Use a local identifier rather than exposing host addresses in exported files.
+fn pointer(index: usize) -> String {
+    format!("{index:020x}")
+}
+
+impl FCapture {
+    /// Refuse to mix a new frame with any previously exported resources.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if path.as_os_str().is_empty() {
+            return Err("Empty capture directory".into());
+        }
+        fs::create_dir_all(path).map_err(|e| format!("Prepare {}: {e}", path.display()))?;
+        if fs::read_dir(path)
+            .map_err(|e| format!("Inspect {}: {e}", path.display()))?
+            .next()
+            .is_some()
+        {
+            return Err(format!(
+                "Capture directory is not empty: {}",
+                path.display()
+            ));
+        }
+        for dir in ["Base", "Passes", "Resources", "Previews"] {
+            fs::create_dir(path.join(dir))
+                .map_err(|e| format!("Create capture directory {dir}: {e}"))?;
+        }
+        fs::write(path.join("Base/Status.txt"), "writing")
+            .map_err(|e| format!("Begin capture: {e}"))?;
+        Ok(Self {
+            root: path.into(),
+            descriptors: Vec::new(),
+        })
+    }
+
+    /// Save the original allocation and expose fused outputs as separate lossless planes.
+    pub fn write(&mut self, resource: FResource, data: &[u8]) -> Result<(), String> {
+        if resource.name.is_empty()
+            || !resource
+                .name
+                .bytes()
+                .all(|v| v.is_ascii_alphanumeric() || v == b'_')
+        {
+            return Err(format!("Invalid dump resource name {}", resource.name));
+        }
+        let pass = resource.pass;
+        let size = resource.extent;
+        let count = size[0] as usize * size[1] as usize;
+        let plane = |name: &str, format: &str, extent| FResource {
+            name: name.into(),
+            format: format.into(),
+            extent,
+            pass,
+        };
+        self.record(&resource, data)
+            .map_err(|e| format!("Write {}: {e}", resource.name))?;
+        if resource.name == "GBufferB" {
+            for (channel, name) in ["Metallic", "Specular", "Roughness"]
+                .into_iter()
+                .enumerate()
+            {
+                let plane_data: Vec<_> =
+                    data.as_chunks::<4>().0.iter().map(|v| v[channel]).collect();
+                self.record(&plane(name, "PF_G8", size), &plane_data)
+                    .map_err(|e| format!("Extract {name}: {e}"))?;
+            }
+        }
+        match resource.format.as_str() {
+            "LightingPair" => {
+                let mut diffuse = Vec::with_capacity(count * 8);
+                let mut glossy = Vec::with_capacity(count * 8);
+                for item in data.as_chunks::<16>().0.iter().take(count) {
+                    diffuse.extend_from_slice(&item[..6]);
+                    diffuse.extend_from_slice(&[0, 60]);
+                    glossy.extend_from_slice(&item[8..14]);
+                    glossy.extend_from_slice(&[0, 60]);
+                }
+                self.record(&plane("DiffuseLighting", "PF_FloatRGBA", size), &diffuse)
+                    .map_err(|e| format!("Diffuse plane: {e}"))?;
+                self.record(&plane("RoughSpecular", "PF_FloatRGBA", size), &glossy)
+                    .map_err(|e| format!("Glossy plane: {e}"))?;
+            }
+            "HZB" => {
+                let mut level = size;
+                let mut offset = 0;
+                for mip in 1..=4 {
+                    level = level.map(|v| v.div_ceil(2));
+                    let end = offset + level[0] as usize * level[1] as usize * 8;
+                    let bytes = data.get(offset..end).ok_or("Short hierarchy allocation")?;
+                    self.record(&plane(&format!("HZB{mip}"), "PF_G32R32F", level), bytes)
+                        .map_err(|e| format!("HZB mip {mip}: {e}"))?;
+                    offset = end;
+                    if level == [1, 1] {
+                        break;
+                    }
+                }
+            }
+            "ProbeRays" | "ProbeFilter" | "ProbeIrradiance" => {
+                let cap = size[0] + size[0] / 2;
+                let offset = cap as usize * 7 * 8;
+                let (width, format) = if resource.format == "ProbeIrradiance" {
+                    (64, "PF_FloatRGBA")
+                } else {
+                    (size[1] * size[1], "PF_A32B32G32R32F")
+                };
+                let bytes = data.get(offset..).ok_or("Short probe atlas")?;
+                self.record(
+                    &plane(&format!("{}Atlas", resource.name), format, [width, cap]),
+                    bytes,
+                )
+                .map_err(|e| format!("Probe atlas: {e}"))?;
+            }
+            "Histogram" => {
+                let mut totals = [0u64; 64];
+                for (index, item) in data.as_chunks::<4>().0.iter().take(count).enumerate() {
+                    totals[index % 64] += u64::from(u32::from_le_bytes(*item));
+                }
+                let peak = totals.iter().copied().max().unwrap_or(0).max(1);
+                let mut bars = Vec::with_capacity(64 * 128);
+                for row in (1..=128).rev() {
+                    bars.extend(totals.map(|v| if v * 128 >= peak * row { 255 } else { 0 }));
+                }
+                self.record(&plane("HistogramBins", "PF_G8", [64, 128]), &bars)
+                    .map_err(|e| format!("Histogram bins: {e}"))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Export one version with a preview and finite value range for inspection.
+    fn record(&mut self, r: &FResource, bytes: &[u8]) -> Result<(), String> {
+        let uid = pointer(0x10000 + self.descriptors.len());
+        let typed = stride(&r.format);
+        let sub = if typed.is_some() {
+            format!("{uid}.mip0")
+        } else {
+            uid.clone()
+        };
+        let file = format!("Resources/{sub}.v{}.bin", pointer(r.pass));
+        fs::write(self.root.join(&file), bytes).map_err(|e| format!("Save {file}: {e}"))?;
+        let [w, h] = r.extent;
+        let mut desc = json!({"Name":r.name,"UniqueResourceName":uid,"ByteSize":bytes.len(),"Format":r.format,
+            "ExtentX":w,"ExtentY":h,"Depth":1,"NumMips":1,"NumSamples":1,"ArraySize":1,
+            "File":file,"Subresource":sub,"Pass":r.pass,"Flags":[]});
+        if let Some(step) = typed {
+            let count = w as usize * h as usize;
+            let payload = bytes
+                .get(..count * step)
+                .ok_or_else(|| format!("Short {} for {w}x{h} at {step} bytes", r.name))?;
+            let mut rgb = Vec::with_capacity(count * 3);
+            let mut minimum = f32::INFINITY;
+            let mut maximum = f32::NEG_INFINITY;
+            let depth = r.format == "PF_R32_FLOAT";
+            let hdr = matches!(
+                r.format.as_str(),
+                "PF_FloatRGBA"
+                    | "PF_A32B32G32R32F"
+                    | "ReflectionHistory"
+                    | "ReflectionTrace"
+                    | "LightingPair"
+            ) && !matches!(
+                r.name.as_str(),
+                "GBufferA" | "Tonemap" | "ScreenSpaceBentNormal"
+            );
+            for item in payload.chunks_exact(step) {
+                let rgba = pixel(&r.format, item).ok_or("Invalid preview pixel")?;
+                for v in &rgba[..3] {
+                    if v.is_finite() {
+                        minimum = minimum.min(*v);
+                        maximum = maximum.max(*v);
+                    }
+                    let a = v.max(0.);
+                    let encoded = if depth {
+                        a.sqrt()
+                    } else if hdr {
+                        (a / (1. + a)).sqrt()
+                    } else {
+                        a
+                    };
+                    rgb.push((encoded * 255.).round() as u8);
+                }
+            }
+            let image = format!("Previews/{}.png", r.name);
+            preview(&self.root.join(&image), r.extent, &rgb)
+                .map_err(|e| format!("Preview {}: {e}", r.name))?;
+            desc["Preview"] = json!(image);
+            desc["Range"] = json!([minimum, maximum]);
+            desc["Desc"] = json!("FRDGTextureDesc");
+            desc["Type"] = json!("Texture2D");
+            if r.name == "SlateOutputTexture" {
+                fs::copy(
+                    self.root.join(&image),
+                    self.root.join("Base/Screenshot.png"),
+                )
+                .map_err(|e| format!("Publish final color: {e}"))?;
+            }
+        } else {
+            desc["Desc"] = json!("FRDGBufferDesc");
+            desc["BytesPerElement"] = json!(4);
+            desc["NumElements"] = json!(bytes.len() / 4);
+            desc["Usage"] = json!(["StructuredBuffer"]);
+        }
+        self.descriptors.push(desc);
+        Ok(())
+    }
+
+    /// Link each resource version to its producer and write a self-contained offline viewer.
+    pub fn finish(self, passes: &[FPass]) -> Result<(), String> {
+        let base = self.root.join("Base");
+        let mut events = Vec::new();
+        let mut timings = Vec::new();
+        for (i, pass) in passes.iter().enumerate() {
+            let mut path = pass.path.split('/').rev();
+            let name = path.next().ok_or("Invalid event path")?;
+            let scopes: Vec<_> = path.collect();
+            let outputs: Vec<_> = self
+                .descriptors
+                .iter()
+                .filter(|d| d["Pass"] == i + 1)
+                .map(|d| &d["Subresource"])
+                .collect();
+            let inputs: Vec<_> = self
+                .descriptors
+                .iter()
+                .filter(|d| pass.inputs.iter().any(|s| d["Name"] == s.as_str()))
+                .map(|d| &d["Subresource"])
+                .collect();
+            let event = json!({"Id":i,"Pointer":pointer(i+1),"EventName":name,"ParentEventScopes":scopes,
+                "Pipeline":"Graphics","IsAsyncCompute":false,"InputResources":inputs,"OutputResources":outputs,
+                "GPUDurationMs":pass.gpu_ms,"Status":"Executed","Bindings":pass.inputs});
+            timings.push(json!({"EventName":name,"FullPath":pass.path,"GPUDurationMs":pass.gpu_ms,"Depth":scopes.len()+1,"Queue":"Graphics"}));
+            fs::write(
+                self.root.join(format!("Passes/{}.json", pointer(i + 1))),
+                event.to_string(),
+            )
+            .map_err(|e| format!("Write {name}: {e}"))?;
+            events.push(event);
+        }
+        stream(&base.join("Passes.json"), &events).map_err(|e| format!("Pass stream: {e}"))?;
+        stream(&base.join("ResourceDescs.json"), &self.descriptors)
+            .map_err(|e| format!("Resource stream: {e}"))?;
+        let info = json!({"RHI":"D3D12","Platform":"Windows","PassCount":events.len(),"ResourceCount":self.descriptors.len()});
+        fs::write(base.join("Infos.json"), info.to_string())
+            .map_err(|e| format!("Frame info: {e}"))?;
+        fs::write(base.join("PassTimings.json"), json!(timings).to_string())
+            .map_err(|e| format!("Frame timings: {e}"))?;
+        let index = json!({"passes":events,"resources":self.descriptors}).to_string();
+        let html =
+            include_str!("DumpGPU.html").replace("/*FRAME*/", &index.replace('<', "\\u003c"));
+        fs::write(self.root.join("DumpGPU.html"), html)
+            .map_err(|e| format!("Frame viewer: {e}"))?;
+        fs::write(base.join("Status.txt"), "ok").map_err(|e| format!("Complete capture: {e}"))
+    }
+}

@@ -66,6 +66,7 @@ impl FHierarchicalZBuffer {
         &self,
         list: &ID3D12GraphicsCommandList,
         dimensions: &[u32; 8],
+        dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let buffer = self.buffer.as_ref().ok_or("Missing HZB allocation")?;
         let width = dimensions[2];
@@ -88,7 +89,11 @@ impl FHierarchicalZBuffer {
             list.SetPipelineState(&self.pipeline);
             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
             list.SetComputeRootUnorderedAccessView(5, address);
+            dump.begin("Scene/BuildHZB", &["SceneDepth"]);
             list.Dispatch(width.div_ceil(16), height.div_ceil(16), 1);
+            dump.end();
+            dump.buffer("HZB", buffer, "HZB", [width, height])
+                .map_err(|e| format!("Dump HZB: {e}"))?;
             FD3D12DynamicRHI::transition(
                 list,
                 buffer,

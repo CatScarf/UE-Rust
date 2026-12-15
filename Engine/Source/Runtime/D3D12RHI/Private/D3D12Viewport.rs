@@ -1,6 +1,15 @@
 use super::*;
 
 impl FDynamicRHI for FD3D12DynamicRHI {
+    /// Consume a capture request exactly once at the next frame boundary.
+    fn dump_gpu(&mut self, directory: std::path::PathBuf) -> Result<(), String> {
+        if self.dump_path.is_some() {
+            return Err("A frame capture is already pending".into());
+        }
+        self.dump_path = Some(directory);
+        Ok(())
+    }
+
     /// Report native depth-tested GBuffer rendering support.
     fn supports_base_pass(&self) -> bool {
         self.base_pass.is_some()
@@ -159,19 +168,20 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     state.deferred && state.probes && Some(state.rect) == frame.primary_view
                 })
         });
-        let reuse = previous.as_ref().is_some_and(|state| {
-            unchanged
-                && !ray_changed
-                && !self
-                    .base_pass
-                    .as_ref()
-                    .is_some_and(|pass| pass.editor.changed)
-                && Some(state.rect) == frame.primary_view
-                && state.probes == frame.screen_probes
-                && state.exposure == frame.eye_adaptation
-                && state.reflections == frame.reflections
-                && state.deferred == deferred
-        });
+        let reuse = self.dump_path.is_none()
+            && previous.as_ref().is_some_and(|state| {
+                unchanged
+                    && !ray_changed
+                    && !self
+                        .base_pass
+                        .as_ref()
+                        .is_some_and(|pass| pass.editor.changed)
+                    && Some(state.rect) == frame.primary_view
+                    && state.probes == frame.screen_probes
+                    && state.exposure == frame.eye_adaptation
+                    && state.reflections == frame.reflections
+                    && state.deferred == deferred
+            });
         self.stage_buffer(1, frame.slate)
             .map_err(|e| format!("Stage Slate: {e}"))?;
         if let Some([left, top, width, height, x, y]) = frame.primary_view {
@@ -403,6 +413,9 @@ impl FD3D12DynamicRHI {
             D3D12_RESOURCE_STATE_PRESENT,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
         );
+        let path = self.dump_path.take();
+        let mut dump =
+            dump_gpu::FDump::new(self, &list, path).map_err(|e| format!("Start GPU dump: {e}"))?;
         let mut stamp = || {
             if let Some(q) = &mut queries {
                 q.stamp(&list);
@@ -411,6 +424,7 @@ impl FD3D12DynamicRHI {
         stamp();
         let (primary, reuse) = primary.unzip();
         let reuse = reuse.unwrap_or_default();
+        dump.begin("Frame/Upload", &[]);
         if clear.is_none() {
             if let Some(pass) = &self.base_pass {
                 pass.upload_geometry(&list);
@@ -423,6 +437,17 @@ impl FD3D12DynamicRHI {
             }
         }
         stamp();
+        dump.end();
+        if dump.active() && clear.is_none() {
+            for (i, name, format, extent) in [
+                (0, "Scene", "SceneParameters", [0, 0]),
+                (1, "SlateElements", "PF_B8G8R8A8", [w, h]),
+            ] {
+                let upload = self.uploads[i].as_ref().ok_or("Missing GPU input")?;
+                dump.upload(name, &upload.device, format, extent, upload.has_writes())
+                    .map_err(|e| format!("Dump {name}: {e}"))?;
+            }
+        }
         let inline = self
             .ray_tracing
             .as_ref()
@@ -430,9 +455,11 @@ impl FD3D12DynamicRHI {
         let hardware = inline.is_some();
         let building = inline.is_some_and(|p| p.building());
         if let Some(pipeline) = inline {
+            dump.begin("Scene/RayTracing/BuildAccelerationStructures", &["Scene"]);
             pipeline
                 .record(&list)
                 .map_err(|e| format!("Submit ray tracing builds: {e}"))?;
+            dump.end();
         }
         let mut dimensions = [0u32; 8];
         dimensions[..6].copy_from_slice(&primary.unwrap_or_default());
@@ -466,14 +493,24 @@ impl FD3D12DynamicRHI {
                     list.SetComputeRootSignature(&self.root);
                     list.SetComputeRootShaderResourceView(0, scene.device.GetGPUVirtualAddress());
                     if let Some(pass) = self.base_pass.as_ref() {
+                        dump.begin("Scene/ShadowDepths", &["Scene"]);
                         pass.render_shadow_depths(&list)
                             .map_err(|e| format!("Rasterize shadow depth: {e}"))?;
+                        dump.end();
+                        if let Some(shadow) = pass.deferred().and_then(|t| t.shadow.as_ref()) {
+                            dump.texture(
+                                "ShadowDepthAtlas",
+                                &shadow.resource,
+                                D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                            )
+                            .map_err(|e| format!("Dump shadow maps: {e}"))?;
+                        }
                     }
                     stamp();
                     let deferred = if let Some(pass) = self.base_pass.as_ref()
                         && let Some(textures) = pass.deferred()
                     {
-                        pass.record_deferred(&list)
+                        pass.record_deferred(&list, &mut dump)
                             .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
                         textures.transition_deferred(&list, true);
                         Some(textures)
@@ -504,7 +541,7 @@ impl FD3D12DynamicRHI {
                             );
                             textures.sample_deferred(&list);
                             self.depth_hierarchy
-                                .record(&list, &dimensions)
+                                .record(&list, &dimensions, &mut dump)
                                 .map_err(|e| format!("Build depth hierarchy: {e}"))?;
                             let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
                             if self.probe_history.is_some() {
@@ -527,7 +564,27 @@ impl FD3D12DynamicRHI {
                         dimensions[7] = grid.filter_flags(false);
                         list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                         list.SetComputeRootUnorderedAccessView(5, atlas.GetGPUVirtualAddress());
+                        dump.begin(
+                            "Scene/Lumen/ScreenProbeGather/TraceScreenProbes",
+                            &[
+                                "HZB",
+                                "GBufferA",
+                                "GBufferB",
+                                "GBufferC",
+                                "SceneDepth",
+                                "ShadowDepthAtlas",
+                                "Emissive",
+                            ],
+                        );
                         list.Dispatch(groups_x, groups_y, 1);
+                        dump.end();
+                        dump.buffer(
+                            "ScreenProbeRadiance",
+                            atlas,
+                            "ProbeRays",
+                            [grid.uniform as u32, grid.resolution.direction_width()],
+                        )
+                        .map_err(|e| format!("Dump probe rays: {e}"))?;
                         Self::transition(
                             &list,
                             atlas,
@@ -560,7 +617,33 @@ impl FD3D12DynamicRHI {
                             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                             list.SetComputeRootShaderResourceView(6, read.GetGPUVirtualAddress());
                             list.SetComputeRootUnorderedAccessView(5, write.GetGPUVirtualAddress());
+                            let names = [
+                                "ScreenProbeRadiance",
+                                "SpatialFilter0",
+                                "SpatialFilter1",
+                                "ScreenProbeIrradiance",
+                            ];
+                            dump.begin(
+                                [
+                                    "Scene/Lumen/ScreenProbeGather/Filter0",
+                                    "Scene/Lumen/ScreenProbeGather/Filter1",
+                                    "Scene/Lumen/ScreenProbeGather/Integrate",
+                                ][pass],
+                                &[names[pass]],
+                            );
                             list.Dispatch(groups_x, groups_y, 1);
+                            dump.end();
+                            dump.buffer(
+                                names[pass + 1],
+                                write,
+                                if pass == 2 {
+                                    "ProbeIrradiance"
+                                } else {
+                                    "ProbeFilter"
+                                },
+                                [grid.uniform as u32, grid.resolution.direction_width()],
+                            )
+                            .map_err(|e| format!("Dump probe filter: {e}"))?;
                             Self::transition(
                                 &list,
                                 write,
@@ -599,7 +682,7 @@ impl FD3D12DynamicRHI {
                         textures.sample_deferred(&list);
                         if self.reflections.active() && !screen_probes {
                             self.depth_hierarchy
-                                .record(&list, &dimensions)
+                                .record(&list, &dimensions, &mut dump)
                                 .map_err(|e| format!("Reflection depth: {e}"))?;
                             list.SetPipelineState(&self.deferred_pipeline);
                             list.SetComputeRootShaderResourceView(6, input);
@@ -608,23 +691,88 @@ impl FD3D12DynamicRHI {
                             .eye
                             .begin(&list, source)
                             .map_err(|e| format!("Prepare exposure: {e}"))?;
+                        if dump.active() && screen_probes {
+                            list.SetComputeRootUnorderedAccessView(5, source);
+                            for (mode, name, event) in [
+                                (
+                                    1,
+                                    "ScreenSpaceBentNormal",
+                                    "Scene/Lumen/ScreenSpaceBentNormal",
+                                ),
+                                (
+                                    2,
+                                    "DiffuseIndirect",
+                                    "Scene/Lumen/ScreenProbeGather/DiffuseIndirect",
+                                ),
+                                (
+                                    3,
+                                    "RoughSpecularIndirect",
+                                    "Scene/Lumen/ScreenProbeGather/RoughSpecularIndirect",
+                                ),
+                            ] {
+                                list.SetComputeRoot32BitConstant(14, mode, 11);
+                                dump.begin(
+                                    event,
+                                    if mode == 1 {
+                                        &["SceneDepth", "GBufferA"]
+                                    } else {
+                                        &[
+                                            "SceneDepth",
+                                            "GBufferA",
+                                            "GBufferB",
+                                            "ScreenProbeIrradiance",
+                                        ]
+                                    },
+                                );
+                                list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                                dump.end();
+                                dump.buffer(name, buffer, "PF_FloatRGBA", [x, y])
+                                    .map_err(|e| format!("Dump {name}: {e}"))?;
+                            }
+                            list.SetComputeRoot32BitConstant(14, 0, 11);
+                        }
                         self.reflections
                             .begin(&list, linear)
                             .map_err(|e| format!("Begin linear lighting: {e}"))?;
+                        dump.begin(
+                            "Scene/DeferredLighting",
+                            &[
+                                "GBufferA",
+                                "GBufferB",
+                                "GBufferC",
+                                "GBufferD",
+                                "SceneDepth",
+                                "ShadowDepthAtlas",
+                                "ScreenProbeIrradiance",
+                                "Emissive",
+                            ],
+                        );
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                        dump.end();
+                        if !self.reflections.active() {
+                            dump.buffer(
+                                "DeferredLighting",
+                                self.eye.linear_target().unwrap_or(buffer),
+                                "PF_FloatRGBA",
+                                [x, y],
+                            )
+                            .map_err(|e| format!("Dump lighting: {e}"))?;
+                        }
                         stamp();
                         if self.reflections.active() {
                             self.depth_hierarchy
                                 .bind(&list)
                                 .map_err(|e| format!("Reflection trace inputs: {e}"))?;
                             self.reflections
-                                .resolve(&list, linear, inline.map(|p| &p.reflections))
+                                .resolve(&list, linear, inline.map(|p| &p.reflections), &mut dump)
                                 .map_err(|e| format!("Resolve linear radiance: {e}"))?;
                         }
                         stamp();
                         self.eye
-                            .finish(&list, source)
+                            .finish(&list, source, &mut dump)
                             .map_err(|e| format!("Resolve exposure: {e}"))?;
+                        dump.buffer("Tonemap", buffer, "PF_FloatRGBA", [x, y])
+                            .map_err(|e| format!("Dump tonemapped viewport: {e}"))?;
                         textures.transition_deferred(&list, false);
                     } else {
                         list.SetComputeRootUnorderedAccessView(5, source);
@@ -673,6 +821,7 @@ impl FD3D12DynamicRHI {
             }
         }
         stamp();
+        dump.begin("SlateUI/ElementBatch", &["Tonemap", "SlateElements"]);
         let values = [0, clear.unwrap_or_default().to_bits()];
         #[allow(unsafe_code)]
         // SAFETY: Both constant arrays are live and the scene PSO uses the two fenced device buffers.
@@ -752,6 +901,15 @@ impl FD3D12DynamicRHI {
             mesh.draw(&list, &self.rtv, &target)
         }
         stamp();
+        dump.end();
+        dump.texture(
+            "SlateOutputTexture",
+            &target,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        )
+        .map_err(|e| format!("Dump backbuffer: {e}"))?;
+        dump.resolve()
+            .map_err(|e| format!("Resolve dump queries: {e}"))?;
         let mut state = D3D12_RESOURCE_STATE_RENDER_TARGET;
         if let Some(buffer) = &readback {
             Self::transition(&list, &target, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -793,6 +951,7 @@ impl FD3D12DynamicRHI {
         };
         self.wait()
             .map_err(|e| format!("Frame synchronization failed: {e}"))?;
+        dump.finish().map_err(|e| format!("Save GPU frame: {e}"))?;
         drop(allocator);
         if let Some(q) = &queries {
             let mut times = q

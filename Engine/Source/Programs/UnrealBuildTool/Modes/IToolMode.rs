@@ -4,6 +4,8 @@ use std::path::PathBuf;
 pub mod audit;
 #[path = "BuildMode.rs"]
 mod build;
+#[path = "DumpDiff.rs"]
+mod dump_diff;
 #[path = "TestMode.rs"]
 pub mod test_mode;
 #[path = "VisualDiff.rs"]
@@ -18,6 +20,7 @@ const USAGE: &str = "Release is the default for builds, launches, tests and veri
 cargo ubt test [--unit|--integration|--visual [PROJECT]]\ncargo ubt test --performance [PROJECT [REFERENCE_GPU_MS]]
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
+cargo ubt dump-diff LEFT_DIR RIGHT_DIR [RESOURCE]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
 cargo ubt inspect PROJECT.uproject --play-input KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PROJECT.uproject --keys CONTEXT KEY VALUE [KEY VALUE ...]
@@ -47,6 +50,7 @@ pub enum Mode {
         args: Vec<String>,
     },
     Visual(Vec<String>),
+    DumpDiff(Vec<String>),
     Inspect(Vec<String>),
     Verify,
     Format,
@@ -127,6 +131,7 @@ impl Mode {
             ] => Ok(Self::Inspect(args[1..].to_vec())),
             ["verify"] => Ok(Self::Verify),
             ["fmt"] => Ok(Self::Format),
+            ["dump-diff", _, _] | ["dump-diff", _, _, _] => Ok(Self::DumpDiff(args[1..].to_vec())),
             ["visual-diff", _, _] | ["visual-diff", _, _, _] => {
                 Ok(Self::Visual(args[1..].to_vec()))
             }
@@ -199,6 +204,7 @@ impl Mode {
                 release,
                 args,
             } => build::launch(target, release, &args),
+            Self::DumpDiff(paths) => dump_diff::compare(&paths),
             Self::Visual(paths) => visual::compare(&paths),
         }
     }

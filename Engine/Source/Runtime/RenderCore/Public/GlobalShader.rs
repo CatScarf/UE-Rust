@@ -195,6 +195,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Filter pre-exposed probe bins using the view's noise sequence.
+    pub fn deferred_filter() -> Self {
+        Self {
+            entry: "SpatialFilterCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Load screen probe origins from the same hardware depth winners as deferred shading.
     pub fn deferred_probes() -> Self {
         Self {

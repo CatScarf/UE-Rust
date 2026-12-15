@@ -9,6 +9,15 @@ const HEADER: u32 = 2 + CELLS + 5 * PROBES + 16 + 2;
 const RAW: u32 = HEADER + PROBES * SIDE * SIDE;
 const WORDS: u32 = RAW + PROBES * SIDE * SIDE;
 
+pub(super) struct FTraceSchedule {
+    pub budget: u32,
+    pub ordered: bool,
+}
+
+const TRACE_BLOCKS: u32 = CELLS / 128;
+const _: () =
+    assert!(CELLS.is_multiple_of(128 * 64) && TRACE_BLOCKS <= PROBES && PROBES * 4 < 65536);
+
 pub(super) struct FRadianceCache {
     pipeline: ID3D12PipelineState,
     storage: Option<ID3D12Resource>,
@@ -53,7 +62,7 @@ impl FRadianceCache {
         inline: Option<&ID3D12PipelineState>,
         mut dimensions: [u32; 8],
         grid: FScreenProbeAtlas,
-        budget: u32,
+        schedule: FTraceSchedule,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let storage = self
@@ -103,8 +112,22 @@ impl FRadianceCache {
                     [1, 1],
                 ),
                 (
-                    "Scene/Lumen/RadianceCache/AllocateProbeTraces",
+                    "Scene/Lumen/RadianceCache/RankTraceBlock",
                     &["MaxUpdateBucket"][..],
+                    [TRACE_BLOCKS, 1],
+                ),
+                (
+                    "Scene/Lumen/RadianceCache/ScanTraceBlocks",
+                    &["TraceBlockCosts"][..],
+                    [1, 1],
+                ),
+                (
+                    "Scene/Lumen/RadianceCache/AllocateProbeTraces",
+                    if schedule.ordered {
+                        &["MaxUpdateBucket", "TraceBlockPrefixes"][..]
+                    } else {
+                        &["MaxUpdateBucket"][..]
+                    },
                     [PROBES.div_ceil(64), 1],
                 ),
                 (
@@ -118,10 +141,16 @@ impl FRadianceCache {
                     [SIDE * SIDE / 64, PROBES],
                 ),
             ];
-            for (phase, (event, inputs, groups)) in stages.into_iter().enumerate() {
+            for (phase, (event, inputs, groups)) in
+                [0, 1, 2, 3, 4, 5, 9, 10, 6, 7, 8].into_iter().zip(stages)
+            {
+                if !schedule.ordered && matches!(phase, 9 | 10) {
+                    continue;
+                }
                 dimensions[7] = grid.filter_flags(false)
-                    | ((phase as u32) << 16)
-                    | (budget.min(PROBES - 1) << 20);
+                    | (u32::from(schedule.ordered) << 15)
+                    | (phase << 16)
+                    | (schedule.budget.min(PROBES - 1) << 20);
                 list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                 dump.begin(event, inputs);
                 list.Dispatch(groups[0], groups[1], 1);
@@ -140,6 +169,8 @@ impl FRadianceCache {
                     3 => ("RadianceCacheAllocation", HEADER),
                     4 => ("PriorityHistogram", HEADER),
                     5 => ("MaxUpdateBucket", HEADER),
+                    9 => ("TraceBlockCosts", HEADER),
+                    10 => ("TraceBlockPrefixes", HEADER),
                     6 => ("ProbeTraceCost", HEADER),
                     7 => ("RadianceCacheSource", RAW),
                     _ => ("RadianceCache", WORDS),

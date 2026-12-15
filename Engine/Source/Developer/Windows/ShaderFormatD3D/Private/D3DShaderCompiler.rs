@@ -116,6 +116,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::gather_history_fix(),
         FGlobalShader::radiance_cache(),
         FGlobalShader::radiance_cache().inline_rays(),
+        FGlobalShader::deferred_filter(),
         FGlobalShader::deferred_probes(),
         FGlobalShader::deferred_probes().inline_rays(),
         FGlobalShader::reflection_world().inline_rays(),

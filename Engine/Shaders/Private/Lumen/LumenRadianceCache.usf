@@ -128,6 +128,8 @@ void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     else if(mode==3)AllocateUsedProbes(group.x*64+lane);
     else if(mode==4)BuildPriorityHistogram(group.x*64+lane);
     else if(mode==5){if(lane==0)SelectMaxPriorityBucket();}
+    else if(mode==9)RankTraceBlock(group.x,lane);
+    else if(mode==10)ScanTraceBlocks(lane);
     else if(mode==6)AllocateProbeTraces(group.x*64+lane);
     else if(mode==7)TraceRadianceCache(group.y,group.x*64+lane);
     else FilterRadianceCache(group.y,group.x*64+lane);

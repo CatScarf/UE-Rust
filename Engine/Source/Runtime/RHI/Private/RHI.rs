@@ -342,6 +342,7 @@ pub struct FRHIProbeFilter {
     pub stochastic: bool,
     pub history_fix: bool,
     pub history_frames: u32,
+    pub ordered_cache: bool,
 }
 
 impl FRHIProbeFilter {

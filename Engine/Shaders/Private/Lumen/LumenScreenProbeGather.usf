@@ -477,13 +477,6 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 origin=ShadowOrigin(position,normal,ray);
             }
 #ifdef DEFERRED_SCREEN_PROBES
-            float footprint=(descriptor>>12)==0?0.25:1;
-            float maximum=max(color.r,max(color.g,color.b))*LightingPreExposure()*footprint;
-            if(maximum>10)
-            {
-                color*=10/maximum;
-                uncachedRadiance*=10/maximum;
-            }
             if(firstPrimitive!=0)
             {
                 bool valid=MatchSurfaceLighting(cached,firstPrimitive,distanceToHit,previous.w);

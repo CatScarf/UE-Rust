@@ -627,6 +627,16 @@ impl FCapture {
                 return write(&r.name, &values);
             }
             "MaxUpdateBucket" => return write(&r.name, &data[SELECTION..SELECTION + 8]),
+            "TraceBlockCosts" | "TraceBlockPrefixes" => {
+                let offset = WORK + SLOTS * 8 + if r.name == "TraceBlockPrefixes" { 4 } else { 0 };
+                let mut bytes = Vec::with_capacity(CELLS / 128 * 8);
+                for i in 0..CELLS / 128 {
+                    let packed = word(&data[offset + i * 8..]);
+                    bytes.extend_from_slice(&(packed & 65535).to_le_bytes());
+                    bytes.extend_from_slice(&(packed >> 16).to_le_bytes());
+                }
+                return write(&r.name, &bytes);
+            }
             "ProbeTraceCost" => {
                 if count == 0 {
                     return Ok(());

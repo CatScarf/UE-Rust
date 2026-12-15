@@ -995,6 +995,7 @@ impl FSceneRenderer {
                 ),
                 probe_filter: rhi::FRHIProbeFilter {
                     stochastic: self.quality.stochastic_interpolation,
+                    ordered_cache: self.game_time.is_some(),
                     history_fix: self.quality.history_fix,
                     history_frames: (10.
                         / view

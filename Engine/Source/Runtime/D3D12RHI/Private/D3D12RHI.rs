@@ -124,6 +124,7 @@ pub struct FD3D12DynamicRHI {
     fog: volumetric_fog::FVolumetricFogPass,
     probe_pipeline: ID3D12PipelineState,
     filter_pipeline: ID3D12PipelineState,
+    deferred_filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 3], usize)>,
     probe_history: Option<rhi::FRHIProbeHistory>,
     view_frame_index: u32,
@@ -255,6 +256,9 @@ impl FD3D12DynamicRHI {
                 .map_err(|e| format!("Create gather temporal state: {e}"))?;
         let depth_hierarchy = hzb::FHierarchicalZBuffer::new(&device, &deferred_root, &shaders.hzb)
             .map_err(|e| format!("Depth hierarchy: {e}"))?;
+        let deferred_filter_pipeline =
+            uav::compute_pso(&device, &deferred_root, &shaders.deferred_filter)
+                .map_err(|e| format!("Deferred probe filter PSO failed: {e}"))?;
         let deferred_probe_pipeline =
             uav::compute_pso(&device, &deferred_root, &shaders.deferred_probes)
                 .map_err(|e| format!("Deferred probe pipeline: {e}"))?;
@@ -344,6 +348,7 @@ impl FD3D12DynamicRHI {
             fog,
             probe_pipeline,
             filter_pipeline,
+            deferred_filter_pipeline,
             probes: None,
             probe_history: None,
             view_frame_index: 0,

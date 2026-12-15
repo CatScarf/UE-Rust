@@ -8,6 +8,7 @@ pub struct FShaderMap {
     pub probes: Vec<u8>,
     pub compute: Vec<u8>,
     pub deferred: Vec<u8>,
+    pub deferred_filter: Vec<u8>,
     pub deferred_probes: Vec<u8>,
     pub radiance_cache: Vec<u8>,
     pub gather_temporal: Vec<u8>,
@@ -111,6 +112,8 @@ impl FShaderMap {
                 .map_err(|e| format!("Inline probe shader: {e}"))?,
             inline_reflections: load(FGlobalShader::reflection_world().inline_rays())
                 .map_err(|e| format!("Inline reflection shader: {e}"))?,
+            deferred_filter: load(FGlobalShader::deferred_filter())
+                .map_err(|e| format!("Deferred probe filter shader failed: {e}"))?,
             deferred_probes: load(FGlobalShader::deferred_probes())
                 .map_err(|e| format!("Deferred probe shader: {e}"))?,
             deferred: load(FGlobalShader::deferred())

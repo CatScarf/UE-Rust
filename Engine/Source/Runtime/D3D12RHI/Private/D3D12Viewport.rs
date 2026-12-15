@@ -668,7 +668,11 @@ impl FD3D12DynamicRHI {
                                     inline.map(|p| &p.radiance_cache),
                                     dimensions,
                                     grid,
-                                    frame.map_or(0, |f| f.radiance_probe_budget),
+                                    radiance_cache::FTraceSchedule {
+                                        budget: frame.map_or(0, |f| f.radiance_probe_budget),
+                                        ordered: frame
+                                            .is_some_and(|f| f.probe_filter.ordered_cache),
+                                    },
                                     &mut dump,
                                 )
                                 .map_err(|e| format!("Update radiance cache: {e}"))?;
@@ -718,12 +722,12 @@ impl FD3D12DynamicRHI {
                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                         );
                         stamp();
-                        list.SetComputeRootSignature(&self.root);
-                        list.SetComputeRootShaderResourceView(
-                            0,
-                            scene.device.GetGPUVirtualAddress(),
-                        );
-                        list.SetPipelineState(&self.filter_pipeline);
+                        // Keep the trace signature and its exposure and blue-noise bindings alive.
+                        list.SetPipelineState(if deferred.is_some() {
+                            &self.deferred_filter_pipeline
+                        } else {
+                            &self.filter_pipeline
+                        });
                         for pass in 0..4 {
                             // Slot zero preserves the original jittered paths for temporal reuse.
                             let read = &pair[[0, 2, 1, 2][pass]];
@@ -741,7 +745,9 @@ impl FD3D12DynamicRHI {
                             );
                             dimensions[7] = grid.filter_flags(pass == 3)
                                 | (u32::from(pass == 0) << 9)
-                                | (u32::from(deferred.is_some()) << 10);
+                                | (u32::from(deferred.is_some()) << 10)
+                                | ((self.view_frame_index & 7) << 12)
+                                | ((pass as u32) << 16);
                             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                             list.SetComputeRootShaderResourceView(6, read.GetGPUVirtualAddress());
                             list.SetComputeRootUnorderedAccessView(5, write.GetGPUVirtualAddress());
@@ -752,6 +758,8 @@ impl FD3D12DynamicRHI {
                                 "SpatialFilter1",
                                 "ScreenProbeIrradiance",
                             ];
+                            let inputs =
+                                [names[pass], "PreviousEyeAdaptationBuffer", "BlueNoiseVec2"];
                             dump.begin(
                                 [
                                     "Scene/Lumen/ScreenProbeGather/CompositeTraces",
@@ -759,7 +767,7 @@ impl FD3D12DynamicRHI {
                                     "Scene/Lumen/ScreenProbeGather/Filter1",
                                     "Scene/Lumen/ScreenProbeGather/Integrate",
                                 ][pass],
-                                &[names[pass]],
+                                &inputs[..if deferred.is_some() { 3 } else { 1 }],
                             );
                             list.Dispatch(groups_x, groups_y, 1);
                             dump.end();
@@ -779,8 +787,13 @@ impl FD3D12DynamicRHI {
                         }
                         dimensions[7] =
                             grid.filter_flags(false) | frame.map_or(0, |f| f.probe_filter.flags());
-                        list.SetComputeRootShaderResourceView(6, pair[1].GetGPUVirtualAddress());
-                        list.SetPipelineState(&self.primary_pipeline);
+                        if deferred.is_none() {
+                            list.SetComputeRootShaderResourceView(
+                                6,
+                                pair[1].GetGPUVirtualAddress(),
+                            );
+                            list.SetPipelineState(&self.primary_pipeline);
+                        }
                     } else {
                         stamp();
                         list.SetComputeRootShaderResourceView(
@@ -793,7 +806,6 @@ impl FD3D12DynamicRHI {
                     if let Some(textures) = deferred {
                         list.SetPipelineState(&self.deferred_pipeline);
                         list.SetComputeRootSignature(&self.deferred_root);
-                        // The spatial filter used a different root signature and invalidated the projection constants.
                         list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
                         let scene_address = scene.device.GetGPUVirtualAddress();
                         list.SetComputeRootShaderResourceView(0, scene_address);

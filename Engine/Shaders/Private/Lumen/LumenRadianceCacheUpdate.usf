@@ -145,6 +145,72 @@ void SelectMaxPriorityBucket()
     SceneOutput[CacheSelection+1]=uint2(SceneOutput[CacheHistogram].y,0);
 }
 
+// The capture path resolves atomic ties in clipmap order, independent of wave scheduling.
+// Both counters fit in 16 bits even at full atlas occupancy.
+groupshared uint CacheSums[64];
+
+// Scan one block of packed new-probe upgrades and last-tier costs.
+uint CacheInclusiveSum(uint lane,uint value)
+{
+    CacheSums[lane]=value;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]for(uint stride=1;stride<64;stride*=2)
+    {
+        uint add=0;
+        if(lane>=stride)add=CacheSums[lane-stride];
+        GroupMemoryBarrierWithGroupSync();
+        value+=add;
+        CacheSums[lane]=value;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    return value;
+}
+
+// Return a cost only for the two classes of traces that consume a contested budget.
+uint CacheCharge(uint cell,uint cutoff,out uint slot)
+{
+    uint encoded=SceneOutput[2+cell].x;
+    slot=encoded-1;
+    if(slot>=CacheSlots)return 0;
+    uint work=SceneOutput[CacheWork+slot].x;
+    uint bucket=work&255;
+    uint cost=(work>>8)&255;
+    if(bucket==0)return cost-1;
+    return bucket==cutoff?cost<<16:0;
+}
+
+// Store a local prefix in spare work bits and reuse the expired free list for block totals.
+void RankTraceBlock(uint group,uint lane)
+{
+    uint cell=group*128+lane*2;
+    uint cutoff=SceneOutput[CacheSelection].x;
+    uint a,b;
+    uint first=CacheCharge(cell,cutoff,a);
+    uint second=CacheCharge(cell+1,cutoff,b);
+    uint end=CacheInclusiveSum(lane,first+second);
+    uint start=end-first-second;
+    if(first!=0)SceneOutput[CacheWork+a].x|=((first<65536?start&65535:start>>16)<<16);
+    start+=first;
+    if(second!=0)SceneOutput[CacheWork+b].x|=((second<65536?start&65535:start>>16)<<16);
+    if(lane==63)SceneOutput[CacheFree+group].x=end;
+}
+
+// Convert the block totals into exclusive prefixes with one bounded workgroup.
+void ScanTraceBlocks(uint lane)
+{
+    const uint span=CacheCells/(128*64);
+    uint base=CacheFree+lane*span;
+    uint sum=0;
+    [loop]for(uint i=0;i<span;i++)sum+=SceneOutput[base+i].x;
+    uint offset=CacheInclusiveSum(lane,sum)-sum;
+    [loop]for(uint j=0;j<span;j++)
+    {
+        uint total=SceneOutput[base+j].x;
+        SceneOutput[base+j].y=offset;
+        offset+=total;
+    }
+}
+
 // Select a single trace resolution per probe before dispatching its directional groups.
 void AllocateProbeTraces(uint slot)
 {
@@ -154,17 +220,22 @@ void AllocateProbeTraces(uint slot)
     uint2 selection=SceneOutput[CacheSelection];
     uint work=SceneOutput[CacheWork+slot].x;
     uint bucket=work&255;
-    uint cost=work>>8;
+    uint cost=(work>>8)&255;
+    bool ordered=(IntegrateProbes&32768u)!=0;
+    uint prefix=0;
+    if(ordered)prefix=SceneOutput[CacheFree+cell/128].y;
     if(bucket>selection.x)return;
     uint previous;
     if(bucket==0)
     {
-        InterlockedAdd(SceneOutput[CacheSelection+1].x,cost-1,previous);
+        if(ordered)previous=SceneOutput[CacheSelection+1].x+(prefix&65535)+(work>>16);
+        else InterlockedAdd(SceneOutput[CacheSelection+1].x,cost-1,previous);
         if(previous+cost-1>(IntegrateProbes>>20)*4)cost=1;
     }
     else if(bucket==selection.x)
     {
-        InterlockedAdd(SceneOutput[CacheSelection+1].y,cost,previous);
+        if(ordered)previous=(prefix>>16)+(work>>16);
+        else InterlockedAdd(SceneOutput[CacheSelection+1].y,cost,previous);
         if(previous+cost>selection.y)return;
     }
     uint flags=cost;

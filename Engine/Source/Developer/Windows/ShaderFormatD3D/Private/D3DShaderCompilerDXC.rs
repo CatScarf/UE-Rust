@@ -428,6 +428,22 @@ pub(super) fn compile(
             shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
                 .map_err(|e| format!("Prepare card rectangles: {e}"))?
         }
+        "cs_6_0" | "cs_6_6" | "ps_6_0"
+            if FGlobalShader::lumen_card_history()
+                .iter()
+                .any(|stage| stage.entry == shader.entry && stage.source == shader.source) =>
+        {
+            let pass = std::str::from_utf8(&source)
+                .map_err(|e| format!("Decode Lumen scene lighting: {e}"))?;
+            linked =
+                shader_compiler_common::minifier::lumen_card_history(pass, shader.entry, |name| {
+                    let path = source_file(&mount, name)
+                        .map_err(|e| format!("Resolve lighting dependency {name}: {e}"))?;
+                    fs::read_to_string(&path).map_err(|e| format!("Read {}: {e}", path.display()))
+                })
+                .map_err(|e| format!("Link {}: {e}", shader.entry))?;
+            linked.as_slice()
+        }
         "ps_6_0" if shader.entry == "LumenCardCopyPS" => {
             args.push("-DPIXELSHADER=1");
             linked = card_copy_source(&mount, &source)

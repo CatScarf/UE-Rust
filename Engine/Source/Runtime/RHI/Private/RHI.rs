@@ -256,7 +256,12 @@ pub struct FRHICardPage {
 impl FRHICardPage {
     /// Encode the two uint4 rows for a rasterized page's previous lighting lookup.
     pub fn resample_data(&self) -> [[u32; 4]; 2] {
-        let source = if self.resample_last_lighting {
+        self.history_rows(false)
+    }
+
+    /// Invalidate all history when the physical cache was recreated.
+    pub fn history_rows(&self, clear: bool) -> [[u32; 4]; 2] {
+        let source = if self.resample_last_lighting && !clear {
             self.card_index as u32
         } else {
             u32::MAX
@@ -368,6 +373,9 @@ impl FRHIRadiosityLayout {
 
 #[derive(Default, Debug, PartialEq)]
 pub struct FRHICardCapture {
+    /// Frozen before virtual allocation changes so old addresses still identify the source lighting.
+    pub previous_cards: std::sync::Arc<[u8]>,
+    pub previous_page_table: std::sync::Arc<[u8]>,
     pub radiosity: FRHIRadiosityParameters,
     pub reset: bool,
     /// Scene buffer slices in float4 rows and element counts for the two raw tables.
@@ -381,6 +389,85 @@ pub struct FRHICardCapture {
     pub size: [u32; 2],
     pub atlas_size: [u32; 2],
     pub pages: Vec<FRHICardPage>,
+}
+
+impl FRHICardCapture {
+    /// Pack each rectangular page followed by its tiles in native row-major order.
+    pub fn resample_work_lists(&self, clear: bool) -> Result<(Vec<u8>, Vec<u8>), String> {
+        if self.pages.len() > 1 << 24 {
+            return Err(format!(
+                "Card capture exceeds packed rectangle capacity: {}",
+                self.pages.len()
+            ));
+        }
+        let mut pages = Vec::with_capacity(self.pages.len() * 32);
+        let mut tiles = Vec::new();
+        for (index, page) in self.pages.iter().enumerate() {
+            let [lo, hi] = page.rect;
+            for axis in 0..2 {
+                let width = hi[axis]
+                    .checked_sub(lo[axis])
+                    .ok_or_else(|| format!("Inverted capture page {index}"))?;
+                if width == 0
+                    || width > 128
+                    || !width.is_multiple_of(8)
+                    || !lo[axis].is_multiple_of(8)
+                {
+                    return Err(format!(
+                        "Invalid tile span for capture {index}: {:?}",
+                        page.rect
+                    ));
+                }
+            }
+            let rows = page.history_rows(clear);
+            if !clear && page.resample_last_lighting {
+                self.validate_lookup(page.card_index)
+                    .map_err(|e| format!("Validate history of rectangle {index}: {e}"))?;
+            }
+            for word in rows.into_iter().flatten() {
+                pages.extend_from_slice(&word.to_le_bytes());
+            }
+            for tile in page.resample_tiles(index as u32) {
+                tiles.extend_from_slice(&tile.to_le_bytes());
+            }
+        }
+        if tiles.is_empty() || tiles.len() / 4 > 65535 {
+            return Err(format!(
+                "Invalid history dispatch size {} tiles",
+                tiles.len() / 4
+            ));
+        }
+        Ok((pages, tiles))
+    }
+
+    /// Check the high resolution mip referenced by the previous card before issuing a raw load.
+    fn validate_lookup(&self, index: usize) -> Result<(), String> {
+        let row = index
+            .checked_mul(7 * 16)
+            .and_then(|v| v.checked_add(4 * 16))
+            .ok_or_else(|| format!("Overflow in previous card offset {index}"))?;
+        let word = |offset: usize| -> Result<u32, String> {
+            let bytes = self
+                .previous_cards
+                .get(offset..offset + 4)
+                .ok_or_else(|| format!("Missing previous mip descriptor for card {index}"))?;
+            Ok(u32::from_le_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|e| format!("Read card word: {e}"))?,
+            ))
+        };
+        let size = word(row + 8).map_err(|e| format!("Read previous mip size: {e}"))?;
+        let first = word(row + 12).map_err(|e| format!("Read previous mip address: {e}"))?;
+        let pages = u64::from(size & 65535) * u64::from(size >> 16);
+        if pages == 0 || (u64::from(first) + pages) * 8 > self.previous_page_table.len() as u64 {
+            return Err(format!(
+                "Card {index} addresses old mip {first}+{pages} outside {} entries",
+                self.previous_page_table.len() / 8
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub struct FRHIBasePass {

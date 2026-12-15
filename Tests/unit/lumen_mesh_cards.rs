@@ -153,6 +153,7 @@ pub fn run() -> Result<(), String> {
     {
         return Err("Failed to recycle the plane address range".into());
     }
+    check_history_projection().map_err(|e| format!("Check surface history: {e}"))?;
     check_sparse_pages().map_err(|e| format!("Check sparse card page table: {e}"))?;
     let mut atlas =
         FLumenSurfaceCacheAllocator::new([2, 1]).map_err(|e| format!("Test atlas: {e}"))?;
@@ -269,5 +270,54 @@ fn check_sparse_pages() -> Result<(), String> {
     assert_eq!(spans.stats().largest_hole, 8);
     spans.consolidate();
     assert_eq!((spans.max_size(), spans.allocated_count()), (8, 0));
+    Ok(())
+}
+
+/// Exercise an old multi-page mip, a fresh page and atlas invalidation in the same batch.
+fn check_history_projection() -> Result<(), String> {
+    let mut previous = [0u8; 7 * 16];
+    previous[72..76].copy_from_slice(&0x0001_0002u32.to_le_bytes());
+    previous[76..80].copy_from_slice(&1u32.to_le_bytes());
+    let page = rhi::FRHICardPage {
+        resample_last_lighting: true,
+        retain_in_place: false,
+        card_uv_rect: [0.5, 0., 1., 1.],
+        card_index: 0,
+        page_index: 1,
+        rect: [[8, 16], [24, 32]],
+        destination: [[64, 64], [80, 80]],
+        transform: [[0.; 4]; 4],
+        view: [[0.; 4]; 12],
+        sections: Vec::new(),
+    };
+    let fresh = rhi::FRHICardPage {
+        resample_last_lighting: false,
+        rect: [[32, 16], [40, 24]],
+        destination: [[80, 64], [88, 72]],
+        page_index: 2,
+        ..page.clone()
+    };
+    let mut capture = rhi::FRHICardCapture {
+        previous_cards: previous.into(),
+        previous_page_table: [0u8; 32].into(),
+        pages: vec![page, fresh],
+        ..Default::default()
+    };
+    let (pages, tiles) = capture
+        .resample_work_lists(false)
+        .map_err(|e| format!("Pack resized pages: {e}"))?;
+    assert_eq!(&pages[..4], &0u32.to_le_bytes());
+    assert_eq!(&pages[16..20], &0.5f32.to_le_bytes());
+    assert_eq!(&pages[32..36], &u32::MAX.to_le_bytes());
+    assert_eq!(
+        tiles,
+        [0u32, 1, 16, 17, 256].map(u32::to_le_bytes).as_flattened()
+    );
+    capture.previous_page_table = [0u8; 16].into();
+    assert!(capture.resample_work_lists(false).is_err());
+    let (reset, _) = capture
+        .resample_work_lists(true)
+        .map_err(|e| format!("Clear invalidated mip: {e}"))?;
+    assert_eq!(&reset[..4], &u32::MAX.to_le_bytes());
     Ok(())
 }

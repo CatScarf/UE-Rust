@@ -547,6 +547,10 @@ impl FLumenSceneData {
 
 /// Keep projection data and locked page mappings with the rendering view.
 pub(crate) struct FLumenSceneFrameTemporaries {
+    packed_cards: FShaderParameters,
+    packed_page_table: FShaderParameters,
+    previous_cards: std::sync::Arc<[u8]>,
+    previous_page_table: std::sync::Arc<[u8]>,
     ids: Vec<Option<FPrimitiveCardKey>>,
     origin: Vector,
     detail: f32,
@@ -623,12 +627,19 @@ impl FLumenSceneFrameTemporaries {
                 radiosity,
                 scene,
                 renderer,
+                packed_cards: Default::default(),
+                packed_page_table: Default::default(),
+                previous_cards: Default::default(),
+                previous_page_table: Default::default(),
                 lighting: Default::default(),
             });
         }
         let cache = state
             .as_mut()
             .ok_or_else(|| "Lumen view cache was not initialized".to_owned())?;
+        cache
+            .encode_page_addresses()
+            .map_err(|e| format!("Encode Lumen surface addresses: {e}"))?;
         let camera = crate::lumen_scene_lighting::FLumenViewOrigin::new(view);
         cache
             .lighting
@@ -705,6 +716,8 @@ impl FLumenSceneFrameTemporaries {
         let page_start = card_start + 7 * self.scene.card_count;
         let count = self.renderer.page_table_size();
         Ok(rhi::FRHICardCapture {
+            previous_cards: self.previous_cards.clone(),
+            previous_page_table: self.previous_page_table.clone(),
             radiosity: self.radiosity,
             diffuse_color_boost: diffuse_color_boost.max(1.).recip(),
             lighting: self
@@ -757,6 +770,60 @@ impl FLumenSceneFrameTemporaries {
                 None => data.append_vectors(&null_page),
             }
         }
+        data.append_rows(&self.packed_page_table);
+    }
+
+    /// Preserve exactly the bytes used by the last frame before reusing the packing allocations.
+    fn encode_page_addresses(&mut self) -> Result<(), String> {
+        if self
+            .renderer
+            .pages
+            .iter()
+            .any(|page| page.resample_last_lighting)
+        {
+            self.previous_cards = self.packed_cards.bytes().into();
+            self.previous_page_table = self.packed_page_table.bytes().into();
+        } else {
+            self.previous_cards = Default::default();
+            self.previous_page_table = Default::default();
+        }
+        let mut cards = std::mem::take(&mut self.packed_cards);
+        let mut table = std::mem::take(&mut self.packed_page_table);
+        cards.reset();
+        table.reset();
+        self.upload_cards(&mut cards)
+            .map_err(|e| format!("Pack current card transforms: {e}"))?;
+        self.upload_page_table(&mut table);
+        let card_rows = 7 * self.scene.card_count;
+        let table_rows = self.renderer.page_table_size().div_ceil(2);
+        if cards.bytes().len() != card_rows * 16 || table.bytes().len() != table_rows * 16 {
+            return Err(format!(
+                "Invalid Lumen address layout, expected {card_rows} card rows and {table_rows} table rows"
+            ));
+        }
+        self.packed_cards = cards;
+        self.packed_page_table = table;
+        Ok(())
+    }
+
+    /// Encode card transforms and their mip descriptors in scene order.
+    fn upload_cards(&self, data: &mut FShaderParameters) -> Result<(), String> {
+        let scene = &self.scene;
+        let mut mips = self.renderer.locked_mips.iter();
+        for mesh in &scene.instances {
+            for card in &mesh.cards {
+                let mip = mips
+                    .next()
+                    .ok_or("Missing locked card state during upload")?;
+                card.upload(data, u32::from(mesh.lighting_channel_mask), mip.as_ref());
+            }
+        }
+        Ok(())
+    }
+
+    /// Pack pairs of page entries into the raw two-word lookup table.
+    fn upload_page_table(&self, data: &mut FShaderParameters) {
+        let slots = self.renderer.page_owners.slots();
         for pair in slots.chunks(2) {
             let mut words = [0.; 4];
             for (out, owner) in words.as_chunks_mut::<2>().0.iter_mut().zip(pair) {
@@ -796,15 +863,7 @@ impl FLumenSceneFrameTemporaries {
             instance.upload(data, first);
             first += instance.cards.len() as u32;
         }
-        let mut mips = self.renderer.locked_mips.iter();
-        for mesh in &scene.instances {
-            for card in &mesh.cards {
-                let mip = mips
-                    .next()
-                    .ok_or("Missing locked card state during upload")?;
-                card.upload(data, u32::from(mesh.lighting_channel_mask), mip.as_ref());
-            }
-        }
+        data.append_rows(&self.packed_cards);
         self.upload_pages(data);
         self.lighting.upload(data);
         let actual = data.bytes().len() - initial;

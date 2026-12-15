@@ -104,6 +104,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         ]
         .into_iter()
         .chain(FGlobalShader::lumen_card_copy())
+        .chain(FGlobalShader::lumen_card_history())
         {
             native::compile(root, mount, &dxc, &compiler_key, &shader)
                 .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;

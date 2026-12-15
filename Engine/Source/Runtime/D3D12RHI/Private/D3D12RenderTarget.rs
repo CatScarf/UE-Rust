@@ -845,6 +845,7 @@ impl FSceneTextures {
 }
 
 pub(super) struct FCardCaptureAtlas {
+    lighting: FCardCaptureLightingAtlas,
     pub(super) size: [u32; 2],
     pub(super) images: [ID3D12Resource; 3],
     pub(super) depth: shadow_depth::FShadowDepthAtlas,
@@ -893,6 +894,8 @@ impl FCardCaptureAtlas {
             (heap, stride)
         };
         Ok(Self {
+            lighting: FCardCaptureLightingAtlas::new(device, size)
+                .map_err(|e| format!("Prepare temporary card lighting: {e}"))?,
             size,
             images,
             depth,
@@ -975,22 +978,75 @@ impl FCardCaptureAtlas {
     }
 }
 
+/// Keep visibility explicit because the rectangle VS and lighting PS both use register zero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ECardCopyStage {
+    Material,
+    Resample,
+    Publish,
+}
+
+impl ECardCopyStage {
+    /// Describe exactly the SRVs used by the active entry point.
+    fn resource_count(self) -> u32 {
+        match self {
+            Self::Material => 4,
+            Self::Resample => 9,
+            Self::Publish => 6,
+        }
+    }
+
+    /// Reserve pixel UAV registers after the three simultaneous color attachments.
+    fn outputs(self) -> D3D12_DESCRIPTOR_RANGE {
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+            BaseShaderRegister: if self == Self::Publish { 3 } else { 0 },
+            NumDescriptors: if self == Self::Publish { 2 } else { 4 },
+            ..Default::default()
+        }
+    }
+
+    /// Use a clamped bilinear sampler only for projections into the old physical pages.
+    fn sampler(self) -> D3D12_STATIC_SAMPLER_DESC {
+        let compute = self == Self::Resample;
+        D3D12_STATIC_SAMPLER_DESC {
+            Filter: if compute {
+                D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT
+            } else {
+                D3D12_FILTER_MIN_MAG_MIP_POINT
+            },
+            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            MaxAnisotropy: 1,
+            ComparisonFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+            MaxLOD: f32::MAX,
+            ShaderVisibility: if compute {
+                D3D12_SHADER_VISIBILITY_ALL
+            } else {
+                D3D12_SHADER_VISIBILITY_PIXEL
+            },
+            ..Default::default()
+        }
+    }
+}
+
 pub(super) struct FCardCopyPipeline {
     root: ID3D12RootSignature,
     layers: [ID3D12PipelineState; 4],
+    resample_root: ID3D12RootSignature,
+    resample: ID3D12PipelineState,
+    publish_root: ID3D12RootSignature,
+    publish: ID3D12PipelineState,
 }
 
 impl FCardCopyPipeline {
-    /// Bind destination and source rectangles in VS space and capture layers in PS space.
-    fn signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
-        let range = |count| D3D12_DESCRIPTOR_RANGE {
-            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-            NumDescriptors: count,
-            ..Default::default()
-        };
-        let rectangles = range(2);
-        let textures = range(4);
-        let table = |visibility, range: &D3D12_DESCRIPTOR_RANGE| D3D12_ROOT_PARAMETER {
+    /// Expose one contiguous register range from a descriptor table.
+    fn table(
+        visibility: D3D12_SHADER_VISIBILITY,
+        range: &D3D12_DESCRIPTOR_RANGE,
+    ) -> D3D12_ROOT_PARAMETER {
+        D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
             ShaderVisibility: visibility,
             Anonymous: D3D12_ROOT_PARAMETER_0 {
@@ -999,32 +1055,59 @@ impl FCardCopyPipeline {
                     pDescriptorRanges: range,
                 },
             },
-        };
-        let params = [
-            table(D3D12_SHADER_VISIBILITY_VERTEX, &rectangles),
-            table(D3D12_SHADER_VISIBILITY_PIXEL, &textures),
-            D3D12_ROOT_PARAMETER {
-                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
-                Anonymous: D3D12_ROOT_PARAMETER_0 {
-                    Constants: D3D12_ROOT_CONSTANTS {
-                        Num32BitValues: 7,
-                        ..Default::default()
-                    },
+        }
+    }
+
+    /// Bind the exact number of constant words consumed by one stage.
+    fn constants(visibility: D3D12_SHADER_VISIBILITY, count: u32) -> D3D12_ROOT_PARAMETER {
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            ShaderVisibility: visibility,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    Num32BitValues: count,
+                    ..Default::default()
                 },
             },
-        ];
-        let sampler = D3D12_STATIC_SAMPLER_DESC {
-            Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
-            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            MaxAnisotropy: 1,
-            ComparisonFunc: D3D12_COMPARISON_FUNC_ALWAYS,
-            MaxLOD: f32::MAX,
-            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        }
+    }
+
+    /// Serialize stage-specific registers while their descriptor ranges are alive.
+    fn signature(
+        device: &ID3D12Device,
+        stage: ECardCopyStage,
+    ) -> Result<ID3D12RootSignature, String> {
+        let srv = |count| D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: count,
             ..Default::default()
         };
+        let rectangles = srv(2);
+        let resources = srv(stage.resource_count());
+        let outputs = stage.outputs();
+        let vertex = D3D12_SHADER_VISIBILITY_VERTEX;
+        let pixel = D3D12_SHADER_VISIBILITY_PIXEL;
+        let all = D3D12_SHADER_VISIBILITY_ALL;
+        let params = match stage {
+            ECardCopyStage::Resample => vec![
+                Self::table(all, &resources),
+                Self::table(all, &outputs),
+                Self::constants(all, 5),
+            ],
+            ECardCopyStage::Material | ECardCopyStage::Publish => {
+                let mut params = vec![
+                    Self::table(vertex, &rectangles),
+                    Self::table(pixel, &resources),
+                    Self::constants(vertex, 7),
+                ];
+                if stage == ECardCopyStage::Publish {
+                    params.push(Self::constants(pixel, 4));
+                    params.push(Self::table(pixel, &outputs));
+                }
+                params
+            }
+        };
+        let sampler = stage.sampler();
         let signature = D3D12_ROOT_SIGNATURE_DESC {
             NumParameters: params.len() as u32,
             pParameters: params.as_ptr(),
@@ -1058,16 +1141,33 @@ impl FCardCopyPipeline {
         }
         .map_err(|e| format!("Create surface copy signature: {e}"))
     }
+    /// Build the three-target pass that restores lighting and reconstructs final radiance.
+    fn lighting_pipeline(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        vertex: &[u8],
+        pixel: &[u8],
+    ) -> Result<ID3D12PipelineState, String> {
+        FD3D12DynamicRHI::graphics_pipeline(device, root, vertex, pixel, |desc| {
+            desc.NumRenderTargets = 3;
+            desc.RTVFormats[..3].fill(DXGI_FORMAT_R11G11B10_FLOAT);
+        })
+        .map_err(|e| format!("Create lighting history publication PSO: {e}"))
+    }
 
-    /// Build one native LumenCardCopyPS pipeline for each uncompressed atlas layer.
-    pub(super) fn new(device: &ID3D12Device, shaders: &[Vec<u8>; 5]) -> Result<Self, String> {
-        let root = Self::signature(device).map_err(|e| format!("Bind surface copy: {e}"))?;
+    /// Compile capture operations in the same order as the global shader map.
+    pub(super) fn new(
+        device: &ID3D12Device,
+        shaders: &render_core::shader::FCardCaptureShaders,
+    ) -> Result<Self, String> {
+        let root = Self::signature(device, ECardCopyStage::Material)
+            .map_err(|e| format!("Bind material copy: {e}"))?;
         let create = |layer: usize| {
             FD3D12DynamicRHI::graphics_pipeline(
                 device,
                 &root,
-                &shaders[0],
-                &shaders[layer + 1],
+                &shaders.rectangles,
+                &shaders.materials[layer],
                 |desc| {
                     desc.RTVFormats[0] = FSurfaceCacheAtlas::FORMATS[layer];
                 },
@@ -1075,7 +1175,24 @@ impl FCardCopyPipeline {
             .map_err(|e| format!("Create surface layer {layer}: {e}"))
         };
         let layers = [create(0)?, create(1)?, create(2)?, create(3)?];
-        Ok(Self { root, layers })
+        let resample_root = Self::signature(device, ECardCopyStage::Resample)
+            .map_err(|e| format!("Bind history resampling: {e}"))?;
+        let publish_root = Self::signature(device, ECardCopyStage::Publish)
+            .map_err(|e| format!("Bind history publication: {e}"))?;
+        let kernel = shaders.history_kernel(FD3D12AdapterDesc::wave_lane_range(device));
+        let resample = uav::compute_pso(device, &resample_root, kernel)
+            .map_err(|e| format!("Create history resampling PSO: {e}"))?;
+        let publish =
+            Self::lighting_pipeline(device, &publish_root, &shaders.rectangles, &shaders.publish)
+                .map_err(|e| format!("Compile history publication: {e}"))?;
+        Ok(Self {
+            root,
+            layers,
+            resample_root,
+            resample,
+            publish_root,
+            publish,
+        })
     }
 }
 
@@ -1279,7 +1396,232 @@ impl FCardRadiosityDispatch {
     }
 }
 
+/// Byte ranges in the per-capture upload, including padding for empty source tables.
+#[derive(Clone, Copy)]
+struct FCardHistoryRange {
+    offset: u64,
+    bytes: u32,
+}
+
+impl FCardHistoryRange {
+    /// Validate typed element boundaries before creating an SRV.
+    fn view(
+        self,
+        format: DXGI_FORMAT,
+        element: u32,
+    ) -> Result<D3D12_SHADER_RESOURCE_VIEW_DESC, String> {
+        if self.bytes == 0
+            || !self.bytes.is_multiple_of(element)
+            || !self.offset.is_multiple_of(u64::from(element))
+        {
+            return Err(format!(
+                "Invalid history buffer interval {}+{} for stride {element}",
+                self.offset, self.bytes
+            ));
+        }
+        let buffer = D3D12_BUFFER_SRV {
+            FirstElement: self.offset / u64::from(element),
+            NumElements: self.bytes / element,
+            StructureByteStride: if format == DXGI_FORMAT_UNKNOWN {
+                element
+            } else {
+                0
+            },
+            Flags: if format == DXGI_FORMAT_R32_TYPELESS {
+                D3D12_BUFFER_SRV_FLAG_RAW
+            } else {
+                D3D12_BUFFER_SRV_FLAG_NONE
+            },
+        };
+        Ok(D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Buffer: buffer },
+        })
+    }
+}
+
+/// One immutable upload shared by the old card scene and both destination work lists.
+struct FCardHistoryUpload {
+    buffer: ID3D12Resource,
+    cards: FCardHistoryRange,
+    table: FCardHistoryRange,
+    pages: FCardHistoryRange,
+    tiles: FCardHistoryRange,
+}
+
+impl FCardHistoryUpload {
+    /// Reserve an aligned view without copying payloads into a second staging vector.
+    fn reserve(cursor: &mut usize, data: &[u8]) -> Result<FCardHistoryRange, String> {
+        let offset = cursor
+            .checked_next_multiple_of(16)
+            .ok_or("History alignment overflow")?;
+        *cursor = offset
+            .checked_add(data.len())
+            .ok_or("History upload size overflow")?;
+        let bytes = u32::try_from(data.len()).map_err(|e| format!("Measure history range: {e}"))?;
+        Ok(FCardHistoryRange {
+            offset: offset as u64,
+            bytes,
+        })
+    }
+
+    /// Supply one addressable row when the reset permutation has no previous page scene.
+    fn lookup(data: &[u8]) -> &[u8] {
+        if data.is_empty() { &[0; 16] } else { data }
+    }
+
+    /// Upload the old lookups and packed requests together to avoid per-page mappings.
+    fn new(
+        rhi: &FD3D12DynamicRHI,
+        source: &rhi::FRHICardCapture,
+        clear: bool,
+    ) -> Result<Self, String> {
+        let (page_bytes, tile_bytes) = source
+            .resample_work_lists(clear)
+            .map_err(|e| format!("Pack resample dispatch: {e}"))?;
+        let rectangles = FCardCopyBindings::rectangles(source)
+            .map_err(|e| format!("Prepare copy rectangles: {e}"))?;
+        let card_data = Self::lookup(&source.previous_cards);
+        let page_table = Self::lookup(&source.previous_page_table);
+        let mut size = rectangles.len();
+        let cards = Self::reserve(&mut size, card_data)
+            .map_err(|e| format!("Reserve previous cards: {e}"))?;
+        let table = Self::reserve(&mut size, page_table)
+            .map_err(|e| format!("Reserve previous table: {e}"))?;
+        let pages = Self::reserve(&mut size, &page_bytes)
+            .map_err(|e| format!("Reserve page requests: {e}"))?;
+        let tiles = Self::reserve(&mut size, &tile_bytes)
+            .map_err(|e| format!("Reserve tile requests: {e}"))?;
+        let buffer = rhi
+            .buffer(size, D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Allocate unified card capture upload: {e}"))?;
+        FD3D12DynamicRHI::upload_regions(
+            &buffer,
+            &[
+                (0, &rectangles),
+                (cards.offset as usize, card_data),
+                (table.offset as usize, page_table),
+                (pages.offset as usize, &page_bytes),
+                (tiles.offset as usize, &tile_bytes),
+            ],
+        )
+        .map_err(|e| format!("Upload card history requests: {e}"))?;
+        Ok(Self {
+            buffer,
+            cards,
+            table,
+            pages,
+            tiles,
+        })
+    }
+}
+
+/// Two uint4 masks for each physical or temporary eight-by-eight lighting tile.
+struct FCardTileShadowAtlas {
+    buffer: ID3D12Resource,
+    vectors: u32,
+}
+
+impl FCardTileShadowAtlas {
+    /// Allocate the tile mask buffer with the same lifetime as its associated lighting.
+    fn new(device: &ID3D12Device, size: [u32; 2]) -> Result<Self, String> {
+        if size.iter().any(|n| *n == 0 || !n.is_multiple_of(8)) {
+            return Err(format!("Invalid tile mask dimensions {size:?}"));
+        }
+        let vectors = (size[0] / 8)
+            .checked_mul(size[1] / 8)
+            .and_then(|n| n.checked_mul(2))
+            .ok_or_else(|| format!("Tile mask count overflow at {size:?}"))?;
+        let buffer = FD3D12DynamicRHI::commit_buffer(
+            device,
+            vectors as usize * 16,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        )
+        .map_err(|e| format!("Allocate tile shadow history for {size:?}: {e}"))?;
+        Ok(Self { buffer, vectors })
+    }
+
+    /// Expose both halves of the downsample mask as adjacent typed elements.
+    fn read_view(&self) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+        D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32G32B32A32_UINT,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_SRV {
+                    NumElements: self.vectors,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    /// Bind a full tile mask output at the shader's typed UAV register.
+    fn write_view(&self) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: DXGI_FORMAT_R32G32B32A32_UINT,
+            ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_UAV {
+                    NumElements: self.vectors,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+}
+
+/// Intermediate lighting cannot alias physical pages that another thread group still needs.
+struct FCardCaptureLightingAtlas {
+    direct: ID3D12Resource,
+    indirect: ID3D12Resource,
+    frames: ID3D12Resource,
+    shadow: FCardTileShadowAtlas,
+}
+
+impl FCardCaptureLightingAtlas {
+    /// Allocate lighting at texel resolution and frame counts at tile resolution.
+    fn new(device: &ID3D12Device, size: [u32; 2]) -> Result<Self, String> {
+        let image = |extent, format| {
+            FSceneTextures::create_image(
+                device,
+                extent,
+                format,
+                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                    | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
+        };
+        Ok(Self {
+            direct: image(size, DXGI_FORMAT_R11G11B10_FLOAT)
+                .map_err(|e| format!("Allocate capture direct lighting: {e}"))?,
+            indirect: image(size, DXGI_FORMAT_R11G11B10_FLOAT)
+                .map_err(|e| format!("Allocate capture radiosity: {e}"))?,
+            frames: image(size.map(|v| v / 8), DXGI_FORMAT_R8_UNORM)
+                .map_err(|e| format!("Allocate capture frame counts: {e}"))?,
+            shadow: FCardTileShadowAtlas::new(device, size)
+                .map_err(|e| format!("Allocate capture downsample factors: {e}"))?,
+        })
+    }
+
+    /// Keep texture transitions ordered before the next stage accesses any temporary layer.
+    fn transition(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        from: D3D12_RESOURCE_STATES,
+        to: D3D12_RESOURCE_STATES,
+    ) {
+        for image in [&self.direct, &self.indirect, &self.frames] {
+            FD3D12DynamicRHI::transition(list, image, from, to);
+        }
+    }
+}
+
 pub(super) struct FSurfaceCacheAtlas {
+    shadow: FCardTileShadowAtlas,
     dispatch: FCardRadiosityDispatch,
     pub(super) radiosity: rhi::FRHIRadiosityParameters,
     pub(super) size: [u32; 2],
@@ -1393,6 +1735,8 @@ impl FSurfaceCacheAtlas {
         let dispatch = FCardRadiosityDispatch::new(device, layout)
             .map_err(|e| format!("Create radiosity work queue: {e}"))?;
         Ok(Self {
+            shadow: FCardTileShadowAtlas::new(device, size)
+                .map_err(|e| format!("Prepare physical shadow masks: {e}"))?,
             size,
             radiosity,
             images,
@@ -1412,16 +1756,7 @@ impl FSurfaceCacheAtlas {
         clear: bool,
     ) {
         let [w, h] = self.size;
-        let [u, v] = source.size;
-        let constants = [
-            1.,
-            1. / w as f32,
-            1. / h as f32,
-            0.,
-            1. / u as f32,
-            1. / v as f32,
-            0.,
-        ];
+        let constants = self.rectangle_constants(source);
         source.transition(list, true);
         #[allow(unsafe_code)]
         // SAFETY: The descriptor table, rectangle buffer and four source textures survive submission.
@@ -1464,13 +1799,19 @@ impl FSurfaceCacheAtlas {
             for rects in bindings.lighting_clear.lighting_layers() {
                 if clear {
                     list.ClearRenderTargetView(target, &[0.; 4], None);
-                } else if !rects.is_empty() {
-                    list.ClearRenderTargetView(target, &[0.; 4], Some(rects));
+                } else {
+                    // Use one contiguous region per clear to avoid driver-side rectangle arrays.
+                    for rect in rects {
+                        list.ClearRenderTargetView(
+                            target,
+                            &[0.; 4],
+                            Some(std::slice::from_ref(rect)),
+                        );
+                    }
                 }
                 target.ptr += self.stride;
             }
         }
-        source.transition(list, false);
     }
 
     /// Dispatch packed direct-lighting tiles and restore both atlases for probe lookup.
@@ -1653,13 +1994,26 @@ impl FSurfaceCacheAtlas {
 
 #[derive(Default)]
 struct FCardLightingClearRects {
-    physical: Vec<RECT>,
-    history: Vec<RECT>,
     probes: Vec<RECT>,
     rays: Vec<RECT>,
 }
 
 impl FCardLightingClearRects {
+    /// Combine only touching runs without extending the clear into retained pages.
+    fn append_run(regions: &mut Vec<RECT>, next: RECT) {
+        if let Some(last) = regions.last_mut() {
+            if last.top == next.top && last.bottom == next.bottom && last.right == next.left {
+                last.right = next.right;
+                return;
+            }
+            if last.left == next.left && last.right == next.right && last.bottom == next.top {
+                last.bottom = next.bottom;
+                return;
+            }
+        }
+        regions.push(next);
+    }
+
     /// Translate a physical page into the exact lattice occupied by one radiosity layer.
     fn project(rect: [[u32; 2]; 2], divisor: u32, multiplier: u32) -> RECT {
         let scale = |v: u32| (v / divisor * multiplier) as i32;
@@ -1699,12 +2053,12 @@ impl FCardLightingClearRects {
                     page.card_index
                 ));
             }
-            result.physical.push(Self::project(rect, 1, 1));
-            result.history.push(Self::project(rect, 8, 1));
-            result.probes.push(Self::project(rect, spacing, 1));
-            result
-                .rays
-                .push(Self::project(rect, spacing, params.hemisphere_resolution));
+
+            Self::append_run(&mut result.probes, Self::project(rect, spacing, 1));
+            Self::append_run(
+                &mut result.rays,
+                Self::project(rect, spacing, params.hemisphere_resolution),
+            );
         }
         Ok(result)
     }
@@ -1712,10 +2066,10 @@ impl FCardLightingClearRects {
     /// Follow the direct, final, indirect, history, trace, filter and SH target ordering.
     fn lighting_layers(&self) -> [&[RECT]; 9] {
         [
-            &self.physical,
-            &self.physical,
-            &self.physical,
-            &self.history,
+            &[],
+            &[],
+            &[],
+            &[],
             &self.rays,
             &self.rays,
             &self.probes,
@@ -1726,8 +2080,11 @@ impl FCardLightingClearRects {
 }
 
 pub(super) struct FCardCopyBindings {
+    upload: FCardHistoryUpload,
+    reads_history: bool,
+    diffuse_color_boost: f32,
     lighting_clear: FCardLightingClearRects,
-    _rectangles: ID3D12Resource,
+
     heap: ID3D12DescriptorHeap,
     stride: u64,
     count: u32,
@@ -1769,19 +2126,17 @@ impl FCardCopyBindings {
         rhi: &FD3D12DynamicRHI,
         source: &rhi::FRHICardCapture,
         atlas: &FCardCaptureAtlas,
+        physical: &FSurfaceCacheAtlas,
+        clear: bool,
     ) -> Result<Self, String> {
+        let upload = FCardHistoryUpload::new(rhi, source, clear)
+            .map_err(|e| format!("Prepare history streams: {e}"))?;
         let count =
             u32::try_from(source.pages.len()).map_err(|e| format!("Count page copies: {e}"))?;
-        let bytes =
-            Self::rectangles(source).map_err(|e| format!("Encode page copy coordinates: {e}"))?;
-        let rectangles = rhi
-            .buffer(bytes.len(), D3D12_HEAP_TYPE_UPLOAD)
-            .map_err(|e| format!("Create card rectangles: {e}"))?;
-        FD3D12DynamicRHI::upload_regions(&rectangles, &[(0, &bytes)])
-            .map_err(|e| format!("Upload card rectangles: {e}"))?;
+
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: 6,
+            NumDescriptors: FCardHistoryDescriptors::COUNT,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
             NodeMask: 0,
         };
@@ -1807,7 +2162,7 @@ impl FCardCopyBindings {
                         },
                     },
                 };
-                device.CreateShaderResourceView(&rectangles, Some(&srv), slot);
+                device.CreateShaderResourceView(&upload.buffer, Some(&srv), slot);
                 slot.ptr += stride;
             }
             for image in &atlas.images {
@@ -1815,15 +2170,484 @@ impl FCardCopyBindings {
                 slot.ptr += stride;
             }
             shadow_depth::FShadowDepthAtlas::install(Some(&atlas.depth), device, slot);
+            let descriptors = FCardHistoryDescriptors {
+                device,
+                first: heap.GetCPUDescriptorHandleForHeapStart(),
+                stride,
+            };
+            descriptors
+                .addresses(&upload, count)
+                .map_err(|e| format!("Bind history inputs: {e}"))?;
+            descriptors.resample(physical, &atlas.lighting);
+            descriptors.publish(physical, atlas);
             Ok(Self {
+                upload,
+                reads_history: !clear
+                    && source.pages.iter().any(|page| page.resample_last_lighting),
+                diffuse_color_boost: source.diffuse_color_boost,
                 lighting_clear: FCardLightingClearRects::new(source)
                     .map_err(|e| format!("Build page history clears: {e}"))?,
-                _rectangles: rectangles,
+
                 heap,
                 stride: stride as u64,
                 count,
             })
         }
+    }
+}
+
+/// Descriptor tables share a heap so the compute and raster passes can run back to back.
+struct FCardHistoryDescriptors<'a> {
+    device: &'a ID3D12Device,
+    first: D3D12_CPU_DESCRIPTOR_HANDLE,
+    stride: usize,
+}
+
+impl FCardHistoryDescriptors<'_> {
+    const COMPUTE_SRV: u32 = 6;
+    const COMPUTE_UAV: u32 = Self::COMPUTE_SRV + 9;
+    const PIXEL_SRV: u32 = Self::COMPUTE_UAV + 4;
+    const PIXEL_UAV: u32 = Self::PIXEL_SRV + 6;
+    const COUNT: u32 = Self::PIXEL_UAV + 2;
+
+    /// Address one slot in the shared capture heap.
+    fn slot(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        debug_assert!(index < Self::COUNT);
+        D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: self.first.ptr + self.stride * index as usize,
+        }
+    }
+
+    /// Create an SRV for a validated upload range or a full texture.
+    fn read(
+        &self,
+        index: u32,
+        resource: &ID3D12Resource,
+        desc: Option<&D3D12_SHADER_RESOURCE_VIEW_DESC>,
+    ) {
+        let slot = self.slot(index);
+        #[allow(unsafe_code)]
+        // SAFETY: All resources outlive the heap and each optional descriptor is valid for this call.
+        unsafe {
+            self.device
+                .CreateShaderResourceView(resource, desc.map(std::ptr::from_ref), slot);
+        }
+    }
+
+    /// Bind a typed texture or shadow buffer without a counter resource.
+    fn write(
+        &self,
+        index: u32,
+        resource: &ID3D12Resource,
+        desc: Option<&D3D12_UNORDERED_ACCESS_VIEW_DESC>,
+    ) {
+        let slot = self.slot(index);
+        #[allow(unsafe_code)]
+        // SAFETY: Every output is UAV capable and the shadow buffer has a typed descriptor.
+        unsafe {
+            self.device.CreateUnorderedAccessView(
+                resource,
+                None,
+                desc.map(std::ptr::from_ref),
+                slot,
+            );
+        }
+    }
+
+    /// Bind the immutable source mappings and the compact capture work lists.
+    fn addresses(&self, upload: &FCardHistoryUpload, count: u32) -> Result<(), String> {
+        let first = Self::COMPUTE_SRV;
+        let views = [
+            (0, upload.cards, DXGI_FORMAT_UNKNOWN, 16),
+            (1, upload.table, DXGI_FORMAT_R32_TYPELESS, 4),
+            (7, upload.pages, DXGI_FORMAT_R32G32B32A32_UINT, 16),
+            (8, upload.tiles, DXGI_FORMAT_R32_UINT, 4),
+        ];
+        for (register, range, format, stride) in views {
+            let desc = range
+                .view(format, stride)
+                .map_err(|e| format!("Describe history t{register}: {e}"))?;
+            self.read(first + register, &upload.buffer, Some(&desc));
+        }
+        let bytes = count
+            .checked_mul(16)
+            .ok_or("Capture rectangle offset overflow")?;
+        let range = FCardHistoryRange {
+            offset: u64::from(bytes),
+            bytes,
+        };
+        let desc = range
+            .view(DXGI_FORMAT_R32G32B32A32_UINT, 16)
+            .map_err(|e| format!("Describe capture coordinates: {e}"))?;
+        self.read(first + 6, &upload.buffer, Some(&desc));
+        Ok(())
+    }
+
+    /// Keep physical source views and transient outputs disjoint during reprojection.
+    fn resample(&self, physical: &FSurfaceCacheAtlas, lighting: &FCardCaptureLightingAtlas) {
+        let read = Self::COMPUTE_SRV;
+        self.read(read + 2, &physical.images[4], None);
+        self.read(read + 3, &physical.images[6], None);
+        self.read(read + 4, &physical.images[7], None);
+        self.read(
+            read + 5,
+            &physical.shadow.buffer,
+            Some(&physical.shadow.read_view()),
+        );
+        let write = Self::COMPUTE_UAV;
+        self.write(write, &lighting.direct, None);
+        self.write(write + 1, &lighting.indirect, None);
+        self.write(write + 2, &lighting.frames, None);
+        self.write(
+            write + 3,
+            &lighting.shadow.buffer,
+            Some(&lighting.shadow.write_view()),
+        );
+    }
+
+    /// Combine new materials with resampled radiance and publish per-tile metadata.
+    fn publish(&self, physical: &FSurfaceCacheAtlas, capture: &FCardCaptureAtlas) {
+        let lighting = &capture.lighting;
+        let read = Self::PIXEL_SRV;
+        self.read(read, &capture.images[0], None);
+        self.read(read + 1, &capture.images[2], None);
+        self.read(read + 2, &lighting.direct, None);
+        self.read(read + 3, &lighting.indirect, None);
+        self.read(read + 4, &lighting.frames, None);
+        self.read(
+            read + 5,
+            &lighting.shadow.buffer,
+            Some(&lighting.shadow.read_view()),
+        );
+        let write = Self::PIXEL_UAV;
+        self.write(write, &physical.images[7], None);
+        self.write(
+            write + 1,
+            &physical.shadow.buffer,
+            Some(&physical.shadow.write_view()),
+        );
+    }
+}
+
+impl FCardCopyBindings {
+    /// Capture the same upload ranges bound to the resampling shader, including previous mip data.
+    pub(super) fn dump_upload(&self, dump: &mut dump_gpu::FDump) -> Result<(), String> {
+        if !dump.active() {
+            return Ok(());
+        }
+        dump.begin("LumenScene/UploadCardCaptureData", &[]);
+        dump.end();
+        let bytes = self
+            .count
+            .checked_mul(16)
+            .ok_or("Capture rectangle byte count overflow")?;
+        for (name, offset) in [
+            ("Lumen.CardPhysicalRects", 0),
+            ("Lumen.CardCaptureRects", u64::from(bytes)),
+        ] {
+            dump.upload_range(name, &self.upload.buffer, "StructuredUint4", offset, bytes)
+                .map_err(|e| format!("Record rectangle range {name}: {e}"))?;
+        }
+        let upload = &self.upload;
+        if self.reads_history {
+            for (name, format, range) in [
+                ("Lumen.PreviousCardData", "StructuredFloat4", upload.cards),
+                ("Lumen.PreviousPageTable", "ByteAddressBuffer", upload.table),
+            ] {
+                dump.upload_range(name, &upload.buffer, format, range.offset, range.bytes)
+                    .map_err(|e| format!("Record old lookup {name}: {e}"))?;
+            }
+        }
+        for (name, format, range) in [
+            (
+                "Lumen.CardPageResampleDataBuffer",
+                "StructuredUint4",
+                upload.pages,
+            ),
+            (
+                "Lumen.CardTileResampleDataBuffer",
+                "ByteAddressBuffer",
+                upload.tiles,
+            ),
+        ] {
+            dump.upload_range(name, &upload.buffer, format, range.offset, range.bytes)
+                .map_err(|e| format!("Record resampling input {name}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Convert a table index to a GPU handle in the currently bound heap.
+    fn table(&self, index: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        debug_assert!(index < FCardHistoryDescriptors::COUNT);
+        #[allow(unsafe_code)]
+        // SAFETY: The shader-visible heap remains owned by the frame's copy bindings.
+        let mut slot = unsafe { self.heap.GetGPUDescriptorHandleForHeapStart() };
+        slot.ptr += self.stride * u64::from(index);
+        slot
+    }
+
+    /// Record one group per destination tile, including invalid pages that require zero history.
+    fn dispatch_history(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCopyPipeline,
+        constants: [u32; 5],
+    ) {
+        let input = self.table(FCardHistoryDescriptors::COMPUTE_SRV);
+        let output = self.table(FCardHistoryDescriptors::COMPUTE_UAV);
+        #[allow(unsafe_code)]
+        // SAFETY: Work list lengths and the five constant words match the mounted compute stage.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(self.heap.clone())]);
+            list.SetComputeRootSignature(&pipeline.resample_root);
+            list.SetComputeRootDescriptorTable(0, input);
+            list.SetComputeRootDescriptorTable(1, output);
+            list.SetComputeRoot32BitConstants(2, 5, constants.as_ptr().cast(), 0);
+            list.SetPipelineState(&pipeline.resample);
+            list.Dispatch(self.upload.tiles.bytes / 4, 1, 1);
+        }
+    }
+
+    /// Rebind both stages after switching from a single material output to three lighting targets.
+    fn draw_history(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCopyPipeline,
+        first: D3D12_CPU_DESCRIPTOR_HANDLE,
+        vertex: [f32; 7],
+        pixel: [u32; 4],
+    ) {
+        let rectangles = self.table(0);
+        let input = self.table(FCardHistoryDescriptors::PIXEL_SRV);
+        let output = self.table(FCardHistoryDescriptors::PIXEL_UAV);
+        #[allow(unsafe_code)]
+        // SAFETY: Three adjacent RTVs precede UAV registers three and four in the pixel stage.
+        unsafe {
+            list.SetGraphicsRootSignature(&pipeline.publish_root);
+            list.SetGraphicsRootDescriptorTable(0, rectangles);
+            list.SetGraphicsRootDescriptorTable(1, input);
+            list.SetGraphicsRoot32BitConstants(2, 7, vertex.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstants(3, 4, pixel.as_ptr().cast(), 0);
+            list.SetGraphicsRootDescriptorTable(4, output);
+            list.OMSetRenderTargets(3, Some(&first), true, None);
+            list.SetPipelineState(&pipeline.publish);
+            list.DrawInstanced(6, self.count, 0, 0);
+            list.OMSetRenderTargets(0, None, false, None);
+        }
+    }
+}
+
+/// Direct and indirect light are resampled together before any old page can be recycled.
+impl FSurfaceCacheAtlas {
+    /// Move the old physical lighting and per-tile metadata into compute-readable states.
+    fn history_read(&self, list: &ID3D12GraphicsCommandList, begin: bool) {
+        let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let change = |image: &ID3D12Resource, write| {
+            let (before, after) = if begin { (write, read) } else { (read, write) };
+            FD3D12DynamicRHI::transition(list, image, before, after);
+        };
+        for index in [4, 6, 7] {
+            change(&self.images[index], D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
+        change(&self.shadow.buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+
+    /// Snapshot only valid previous-frame inputs, before any material or lighting writes.
+    fn begin_history(&self, dump: &mut dump_gpu::FDump, reads_history: bool) -> Result<(), String> {
+        if !dump.active() {
+            return Ok(());
+        }
+        let mut inputs = vec![
+            "Lumen.CardCaptureRects",
+            "Lumen.CardPageResampleDataBuffer",
+            "Lumen.CardTileResampleDataBuffer",
+        ];
+        if reads_history {
+            let history = [
+                ("Lumen.PreviousDirectLightingAtlas", 4),
+                ("Lumen.PreviousIndirectLightingAtlas", 6),
+                ("Lumen.PreviousRadiosityNumFramesAccumulatedAtlas", 7),
+            ];
+            let shadow = "Lumen.PreviousTileShadowDownsampleFactorAtlas";
+            dump.begin("LumenScene/ImportLightingHistory", &[]);
+            dump.end();
+            for (name, index) in history {
+                dump.texture(
+                    name,
+                    &self.images[index],
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                )
+                .map_err(|e| format!("Read previous lighting {name}: {e}"))?;
+                inputs.push(name);
+            }
+            self.shadow
+                .dump(dump, shadow)
+                .map_err(|e| format!("Read previous shadow factors: {e}"))?;
+            inputs.extend(["Lumen.PreviousCardData", "Lumen.PreviousPageTable", shadow]);
+        }
+        dump.begin(
+            "LumenScene/ResampleLightingHistoryToCardCaptureAtlas",
+            &inputs,
+        );
+        Ok(())
+    }
+
+    /// Reproject the previous high resolution mip onto new capture rectangles.
+    pub(super) fn resample_history(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCopyPipeline,
+        source: &FCardCaptureAtlas,
+        bindings: &FCardCopyBindings,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let [width, height] = self.size.map(|v| v as f32);
+        let constants = [
+            width.to_bits(),
+            height.to_bits(),
+            width.recip().to_bits(),
+            height.recip().to_bits(),
+            source.size[0] / 8,
+        ];
+        let render = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        let lighting = &source.lighting;
+        self.begin_history(dump, bindings.reads_history)
+            .map_err(|e| format!("Capture previous surface lighting: {e}"))?;
+        self.history_read(list, true);
+        lighting.transition(list, render, write);
+        bindings.dispatch_history(list, pipeline, constants);
+        self.history_read(list, false);
+        dump.end();
+        lighting
+            .dump(dump)
+            .map_err(|e| format!("Capture resampled lighting: {e}"))?;
+        lighting.transition(list, write, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        FD3D12DynamicRHI::transition(
+            list,
+            &lighting.shadow.buffer,
+            write,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        );
+        Ok(())
+    }
+
+    /// Transfer the resampled pages after their original physical allocations are no longer needed.
+    pub(super) fn publish_history(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCopyPipeline,
+        source: &FCardCaptureAtlas,
+        bindings: &FCardCopyBindings,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let render = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        let read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        let pixel = [
+            source.size[0] / 8,
+            source.size[1] / 8,
+            self.size[0] / 8,
+            bindings.diffuse_color_boost.to_bits(),
+        ];
+        dump.begin(
+            "LumenScene/CopyCardCaptureLightingToAtlas",
+            &[
+                "Lumen.CardCaptureAlbedoAtlas",
+                "Lumen.CardCaptureEmissiveAtlas",
+                "Lumen.CardPhysicalRects",
+                "Lumen.CardCaptureRects",
+                "Lumen.ResampledCardCaptureDirectLighting",
+                "Lumen.ResampledCardCaptureIndirectLighting",
+                "Lumen.ResampledCardCaptureNumFramesAccumulated",
+                "Lumen.ResampledCardCaptureTileShadowDownsampleFactorAtlas",
+            ],
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The persistent RTV heap stores direct, final and indirect layers starting at slot four.
+        let mut first = unsafe { self.rtv.GetCPUDescriptorHandleForHeapStart() };
+        first.ptr += 4 * self.stride;
+        FD3D12DynamicRHI::transition(list, &self.images[7], render, write);
+        bindings.draw_history(
+            list,
+            pipeline,
+            first,
+            self.rectangle_constants(source),
+            pixel,
+        );
+        FD3D12DynamicRHI::transition(list, &self.images[7], write, render);
+        source.lighting.transition(list, read, render);
+        FD3D12DynamicRHI::transition(list, &source.lighting.shadow.buffer, read, write);
+        source.transition(list, false);
+        dump.end();
+        self.dump_history(dump)
+            .map_err(|e| format!("Capture published lighting history: {e}"))
+    }
+
+    /// Keep the raster UV transform identical for material layers and lighting history.
+    fn rectangle_constants(&self, source: &FCardCaptureAtlas) -> [f32; 7] {
+        let [w, h] = self.size;
+        let [u, v] = source.size;
+        [
+            1.,
+            1. / w as f32,
+            1. / h as f32,
+            0.,
+            1. / u as f32,
+            1. / v as f32,
+            0.,
+        ]
+    }
+
+    /// Expose the publication boundary before card lighting overwrites the scheduled tiles.
+    fn dump_history(&self, dump: &mut dump_gpu::FDump) -> Result<(), String> {
+        for (name, index) in [
+            ("Lumen.CardCapture.DirectLightingAtlas", 4),
+            ("Lumen.CardCapture.FinalLightingAtlas", 5),
+            ("Lumen.CardCapture.IndirectLightingAtlas", 6),
+            ("Lumen.CardCapture.RadiosityNumFramesAccumulatedAtlas", 7),
+        ] {
+            dump.texture(
+                name,
+                &self.images[index],
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+            )
+            .map_err(|e| format!("Read back {name}: {e}"))?;
+        }
+        self.shadow
+            .dump(dump, "Lumen.TileShadowDownsampleFactorAtlas")
+            .map_err(|e| format!("Read physical tile factors: {e}"))
+    }
+}
+
+impl FCardTileShadowAtlas {
+    /// Export typed masks as the original eight dwords per tile.
+    fn dump(&self, dump: &mut dump_gpu::FDump, name: &str) -> Result<(), String> {
+        dump.buffer(name, &self.buffer, "PF_R32_UINT", [self.vectors * 4, 1])
+            .map_err(|e| format!("Capture {name}: {e}"))
+    }
+}
+
+impl FCardCaptureLightingAtlas {
+    /// Read back temporary lighting before the raster stage consumes the UAV contents.
+    fn dump(&self, dump: &mut dump_gpu::FDump) -> Result<(), String> {
+        for (name, image) in [
+            ("Lumen.ResampledCardCaptureDirectLighting", &self.direct),
+            ("Lumen.ResampledCardCaptureIndirectLighting", &self.indirect),
+            (
+                "Lumen.ResampledCardCaptureNumFramesAccumulated",
+                &self.frames,
+            ),
+        ] {
+            dump.texture(name, image, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+                .map_err(|e| format!("Capture {name}: {e}"))?;
+        }
+        self.shadow
+            .dump(
+                dump,
+                "Lumen.ResampledCardCaptureTileShadowDownsampleFactorAtlas",
+            )
+            .map_err(|e| format!("Read capture tile factors: {e}"))
     }
 }
 

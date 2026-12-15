@@ -325,6 +325,37 @@ impl FGlobalShader {
         }
     }
 
+    /// Resample the old page table before publishing either material or lighting tiles.
+    pub fn lumen_card_history() -> [Self; 4] {
+        let source = "/Engine/Private/Lumen/LumenSceneLighting.usf";
+        let resample = |profile, defines| Self {
+            source,
+            entry: "ResampleLightingHistoryToCardCaptureAtlasCS",
+            profile,
+            defines,
+        };
+        [
+            resample(
+                "cs_6_0",
+                &["-DINDIRECT_LIGHTING=1", "-DWAVE_OP_WAVE_SIZE=0"],
+            ),
+            resample(
+                "cs_6_6",
+                &["-DINDIRECT_LIGHTING=1", "-DWAVE_OP_WAVE_SIZE=32"],
+            ),
+            resample(
+                "cs_6_6",
+                &["-DINDIRECT_LIGHTING=1", "-DWAVE_OP_WAVE_SIZE=64"],
+            ),
+            Self {
+                source,
+                entry: "CopyCardCaptureLightingToAtlasPS",
+                profile: "ps_6_0",
+                defines: &["-DINDIRECT_LIGHTING=1", "-DRESAMPLE=1"],
+            },
+        ]
+    }
+
     /// Select native uncompressed card copies in depth, albedo, normal and emissive order.
     pub fn lumen_card_copy() -> [Self; 4] {
         let permutations: [&'static [&'static str]; 4] = [

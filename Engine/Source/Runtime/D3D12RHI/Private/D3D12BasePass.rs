@@ -136,13 +136,14 @@ impl FCardPass {
                 cache
             }));
         }
-        let (atlas, retained) = match previous {
-            Some(old) if old.atlas.size == source.size => (old.atlas, Some(old.physical)),
-            _ => (
-                render_target::FCardCaptureAtlas::new(&rhi.device, source.size)
-                    .map_err(|e| format!("Prepare capture atlas: {e}"))?,
-                None,
-            ),
+        let (old_capture, retained) = match previous {
+            Some(old) => (Some(old.atlas), Some(old.physical)),
+            None => (None, None),
+        };
+        let atlas = match old_capture {
+            Some(atlas) if atlas.size == source.size => atlas,
+            _ => render_target::FCardCaptureAtlas::new(&rhi.device, source.size)
+                .map_err(|e| format!("Prepare capture atlas: {e}"))?,
         };
         for page in &source.pages {
             if page.transform.as_flattened().iter().any(|v| !v.is_finite()) {
@@ -167,7 +168,7 @@ impl FCardPass {
                 true,
             ),
         };
-        let copy = render_target::FCardCopyBindings::new(rhi, source, &atlas)
+        let copy = render_target::FCardCopyBindings::new(rhi, source, &atlas, &physical, clear)
             .map_err(|e| format!("Prepare card copies: {e}"))?;
         Ok(Some(Self {
             tables,
@@ -260,7 +261,7 @@ impl FCardPass {
         dump: &mut dump_gpu::FDump,
         pipeline: &render_target::FCardCopyPipeline,
     ) -> Result<(), String> {
-        dump.card_tables(self.tables, self.lighting, &self.pages);
+        dump.card_tables(self.tables, self.lighting);
         if self.pages.is_empty() {
             dump.begin("LumenScene/RetainSurfaceCache", &["Lumen.PageTable"]);
             dump.end();
@@ -269,6 +270,9 @@ impl FCardPass {
                 .dump(dump)
                 .map_err(|e| format!("Dump retained Lumen surface: {e}"));
         }
+        self.copy
+            .dump_upload(dump)
+            .map_err(|e| format!("Export card history inputs: {e}"))?;
         dump.begin(
             "LumenScene/RenderCardCapture",
             &[
@@ -287,6 +291,9 @@ impl FCardPass {
         self.atlas
             .dump(dump)
             .map_err(|e| format!("Capture surface atlas outputs: {e}"))?;
+        self.physical
+            .resample_history(list, pipeline, &self.atlas, &self.copy, dump)
+            .map_err(|e| format!("Resample previous card lighting: {e}"))?;
         dump.begin(
             "LumenScene/CopyCapturedCardPages",
             &[
@@ -299,6 +306,9 @@ impl FCardPass {
         self.physical
             .copy(list, pipeline, &self.atlas, &self.copy, self.clear);
         dump.end();
+        self.physical
+            .publish_history(list, pipeline, &self.atlas, &self.copy, dump)
+            .map_err(|e| format!("Restore card lighting: {e}"))?;
         self.physical
             .dump(dump)
             .map_err(|e| format!("Capture physical surface layers: {e}"))
@@ -388,7 +398,7 @@ impl FBasePass {
         vs: &[u8],
         ps: &[u8],
         hit: &[u8],
-        copies: Option<&[Vec<u8>; 5]>,
+        copies: Option<&render_core::shader::FCardCaptureShaders>,
     ) -> Result<Self, String> {
         let root = FSimpleElementBuffers::signature(device, true)
             .map_err(|e| format!("GBuffer signature: {e}"))?;

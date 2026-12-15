@@ -467,29 +467,7 @@ fn lumen_card_lighting(
         "uint2 GetCardPageSizeInTexels(",
     )
     .map_err(|e| format!("Bind world surface coordinates: {e}"))?;
-    out.extend_from_slice(
-        br#"
-#define Texture2DSampleLevel(tex,samp,coord,lod) tex.SampleLevel(samp,coord,lod)
-#define length2(v) dot(v,v)
-#define Luminance(v) dot(v,float3(0.2126390059f,0.7151686788f,0.0721923154f))
-// Match the finite color domain before storing a persistent cache entry.
-float3 CardFiniteColor(float3 c)
-{
-    return float3(isfinite(c.x)?c.x:0,isfinite(c.y)?c.y:0,isfinite(c.z)?c.z:0);
-}
-#define MakeFinite(v) CardFiniteColor(v)
-"#,
-    );
-    let diffuse = boost
-        .split_once("float3 ApplyDiffuseColorBoost(")
-        .ok_or("Missing diffuse color operator")?
-        .1;
-    out.extend_from_slice(b"float3 ApplyDiffuseColorBoost(");
-    out.extend_from_slice(
-        diffuse
-            .replace("View.DiffuseOverrideParameter", "float4(0,0,0,1)")
-            .as_bytes(),
-    );
+    link_card_diffuse(out, boost).map_err(|e| format!("Link card diffuse response: {e}"))?;
     let material = data
         .find("float3 DecodeSurfaceCacheCardSpaceNormal(")
         .ok_or("Missing surface normal decoder")?;
@@ -847,4 +825,251 @@ pub fn masked_element(
         group(&mut out, source, first, last).map_err(|e| format!("Masked stage: {e}"))?;
     }
     Ok(out)
+}
+
+/// Bind resource declarations without rewriting reads inside the mounted functions.
+fn bind_history_resources(body: &mut String, bindings: &[(&str, &str)]) -> Result<(), String> {
+    for &(name, register) in bindings {
+        let declaration = format!(" {name};");
+        if !body.contains(&declaration) {
+            return Err(format!("Missing card lighting resource {name}"));
+        }
+        *body = body.replacen(&declaration, &format!(" {name} : register({register});"), 1);
+    }
+    Ok(())
+}
+
+/// Share the mounted tile codec across the compute and raster stages.
+fn history_tile_codec(out: &mut Vec<u8>, source: &str, compute: bool) -> Result<(), String> {
+    let mut tile = source.to_owned();
+    bind_history_resources(
+        &mut tile,
+        &[
+            ("TileShadowDownsampleFactorAtlasForResampling", "t5"),
+            (
+                "RWTileShadowDownsampleFactorAtlas",
+                if compute { "u3" } else { "u4" },
+            ),
+        ],
+    )
+    .map_err(|e| format!("Bind tile masks: {e}"))?;
+    for (start, end) in [
+        (
+            "#define LUMEN_CARD_TILE_SHADOW_DOWNSAMPLE_FACTOR_DWORDS ",
+            "Buffer<uint> TileShadowDownsampleFactorAtlas;",
+        ),
+        (
+            "struct FTileShadowDownsampleFactor",
+            "float3 GetLumenCardTileShadowDownsampleFactorVisualizationColor(",
+        ),
+        (
+            "RWBuffer<uint4> RWTileShadowDownsampleFactorAtlas",
+            "void SetLumenCardTileShadowDownsampleFactorForLight(",
+        ),
+    ] {
+        group(out, &tile, start, end)
+            .map_err(|e| format!("Load shadow tile codec at {start}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Link the previous frame's virtual-to-physical address walk against an immutable table.
+fn history_addressing(out: &mut Vec<u8>, cards: &str, sampling: &str) -> Result<(), String> {
+    out.extend_from_slice(
+        br#"
+#define Texture2DSampleLevel(tex,samp,coord,lod) tex.SampleLevel(samp,coord,lod)
+#define BitFieldExtractU32(v,b,o) (((v)>>(o))&((1u<<(b))-1u))
+#define MakeDFVector3(high,low) ((high)+(low))
+#define DFHackToFloat(value) (value)
+#define USE_LUMEN_CARD_DATA_BUFFER 0
+#define LUMEN_INVALID_CARD_INDEX 0xffffffffu
+#if WAVE_OP_WAVE_SIZE > 0
+#define COMPILER_SUPPORTS_WAVE_SIZE 1
+#define WAVESIZE(size) [WaveSize(size)]
+#endif
+#define SURFACE_CACHE_FEEDBACK 0
+StructuredBuffer<float4> Surface_CardData : register(t0);
+ByteAddressBuffer Surface_PageTableBuffer : register(t1);
+Texture2D DirectLightingAtlas : register(t2);
+Texture2D IndirectLightingAtlas : register(t3);
+Texture2D<unorm float> RadiosityNumFramesAccumulatedAtlas : register(t4);
+SamplerState GlobalBilinearClampedSampler : register(s0);
+cbuffer History : register(b0) {
+    float2 Surface_PhysicalAtlasSize;
+    float2 Surface_InvPhysicalAtlasSize;
+    uint CardCaptureAtlasWidthInTiles;
+};
+"#,
+    );
+    let card = cards.replace("LumenCardScene.", "Surface_");
+    for (start, end) in [
+        ("#define CARD_TILE_SIZE", "struct FLumenCardPageData"),
+        ("float3 GetCardLocalPosition(", "void GetCardLocalBBox("),
+        (
+            "float2 SamplePositonToCardUV(",
+            "uint GetMeshCardsIndexFromSceneInstanceIndex(",
+        ),
+    ] {
+        group(out, &card, start, end)
+            .map_err(|e| format!("Load previous card addressing at {start}: {e}"))?;
+    }
+    group(
+        out,
+        &sampling.replace("LumenCardScene.", "Surface_"),
+        "struct FLumenCardSample",
+        "struct FCardSampleAccumulator",
+    )
+    .map_err(|e| format!("Load previous mip lookup: {e}"))
+}
+
+/// Keep the native thread group reduction intact even on adapters without wave size control.
+fn history_resample(out: &mut Vec<u8>, source: &str) -> Result<(), String> {
+    let first = source
+        .find("Buffer<uint> NewCardTileResampleData;")
+        .ok_or("Missing resample tile stream")?;
+    let (kernel, _) = source[first..]
+        .split_once("RWTexture2D<UNORM float> RWRadiosityNumFramesAccumulatedAtlas;")
+        .ok_or("Missing lighting publication boundary")?;
+    let mut kernel = kernel
+        .trim_end()
+        .strip_suffix("#endif")
+        .ok_or("Unterminated resample permutation")?
+        .replace("LumenCardScene.", "Surface_")
+        .replace("uint CardCaptureAtlasWidthInTiles;", "");
+    bind_history_resources(
+        &mut kernel,
+        &[
+            ("RectCoordBuffer", "t6"),
+            ("NewCardPageResampleData", "t7"),
+            ("NewCardTileResampleData", "t8"),
+            ("RWDirectLightingCardCaptureAtlas", "u0"),
+            ("RWRadiosityCardCaptureAtlas", "u1"),
+            ("RWRadiosityNumFramesAccumulatedCardCaptureAtlas", "u2"),
+        ],
+    )
+    .map_err(|e| format!("Bind capture resampling: {e}"))?;
+    out.extend_from_slice(kernel.as_bytes());
+    Ok(())
+}
+
+/// Publish resampled lighting using the captured material and the native diffuse operator.
+fn history_publish(
+    out: &mut Vec<u8>,
+    source: &str,
+    cards: &str,
+    data: &str,
+    boost: &str,
+) -> Result<(), String> {
+    group(
+        out,
+        cards,
+        "#define CARD_TILE_SIZE",
+        "struct FLumenCardData",
+    )
+    .map_err(|e| format!("Resolve lighting tile size: {e}"))?;
+    out.extend_from_slice(
+        br#"
+#define PI 3.14159265358979323846f
+SamplerState GlobalPointClampedSampler : register(s0);
+cbuffer History : register(b0) {
+    uint2 CardCaptureAtlasSizeInTiles;
+    uint OutputAtlasWidthInTiles;
+    float DiffuseColorBoost;
+};
+"#,
+    );
+    link_card_diffuse(out, boost).map_err(|e| format!("Link history diffuse boost: {e}"))?;
+    group(
+        out,
+        data,
+        "float3 DecodeSurfaceCacheAlbedo(",
+        "struct FLumenSurfaceCacheData",
+    )
+    .map_err(|e| format!("Resolve final card lighting: {e}"))?;
+    let first = source
+        .find("RWTexture2D<UNORM float> RWRadiosityNumFramesAccumulatedAtlas;")
+        .ok_or("Missing history output texture")?;
+    let mut pixel = source[first..]
+        .replace("uint2 CardCaptureAtlasSizeInTiles;", "")
+        .replace("uint OutputAtlasWidthInTiles;", "");
+    bind_history_resources(
+        &mut pixel,
+        &[
+            ("AlbedoCardCaptureAtlas", "t0"),
+            ("EmissiveCardCaptureAtlas", "t1"),
+            ("DirectLightingCardCaptureAtlas", "t2"),
+            ("RadiosityCardCaptureAtlas", "t3"),
+            ("RadiosityNumFramesAccumulatedCardCaptureAtlas", "t4"),
+            ("RWRadiosityNumFramesAccumulatedAtlas", "u3"),
+        ],
+    )
+    .map_err(|e| format!("Bind lighting publication: {e}"))?;
+    out.extend_from_slice(pixel.as_bytes());
+    Ok(())
+}
+
+/// Resolve the native lighting history entry points from the external shader mount.
+pub fn lumen_card_history(
+    source: &str,
+    entry: &str,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<u8>, String> {
+    let load = |file: &str| {
+        read(&format!("/Engine/Private/Lumen/{file}"))
+            .map_err(|e| format!("Read card lighting dependency {file}: {e}"))
+    };
+    let compute = match entry {
+        "ResampleLightingHistoryToCardCaptureAtlasCS" => true,
+        "CopyCardCaptureLightingToAtlasPS" => false,
+        _ => return Err(format!("Unsupported card history stage {entry}")),
+    };
+    let mut out = b"#define UNORM unorm\n".to_vec();
+    let cards = load("LumenCardCommon.ush").map_err(|e| format!("Read card layout: {e}"))?;
+    let tile = load("LumenCardTileShadowDownsampleFactor.ush")
+        .map_err(|e| format!("Read tile mask codec: {e}"))?;
+    history_tile_codec(&mut out, &tile, compute)
+        .map_err(|e| format!("Link {entry} tile metadata: {e}"))?;
+    if compute {
+        let sampling = load("SurfaceCache/LumenSurfaceCacheSampling.ush")
+            .map_err(|e| format!("Read surface sampling: {e}"))?;
+        history_addressing(&mut out, &cards, &sampling)
+            .map_err(|e| format!("Link history page lookup: {e}"))?;
+        history_resample(&mut out, source).map_err(|e| format!("Link capture kernel: {e}"))?;
+    } else {
+        let data = load("SurfaceCache/LumenSurfaceCache.ush")
+            .map_err(|e| format!("Read material codec: {e}"))?;
+        let boost =
+            load("LumenDiffuseColorBoost.ush").map_err(|e| format!("Read diffuse boost: {e}"))?;
+        history_publish(&mut out, source, &cards, &data, &boost)
+            .map_err(|e| format!("Link history raster pass: {e}"))?;
+    }
+    Ok(out)
+}
+
+/// Use one diffuse and finite-color implementation for direct lighting and recaptured pages.
+fn link_card_diffuse(out: &mut Vec<u8>, boost: &str) -> Result<(), String> {
+    out.extend_from_slice(
+        br#"
+#define Texture2DSampleLevel(tex,samp,coord,lod) tex.SampleLevel(samp,coord,lod)
+#define length2(v) dot(v,v)
+#define Luminance(v) dot(v,float3(0.2126390059f,0.7151686788f,0.0721923154f))
+// Match the finite color domain before storing a persistent cache entry.
+float3 CardFiniteColor(float3 c)
+{
+    return float3(isfinite(c.x)?c.x:0,isfinite(c.y)?c.y:0,isfinite(c.z)?c.z:0);
+}
+#define MakeFinite(v) CardFiniteColor(v)
+"#,
+    );
+    let diffuse = boost
+        .split_once("float3 ApplyDiffuseColorBoost(")
+        .ok_or("Missing diffuse color operator")?
+        .1;
+    out.extend_from_slice(b"float3 ApplyDiffuseColorBoost(");
+    out.extend_from_slice(
+        diffuse
+            .replace("View.DiffuseOverrideParameter", "float4(0,0,0,1)")
+            .as_bytes(),
+    );
+    Ok(())
 }

@@ -25,6 +25,22 @@ mod probes;
 #[path = "DumpRegions.rs"]
 mod regions;
 
+/// Match transient targets to the capture rectangle grid, including tile-resolution history.
+fn card_capture_stride(name: &str) -> Option<usize> {
+    match name {
+        "Lumen.ResampledCardCaptureNumFramesAccumulated" => Some(8),
+        "Lumen.ResampledCardCaptureDirectLighting"
+        | "Lumen.ResampledCardCaptureIndirectLighting" => Some(1),
+        _ if name.starts_with("Lumen.CardCapture")
+            && !name.starts_with("Lumen.CardCapture.")
+            && name.ends_with("Atlas") =>
+        {
+            Some(1)
+        }
+        _ => None,
+    }
+}
+
 struct Frame {
     pre_exposure: Option<f32>,
     folder: PathBuf,
@@ -260,7 +276,7 @@ impl Frame {
     }
 
     /// Restrict transient card targets to the rectangles submitted by the capture pass.
-    fn card_mask(&self, width: usize, height: usize) -> Outcome<Option<Vec<bool>>> {
+    fn card_mask(&self, width: usize, height: usize, stride: usize) -> Outcome<Option<Vec<bool>>> {
         let Some((desc, file, _)) = self.locate("Lumen.CardCaptureRects") else {
             return Ok(None);
         };
@@ -294,10 +310,16 @@ impl Frame {
                 .ok_or("Card capture mask overflow")?
         ];
         for (i, rect) in active.iter().enumerate() {
-            let [x, y, r, b]: [usize; 4] = std::array::from_fn(|axis| {
+            let bounds: [usize; 4] = std::array::from_fn(|axis| {
                 let at = axis * 4;
                 u32::from_le_bytes([rect[at], rect[at + 1], rect[at + 2], rect[at + 3]]) as usize
             });
+            if bounds.iter().any(|v| !v.is_multiple_of(stride)) {
+                return Err(format!(
+                    "Unaligned capture rectangle {i} {bounds:?} at stride {stride}"
+                ));
+            }
+            let [x, y, r, b] = bounds.map(|v| v / stride);
             if x >= r || y >= b || r > width || b > height {
                 return Err(format!(
                     "Invalid Lumen capture rectangle {i} [{x},{y},{r},{b}] for {width}x{height}"
@@ -716,12 +738,11 @@ impl Frame {
             );
             view.valid_trace = Some(mask);
         }
-        if name.starts_with("Lumen.CardCapture")
-            && name.ends_with("Atlas")
+        if let Some(stride) = card_capture_stride(name)
             && let Some(view) = field.as_mut()
         {
             view.valid_trace = self
-                .card_mask(view.width, view.height)
+                .card_mask(view.width, view.height, stride)
                 .map_err(|e| format!("Resolve {name} capture domain: {e}"))?;
         }
         Ok(field)
@@ -1118,8 +1139,8 @@ fn measure(
     attribution: Option<&mut regions::Attribution>,
 ) -> Outcome<()> {
     let [w, h] = left.active;
-    let card_capture = (name.starts_with("Lumen.CardCapture") && name.ends_with("Atlas"))
-        || name == "Lumen.Radiosity.FilteredTraceRadianceAtlas";
+    let card_capture =
+        card_capture_stride(name).is_some() || name == "Lumen.Radiosity.FilteredTraceRadianceAtlas";
     if card_capture && left.active != right.active {
         return Err(format!("Incompatible physical atlas extents for {name}"));
     }

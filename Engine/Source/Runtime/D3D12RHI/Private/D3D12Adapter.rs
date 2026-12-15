@@ -11,6 +11,39 @@ pub struct FD3D12AdapterDesc {
 }
 
 impl FD3D12AdapterDesc {
+    /// Query explicit wave-size support before requesting a shader model 6.6 kernel.
+    pub(super) fn wave_lane_range(device: &ID3D12Device) -> Option<std::ops::RangeInclusive<u32>> {
+        let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+            HighestShaderModel: D3D_SHADER_MODEL_6_6,
+        };
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+        #[allow(unsafe_code)]
+        // SAFETY: Both feature queries use the structure and byte size associated with their feature id.
+        let result = unsafe {
+            device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_SHADER_MODEL,
+                    std::ptr::from_mut(&mut model).cast(),
+                    std::mem::size_of_val(&model) as u32,
+                )
+                .and_then(|()| {
+                    device.CheckFeatureSupport(
+                        D3D12_FEATURE_D3D12_OPTIONS1,
+                        std::ptr::from_mut(&mut options).cast(),
+                        std::mem::size_of_val(&options) as u32,
+                    )
+                })
+        };
+        if let Err(reason) = result {
+            tracing::debug!(%reason,"Explicit wave size unavailable for card resampling");
+            return None;
+        }
+        if model.HighestShaderModel.0 < D3D_SHADER_MODEL_6_6.0 || !options.WaveOps.as_bool() {
+            return None;
+        }
+        Some(options.WaveLaneCountMin..=options.WaveLaneCountMax)
+    }
+
     /// Query the inline ray tracing tier without requiring DXR on older drivers.
     pub(super) fn ray_tracing_tier(device: &ID3D12Device) -> i32 {
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();

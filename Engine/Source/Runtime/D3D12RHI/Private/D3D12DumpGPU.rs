@@ -24,9 +24,6 @@ struct FFrame {
     output: FCapture,
     card_tables: Option<[[usize; 2]; 5]>,
     lighting: [[usize; 2]; 10],
-    card_rects: Vec<u8>,
-    card_resample: Vec<u8>,
-    tile_resample: Vec<u8>,
 }
 
 struct FReadback {
@@ -79,9 +76,7 @@ impl FDump {
             metering: None,
             card_tables: None,
             lighting: Default::default(),
-            card_rects: Vec::new(),
-            card_resample: Vec::new(),
-            tile_resample: Vec::new(),
+
             used: 0,
             passes: Vec::new(),
             copies: Vec::new(),
@@ -97,31 +92,10 @@ impl FDump {
     }
 
     /// Retain scene ranges for the single captured frame without extra GPU copies.
-    pub(super) fn card_tables(
-        &mut self,
-        tables: [[usize; 2]; 5],
-        lighting: [[usize; 2]; 10],
-        pages: &[rhi::FRHICardPage],
-    ) {
+    pub(super) fn card_tables(&mut self, tables: [[usize; 2]; 5], lighting: [[usize; 2]; 10]) {
         if let Some(frame) = &mut self.0 {
             frame.card_tables = Some(tables);
             frame.lighting = lighting;
-            frame.card_resample = pages
-                .iter()
-                .flat_map(|page| page.resample_data().into_iter().flatten())
-                .flat_map(u32::to_le_bytes)
-                .collect();
-            frame.tile_resample = pages
-                .iter()
-                .enumerate()
-                .flat_map(|(index, page)| page.resample_tiles(index as u32))
-                .flat_map(u32::to_le_bytes)
-                .collect();
-            frame.card_rects = pages
-                .iter()
-                .flat_map(|page| page.rect.into_iter().flatten())
-                .flat_map(u32::to_le_bytes)
-                .collect();
         }
     }
 
@@ -220,6 +194,42 @@ impl FDump {
                 FCopySource::Texture(d.Format),
             )
             .map_err(|e| format!("Capture texture {name}: {e}"))
+    }
+
+    /// Copy an exact range from an immutable upload heap without changing its generic-read state.
+    pub(super) fn upload_range(
+        &mut self,
+        name: &str,
+        source: &ID3D12Resource,
+        format: &str,
+        offset: u64,
+        bytes: u32,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The frame owns this upload until every range copy has completed.
+        let desc = unsafe { source.GetDesc() };
+        let end = offset
+            .checked_add(u64::from(bytes))
+            .ok_or_else(|| format!("Readback range overflow in {name}"))?;
+        if bytes == 0 || desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || end > desc.Width {
+            return Err(format!(
+                "Invalid {name} upload range {offset}..{end} for {} bytes",
+                desc.Width
+            ));
+        }
+        frame
+            .copy(
+                source,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                FResource::new(name, format, [0, 0]),
+                bytes as usize,
+                bytes as usize,
+                FCopySource::Buffer(offset),
+            )
+            .map_err(|e| format!("Read immutable history input {name}: {e}"))
     }
 
     /// Copy staged inputs in their post-upload state, including unchanged resident pages.
@@ -568,29 +578,7 @@ impl FDump {
                     .passes
                     .get_mut(index)
                     .ok_or("Missing scene upload for Lumen cards")?;
-                for (name, format, bytes) in [
-                    ("Lumen.CardCaptureRects", "StructuredUint4", &f.card_rects),
-                    (
-                        "Lumen.CardPageResampleDataBuffer",
-                        "StructuredUint4",
-                        &f.card_resample,
-                    ),
-                    (
-                        "Lumen.CardTileResampleDataBuffer",
-                        "ByteAddressBuffer",
-                        &f.tile_resample,
-                    ),
-                ] {
-                    if bytes.is_empty() {
-                        continue;
-                    }
-                    let mut resource = FResource::new(name, format, [0, 0]);
-                    resource.pass = copy.info.pass;
-                    producer.outputs.push(resource.name.clone());
-                    f.output
-                        .write(resource, bytes)
-                        .map_err(|e| format!("Export {name}: {e}"))?;
-                }
+
                 f.output
                     .write_card_tables(&data, tables, f.lighting, copy.info.pass, producer)
                     .map_err(|e| format!("Export surface cache scene tables: {e}"))?;
@@ -646,7 +634,10 @@ impl FFrame {
         info.pass = self.passes.len();
         let pass = self.passes.last_mut().ok_or("Missing dump pass")?;
         pass.outputs.push(info.name.clone());
-        FD3D12DynamicRHI::transition(&self.list, src, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        let transition = state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0;
+        if transition {
+            FD3D12DynamicRHI::transition(&self.list, src, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        }
         match source {
             FCopySource::Texture(format) => {
                 FD3D12DynamicRHI::copy_format(
@@ -667,7 +658,9 @@ impl FFrame {
                 }
             }
         }
-        FD3D12DynamicRHI::transition(&self.list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+        if transition {
+            FD3D12DynamicRHI::transition(&self.list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+        }
         self.copies.push(FReadback {
             resource,
             pitch,

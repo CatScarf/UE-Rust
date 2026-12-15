@@ -1,6 +1,47 @@
 use super::global::FGlobalShader;
 use std::{fs, path::Path};
 
+/// Material copies and lighting history use the same rectangle vertex shader.
+pub struct FCardCaptureShaders {
+    pub rectangles: Vec<u8>,
+    pub materials: [Vec<u8>; 4],
+    pub resample: Vec<u8>,
+    pub wave32: Vec<u8>,
+    pub wave64: Vec<u8>,
+    pub publish: Vec<u8>,
+}
+
+impl FCardCaptureShaders {
+    /// Keep the lookup keyed by the selected permutation instead of opaque shader indices.
+    fn load(load: impl Fn(FGlobalShader) -> Result<Vec<u8>, String>) -> Result<Self, String> {
+        let [depth, albedo, normal, emission] = FGlobalShader::lumen_card_copy();
+        let [resample, wave32, wave64, publish] = FGlobalShader::lumen_card_history();
+        Ok(Self {
+            rectangles: load(FGlobalShader::rasterize_to_rects())
+                .map_err(|e| format!("Load rectangle vertex shader: {e}"))?,
+            materials: [
+                load(depth).map_err(|e| format!("Load card depth copy: {e}"))?,
+                load(albedo).map_err(|e| format!("Load card albedo copy: {e}"))?,
+                load(normal).map_err(|e| format!("Load card normal copy: {e}"))?,
+                load(emission).map_err(|e| format!("Load card emission copy: {e}"))?,
+            ],
+            resample: load(resample).map_err(|e| format!("Load lighting history resample: {e}"))?,
+            wave32: load(wave32).map_err(|e| format!("Load wave32 lighting resample: {e}"))?,
+            wave64: load(wave64).map_err(|e| format!("Load wave64 lighting resample: {e}"))?,
+            publish: load(publish).map_err(|e| format!("Load lighting history copy: {e}"))?,
+        })
+    }
+
+    /// Prefer wave64, then wave32, then the full group shared-memory reduction.
+    pub fn history_kernel(&self, lanes: Option<std::ops::RangeInclusive<u32>>) -> &[u8] {
+        match lanes {
+            Some(range) if range.contains(&64) => &self.wave64,
+            Some(range) if range.contains(&32) => &self.wave32,
+            _ => &self.resample,
+        }
+    }
+}
+
 pub struct FShaderMap {
     pub vertex: Vec<u8>,
     pub pixel: Vec<u8>,
@@ -40,7 +81,7 @@ pub struct FShaderMap {
     pub reflection_filter: Vec<u8>,
     pub diffuse_indirect_composite: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
-    pub card_copy: Option<[Vec<u8>; 5]>,
+    pub card_copy: Option<FCardCaptureShaders>,
     pub color_mask: Option<Vec<u8>>,
     pub masked: Option<Vec<u8>>,
     pub particle_fade: Option<Vec<u8>>,
@@ -182,17 +223,7 @@ impl FShaderMap {
                 .transpose()
                 .map_err(|e| format!("Masked geometry shader: {e}"))?,
             card_copy: FGlobalShader::external_root()
-                .map(|_| -> Result<_, String> {
-                    let [depth, albedo, normal, emission] = FGlobalShader::lumen_card_copy();
-                    Ok([
-                        load(FGlobalShader::rasterize_to_rects())
-                            .map_err(|e| format!("Load rectangle vertex shader: {e}"))?,
-                        load(depth).map_err(|e| format!("Load card depth copy: {e}"))?,
-                        load(albedo).map_err(|e| format!("Load card albedo copy: {e}"))?,
-                        load(normal).map_err(|e| format!("Load card normal copy: {e}"))?,
-                        load(emission).map_err(|e| format!("Load card emission copy: {e}"))?,
-                    ])
-                })
+                .map(|_| FCardCaptureShaders::load(load))
                 .transpose()
                 .map_err(|e| format!("Load Lumen page shaders: {e}"))?,
             color_mask: FGlobalShader::external_root()

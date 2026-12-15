@@ -460,7 +460,7 @@ fn lumen_card_lighting(
         out,
         cards,
         "float3 GetCardLocalPosition(",
-        "void GetCardLocalBBox(",
+        "float3 GetCardWorldPosition(",
     )
     .map_err(|e| format!("Bind local surface coordinates: {e}"))?;
     group(
@@ -518,6 +518,130 @@ fn compute_kernel(source: &str, entry: &str) -> Result<String, String> {
         .replace(" : SV_DispatchThreadID", "")
         .replace(" : SV_GroupID", "")
         .replace(" : SV_GroupThreadID", ""))
+}
+
+/// Bind native tile formats and light selection to the shared surface cache library.
+pub fn lumen_direct_lighting(
+    output: &mut Vec<u8>,
+    tiles: &[u8],
+    lighting: &[u8],
+    direct: &[u8],
+    culling: &[u8],
+    common: &[u8],
+) -> Result<(), String> {
+    let tiles = std::str::from_utf8(tiles).map_err(|e| format!("Decode light tiles: {e}"))?;
+
+    let direct = std::str::from_utf8(direct).map_err(|e| format!("Decode shadow packing: {e}"))?;
+    let culling = std::str::from_utf8(culling)
+        .map_err(|e| format!("Decode light selection: {e}"))?
+        .replace("\r\n", "\n");
+    let culling = culling.as_str();
+    output.extend_from_slice(
+        br#"
+#ifndef BitFieldExtractU32
+#define BitFieldExtractU32(value,width,offset) (((value)>>(offset))&((1u<<(width))-1u))
+#endif
+#define MAX_LIGHT_SAMPLES 8
+"#,
+    );
+    group(
+        output,
+        tiles,
+        "struct FLightTileForCompactionPass",
+        "float4x4 FrustumTranslatedWorldToClip",
+    )
+    .map_err(|e| format!("Link light tile formats: {e}"))?;
+    group(
+        output,
+        direct,
+        "struct FShadowTrace",
+        "#define LUMEN_COLORED_LIGHT_FUNCTION_ATLAS",
+    )
+    .map_err(|e| format!("Link shadow trace packing: {e}"))?;
+    group(
+        output,
+        culling,
+        "struct FLightSample\n",
+        "float GetLightWeight(",
+    )
+    .map_err(|e| format!("Link ranked light samples: {e}"))?;
+    let shadow =
+        FShaderDefinitions::parse(lighting).map_err(|e| format!("Parse surface bias: {e}"))?;
+    shadow
+        .append(
+            output,
+            &[
+                ("GetCardBiasForShadowing", &["float3", "float3", "float"]),
+                (
+                    "GetCardWorldPositionForShadowing",
+                    &["float3", "float3", "float3", "float"],
+                ),
+            ],
+        )
+        .map_err(|e| format!("Link card shadow bias: {e}"))?;
+    let common = std::str::from_utf8(common).map_err(|e| format!("Decode light geometry: {e}"))?;
+    let mut reduction = Vec::new();
+    group(
+        &mut reduction,
+        culling,
+        "groupshared uint SharedScratchMemory[THREADGROUP_SIZE]",
+        "uint GroupReadThreadFirst(",
+    )
+    .map_err(|e| format!("Bind card wave reductions: {e}"))?;
+    group(&mut reduction, common, "uint2 ZOrder2D(", "uint3 ZOrder3D(")
+        .map_err(|e| format!("Bind card quad order: {e}"))?;
+    let reduction =
+        String::from_utf8(reduction).map_err(|e| format!("Decode tile reductions: {e}"))?;
+    output.extend_from_slice(b"\n#if UE_INLINE_RAY_TRACING\n");
+    output.extend_from_slice(
+        reduction
+            .replace("THREADGROUP_SIZE", "64")
+            .replace("WAVE_OP_WAVE_SIZE > 0", "1")
+            .replace("SharedScratchMemory", "CardReductionScratch")
+            .replace("GetGroupMin", "CardGroupMin")
+            .replace("GetGroupMax", "CardGroupMax")
+            .replace("ZOrder2D", "CardQuadOrder")
+            .replace("UNROLL", "[unroll]")
+            .as_bytes(),
+    );
+    output.extend_from_slice(b"\n#endif\n");
+    let mut factors = Vec::new();
+    group(
+        &mut factors,
+        common,
+        "float3 LuminanceFactors(",
+        "MaterialFloat Luminance(",
+    )
+    .map_err(|e| format!("Link ranking luminance: {e}"))?;
+    let factors =
+        String::from_utf8(factors).map_err(|e| format!("Decode luminance weights: {e}"))?;
+    output.extend_from_slice(
+        factors
+            .replace("LuminanceFactors", "CardLightLuminanceFactors")
+            .replace(
+                "#if WORKING_COLOR_SPACE_IS_SRGB || MATERIAL_DOMAIN_UI",
+                "#if 1",
+            )
+            .as_bytes(),
+    );
+    let mut geometry = Vec::new();
+    group(
+        &mut geometry,
+        common,
+        "MaterialFloat ComputeSquaredDistanceFromBoxToPoint(",
+        "float ComputeDistanceFromBoxToPointInside(",
+    )
+    .map_err(|e| format!("Link card distance: {e}"))?;
+    let geometry = String::from_utf8(geometry).map_err(|e| format!("Decode box distance: {e}"))?;
+    output.extend_from_slice(geometry.replace("MaterialFloat", "float").as_bytes());
+    group(
+        output,
+        culling,
+        "bool DoesLightInfluenceSphereAffectCardPageUVRange(",
+        "bool DoesLightAffectCardPageUVRange(",
+    )
+    .map_err(|e| format!("Link light sphere query: {e}"))?;
+    Ok(())
 }
 
 /// Assemble the reflection capture compute permutation and Lumen's explicit footprint lookup.

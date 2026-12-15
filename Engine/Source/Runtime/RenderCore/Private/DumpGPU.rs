@@ -303,6 +303,388 @@ fn pointer(index: usize) -> String {
     format!("{index:020x}")
 }
 
+/// A readback of one bounded dispatch batch, indexed in 32-bit words.
+struct FCardDirectLightingReadback<'a> {
+    bytes: &'a [u8],
+    cards: usize,
+    lights: usize,
+    tiles: usize,
+    traces: usize,
+    per_card: usize,
+    candidates: usize,
+    compacted: usize,
+    gather: usize,
+    masks: usize,
+    rays: usize,
+}
+
+impl<'a> FCardDirectLightingReadback<'a> {
+    const HEADER: usize = 16;
+    const BATCHABLE: usize = 3;
+    const SAMPLES: usize = 8;
+    const MASK_WORDS: usize = 16;
+
+    /// Validate the allocation before resolving any shader-controlled byte offset.
+    fn parse(bytes: &'a [u8]) -> Result<Self, String> {
+        let header = bytes
+            .get(..Self::HEADER * 4)
+            .ok_or("Truncated direct lighting counters")?;
+        let read = |word: usize| {
+            let p = word * 4;
+            u32::from_le_bytes([header[p], header[p + 1], header[p + 2], header[p + 3]]) as usize
+        };
+        let cards = read(14);
+        let lights = read(15);
+        let tiles = read(0);
+        let traces = read(2);
+        if cards == 0 || cards > 65535 / Self::SAMPLES || lights > 1 << 14 {
+            return Err(format!(
+                "Invalid card batch of {cards} cards and {lights} lights"
+            ));
+        }
+        let capacity = cards * Self::SAMPLES;
+        if tiles != read(1) || tiles > capacity || traces > tiles * 64 {
+            return Err(format!(
+                "Invalid tile counts {tiles}/{} with {traces} traces for {cards} cards",
+                read(1)
+            ));
+        }
+        let per_card = Self::HEADER + 12 * (lights + Self::BATCHABLE);
+        let candidates = per_card + 2 * cards;
+        let compacted = candidates + 2 * capacity;
+        let gather = compacted + 2 * capacity;
+        let masks = gather + 2 * capacity;
+        let rays = masks + Self::MASK_WORDS * capacity;
+        let required = 4 * (rays + traces);
+        if bytes.len() < required {
+            return Err(format!(
+                "Direct lighting requires {required} bytes, got {}",
+                bytes.len()
+            ));
+        }
+        let batch = Self {
+            bytes,
+            cards,
+            lights,
+            tiles,
+            traces,
+            per_card,
+            candidates,
+            compacted,
+            gather,
+            masks,
+            rays,
+        };
+        batch
+            .check_dispatch()
+            .map_err(|e| format!("Check dispatch dimensions: {e}"))?;
+        batch
+            .check_bins()
+            .map_err(|e| format!("Check light prefixes: {e}"))?;
+        batch
+            .check_cards()
+            .map_err(|e| format!("Check card tile stream: {e}"))?;
+        batch
+            .check_masks()
+            .map_err(|e| format!("Check shadow queue: {e}"))?;
+        Ok(batch)
+    }
+
+    /// Return a live word interval inside the validated batch allocation.
+    fn range(&self, start: usize, count: usize) -> &'a [u8] {
+        &self.bytes[4 * start..4 * (start + count)]
+    }
+
+    /// Decode one counter without requiring aligned GPU memory.
+    fn word(&self, index: usize) -> u32 {
+        let b = self.range(index, 1);
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    }
+
+    /// Check the separate group, thread and ray dispatch shapes.
+    fn check_dispatch(&self) -> Result<(), String> {
+        let expected = [
+            self.tiles,
+            1,
+            1,
+            self.tiles.div_ceil(64),
+            1,
+            1,
+            1,
+            self.traces.div_ceil(64),
+            1,
+        ];
+        for (i, n) in expected.into_iter().enumerate() {
+            let value = self.word(4 + i);
+            if value as usize != n {
+                return Err(format!("Argument {i} is {value}, expected {n}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reconstruct the exclusive scan in standalone then batched light order.
+    fn check_bins(&self) -> Result<(), String> {
+        let mut offset = 0;
+        let bins = self.lights + Self::BATCHABLE;
+        for index in (Self::BATCHABLE..bins).chain(0..Self::BATCHABLE) {
+            let row = Self::HEADER + 4 * index;
+            let allocated = self.word(row) as usize;
+            let written = self.word(row + 1) as usize;
+            let first = self.word(row + 2) as usize;
+            if allocated != written || first != offset || allocated > self.tiles - offset {
+                return Err(format!(
+                    "Light bin {index} has {written}/{allocated} tiles starting at {first}, expected {offset}"
+                ));
+            }
+            offset += allocated;
+        }
+        if offset != self.tiles {
+            return Err(format!(
+                "Scanned {offset} light tiles, expected {}",
+                self.tiles
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verify that every card rank has exactly one producer and a matching gather item.
+    fn check_cards(&self) -> Result<(), String> {
+        let mut live = vec![false; self.tiles];
+        let mut total = 0;
+        for card in 0..self.cards {
+            let span = self.word(self.per_card + 2 * card);
+            let count = (span >> 24) as usize;
+            let first = (span & 0xffffff) as usize;
+            if count > Self::SAMPLES || first + count > self.tiles {
+                return Err(format!(
+                    "Invalid card range {first}+{count} for tile {card}"
+                ));
+            }
+            total += count;
+        }
+        if total != self.tiles {
+            return Err(format!(
+                "Card list has {total} entries for {} light tiles",
+                self.tiles
+            ));
+        }
+        for i in 0..self.tiles {
+            let light = self.word(self.candidates + 2 * i);
+            let item = self.word(self.candidates + 2 * i + 1);
+            let card = (item & 0xffffff) as usize;
+            let rank = ((item >> 24) & 63) as usize;
+            if card >= self.cards || (light & 0x0fffffff) as usize >= self.lights {
+                return Err(format!("Out-of-range light or card at candidate {i}"));
+            }
+            let span = self.word(self.per_card + 2 * card);
+            if rank >= (span >> 24) as usize {
+                return Err(format!("Candidate {i} exceeds tile {card} rank count"));
+            }
+            let slot = (span & 0xffffff) as usize + rank;
+            if std::mem::replace(&mut live[slot], true) {
+                return Err(format!("Duplicate producer at card {card}, rank {rank}"));
+            }
+            self.check_gather(light, slot)
+                .map_err(|e| format!("Read candidate {i}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Cross-check compacted light identities against the receiver's shadow indirection.
+    fn check_gather(&self, light: u32, slot: usize) -> Result<(), String> {
+        let gathered = self.word(self.gather + 2 * slot);
+        let mask = self.word(self.gather + 2 * slot + 1);
+        if gathered != light & 0x7fffffff {
+            return Err(format!("Wrong gathered light {gathered} in slot {slot}"));
+        }
+        if light >> 31 == 0 {
+            if mask != u32::MAX {
+                return Err(format!("Unshadowed light references mask {mask}"));
+            }
+        } else if mask as usize >= self.tiles
+            || self.word(self.compacted + 2 * mask as usize) != gathered
+        {
+            return Err(format!("Mask {mask} does not reference light {gathered}"));
+        }
+        Ok(())
+    }
+
+    /// Require complete visibility for every texel after traversal, including reduced quads.
+    fn check_masks(&self) -> Result<(), String> {
+        let bytes = self.range(self.masks, self.tiles * Self::MASK_WORDS);
+        if let Some(i) = bytes.iter().position(|value| value & 128 == 0) {
+            return Err(format!(
+                "Unresolved shadow at light tile {}, texel {}",
+                i / 64,
+                i % 64
+            ));
+        }
+        for i in 0..self.traces {
+            let trace = self.word(self.rays + i);
+            if (trace & 0xffffff) as usize >= self.tiles || trace >> 30 > 1 {
+                return Err(format!("Invalid trace {trace:#x} at index {i}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Gather interleaved per-bin counters as a native contiguous buffer.
+    fn column(&self, start: usize, stride: usize, count: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 * count);
+        for i in 0..count {
+            out.extend_from_slice(self.range(start + i * stride, 1));
+        }
+        out
+    }
+}
+
+impl FCapture {
+    /// Keep the pre-trace mask separate from visibility resolved by hardware traversal.
+    fn write_card_attenuation(&mut self, resource: &FResource, data: &[u8]) -> Result<(), String> {
+        let first = resource
+            .name
+            .strip_prefix("CardAttenuation")
+            .ok_or("Missing mask batch")?
+            .parse::<u32>()
+            .map_err(|e| format!("Read mask batch: {e}"))?;
+        let head = data
+            .first_chunk::<64>()
+            .ok_or("Missing attenuation counters")?;
+        let words = head.as_chunks::<4>().0;
+        let count = u32::from_le_bytes(words[0]) as usize;
+        let cards = u32::from_le_bytes(words[14]) as usize;
+        let lights = u32::from_le_bytes(words[15]) as usize;
+        if cards > 65535 / 8 || count > cards * 8 || lights > 1 << 14 {
+            return Err(format!(
+                "Invalid attenuation counters: {count} tiles, {cards} cards, {lights} lights"
+            ));
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let offset = 8 * (8 + 6 * (lights + 3) + cards + 3 * cards * 8);
+        let masks = data
+            .get(offset..offset + 64 * count)
+            .ok_or("Missing attenuation mask range")?;
+        let mut label = String::from("Lumen.DirectLighting.AttenuationMaskTiles");
+        if first != 0 {
+            label.push_str(&format!(".Batch{first}"));
+        }
+        let mut plane = FResource::new(&label, "StructuredUint", [0, 0]);
+        plane.pass = resource.pass;
+        self.record(&plane, masks)
+            .map_err(|e| format!("Record unresolved shadow mask: {e}"))
+    }
+
+    /// Expose each logical buffer at the event that produced its final contents.
+    fn write_card_direct_lighting(
+        &mut self,
+        resource: &FResource,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let queue = FCardDirectLightingReadback::parse(data)
+            .map_err(|e| format!("Decode {}: {e}", resource.name))?;
+        let first = resource
+            .name
+            .strip_prefix("CardDirectLighting")
+            .ok_or("Missing direct lighting batch identifier")?
+            .parse::<u32>()
+            .map_err(|e| format!("Decode batch offset: {e}"))?;
+        let suffix = if first == 0 {
+            String::new()
+        } else {
+            format!(".Batch{first}")
+        };
+        let start = resource
+            .pass
+            .checked_sub(8)
+            .ok_or("Missing direct lighting producer events")?;
+        let mut emit =
+            |stage: usize, name: &str, format: &str, bytes: &[u8]| -> Result<(), String> {
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                let label = format!("Lumen.DirectLighting.{name}{suffix}");
+                let mut plane = FResource::new(&label, format, [0, 0]);
+                plane.pass = start + stage;
+                self.record(&plane, bytes)
+                    .map_err(|e| format!("Save {label}: {e}"))
+            };
+        let word = "StructuredUint";
+        let pair = "StructuredUint2";
+        let args = "ByteAddressBuffer";
+        for (stage, name, format, offset, count) in [
+            (1, "LightTileAllocator", word, 0, 1),
+            (1, "LightTileAllocatorForPerCardTileDispatch", word, 1, 1),
+            (1, "LightTiles", pair, queue.candidates, 2 * queue.tiles),
+            (3, "DispatchLightTilesIndirectArgs", args, 4, 6),
+            (
+                4,
+                "CompactedLightTiles",
+                pair,
+                queue.compacted,
+                2 * queue.tiles,
+            ),
+            (
+                4,
+                "LightTilesPerCardTile",
+                pair,
+                queue.gather,
+                2 * queue.tiles,
+            ),
+            (5, "ShadowTraceAllocator", word, 2, 1),
+            (5, "ShadowTraces", word, queue.rays, queue.traces),
+            (6, "ShadowTraceIndirectArgs", args, 10, 3),
+            (
+                7,
+                "ShadowMaskTiles",
+                word,
+                queue.masks,
+                queue.tiles * FCardDirectLightingReadback::MASK_WORDS,
+            ),
+        ] {
+            emit(stage, name, format, queue.range(offset, count))
+                .map_err(|e| format!("Export direct lighting stream: {e}"))?;
+        }
+        let bins = queue.lights + FCardDirectLightingReadback::BATCHABLE;
+        for (stage, name, column) in [
+            (1, "LightTileAllocatorPerLight", 0),
+            (2, "LightTileOffsetsPerLight", 2),
+            (4, "CompactedLightTileAllocatorPerLight", 1),
+        ] {
+            let counters = queue.column(FCardDirectLightingReadback::HEADER + column, 4, bins);
+            emit(stage, name, word, &counters)
+                .map_err(|e| format!("Export light bin data: {e}"))?;
+        }
+        let commands = FCardDirectLightingReadback::HEADER + 4 * bins;
+        let mut dispatch = Vec::with_capacity(12 * bins);
+        for bin in 0..bins {
+            let index = commands + 4 * bin;
+            let count = queue.word(FCardDirectLightingReadback::HEADER + 4 * bin);
+            if queue.word(index) != 2 * count
+                || queue.word(index + 1) != 1
+                || queue.word(index + 2) != 1
+            {
+                return Err(format!("Invalid dispatch for light bin {bin}"));
+            }
+            dispatch.extend_from_slice(queue.range(index, 3));
+        }
+        emit(3, "DispatchTilesPerLightIndirectArgs", args, &dispatch)
+            .map_err(|e| format!("Export shadow groups: {e}"))?;
+        emit(
+            3,
+            "DrawTilesPerLightIndirectArgs",
+            args,
+            queue.range(commands + 4 * bins, 4 * bins),
+        )
+        .map_err(|e| format!("Export light tile draws: {e}"))?;
+        let cards = queue.column(queue.per_card, 2, queue.cards);
+        emit(1, "LightTileOffsetNumPerCardTile", word, &cards)
+            .map_err(|e| format!("Export tile offsets: {e}"))
+    }
+}
+
 impl FCapture {
     /// Slice the GPU scene readback using the same float4 offsets and element counts as the bound SRVs.
     pub fn write_card_tables(
@@ -310,6 +692,7 @@ impl FCapture {
         scene: &[u8],
         tables: [[usize; 2]; 5],
         lighting: [[usize; 2]; 10],
+        direct_lights: [usize; 2],
         pass: usize,
         producer: &mut FPass,
     ) -> Result<(), String> {
@@ -326,6 +709,19 @@ impl FCapture {
         {
             return Err(format!("Mismatched Lumen table extents {tables:?}"));
         }
+        let [light_start, light_count] = direct_lights;
+        let light_count = if light_start == 0 && light_count == 0 {
+            0
+        } else {
+            light_count
+                .max(16)
+                .checked_next_power_of_two()
+                .ok_or("Light allocation overflow")?
+        };
+        let sphere_start = light_count
+            .checked_mul(9)
+            .and_then(|n| light_start.checked_add(n))
+            .ok_or("Light sphere address overflow")?;
         let updates = [
             "Lumen.CardPageUpdateDataBuffer",
             "Lumen.PriorityHistogram",
@@ -342,6 +738,16 @@ impl FCapture {
         .zip(lighting)
         .map(|(name, range)| (name, range, 4));
         for (name, [row, count], stride) in [
+            (
+                "Lumen.DirectLighting.Lights",
+                [light_start, light_count],
+                144,
+            ),
+            (
+                "Lumen.DirectLighting.LightInfluenceSpheres",
+                [sphere_start, light_count],
+                16,
+            ),
             ("Lumen.Cards", cards, 16),
             ("Lumen.PrimitiveInstanceOffsets", primitives, 4),
             ("Lumen.MeshCards", meshes, 16),
@@ -369,7 +775,9 @@ impl FCapture {
             let bytes = scene
                 .get(start..end)
                 .ok_or_else(|| format!("{name} extends beyond the scene readback"))?;
-            let format = if name == "Lumen.CardPageUpdateDataBuffer" {
+            let format = if stride == 144 {
+                "FLumenPackedLight"
+            } else if name == "Lumen.CardPageUpdateDataBuffer" {
                 "StructuredUint4"
             } else if stride == 16 {
                 "StructuredFloat4"
@@ -513,6 +921,16 @@ impl FCapture {
                 .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'.'))
         {
             return Err(format!("Invalid dump resource name {}", resource.name));
+        }
+        if resource.format == "CardAttenuation" {
+            return self
+                .write_card_attenuation(&resource, data)
+                .map_err(|e| format!("Publish attenuation: {e}"));
+        }
+        if resource.format == "CardDirectLighting" {
+            return self
+                .write_card_direct_lighting(&resource, data)
+                .map_err(|e| format!("Publish direct lighting: {e}"));
         }
         let pass = resource.pass;
         let size = resource.extent;
@@ -1511,10 +1929,11 @@ impl FCapture {
             }
         } else {
             desc["Desc"] = json!("FRDGBufferDesc");
-            let stride = if matches!(r.format.as_str(), "StructuredFloat4" | "StructuredUint4") {
-                16
-            } else {
-                4
+            let stride = match r.format.as_str() {
+                "StructuredFloat4" | "StructuredUint4" => 16,
+                "StructuredUint2" => 8,
+                "FLumenPackedLight" => 144,
+                _ => 4,
             };
             desc["BytesPerElement"] = json!(stride);
             desc["NumElements"] = json!(bytes.len() / stride);

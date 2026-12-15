@@ -1,0 +1,162 @@
+RWBuffer<uint> CardTileShadowFactors : register(u20);
+
+groupshared uint CardShadowCandidates[32];
+groupshared uint CardShadowTraceCount;
+groupshared uint CardShadowTraceBase;
+groupshared uint CardQuadCount[8];
+groupshared uint CardMaskWords[8];
+
+// Convert a physical texel coordinate to the eight-word light visibility history.
+uint TileFactorAddress(uint2 atlasPixel,uint light)
+{
+    uint2 tile=atlasPixel/CARD_TILE_SIZE;
+    uint index=tile.y*(PrimaryExtent.x/CARD_TILE_SIZE)+tile.x;
+    return 8*index+((light&255u)>>5);
+}
+
+// A light can be traced once per quad only after a completely uniform update.
+bool WasCardShadowUniform(uint2 atlasPixel,uint light)
+{
+    uint value=CardTileShadowFactors[TileFactorAddress(atlasPixel,light)];
+    return (value&(1u<<(light&31u)))!=0;
+}
+
+// Reconstruct the receiver from the same depth, normal and material planes as lighting.
+FLumenSurfaceCacheData CardReceiver(FLumenCardPageData page,uint2 offset)
+{
+    float2 center=float2(offset)+0.5;
+    float2 cardUV=page.CardUVRect.xy+page.CardUVTexelScale*center;
+    float2 atlasUV=page.PhysicalAtlasUVRect.xy+page.PhysicalAtlasUVTexelScale*center;
+    return GetSurfaceCacheData(GetLumenCardData(page.CardIndex),cardUV,atlasUV);
+}
+
+// Index the two adjacent words stored in each shared queue record.
+uint CardQueueRead(uint base,uint index)
+{
+    return SceneOutput[base+(index>>1)][index&1];
+}
+
+// Write distinct words independently when two trace groups share a row.
+void CardQueueWrite(uint base,uint index,uint value)
+{
+    uint row=base+(index>>1);
+    uint previous;
+    if((index&1)==0)InterlockedExchange(SceneOutput[row].x,value,previous);
+    else InterlockedExchange(SceneOutput[row].y,value,previous);
+}
+
+// Resolve visibility from the seven-bit scalar component without the completion flag.
+float CardVisibility(FCardLightLayout layout,uint mask,uint lane)
+{
+    if(mask==0xffffffffu)return 1.0;
+    uint word=CardQueueRead(layout.Masks+8*mask,lane>>2);
+    return float((word>>((lane&3)*8))&127)/127.0;
+}
+
+// Each shadow trace owns one byte even when neighboring pixels update the same word.
+void ResolveCardShadow(FCardLightLayout layout,uint mask,uint2 coord,bool occluded)
+{
+    uint lane=coord.y*8+coord.x;
+    uint row=layout.Masks+mask*8+(lane>>3);
+    uint shift=(lane&3)*8;
+    uint keep=~(127u<<shift);
+    uint complete=128u<<shift;
+    if((lane&4)==0)
+    {
+        if(occluded)InterlockedAnd(SceneOutput[row].x,keep);
+        InterlockedOr(SceneOutput[row].x,complete);
+    }
+    else
+    {
+        if(occluded)InterlockedAnd(SceneOutput[row].y,keep);
+        InterlockedOr(SceneOutput[row].y,complete);
+    }
+}
+
+// Clear shared masks and quad eligibility at the start of each light tile.
+void BeginCardMask(uint lane)
+{
+    if(lane==0)CardShadowTraceCount=0;
+    if(lane<8)
+    {
+        CardQuadCount[lane]=0;
+        CardMaskWords[lane]=0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Evaluate attenuation and geometric facing before scheduling expensive visibility work.
+bool NeedsCardShadow(FCardLightLayout layout,FLightTileForShadowMaskPass tile,
+                     FLumenCardPageData page,uint2 pixel)
+{
+    FLumenSurfaceCacheData receiver=CardReceiver(page,tile.TileCoord*CARD_TILE_SIZE+pixel);
+    if(!receiver.bValid)return false;
+    FCardLightSample light=SampleCardLight(layout,tile.LightIndex,receiver.WorldPosition);
+    float cosine=saturate(dot(light.Direction,receiver.WorldNormal));
+    return light.Shadow && light.Attenuation*cosine>0.0;
+}
+
+// Rotate the surviving quad sample using the page's direct lighting temporal index.
+void AppendCardTrace(uint tile,uint2 pixel,bool pending,bool uniformTile,uint temporal)
+{
+    uint quad=((pixel.y&3)>>1)*4+(pixel.x>>1);
+    if(pending)InterlockedAdd(CardQuadCount[quad],1);
+    GroupMemoryBarrierWithGroupSync();
+    bool reduced=uniformTile && CardQuadCount[quad]==4;
+    uint phase=2*(pixel.y&1)+(pixel.x&1);
+    if(pending && (!reduced || phase==(temporal&3)))
+    {
+        FShadowTrace trace;
+        trace.LightTileIndex=tile;
+        trace.LightTileCoord=pixel;
+        trace.DownSampleLevel=uint(reduced);
+        uint destination;
+        InterlockedAdd(CardShadowTraceCount,1,destination);
+        CardShadowCandidates[destination]=PackShadowTrace(trace);
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Reserve a single global trace interval per tile and publish the initial attenuation mask.
+void PublishCardMask(FCardLightLayout layout,uint slot,uint lane,uint part)
+{
+    if(lane==0)
+    {
+        uint base;
+        InterlockedAdd(SceneOutput[1].x,CardShadowTraceCount,base);
+        CardShadowTraceBase=base;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<CardShadowTraceCount)
+        CardQueueWrite(layout.Traces,CardShadowTraceBase+lane,CardShadowCandidates[lane]);
+    if(lane<4)
+        SceneOutput[layout.Masks+8*slot+4*part+lane]=uint2(CardMaskWords[2*lane],CardMaskWords[2*lane+1]);
+}
+
+// Compact only unresolved receivers while preserving fully occluded mask entries.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,4,1)]
+void LumenSceneDirectLightingShadowMaskFromLightAttenuationCS(uint3 group:SV_GroupID,
+                                                             uint3 thread:SV_GroupThreadID,
+                                                             uint lane:SV_GroupIndex)
+{
+    Surface_PhysicalAtlasSize=float2(PrimaryExtent);
+    Surface_InvPhysicalAtlasSize=rcp(Surface_PhysicalAtlasSize);
+    Surface_NumCards=ProbeSpacing;
+    DiffuseColorBoost=asfloat(IntegrateProbes);
+    FCardLightLayout layout=GetCardLightLayout();
+    uint bin=asuint(ExposurePercentiles.x);
+    uint slot=SceneOutput[9+bin*2].x+(group.x>>1);
+    uint part=group.x&1;
+    uint2 pixel=thread.xy+uint2(0,4*part);
+    FLightTileForShadowMaskPass tile=UnpackLightTileForShadowMaskPass(SceneOutput[layout.Compacted+slot]);
+    FLumenCardPageData page=GetLumenCardPageData(tile.CardPageIndex);
+    BeginCardMask(lane);
+    bool pending=NeedsCardShadow(layout,tile,page,pixel);
+    uint mask=pending?127u:128u;
+    InterlockedOr(CardMaskWords[lane>>2],mask<<((lane&3)*8));
+    uint2 base=page.PhysicalAtlasCoord+tile.TileCoord*CARD_TILE_SIZE;
+    bool uniformTile=WasCardShadowUniform(base,tile.LightIndex);
+    AppendCardTrace(slot,pixel,pending,uniformTile,page.DirectLightingTemporalIndex);
+    PublishCardMask(layout,slot,lane,part);
+}

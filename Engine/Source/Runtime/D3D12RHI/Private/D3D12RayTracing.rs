@@ -12,7 +12,7 @@ pub(super) struct FRayTracingPipeline {
     device: ID3D12Device5,
     pub radiance_cache: ID3D12PipelineState,
     pub radiosity: Option<FRadiosityPipelines>,
-    pub card_direct_lighting: Option<ID3D12PipelineState>,
+    pub card_direct_lighting: Option<[ID3D12PipelineState; 2]>,
     pub probes: ID3D12PipelineState,
     pub reflections: ID3D12PipelineState,
     scene: Option<FScene>,
@@ -368,7 +368,14 @@ impl FRayTracingPipeline {
             card_direct_lighting: shaders
                 .card_direct_lighting
                 .as_ref()
-                .map(|shader| uav::compute_pso(device_as_base, root, shader))
+                .map(|stages| -> Result<_, String> {
+                    Ok([
+                        uav::compute_pso(device_as_base, root, &stages[0])
+                            .map_err(|e| format!("Create light queue: {e}"))?,
+                        uav::compute_pso(device_as_base, root, &stages[1])
+                            .map_err(|e| format!("Create attenuation mask: {e}"))?,
+                    ])
+                })
                 .transpose()
                 .map_err(|e| format!("Create Lumen direct lighting pipeline: {e}"))?,
             probes,

@@ -1,0 +1,68 @@
+// Generate a 64-wide ray stream from the actual number of unresolved receivers.
+void LumenDirectLightingHardwareRayTracingIndirectArgsCS()
+{
+    uint count=SceneOutput[1].x;
+    SceneOutput[5]=uint2(1,(count+63)/64);
+    SceneOutput[6]=uint2(1,0);
+}
+
+// Trace the finite segment from the slope-biased receiver toward the source.
+bool CardShadowOccluded(FCardLightLayout layout,FLumenSurfaceCacheData receiver,FCardLightSample light)
+{
+    RayDesc ray;
+    ray.Direction=light.Direction;
+    ray.TMin=0;
+    ray.TMax=ExposureLogRange.x;
+    if(light.Type!=0)
+        ray.TMax=min(ray.TMax,max(light.Distance-ExposureLogRange.y,0.0));
+    if(ray.TMax<=0)return false;
+    ray.Origin=GetCardWorldPositionForShadowing(receiver.WorldPosition,ray.Direction,
+                                               receiver.WorldNormal,ExposureLuminance.x);
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    uint flags=asuint(ExposureLuminance.y)!=0?RAY_FLAG_NONE:RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
+    query.TraceRayInline(LumenAccelerationStructure,flags,255,ray);
+    uint iterations=0;
+    while(query.Proceed())
+    {
+        if(++iterations>asuint(ExposurePercentiles.y))
+        {
+            query.Abort();
+            return true;
+        }
+        if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+        float3 hit=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
+        if(AcceptLumenIntersection(layout.PrimitiveStart,query.CandidatePrimitiveIndex(),
+                                    query.CandidateTriangleBarycentrics(),hit,ray.Direction))
+            query.CommitNonOpaqueTriangleHit();
+    }
+    return query.CommittedStatus()==COMMITTED_TRIANGLE_HIT;
+}
+
+// Propagate the selected ray only to neighbors participating in the same reduced quad.
+void CompleteCardShadow(FCardLightLayout layout,FShadowTrace trace,bool occluded)
+{
+    ResolveCardShadow(layout,trace.LightTileIndex,trace.LightTileCoord,occluded);
+    if(trace.DownSampleLevel==0)return;
+    uint2 base=trace.LightTileCoord&~1u;
+    [unroll]for(uint i=0;i<4;i++)
+    {
+        uint2 coord=base+uint2(i&1,i>>1);
+        if(any(coord!=trace.LightTileCoord))
+            ResolveCardShadow(layout,trace.LightTileIndex,coord,occluded);
+    }
+}
+
+// Recover the compacted light tile before tracing one near-field hardware shadow ray.
+void LumenDirectLightingHardwareRayTracingCS(FCardLightLayout layout,uint index)
+{
+    if(index>=SceneOutput[1].x)return;
+    FShadowTrace trace=UnpackShadowTrace(CardQueueRead(layout.Traces,index));
+    uint2 packed=SceneOutput[layout.Compacted+trace.LightTileIndex];
+    FLightTileForShadowMaskPass tile=UnpackLightTileForShadowMaskPass(packed);
+    FLumenCardPageData page=GetLumenCardPageData(tile.CardPageIndex);
+    uint2 offset=tile.TileCoord*CARD_TILE_SIZE+trace.LightTileCoord;
+    FLumenSurfaceCacheData surface=CardReceiver(page,offset);
+    FCardLightSample light=SampleCardLight(layout,tile.LightIndex,surface.WorldPosition);
+    bool blocked=CardShadowOccluded(layout,surface,light);
+    CompleteCardShadow(layout,trace,blocked);
+}

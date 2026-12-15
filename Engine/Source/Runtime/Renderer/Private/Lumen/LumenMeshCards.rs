@@ -720,6 +720,8 @@ impl FLumenSceneFrameTemporaries {
             previous_page_table: self.previous_page_table.clone(),
             radiosity: self.radiosity,
             diffuse_color_boost: diffuse_color_boost.max(1.).recip(),
+            direct_lights: [0; 2],
+            direct_light_slots: Vec::new(),
             lighting: self
                 .lighting
                 .ranges(page_start + 4 * count + count.div_ceil(2)),

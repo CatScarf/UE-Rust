@@ -2,7 +2,7 @@ use super::*;
 use render_core::dump_gpu::{FCapture, FPass, FResource};
 use std::path::PathBuf;
 
-const QUERIES: u32 = 256;
+const QUERIES: u32 = 4096;
 
 pub(super) struct FDump(Option<FFrame>);
 
@@ -25,6 +25,7 @@ struct FFrame {
     output: FCapture,
     card_tables: Option<[[usize; 2]; 5]>,
     lighting: [[usize; 2]; 10],
+    direct_lights: [usize; 2],
 }
 
 struct FReadback {
@@ -77,6 +78,7 @@ impl FDump {
             metering: None,
             card_tables: None,
             lighting: Default::default(),
+            direct_lights: [0; 2],
 
             used: 0,
             passes: Vec::new(),
@@ -93,10 +95,16 @@ impl FDump {
     }
 
     /// Retain scene ranges for the single captured frame without extra GPU copies.
-    pub(super) fn card_tables(&mut self, tables: [[usize; 2]; 5], lighting: [[usize; 2]; 10]) {
+    pub(super) fn card_tables(
+        &mut self,
+        tables: [[usize; 2]; 5],
+        lighting: [[usize; 2]; 10],
+        direct_lights: [usize; 2],
+    ) {
         if let Some(frame) = &mut self.0 {
             frame.card_tables = Some(tables);
             frame.lighting = lighting;
+            frame.direct_lights = direct_lights;
         }
     }
 
@@ -452,7 +460,7 @@ impl FDump {
             ("ReflectionTemporal", _) | (_, "ReflectionTrace") => Some(24usize),
             (_, "GatherHistory") => Some(32),
             (_, "ShortRangeAO") => Some(8),
-            (_, "RadianceCache") => Some(8),
+            (_, "RadianceCache" | "CardDirectLighting" | "CardAttenuation") => Some(8),
             ("Lumen.RadiosityTiles" | "Lumen.RadiosityIndirectArgs", "PF_R32_UINT")
             | (_, "PF_FloatRGB") => Some(4),
             (_, "ReflectionHistory" | "LightingPair" | "ScreenTraceHistory") => Some(16),
@@ -587,7 +595,14 @@ impl FDump {
                     .ok_or("Missing scene upload for Lumen cards")?;
 
                 f.output
-                    .write_card_tables(&data, tables, f.lighting, copy.info.pass, producer)
+                    .write_card_tables(
+                        &data,
+                        tables,
+                        f.lighting,
+                        f.direct_lights,
+                        copy.info.pass,
+                        producer,
+                    )
                     .map_err(|e| format!("Export surface cache scene tables: {e}"))?;
             }
             f.output

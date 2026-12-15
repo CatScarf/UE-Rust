@@ -238,6 +238,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Schedule two attenuation groups for each card light tile.
+    pub fn lumen_card_shadow_mask() -> Self {
+        Self {
+            entry: "LumenSceneDirectLightingShadowMaskFromLightAttenuationCS",
+            ..Self::deferred().inline_rays()
+        }
+    }
+
     /// Shade mapped surface tiles with hardware visibility queries.
     pub fn lumen_card_direct_lighting() -> Self {
         Self {

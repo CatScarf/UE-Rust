@@ -1,0 +1,101 @@
+groupshared uint CardUniformWords[8];
+groupshared uint CardVisibilityStates[MAX_LIGHT_SAMPLES];
+
+// Integrate finite source irradiance at the card receiver before pre-exposure.
+float3 CardLightIrradiance(FCardLightSample light,float3 normal)
+{
+    float cosine=dot(normal,light.DiffuseDirection);
+    if(light.Type!=0 && light.SourceRadius>0)
+    {
+        float sinSquared=saturate(Square(light.SourceRadius)*light.SourceFalloff);
+        cosine=SphereHorizonCosWrap(cosine,sinSquared);
+    }
+    return light.Color*(light.Attenuation*saturate(cosine)*light.DiffuseScale);
+}
+
+// Track both outcomes for each ranked light, ignoring invalid atlas texels.
+float3 GatherCardLights(FCardLightLayout layout,FLumenSurfaceCacheData receiver,
+                        uint base,uint count,uint lane)
+{
+    float3 irradiance=0;
+    if(receiver.bValid)
+    {
+        for(uint rank=0;rank<count;rank++)
+        {
+            uint2 packed=SceneOutput[layout.PerCard+base+rank];
+            FLightTileForLightPass item=UnpackLightTileForLightPass(packed);
+            float shadow=CardVisibility(layout,item.ShadowMaskIndex,lane);
+            InterlockedOr(CardVisibilityStates[rank],shadow>0?1u:2u);
+            if(shadow>0)
+            {
+                FCardLightSample light=SampleCardLight(layout,item.LightIndex,receiver.WorldPosition);
+                irradiance+=CardLightIrradiance(light,receiver.WorldNormal)*shadow;
+            }
+        }
+    }
+    return irradiance;
+}
+
+// Publish the light-index bitset only after all lanes have voted on visibility.
+void PublishTileVisibility(FCardLightLayout layout,uint2 origin,uint base,uint count,uint lane)
+{
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<count && CardVisibilityStates[lane&7]!=3)
+    {
+        uint2 packed=SceneOutput[layout.PerCard+base+lane];
+        uint light=UnpackLightTileForLightPass(packed).LightIndex;
+        InterlockedOr(CardUniformWords[(light&255)>>5],1u<<(light&31));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<8)CardTileShadowFactors[TileFactorAddress(origin,0)+lane]=CardUniformWords[lane];
+}
+
+// Combine the ranked light list with persistent indirect irradiance and emissive radiance.
+void ShadeDirectCardTile(FCardLightLayout layout,uint index,uint2 pixel,uint lane)
+{
+    if(lane<8)
+    {
+        CardVisibilityStates[lane]=0;
+        CardUniformWords[lane]=0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    FCardTileData tile=LoadDirectTile(index);
+    FLumenCardPageData page=GetLumenCardPageData(tile.CardPageIndex);
+    uint2 origin=tile.TileCoord*CARD_TILE_SIZE;
+    FLumenSurfaceCacheData receiver=CardReceiver(page,origin+pixel);
+    uint range=SceneOutput[layout.CardOffset+index].x;
+    uint base=range&0xffffffu;
+    uint count=range>>24;
+    float3 irradiance=GatherCardLights(layout,receiver,base,count,lane);
+    uint2 atlas=page.PhysicalAtlasCoord+origin;
+    PublishTileVisibility(layout,atlas,base,count,lane);
+    atlas+=pixel;
+    float3 direct=irradiance/OneOverCachedLightingPreExposure;
+    float3 outgoing=CombineFinalLighting(receiver,direct,IndirectLightingAtlas[atlas].rgb);
+    int3 seed=int3(atlas,page.DirectLightingTemporalIndex);
+    RWDirectLightingAtlas[atlas]=QuantizeForFloatRenderTarget(direct,seed);
+    RWFinalLightingAtlas[atlas]=QuantizeForFloatRenderTarget(outgoing,seed);
+}
+
+// Run each producer as a separate dispatch with one shared scene descriptor table.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void LumenCardBatchDirectLightingCS(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID,uint lane:SV_GroupIndex)
+{
+    Surface_PhysicalAtlasSize=float2(PrimaryExtent);
+    Surface_InvPhysicalAtlasSize=rcp(Surface_PhysicalAtlasSize);
+    Surface_NumCards=ProbeSpacing;
+    DiffuseColorBoost=asfloat(IntegrateProbes);
+    FCardLightLayout layout=GetCardLightLayout();
+    switch(DeferredPassMode)
+    {
+        case 0: ClearLightTileAllocators(layout,lane); break;
+        case 1: BuildLightTilesCS(layout,group.x,lane); break;
+        case 2: if(lane==0)ComputeLightTileOffsetsPerLightCS(layout); break;
+        case 3: InitializeLightTileIndirectArgsCS(layout,lane); break;
+        case 4: CompactLightTilesCS(layout,group.x*64+lane); break;
+        case 6: if(lane==0)LumenDirectLightingHardwareRayTracingIndirectArgsCS(); break;
+        case 7: LumenDirectLightingHardwareRayTracingCS(layout,group.y*64+lane); break;
+        case 8: ShadeDirectCardTile(layout,group.x,thread.xy,lane); break;
+    }
+}

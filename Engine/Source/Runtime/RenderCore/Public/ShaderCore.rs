@@ -58,7 +58,7 @@ pub struct FShaderMap {
     pub gather_history_fix: Vec<u8>,
     pub inline_radiance_cache: Vec<u8>,
     pub radiosity: Option<[Vec<u8>; 8]>,
-    pub card_direct_lighting: Option<Vec<u8>>,
+    pub card_direct_lighting: Option<[Vec<u8>; 2]>,
     pub inline_probes: Vec<u8>,
     pub inline_reflections: Vec<u8>,
     pub hzb: Vec<u8>,
@@ -174,7 +174,14 @@ impl FShaderMap {
                 .transpose()
                 .map_err(|e| format!("Load Lumen scene shaders: {e}"))?,
             card_direct_lighting: FGlobalShader::external_root()
-                .map(|_| load(FGlobalShader::lumen_card_direct_lighting()))
+                .map(|_| -> Result<_, String> {
+                    Ok([
+                        load(FGlobalShader::lumen_card_direct_lighting())
+                            .map_err(|e| format!("Load light tile pipeline: {e}"))?,
+                        load(FGlobalShader::lumen_card_shadow_mask())
+                            .map_err(|e| format!("Load attenuation mask pipeline: {e}"))?,
+                    ])
+                })
                 .transpose()
                 .map_err(|e| format!("Load card direct lighting: {e}"))?,
             inline_radiance_cache: load(FGlobalShader::radiance_cache().inline_rays())

@@ -385,6 +385,8 @@ pub struct FRHICardCapture {
     pub instance_map: [usize; 2],
     pub primitive_map: [usize; 2],
     pub lighting: [[usize; 2]; 10],
+    pub direct_lights: [usize; 2],
+    pub direct_light_slots: Vec<u32>,
     pub diffuse_color_boost: f32,
     pub size: [u32; 2],
     pub atlas_size: [u32; 2],

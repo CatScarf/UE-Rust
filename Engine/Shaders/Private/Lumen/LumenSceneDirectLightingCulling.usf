@@ -1,0 +1,347 @@
+// Address the per-view card light streams in units of two unsigned words.
+struct FCardLightLayout
+{
+    uint LightStart;
+    uint SphereStart;
+    uint PrimitiveStart;
+    uint LightCount;
+    uint SlotCount;
+    uint CardCount;
+    uint CardOffset;
+    uint LightTiles;
+    uint Compacted;
+    uint PerCard;
+    uint Masks;
+    uint Traces;
+};
+
+// Bind the compact light array independently of the deferred primitive address.
+FCardLightLayout GetCardLightLayout()
+{
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    FCardLightLayout result;
+    uint deferred=header+35+uint(Scene[header].z)+uint(Scene[header].w);
+    result.PrimitiveStart=deferred+2*uint(Scene[header].x)+4*uint(Scene[deferred-1].w);
+    result.LightStart=asuint(AdaptationSpeed.x);
+    result.LightCount=asuint(AdaptationSpeed.y);
+        uint allocation=1u<<(firstbithigh(max(16u,result.LightCount)-1u)+1);
+    result.SphereStart=result.LightStart+9*allocation;
+    result.SlotCount=3+result.LightCount;
+    result.CardCount=asuint(ExposureDelta);
+    result.CardOffset=8+6*result.SlotCount;
+    result.LightTiles=result.CardOffset+result.CardCount;
+    uint capacity=result.CardCount*MAX_LIGHT_SAMPLES;
+    result.Compacted=result.LightTiles+capacity;
+    result.PerCard=result.Compacted+capacity;
+    result.Masks=result.PerCard+capacity;
+    result.Traces=result.Masks+8*capacity;
+    return result;
+}
+
+// Fetch a directional or finite light by its dense index.
+uint CardLightAddress(FCardLightLayout layout,uint light)
+{
+    return layout.LightStart+9*light;
+}
+
+// Read the packed page and tile coordinates for the active batch.
+FCardTileData LoadDirectTile(uint card)
+{
+    uint index=ViewExtent.y+card;
+    return UnpackCardTileData(asuint(Scene[ViewExtent.x+(index>>2)][index&3]));
+}
+
+// Clear all live counters without touching unallocated masks and trace records.
+void ClearLightTileAllocators(FCardLightLayout layout,uint lane)
+{
+    if(lane<8)SceneOutput[lane]=0;
+    for(uint i=lane;i<layout.SlotCount;i+=64)
+    {
+        SceneOutput[8+2*i]=0;
+        SceneOutput[9+2*i]=0;
+    }
+    if(lane==7)SceneOutput[7]=uint2(layout.CardCount,layout.LightCount);
+}
+
+struct FCardLightSample
+{
+    float3 Direction;
+    float3 Color;
+    float Attenuation;
+    float Distance;
+    float SourceRadius;
+    float3 DiffuseDirection;
+    float SourceFalloff;
+    float DiffuseScale;
+    uint Type;
+    bool Shadow;
+};
+
+// Evaluate the radial mask separately from the source integral used for tile ranking.
+FCardLightSample SampleCardLight(FCardLightLayout layout,uint index,float3 position)
+{
+    uint row=CardLightAddress(layout,index);
+    FCardLightSample result=(FCardLightSample)0;
+    result.Color=Scene[row+2].rgb;
+    result.Type=asuint(Scene[row+6].w);
+    result.Shadow=(asuint(Scene[row+8].x)>>31)!=0;
+    result.DiffuseScale=f16tof32(asuint(Scene[row+3].w)&0xffff);
+    if(result.Type==0)
+    {
+        result.Direction=Scene[row+3].xyz;
+        result.DiffuseDirection=result.Direction;
+        result.Distance=ExposureLogRange.x;
+        result.Attenuation=1;
+        return result;
+    }
+    float3 toLight=(Scene[row].xyz-position)+Scene[row+1].xyz;
+    float distanceSquared=dot(toLight,toLight);
+    float invRadius=Scene[row+1].w;
+    float exponent=Scene[row+2].w;
+    result.Direction=toLight*rsqrt(distanceSquared);
+    result.Distance=sqrt(distanceSquared);
+    result.SourceRadius=Scene[row+4].w;
+    float mask;
+    if(exponent==0)
+        mask=Square(saturate(1-Square(distanceSquared*Square(invRadius))));
+    else
+        mask=RadialAttenuation(toLight*invRadius,exponent);
+    if(result.Type==2)mask*=SpotAttenuation(result.Direction,-Scene[row+3].xyz,Scene[row+5].xy);
+    float sourceLength=Scene[row+5].w;
+    if(sourceLength>0)
+    {
+        float3 halfLine=0.5*sourceLength*Scene[row+4].xyz;
+        float subtended;
+        half3 diffuse;
+        LineIrradiance(toLight-halfLine,toLight+halfLine,1,subtended,result.SourceFalloff,diffuse);
+        result.DiffuseDirection=diffuse;
+    }
+    else
+    {
+        result.SourceFalloff=rcp(distanceSquared+1);
+        result.DiffuseDirection=result.Direction;
+    }
+    result.Attenuation=mask*(exponent==0?result.SourceFalloff:1);
+    return result;
+}
+
+// Keep the center and depth bounds in the card's signed local coordinate frame.
+struct FCardTileBounds
+{
+    float2 UVMin;
+    float2 UVMax;
+    float2 DepthRange;
+    float3 Center;
+    float Radius;
+};
+
+groupshared uint SelectedCardLights[MAX_LIGHT_SAMPLES];
+groupshared uint CardLightBase;
+
+// Gather the sixteen Morton-ordered quads and combine depth extrema across waves.
+float2 ReduceTileDepth(FLumenCardPageData page,uint2 tile,uint lane)
+{
+    float2 range=float2(1,0);
+    if(lane<16)
+    {
+        uint2 base=tile*CARD_TILE_SIZE+2*CardQuadOrder(lane,2);
+        float2 uv=page.PhysicalAtlasUVRect.xy+page.PhysicalAtlasUVTexelScale*(base+1);
+        float4 depths=DepthAtlas.GatherRed(GlobalPointClampedSampler,uv).wzxy;
+        [unroll]for(uint i=0;i<4;i++)
+        {
+            if(IsSurfaceCacheDepthValid(depths[i]))
+            {
+                range.x=min(range.x,depths[i]);
+                range.y=max(range.y,depths[i]);
+            }
+        }
+    }
+    range.x=asfloat(CardGroupMin(lane,asuint(range.x)));
+    range.y=asfloat(CardGroupMax(lane,asuint(range.y)));
+    return range.x>range.y?float2(0,1):range;
+}
+
+// Recover the tile bounding sphere from the page UV interval and actual receiver depths.
+FCardTileBounds CardLightBounds(FLumenCardData card,FLumenCardPageData page,uint2 tile,float2 range)
+{
+    FCardTileBounds bounds;
+    uint2 size=uint2(page.SizeInTexels)/CARD_TILE_SIZE;
+    bounds.UVMin=float2(tile)/size;
+    bounds.UVMax=float2(tile+1)/size;
+    float oldMin=bounds.UVMin.y;
+    bounds.UVMin.y=1-bounds.UVMax.y;
+    bounds.UVMax.y=1-oldMin;
+    bounds.DepthRange=range;
+    float3 center,extent;
+    GetCardLocalBBox(page,card,bounds.UVMin,bounds.UVMax,range,center,extent);
+    bounds.Center=mul(card.WorldToLocalRotation,center)+card.Origin;
+    bounds.Radius=length(extent);
+    return bounds;
+}
+
+// Reject finite lights outside the card slab and spotlights outside their cones.
+bool CardLightIntersects(FCardLightLayout layout,uint index,FLumenCardData card,
+                         FLumenCardPageData page,FCardTileBounds bounds)
+{
+    uint row=CardLightAddress(layout,index);
+    if((card.LightingChannelMask&asuint(Scene[row].w))==0)return false;
+    float4 sphere=Scene[layout.SphereStart+index];
+    if(!DoesLightInfluenceSphereAffectCardPageUVRange(sphere,page,card,bounds.UVMin,bounds.UVMax,bounds.DepthRange))
+        return false;
+    if(asuint(Scene[row+6].w)!=2)return true;
+    float3 position=Scene[row].xyz+Scene[row+1].xyz;
+    float radius=rcp(Scene[row+1].w);
+    float3 axis=-Scene[row+3].xyz;
+    float cosine=Scene[row+7].y;
+    float sine=Scene[row+7].x;
+    float distance=dot(bounds.Center-position,axis);
+    return SphereIntersectCone(float4(bounds.Center,bounds.Radius),position,axis,cosine,sine)
+        && distance+bounds.Radius>0 && distance-bounds.Radius<radius;
+}
+
+// Keep the native packed ranking and tie order independently in each lane.
+FLightSampleAccumulator RankCardLights(FCardLightLayout layout,FLumenCardData card,
+                                       FLumenCardPageData page,FCardTileBounds bounds,uint lane)
+{
+    FLightSampleAccumulator result=InitLightSampleAccumulator();
+    for(uint i=lane;i<layout.LightCount;i+=64)
+    {
+        if(!CardLightIntersects(layout,i,card,page,bounds))continue;
+        FCardLightSample light=SampleCardLight(layout,i,bounds.Center);
+        FLightSample item;
+        item.Weight=dot(light.Color,CardLightLuminanceFactors())*light.Attenuation;
+        item.LightIndex=i;
+        item.LightType=light.Type;
+        item.bHasShadowMask=light.Shadow;
+        AddLightSample(result,item);
+    }
+    return result;
+}
+
+// Merge descending lane lists until no wave has a nonzero packed candidate.
+uint MergeCardLights(FLightSampleAccumulator samples,uint lane)
+{
+    uint cursor=0;
+    uint selected=0;
+    [loop]while(selected<MAX_LIGHT_SAMPLES)
+    {
+        uint candidate=samples.PackedSamples[cursor];
+        uint winner=CardGroupMax(lane,candidate);
+        if(winner==0)break;
+        if(lane==0)SelectedCardLights[selected]=winner;
+        cursor+=uint(winner==candidate);
+        selected++;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return selected;
+}
+
+// Reserve two compact ranges for the per-light and per-card traversals.
+void AllocateCardLights(uint count,uint card,uint lane,FCardLightLayout layout)
+{
+    if(lane==0)
+    {
+        uint offset=0;
+        CardLightBase=0;
+        if(count>0)
+        {
+            uint first;
+            InterlockedAdd(SceneOutput[0].x,count,first);
+            CardLightBase=first;
+            InterlockedAdd(SceneOutput[0].y,count,offset);
+        }
+        SceneOutput[layout.CardOffset+card]=uint2(offset|(count<<24),0);
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Group standalone directional lights after the batchable point, spot and rectangle slots.
+uint LightBin(uint lightType,uint index)
+{
+    return lightType==0?3+index:lightType-1;
+}
+
+// Emit one packed work item per surviving light in its selected rank.
+void BuildLightTilesCS(FCardLightLayout layout,uint index,uint lane)
+{
+    FCardTileData tile=LoadDirectTile(index);
+    FLumenCardPageData page=GetLumenCardPageData(tile.CardPageIndex);
+    FLumenCardData card=GetLumenCardData(page.CardIndex);
+    float2 depth=ReduceTileDepth(page,tile.TileCoord,lane);
+    FCardTileBounds bounds=CardLightBounds(card,page,tile.TileCoord,depth);
+    FLightSampleAccumulator samples=RankCardLights(layout,card,page,bounds,lane);
+    uint count=MergeCardLights(samples,lane);
+    AllocateCardLights(count,index,lane,layout);
+    if(lane<count)
+    {
+        FLightSample sampleData=UnpackLightSample(SelectedCardLights[lane]);
+        FLightTileForCompactionPass output;
+        output.LightIndex=sampleData.LightIndex;
+        output.LightType=sampleData.LightType;
+        output.ViewIndex=0;
+        output.CardTileIndex=index;
+        output.CulledLightIndex=lane;
+        output.bHasShadowMask=uint(sampleData.bHasShadowMask);
+        SceneOutput[layout.LightTiles+CardLightBase+lane]=PackLightTileForCompactionPass(output);
+        uint bin=LightBin(sampleData.LightType,sampleData.LightIndex);
+        InterlockedAdd(SceneOutput[8+2*bin].x,1);
+    }
+}
+
+// Scan standalone lights before the batchable light types in view order.
+void ComputeLightTileOffsetsPerLightCS(FCardLightLayout layout)
+{
+    uint offset=0;
+    for(uint i=0;i<layout.SlotCount;i++)
+    {
+        uint bin=i<layout.LightCount?3+i:i-layout.LightCount;
+        SceneOutput[9+2*bin].x=offset;
+        offset+=SceneOutput[8+2*bin].x;
+    }
+}
+
+// Build the one-group-per-tile and one-thread-per-tile command records.
+void InitializeLightTileIndirectArgsCS(FCardLightLayout layout,uint lane)
+{
+    uint start=8+2*layout.SlotCount;
+    for(uint bin=lane;bin<layout.SlotCount;bin+=64)
+    {
+        uint size=SceneOutput[8+bin*2].x;
+        uint dispatch=start+2*bin;
+        uint draw=dispatch+2*layout.SlotCount;
+        SceneOutput[dispatch]=uint2(2*size,1);
+        SceneOutput[dispatch+1]=uint2(1,0);
+        SceneOutput[draw]=uint2(6,size);
+        SceneOutput[draw+1]=0;
+    }
+    if(lane!=0)return;
+    uint count=SceneOutput[0].x;
+    SceneOutput[2]=uint2(count,1);
+    SceneOutput[3]=uint2(1,(count+63)/64);
+    SceneOutput[4]=uint2(1,1);
+}
+
+// Scatter the same light work into a contiguous shadow stream and a per-card gather list.
+void CompactLightTilesCS(FCardLightLayout layout,uint index)
+{
+    if(index>=SceneOutput[0].x)return;
+    FLightTileForCompactionPass entry=UnpackLightTileForCompactionPass(SceneOutput[layout.LightTiles+index]);
+    uint bin=LightBin(entry.LightType,entry.LightIndex);
+    uint slot;
+    InterlockedAdd(SceneOutput[8+2*bin].y,1,slot);
+    slot+=SceneOutput[9+2*bin].x;
+    FCardTileData card=LoadDirectTile(entry.CardTileIndex);
+    FLightTileForShadowMaskPass shadow;
+    shadow.LightIndex=entry.LightIndex;
+    shadow.ViewIndex=entry.ViewIndex;
+    shadow.CardPageIndex=card.CardPageIndex;
+    shadow.TileCoord=card.TileCoord;
+    SceneOutput[layout.Compacted+slot]=PackLightTileForShadowMaskPass(shadow);
+    FLightTileForLightPass gather;
+    gather.LightIndex=entry.LightIndex;
+    gather.ViewIndex=entry.ViewIndex;
+    gather.ShadowMaskIndex=entry.bHasShadowMask!=0?slot:0xffffffffu;
+    uint range=SceneOutput[layout.CardOffset+entry.CardTileIndex].x;
+    uint destination=(range&0xffffffu)+entry.CulledLightIndex;
+    SceneOutput[layout.PerCard+destination]=PackLightTileForLightPass(gather);
+}

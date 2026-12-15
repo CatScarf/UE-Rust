@@ -35,6 +35,8 @@ mod lumen_reflections;
 pub mod lumen_scene;
 #[path = "Lumen/LumenSceneCardCapture.rs"]
 pub mod lumen_scene_card_capture;
+#[path = "Lumen/LumenSceneDirectLighting.rs"]
+mod lumen_scene_direct_lighting;
 #[path = "Lumen/LumenSceneLighting.rs"]
 pub mod lumen_scene_lighting;
 #[path = "Lumen/LumenSceneRendering.rs"]
@@ -63,6 +65,7 @@ struct FViewInputs<'a, 'b> {
     clock: [f32; 2],
     shadows: &'b [rhi::FRHIProjectedShadow],
     local: &'b [light_rendering::FLocalLightSceneProxy],
+    card_lights: Option<&'b mut lumen_scene_direct_lighting::FLumenDirectLightingTaskData>,
 }
 
 #[derive(Default)]
@@ -179,6 +182,7 @@ impl FSceneRenderer {
             clock,
             shadows,
             local,
+            mut card_lights,
         }: FViewInputs<'a, '_>,
         world: &'a UWorld,
         size: (u32, u32),
@@ -581,6 +585,18 @@ impl FSceneRenderer {
                     *channel *= t;
                 }
             }
+            if let Some(gather) = card_lights.as_deref_mut()
+                && light.visible
+                && light.affects_world
+            {
+                gather.directional(
+                    light.direction,
+                    energy,
+                    light.indirect_lighting_intensity,
+                    light.cast_shadows,
+                    light.source_angle,
+                );
+            }
             data.push(energy, light.indirect_lighting_intensity.max(0.));
         }
         if directional.next().is_some() {
@@ -597,6 +613,9 @@ impl FSceneRenderer {
         }
         if faces.next().is_some() {
             return Err("Shadow projection references an unavailable local light".into());
+        }
+        if let Some(gather) = card_lights {
+            gather.gather_local(local);
         }
         state.probes.append(&data.bytes()[lights_begin..]);
         let mut programs = std::collections::BTreeMap::new();
@@ -950,6 +969,7 @@ impl FSceneRenderer {
         timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| {
             p.geometry.indices.len() / 3 + timings.dynamic_triangles - timings.translucent_triangles
         });
+        let mut card_lights = lumen_scene_direct_lighting::FLumenDirectLightingTaskData::default();
         self.upload.reset();
         let mut layout = rhi::FRHISceneLayout::default();
         Self::parameters(
@@ -965,6 +985,8 @@ impl FSceneRenderer {
                     .as_ref()
                     .map_or(&[][..], |pass| &pass.shadows.projections),
                 local: &local,
+                card_lights: (deferred && view.post_process.lumen_hardware_ray_tracing)
+                    .then_some(&mut card_lights),
             },
             world,
             size,
@@ -988,6 +1010,15 @@ impl FSceneRenderer {
             pass.card_capture = cache
                 .capture(pass, base, view.post_process.lumen_diffuse_color_boost)
                 .map_err(|e| format!("Build card page draws: {e}"))?;
+            if cache.row_count() != 0 {
+                pass.card_capture.direct_light_slots = card_lights.dispatch_slots();
+                pass.card_capture.direct_lights = card_lights
+                    .upload(&mut self.upload, layout.byte_count() / 16)
+                    .map_err(|e| format!("Pack card light table: {e}"))?;
+                layout
+                    .parameters(&self.upload)
+                    .map_err(|e| format!("Append card light table: {e}"))?;
+            }
         }
         let mut additional_views = Vec::with_capacity(others.len());
         for (other, state) in others.iter().zip(&mut self.states[1..]) {
@@ -1025,6 +1056,7 @@ impl FSceneRenderer {
                     clock,
                     shadows: &[],
                     local: &secondary,
+                    card_lights: None,
                 },
                 world,
                 size,

@@ -228,7 +228,7 @@ impl FSkyLightCapture {
     const SETUP_TABLE: u32 = Self::IRRADIANCE_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::SETUP_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = 54;
+    const BASE: u32 = 55;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -900,6 +900,24 @@ impl FSceneTextures {
                 atlas.map(|a| &a.dispatch),
                 slot,
                 self.srv_stride as usize,
+            );
+            let mut history = self.srv.GetCPUDescriptorHandleForHeapStart();
+            history.ptr += 54 * self.srv_stride as usize;
+            let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_UINT,
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Buffer: D3D12_BUFFER_UAV {
+                        NumElements: atlas.map_or(1, |a| a.shadow.vectors * 4),
+                        ..Default::default()
+                    },
+                },
+            };
+            device.CreateUnorderedAccessView(
+                atlas.map(|a| &a.shadow.buffer),
+                None,
+                Some(&view),
+                history,
             );
         }
     }
@@ -2076,7 +2094,430 @@ impl FCardCaptureLightingAtlas {
     }
 }
 
+pub(super) struct FCardLightingParameters<'a> {
+    pub constants: [u32; 8],
+    pub count: u32,
+    pub lights: [u32; 2],
+    pub slots: &'a [u32],
+}
+
+/// Use one bounded batch so even eight light tiles per card fit a one-dimensional dispatch.
+struct FCardDirectLightingDispatch {
+    work: ID3D12Resource,
+    indirect: ID3D12Resource,
+    signature: ID3D12CommandSignature,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+enum ECardLightingStage {
+    Clear,
+    BuildLightTiles,
+    ComputeLightTileOffsetsPerLight,
+    InitializeLightTileIndirectArgs,
+    CompactLightTiles,
+    ShadowMaskFromLightAttenuation,
+    TraceArguments,
+    HardwareRayTracing,
+    BatchDirectLighting,
+}
+
+impl ECardLightingStage {
+    const STAGES: [Self; 9] = [
+        Self::Clear,
+        Self::BuildLightTiles,
+        Self::ComputeLightTileOffsetsPerLight,
+        Self::InitializeLightTileIndirectArgs,
+        Self::CompactLightTiles,
+        Self::ShadowMaskFromLightAttenuation,
+        Self::TraceArguments,
+        Self::HardwareRayTracing,
+        Self::BatchDirectLighting,
+    ];
+
+    /// Name the RDG operation independently of the shared compute permutation.
+    fn event(self) -> &'static str {
+        match self {
+            Self::Clear => "ClearLightTileAllocators",
+            Self::BuildLightTiles => "BuildLightTiles",
+            Self::ComputeLightTileOffsetsPerLight => "ComputeLightTileOffsetsPerLight",
+            Self::InitializeLightTileIndirectArgs => "InitializeLightTileIndirectArgs",
+            Self::CompactLightTiles => "CompactLightTiles",
+            Self::ShadowMaskFromLightAttenuation => "ShadowMaskFromLightAttenuationPass",
+            Self::TraceArguments => "FLumenDirectLightingHardwareRayTracingIndirectArgsCS",
+            Self::HardwareRayTracing => "LumenDirectLightingHardwareRayTracingCS",
+            Self::BatchDirectLighting => "LumenCardBatchDirectLighting",
+        }
+    }
+
+    /// Report the producer dependencies of each pass in the offline frame.
+    fn inputs(self) -> &'static [&'static str] {
+        match self {
+            Self::Clear => &[],
+            Self::BuildLightTiles => &[
+                "Lumen.CardTiles",
+                "Lumen.Cards",
+                "Lumen.PageBuffer",
+                "Lumen.SurfaceCache.Depth",
+                "Lumen.DirectLighting.Lights",
+                "Lumen.DirectLighting.LightInfluenceSpheres",
+                "Scene",
+            ],
+            Self::ComputeLightTileOffsetsPerLight => {
+                &["Lumen.DirectLighting.LightTileAllocatorPerLight"]
+            }
+            Self::InitializeLightTileIndirectArgs => &[
+                "Lumen.DirectLighting.LightTileAllocator",
+                "Lumen.DirectLighting.LightTileAllocatorPerLight",
+            ],
+            Self::CompactLightTiles => &[
+                "Lumen.CardTiles",
+                "Lumen.DirectLighting.LightTiles",
+                "Lumen.DirectLighting.LightTileOffsetsPerLight",
+                "Lumen.DirectLighting.LightTileOffsetNumPerCardTile",
+                "Lumen.DirectLighting.DispatchLightTilesIndirectArgs",
+            ],
+            Self::ShadowMaskFromLightAttenuation => &[
+                "Lumen.DirectLighting.CompactedLightTiles",
+                "Lumen.DirectLighting.DispatchTilesPerLightIndirectArgs",
+                "Lumen.DirectLighting.LightTileOffsetsPerLight",
+                "Lumen.SurfaceCache.Depth",
+                "Lumen.SurfaceCache.Normal",
+                "Lumen.DirectLighting.Lights",
+                "Scene",
+            ],
+            Self::TraceArguments => &["Lumen.DirectLighting.ShadowTraceAllocator"],
+            Self::HardwareRayTracing => &[
+                "Lumen.DirectLighting.ShadowTraces",
+                "Lumen.DirectLighting.ShadowTraceAllocator",
+                "Lumen.DirectLighting.CompactedLightTiles",
+                "Lumen.DirectLighting.ShadowTraceIndirectArgs",
+                "Lumen.DirectLighting.AttenuationMaskTiles",
+                "Lumen.SurfaceCache.Depth",
+                "Lumen.SurfaceCache.Normal",
+                "Lumen.DirectLighting.Lights",
+                "Scene",
+            ],
+            Self::BatchDirectLighting => &[
+                "Lumen.CardTiles",
+                "Lumen.Cards",
+                "Lumen.PageBuffer",
+                "Lumen.CardPageUpdateDataBuffer",
+                "Lumen.SurfaceCache.Depth",
+                "Lumen.SurfaceCache.Albedo",
+                "Lumen.SurfaceCache.Normal",
+                "Lumen.SurfaceCache.Emissive",
+                "Lumen.SceneIndirectLighting",
+                "Lumen.DirectLighting.LightTilesPerCardTile",
+                "Lumen.DirectLighting.LightTileOffsetNumPerCardTile",
+                "Lumen.DirectLighting.Lights",
+                "Lumen.DirectLighting.ShadowMaskTiles",
+                "Scene",
+            ],
+        }
+    }
+
+    /// Refer to the current work interval when multiple batches reuse a queue.
+    fn begin(self, dump: &mut dump_gpu::FDump, first: u32) {
+        if !dump.active() {
+            return;
+        }
+        let path = format!("LumenScene/DirectLighting/{}", self.event());
+        if first == 0 {
+            dump.begin(&path, self.inputs());
+            return;
+        }
+        let names: Vec<_> = self
+            .inputs()
+            .iter()
+            .map(|&name| {
+                if name.starts_with("Lumen.DirectLighting.")
+                    && !matches!(
+                        name,
+                        "Lumen.DirectLighting.Lights"
+                            | "Lumen.DirectLighting.LightInfluenceSpheres"
+                    )
+                {
+                    format!("{name}.Batch{first}")
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect();
+        let inputs: Vec<_> = names.iter().map(String::as_str).collect();
+        dump.begin(&path, &inputs);
+    }
+
+    /// Select an indirect record for the passes whose work count is only known on the GPU.
+    fn argument(self) -> Option<u64> {
+        let stride = std::mem::size_of::<D3D12_DISPATCH_ARGUMENTS>() as u64;
+        match self {
+            Self::CompactLightTiles => Some(stride),
+            Self::HardwareRayTracing => Some(2 * stride),
+            _ => None,
+        }
+    }
+
+    /// Select the dispatch size for a pass driven directly by the card stream.
+    fn groups(self, tiles: u32) -> u32 {
+        match self {
+            Self::BuildLightTiles | Self::BatchDirectLighting => tiles,
+            _ => 1,
+        }
+    }
+}
+
+impl FCardDirectLightingDispatch {
+    const SAMPLES: u32 = 8;
+    const BATCH: u32 = 65535 / Self::SAMPLES;
+    const MAX_LIGHTS: u32 = 1 << 14;
+    const BATCHABLE: u32 = 3;
+    const HEADER: u32 = 8;
+    const ARGUMENT_OFFSET: u64 = 2 * 8;
+    const ARGUMENT_BYTES: usize = 3 * std::mem::size_of::<D3D12_DISPATCH_ARGUMENTS>();
+
+    /// Bound transient storage by one card batch independent of the persistent atlas size.
+    fn capacity() -> usize {
+        let tiles = Self::BATCH * Self::SAMPLES;
+        let bins = Self::MAX_LIGHTS + Self::BATCHABLE;
+        let light_tiles = tiles * 3;
+        let masks = tiles * 8;
+        let traces = tiles * 32;
+        let rows = Self::HEADER + bins * 6 + Self::BATCH + light_tiles + masks + traces;
+        rows as usize * 8
+    }
+
+    /// Retain the light allocator, compaction buffers, mask and trace queue across frames.
+    fn new(device: &ID3D12Device) -> Result<Self, String> {
+        let work = FD3D12DynamicRHI::commit_buffer(
+            device,
+            Self::capacity(),
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        )
+        .map_err(|e| format!("Allocate direct lighting queues: {e}"))?;
+        let indirect = FD3D12DynamicRHI::commit_buffer(
+            device,
+            Self::ARGUMENT_BYTES + 16 * (Self::MAX_LIGHTS + Self::BATCHABLE) as usize,
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_NONE,
+            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+        )
+        .map_err(|e| format!("Allocate light tile dispatch arguments: {e}"))?;
+        let signature = FD3D12DynamicRHI::dispatch_signature(device)
+            .map_err(|e| format!("Bind light queue dispatch signature: {e}"))?;
+        Ok(Self {
+            work,
+            indirect,
+            signature,
+        })
+    }
+
+    /// Copy generated group counts into a dedicated argument resource before indirect execution.
+    fn publish(&self, list: &ID3D12GraphicsCommandList, bins: u32) {
+        let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        let args = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+        let dest = D3D12_RESOURCE_STATE_COPY_DEST;
+        FD3D12DynamicRHI::transition(list, &self.work, uav, source);
+        FD3D12DynamicRHI::transition(list, &self.indirect, args, dest);
+        #[allow(unsafe_code)]
+        // SAFETY: The header contains three adjacent dispatch records beginning at byte sixteen.
+        unsafe {
+            list.CopyBufferRegion(
+                &self.indirect,
+                0,
+                &self.work,
+                Self::ARGUMENT_OFFSET,
+                Self::ARGUMENT_BYTES as u64,
+            );
+            if bins > 0 {
+                let bytes = 16 * u64::from(bins);
+                list.CopyBufferRegion(
+                    &self.indirect,
+                    Self::ARGUMENT_BYTES as u64,
+                    &self.work,
+                    8 * u64::from(Self::HEADER) + bytes,
+                    bytes,
+                );
+            }
+        }
+        FD3D12DynamicRHI::transition(list, &self.indirect, dest, args);
+        FD3D12DynamicRHI::transition(list, &self.work, source, uav);
+    }
+
+    /// Serialize dependent atomics and tile reads without leaving unordered access state.
+    fn order(list: &ID3D12GraphicsCommandList) {
+        let barrier = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+            },
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: A null UAV resource orders all outstanding writes on this command list.
+        unsafe {
+            list.ResourceBarrier(&[barrier]);
+        }
+    }
+
+    /// Reuse immutable scene row addresses and publish the active card range.
+    fn bind(&self, list: &ID3D12GraphicsCommandList, constants: [u32; 8], count: u32) {
+        #[allow(unsafe_code)]
+        // SAFETY: The queue is retained by the physical atlas and both constant ranges belong to the deferred root.
+        unsafe {
+            list.SetComputeRootUnorderedAccessView(5, self.work.GetGPUVirtualAddress());
+            list.SetComputeRoot32BitConstants(4, 8, constants.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstant(14, count, 8);
+        }
+    }
+
+    /// Run one stage with its exact direct or GPU-allocated dispatch extent.
+    fn execute(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        stage: ECardLightingStage,
+        count: u32,
+        bins: u32,
+    ) {
+        #[allow(unsafe_code)]
+        // SAFETY: All indirect offsets are multiples of the command stride inside the prepared buffer.
+        unsafe {
+            list.SetComputeRoot32BitConstant(14, stage as u32, 11);
+            if let Some(offset) = stage.argument() {
+                list.ExecuteIndirect(&self.signature, 1, &self.indirect, offset, None, 0);
+            } else {
+                list.Dispatch(stage.groups(count), 1, 1);
+            }
+        }
+        if matches!(
+            stage,
+            ECardLightingStage::InitializeLightTileIndirectArgs
+                | ECardLightingStage::TraceArguments
+        ) {
+            self.publish(
+                list,
+                if stage == ECardLightingStage::InitializeLightTileIndirectArgs {
+                    bins
+                } else {
+                    0
+                },
+            );
+        } else {
+            Self::order(list);
+        }
+    }
+
+    /// Read the final queue once while retaining the producer identities of its logical planes.
+    fn capture(&self, dump: &mut dump_gpu::FDump, count: u32, first: u32) -> Result<(), String> {
+        if !dump.active() {
+            return Ok(());
+        }
+        let rows = Self::HEADER
+            + 6 * (Self::MAX_LIGHTS + Self::BATCHABLE)
+            + count
+            + count * Self::SAMPLES * 43;
+        dump.buffer(
+            &format!("CardDirectLighting{first}"),
+            &self.work,
+            "CardDirectLighting",
+            [rows, 1],
+        )
+        .map_err(|e| format!("Capture card work for {first}..{}: {e}", first + count))
+    }
+
+    /// Run the attenuation permutation over each populated bucket with an independent GPU count.
+    fn shadow_masks(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipelines: &[ID3D12PipelineState; 2],
+        slots: &[u32],
+    ) {
+        #[allow(unsafe_code)]
+        // SAFETY: Every slot index was validated before recording and addresses one aligned dispatch.
+        unsafe {
+            list.SetPipelineState(&pipelines[1]);
+            for &slot in slots {
+                list.SetComputeRoot32BitConstant(14, slot, 0);
+                let offset = Self::ARGUMENT_BYTES as u64 + 16 * u64::from(slot);
+                list.ExecuteIndirect(&self.signature, 1, &self.indirect, offset, None, 0);
+            }
+            list.SetPipelineState(&pipelines[0]);
+        }
+        Self::order(list);
+    }
+
+    /// Complete each light queue before its memory is reused by the next card range.
+    fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipelines: &[ID3D12PipelineState; 2],
+        parameters: FCardLightingParameters<'_>,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let FCardLightingParameters {
+            mut constants,
+            count,
+            lights,
+            slots,
+        } = parameters;
+        if lights[1] > Self::MAX_LIGHTS
+            || slots
+                .iter()
+                .any(|&slot| slot >= lights[1] + Self::BATCHABLE)
+        {
+            return Err(format!(
+                "Invalid direct lighting buckets for {} lights",
+                lights[1]
+            ));
+        }
+        let max_per_tile = lights[1].clamp(1, Self::SAMPLES);
+        let limit = Self::BATCH.min(65535 / (2 * max_per_tile));
+        let mut first = 0;
+        while first < count {
+            let size = (count - first).min(limit);
+            constants[3] = first;
+            self.bind(list, constants, size);
+            for stage in ECardLightingStage::STAGES {
+                stage.begin(dump, first);
+                if stage == ECardLightingStage::ShadowMaskFromLightAttenuation {
+                    self.shadow_masks(list, pipelines, slots);
+                    if dump.active() {
+                        let rows = Self::HEADER
+                            + 6 * (lights[1] + Self::BATCHABLE)
+                            + size
+                            + size * Self::SAMPLES * 11;
+                        dump.buffer(
+                            &format!("CardAttenuation{first}"),
+                            &self.work,
+                            "CardAttenuation",
+                            [rows, 1],
+                        )
+                        .map_err(|e| format!("Read attenuation masks: {e}"))?;
+                    }
+                } else {
+                    self.execute(list, stage, size, lights[1] + Self::BATCHABLE);
+                }
+                dump.end();
+            }
+            self.capture(dump, size, first)
+                .map_err(|e| format!("Read direct lighting: {e}"))?;
+            first += size;
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: The next deferred stage inherits the original inactive pass selector.
+        unsafe {
+            list.SetComputeRoot32BitConstant(14, 0, 11);
+            list.SetComputeRoot32BitConstant(14, 0, 8);
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct FSurfaceCacheAtlas {
+    direct: FCardDirectLightingDispatch,
     shadow: FCardTileShadowAtlas,
     dispatch: FCardRadiosityDispatch,
     pub(super) radiosity: rhi::FRHIRadiosityParameters,
@@ -2188,6 +2629,8 @@ impl FSurfaceCacheAtlas {
             }
             (heap, stride)
         };
+        let direct = FCardDirectLightingDispatch::new(device)
+            .map_err(|e| format!("Create card light queues: {e}"))?;
         let dispatch = FCardRadiosityDispatch::new(device, layout)
             .map_err(|e| format!("Create radiosity work queue: {e}"))?;
         Ok(Self {
@@ -2196,6 +2639,7 @@ impl FSurfaceCacheAtlas {
             size,
             radiosity,
             images,
+            direct,
             dispatch,
             rtv,
             stride,
@@ -2270,53 +2714,53 @@ impl FSurfaceCacheAtlas {
         }
     }
 
-    /// Dispatch packed direct-lighting tiles and restore both atlases for probe lookup.
+    /// Build light lists, trace their masks and publish the two persistent lighting layers.
     pub(super) fn shade_tiles(
         &self,
         list: &ID3D12GraphicsCommandList,
-        pipeline: &ID3D12PipelineState,
-        mut constants: [u32; 8],
-        count: u32,
+        pipelines: &[ID3D12PipelineState; 2],
+        parameters: FCardLightingParameters<'_>,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        dump.begin(
-            "LumenScene/DirectLighting/LumenCardBatchDirectLighting",
-            &[
-                "Lumen.CardTiles",
-                "Lumen.Cards",
-                "Lumen.PageBuffer",
-                "Lumen.CardPageUpdateDataBuffer",
-                "Lumen.SurfaceCache.Depth",
-                "Lumen.SurfaceCache.Albedo",
-                "Lumen.SurfaceCache.Normal",
-                "Lumen.SurfaceCache.Emissive",
-                "Scene",
-            ],
-        );
-        if count != 0 {
+        let lights = parameters.lights;
+        if parameters.count == 0 {
+            dump.begin(
+                "LumenScene/DirectLighting/RetainDirectLighting",
+                &["Lumen.CardTiles"],
+            );
+            dump.end();
+        } else {
             for layer in &self.images[4..6] {
                 FD3D12DynamicRHI::transition(list, layer, read, write);
             }
             #[allow(unsafe_code)]
-            // SAFETY: Each group writes a distinct resident tile and root constants are copied immediately.
+            // SAFETY: The pipeline consumes the deferred scene table retained for this view.
             unsafe {
-                list.SetPipelineState(pipeline);
-                let mut first = 0;
-                while first < count {
-                    let groups = (count - first).min(65535);
-                    constants[3] = first;
-                    list.SetComputeRoot32BitConstants(4, 8, constants.as_ptr().cast(), 0);
-                    list.Dispatch(groups, 1, 1);
-                    first += groups;
-                }
+                let shadow = [
+                    0u32,
+                    8192,
+                    1.0f32.to_bits(),
+                    0,
+                    self.radiosity.max_trace_distance.to_bits(),
+                    1.0f32.to_bits(),
+                    lights[0],
+                    lights[1],
+                ];
+                list.SetPipelineState(&pipelines[0]);
+                list.SetComputeRoot32BitConstants(14, 8, shadow.as_ptr().cast(), 0);
             }
+            self.direct
+                .record(list, pipelines, parameters, dump)
+                .map_err(|e| format!("Execute card direct lighting: {e}"))?;
             for layer in &self.images[4..6] {
                 FD3D12DynamicRHI::transition(list, layer, write, read);
             }
         }
-        dump.end();
+        self.shadow
+            .dump(dump, "Lumen.DirectLighting.TileShadowDownsampleFactorAtlas")
+            .map_err(|e| format!("Read adaptive shadow history: {e}"))?;
         dump.texture("Lumen.SceneDirectLighting", &self.images[4], read)
             .map_err(|e| format!("Dump direct lighting: {e}"))?;
         Ok(())

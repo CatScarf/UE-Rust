@@ -118,6 +118,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
     if let Some(scene) = library.as_ref() {
         for shader in [
             FGlobalShader::lumen_card_direct_lighting(),
+            FGlobalShader::lumen_card_shadow_mask(),
             FGlobalShader::transmittance_lut(),
             FGlobalShader::multi_scattered_luminance_lut(),
             FGlobalShader::sky_view_lut(),
@@ -227,6 +228,20 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
                 ("SpotAttenuationMask", &["float3", "float3", "float2"][..]),
                 ("SpotAttenuation", &["float3", "float3", "float2"][..]),
             ][..],
+        ),
+        (
+            "/Engine/Private/IntersectionUtils.ush",
+            &[(
+                "SphereIntersectCone",
+                &["float4", "float3", "float3", "float", "float"][..],
+            )][..],
+        ),
+        (
+            "/Engine/Private/CapsuleLight.ush",
+            &[(
+                "LineIrradiance",
+                &["float3", "float3", "float", "float", "float", "half3"][..],
+            )][..],
         ),
         (
             "/Engine/Private/OctahedralCommon.ush",
@@ -342,6 +357,13 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         definitions
             .append(&mut bytes, functions)
             .map_err(|e| format!("Link {path}: {e}"))?;
+        if path.ends_with("/CapsuleLight.ush") {
+            let wrap = definitions
+                .conditional("SphereHorizonCosWrap", &["float", "float"])
+                .map_err(|e| format!("Link spherical source horizon: {e}"))?;
+            bytes.push(b'\n');
+            bytes.extend_from_slice(wrap);
+        }
         if path.ends_with("/BRDF.ush") {
             bytes.extend_from_slice(b"\nTexture2D PreIntegratedGF : register(t18);\nSamplerState PreIntegratedGFSampler : register(s0);\n#define Texture2DSampleLevel(tex,samp,coord,lod) tex.SampleLevel(samp,coord,lod)\n");
             definitions
@@ -421,7 +443,7 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         .map_err(|e| format!("Load hardware surface lookup: {e}"))?;
     let surface = read("/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCache.ush")
         .map_err(|e| format!("Load surface data: {e}"))?;
-    let surface_sampling = shader_compiler_common::minifier::lumen_surface_sampling(
+    let mut surface_sampling = shader_compiler_common::minifier::lumen_surface_sampling(
         std::str::from_utf8(&cards).map_err(|e| format!("Decode card accessors: {e}"))?,
         std::str::from_utf8(&sampling).map_err(|e| format!("Decode surface sampling: {e}"))?,
         &surface,
@@ -433,6 +455,19 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Load cache albedo: {e}"))?,
     )
     .map_err(|e| format!("Link hardware surface sampling: {e}"))?;
+    shader_compiler_common::minifier::lumen_direct_lighting(
+        &mut surface_sampling,
+        &read("/Engine/Private/Lumen/LumenCardTile.ush")
+            .map_err(|e| format!("Read card tile layout: {e}"))?,
+        &read("/Engine/Private/Lumen/LumenSceneLighting.ush")
+            .map_err(|e| format!("Read surface lighting: {e}"))?,
+        &read("/Engine/Private/Lumen/LumenSceneDirectLighting.ush")
+            .map_err(|e| format!("Read visibility encoding: {e}"))?,
+        &read("/Engine/Private/Lumen/LumenSceneDirectLightingCulling.usf")
+            .map_err(|e| format!("Read tile selection: {e}"))?,
+        &read("/Engine/Private/Common.ush").map_err(|e| format!("Read card bounds: {e}"))?,
+    )
+    .map_err(|e| format!("Link card light culling: {e}"))?;
     let radiosity = shader_compiler_common::minifier::lumen_radiosity(
         &read("/Engine/Private/Lumen/Radiosity/LumenRadiosity.ush")
             .map_err(|e| format!("Read radiosity sampling: {e}"))?,
@@ -549,6 +584,23 @@ fn compile_stage(
     .map_err(|e| format!("Radiosity transport: {e}"))?;
     let cache = resolve(root, "/Engine/Private/Lumen/LumenRadianceCache.usf")
         .map_err(|e| format!("Resolve radiance cache: {e}"))?;
+    let card_direct = resolve(root, "/Engine/Private/Lumen/LumenSceneDirectLighting.usf")
+        .map_err(|e| format!("Resolve direct card lighting: {e}"))?;
+    let card_culling = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenSceneDirectLightingCulling.usf",
+    )
+    .map_err(|e| format!("Resolve light tile culling: {e}"))?;
+    let card_mask = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenSceneDirectLightingShadowMask.usf",
+    )
+    .map_err(|e| format!("Resolve shadow mask generation: {e}"))?;
+    let card_shadows = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenSceneDirectLightingHardwareRayTracing.usf",
+    )
+    .map_err(|e| format!("Resolve shadow mask tracing: {e}"))?;
     let sky_filter = resolve(root, "/Engine/Private/ReflectionEnvironmentShaders.usf")
         .map_err(|e| format!("Resolve sky convolution shader: {e}"))?;
     let cache_update = resolve(root, "/Engine/Private/Lumen/LumenRadianceCacheUpdate.usf")
@@ -656,6 +708,10 @@ fn compile_stage(
         &cache,
         &cache_update,
         &sky_filter,
+        &card_direct,
+        &card_culling,
+        &card_mask,
+        &card_shadows,
         &history_common,
         &classification,
         &gather_temporal,

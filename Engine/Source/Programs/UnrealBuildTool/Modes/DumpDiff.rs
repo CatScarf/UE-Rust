@@ -41,6 +41,182 @@ fn card_capture_stride(name: &str) -> Option<usize> {
     }
 }
 
+#[derive(Default)]
+struct FCardVisibility {
+    tiles: std::collections::BTreeMap<[u32; 2], [u8; 64]>,
+    full_rays: usize,
+    quad_rays: usize,
+    visible: usize,
+}
+
+impl FCardVisibility {
+    /// Read one logical stream without relying on the allocation size of the reference frame.
+    fn stream(frame: &Frame, label: &str, suffix: &str) -> Outcome<Vec<u8>> {
+        let name = format!("Lumen.DirectLighting.{label}{suffix}");
+        let (_, file, _) = frame
+            .locate(&name)
+            .ok_or_else(|| format!("Missing card lighting stream {name}"))?;
+        fs::read(frame.folder.join("Resources").join(file)).map_err(|e| format!("Read {name}: {e}"))
+    }
+
+    /// Decode the allocator before visiting a reused queue.
+    fn count(frame: &Frame, label: &str, suffix: &str) -> Outcome<usize> {
+        let bytes =
+            Self::stream(frame, label, suffix).map_err(|e| format!("Read allocator: {e}"))?;
+        let word = bytes
+            .first_chunk::<4>()
+            .ok_or_else(|| format!("Empty {label}"))?;
+        Ok(u32::from_le_bytes(*word) as usize)
+    }
+
+    /// Resolve the trace count into single-receiver and shared-quad coverage.
+    fn rays(&mut self, frame: &Frame, suffix: &str, tiles: usize) -> Outcome<()> {
+        let n = Self::count(frame, "ShadowTraceAllocator", suffix)
+            .map_err(|e| format!("Read trace count: {e}"))?;
+        if n == 0 {
+            return Ok(());
+        }
+        let raw = Self::stream(frame, "ShadowTraces", suffix)
+            .map_err(|e| format!("Read trace stream: {e}"))?;
+        let traces = raw
+            .as_chunks::<4>()
+            .0
+            .get(..n)
+            .ok_or_else(|| format!("Truncated queue of {n} shadow rays"))?;
+        for bytes in traces {
+            let trace = u32::from_le_bytes(*bytes);
+            if (trace & 0xffffff) as usize >= tiles {
+                return Err(format!(
+                    "Shadow trace {trace:#x} outside {tiles} light tiles"
+                ));
+            }
+            match trace >> 30 {
+                0 => self.full_rays += 1,
+                1 => self.quad_rays += 1,
+                level => return Err(format!("Unsupported shadow downsample level {level}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Index by packed light, view, page and tile coordinates independently of atomic append order.
+    fn batch(&mut self, frame: &Frame, suffix: &str) -> Outcome<()> {
+        let n = Self::count(frame, "LightTileAllocator", suffix)
+            .map_err(|e| format!("Read card light count: {e}"))?;
+        if n == 0 {
+            return Ok(());
+        }
+        let raw = Self::stream(frame, "CompactedLightTiles", suffix)
+            .map_err(|e| format!("Read compacted tiles: {e}"))?;
+        let data = Self::stream(frame, "ShadowMaskTiles", suffix)
+            .map_err(|e| format!("Read packed visibility: {e}"))?;
+        let tiles = raw
+            .as_chunks::<8>()
+            .0
+            .get(..n)
+            .ok_or("Truncated compacted light tiles")?;
+        let masks = data
+            .as_chunks::<64>()
+            .0
+            .get(..n)
+            .ok_or("Truncated shadow factors")?;
+        for (tile, mask) in tiles.iter().zip(masks) {
+            let key = tile.as_chunks::<4>().0;
+            let id = [u32::from_le_bytes(key[0]), u32::from_le_bytes(key[1])];
+            if self.tiles.insert(id, *mask).is_some() {
+                return Err(format!("Duplicate compacted light tile {id:?}"));
+            }
+            self.visible += mask.iter().filter(|&&v| v > 129).count();
+        }
+        self.rays(frame, suffix, n)
+            .map_err(|e| format!("Inspect adaptive traces: {e}"))
+    }
+
+    /// Combine independent bounded batches using their original page addresses.
+    fn read(frame: &Frame) -> Outcome<Option<Self>> {
+        let mut result = Self::default();
+        let mut found = false;
+        for entry in &frame.resources {
+            let Some(suffix) = entry["Name"]
+                .as_str()
+                .and_then(|name| name.strip_prefix("Lumen.DirectLighting.LightTileAllocator"))
+            else {
+                continue;
+            };
+            if !suffix.is_empty() && !suffix.starts_with(".Batch") {
+                continue;
+            }
+            if frame
+                .locate(&format!(
+                    "Lumen.DirectLighting.ShadowTraceAllocator{suffix}"
+                ))
+                .is_none()
+            {
+                return Ok(None);
+            }
+            found = true;
+            result
+                .batch(frame, suffix)
+                .map_err(|e| format!("Inspect direct light batch {suffix}: {e}"))?;
+        }
+        Ok(found.then_some(result))
+    }
+
+    /// Compare visibility on common tile addresses and report unmatched work separately.
+    fn compare(left: &Frame, right: &Frame) -> Outcome<bool> {
+        let Some(b) = Self::read(right).map_err(|e| format!("Candidate card shadows: {e}"))? else {
+            return Ok(false);
+        };
+        let Some(a) = Self::read(left).map_err(|e| format!("Reference card shadows: {e}"))? else {
+            return Ok(false);
+        };
+        let mut matched = 0usize;
+        let mut error = 0u64;
+        let mut squared = 0u64;
+        let mut covered = 0usize;
+        let mut incomplete = 0usize;
+        for (key, x) in &a.tiles {
+            let Some(y) = b.tiles.get(key) else {
+                continue;
+            };
+            matched += 1;
+            for (&u, &v) in x.iter().zip(y) {
+                if u & v & 128 == 0 {
+                    incomplete += 1;
+                    continue;
+                }
+                let delta = u64::from((u & 127).abs_diff(v & 127));
+                error += delta;
+                squared += delta * delta;
+                covered += 1;
+            }
+        }
+        for (label, frame) in [("reference", &a), ("candidate", &b)] {
+            eprintln!(
+                "{label} card shadows tiles={} full={} quad={} receivers={} visible={}",
+                frame.tiles.len(),
+                frame.full_rays,
+                frame.quad_rays,
+                frame.full_rays + 4 * frame.quad_rays,
+                frame.visible
+            );
+        }
+        eprintln!(
+            "Card shadow addresses matched={matched} reference_only={} candidate_only={} incomplete={incomplete}",
+            a.tiles.len() - matched,
+            b.tiles.len() - matched
+        );
+        if covered > 0 {
+            let mae = error as f64 / covered as f64 / 127.;
+            let rmse = (squared as f64 / covered as f64).sqrt() / 127.;
+            eprintln!(
+                "Card shadow visibility receivers={covered} linear_MAE={mae:.7} linear_RMSE={rmse:.7}"
+            );
+        }
+        Ok(covered > 0)
+    }
+}
+
 struct Frame {
     pre_exposure: Option<f32>,
     folder: PathBuf,
@@ -1398,6 +1574,15 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         .map_err(|e| format!("Load visibility: {e}"))?;
     let mut cache_rays = output.map(|_| cache_rays::CacheRays::default());
     let mut compared = 0;
+    if (args.len() == 2
+        || args
+            .get(2)
+            .is_some_and(|name| name == "Lumen.DirectLighting.ShadowMaskTiles"))
+        && FCardVisibility::compare(&left, &right)
+            .map_err(|e| format!("Compare direct lighting queues: {e}"))?
+    {
+        compared += 1;
+    }
     let names = if let Some(one) = args.get(2) {
         vec![one.as_str()]
     } else {
@@ -1412,6 +1597,11 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .collect()
     };
     for name in names {
+        if name.starts_with("Lumen.DirectLighting.")
+            && name != "Lumen.DirectLighting.TileShadowDownsampleFactorAtlas"
+        {
+            continue;
+        }
         if matches!(
             name,
             "ProbeTraceData"

@@ -100,6 +100,8 @@ struct FCardPass {
     clear: bool,
     tables: [[usize; 2]; 5],
     lighting: [[usize; 2]; 10],
+    direct_lights: [usize; 2],
+    direct_light_slots: Vec<u32>,
     radiosity: rhi::FRHIRadiosityParameters,
     diffuse_color_boost: f32,
     physical: render_target::FSurfaceCacheAtlas,
@@ -132,6 +134,10 @@ impl FCardPass {
                 cache.clear = false;
                 cache.tables = tables;
                 cache.lighting = source.lighting;
+                cache.direct_lights = source.direct_lights;
+                cache
+                    .direct_light_slots
+                    .clone_from(&source.direct_light_slots);
                 cache.diffuse_color_boost = source.diffuse_color_boost;
                 cache
             }));
@@ -173,6 +179,8 @@ impl FCardPass {
         Ok(Some(Self {
             tables,
             lighting: source.lighting,
+            direct_lights: source.direct_lights,
+            direct_light_slots: source.direct_light_slots.clone(),
             radiosity: source.radiosity,
             diffuse_color_boost: source.diffuse_color_boost,
             clear,
@@ -261,7 +269,7 @@ impl FCardPass {
         dump: &mut dump_gpu::FDump,
         pipeline: &render_target::FCardCopyPipeline,
     ) -> Result<(), String> {
-        dump.card_tables(self.tables, self.lighting);
+        dump.card_tables(self.tables, self.lighting, self.direct_lights);
         if self.pages.is_empty() {
             dump.begin("LumenScene/RetainSurfaceCache", &["Lumen.PageTable"]);
             dump.end();
@@ -1136,7 +1144,7 @@ impl FBasePass {
     pub(super) fn light_cards(
         &self,
         list: &ID3D12GraphicsCommandList,
-        pipeline: &ID3D12PipelineState,
+        pipeline: &[ID3D12PipelineState; 2],
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let Some(cards) = self
@@ -1170,7 +1178,20 @@ impl FBasePass {
         ];
         cards
             .physical
-            .shade_tiles(list, pipeline, constants, address(count)?, dump)
+            .shade_tiles(
+                list,
+                pipeline,
+                render_target::FCardLightingParameters {
+                    constants,
+                    count: address(count)?,
+                    lights: [
+                        address(cards.direct_lights[0])?,
+                        address(cards.direct_lights[1])?,
+                    ],
+                    slots: &cards.direct_light_slots,
+                },
+                dump,
+            )
             .map_err(|e| format!("Shade {count} surface tiles: {e}"))
     }
 

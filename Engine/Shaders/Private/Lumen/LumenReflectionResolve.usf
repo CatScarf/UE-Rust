@@ -29,10 +29,12 @@ float3 ReflectionReceiver(uint2 coord,float z)
 float ReflectionSampleWeight(FReflectionRay center,float3 direction,float inversePdf)
 {
 #if UE_EXTERNAL_BRDF
-    float3 halfway=center.view+direction;
-    float nh=dot(center.normal,halfway)*rsqrt(max(dot(halfway,halfway),1e-12));
-    float alpha=center.roughness*center.roughness;
-    return D_GGX(alpha*alpha,clamp(nh,-1,1))*inversePdf;
+    float3 halfway=normalize(center.view+direction);
+    float nh=dot(center.normal,halfway);
+    float roughness=saturate(center.roughness*ExposurePercentiles.y);
+    float alpha=roughness*roughness;
+    float pdf=rcp(inversePdf);
+    return D_GGX(alpha*alpha,nh)/pdf;
 #else
     return 1;
 #endif
@@ -41,7 +43,7 @@ float ReflectionSampleWeight(FReflectionRay center,float3 direction,float invers
 struct FReflectionKernel
 {
     uint2 extent;
-    uint scale;
+    uint2 scale;
     float3 receiver;
     float distanceLimit;
     float compression;
@@ -67,9 +69,10 @@ void GatherReflection(int2 q,FReflectionKernel kernel,FReflectionRay ray,float c
         if(!center)
         {
             float3 position=ReflectionReceiver(ReflectionCoord(ReflectionTracePixel(uint2(q),kernel.scale)),hit.y);
-            float3 delta=position-kernel.receiver+direction*min(hit.x,kernel.distanceLimit);
-            float lengthSquared=dot(delta,delta);
-            if(lengthSquared>0)direction=delta*rsqrt(lengthSquared);
+            float3 hitPosition=position+direction*min(hit.x,kernel.distanceLimit);
+            float3 delta=hitPosition-kernel.receiver;
+            float distanceToReceiver=length(delta);
+            if(distanceToReceiver>0)direction=delta/distanceToReceiver;
         }
         float w=ReflectionSampleWeight(ray,direction,sampleRay.w);
         weight*=center?max(w,0.001):w;
@@ -84,49 +87,72 @@ void GatherReflection(int2 q,FReflectionKernel kernel,FReflectionRay ray,float c
     sum.weight+=weight;
 }
 
-// Reconstruct a half-rate center from the four traced locations surrounding the receiver.
+// Build the four reconstruction taps and select only the columns sampled this frame.
+float ReflectionCenterTap(uint2 pixel,uint2 factor,uint tap,out int2 coord)
+{
+    if(factor.y==1)
+    {
+        uint2 center=pixel/factor;
+        int side=(pixel.x&1u)!=0?1:-1;
+        int2 offset=0;
+        if(tap==1)offset.x=side;
+        if(tap==2)offset.y=-1;
+        if(tap==3)offset.y=1;
+        coord=int2(center)+offset;
+        bool traced=ReflectionTracePixel(center,factor).x==pixel.x;
+        return traced?(tap==0?1.0f:0.0f):0.25f;
+    }
+    uint2 clamped=max(pixel,1u);
+    uint2 first=(clamped-1u)/factor;
+    coord=int2(first+uint2(tap&1,tap>>1));
+    int2 distanceToSample=int2(ReflectionTracePixel(uint2(coord),factor))-int2(clamped);
+    float2 coverage=2-abs(distanceToSample);
+    return coverage.x*coverage.y;
+}
+
+// Normalize the valid weights before mixing in denoiser space and keep the first maximal tap.
 FReflectionGather ReconstructTraceCenter(uint2 pixel,FReflectionKernel kernel,FReflectionRay ray,out int2 representative)
 {
     FReflectionGather result=(FReflectionGather)0;
-    uint2 clamped=max(pixel,1u);
-    uint2 first=(clamped-1)/2;
     uint area=kernel.extent.x*kernel.extent.y;
-    representative=int2(pixel/2);
-    float largest=0;
-    [unroll]for(uint i=0;i<4;i++)
+    representative=int2(pixel/kernel.scale);
+    float4 weights=0;
+    int2 coords[4];
+    [unroll]for(uint tap=0;tap<4;tap++)
     {
-        uint2 q=first+uint2(i&1,i>>1);
-        if(any(q>=kernel.extent))continue;
-        uint index=q.y*kernel.extent.x+q.x;
-        float2 hit=asfloat(SceneInput[2*area+index]);
-        if(hit.y<=0)continue;
-        int2 delta=int2(ReflectionTracePixel(q,2))-int2(clamped);
-        float2 coverage=max(2-abs(delta),0);
-        float weight=coverage.x*coverage.y;
-        if(weight<=0)continue;
-        uint2 sampleBits=SceneInput[index];
-        if((sampleBits.y&0x10000u)==0)continue;
-        float3 color=UnpackReflectionRay(sampleBits).rgb;
-        result.sum+=CompressReflection(color,kernel.compression)*weight;
-        result.weight+=weight;
-        if(weight>largest)
+        int2 coord;
+        float w=ReflectionCenterTap(pixel,kernel.scale,tap,coord);
+        coords[tap]=coord;
+        if(any(coord<0)||any(coord>=int2(kernel.extent)))continue;
+        uint i=coord.y*kernel.extent.x+coord.x;
+        if(asfloat(SceneInput[2*area+i].y)<=0)continue;
+        if((SceneInput[i].y&0x10000u)==0)continue;
+        weights[tap]=w;
+    }
+    if(!any(weights>0.01f))return result;
+    weights/=dot(weights,1.0f);
+    float largest=0;
+    [unroll]for(uint tap=0;tap<4;tap++)
+    {
+        if(weights[tap]<=0)continue;
+        int2 coord=coords[tap];
+        uint i=coord.y*kernel.extent.x+coord.x;
+        float3 color=UnpackReflectionRay(SceneInput[i]).rgb;
+        result.sum+=CompressReflection(color,kernel.compression)*weights[tap];
+        if(weights[tap]>largest)
         {
-            representative=int2(q);
-            largest=weight;
-            result.minDistance=hit.x;
+            representative=coord;
+            largest=weights[tap];
+            result.minDistance=asfloat(SceneInput[2*area+i].x);
         }
     }
-    if(result.weight>0)
+    result.weight=1;
+    if(kernel.spatial)
     {
-        result.sum/=result.weight;
-        result.weight=1;
-        if(kernel.spatial)
-        {
-            uint index=representative.y*kernel.extent.x+representative.x;
-            float4 sampleRay=UnpackReflectionRay(SceneInput[area+index]);
-            result.weight=max(0.001,ReflectionSampleWeight(ray,sampleRay.xyz,sampleRay.w));
-            result.sum*=result.weight;
-        }
+        uint index=representative.y*kernel.extent.x+representative.x;
+        float4 sampleRay=UnpackReflectionRay(SceneInput[area+index]);
+        result.weight=max(0.001,ReflectionSampleWeight(ray,sampleRay.xyz,sampleRay.w));
+        result.sum*=result.weight;
     }
     return result;
 }
@@ -137,17 +163,19 @@ FReflectionGather ReconstructReflection(uint2 p,FReflectionRay ray,float compres
     FReflectionGather sum=(FReflectionGather)0;
     if(ray.weight<=0)return sum;
     FReflectionKernel kernel;
-    kernel.scale=(ReflectionTraceFlags&256)!=0?2:1;
+    kernel.scale=ReflectionTraceFactor();
     kernel.extent=(PrimaryExtent+kernel.scale-1)/kernel.scale;
     kernel.receiver=ReflectionReceiver(ReflectionCoord(p),ray.depth);
     kernel.compression=compression;
-    uint samples=ReflectionTraceFlags>>9;
-    kernel.spatial=samples>0 && ray.roughness>0.05;
+    uint samples=ReflectionTraceFlags>>11;
+    float average=(kernel.scale.x+kernel.scale.y)*0.5f;
+    float radius=ExposurePercentiles.x*average*saturate(ray.roughness*8);
+    kernel.spatial=samples>0 && ray.roughness>0.05 && radius>max(kernel.scale.x,kernel.scale.y);
     int2 base=int2(p/kernel.scale);
     uint area=kernel.extent.x*kernel.extent.y;
     float2 centerHit=asfloat(SceneInput[2*area+base.y*kernel.extent.x+base.x]);
     kernel.distanceLimit=centerHit.x>0?centerHit.x:ReflectionTraceDistance;
-    if(kernel.scale==1)GatherReflection(base,kernel,ray,1,true,sum);
+    if(kernel.scale.x==1)GatherReflection(base,kernel,ray,1,true,sum);
     else
     {
         sum=ReconstructTraceCenter(p,kernel,ray,base);
@@ -157,14 +185,26 @@ FReflectionGather ReconstructReflection(uint2 p,FReflectionRay ray,float compres
     if(kernel.spatial)
     {
         uint2 seed=Rand3DPCG16(int3(p,(uint)PreviousForward.w&7)).xy;
-        float radius=8*kernel.scale*saturate(ray.roughness*8);
+        FReflectionGather neighbors=(FReflectionGather)0;
         [loop]for(uint tap=0;tap<samples;tap++)
         {
             float2 offset=UniformSampleDiskConcentric(Hammersley16(tap,samples,seed))*radius;
             int2 pixel=int2(float2(p)+offset+0.5);
             if(any(pixel<0)||any(pixel>=int2(PrimaryExtent)))continue;
-            int2 neighbor=pixel/int(kernel.scale);
-            GatherReflection(neighbor,kernel,ray,1,false,sum);
+            int2 neighbor=pixel/int2(kernel.scale);
+            GatherReflection(neighbor,kernel,ray,1,false,neighbors);
+        }
+        float minimum=ExposureLuminance.x*sum.weight;
+        if(neighbors.weight>1e-6 && neighbors.weight<minimum)
+        {
+            neighbors.sum=(neighbors.sum/neighbors.weight)*minimum;
+            neighbors.weight=minimum;
+        }
+        if(neighbors.weight>0)
+        {
+            sum.minDistance=sum.weight>0?min(sum.minDistance,neighbors.minDistance):neighbors.minDistance;
+            sum.sum+=neighbors.sum;
+            sum.weight+=neighbors.weight;
         }
     }
 #endif
@@ -186,12 +226,12 @@ void LumenReflectionResolveCS(uint3 id:SV_DispatchThreadID)
     if(any(id.xy>=PrimaryExtent))return;
     uint index=2*(id.y*PrimaryExtent.x+id.x);
     FReflectionRay ray=MakeReflectionRay(ReflectionCoord(id.xy));
-    float compression=ReflectionTraceDistance>0?LightingPreExposure()/10:0;
+    float compression=LightingPreExposure()*ExposureLuminance.y;
     FReflectionGather gather=ReconstructReflection(id.xy,ray,compression);
     bool valid=gather.weight>1e-6;
     float3 resolved=valid?ExpandReflection(gather.sum/max(gather.weight,1e-6),compression):0;
-    uint2 packed=EncodeSceneColor(resolved);
+    uint2 packed=EncodeSceneColor(ReflectionRadianceStorage(resolved));
     packed.y|=valid?0x3c000000:0;
     SceneOutput[index]=packed;
-    SceneOutput[index+1]=asuint(float2(gather.minDistance,ray.depth));
+    SceneOutput[index+1]=asuint(float2(ReflectionHitDistance(gather.minDistance,false),ray.depth));
 }

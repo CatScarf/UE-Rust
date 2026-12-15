@@ -1222,7 +1222,9 @@ impl Frame {
             "ScreenProbeScreenHit" => Some("Lumen.ScreenProbeGather.TraceHit"),
             "ScreenProbeScreenRadiance" => Some("Lumen.ScreenProbeGather.TraceRadiance"),
             "ReflectionScreen" => Some("Lumen.Reflections.TraceRadiance"),
-            "ReflectionScreenMask" => Some("Lumen.Reflections.TraceHit"),
+            "ReflectionScreenMask" | "ReflectionScreenDistance" => {
+                Some("Lumen.Reflections.TraceHit")
+            }
             _ => None,
         };
         let version = match name {
@@ -1266,7 +1268,15 @@ impl Frame {
                 })
                 .map(|(_, index)| index);
             let screen = screen_source == Some(label);
-            if mip.is_none() && !screen && !spatial && !repaired && !blur && semantic(label) != name
+            let world_hit = matches!(name, "ReflectionWorldMask" | "ReflectionWorldDistance")
+                && label == "Lumen.Reflections.TraceHit";
+            if mip.is_none()
+                && !world_hit
+                && !screen
+                && !spatial
+                && !repaired
+                && !blur
+                && semantic(label) != name
             {
                 continue;
             }
@@ -1478,74 +1488,48 @@ impl Frame {
         Ok(None)
     }
 
-    /// Extract the signed half hit flag or the explicit Rust trace acceptance bit.
-    fn reflection_mask(&self) -> Outcome<Option<Surface>> {
-        let key = "ReflectionScreenMask";
-        let Some((desc, file, pass)) = self.locate(key).or_else(|| self.locate("ReflectionScreen"))
-        else {
+    /// Compare trace flags, receiver depth and ray distance in the producing pass's domain.
+    fn reflection_channel(&self, key: &str) -> Outcome<Option<Surface>> {
+        let screen = key.starts_with("ReflectionScreen") || key == "ReflectionTraceDepth";
+        let label = if screen {
+            "ReflectionScreen"
+        } else {
+            "ReflectionWorld"
+        };
+        let Some((desc, file, pass)) = self.locate(key).or_else(|| self.locate(label)) else {
             return Ok(None);
         };
         let Some(mut field) = self
             .decode(key, desc, file, pass)
-            .map_err(|e| format!("Decode reflection hit flags: {e}"))?
+            .map_err(|e| format!("Decode {key} from {label}: {e}"))?
         else {
             return Ok(None);
         };
-        let pixels = field
-            .width
-            .checked_mul(field.height)
-            .ok_or("Reflection extent overflow")?;
-        let mask = match field.format.as_str() {
-            "PF_R16F" => field
-                .bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .take(pixels)
-                .map(|sample| if sample[1] & 128 != 0 { 255 } else { 0 })
-                .collect(),
-            "ReflectionTrace" => {
-                let offset = pixels
-                    .checked_mul(16)
-                    .ok_or("Reflection trace offset overflow")?;
-                let traces = field
-                    .bytes
-                    .get(offset..)
-                    .ok_or("Missing reflection trace depth")?;
-                if traces.len() < pixels * 8 {
-                    return Err("Short reflection trace depth".into());
-                }
-                field.valid_trace = Some(
-                    traces
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .take(pixels)
-                        .map(|p| f32::from_le_bytes([p[4], p[5], p[6], p[7]]) > 0.)
-                        .collect(),
-                );
-                field
-                    .bytes
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .take(pixels)
-                    .map(|sample| if sample[6] & 1 != 0 { 255 } else { 0 })
-                    .collect()
-            }
+        match field.format.as_str() {
+            "PF_R16F" if key != "ReflectionTraceDepth" => field
+                .native_trace_channel(key)
+                .map_err(|e| format!("Read signed reflection distance: {e}"))?,
+            "PF_R32_FLOAT" if key == "ReflectionTraceDepth" => {}
+            "ReflectionTrace" => field
+                .packed_trace_channel(key)
+                .map_err(|e| format!("Read packed reflection traces: {e}"))?,
             _ => return Ok(None),
-        };
-        field.bytes = mask;
-        field.format = "PF_R8".into();
-        field.stride = 1;
+        }
         Ok(Some(field))
     }
 
     /// Load a validated texture version, keeping allocation and view dimensions separate.
     fn surface(&self, name: &str) -> Outcome<Option<Surface>> {
-        if name == "ReflectionScreenMask" {
+        if matches!(
+            name,
+            "ReflectionScreenMask"
+                | "ReflectionWorldMask"
+                | "ReflectionScreenDistance"
+                | "ReflectionWorldDistance"
+                | "ReflectionTraceDepth"
+        ) {
             return self
-                .reflection_mask()
+                .reflection_channel(name)
                 .map_err(|e| format!("Read {name}: {e}"));
         }
         let Some((desc, file, pass)) = self.locate(name) else {
@@ -1567,7 +1551,7 @@ impl Frame {
         if name == "ReflectionScreen"
             && let Some(view) = field.as_mut()
             && let Some(mask) = self
-                .reflection_mask()
+                .reflection_channel("ReflectionScreenMask")
                 .map_err(|e| format!("Trace visibility: {e}"))?
         {
             if mask.active != view.active || mask.width != view.width || mask.height != view.height
@@ -1887,6 +1871,9 @@ impl Frame {
             "ReflectionScreenRayData"
                 | "ReflectionScreen"
                 | "ReflectionScreenMask"
+                | "ReflectionWorldMask"
+                | "ReflectionScreenDistance"
+                | "ReflectionWorldDistance"
                 | "ReflectionSpatial"
                 | "ReflectionWorld"
                 | "ReflectionNumFramesAccumulated"
@@ -1910,7 +1897,9 @@ impl Frame {
             height,
             active,
             pass,
-            pre_exposure: if slices > 1 || post_divisor(name).is_some() {
+            pre_exposure: if let Some(value) = desc["PreExposure"].as_f64() {
+                Some(value as f32)
+            } else if slices > 1 || post_divisor(name).is_some() {
                 self.resources
                     .iter()
                     .find(|r| r["Name"] == "PreviousEyeAdaptationBuffer")
@@ -1934,6 +1923,102 @@ fn linear(x: f32) -> f32 {
 }
 
 impl Surface {
+    /// Decode both hit and miss distances, including the negative zero hit marker.
+    fn native_trace_channel(&mut self, key: &str) -> Outcome<()> {
+        let pixels = self
+            .width
+            .checked_mul(self.height)
+            .ok_or("Native ray extent overflow")?;
+        let samples = self
+            .bytes
+            .as_chunks::<2>()
+            .0
+            .get(..pixels)
+            .ok_or("Short native trace plane")?;
+        if key.ends_with("Mask") {
+            self.bytes = samples
+                .iter()
+                .map(|sample| if sample[1] & 0x80 != 0 { 255 } else { 0 })
+                .collect();
+            self.format = "PF_R8".into();
+            self.stride = 1;
+        } else {
+            for pair in self.bytes.as_chunks_mut::<2>().0.iter_mut().take(pixels) {
+                pair[1] &= 0x7f;
+            }
+        }
+        Ok(())
+    }
+
+    /// Split the structured ray planes without including tile queues or residency feedback.
+    fn packed_trace_channel(&mut self, key: &str) -> Outcome<()> {
+        let pixels = self
+            .width
+            .checked_mul(self.height)
+            .ok_or("Packed ray extent overflow")?;
+        let plane = pixels.checked_mul(8).ok_or("Packed ray plane overflow")?;
+        let (colors, remaining) = self
+            .bytes
+            .split_at_checked(plane)
+            .ok_or("Short reflection colors")?;
+        let (_, remaining) = remaining
+            .split_at_checked(plane)
+            .ok_or("Short reflection directions")?;
+        let distances = remaining
+            .get(..plane)
+            .ok_or("Short reflection distances")?
+            .as_chunks::<8>()
+            .0;
+        let valid: Vec<bool> = distances
+            .iter()
+            .map(|p| f32::from_le_bytes([p[4], p[5], p[6], p[7]]) > 0.)
+            .collect();
+        let mask = key.ends_with("Mask");
+        let bytes = if mask {
+            let bit = if key == "ReflectionScreenMask" { 1 } else { 2 };
+            colors
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|p| if p[6] & bit != 0 { 255 } else { 0 })
+                .collect()
+        } else if key == "ReflectionTraceDepth" {
+            distances
+                .iter()
+                .flat_map(|p| [p[4], p[5], p[6], p[7]])
+                .collect()
+        } else {
+            distances
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], p[3]])
+                .collect()
+        };
+        if key == "ReflectionWorldMask" {
+            let sampled = colors
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(&valid)
+                .filter(|(p, active)| **active && p[6] & 4 != 0)
+                .count();
+            let hits = colors
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(&valid)
+                .filter(|(p, active)| **active && p[6] & 2 != 0)
+                .count();
+            eprintln!("ReflectionWorldMask accepted_scene_history={sampled} total_hits={hits}");
+        }
+        if key != "ReflectionTraceDepth" {
+            self.valid_trace = Some(valid);
+        }
+        self.bytes = bytes;
+        self.format = if mask { "PF_R8" } else { "PF_R32_FLOAT" }.into();
+        self.stride = if mask { 1 } else { 4 };
+        Ok(())
+    }
+
     /// Map pixel centers to a shared view when the primary and full-resolution targets differ.
     fn sample(&self, x: usize, y: usize, size: [usize; 2]) -> Outcome<[f32; 4]> {
         let sx = (2 * x + 1) * self.active[0] / (2 * size[0]);
@@ -2032,14 +2117,21 @@ fn measure(
     let mut linear_sum = 0.;
     let mut linear_squared = 0.;
     let mut count = 0u64;
-    let hit_mask = matches!(name, "ReflectionScreenMask" | "ScreenProbeScreenHit");
+    let hit_mask = matches!(
+        name,
+        "ReflectionScreenMask" | "ReflectionWorldMask" | "ScreenProbeScreenHit"
+    );
     let mut outcomes = [0u64; 4];
     let reflection = matches!(
         name,
-        "ReflectionWorld"
+        "ReflectionTraceDepth"
+            | "ReflectionWorld"
             | "ReflectionResolve"
             | "ReflectionScreen"
             | "ReflectionScreenMask"
+            | "ReflectionWorldMask"
+            | "ReflectionScreenDistance"
+            | "ReflectionWorldDistance"
             | "ReflectionSpatial"
             | "ReflectionTemporal"
             | "ReflectionScreenRayData"
@@ -2048,6 +2140,9 @@ fn measure(
     let valid = |surface: &Surface, rgb: [f32; 4]| {
         if name == "ReflectionScreenRayData" {
             return rgb[3] != 0.;
+        }
+        if name == "ReflectionTraceDepth" && rgb[0] <= 0. {
+            return false;
         }
         if name == "ReflectionResolveDepth" && rgb[0] == 0. {
             return false;
@@ -2298,6 +2393,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .flat_map(|n| {
                 std::iter::once(n)
                     .chain((n == "ReflectionScreen").then_some("ReflectionScreenMask"))
+                    .chain((n == "ReflectionScreen").then_some("ReflectionTraceDepth"))
+                    .chain((n == "ReflectionScreen").then_some("ReflectionScreenDistance"))
+                    .chain((n == "ReflectionWorld").then_some("ReflectionWorldMask"))
+                    .chain((n == "ReflectionWorld").then_some("ReflectionWorldDistance"))
             })
             .collect()
     };

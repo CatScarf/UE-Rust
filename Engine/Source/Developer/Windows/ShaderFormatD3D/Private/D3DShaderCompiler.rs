@@ -198,6 +198,9 @@ struct FSceneShaderLibrary {
     lighting: Vec<u8>,
     surface_sampling: Vec<u8>,
     hzb_tracing: Vec<u8>,
+    screen_tracing: Vec<u8>,
+    reflection_denoiser: Vec<u8>,
+    reflection_sampling: Vec<u8>,
     feedback_compaction: Vec<u8>,
     eye_adaptation: Vec<u8>,
     radiance_cache: Vec<u8>,
@@ -277,6 +280,8 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             &[
                 ("PackRGB111110", &["float3"][..]),
                 ("UnpackRGB111110", &["uint"][..]),
+                ("PackR11G11B10F", &["float3"][..]),
+                ("UnpackR11G11B10F", &["uint"][..]),
             ][..],
         ),
         (
@@ -532,6 +537,39 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Read feedback kernels: {e}"))?,
     )
     .map_err(|e| format!("Build feedback library: {e}"))?;
+    let denoiser_file = |name: &str| {
+        read(&format!("/Engine/Private/Lumen/{name}"))
+            .map_err(|e| format!("Read reflection denoiser {name}: {e}"))
+    };
+    let reflection_sampling = shader_compiler_common::minifier::lumen_reflection_sampling(
+        &denoiser_file("LumenReflectionCommon.ush")?,
+        &denoiser_file("LumenReflections.usf")?,
+        &denoiser_file("LumenReflectionsCombine.ush")?,
+        &read("/Engine/Private/DiffuseIndirectComposite.usf")
+            .map_err(|e| format!("Read indirect composite: {e}"))?,
+    )
+    .map_err(|e| format!("Build reflection sampling library: {e}"))?;
+    let reflection_denoiser = shader_compiler_common::minifier::lumen_reflection_denoiser(
+        shader_compiler_common::minifier::FReflectionDenoiserSources {
+            common: &read("/Engine/Private/Common.ush")
+                .map_err(|e| format!("Read denoiser math: {e}"))?,
+            stochastic: &read("/Engine/Private/StochasticLighting/StochasticLightingCommon.ush")
+                .map_err(|e| format!("Read denoiser sampling: {e}"))?,
+            denoiser: &denoiser_file("LumenReflectionDenoiserCommon.ush")?,
+
+            reflection: &denoiser_file("LumenReflectionCommon.ush")?,
+            temporal: &denoiser_file("LumenReflectionDenoiserTemporal.usf")?,
+            spatial: &denoiser_file("LumenReflectionDenoiserSpatial.usf")?,
+        },
+    )
+    .map_err(|e| format!("Build reflection denoiser: {e}"))?;
+    let screen_tracing = shader_compiler_common::minifier::lumen_screen_tracing(
+        &read("/Engine/Private/Lumen/LumenScreenTracing.ush")
+            .map_err(|e| format!("Read Lumen screen history: {e}"))?,
+        &read("/Engine/Private/SSRT/SSRTRayCast.ush")
+            .map_err(|e| format!("Read SSRT sampling: {e}"))?,
+    )
+    .map_err(|e| format!("Build Lumen scene history: {e}"))?;
     let hzb_tracing = shader_compiler_common::minifier::lumen_hzb_tracing(
         &read("/Engine/Private/Common.ush").map_err(|e| format!("Read HZB clip helpers: {e}"))?,
         &read("/Engine/Private/HZBTracing.ush").map_err(|e| format!("Read HZB traversal: {e}"))?,
@@ -539,6 +577,9 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
     .map_err(|e| format!("Build hierarchical tracing library: {e}"))?;
     Ok(FSceneShaderLibrary {
         hzb_tracing,
+        screen_tracing,
+        reflection_denoiser,
+        reflection_sampling,
         feedback_compaction,
         eye_adaptation,
         radiance_cache,
@@ -714,6 +755,9 @@ fn compile_stage(
         key.append(&bytes.lighting);
         key.append(&bytes.surface_sampling);
         key.append(&bytes.hzb_tracing);
+        key.append(&bytes.screen_tracing);
+        key.append(&bytes.reflection_denoiser);
+        key.append(&bytes.reflection_sampling);
         key.append(&bytes.feedback_compaction);
         key.append(&bytes.eye_adaptation);
         key.append(&bytes.radiance_cache);
@@ -805,6 +849,18 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/HZBTracing.ush".into(),
             library.hzb_tracing.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenScreenTracing.ush".into(),
+            library.screen_tracing.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenReflectionDenoiserCommon.ush".into(),
+            library.reflection_denoiser.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenReflectionsCombine.ush".into(),
+            library.reflection_sampling.clone(),
         ));
         generated.push((
             "/Engine/Generated/GPUFeedbackCompaction.ush".into(),

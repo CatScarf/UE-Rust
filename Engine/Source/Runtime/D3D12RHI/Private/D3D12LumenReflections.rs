@@ -292,10 +292,25 @@ impl FReflectionPass {
         self.size = size;
         self.bytes = 0;
         if let Some(p) = parameters {
+            p.denoiser
+                .validate()
+                .map_err(|e| format!("Configure reflection filter: {e}"))?;
             if !(0.0..=1.).contains(&p.max_roughness)
                 || !(0.0..=1.).contains(&p.intensity)
                 || !(0.0..=1.).contains(&p.fade_length)
-                || p.iterations > 100
+                || p.iterations > 255
+                || !p.relative_depth_thickness.is_finite()
+                || !p.history_depth_thickness.is_finite()
+                || !p.sampling_bias.is_finite()
+                || !p.max_ray_intensity.is_finite()
+                || p.max_ray_intensity < 0.
+                || p.max_ray_directions == 0
+                || !(0.001..=1.).contains(&p.contrast)
+                || !p.specular_scale.is_finite()
+                || p.specular_scale < 0.
+                || !(-1.0..=1.0).contains(&p.scene_color_normal_threshold)
+                || !p.scene_color_relative_depth_thickness.is_finite()
+                || p.scene_color_relative_depth_thickness < 0.
                 || p.reconstruction_samples > 64
                 || !p.world_trace_distance.is_finite()
                 || p.world_trace_distance < 0.
@@ -303,7 +318,7 @@ impl FReflectionPass {
             {
                 return Err(format!("Invalid reflection settings {p:?}"));
             }
-            self.layout = rhi::FRHIReflectionTraceLayout::new(size, p.downsample)
+            self.layout = rhi::FRHIReflectionTraceLayout::with_factor(size, p.trace_factor)
                 .map_err(|e| format!("Configure reflection grid: {e}"))?;
             self.bytes = (size[0] as usize)
                 .checked_mul(size[1] as usize)
@@ -509,8 +524,16 @@ impl FReflectionPass {
             constants = [
                 p.max_roughness.to_bits(),
                 p.fade_length.to_bits(),
-                p.intensity.to_bits(),
-                p.iterations | (u32::from(p.downsample) << 8) | (p.reconstruction_samples << 9),
+                if p.world_trace_distance > 0. {
+                    p.max_ray_intensity.to_bits()
+                } else {
+                    p.intensity.to_bits()
+                },
+                p.iterations
+                    | ((p.trace_factor[0] - 1) << 8)
+                    | ((p.trace_factor[1] - 1) << 9)
+                    | (u32::from(p.temporal) << 10)
+                    | (p.reconstruction_samples << 11),
                 p.world_trace_distance.to_bits(),
             ];
             let (radiance, _) = self
@@ -601,6 +624,17 @@ impl FReflectionPass {
         unsafe {
             list.SetComputeRootShaderResourceView(11, previous.GetGPUVirtualAddress());
             list.SetComputeRoot32BitConstants(12, 16, self.previous.as_ptr().cast(), 0);
+            let parameters = self
+                .parameters
+                .ok_or("Missing active reflection parameters")?;
+            let trace_controls = [
+                parameters.relative_depth_thickness.to_bits(),
+                parameters.history_depth_thickness.to_bits(),
+                parameters.sampling_bias.to_bits(),
+                parameters.max_ray_directions,
+            ];
+            list.SetComputeRoot32BitConstants(14, 4, trace_controls.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstant(14, parameters.denoiser.smooth_bias.to_bits(), 8);
             list.SetPipelineState(&self.pipeline);
             let lighting = if self.history_valid() && self.use_screen_history {
                 exposure_input
@@ -631,7 +665,7 @@ impl FReflectionPass {
             list.SetComputeRoot32BitConstant(14, 0, 11);
             dump.buffer("ReflectionScreen", traces, "ReflectionTrace", extent)
                 .map_err(|e| format!("Dump SSR: {e}"))?;
-            if self.parameters.is_some_and(|p| p.world_trace_distance > 0.) {
+            if parameters.world_trace_distance > 0. {
                 list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
                     Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
                     Anonymous: D3D12_RESOURCE_BARRIER_0 {
@@ -643,14 +677,26 @@ impl FReflectionPass {
                 list.SetComputeRootShaderResourceView(6, probe_input);
                 list.SetComputeRootShaderResourceView(8, exposure_input);
                 if inline.is_some() {
-                    let settings = self
-                        .parameters
-                        .ok_or("Missing inline reflection settings")?;
+                    let settings = parameters;
                     let traversal = radiance_cache::FLumenHardwareRayTracingParameters::new(
                         settings.world_trace_distance,
                     )
                     .map_err(|e| format!("Prepare reflection traversal: {e}"))?;
                     traversal.bind(list);
+                    let sample_history = settings.sample_scene_color
+                        && self.history_valid()
+                        && self.use_screen_history;
+                    let depth_test = if sample_history {
+                        settings.scene_color_relative_depth_thickness.to_bits()
+                    } else {
+                        0
+                    };
+                    list.SetComputeRoot32BitConstant(
+                        14,
+                        settings.scene_color_normal_threshold.to_bits(),
+                        0,
+                    );
+                    list.SetComputeRoot32BitConstant(14, depth_test, 11);
                     self.feedback.bind(list);
                 }
                 list.SetPipelineState(inline.unwrap_or(&self.world));
@@ -659,6 +705,9 @@ impl FReflectionPass {
                     &[
                         "ReflectionScreen",
                         "ReflectionScreenRayData",
+                        "PreviousSceneColor",
+                        "StochasticLighting.DepthHistory",
+                        "SceneDepth",
                         "PreviousEyeAdaptationBuffer",
                         "BlueNoiseVec2",
                         "Scene",
@@ -672,6 +721,7 @@ impl FReflectionPass {
                     ],
                 );
                 list.Dispatch(x, y, 4);
+                list.SetComputeRoot32BitConstant(14, 0, 11);
                 dump.end();
                 dump.buffer("ReflectionWorld", traces, "ReflectionTrace", extent)
                     .map_err(|e| format!("Dump world reflections: {e}"))?;
@@ -685,6 +735,9 @@ impl FReflectionPass {
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             );
             list.SetComputeRootShaderResourceView(8, exposure_input);
+
+            let reconstruction = parameters.denoiser.reconstruction_constants();
+            list.SetComputeRoot32BitConstants(14, 4, reconstruction.as_ptr().cast(), 0);
             list.SetPipelineState(&self.reconstruct);
             list.SetComputeRootShaderResourceView(6, traces.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, resolved.GetGPUVirtualAddress());
@@ -718,6 +771,8 @@ impl FReflectionPass {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             );
+            let filter = parameters.denoiser.filter_constants();
+            list.SetComputeRoot32BitConstants(14, 9, filter.as_ptr().cast(), 0);
             list.SetPipelineState(&self.temporal);
             list.SetComputeRootShaderResourceView(6, resolved.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, current.GetGPUVirtualAddress());
@@ -782,6 +837,11 @@ impl FReflectionPass {
             list.SetComputeRootShaderResourceView(8, radiance.GetGPUVirtualAddress());
             list.SetComputeRootShaderResourceView(6, resolved.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, output);
+            let composite = [
+                parameters.contrast.to_bits(),
+                parameters.specular_scale.to_bits(),
+            ];
+            list.SetComputeRoot32BitConstants(14, 2, composite.as_ptr().cast(), 0);
             list.SetPipelineState(&self.composite);
             dump.begin(
                 "Scene/DiffuseIndirectComposite",

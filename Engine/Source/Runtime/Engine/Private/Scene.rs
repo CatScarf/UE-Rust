@@ -18,9 +18,261 @@ impl EReflectionMethod {
     }
 }
 
+/// Read Lumen console variables with the engine's section priority and typed defaults.
+struct FReflectionConfig<'a>(&'a ue_core::config::FConfigFile);
+
+impl FReflectionConfig<'_> {
+    /// Locate the final assignment within the highest-priority configuration section.
+    fn value(&self, name: &str) -> Option<&str> {
+        let key = format!("r.Lumen.Reflections.{name}");
+        for section in [
+            "ConsoleVariables",
+            "SystemSettings",
+            "/Script/Engine.RendererSettings",
+        ] {
+            if let Some(value) = self.0.values(section, &key).last() {
+                return Some(value.trim());
+            }
+        }
+        None
+    }
+
+    /// Parse signed integer controls before applying their individual render bounds.
+    fn integer(&self, name: &str, default: i32) -> Result<i32, String> {
+        let Some(value) = self.value(name) else {
+            return Ok(default);
+        };
+        match value.to_ascii_lowercase().as_str() {
+            "true" => Ok(1),
+            "false" => Ok(0),
+            _ => value
+                .parse()
+                .map_err(|e| format!("Invalid r.Lumen.Reflections.{name}={value}: {e}")),
+        }
+    }
+
+    /// Reject non-finite inputs before constructing shader constants.
+    fn scalar(&self, name: &str, default: f32) -> Result<f32, String> {
+        let Some(value) = self.value(name) else {
+            return Ok(default);
+        };
+        let number = value
+            .parse::<f32>()
+            .map_err(|e| format!("Invalid r.Lumen.Reflections.{name}={value}: {e}"))?;
+        if !number.is_finite() {
+            return Err(format!("Non-finite r.Lumen.Reflections.{name}={value}"));
+        }
+        Ok(number)
+    }
+}
+
+/// Preserve project-wide reflection controls when cameras override post-process volume values.
+#[derive(Clone, Copy, Debug)]
+pub struct FLumenReflectionSettings {
+    pub downsample_factor: i32,
+    pub checkerboard: bool,
+    pub screen_traces: bool,
+    pub screen_iterations: u32,
+    pub relative_depth_thickness: f32,
+    pub history_depth_thickness: f32,
+    pub sample_scene_color: i32,
+    pub sample_scene_depth: f32,
+    pub sample_scene_normal: f32,
+    pub roughness_override: f32,
+    pub roughness_clamp: f32,
+    pub fade_length: f32,
+    pub sampling_bias: f32,
+    pub max_ray_intensity: f32,
+    pub max_ray_directions: i32,
+    pub contrast: f32,
+    pub specular_scale: f32,
+    pub temporal: bool,
+    pub max_frames: f32,
+    pub neighborhood_clamp_scale: f32,
+    pub history_distance_threshold: f32,
+    pub smooth_bias: f32,
+    pub reconstruction: bool,
+    pub reconstruction_samples: u32,
+    pub reconstruction_radius: f32,
+    pub reconstruction_roughness_scale: f32,
+    pub reconstruction_min_weight: f32,
+    pub tonemap_range: f32,
+    pub bilateral: bool,
+    pub kernel_radius: f32,
+    pub num_samples: u32,
+    pub depth_weight_scale: f32,
+    pub max_disocclusion_frames: i32,
+}
+
+impl Default for FLumenReflectionSettings {
+    /// Set the opaque reflection defaults independently of camera quality overrides.
+    fn default() -> Self {
+        Self {
+            downsample_factor: 1,
+            checkerboard: false,
+            screen_traces: true,
+            screen_iterations: 50,
+            relative_depth_thickness: 0.005,
+            history_depth_thickness: 0.005,
+            sample_scene_color: 1,
+            sample_scene_depth: 0.01,
+            sample_scene_normal: 85.,
+            roughness_override: -1.,
+            roughness_clamp: 1.,
+            fade_length: 0.1,
+            sampling_bias: 0.1,
+            max_ray_intensity: 40.,
+            max_ray_directions: 1024,
+            contrast: 1.,
+            specular_scale: 1.,
+            temporal: true,
+            max_frames: 12.,
+            neighborhood_clamp_scale: 1.,
+            history_distance_threshold: 0.03,
+            smooth_bias: 0.,
+            reconstruction: true,
+            reconstruction_samples: 5,
+            reconstruction_radius: 8.,
+            reconstruction_roughness_scale: 1.,
+            reconstruction_min_weight: 0.,
+            tonemap_range: 10.,
+            bilateral: true,
+            kernel_radius: 8.,
+            num_samples: 4,
+            depth_weight_scale: 10000.,
+            max_disocclusion_frames: 2,
+        }
+    }
+}
+
+impl FLumenReflectionSettings {
+    /// Apply the same trace and reconstruction limits before deriving the dispatch grid.
+    fn from_config(file: &ue_core::config::FConfigFile) -> Result<Self, String> {
+        let config = FReflectionConfig(file);
+        let mut out = Self::default();
+        out.read_tracing(&config)
+            .map_err(|e| format!("Read reflection tracing: {e}"))?;
+        out.read_denoiser(&config)
+            .map_err(|e| format!("Read reflection denoiser: {e}"))?;
+        Ok(out)
+    }
+
+    /// Load ray generation, screen rejection and hardware scene-color policies.
+    fn read_tracing(&mut self, c: &FReflectionConfig<'_>) -> Result<(), String> {
+        self.downsample_factor = c.integer("DownsampleFactor", self.downsample_factor)?;
+        self.checkerboard = c.integer("DownsampleCheckerboard", self.checkerboard.into())? != 0;
+        self.screen_traces = c.integer("ScreenTraces", self.screen_traces.into())? != 0;
+        self.screen_iterations = c
+            .integer(
+                "HierarchicalScreenTraces.MaxIterations",
+                self.screen_iterations as i32,
+            )?
+            .clamp(0, 255) as u32;
+        self.relative_depth_thickness = c.scalar(
+            "HierarchicalScreenTraces.RelativeDepthThickness",
+            self.relative_depth_thickness,
+        )?;
+        self.history_depth_thickness = c.scalar(
+            "HierarchicalScreenTraces.HistoryDepthTestRelativeThickness",
+            self.history_depth_thickness,
+        )?;
+        self.sample_scene_color = c.integer("SampleSceneColorAtHit", self.sample_scene_color)?;
+        self.sample_scene_depth = c.scalar(
+            "SampleSceneColorRelativeDepthThickness",
+            self.sample_scene_depth,
+        )?;
+        self.sample_scene_normal =
+            c.scalar("SampleSceneColorNormalTreshold", self.sample_scene_normal)?;
+        self.roughness_override = c.scalar("MaxRoughnessToTrace", self.roughness_override)?;
+        self.roughness_clamp = c.scalar("MaxRoughnessToTraceClamp", self.roughness_clamp)?;
+        self.fade_length = c.scalar("RoughnessFadeLength", self.fade_length)?;
+        self.sampling_bias = c.scalar("GGXSamplingBias", self.sampling_bias)?;
+        self.max_ray_intensity = c.scalar("MaxRayIntensity", self.max_ray_intensity)?;
+        self.max_ray_directions =
+            c.integer("Temporal.MaxRayDirections", self.max_ray_directions)?;
+        self.contrast = c.scalar("Contrast", self.contrast)?;
+        self.specular_scale = c.scalar("SpecularScale", self.specular_scale)?;
+        self.smooth_bias = c.scalar("SmoothBias", self.smooth_bias)?;
+        Ok(())
+    }
+
+    /// Load the reconstruction and both denoiser stages as a single view policy.
+    fn read_denoiser(&mut self, c: &FReflectionConfig<'_>) -> Result<(), String> {
+        self.temporal = c.integer("Temporal", self.temporal.into())? != 0;
+        self.max_frames = c.scalar("Temporal.MaxFramesAccumulated", self.max_frames)?;
+        self.neighborhood_clamp_scale = c.scalar(
+            "Temporal.NeighborhoodClampScale",
+            self.neighborhood_clamp_scale,
+        )?;
+        self.history_distance_threshold = c.scalar(
+            "Temporal.DistanceThreshold",
+            self.history_distance_threshold,
+        )?;
+        self.tonemap_range = c.scalar("DenoiserTonemapRange", self.tonemap_range)?;
+        self.reconstruction =
+            c.integer("ScreenSpaceReconstruction", self.reconstruction.into())? != 0;
+        self.reconstruction_samples = c
+            .integer(
+                "ScreenSpaceReconstruction.NumSamples",
+                self.reconstruction_samples as i32,
+            )?
+            .clamp(0, 64) as u32;
+        self.reconstruction_radius = c.scalar(
+            "ScreenSpaceReconstruction.KernelRadius",
+            self.reconstruction_radius,
+        )?;
+        self.reconstruction_roughness_scale = c.scalar(
+            "ScreenSpaceReconstruction.RoughnessScale",
+            self.reconstruction_roughness_scale,
+        )?;
+        self.reconstruction_min_weight = c.scalar(
+            "ScreenSpaceReconstruction.MinWeight",
+            self.reconstruction_min_weight,
+        )?;
+        self.bilateral = c.integer("BilateralFilter", self.bilateral.into())? != 0;
+        self.kernel_radius = c.scalar("BilateralFilter.KernelRadius", self.kernel_radius)?;
+        self.num_samples = c
+            .integer("BilateralFilter.NumSamples", self.num_samples as i32)?
+            .clamp(0, 1024) as u32;
+        self.depth_weight_scale =
+            c.scalar("BilateralFilter.DepthWeightScale", self.depth_weight_scale)?;
+        self.max_disocclusion_frames = c.integer(
+            "BilateralFilter.MaxDisocclusionFrames",
+            self.max_disocclusion_frames,
+        )?;
+        Ok(())
+    }
+
+    /// Combine view quality with the configured horizontal and vertical sampling policy.
+    pub fn trace_factor(&self, quality: f32) -> [u32; 2] {
+        let factor = if quality <= 0.25 { 2 } else { 1 };
+        let x = self.downsample_factor.saturating_mul(factor).clamp(1, 2) as u32;
+        [x, if self.checkerboard { 1 } else { x }]
+    }
+
+    /// Resolve the post-process roughness cap before the explicit console override.
+    pub fn max_roughness(&self, post_process: f32) -> f32 {
+        if self.roughness_override >= 0. {
+            self.roughness_override
+        } else {
+            post_process.min(self.roughness_clamp)
+        }
+    }
+
+    /// Scale the native reconstruction sample count with the final view quality.
+    pub fn sample_count(&self, quality: f32) -> u32 {
+        if !self.reconstruction {
+            return 0;
+        }
+        let base = self.reconstruction_samples;
+        ((quality * base as f32 + 0.5).floor() as u32).clamp(base, 64)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FPostProcessSettings {
     pub lumen_gi: bool,
+    pub lumen_reflections: FLumenReflectionSettings,
     pub lumen_hardware_ray_tracing: bool,
     pub lumen_final_gather_quality: f32,
     pub lumen_final_gather_lighting_update_speed: f32,
@@ -69,6 +321,7 @@ impl Default for FPostProcessSettings {
     fn default() -> Self {
         Self {
             lumen_gi: false,
+            lumen_reflections: Default::default(),
             lumen_hardware_ray_tracing: false,
             lumen_final_gather_quality: 1.,
             lumen_final_gather_lighting_update_speed: 1.,
@@ -117,7 +370,11 @@ impl Default for FPostProcessSettings {
 impl FPostProcessSettings {
     /// Read the project exposure compensation from renderer settings.
     pub fn from_config(config: &ue_core::config::FConfigFile) -> Result<Self, String> {
-        let mut settings = Self::default();
+        let mut settings = Self {
+            lumen_reflections: FLumenReflectionSettings::from_config(config)
+                .map_err(|e| format!("Configure Lumen reflections: {e}"))?,
+            ..Self::default()
+        };
         let renderer = "/Script/Engine.RendererSettings";
         let flag = |key: &str, default: bool| -> Result<bool, String> {
             match config

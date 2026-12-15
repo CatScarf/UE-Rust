@@ -2,6 +2,48 @@
 #include "/Engine/Generated/GPUFeedbackCompaction.ush"
 #endif
 
+// Unpack the independent horizontal and vertical ray lattice strides.
+uint2 ReflectionTraceFactor()
+{
+    return 1u+uint2((ReflectionTraceFlags>>8)&1u,(ReflectionTraceFlags>>9)&1u);
+}
+
+#if UE_EXTERNAL_BRDF
+#define ReflectionsStateFrameIndex ((uint)PreviousForward.w)
+#define ReflectionDownsampleFactorXY ReflectionTraceFactor()
+#define ReflectionsRayDirectionFrameIndex (ReflectionsStateFrameIndex%max(asuint(ExposureLuminance.y),1u))
+#define GGXSamplingBias ExposureLuminance.x
+#define BLUE_NOISE_LUT 1
+#define BlueNoiseVec2 ScreenNoiseVector
+#define ReflectionSmoothBias ExposureDelta
+#define InvRoughnessFadeLength rcp(ReflectionFadeLength)
+#define MaxRoughnessToTrace ReflectionMaxRoughness
+#define MaxRoughnessToTraceForFoliage ExposureLuminance.x
+#define LumenReflectionContrast ExposurePercentiles.x
+#define LumenReflectionSpecularScale ExposurePercentiles.y
+#define bLumenReflectionInputIsSSR (ReflectionTraceDistance<=0)
+#include "/Engine/Generated/LumenReflectionsCombine.ush"
+#undef bLumenReflectionInputIsSSR
+#undef LumenReflectionSpecularScale
+#undef LumenReflectionContrast
+#undef MaxRoughnessToTraceForFoliage
+#undef MaxRoughnessToTrace
+#undef InvRoughnessFadeLength
+#undef ReflectionSmoothBias
+#undef BlueNoiseVec2
+#undef BLUE_NOISE_LUT
+#undef GGXSamplingBias
+#undef ReflectionsRayDirectionFrameIndex
+#undef ReflectionDownsampleFactorXY
+#undef ReflectionsStateFrameIndex
+#endif
+
+// Preserve independent SSR intensity and the peak limit for dedicated Lumen rays.
+float ReflectionRayLimit()
+{
+    return ReflectionTraceDistance>0?ReflectionIntensity:40.0f;
+}
+
 // Decode either the opaque lighting plane or its probe-based specular contribution.
 float3 ReadLighting(uint index,uint plane)
 {
@@ -137,7 +179,7 @@ float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel,out float
             radiance+=ReflectionSkyLighting(surface,header,first,end,pixel);
     }
     float peak=max(radiance.x,max(radiance.y,radiance.z))*LightingPreExposure();
-    return radiance*min(1,40/max(1e-6,peak));
+    return radiance*min(1,ReflectionRayLimit()/max(1e-6,peak));
 }
 
 // Reconstruct the reflection ray at the hardware depth winner.
@@ -163,7 +205,18 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     if(normalId.w<=0)return ray;
     float3 material=GBufferB.Load(at).xyz;
     ray.roughness=material.z;
-    ray.weight=ReflectionIntensity*saturate((ReflectionMaxRoughness-ray.roughness)/max(ReflectionFadeLength,1e-5));
+#if UE_EXTERNAL_BRDF
+    if(ReflectionTraceDistance>0)
+    {
+        ray.roughness=ApplyLumenReflectionsSmoothBias(ray.roughness);
+        ray.weight=LumenCombineReflectionsAlpha(ray.roughness,false);
+    }
+    else
+#endif
+    {
+        float intensity=ReflectionTraceDistance>0?1:ReflectionIntensity;
+        ray.weight=intensity*saturate((ReflectionMaxRoughness-ray.roughness)/max(ReflectionFadeLength,1e-5));
+    }
     if(ray.weight<=0)return ray;
     float4 albedo=GBufferC.Load(at);
     float3 f0=MaterialF0(albedo.xyz,material.x,material.y);
@@ -222,9 +275,9 @@ RayDesc ReflectionContinuation(FReflectionRay source,float3 direction,float scre
     return ray;
 }
 
-// Evaluate a surface hit only through the resident lighting atlas in the default inline permutation.
+// Reuse visible scene lighting after inline traversal, falling back to the card atlas.
 float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 pixel,
-                                  float screenDistance,out float distanceToHit,out bool hit)
+                                  float screenDistance,out float distanceToHit,out bool hit,out bool reusedSceneColor)
 {
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
@@ -237,10 +290,16 @@ float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 
     FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,0,true);
     distanceToHit=result.travel;
     hit=result.hit;
+    reusedSceneColor=false;
     float3 radiance=result.radiance;
+    if(result.hit && DeferredPassMode!=0 && result.primitive!=0)
+    {
+        float3 translated=(ray.Origin-Scene[0].xyz)+ray.Direction*distanceToHit;
+        reusedSceneColor=SampleSceneColorAtHit(translated,result.geometryWorldNormal,pixel,asfloat(DeferredPassMode),radiance);
+    }
     if(!result.hit)radiance=ReflectionSkyMiss(header,ray.Direction);
     float peak=max(radiance.r,max(radiance.g,radiance.b))*LightingPreExposure();
-    if(peak>40.0f)radiance*=40.0f/peak;
+    if(peak>ReflectionRayLimit())radiance*=ReflectionRayLimit()/peak;
     return select(isfinite(radiance),radiance,0.0f);
 }
 #endif
@@ -260,7 +319,7 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
     if(iterations>0 && ReflectionTraceDistance>0 && DeferredPassMode!=0 && PreviousForward.w>0)
     {
         FLumenScreenTrace screen=TraceLumenScreen(ray.screenOrigin,ray.direction,
-            ReflectionTraceDistance,iterations,0.005f);
+            ReflectionTraceDistance,iterations,ExposurePercentiles.x);
         if(!screen.started)return false;
         float3 position=ray.screenOrigin;
 #if UE_INLINE_RAY_TRACING
@@ -269,7 +328,7 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
         if(screen.hit)
         {
             bool retained=ReadScreenHitAtDepth(tracePixel,screen.hitUVz.xy*ViewExtent,
-                ScreenLinearDepth(screen.tileZ),incoming);
+                ScreenLinearDepth(screen.tileZ),ExposurePercentiles.y,incoming);
             if(!retained)
             {
                 screen.hit=false;
@@ -281,7 +340,7 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
             !screen.hit && !screen.uncertain);
         if(!screen.hit)return false;
         float maximum=max(incoming.r,max(incoming.g,incoming.b))*LightingPreExposure();
-        if(maximum>40.0f)incoming*=40.0f/maximum;
+        if(maximum>ReflectionRayLimit())incoming*=ReflectionRayLimit()/maximum;
         return true;
     }
 #endif
@@ -292,7 +351,7 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
         {
             if(!ReadScreenHit(tracePixel,hitPixel,hit,incoming))return false;
             float peak=max(incoming.r,max(incoming.g,incoming.b))*LightingPreExposure();
-            incoming*=min(1,40/max(peak,1e-6));
+            incoming*=min(1,ReflectionRayLimit()/max(peak,1e-6));
             return true;
         }
         incoming=FilterReflection(hit,travel,ray.roughness);
@@ -308,8 +367,7 @@ float3 SampleReflectionDirection(FReflectionRay ray,uint2 pixel,out float invers
 #if UE_EXTERNAL_BRDF
     if(ReflectionTraceDistance>0 && ray.roughness>=0.001 && ray.weight>0)
     {
-        float2 xi=ScreenNoiseVector(pixel,(uint)PreviousForward.w);
-        xi.y*=0.9;
+        float2 xi=GenerateRandom(pixel);
         float3x3 basis=GetTangentBasis(ray.normal);
         float3 wo=mul(basis,ray.view);
         float2 alpha=Pow2(ray.roughness).xx;
@@ -327,13 +385,18 @@ uint2 ReflectionCoord(uint2 id)
     return min((uint2)((id+0.5)*ViewExtent/PrimaryExtent),ViewExtent-1);
 }
 
-// Rotate a four-rooks pattern over adjacent half-resolution tiles each frame.
-uint2 ReflectionTracePixel(uint2 tile,uint scale)
+// Evaluate the current sample lattice for both the trace and the reconstruction pass.
+uint2 ReflectionTracePixel(uint2 tile,uint2 factor)
 {
-    if(scale==1)return tile;
-    uint phase=(tile.x&1)+((tile.y&1)<<1)+uint(PreviousForward.w);
+#if UE_EXTERNAL_BRDF
+    return tile*factor+uint2(GetScreenTileJitter(tile));
+#else
+    if(factor.x==1)return tile;
+    if(factor.y==1)return tile*factor+uint2((tile.y+(uint)PreviousForward.w)&1u,0);
+    uint phase=(tile.x&1)+((tile.y&1)<<1)+(uint)PreviousForward.w;
     uint2 offset=uint2((phase>>1)&1,1-(phase&1));
-    return tile*2+offset;
+    return tile*factor+offset;
+#endif
 }
 
 groupshared uint PendingRayCount;
@@ -389,6 +452,32 @@ float4 UnpackReflectionRay(uint2 encoded)
     return f16tof32(uint4(encoded.x&65535,encoded.x>>16,encoded.y&65535,encoded.y>>16));
 }
 
+// Round at the native signed hit texture boundary before unpacking the distance.
+float ReflectionHitDistance(float distanceToHit,bool hit)
+{
+#if UE_EXTERNAL_BRDF
+    float encoded=f16tof32(f32tof16(EncodeRayDistance(distanceToHit,hit)));
+    bool stored;
+    return DecodeRayDistance(encoded,stored);
+#else
+    return f16tof32(f32tof16(max(distanceToHit,0.0f)));
+#endif
+}
+
+// Round trace lighting in the pre-exposed domain before exporting scene units.
+float3 ReflectionRadianceStorage(float3 radiance)
+{
+#if UE_EXTERNAL_BRDF
+    if(ReflectionTraceDistance>0)
+    {
+        float exposure=LightingPreExposure();
+        float3 positive=max(radiance,0)*exposure;
+        return UnpackR11G11B10F(PackR11G11B10F(positive))/exposure;
+    }
+#endif
+    return radiance;
+}
+
 // Retire screen hits and compact only the rays that need off-screen continuation.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(16,16,1)]
@@ -401,7 +490,7 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
 #endif
     if(lane<64)DirectionBins[lane]=0;
     GroupMemoryBarrierWithGroupSync();
-    uint scale=(ReflectionTraceFlags&256)!=0?2:1;
+    uint2 scale=ReflectionTraceFactor();
     uint2 extent=(PrimaryExtent+scale-1)/scale;
     uint index=id.y*extent.x+id.x;
     bool pending=false;
@@ -419,9 +508,9 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
         float3 incoming;
         float distanceToHit;
         bool valid=TraceReflection(ray,id.xy,incoming,distanceToHit);
-        SceneOutput[2*area+index]=asuint(float2(distanceToHit,ray.weight>0?ray.depth:0));
-        uint2 encoded=EncodeSceneColor(incoming);
-        encoded.y|=valid?0x10000u:0;
+        SceneOutput[2*area+index]=asuint(float2(ReflectionHitDistance(distanceToHit,valid),ray.weight>0?ray.depth:0));
+        uint2 encoded=EncodeSceneColor(ReflectionRadianceStorage(incoming));
+        encoded.y|=valid?0x30000u:0;
         SceneOutput[index]=encoded;
         pending=!valid && ray.weight>0 && ReflectionTraceDistance>0;
     }
@@ -437,7 +526,7 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
 [numthreads(64,1,1)]
 void LumenReflectionTraceWorldCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
-    uint scale=(ReflectionTraceFlags&256)!=0?2:1;
+    uint2 scale=ReflectionTraceFactor();
     uint2 extent=(PrimaryExtent+scale-1)/scale;
     uint start=ReflectionTileOffset(group.xy,extent);
     uint slot=64*group.z+lane;
@@ -451,15 +540,21 @@ void LumenReflectionTraceWorldCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
     float screenDistance=asfloat(SceneOutput[2*area+index].x);
     bool hit;
-    float3 incoming=TraceReflectionSurfaceCache(ray,packedRay,q,screenDistance,distanceToHit,hit);
+    bool reusedSceneColor;
+    float3 incoming=TraceReflectionSurfaceCache(ray,packedRay,q,screenDistance,distanceToHit,hit,reusedSceneColor);
 #else
     float3 incoming=TraceReflectionWorld(ray.origin,packedRay.xyz,q,distanceToHit);
 #endif
-    SceneOutput[2*area+index]=asuint(float2(distanceToHit,ray.depth));
-    uint2 encoded=EncodeSceneColor(incoming);
-    encoded.y|=0x10000u;
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
-    if(hit)encoded.y|=0x20000u;
+    bool worldHit=hit;
+#else
+    bool worldHit=distanceToHit<ReflectionTraceDistance;
+#endif
+    SceneOutput[2*area+index]=asuint(float2(ReflectionHitDistance(distanceToHit,worldHit),ray.depth));
+    uint2 encoded=EncodeSceneColor(ReflectionRadianceStorage(incoming));
+    encoded.y|=worldHit?0x30000u:0x10000u;
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    if(reusedSceneColor)encoded.y|=0x40000u;
 #endif
     SceneOutput[index]=encoded;
 }

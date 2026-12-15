@@ -1,3 +1,348 @@
+#if UE_EXTERNAL_BRDF
+// The dense opaque permutation uses one closure at each primary sample.
+struct FReflectionTileData
+{
+    uint2 Coord;
+};
+
+struct FLumenMaterialCoord
+{
+    uint2 SvPosition;
+    uint3 SvPositionFlatten;
+    uint ClosureIndex;
+};
+
+struct FLumenMaterialData
+{
+    float3 WorldNormal;
+    float SceneDepth;
+    float TopLayerRoughness;
+    float Roughness;
+};
+
+// Recover the direct-dispatch tile without a compacted indirect argument buffer.
+uint2 DenseReflectionScreenCoord(uint2 group,uint2 lane,out FReflectionTileData tile)
+{
+    tile.Coord=group;
+    return group*8+lane;
+}
+
+// Address one sample of the opaque reflection surface.
+FLumenMaterialCoord ReflectionMaterialCoord(uint2 pixel,uint layer)
+{
+    FLumenMaterialCoord coord;
+    coord.SvPosition=pixel;
+    coord.SvPositionFlatten=uint3(pixel,layer);
+    coord.ClosureIndex=layer;
+    return coord;
+}
+
+// Resolve the material coordinate in the active tile.
+FLumenMaterialCoord ReflectionMaterialCoord(uint2 pixel,FReflectionTileData tile,uint layer)
+{
+    return ReflectionMaterialCoord(tile.Coord*8+(pixel&7u),layer);
+}
+
+// Fetch the same full-resolution normal and roughness used by ray generation.
+FLumenMaterialData ReadReflectionMaterial(uint2 pixel,bool stochastic)
+{
+    uint2 p=ReflectionCoord(pixel);
+    int3 at=int3(p,0);
+    float3 normal=LoadNormalAndPrimitive(at).xyz*2-1;
+    FLumenMaterialData material;
+    material.WorldNormal=normalize(normal);
+    material.SceneDepth=SceneViewDepth(at);
+    material.TopLayerRoughness=GBufferB.Load(at).z;
+    material.Roughness=material.TopLayerRoughness;
+    return material;
+}
+
+// Address the opaque GBuffer through a flattened material coordinate.
+FLumenMaterialData ReadReflectionMaterial(FLumenMaterialCoord coord,float maxRoughness,bool stochastic)
+{
+    return ReadReflectionMaterial(coord.SvPosition,stochastic);
+}
+
+// Express reconstructed positions in the current camera's translated frame.
+float3 ReflectionPositionFromUV(float2 uv,float depth)
+{
+    float2 position=ViewMin+uv*ViewExtent;
+    float2 offset=(position-float2(Scene[1].w,Scene[2].w))*Scene[5].zw;
+    return (Scene[3].xyz+Scene[1].xyz*offset.x-Scene[2].xyz*offset.y)*depth;
+}
+
+// Project either the reflector or a virtual hit at its supplied device depth.
+float3 ReflectionHistoryPosition(float2 screen,float deviceZ,float reprojectZ,float4 velocity)
+{
+    float2 uv=screen*float2(0.5,-0.5)+0.5;
+    float3 previous=ScreenHistoryPosition(screen,uv,reprojectZ);
+    return previous;
+}
+
+// Keep the half-rate reconstruction test on the same sampling pattern as traversal.
+uint2 ReflectionTileJitter(uint2 tile)
+{
+    uint2 factor=ReflectionTraceFactor();
+    return ReflectionTracePixel(tile,factor)-tile*factor;
+}
+
+// Locate each gather tap in hardware wzxy order after swizzling.
+uint ReflectionQuadIndex(uint2 origin,uint tap)
+{
+    uint2 coord=min(origin+uint2(tap&1,tap>>1),PrimaryExtent-1);
+    return coord.y*PrimaryExtent.x+coord.x;
+}
+
+// Reserve one non-radiance value for pixels without a valid reflection.
+#define INVALID_LIGHTING half3(65024.0,65024.0,64512.0)
+
+// Expand the resolve plane into the view's current pre-exposure.
+float3 ReflectionResolvedColor(uint2 pixel)
+{
+    uint i=pixel.y*PrimaryExtent.x+pixel.x;
+    uint2 encoded=SceneInput[2*i];
+    if((encoded.y>>16)==0)return INVALID_LIGHTING;
+    return UnpackReflectionRay(encoded).rgb*LightingPreExposure();
+}
+
+// Fetch the closest hit distance selected by spatial reconstruction.
+float ReflectionResolvedDistance(uint2 pixel)
+{
+    uint i=pixel.y*PrimaryExtent.x+pixel.x;
+    return asfloat(SceneInput[2*i+1].x);
+}
+
+// Read all four prior device depths from the history receiver plane.
+float4 ReflectionDepthQuad(uint2 origin)
+{
+    float4 depths;
+    [unroll]for(uint tap=0;tap<4;tap++)
+    {
+        uint i=ReflectionQuadIndex(origin,tap);
+        float depth=asfloat(PreviousProbeAtlas[2*i+1].x);
+        depths[tap]=depth>0?NearClip/depth:0;
+    }
+    return depths;
+}
+
+// Reconstruct a channel of the previous pre-exposed FP16 color and second moment.
+float4 ReflectionColorQuad(uint2 origin,uint channel)
+{
+    uint base=2*PrimaryExtent.x*PrimaryExtent.y;
+    float4 samples;
+    [unroll]for(uint tap=0;tap<4;tap++)
+    {
+        uint i=ReflectionQuadIndex(origin,tap);
+        uint2 packed=PreviousProbeAtlas[2*i];
+        float2 moments=asfloat(PreviousProbeAtlas[base+i]);
+        float3 rgb=UnpackReflectionRay(packed).rgb;
+        if((packed.y>>16)==0)rgb=INVALID_LIGHTING;
+        samples[tap]=float4(rgb,moments.x)[channel];
+    }
+    return samples;
+}
+
+// Convert the stored integer age back to the original normalized sample.
+float ReflectionNormalizedAge(uint2 packed)
+{
+    float encoded=f16tof32(packed.y>>16);
+    return max(encoded-1,0)/255;
+}
+
+// Accumulate normalized taps before applying the history age scale.
+float4 ReflectionAgeQuad(uint2 origin)
+{
+    float4 age;
+    [unroll]for(uint tap=0;tap<4;tap++)
+    {
+        uint i=ReflectionQuadIndex(origin,tap);
+        age[tap]=ReflectionNormalizedAge(PreviousProbeAtlas[2*i]);
+    }
+    return age;
+}
+
+// Recover the ratio applied after filtering all four history taps.
+float ReflectionHistoryCorrection(uint2 origin)
+{
+    uint base=2*PrimaryExtent.x*PrimaryExtent.y;
+    float previous=asfloat(PreviousProbeAtlas[base+ReflectionQuadIndex(origin,0)].y);
+    return LightingPreExposure()/previous;
+}
+
+// Restore the temporal filter output as a four-channel view texture.
+float4 ReadReflectionMoments(uint2 pixel)
+{
+    uint i=pixel.y*PrimaryExtent.x+pixel.x;
+    uint2 packed=SceneInput[2*i];
+    float2 moments=asfloat(SceneInput[2*PrimaryExtent.x*PrimaryExtent.y+i]);
+    float3 rgb=UnpackReflectionRay(packed).rgb;
+    if((packed.y>>16)==0)rgb=INVALID_LIGHTING;
+    return float4(rgb,moments.x);
+}
+
+// Read this frame's accumulation channel for the disocclusion filter.
+float ReadReflectionAge(uint2 pixel)
+{
+    uint i=pixel.y*PrimaryExtent.x+pixel.x;
+    return ReflectionNormalizedAge(SceneInput[2*i]);
+}
+
+// Stage both temporal writes until the shader has evaluated the history age.
+static float4 ReflectionOutputMoments;
+static float ReflectionOutputAge;
+
+// Preserve the pre-exposed second moment and scene radiance in separate planes.
+void WriteReflectionMoments(uint3 coord,float4 lighting)
+{
+    ReflectionOutputMoments=lighting;
+}
+
+// Stage the normalized R8 age before packing the valid bit.
+void WriteReflectionAge(uint3 coord,float age)
+{
+    ReflectionOutputAge=age;
+}
+
+static float3 FilteredReflection;
+static bool ReflectionWritten;
+// Record a filtered color only for valid spatial receivers.
+void WriteFilteredReflection(uint3 coord,float3 lighting)
+{
+    FilteredReflection=lighting;
+    ReflectionWritten=true;
+}
+
+// Convert positive scene depth to infinite reversed Z.
+float ReflectionDeviceZ(float depth)
+{
+    return depth>0?NearClip/depth:0;
+}
+
+// Eliminate invalid history values before they can poison the next frame.
+float ReflectionFinite(float value)
+{
+    return isfinite(value)?value:0;
+}
+
+// Reject each non-finite channel independently.
+float3 ReflectionFinite(float3 value)
+{
+    return select(isfinite(value),value,0);
+}
+
+// Measure view luminance for the mounted denoiser.
+float ReflectionLuminance(float3 color)
+{
+    return dot(color,float3(0.2126,0.7152,0.0722));
+}
+
+// Preserve the vector operation in the neighborhood moment reduction.
+float3 ReflectionSquare(float3 value)
+{
+    return value*value;
+}
+
+// Preserve scalar precision for pre-exposure and variance.
+float ReflectionSquare(float value)
+{
+    return value*value;
+}
+
+#define ReflectionSmoothBias ExposureDelta
+#define ReflectionPass 0
+#define TemporalMaxFramesAccumulated ExposurePercentiles.x
+#define TemporalNeighborhoodClampScale ExposurePercentiles.y
+#define HistoryDistanceThreshold ExposureLuminance.x
+#define ReflectionsDenoiserOneOverTonemapRange ExposureLuminance.y
+#define SpatialFilterDepthWeightScale ExposureLogRange.x
+#define SpatialFilterKernelRadius ExposureLogRange.y
+#define SpatialFilterNumSamples asuint(AdaptationSpeed.x)
+#define SpatialFilterMaxDisocclusionFrames AdaptationSpeed.y
+#define ReflectionsStateFrameIndexMod8 ((uint)PreviousForward.w&7u)
+#define MaxRoughnessToTrace ReflectionMaxRoughness
+#define ReflectionDownsampleFactorXY ReflectionTraceFactor()
+#define HistoryScreenPositionScaleBias float4(0.5,-0.5,0.5,0.5)
+#define HistoryBufferSizeAndInvSize float4(PrimaryExtent,rcp(float2(PrimaryExtent)))
+#define HistoryUVMinMax float4(0,0,1,1)
+#define HistoryGatherUVMinMax float4(0.51/PrimaryExtent,1-0.51/PrimaryExtent)
+#define InvSubstrateMaxClosureCount 1.0
+#define SHARED_TILE_BORDER 2
+#define SHARED_TILE_SIZE 12
+#define REFLECTION_THREADGROUP_SIZE_2D 8
+#define PERMUTATION_VALID_HISTORY 1
+#define PERMUTATION_DEBUG 0
+#define DEBUG_MODE 0
+#define SPATIAL_FILTER 1
+#define ConvertToDeviceZ ReflectionDeviceZ
+#define MakeFinite ReflectionFinite
+#define Luminance ReflectionLuminance
+#define Pow2 ReflectionSquare
+#ifndef PI
+#define PI 3.14159265358979323846
+#define REFLECTION_LOCAL_PI 1
+#endif
+groupshared uint2 SharedResolvedSpecularYCoCg[SHARED_TILE_SIZE][SHARED_TILE_SIZE];
+#include "/Engine/Generated/LumenReflectionDenoiserCommon.ush"
+#ifdef REFLECTION_LOCAL_PI
+#undef PI
+#undef REFLECTION_LOCAL_PI
+#endif
+#undef Pow2
+#undef Luminance
+#undef MakeFinite
+#undef ConvertToDeviceZ
+#undef SPATIAL_FILTER
+#undef DEBUG_MODE
+#undef PERMUTATION_DEBUG
+#undef PERMUTATION_VALID_HISTORY
+#undef REFLECTION_THREADGROUP_SIZE_2D
+#undef SHARED_TILE_SIZE
+#undef SHARED_TILE_BORDER
+#undef InvSubstrateMaxClosureCount
+#undef HistoryGatherUVMinMax
+#undef HistoryUVMinMax
+#undef HistoryBufferSizeAndInvSize
+#undef HistoryScreenPositionScaleBias
+#undef ReflectionDownsampleFactorXY
+#undef MaxRoughnessToTrace
+#undef ReflectionsStateFrameIndexMod8
+#undef SpatialFilterMaxDisocclusionFrames
+#undef SpatialFilterNumSamples
+#undef SpatialFilterKernelRadius
+#undef SpatialFilterDepthWeightScale
+#undef ReflectionsDenoiserOneOverTonemapRange
+#undef HistoryDistanceThreshold
+#undef TemporalNeighborhoodClampScale
+#undef TemporalMaxFramesAccumulated
+#undef ReflectionPass
+#undef ReflectionSmoothBias
+#undef INVALID_LIGHTING
+
+// Pack an opaque temporal sample only after every lane has crossed the neighborhood barrier.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void LumenReflectionDenoiserTemporalCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID)
+{
+    MountedLumenReflectionDenoiserTemporalCS(group.xy,lane.xy);
+    if(any(id.xy>=PrimaryExtent))return;
+    uint i=id.y*PrimaryExtent.x+id.x;
+    uint2 pixel=ReflectionCoord(id.xy);
+    float depth=SceneViewDepth(int3(pixel,0));
+    float exposure=LightingPreExposure();
+    uint2 packed=0;
+    uint receiver=0;
+    if(SceneInput[2*i].y>>16)
+    {
+        packed=EncodeSceneColor(ReflectionOutputMoments.rgb);
+        packed.y|=f32tof16(1+round(255*saturate(ReflectionOutputAge)))<<16;
+        receiver=PackReflectionSurface(MakeReflectionRay(pixel));
+    }
+    SceneOutput[2*i]=packed;
+    SceneOutput[2*i+1]=uint2(asuint(depth),receiver);
+    float moment=f16tof32(f32tof16(ReflectionOutputMoments.w));
+    SceneOutput[2*PrimaryExtent.x*PrimaryExtent.y+i]=asuint(float2(moment,exposure));
+}
+#else
 // Store compressed colors with a two-texel apron around the workgroup.
 groupshared float4 ReflectionNeighborhood[144];
 
@@ -137,7 +482,7 @@ FReflectionHistorySample GatherReflectionHistory(FReflectionRay ray,float depth,
         float2 moments=asfloat(PreviousProbeAtlas[area*2+i]);
         if(moments.y<=0)continue;
         float correction=exposure/moments.y;
-        float3 compressed=CompressReflection(previous.rgb*moments.y,compression);
+        float3 compressed=CompressReflection(previous.rgb,compression);
         result.lighting+=compressed*(correction*weight);
         result.secondMoment+=moments.x*(correction*correction)*weight;
         result.age+=DecodeReflectionAge(previous.w)*weight;
@@ -208,7 +553,8 @@ float4 AccumulateReflection(uint2 pixel,FReflectionRay ray,int center,float expo
             float3 mean,sigma;
             ReflectionBounds(center,mean,sigma);
             bool halfRate=(ReflectionTraceFlags&256)!=0;
-            bool reconstructed=halfRate && any(pixel!=ReflectionTracePixel(pixel/2,2));
+            uint2 factor=ReflectionTraceFactor();
+            bool reconstructed=halfRate && any(pixel!=ReflectionTracePixel(pixel/factor,factor));
             if(reconstructed)sigma*=2;
             FReflectionHistorySample prior=ResolveReflectionHistory(hit,surface,mean,sigma);
             float limit=halfRate?12:lerp(2,12,saturate(ray.roughness/0.05));
@@ -219,11 +565,11 @@ float4 AccumulateReflection(uint2 pixel,FReflectionRay ray,int center,float expo
         }
     }
     if(!isfinite(moment))moment=0;
-    float3 lighting=ExpandReflection(max(0,current),compression)/exposure;
+    float3 lighting=ExpandReflection(max(0,current),compression);
     return float4(all(isfinite(lighting))?lighting:0,EncodeReflectionAge(frames));
 }
 
-// Publish unexposed lighting while retaining denoiser-space statistics separately.
+// Store pre-exposed lighting alongside denoiser-space statistics.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(8,8,1)]
 void LumenReflectionDenoiserTemporalCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
@@ -250,3 +596,4 @@ void LumenReflectionDenoiserTemporalCS(uint3 id:SV_DispatchThreadID,uint3 group:
     SceneOutput[2*pixel+1]=surface;
     SceneOutput[2*PrimaryExtent.x*PrimaryExtent.y+pixel]=asuint(float2(moment,exposure));
 }
+#endif

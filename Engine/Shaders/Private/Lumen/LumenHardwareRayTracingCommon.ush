@@ -121,6 +121,7 @@ struct FLumenMinimalRayResult
 struct FRayTracedLightingResult
 {
     float3 radiance;
+    float3 geometryWorldNormal;
     uint primitive;
     float travel;
     bool hit;
@@ -228,6 +229,7 @@ FRayTracedLightingResult TraceSurfaceCacheRay(uint first,RayDesc ray,float cone,
     result.twoSided=hit.twoSided;
     if(hit.primitive!=0 && hit.completed)
     {
+        if(hit.face!=0)result.geometryWorldNormal=LumenFaceNormal(hit.face,ray.Direction);
         result.valid=SampleLumenMinimalRayHit(first,ray,hit,cone,minimumSampleDistance,result.radiance);
     }
     return result;

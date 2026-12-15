@@ -206,7 +206,13 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
         float4 irradiance=float4(gather.diffuse,gather.valid?1:0);
         float3 f0=MaterialF0(s.base,s.metallic,s.specular);
         lighting=lighting*(1-irradiance.a)+diffuse*irradiance.rgb;
-        specular=reflection*EnvBRDF(f0,s.roughness,dot(s.normal,v))*s.occlusion;
+#if UE_EXTERNAL_BRDF
+        if(ReflectionTraceDistance>0)specular=reflection;
+        else
+#endif
+        {
+            specular=reflection*EnvBRDF(f0,s.roughness,dot(s.normal,v))*s.occlusion;
+        }
         FScreenBentNormal bent=ResolveShortRangeAO(gather.bent,s.normal);
         ApplyShortRangeOcclusion(bent,s.normal,v,s.roughness,diffuse,lighting,specular);
     }

@@ -10,6 +10,27 @@ void StoreScreenTraceHistoryCS(uint3 id:SV_DispatchThreadID)
     SceneOutput[index*2+1]=uint2(asuint(SceneDepthTexture.Load(texel)),asuint(PrimitiveIdTexture.Load(texel)));
 }
 
+#if UE_EXTERNAL_BRDF
+// Combine incident lighting before evaluating the opaque receiver BRDF.
+float3 CompositeLumenSpecular(uint2 coord,uint2 encoded,float3 rough)
+{
+    int3 at=int3(coord,0);
+    float4 normalId=LoadNormalAndPrimitive(at);
+    if(normalId.w<=0)return 0;
+    float2 offset=(ViewMin+coord+0.5-float2(Scene[1].w,Scene[2].w))*Scene[5].zw;
+    float3 view=-normalize(Scene[3].xyz+offset.x*Scene[1].xyz-offset.y*Scene[2].xyz);
+    float3 normal=normalize(normalId.xyz*2-1);
+    float3 parameters=GBufferB.Load(at).xyz;
+    float3 baseColor=GBufferC.Load(at).xyz;
+    float3 f0=MaterialF0(baseColor,parameters.x,parameters.y);
+    float noV=saturate(abs(dot(normal,view)));
+    float3 throughput=EnvBRDF(f0,parameters.z,noV);
+    float3 traced=(encoded.y>>16)!=0?UnpackReflectionRay(encoded).rgb:0;
+    float3 incident=MixSpecularAndRoughReflections(parameters.z,false,float4(traced,1),rough);
+    return incident*throughput;
+}
+#endif
+
 // Apply the receiver BRDF once before exposure and display conversion.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(8,8,1)]
@@ -20,6 +41,10 @@ void DiffuseIndirectCompositeCS(uint3 id:SV_DispatchThreadID)
     uint2 coord=ReflectionCoord(id.xy);
     float3 indirect=ReadLighting(index,1);
     uint2 bits=SceneInput[index];
+#if UE_EXTERNAL_BRDF
+    if(ReflectionTraceDistance>0)indirect=CompositeLumenSpecular(coord,bits,indirect);
+    else
+#endif
     if((bits.y>>16)!=0)
     {
         FReflectionRay ray=MakeReflectionRay(coord);

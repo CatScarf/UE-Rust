@@ -659,11 +659,95 @@ pub struct FRHIVolumetricFog {
     pub phase: f32,
 }
 
+/// Kernel controls shared by reflection reconstruction and history filtering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIReflectionDenoiserParameters {
+    pub max_frames: f32,
+    pub neighborhood_clamp_scale: f32,
+    pub history_distance_threshold: f32,
+    pub inverse_tonemap_range: f32,
+    pub depth_weight_scale: f32,
+    pub kernel_radius: f32,
+    pub num_samples: u32,
+    pub max_disocclusion_frames: f32,
+    pub smooth_bias: f32,
+    pub reconstruction_radius: f32,
+    pub reconstruction_roughness_scale: f32,
+    pub reconstruction_min_weight: f32,
+}
+
+impl FRHIReflectionDenoiserParameters {
+    /// Check the dispatch bounds before placing shader arguments on a command list.
+    pub fn validate(self) -> Result<(), String> {
+        for (name, value) in [
+            ("max frames", self.max_frames),
+            ("clamp scale", self.neighborhood_clamp_scale),
+            ("history threshold", self.history_distance_threshold),
+            ("tonemap scale", self.inverse_tonemap_range),
+            ("depth scale", self.depth_weight_scale),
+            ("kernel radius", self.kernel_radius),
+            ("disocclusion frames", self.max_disocclusion_frames),
+            ("smooth bias", self.smooth_bias),
+            ("reconstruction radius", self.reconstruction_radius),
+            ("roughness scale", self.reconstruction_roughness_scale),
+            ("minimum weight", self.reconstruction_min_weight),
+        ] {
+            if !value.is_finite() || value < 0. {
+                return Err(format!("Invalid reflection {name}: {value}"));
+            }
+        }
+        if self.num_samples > 1024
+            || self.max_frames < 1.
+            || self.max_disocclusion_frames > self.max_frames
+        {
+            return Err(format!("Invalid reflection sample budget: {self:?}"));
+        }
+        Ok(())
+    }
+
+    /// Pack the two denoiser dispatches without overwriting the previous exposure flag.
+    pub fn filter_constants(self) -> [u32; 9] {
+        [
+            self.max_frames.to_bits(),
+            self.neighborhood_clamp_scale.to_bits(),
+            self.history_distance_threshold.to_bits(),
+            self.inverse_tonemap_range.to_bits(),
+            self.depth_weight_scale.to_bits(),
+            self.kernel_radius.to_bits(),
+            self.num_samples,
+            self.max_disocclusion_frames.to_bits(),
+            self.smooth_bias.to_bits(),
+        ]
+    }
+
+    /// Reuse the leading words for the preceding reconstruction dispatch.
+    pub fn reconstruction_constants(self) -> [u32; 4] {
+        [
+            self.reconstruction_radius.to_bits(),
+            self.reconstruction_roughness_scale.to_bits(),
+            self.reconstruction_min_weight.to_bits(),
+            self.inverse_tonemap_range.to_bits(),
+        ]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIReflectionParameters {
+    pub denoiser: FRHIReflectionDenoiserParameters,
+    pub sample_scene_color: bool,
+    pub scene_color_relative_depth_thickness: f32,
+    pub scene_color_normal_threshold: f32,
     pub world_trace_distance: f32,
     pub reconstruction_samples: u32,
-    pub downsample: bool,
+    pub trace_factor: [u32; 2],
+    pub temporal: bool,
+    pub relative_depth_thickness: f32,
+    pub history_depth_thickness: f32,
+    pub sampling_bias: f32,
+    pub max_ray_intensity: f32,
+    pub max_ray_directions: u32,
+    pub contrast: f32,
+    pub specular_scale: f32,
     pub max_roughness: f32,
     pub fade_length: f32,
     pub intensity: f32,
@@ -681,8 +765,15 @@ pub struct FRHIReflectionTraceLayout {
 impl FRHIReflectionTraceLayout {
     /// Round odd edges independently and reject addresses outside the shader index range.
     pub fn new(size: [u32; 2], downsample: bool) -> Result<Self, String> {
-        let scale = if downsample { 2 } else { 1 };
-        let extent = size.map(|v| v.div_ceil(scale));
+        Self::with_factor(size, if downsample { [2, 2] } else { [1, 1] })
+    }
+
+    /// Accept only the three tracing permutations present in the opaque shader.
+    pub fn with_factor(size: [u32; 2], factor: [u32; 2]) -> Result<Self, String> {
+        if !matches!(factor, [1, 1] | [2, 1] | [2, 2]) {
+            return Err(format!("Unsupported reflection trace factor {factor:?}"));
+        }
+        let extent = [size[0].div_ceil(factor[0]), size[1].div_ceil(factor[1])];
         let groups = extent.map(|v| v.div_ceil(16));
         let planes = extent[0]
             .checked_mul(extent[1])

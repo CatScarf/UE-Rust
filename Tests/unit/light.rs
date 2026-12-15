@@ -105,6 +105,16 @@ pub fn film() {
         panic!("Valid exposure rejected")
     };
     assert!(settings.lumen_gi);
+    let Ok(file)=ue_core::config::FConfigFile::parse(
+        b"[SystemSettings]\nr.Lumen.Reflections.DownsampleCheckerboard=1\nr.Lumen.Reflections.MaxRoughnessToTraceClamp=0.25\n[ConsoleVariables]\nr.Lumen.Reflections.ScreenSpaceReconstruction.NumSamples=7\n"
+    ) else { panic!("Valid reflection configuration could not be parsed") };
+    let controls = ue_engine::FPostProcessSettings::from_config(&file);
+    let Ok(controls) = controls else {
+        panic!("Valid reflection configuration rejected")
+    };
+    assert_eq!(controls.lumen_reflections.trace_factor(0.25), [2, 1]);
+    assert_eq!(controls.lumen_reflections.sample_count(1.5), 11);
+    assert_eq!(controls.lumen_reflections.max_roughness(0.4), 0.25);
     assert_eq!(
         settings.reflection_method,
         ue_engine::EReflectionMethod::ScreenSpace
@@ -310,6 +320,9 @@ pub fn dump_gpu() {
     assert_eq!(layout.groups, [2, 1]);
     assert_eq!(layout.bytes, (17 * 16 * 3 + 2 * 257) * 8);
     assert!(rhi::FRHIReflectionTraceLayout::new([u32::MAX; 2], false).is_err());
+    let checker = rhi::FRHIReflectionTraceLayout::with_factor([33, 31], [2, 1]);
+    assert_eq!(checker.map(|layout| layout.extent), Ok([17, 31]));
+    assert!(rhi::FRHIReflectionTraceLayout::with_factor([33, 31], [1, 2]).is_err());
     assert_eq!(pixel("PF_R16_UINT", &[0x42, 0x10]), Some([4162.; 4]));
     let packed = 1023u32 | (1023 << 20) | (3 << 30);
     assert_eq!(

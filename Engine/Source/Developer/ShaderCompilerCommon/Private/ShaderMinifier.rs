@@ -274,6 +274,8 @@ impl<'a> FShaderDefinitions<'a> {
                         | "half3x3"
                         | "float3x3"
                         | "half4"
+                        | "MaterialFloat"
+                        | "FLumenMaterialData"
                         | "MaterialFloat4"
                         | "uint"
                         | "uint2"
@@ -851,16 +853,494 @@ pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String>
     Ok(output)
 }
 
-/// Require each texture access to match the mounted permutation before changing its binding.
-fn bind_histogram_access(
-    kernel: &mut String,
-    expression: &str,
-    access: &str,
-) -> Result<(), String> {
-    let spans = tokens(kernel).map_err(|e| format!("Index histogram accesses: {e}"))?;
-    let pattern = tokens(expression).map_err(|e| format!("Index histogram operand: {e}"))?;
+/// Assemble the opaque sampling and compositing functions for the reflection pipeline.
+pub fn lumen_reflection_sampling(
+    reflection: &[u8],
+    rays: &[u8],
+    combine: &[u8],
+    composite: &[u8],
+) -> Result<Vec<u8>, String> {
+    let common = FShaderDefinitions::parse(reflection)
+        .map_err(|e| format!("Index reflection coordinates: {e}"))?;
+    let sampling = FShaderDefinitions::parse(rays)
+        .map_err(|e| format!("Index random reflection directions: {e}"))?;
+    let materials =
+        FShaderDefinitions::parse(combine).map_err(|e| format!("Index reflection weights: {e}"))?;
+    let composite = FShaderDefinitions::parse(composite)
+        .map_err(|e| format!("Index reflection combination: {e}"))?;
+    let mut output = Vec::new();
+    common
+        .append(
+            &mut output,
+            &[
+                ("GetScreenTileJitter", &["uint2"]),
+                ("EncodeRayDistance", &["float", "bool"]),
+                ("DecodeRayDistance", &["float", "bool"]),
+            ],
+        )
+        .map_err(|e| format!("Link sample lattice and distance codec: {e}"))?;
+    materials
+        .append(
+            &mut output,
+            &[
+                ("ApplyLumenReflectionsSmoothBias", &["float"]),
+                ("LumenCombineReflectionsAlpha", &["float", "bool"]),
+            ],
+        )
+        .map_err(|e| format!("Link material weighting: {e}"))?;
+    let random = sampling
+        .conditional("GenerateRandom", &["uint2"])
+        .map_err(|e| format!("Select blue noise direction: {e}"))?;
+    output.push(b'\n');
+    output.extend_from_slice(random);
+    output.push(b'\n');
+    composite
+        .append(
+            &mut output,
+            &[
+                ("AddContrastAndSpecularScale", &["float3"]),
+                (
+                    "MixSpecularAndRoughReflections",
+                    &["float", "bool", "float4", "float3"],
+                ),
+            ],
+        )
+        .map_err(|e| format!("Link reflection contrast and specular response: {e}"))?;
+    Ok(output)
+}
+
+/// Keep mounted shader source out of the engine tree while linking the active permutations.
+pub struct FReflectionDenoiserSources<'a> {
+    pub common: &'a [u8],
+    pub stochastic: &'a [u8],
+    pub denoiser: &'a [u8],
+
+    pub reflection: &'a [u8],
+    pub temporal: &'a [u8],
+    pub spatial: &'a [u8],
+}
+
+/// Select one shader entry and drop its dispatch semantics before calling it from a dense grid.
+fn reflection_kernel(bytes: &[u8], name: &str) -> Result<String, String> {
+    let source = std::str::from_utf8(bytes).map_err(|e| format!("Decode {name}: {e}"))?;
+    let signature = format!("void {name}(");
+    let (_, suffix) = source
+        .split_once(&signature)
+        .ok_or_else(|| format!("Missing reflection shader {name}"))?;
+    let (_, body) = suffix
+        .split_once('{')
+        .ok_or_else(|| format!("Missing body of {name}"))?;
+    let start = source.len() - body.len();
+    let mut level = 1usize;
+    for token in tokens(body).map_err(|e| format!("Scan {name}: {e}"))? {
+        match &body[token.clone()] {
+            "{" => level += 1,
+            "}" => {
+                level -= 1;
+                if level == 0 {
+                    let end = start + token.end;
+                    let header = format!("void Mounted{name}(uint2 GroupId,uint2 GroupThreadId){{");
+                    return Ok(header + &source[start..end]);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(format!("Unbalanced reflection shader {name}"))
+}
+
+/// Redirect a texture destination while retaining the native right hand side.
+fn reflection_store(kernel: &mut String, target: &str, writer: &str) -> Result<(), String> {
+    let spans = tokens(kernel).map_err(|e| format!("Index storage for {target}: {e}"))?;
+    let mut matches = spans
+        .iter()
+        .enumerate()
+        .filter(|(_, span)| &kernel[(*span).clone()] == target);
+    let Some((index, span)) = matches.next() else {
+        return Err(format!("Missing reflection output {target}"));
+    };
+    if matches.next().is_some() {
+        return Err(format!("Ambiguous reflection output {target}"));
+    }
+    let tail = &spans[index + 1..];
+    let assign = tail
+        .iter()
+        .position(|s| &kernel[s.clone()] == "=")
+        .ok_or_else(|| format!("Missing assignment to {target}"))?;
+    let end = tail
+        .iter()
+        .position(|s| &kernel[s.clone()] == ";")
+        .ok_or_else(|| format!("Unterminated write to {target}"))?;
+    if assign >= end
+        || assign < 3
+        || &kernel[tail[0].clone()] != "["
+        || &kernel[tail[assign - 1].clone()] != "]"
+    {
+        return Err(format!("Expected indexed storage for {target}"));
+    }
+    let coord = &kernel[tail[0].end..tail[assign - 1].start];
+    let expression = &kernel[tail[assign].end..tail[end].start];
+    let call = format!("{writer}({coord},{expression})");
+    kernel.replace_range(span.start..tail[end].start, &call);
+    Ok(())
+}
+
+/// Bind the shared opaque denoiser view without changing its closure or pixel arithmetic.
+fn reflection_view(source: &mut String) -> Result<(), String> {
+    for (operand, replacement) in [
+        (
+            "GetReflectionResolveScreenCoord",
+            "DenseReflectionScreenCoord",
+        ),
+        (
+            "GetLumenMaterialCoord_Reflection",
+            "ReflectionMaterialCoord",
+        ),
+        ("TileData, ClosureIndex", "TileData, 0u"),
+    ] {
+        bind_shader_operand(source, operand, replacement)
+            .map_err(|e| format!("Bind reflection dispatch: {e}"))?;
+    }
+    for (field, value) in [
+        ("View.ViewRectMinAndSize", "int4(0,0,PrimaryExtent)"),
+        (
+            "View.BufferSizeAndInvSize",
+            "float4(PrimaryExtent,rcp(float2(PrimaryExtent)))",
+        ),
+        ("View.ScreenPositionScaleBias", "float4(0.5,-0.5,0.5,0.5)"),
+        (
+            "GetTranslatedWorldPositionFromScreenUV(",
+            "ReflectionPositionFromUV(",
+        ),
+        ("ReadMaterialData(", "ReadReflectionMaterial("),
+        ("GetLumenMaterialCoord(", "ReflectionMaterialCoord("),
+    ] {
+        *source = source.replace(field, value);
+    }
+    Ok(())
+}
+
+/// Connect a four-tap history gather to the prior frame's packed radiance and moments.
+fn reflection_history(defs: &FShaderDefinitions<'_>) -> Result<String, String> {
+    let history = defs
+        .conditional(
+            "GetLightingHistory",
+            &[
+                "float2", "uint", "float", "float", "float4", "bool", "float3", "float3", "float",
+                "float", "FDebug",
+            ],
+        )
+        .map_err(|e| format!("Select reprojection kernel: {e}"))?;
+    let mut body = std::str::from_utf8(history)
+        .map_err(|e| format!("Decode reprojection kernel: {e}"))?
+        .to_owned();
+    for (texture, channel, suffix, read) in [
+        (
+            "SceneDepthHistory",
+            "Red",
+            ".xy",
+            "ReflectionDepthQuad(HistoryScreenCoord)",
+        ),
+        (
+            "SpecularHistoryTexture",
+            "Red",
+            "",
+            "ReflectionColorQuad(HistoryScreenCoord,0)",
+        ),
+        (
+            "SpecularHistoryTexture",
+            "Green",
+            "",
+            "ReflectionColorQuad(HistoryScreenCoord,1)",
+        ),
+        (
+            "SpecularHistoryTexture",
+            "Blue",
+            "",
+            "ReflectionColorQuad(HistoryScreenCoord,2)",
+        ),
+        (
+            "SpecularHistoryTexture",
+            "Alpha",
+            "",
+            "ReflectionColorQuad(HistoryScreenCoord,3)",
+        ),
+        (
+            "NumFramesAccumulatedHistoryTexture",
+            "Red",
+            "",
+            "ReflectionAgeQuad(HistoryScreenCoord)",
+        ),
+    ] {
+        let expr = format!(
+            "{texture}.Gather{channel}(GlobalPointClampedSampler, HistoryGatherUV{suffix}).wzxy"
+        );
+        bind_shader_operand(&mut body, &expr, read)
+            .map_err(|e| format!("Gather {texture}.{channel}: {e}"))?;
+    }
+    Ok(body
+        .replace("GetHistoryScreenPosition(", "ReflectionHistoryPosition(")
+        .replace("ConvertFromDeviceZ(", "ScreenLinearDepth(")
+        .replace(
+            "FLightingHistory History;",
+            "FLightingHistory History=(FLightingHistory)0;",
+        )
+        .replace(
+            "PrevSceneColorPreExposureCorrection",
+            "ReflectionHistoryCorrection(HistoryScreenCoord)",
+        ))
+}
+
+/// Link the original neighborhood clamp, virtual hit and receiver accumulation paths.
+fn reflection_temporal(bytes: &[u8], output: &mut Vec<u8>) -> Result<(), String> {
+    let defs = FShaderDefinitions::parse(bytes)
+        .map_err(|e| format!("Index reflection temporal filter: {e}"))?;
+    for name in ["FDebug", "FNeighborhood", "FLightingHistory"] {
+        output.extend_from_slice(
+            defs.structure(name)
+                .map_err(|e| format!("Bind denoiser type {name}: {e}"))?,
+        );
+        output.push(b'\n');
+    }
+    defs.append(
+        output,
+        &[
+            ("PackLighting", &["float4"]),
+            ("UnpackLighting", &["uint2"]),
+            ("GetNeighborhood", &["uint2", "float3", "float", "FDebug"]),
+        ],
+    )
+    .map_err(|e| format!("Link temporal neighborhood: {e}"))?;
+    let history =
+        reflection_history(&defs).map_err(|e| format!("Bind prior reflection frame: {e}"))?;
+    output.push(b'\n');
+    output.extend_from_slice(history.as_bytes());
+    output.push(b'\n');
+    let mut kernel = reflection_kernel(bytes, "LumenReflectionDenoiserTemporalCS")
+        .map_err(|e| format!("Load temporal pass: {e}"))?;
+    reflection_view(&mut kernel).map_err(|e| format!("Bind temporal view: {e}"))?;
+    for (src, dst) in [
+        (
+            "ResolvedSpecularLighting[ResolvedSpecularCoord].xyz",
+            "ReflectionResolvedColor(ResolvedSpecularCoord.xy)",
+        ),
+        (
+            "ResolvedReflectionsDepth[Coord.SvPositionFlatten].x",
+            "ReflectionResolvedDistance(Coord.SvPosition)",
+        ),
+        // The static opaque permutation uses camera motion and an unbound velocity surface.
+        ("VelocityTexture[Coord.SvPosition]", "float4(0,0,0,0)"),
+        (
+            "if (bSpecularLightingValid)",
+            "if (bSpecularLightingValid && PreviousForward.w>0 && (ReflectionTraceFlags&1024u)!=0)",
+        ),
+        ("GetScreenTileJitter(", "ReflectionTileJitter("),
+    ] {
+        bind_shader_operand(&mut kernel, src, dst)
+            .map_err(|e| format!("Bind temporal input: {e}"))?;
+    }
+    reflection_store(
+        &mut kernel,
+        "RWSpecularAndSecondMoment",
+        "WriteReflectionMoments",
+    )
+    .map_err(|e| format!("Bind temporal lighting: {e}"))?;
+    reflection_store(&mut kernel, "RWNumFramesAccumulated", "WriteReflectionAge")
+        .map_err(|e| format!("Bind temporal age: {e}"))?;
+    output.extend_from_slice(kernel.as_bytes());
+    output.push(b'\n');
+    Ok(())
+}
+
+/// Link the native variance filter over the same opaque reflection surfaces.
+fn reflection_spatial(bytes: &[u8], output: &mut Vec<u8>) -> Result<(), String> {
+    let defs = FShaderDefinitions::parse(bytes)
+        .map_err(|e| format!("Index reflection spatial filter: {e}"))?;
+    defs.append(
+        output,
+        &[
+            ("TonemapLighting", &["float3", "float"]),
+            ("InverseTonemapLighting", &["float3", "float"]),
+        ],
+    )
+    .map_err(|e| format!("Link disocclusion tonemap: {e}"))?;
+    output.extend_from_slice(
+        defs.conditional("IsLightingValidForDenoiser", &["float3"])
+            .map_err(|e| format!("Load opaque validity predicate: {e}"))?,
+    );
+    output.push(b'\n');
+    let mut kernel = reflection_kernel(bytes, "LumenReflectionDenoiserSpatialCS")
+        .map_err(|e| format!("Load spatial pass: {e}"))?;
+    reflection_view(&mut kernel).map_err(|e| format!("Bind spatial view: {e}"))?;
+    for (src, dst) in [
+        (
+            "SpecularLightingAndSecondMomentTexture[Coord.SvPositionFlatten]",
+            "ReadReflectionMoments(Coord.SvPosition)",
+        ),
+        (
+            "NumFramesAccumulatedTexture[Coord.SvPositionFlatten]",
+            "ReadReflectionAge(Coord.SvPosition)",
+        ),
+        (
+            "SpecularLightingAndSecondMomentTexture[uint3(NeighborCoord, Coord.SvPositionFlatten.z)]",
+            "ReadReflectionMoments(NeighborCoord)",
+        ),
+    ] {
+        bind_shader_operand(&mut kernel, src, dst)
+            .map_err(|e| format!("Bind spatial input: {e}"))?;
+    }
+    reflection_store(
+        &mut kernel,
+        "RWSpecularIndirectAccumulated",
+        "WriteFilteredReflection",
+    )
+    .map_err(|e| format!("Bind spatial output: {e}"))?;
+    output.extend_from_slice(kernel.as_bytes());
+    output.push(b'\n');
+    Ok(())
+}
+
+/// Resolve both reflection denoiser passes against their mounted common definitions.
+pub fn lumen_reflection_denoiser(
+    sources: FReflectionDenoiserSources<'_>,
+) -> Result<Vec<u8>, String> {
+    let common = FShaderDefinitions::parse(sources.common)
+        .map_err(|e| format!("Index reflection math: {e}"))?;
+    let stochastic = FShaderDefinitions::parse(sources.stochastic)
+        .map_err(|e| format!("Index stochastic lighting: {e}"))?;
+    let shared = FShaderDefinitions::parse(sources.denoiser)
+        .map_err(|e| format!("Index reflection transforms: {e}"))?;
+    let mut output = Vec::new();
+    let atan = common
+        .definition("AtanFast", Some(&["MaterialFloat"]))
+        .map_err(|e| format!("Load lobe angle approximation: {e}"))?;
+    let atan = std::str::from_utf8(atan).map_err(|e| format!("Decode lobe approximation: {e}"))?;
+    output.extend_from_slice(atan.replace("MaterialFloat", "float").as_bytes());
+    output.push(b'\n');
+    stochastic
+        .append(
+            &mut output,
+            &[
+                ("IsLightingValid", &["half3"]),
+                ("GetSpecularLobeHalfAngle", &["float"]),
+                ("DegreesToRadians", &["float"]),
+            ],
+        )
+        .map_err(|e| format!("Bind stochastic specular functions: {e}"))?;
+    shared
+        .append(
+            &mut output,
+            &[
+                ("RGBToDenoiserSpace", &["float3"]),
+                ("RGBAToDenoiserSpace", &["float4"]),
+                ("DenoiserSpaceToRGB", &["float3"]),
+                ("GetMaxFramesAccumulated", &["uint", "float"]),
+                ("PackNumFramesAccumulated", &["half"]),
+                ("UnpackNumFramesAccumulated", &["half"]),
+            ],
+        )
+        .map_err(|e| format!("Bind history transforms: {e}"))?;
+
+    let reflection = FShaderDefinitions::parse(sources.reflection)
+        .map_err(|e| format!("Index reflection materials: {e}"))?;
+    reflection
+        .append(
+            &mut output,
+            &[
+                ("ApplySmoothBias", &["float"]),
+                ("ApplySmoothBias", &["FLumenMaterialData", "bool"]),
+            ],
+        )
+        .map_err(|e| format!("Bind material bias: {e}"))?;
+    reflection_temporal(sources.temporal, &mut output)
+        .map_err(|e| format!("Link temporal reflections: {e}"))?;
+    reflection_spatial(sources.spatial, &mut output)
+        .map_err(|e| format!("Link spatial reflections: {e}"))?;
+    Ok(output)
+}
+
+/// Link the mounted Lumen hit test to view-relative depth and packed scene history.
+pub fn lumen_screen_tracing(screen: &[u8], ssrt: &[u8]) -> Result<Vec<u8>, String> {
+    let tracing = FShaderDefinitions::parse(screen)
+        .map_err(|e| format!("Index Lumen screen tracing: {e}"))?;
+    let shared = FShaderDefinitions::parse(ssrt)
+        .map_err(|e| format!("Index screen-space ray helpers: {e}"))?;
+    let vignette = shared
+        .definition("ComputeHitVignetteFromScreenPos", Some(&["float2"]))
+        .map_err(|e| format!("Link hit vignette: {e}"))?;
+    let sample = shared
+        .definition(
+            "SampleScreenColor",
+            Some(&["Texture2D", "SamplerState", "float2"]),
+        )
+        .map_err(|e| format!("Link scene history point sample: {e}"))?;
+    let hit = tracing
+        .definition(
+            "SampleSceneColorAtHit",
+            Some(&["float3", "float3", "uint2", "float", "float3"]),
+        )
+        .map_err(|e| format!("Link Lumen hit test: {e}"))?;
+    let mut source = String::new();
+    for chunk in [vignette, sample, hit] {
+        source.push_str(
+            std::str::from_utf8(chunk).map_err(|e| format!("Decode screen-space function: {e}"))?,
+        );
+        source.push('\n');
+    }
+    for (from, to) in [
+        ("SafeSaturate(", "saturate("),
+        ("Texture2D Texture, SamplerState Sampler, ", ""),
+        (
+            "Texture.SampleLevel( Sampler, UV, 0 )",
+            "ScreenHistoryColor(UV)",
+        ),
+        (
+            "View.TranslatedWorldToClip",
+            "ScreenTranslatedWorldToClip()",
+        ),
+        ("View.ScreenPositionScaleBias.xy", "float2(0.5,-0.5)"),
+        ("View.ScreenPositionScaleBias.wz", "float2(0.5,0.5)"),
+        (
+            "SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,",
+            "ScreenPointDepth(",
+        ),
+        ("ConvertFromDeviceZ(", "ScreenLinearDepth("),
+        ("GetCameraVectorFromTranslatedWorldPosition(", "normalize("),
+        (
+            "SampleSceneColorNormalTreshold",
+            "ReflectionHistoryNormalThreshold()",
+        ),
+        ("GetHistoryScreenPosition(", "ScreenHistoryPosition("),
+        ("View.StateFrameIndexMod8", "((uint)PreviousForward.w&7u)"),
+        ("PrevScreenPositionScaleBiasForDepth.xy", "float2(0.5,-0.5)"),
+        ("PrevScreenPositionScaleBiasForDepth.zw", "float2(0.5,0.5)"),
+        (
+            "Texture2DSampleLevel(HistorySceneDepth, GlobalPointClampedSampler,",
+            "ScreenHistoryDepth(",
+        ),
+        ("PrevScreenPositionScaleBias.xy", "float2(0.5,-0.5)"),
+        ("PrevScreenPositionScaleBias.zw", "float2(0.5,0.5)"),
+        ("PrevSceneColorBilinearUVMin", "(0.5/PrimaryExtent)"),
+        ("PrevSceneColorBilinearUVMax", "(1.0-0.5/PrimaryExtent)"),
+        ("PrevSceneColorTexture, GlobalPointClampedSampler, ", ""),
+        // Screen history stores linear radiance before pre-exposure.
+        (
+            "PrevSceneColorPreExposureCorrection * View.OneOverPreExposure",
+            "1.0f",
+        ),
+    ] {
+        bind_shader_operand(&mut source, from, to)
+            .map_err(|e| format!("Bind Lumen scene history: {e}"))?;
+    }
+    Ok(source.into_bytes())
+}
+
+/// Require a unique token sequence before rebinding a mounted shader operand.
+fn bind_shader_operand(kernel: &mut String, expression: &str, access: &str) -> Result<(), String> {
+    let spans = tokens(kernel).map_err(|e| format!("Index shader accesses: {e}"))?;
+    let pattern = tokens(expression).map_err(|e| format!("Index shader operand: {e}"))?;
     if pattern.is_empty() {
-        return Err("Empty histogram operand".into());
+        return Err("Empty shader operand".into());
     }
     let mut found = spans.windows(pattern.len()).filter(|window| {
         window
@@ -869,10 +1349,10 @@ fn bind_histogram_access(
             .all(|(a, b)| kernel[a.clone()] == expression[b.clone()])
     });
     let Some(first) = found.next() else {
-        return Err(format!("Missing histogram reference to {expression}"));
+        return Err(format!("Missing shader reference to {expression}"));
     };
     if found.next().is_some() {
-        return Err(format!("Ambiguous histogram reference to {expression}"));
+        return Err(format!("Ambiguous shader reference to {expression}"));
     }
     kernel.replace_range(first[0].start..first[first.len() - 1].end, access);
     Ok(())
@@ -902,7 +1382,7 @@ fn link_histogram_gather(
     for (word, lane) in ["x", "y"].into_iter().enumerate() {
         let texture = format!("HistogramScatter32Output[uint2(index*2 + {word} , 0)]");
         let packed = format!("SceneOutput[index].{lane}");
-        bind_histogram_access(&mut atomics, &texture, &packed)
+        bind_shader_operand(&mut atomics, &texture, &packed)
             .map_err(|e| format!("Bind histogram word {word}: {e}"))?;
     }
     out.extend_from_slice(b"\n#define GatherType uint\n");
@@ -934,7 +1414,7 @@ fn link_atomic_histogram(out: &mut Vec<u8>, source: &str) -> Result<(), String> 
         // The unmasked permutation binds the system white texture.
         ("AdaptationWeightTexture(ScreenUV)", "1.0f"),
     ] {
-        bind_histogram_access(&mut kernel, expression, access)
+        bind_shader_operand(&mut kernel, expression, access)
             .map_err(|e| format!("Bind scanline histogram: {e}"))?;
     }
     out.extend_from_slice(
@@ -964,7 +1444,7 @@ fn link_histogram_convert(out: &mut Vec<u8>, source: &str) -> Result<(), String>
                 "HistogramScatter32Texture[uint2((index * 4 + {channel}) * 2 + {part}, 0)]"
             );
             let input = format!("ReflectionSceneColor[index*4+{channel}].{lane}");
-            bind_histogram_access(&mut kernel, &operand, &input)
+            bind_shader_operand(&mut kernel, &operand, &input)
                 .map_err(|e| format!("Bind histogram component {channel}.{lane}: {e}"))?;
         }
     }
@@ -980,7 +1460,7 @@ fn link_histogram_convert(out: &mut Vec<u8>, source: &str) -> Result<(), String>
             "WriteHistogramRecord(16+index,OldExposureScale);",
         ),
     ] {
-        bind_histogram_access(&mut kernel, expression, access)
+        bind_shader_operand(&mut kernel, expression, access)
             .map_err(|e| format!("Bind histogram output: {e}"))?;
     }
     out.extend_from_slice(kernel.as_bytes());

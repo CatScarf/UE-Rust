@@ -1,72 +1,30 @@
-// Compare adjacent receivers in the center tangent plane instead of rejecting sloped surfaces.
-float ReflectionPlaneWeight(float3 normal,float3 center,float depth,uint2 q,float z)
-{
-    float3 delta=ReflectionReceiver(ReflectionCoord(q),z)-center;
-    float separation=dot(delta,normal)/max(depth,1e-5);
-    return exp2(-10000*separation*separation);
-}
-
-// Filter new and high-variance surfaces with independent geometric and luminance weights.
-float3 FilterReflectionHistory(uint2 p,FReflectionRay ray,float4 current)
-{
-#if UE_EXTERNAL_BRDF
-    float radius=8*saturate(ray.roughness*8);
-    if(radius<=1||ReflectionTraceDistance<=0)return current.rgb;
-    uint momentIndex=2*PrimaryExtent.x*PrimaryExtent.y+p.y*PrimaryExtent.x+p.x;
-    float2 moments=asfloat(SceneInput[momentIndex]);
-    float exposure=moments.y;
-    float3 value=CompressReflection(current.rgb*exposure,0.1);
-    float luminance=ReflectionLuma(value);
-    float deviation=sqrt(max(0,moments.x-luminance*luminance));
-    float disocclusion=1-saturate(DecodeReflectionAge(current.w)/2);
-    if(disocclusion<=0.01 && deviation<=0.5*max(luminance,0.1))return current.rgb;
-    float3 total=CompressReflection(value,disocclusion);
-    float weight=1;
-    float3 center=ReflectionReceiver(ReflectionCoord(p),ray.depth);
-    float halfAngle=atan(3*ray.roughness*ray.roughness)+0.01;
-    uint2 seed=Rand3DPCG16(int3(p%2,(uint)PreviousForward.w&7)).xy;
-    uint samples=uint(4*(1+disocclusion)+0.5);
-    [loop]for(uint tap=0;tap<samples;tap++)
-    {
-        float2 offset=UniformSampleDiskConcentric(Hammersley16(tap,samples,seed))*radius;
-        int2 q=int2(float2(p)+offset+0.5);
-        if(any(q<0)||any(q>=int2(PrimaryExtent)))continue;
-        uint i=2*(q.y*PrimaryExtent.x+q.x);
-        uint2 encoded=SceneInput[i];
-        if((encoded.y>>16)==0)continue;
-        uint2 surface=SceneInput[i+1];
-        float w=ReflectionPlaneWeight(ray.normal,center,ray.depth,q,asfloat(surface.x));
-        float3 normal=float3(surface.y&255,(surface.y>>8)&255,(surface.y>>16)&255)/127.5-1;
-        float angle=acosFast(saturate(dot(normalize(normal),ray.normal)));
-        w*=saturate(1-angle/halfAngle);
-        float3 neighbor=CompressReflection(UnpackReflectionRay(encoded).rgb*exposure,0.1);
-        float delta=abs(luminance-ReflectionLuma(neighbor));
-        w*=lerp(exp2(-delta/max(deviation,0.001)),1,disocclusion);
-        total+=CompressReflection(neighbor,disocclusion)*w;
-        weight+=w;
-    }
-    float3 filtered=ExpandReflection(total/weight,disocclusion);
-    return ExpandReflection(filtered,0.1)/exposure;
-#else
-    return current.rgb;
-#endif
-}
-// Publish filtered radiance independently of the receiving material.
+// Dispatch the native bilateral filter against the packed temporal history.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(8,8,1)]
-void LumenReflectionDenoiserSpatialCS(uint3 id:SV_DispatchThreadID)
+void LumenReflectionDenoiserSpatialCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID)
 {
     if(any(id.xy>=PrimaryExtent))return;
     uint index=id.y*PrimaryExtent.x+id.x;
-    uint2 coord=ReflectionCoord(id.xy);
     uint2 encoded=SceneInput[2*index];
     uint2 result=0;
     if((encoded.y>>16)!=0)
     {
-        FReflectionRay ray=MakeReflectionRay(coord);
-        float3 filtered=FilterReflectionHistory(id.xy,ray,UnpackReflectionRay(encoded));
-        result=EncodeSceneColor(filtered);
-        result.y|=0x3c000000;
+#if UE_EXTERNAL_BRDF
+        if(ReflectionTraceDistance>0)
+        {
+            MountedLumenReflectionDenoiserSpatialCS(group.xy,lane.xy);
+            if(ReflectionWritten)
+            {
+                result=EncodeSceneColor(ReflectionRadianceStorage(FilteredReflection/LightingPreExposure()));
+                result.y|=0x3c000000u;
+            }
+        }
+        else
+#endif
+        {
+            result=EncodeSceneColor(UnpackReflectionRay(encoded).rgb/LightingPreExposure());
+            result.y|=0x3c000000u;
+        }
     }
     SceneOutput[index]=result;
 }

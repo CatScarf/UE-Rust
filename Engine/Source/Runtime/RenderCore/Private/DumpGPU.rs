@@ -1848,6 +1848,22 @@ impl FCapture {
         let mut desc = json!({"Name":r.name,"UniqueResourceName":uid,"ByteSize":bytes.len(),"Format":r.format,
             "ExtentX":w,"ExtentY":h,"Depth":r.depth,"NumMips":1,"NumSamples":1,"ArraySize":1,
             "File":file,"Subresource":sub,"Pass":r.pass,"Flags":[]});
+        if r.format == "ReflectionHistory" && r.name == "ReflectionTemporal" {
+            let offset = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|n| n.checked_mul(16))
+                .and_then(|n| n.checked_add(4))
+                .ok_or("Reflection moment offset overflow")?;
+            let raw = bytes
+                .get(offset..)
+                .and_then(|tail| tail.first_chunk::<4>())
+                .ok_or("Missing reflection history pre-exposure")?;
+            let exposure = f32::from_le_bytes(*raw);
+            if !exposure.is_finite() || exposure <= 0. {
+                return Err(format!("Invalid reflection pre-exposure {exposure}"));
+            }
+            desc["PreExposure"] = json!(exposure);
+        }
         if let Some(side) = r.probe_width {
             desc["ProbeDirectionWidth"] = json!(side);
         }

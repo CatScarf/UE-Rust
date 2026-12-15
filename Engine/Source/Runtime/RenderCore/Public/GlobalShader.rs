@@ -27,6 +27,32 @@ impl FGlobalShader {
         }
     }
 
+    /// Compile extinction without sampling the other atmospheric tables.
+    pub fn transmittance_lut() -> Self {
+        Self {
+            entry: "RenderTransmittanceLutCS",
+            defines: &["-DTRANSMITTANCE_PASS=1"],
+            ..Self::deferred()
+        }
+    }
+
+    /// Bind transmittance as the only optical input to the multiple-scattering permutation.
+    pub fn multi_scattered_luminance_lut() -> Self {
+        Self {
+            entry: "RenderMultiScatteredLuminanceLutCS",
+            defines: &["-DMULTISCATT_PASS=1"],
+            ..Self::deferred()
+        }
+    }
+
+    /// Build the view-dependent sky table independently from reflection captures.
+    pub fn sky_view_lut() -> Self {
+        Self {
+            entry: "RenderSkyViewLutCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Evaluate scattering coefficients across the view volume.
     pub fn fog_material() -> Self {
         Self {

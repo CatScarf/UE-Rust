@@ -251,8 +251,8 @@ impl FSceneRenderer {
                 .max_by(|a, b| a.intensity.total_cmp(&b.intensity))?;
             Some(FSkyAtmosphereSceneProxy { sky, sun })
         });
-        let sky_rows =
-            usize::from(atmosphere.is_some()) * (2 + 3 * FSkyAtmosphereSceneProxy::SAMPLES);
+        let sky_rows = usize::from(atmosphere.is_some())
+            * (2 + 3 * FSkyAtmosphereSceneProxy::SAMPLES + FSkyAtmosphereSceneProxy::CAPTURE_ROWS);
         let fog = volumetric_fog::visible(world, view);
         let fog_rows = usize::from(fog.is_some()) * 3;
         let sky_light = world.partition.as_ref().and_then(|p| {
@@ -426,7 +426,7 @@ impl FSceneRenderer {
             (fog_rows + sh_rows) as f32,
         );
         let sky_begin = data.bytes().len() - 16;
-        let terms = world
+        let sky_material = world
             .geometry
             .as_ref()
             .and_then(|scene| {
@@ -437,18 +437,64 @@ impl FSceneRenderer {
                     .filter_map(|c| c.resource())
                     .find(|m| m.sky_terms != 0)
             })
-            .map_or(3, |m| m.sky_terms);
+            .map(|m| m.sky_terms);
+        let terms = sky_material.unwrap_or(3);
         let (ambient, sh) = if let Some(proxy) = &atmosphere {
             let result = state.atmosphere.update(proxy, view, terms, sky_light);
             if start == 0 {
                 result.bind(layout);
             }
             data.append_rows(result.table);
-            (result.ambient, result.irradiance)
+            let translation = |owner: usize| {
+                world
+                    .partition
+                    .as_ref()
+                    .and_then(|p| p.transforms.get(owner))
+                    .map(|t| t.translation)
+                    .ok_or_else(|| format!("Missing sky transform for actor {owner}"))
+            };
+            let position = sky_light
+                .map(|(light, _)| translation(light.owner))
+                .transpose()
+                .map_err(|e| format!("Resolve sky capture position: {e}"))?
+                .unwrap_or_default();
+            let component = translation(proxy.sky.owner)
+                .map_err(|e| format!("Resolve atmosphere center: {e}"))?;
+            let second_light = lights
+                .iter()
+                .filter(|light| {
+                    light.visible
+                        && light.affects_world
+                        && light.atmosphere_sun_light
+                        && light.atmosphere_sun_light_index == 1
+                })
+                .max_by(|a, b| a.intensity.total_cmp(&b.intensity));
+            proxy.upload_capture(
+                data,
+                sky_atmosphere::FSkyAtmosphereRenderContext {
+                    component,
+                    capture: position,
+                    view,
+                    second_light,
+                    sky_material,
+                },
+            );
+            let ambient = if second_light.is_some() {
+                proxy.distant_sky_light(second_light)
+            } else {
+                result.ambient
+            };
+            (ambient, result.irradiance)
         } else {
             state.atmosphere = Default::default();
             ([0.; 3], ue_engine::sky_light::FSHVectorRGB3::default())
         };
+        let view_end = data.bytes().len();
+        let view_bytes =
+            usize::from(atmosphere.is_some()) * FSkyAtmosphereSceneProxy::VIEW_ROWS * 16;
+        state
+            .probes
+            .begin(&data.bytes()[sky_begin..view_end - view_bytes]);
         if let Some((layer, z)) = fog {
             data.push(
                 [
@@ -472,14 +518,14 @@ impl FSceneRenderer {
                 && atmosphere.is_some()
             {
                 capture[..3].copy_from_slice(&light.radiance(1., [1.; 3]));
-                capture[3..6].copy_from_slice(&light.radiance(-1., [0.; 3]));
+                capture[3..6].copy_from_slice(&light.lower_color);
                 capture[6] = f32::from(light.lower_solid);
             }
             for (rgb, channel) in sh.coefficients.into_iter().zip(capture) {
                 data.push(rgb, channel);
             }
         }
-        state.probes.begin(&data.bytes()[sky_begin..]);
+        state.probes.append(&data.bytes()[view_end..]);
         for [r, g, b, a] in film {
             data.push([r, g, b], a);
         }

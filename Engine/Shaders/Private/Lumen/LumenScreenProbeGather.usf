@@ -307,9 +307,9 @@ float3 ProbeSky(uint header,float3 ray)
     uint environment=(uint)Scene[header].w;
     if(rows==0 || environment<9)return 0;
     uint sh=header+1+rows+environment-9;
-    if(ray.z<0 && Scene[sh+6].w>0)
-        return float3(Scene[sh+3].w,Scene[sh+4].w,Scene[sh+5].w);
     float3 tint=float3(Scene[sh].w,Scene[sh+1].w,Scene[sh+2].w);
+    if(ray.z<0 && Scene[sh+6].w>0)
+        return tint*float3(Scene[sh+3].w,Scene[sh+4].w,Scene[sh+5].w);
     float3 sky=AtmosphereView(header+1,rows,ray,false);
     if(environment>9)sky=DistantHeightFog(sky,header+1+rows,ray.z);
     return tint*sky;

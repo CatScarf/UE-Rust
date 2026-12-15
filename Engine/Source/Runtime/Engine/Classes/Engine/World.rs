@@ -81,6 +81,8 @@ pub mod material_input;
 pub mod primitive_drawing;
 #[path = "../../Private/Components/SkyAtmosphereComponent.rs"]
 pub mod sky_atmosphere;
+#[path = "../../Public/Rendering/SkyAtmosphereCommonData.rs"]
+pub mod sky_atmosphere_common_data;
 #[path = "../../Private/Components/SkyLightComponent.rs"]
 pub mod sky_light;
 #[path = "StaticMesh.rs"]

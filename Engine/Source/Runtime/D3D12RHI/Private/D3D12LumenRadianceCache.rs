@@ -97,6 +97,7 @@ impl FRadianceCache {
                     .collect::<Vec<_>>()
             } else if mip == 0 {
                 vec![
+                    "SkyAtmosphere.RealTimeSkyCapViewLut".to_string(),
                     "SkyAtmosphere.TransmittanceLut".to_string(),
                     "SkyAtmosphere.MultiScatteredLuminanceLut".to_string(),
                 ]

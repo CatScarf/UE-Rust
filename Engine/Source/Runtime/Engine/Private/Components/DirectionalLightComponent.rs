@@ -18,6 +18,7 @@ pub struct UDirectionalLightComponent {
     pub atmosphere_sun_light: bool,
     pub atmosphere_sun_light_index: i32,
     pub source_angle: f32,
+    pub atmosphere_sun_disk_color_scale: [f32; 3],
     pub movable: bool,
     pub dynamic_shadow_distance_movable_light: f32,
     pub dynamic_shadow_distance_stationary_light: f32,
@@ -94,6 +95,7 @@ impl UDirectionalLightComponent {
             atmosphere_sun_light: true,
             atmosphere_sun_light_index: 0,
             source_angle: 0.5357,
+            atmosphere_sun_disk_color_scale: [1.; 3],
             movable: false,
             dynamic_shadow_distance_movable_light: 40000.,
             dynamic_shadow_distance_stationary_light: 0.,
@@ -165,6 +167,25 @@ impl UDirectionalLightComponent {
                     light
                         .set_shadow_property(field)
                         .map_err(|e| format!("Directional shadow {name}: {e}"))?;
+                }
+                "AtmosphereSunDiskColorScale" => {
+                    if kind != Some("StructProperty")
+                        || field.types.get(1).map(String::as_str) != Some("LinearColor")
+                        || field.data.len() != 16
+                    {
+                        return Err(format!("Expected linear color for {name}"));
+                    }
+                    for (component, bytes) in light
+                        .atmosphere_sun_disk_color_scale
+                        .iter_mut()
+                        .zip(field.data.as_chunks::<4>().0)
+                    {
+                        let value = f32::from_le_bytes(*bytes);
+                        if !value.is_finite() {
+                            return Err(format!("Invalid {name} channel"));
+                        }
+                        *component = value;
+                    }
                 }
                 "LightColor" => {
                     if kind != Some("StructProperty")
@@ -251,6 +272,21 @@ impl UDirectionalLightComponent {
             key => return Err(format!("Unknown shadow setting {key}")),
         }
         Ok(())
+    }
+
+    /// Resolve the outer-space disk luminance from the angular diameter and spectral scale.
+    pub fn light_disk_luminance(&self) -> ([f32; 3], f32) {
+        let aperture = (0.5 * self.source_angle * std::f32::consts::PI / 180.).cos();
+        let solid_angle = std::f32::consts::TAU * (1. - aperture);
+        let illuminance = self.irradiance();
+        let radiance = if solid_angle > 0. {
+            std::array::from_fn(|i| {
+                self.atmosphere_sun_disk_color_scale[i] * illuminance[i] / solid_angle
+            })
+        } else {
+            [0.; 3]
+        };
+        (radiance, aperture)
     }
 
     /// Convert the direct illuminance to linear RGB for the renderer.

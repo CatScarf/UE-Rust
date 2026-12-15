@@ -117,6 +117,8 @@ pub struct FD3D12DynamicRHI {
     deferred_root: ID3D12RootSignature,
     ray_tracing: Option<ray_tracing::FRayTracingPipeline>,
     deferred_pipeline: ID3D12PipelineState,
+    sky_view_pipeline: Option<ID3D12PipelineState>,
+    optical_pipelines: Option<[ID3D12PipelineState; 2]>,
     radiance_cache: radiance_cache::FRadianceCache,
     screen_history: screen_tracing::FScreenTraceHistory,
     gather_temporal: gather_temporal::FScreenProbeGatherTemporalState,
@@ -139,6 +141,7 @@ pub struct FD3D12DynamicRHI {
     mesh_preview: Option<mesh_preview::FMeshPreview>,
     wireframe: Option<wireframe::FWireframePass>,
     preintegrated_gf: Option<FD3D12Texture>,
+    atmosphere_luts: [Option<texture::FAtmosphereLut>; 2],
     blue_noise: Option<FD3D12Texture>,
     base_pass: Option<base_pass::FBasePass>,
     hit_proxy: Option<hit_proxy::FHitProxyPipeline>,
@@ -268,6 +271,24 @@ impl FD3D12DynamicRHI {
         let deferred_probe_pipeline =
             uav::compute_pso(&device, &deferred_root, &shaders.deferred_probes)
                 .map_err(|e| format!("Deferred probe pipeline: {e}"))?;
+        let optical_pipelines = shaders
+            .atmosphere_luts
+            .as_ref()
+            .map(|codes| -> Result<_, String> {
+                let transmission = uav::compute_pso(&device, &deferred_root, &codes[0])
+                    .map_err(|e| format!("Create transmittance pipeline: {e}"))?;
+                let multiple = uav::compute_pso(&device, &deferred_root, &codes[1])
+                    .map_err(|e| format!("Create multiple scattering pipeline: {e}"))?;
+                Ok([transmission, multiple])
+            })
+            .transpose()
+            .map_err(|e| format!("Prepare atmosphere optical passes: {e}"))?;
+        let sky_view_pipeline = shaders
+            .sky_view_lut
+            .as_ref()
+            .map(|code| uav::compute_pso(&device, &deferred_root, code))
+            .transpose()
+            .map_err(|e| format!("Create atmosphere view pipeline: {e}"))?;
         let deferred_pipeline = uav::compute_pso(&device, &deferred_root, &shaders.deferred)
             .map_err(|e| format!("Deferred lighting pipeline: {e}"))?;
         let base_pass = shaders
@@ -351,6 +372,8 @@ impl FD3D12DynamicRHI {
             deferred_root,
             ray_tracing,
             deferred_pipeline,
+            sky_view_pipeline,
+            optical_pipelines,
             radiance_cache,
             screen_history,
             gather_temporal,
@@ -378,6 +401,7 @@ impl FD3D12DynamicRHI {
             mesh_preview,
             wireframe,
             preintegrated_gf: None,
+            atmosphere_luts: [None, None],
             blue_noise: None,
             base_pass,
             hit_proxy,

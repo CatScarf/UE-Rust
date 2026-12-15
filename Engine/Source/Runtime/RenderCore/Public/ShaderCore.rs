@@ -8,6 +8,8 @@ pub struct FShaderMap {
     pub probes: Vec<u8>,
     pub compute: Vec<u8>,
     pub deferred: Vec<u8>,
+    pub sky_view_lut: Option<Vec<u8>>,
+    pub atmosphere_luts: Option<[Vec<u8>; 2]>,
     pub deferred_filter: Vec<u8>,
     pub deferred_probes: Vec<u8>,
     pub radiance_cache: Vec<u8>,
@@ -125,6 +127,20 @@ impl FShaderMap {
                 .map_err(|e| format!("Deferred probe filter shader failed: {e}"))?,
             deferred_probes: load(FGlobalShader::deferred_probes())
                 .map_err(|e| format!("Deferred probe shader: {e}"))?,
+            atmosphere_luts: FGlobalShader::external_root()
+                .map(|_| -> Result<_, String> {
+                    let transmittance = load(FGlobalShader::transmittance_lut())
+                        .map_err(|e| format!("Load transmittance LUT: {e}"))?;
+                    let multiple = load(FGlobalShader::multi_scattered_luminance_lut())
+                        .map_err(|e| format!("Load multiple scattering LUT: {e}"))?;
+                    Ok([transmittance, multiple])
+                })
+                .transpose()
+                .map_err(|e| format!("Load atmosphere shaders: {e}"))?,
+            sky_view_lut: FGlobalShader::external_root()
+                .map(|_| load(FGlobalShader::sky_view_lut()))
+                .transpose()
+                .map_err(|e| format!("Load sky view shader: {e}"))?,
             deferred: load(FGlobalShader::deferred())
                 .map_err(|e| format!("Deferred lighting shader: {e}"))?,
             clear_structured: FGlobalShader::external_root()

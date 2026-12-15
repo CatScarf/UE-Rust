@@ -4,6 +4,7 @@ pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
     pub(super) shadow: Option<shadow_depth::FShadowDepthAtlas>,
     pub(super) images: [ID3D12Resource; 9],
+    sky_view: Option<ID3D12Resource>,
     pub(super) depth: ID3D12Resource,
     translucent_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
     pub(super) near_clip: f32,
@@ -18,6 +19,7 @@ pub(super) struct FSceneTextures {
 }
 
 impl FSceneTextures {
+    const SKY_VIEW_EXTENT: [u32; 2] = [192, 104];
     pub(super) const DEFERRED: [usize; 6] = [0, 1, 2, 5, Self::CUSTOM_DATA, Self::PRIMITIVE_ID];
     const PRIMITIVE_ID: usize = 4;
     const CUSTOM_DATA: usize = 8;
@@ -136,7 +138,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            32,
+            38,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -191,7 +193,22 @@ impl FSceneTextures {
                 slot,
             )
         };
+        let sky_view = rhi
+            .sky_view_pipeline
+            .as_ref()
+            .map(|_| {
+                Self::create_image(
+                    device,
+                    Self::SKY_VIEW_EXTENT,
+                    DXGI_FORMAT_R11G11B10_FLOAT,
+                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                        | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )
+            })
+            .transpose()
+            .map_err(|e| format!("Allocate sky view LUT: {e}"))?;
         let result = Self {
+            sky_view,
             shadow: None,
             surface_cache: None,
             color,
@@ -375,6 +392,107 @@ impl FSceneTextures {
                 );
                 slot.ptr += self.srv_stride as usize;
             }
+        }
+    }
+
+    /// Bind filtered optical tables after the surface lighting UAV range.
+    pub(super) fn set_atmosphere_luts(
+        &self,
+        device: &ID3D12Device,
+        luts: &[Option<texture::FAtmosphereLut>; 2],
+    ) {
+        let mut desc = Self::depth_view();
+        desc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+        #[allow(unsafe_code)]
+        // SAFETY: Slots 32 through 37 hold the three atmosphere inputs and matching outputs.
+        unsafe {
+            let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
+            slot.ptr += 32 * self.srv_stride as usize;
+            for lut in luts {
+                let image = lut.as_ref().map(|entry| &entry.image.resource);
+                device.CreateShaderResourceView(image, Some(&desc), slot);
+                slot.ptr += self.srv_stride as usize;
+            }
+            device.CreateShaderResourceView(self.sky_view.as_ref(), Some(&desc), slot);
+            slot.ptr += self.srv_stride as usize;
+            let target = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: desc.Format,
+                ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_UAV::default(),
+                },
+            };
+            device.CreateUnorderedAccessView(self.sky_view.as_ref(), None, Some(&target), slot);
+            for lut in luts {
+                slot.ptr += self.srv_stride as usize;
+                let image = lut.as_ref().map(|entry| &entry.image.resource);
+                device.CreateUnorderedAccessView(image, None, Some(&target), slot);
+            }
+        }
+    }
+
+    /// Integrate the local horizon table and make it available to subsequent lighting passes.
+    pub(super) fn render_sky_view(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &ID3D12PipelineState,
+        capture: bool,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let target = self.sky_view.as_ref().ok_or("Missing sky view target")?;
+        let [width, height] = Self::SKY_VIEW_EXTENT;
+        let (event, name) = if capture {
+            (
+                "Scene/SkyAtmosphere/RenderRealTimeSkyCapture",
+                "SkyAtmosphere.RealTimeSkyCapViewLut",
+            )
+        } else {
+            (
+                "Scene/SkyAtmosphere/RenderSkyViewLut",
+                "SkyAtmosphere.SkyViewLut",
+            )
+        };
+        dump.begin(
+            event,
+            &[
+                "SkyAtmosphere.TransmittanceLut",
+                "SkyAtmosphere.MultiScatteredLuminanceLut",
+            ],
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            target,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The scene descriptor table binds the retained view UAV and both optical SRVs.
+        unsafe {
+            list.SetPipelineState(pipeline);
+            list.SetComputeRoot32BitConstant(14, u32::from(capture), 11);
+            list.Dispatch(width.div_ceil(8), height.div_ceil(8), 1);
+            list.SetComputeRoot32BitConstant(14, 0, 11);
+        }
+        FD3D12DynamicRHI::transition(
+            list,
+            target,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        dump.end();
+        dump.texture(name, target, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+            .map_err(|e| format!("Capture sky view table: {e}"))
+    }
+
+    /// Restore the sky table to its initial state for the next view.
+    pub(super) fn finish_sky_view(&self, list: &ID3D12GraphicsCommandList) {
+        if let Some(target) = &self.sky_view {
+            FD3D12DynamicRHI::transition(
+                list,
+                target,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+            );
         }
     }
 

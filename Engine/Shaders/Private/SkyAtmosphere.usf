@@ -1,0 +1,250 @@
+#if UE_EXTERNAL_BRDF
+Texture2D<float4> TransmittanceLutTexture : register(t31);
+Texture2D<float3> MultiScatteredLuminanceLutTexture : register(t32);
+
+Texture2D<float3> SkyViewLutTexture : register(t33);
+RWTexture2D<float4> SkyViewLutUAV : register(u3);
+RWTexture2D<float3> TransmittanceLutUAV : register(u4);
+RWTexture2D<float3> MultiScatteredLuminanceLutUAV : register(u5);
+
+struct FSkyAtmosphereInternalCommonParameters
+{
+    float4 TransmittanceLutSizeAndInvSize;
+    float4 MultiScatteredLuminanceLutSizeAndInvSize;
+    float TransmittanceSampleCount;
+    float MultiScatteringSampleCount;
+    float4 SkyViewLutSizeAndInvSize;
+    float FastSkySampleCountMin;
+    float FastSkySampleCountMax;
+    float FastSkyDistanceToSampleCountMaxInv;
+    float3 SkyAndAerialPerspectiveLuminanceFactor;
+};
+
+struct FSkyViewUniformParameters
+{
+    float3 AtmosphereLightDirection[2];
+    float3 AtmosphereLightIlluminanceOuterSpace[2];
+};
+
+static FSkyAtmosphereInternalCommonParameters SkyAtmosphere;
+static FSkyViewUniformParameters SkyCaptureView;
+static uint SkyObserver;
+static uint SkyBasis;
+
+// Resolve the camera relative to the virtual planet in kilometres.
+float3 GetTranslatedCameraPlanetPos()
+{
+    return Scene[SkyObserver].xyz;
+}
+
+// Rotate the sky and light into the same local horizon frame.
+float3x3 GetSkyViewLutReferentialParameter()
+{
+    return float3x3(Scene[SkyBasis].xyz,Scene[SkyBasis+1].xyz,Scene[SkyBasis+2].xyz);
+}
+
+struct FAtmosphereUniformShaderParameters
+{
+    float BottomRadiusKm;
+    float TopRadiusKm;
+    float MieDensityExpScale;
+    float RayleighDensityExpScale;
+    float AbsorptionDensity0LayerWidth;
+    float AbsorptionDensity0LinearTerm;
+    float AbsorptionDensity1LinearTerm;
+    float AbsorptionDensity0ConstantTerm;
+    float AbsorptionDensity1ConstantTerm;
+    float MultiScatteringFactor;
+    float MiePhaseG;
+    float3 MieScattering;
+    float3 MieAbsorption;
+    float3 MieExtinction;
+    float3 RayleighScattering;
+    float3 AbsorptionExtinction;
+    float3 GroundAlbedo;
+};
+
+static FAtmosphereUniformShaderParameters Atmosphere;
+
+// Restore the medium parameters for this view before invoking the mounted shader library.
+void BindSkyAtmosphere(uint base)
+{
+    Atmosphere.BottomRadiusKm=Scene[base].w;
+    Atmosphere.TopRadiusKm=Scene[base+1].w;
+    Atmosphere.MieScattering=Scene[base+1].xyz;
+    Atmosphere.MieAbsorption=Scene[base+2].xyz;
+    Atmosphere.MieDensityExpScale=Scene[base+2].w;
+    Atmosphere.MieExtinction=Scene[base+3].xyz;
+    Atmosphere.RayleighDensityExpScale=Scene[base+3].w;
+    Atmosphere.RayleighScattering=Scene[base+4].xyz;
+    Atmosphere.AbsorptionDensity0LayerWidth=Scene[base+4].w;
+    Atmosphere.AbsorptionExtinction=Scene[base+5].xyz;
+    Atmosphere.AbsorptionDensity0LinearTerm=Scene[base+5].w;
+    Atmosphere.GroundAlbedo=Scene[base+6].xyz;
+    Atmosphere.AbsorptionDensity0ConstantTerm=Scene[base+6].w;
+    Atmosphere.AbsorptionDensity1LinearTerm=Scene[base+7].w;
+    Atmosphere.AbsorptionDensity1ConstantTerm=Scene[base+8].w;
+    Atmosphere.MiePhaseG=Scene[base+9].w;
+    Atmosphere.MultiScatteringFactor=Scene[base+10].w;
+}
+
+#define FLATTEN [flatten]
+#define PLANET_RADIUS_OFFSET 0.001f
+#define VIEWDATA_AVAILABLE 0
+#if TRANSMITTANCE_PASS || MULTISCATT_PASS
+#define SECOND_ATMOSPHERE_LIGHT_ENABLED 0
+#define MULTISCATTERING_APPROX_SAMPLING_ENABLED 0
+#else
+#define SECOND_ATMOSPHERE_LIGHT_ENABLED 1
+#define MULTISCATTERING_APPROX_SAMPLING_ENABLED 1
+#endif
+#if TRANSMITTANCE_PASS
+#define WHITE_TRANSMITTANCE 1
+#endif
+#define PER_PIXEL_NOISE 0
+#define OutputPreExposure 1.0f
+#define TransmittanceLutTextureSampler PreIntegratedGFSampler
+#define MultiScatteredLuminanceLutTextureSampler PreIntegratedGFSampler
+#define View SkyCaptureView
+#define Texture2DSampleLevel(tex,samp,coord,lod) tex.SampleLevel(samp,coord,lod)
+#define FarDepthValue 0.0f
+#define RenderTransmittanceLutCS IntegrateTransmittanceLut
+#define RenderMultiScatteredLuminanceLutCS IntegrateMultiScatteredLuminanceLut
+#define RenderSkyViewLutCS IntegrateSkyViewLut
+#include "/Engine/Generated/SkyAtmosphere.ush"
+#undef RenderSkyViewLutCS
+#undef RenderMultiScatteredLuminanceLutCS
+#undef RenderTransmittanceLutCS
+#undef WHITE_TRANSMITTANCE
+#undef FarDepthValue
+#undef Texture2DSampleLevel
+#undef View
+#undef MultiScatteredLuminanceLutTextureSampler
+#undef TransmittanceLutTextureSampler
+#undef MULTISCATTERING_APPROX_SAMPLING_ENABLED
+#undef OutputPreExposure
+#undef PER_PIXEL_NOISE
+#undef SECOND_ATMOSPHERE_LIGHT_ENABLED
+#undef VIEWDATA_AVAILABLE
+#undef PLANET_RADIUS_OFFSET
+#undef FLATTEN
+#undef DEFAULT_SAMPLE_OFFSET
+#undef MULTI_SCATTERING_POWER_SERIE
+
+// Bind the light-independent tables before tracing either observer.
+void BindOpticalProfile()
+{
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    BindSkyAtmosphere(header+1+uint(Scene[header].z)-22);
+    SkyAtmosphere.TransmittanceLutSizeAndInvSize=float4(256,64,1./256.,1./64.);
+    SkyAtmosphere.MultiScatteredLuminanceLutSizeAndInvSize=float4(32,32,1./32.,1./32.);
+    SkyAtmosphere.TransmittanceSampleCount=10;
+    SkyAtmosphere.MultiScatteringSampleCount=15;
+}
+
+#if TRANSMITTANCE_PASS
+// Write square-root transmittance in the native atmospheric parameterization.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void RenderTransmittanceLutCS(uint3 id:SV_DispatchThreadID)
+{
+    BindOpticalProfile();
+    IntegrateTransmittanceLut(id);
+}
+#endif
+
+#if MULTISCATT_PASS
+// Integrate the two vertical hemispheres using the filtered transmittance input.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void RenderMultiScatteredLuminanceLutCS(uint3 id:SV_DispatchThreadID)
+{
+    BindOpticalProfile();
+    IntegrateMultiScatteredLuminanceLut(id);
+}
+#endif
+
+// March the optical profile from the supplied position in planet space.
+float3 IntegrateSkyRay(uint base,float3 position,float3 direction,float2 pixel)
+{
+    BindSkyAtmosphere(base);
+    if(!MoveToTopAtmosphere(position,direction,Atmosphere.TopRadiusKm))return 0;
+    SamplingSetup samples=(SamplingSetup)0;
+    samples.VariableSampleCount=true;
+    samples.MinSampleCount=Scene[base+10].x;
+    samples.MaxSampleCount=Scene[base+10].y;
+    samples.DistanceToSampleCountMaxInv=Scene[base+10].z;
+    SingleScatteringResult result=IntegrateSingleScatteredLuminance(
+        float4(pixel,0,1),position,direction,false,samples,0,true,
+        Scene[base+9].xyz,Scene[base+12].xyz,Scene[base+7].xyz,Scene[base+13].xyz,1);
+    return result.L*Scene[base+8].xyz;
+}
+
+// Set up per-thread inputs for the native sky view table generator.
+void BindSkyView(uint base,bool capture)
+{
+    BindSkyAtmosphere(base);
+    SkyObserver=base+(capture?0:18);
+    SkyBasis=base+(capture?15:19);
+    SkyAtmosphere.SkyViewLutSizeAndInvSize=float4(192,104,1./192.,1./104.);
+    SkyAtmosphere.FastSkySampleCountMin=Scene[SkyBasis].w;
+    SkyAtmosphere.FastSkySampleCountMax=Scene[SkyBasis+1].w;
+    SkyAtmosphere.FastSkyDistanceToSampleCountMaxInv=Scene[SkyBasis+2].w;
+    SkyAtmosphere.SkyAndAerialPerspectiveLuminanceFactor=1;
+    SkyCaptureView.AtmosphereLightDirection[0]=Scene[base+9].xyz;
+    SkyCaptureView.AtmosphereLightIlluminanceOuterSpace[0]=Scene[base+7].xyz;
+    SkyCaptureView.AtmosphereLightDirection[1]=Scene[base+12].xyz;
+    SkyCaptureView.AtmosphereLightIlluminanceOuterSpace[1]=Scene[base+13].xyz;
+}
+
+// Generate the sky view in its own pass before any deferred background reads.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void RenderSkyViewLutCS(uint3 id:SV_DispatchThreadID)
+{
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint rows=(uint)Scene[header].z;
+    if(rows==0)return;
+    BindSkyView(header+1+rows-22,DeferredPassMode!=0);
+    IntegrateSkyViewLut(id);
+}
+
+// Use the same ground intersection and horizon mapping as the LUT producer.
+float3 SampleSkyView(uint base,float3 position,float3 ray,float2 pixel)
+{
+    float height=length(position);
+    if(height>=Atmosphere.TopRadiusKm*1.00000155763)
+        return IntegrateSkyRay(base,position,ray,pixel);
+    float3 local=mul(GetSkyViewLutReferentialParameter(),ray);
+    bool ground=RaySphereIntersectNearest(float3(0,0,height),local,0,Atmosphere.BottomRadiusKm)>=0;
+    float2 uv;
+    SkyViewLutParamsToUv(ground,local.z,local,height,Atmosphere.BottomRadiusKm,
+        SkyAtmosphere.SkyViewLutSizeAndInvSize,uv);
+    return SkyViewLutTexture.SampleLevel(PreIntegratedGFSampler,uv,0).rgb*Scene[base+8].xyz;
+}
+
+// Add the attenuated source disk only to the main sky.
+float3 RenderSkyAtmosphere(uint base,float3 ray,float2 pixel)
+{
+    BindSkyView(base,false);
+    float3 position=GetTranslatedCameraPlanetPos();
+    uint terms=(uint)Scene[base+18].w;
+    float3 value=0;
+    if((terms&1)!=0)value=SampleSkyView(base,position,ray,pixel);
+    if((terms&2)!=0 && RaySphereIntersectNearest(position,ray,0,Atmosphere.BottomRadiusKm)<0)
+    {
+        float4 disk=Scene[base+11];
+        float3 sun=GetLightDiskLuminance(position,ray,Atmosphere.BottomRadiusKm,Atmosphere.TopRadiusKm,
+            TransmittanceLutTexture,PreIntegratedGFSampler,Scene[base+9].xyz,disk.w,disk.xyz);
+        value+=min(sun,64000.0);
+        if(Scene[base+12].w>0)
+        {
+            float4 secondary=Scene[base+14];
+            float3 moon=GetLightDiskLuminance(position,ray,Atmosphere.BottomRadiusKm,Atmosphere.TopRadiusKm,
+                TransmittanceLutTexture,PreIntegratedGFSampler,Scene[base+12].xyz,secondary.w,secondary.xyz);
+            value+=min(moon,64000.0);
+        }
+    }
+    return value;
+}
+#endif

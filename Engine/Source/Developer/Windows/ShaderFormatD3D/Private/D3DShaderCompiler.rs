@@ -115,18 +115,25 @@ pub fn compile(root: &Path) -> Result<(), String> {
         .transpose()
         .map_err(|e| format!("Global lighting library: {e}"))?;
     if let Some(scene) = library.as_ref() {
-        let shader = FGlobalShader::lumen_card_direct_lighting();
-        let output = shader.output(root);
-        compile_stage(
-            root,
-            &dxc,
-            &compiler_key,
-            shader,
-            &output,
-            None,
-            Some(scene),
-        )
-        .map_err(|e| format!("Compile Lumen direct lighting: {e}"))?;
+        for shader in [
+            FGlobalShader::lumen_card_direct_lighting(),
+            FGlobalShader::transmittance_lut(),
+            FGlobalShader::multi_scattered_luminance_lut(),
+            FGlobalShader::sky_view_lut(),
+        ] {
+            let entry = shader.entry;
+            let output = shader.output(root);
+            compile_stage(
+                root,
+                &dxc,
+                &compiler_key,
+                shader,
+                &output,
+                None,
+                Some(scene),
+            )
+            .map_err(|e| format!("Compile mounted {entry}: {e}"))?;
+        }
     }
     for shader in FGlobalShader::scene().into_iter().chain([
         FGlobalShader::deferred(),
@@ -179,6 +186,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
 struct FSceneShaderLibrary {
     lighting: Vec<u8>,
     surface_sampling: Vec<u8>,
+    sky_atmosphere: Vec<u8>,
 }
 
 /// Build the scene library from the mounted color header and exact UE lighting overloads.
@@ -264,7 +272,10 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         ),
         (
             "/Engine/Private/ParticipatingMediaCommon.ush",
-            &[("HenyeyGreensteinPhase", &["float", "float"][..])][..],
+            &[
+                ("HenyeyGreensteinPhase", &["float", "float"][..]),
+                ("RayleighPhase", &["float"][..]),
+            ][..],
         ),
         (
             "/Engine/Private/ShadingCommon.ush",
@@ -275,7 +286,11 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         ),
         (
             "/Engine/Private/FastMathThirdParty.ush",
-            &[("acosFast", &["float"][..])][..],
+            &[
+                ("acosFast", &["float"][..]),
+                ("acosFast4", &["float"][..]),
+                ("atan2Fast", &["float", "float"][..]),
+            ][..],
         ),
         (
             "/Engine/Private/DeferredShadingCommon.ush",
@@ -383,7 +398,17 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Load cache albedo: {e}"))?,
     )
     .map_err(|e| format!("Link hardware surface sampling: {e}"))?;
+    let sky_atmosphere = shader_compiler_common::minifier::sky_atmosphere(
+        &read("/Engine/Private/Common.ush")
+            .map_err(|e| format!("Load sphere intersections: {e}"))?,
+        &read("/Engine/Private/SkyAtmosphereCommon.ush")
+            .map_err(|e| format!("Load atmosphere medium: {e}"))?,
+        &read("/Engine/Private/SkyAtmosphere.usf")
+            .map_err(|e| format!("Load atmosphere integration: {e}"))?,
+    )
+    .map_err(|e| format!("Link atmosphere capture: {e}"))?;
     Ok(FSceneShaderLibrary {
+        sky_atmosphere,
         lighting: bytes,
         surface_sampling,
     })
@@ -437,6 +462,8 @@ fn compile_stage(
         .map_err(|e| format!("Resolve reflection reconstruction: {e}"))?;
     let reflection = resolve(root, "/Engine/Private/Lumen/LumenReflectionTracing.usf")
         .map_err(|e| format!("Resolve reflection shader: {e}"))?;
+    let atmosphere = resolve(root, "/Engine/Private/SkyAtmosphere.usf")
+        .map_err(|e| format!("Resolve atmosphere adapter: {e}"))?;
     let hzb =
         resolve(root, "/Engine/Private/HZB.usf").map_err(|e| format!("Hierarchy include: {e}"))?;
     let cascades = resolve(root, "/Engine/Private/ShadowProjectionPixelShader.usf")
@@ -521,6 +548,7 @@ fn compile_stage(
     if let Some(bytes) = library {
         key.append(&bytes.lighting);
         key.append(&bytes.surface_sampling);
+        key.append(&bytes.sky_atmosphere);
     }
     for arg in &args {
         key.append(arg.as_bytes());
@@ -540,6 +568,7 @@ fn compile_stage(
         &probes,
         &filter,
         &irradiance,
+        &atmosphere,
         &hzb,
         &bloom,
         &eye,
@@ -594,6 +623,10 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/LumenCardScene.ush".into(),
             library.surface_sampling.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/SkyAtmosphere.ush".into(),
+            library.sky_atmosphere.clone(),
         ));
     }
     input.push_str(&format!("#include \"{}\"\n", shader.source));

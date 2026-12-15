@@ -332,6 +332,88 @@ fn group(out: &mut Vec<u8>, source: &str, start: &str, end: &str) -> Result<(), 
     Ok(())
 }
 
+/// Link the atmosphere integration kernel and its optical dependencies from the shader mount.
+pub fn sky_atmosphere(
+    common: &[u8],
+    atmosphere_common: &[u8],
+    atmosphere: &[u8],
+) -> Result<Vec<u8>, String> {
+    let common = std::str::from_utf8(common).map_err(|e| format!("Decode common geometry: {e}"))?;
+    let medium = std::str::from_utf8(atmosphere_common)
+        .map_err(|e| format!("Decode optical functions: {e}"))?;
+    let sky = std::str::from_utf8(atmosphere)
+        .map_err(|e| format!("Decode atmosphere integration: {e}"))?;
+    let mut out = Vec::new();
+    for (source, start, end) in [
+        (
+            common,
+            "float2 RayIntersectSphere(",
+            "/** Transforms a vector from tangent space to world space",
+        ),
+        (
+            medium,
+            "float2 FromUnitToSubUvs(",
+            "float4 GetAerialPerspectiveLuminanceTransmittance(",
+        ),
+        (
+            medium,
+            "void fromTransmittanceLutUVs(",
+            "float3x3 GetSkyViewLutReferential(",
+        ),
+        (
+            medium,
+            "float3 EncodeTransmittance(",
+            "#if AP_SUPPORT_SAMPLE_ATMOSHPERE",
+        ),
+        (
+            medium,
+            "float3 GetAlbedo(",
+            "#endif //AP_SUPPORT_SAMPLE_ATMOSHPERE",
+        ),
+        (
+            sky,
+            "float RaySphereIntersectNearest(",
+            "float4 GetScreenTranslatedWorldPos(",
+        ),
+        (
+            sky,
+            "bool MoveToTopAtmosphere(",
+            "void UvToLutTransmittanceParams(",
+        ),
+        (
+            sky,
+            "void UvToLutTransmittanceParams(",
+            "#if VIEWDATA_AVAILABLE",
+        ),
+        (sky, "float3 GetMultipleScattering(", "float StartDepthZ;"),
+    ] {
+        group(&mut out, source, start, end)
+            .map_err(|e| format!("Link sky function {start}: {e}"))?;
+    }
+    for entry in [
+        "RenderTransmittanceLutCS",
+        "RenderMultiScatteredLuminanceLutCS",
+        "RenderSkyViewLutCS",
+    ] {
+        let start = sky
+            .find(&format!("void {entry}("))
+            .ok_or_else(|| format!("Missing atmosphere entry {entry}"))?;
+        let source = &sky[start..];
+        let end = source
+            .find("\n}")
+            .ok_or_else(|| format!("Incomplete atmosphere entry {entry}"))?
+            + 2;
+        let functions = FShaderDefinitions::parse(&source.as_bytes()[..end])
+            .map_err(|e| format!("Parse atmosphere entry {entry}: {e}"))?;
+        let body = functions
+            .extract(entry, None, true)
+            .map_err(|e| format!("Extract atmosphere entry {entry}: {e}"))?;
+        out.extend_from_slice(body);
+        out.push(b'\n');
+    }
+    Ok(out)
+}
+
 /// Resolve native page projection, material decoding and output quantization for the tile pass.
 fn lumen_card_lighting(
     out: &mut Vec<u8>,

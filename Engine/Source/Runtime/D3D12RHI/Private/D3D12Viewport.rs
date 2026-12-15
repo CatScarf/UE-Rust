@@ -132,6 +132,8 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .resize(&self.device, self.size)
                 .map_err(|e| format!("Mesh viewport: {e}"))?;
         }
+        self.prepare_atmosphere_luts(&frame.layout.external_images)
+            .map_err(|e| format!("Prepare atmospheric scattering textures: {e}"))?;
         if self.blue_noise.is_none()
             && let Some(noise) = frame.blue_noise
         {
@@ -508,6 +510,28 @@ impl FD3D12DynamicRHI {
         let (primary, reuse) = primary.unzip();
         let reuse = reuse.unwrap_or_default();
         let external = frame.map_or(&[][..], |f| f.layout.external_images.as_slice());
+        let gpu_optics = self.optical_pipelines.as_ref().filter(|_| {
+            primary.is_some()
+                && !reuse
+                && clear.is_none()
+                && self.atmosphere_luts[0].is_some()
+                && self
+                    .base_pass
+                    .as_ref()
+                    .and_then(base_pass::FBasePass::deferred)
+                    .is_some()
+        });
+        let imported;
+        let external = if gpu_optics.is_some() && dump.active() {
+            imported = external
+                .iter()
+                .filter(|image| !texture::FAtmosphereLut::NAMES.contains(&image.name))
+                .cloned()
+                .collect::<Vec<_>>();
+            imported.as_slice()
+        } else {
+            external
+        };
         dump.begin_upload(external);
         if clear.is_none() {
             if let Some(pass) = &self.base_pass {
@@ -620,11 +644,27 @@ impl FD3D12DynamicRHI {
                     {
                         dimensions[2..4].copy_from_slice(&[x, y]);
 
+                        textures.set_atmosphere_luts(&self.device, &self.atmosphere_luts);
                         pass.bind_card_tables(&self.device, &scene.device)
                             .map_err(|e| format!("Set surface cache descriptors: {e}"))?;
                         pass.record_deferred(&list, &mut dump)
                             .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
                         textures.transition_deferred(&list, true);
+                        if let Some(pipelines) = gpu_optics {
+                            list.SetComputeRootSignature(&self.deferred_root);
+                            list.SetComputeRootShaderResourceView(
+                                0,
+                                scene.device.GetGPUVirtualAddress(),
+                            );
+                            textures.sample_deferred(&list);
+                            texture::FAtmosphereLut::record(
+                                &list,
+                                &self.atmosphere_luts,
+                                pipelines,
+                                &mut dump,
+                            )
+                            .map_err(|e| format!("Integrate atmospheric transfer: {e}"))?;
+                        }
                         Some(textures)
                     } else {
                         None
@@ -695,6 +735,15 @@ impl FD3D12DynamicRHI {
                                 base.light_cards(&list, pipeline, &mut dump)
                                     .map_err(|e| format!("Update Lumen direct lighting: {e}"))?;
                             }
+                            let capture_pipeline = self.sky_view_pipeline.as_ref().filter(|_| {
+                                self.atmosphere_luts[0].is_some()
+                                    && (self.probe_history.is_none() || dump.active())
+                            });
+                            if let Some(pipeline) = capture_pipeline {
+                                textures
+                                    .render_sky_view(&list, pipeline, true, &mut dump)
+                                    .map_err(|e| format!("Prepare sky light capture: {e}"))?;
+                            }
                             self.radiance_cache
                                 .record(
                                     &list,
@@ -710,6 +759,9 @@ impl FD3D12DynamicRHI {
                                     &mut dump,
                                 )
                                 .map_err(|e| format!("Update radiance cache: {e}"))?;
+                            if capture_pipeline.is_some() {
+                                textures.finish_sky_view(&list);
+                            }
                             list.SetComputeRootShaderResourceView(
                                 1,
                                 screen_history.unwrap_or(scene.device.GetGPUVirtualAddress()),
@@ -884,6 +936,16 @@ impl FD3D12DynamicRHI {
                         };
                         list.SetComputeRootShaderResourceView(6, input);
                         textures.sample_deferred(&list);
+                        let sky_view = self
+                            .sky_view_pipeline
+                            .as_ref()
+                            .filter(|_| self.atmosphere_luts[0].is_some());
+                        if let Some(pipeline) = sky_view {
+                            textures
+                                .render_sky_view(&list, pipeline, false, &mut dump)
+                                .map_err(|e| format!("Compute sky view: {e}"))?;
+                            list.SetPipelineState(&self.deferred_pipeline);
+                        }
                         if self.reflections.active() && !screen_probes {
                             self.depth_hierarchy
                                 .record(&list, &dimensions, &mut dump)
@@ -982,6 +1044,7 @@ impl FD3D12DynamicRHI {
                                 "PreintegratedGF",
                                 "PreviousEyeAdaptationBuffer",
                                 "BlueNoiseVec2",
+                                "SkyAtmosphere.SkyViewLut",
                             ],
                         );
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
@@ -1037,6 +1100,9 @@ impl FD3D12DynamicRHI {
                             .map_err(|e| format!("Resolve exposure: {e}"))?;
                         dump.buffer("Tonemap", buffer, "PF_FloatRGBA", [x, y])
                             .map_err(|e| format!("Dump tonemapped viewport: {e}"))?;
+                        if sky_view.is_some() {
+                            textures.finish_sky_view(&list);
+                        }
                         textures.transition_deferred(&list, false);
                         dimensions[..6].copy_from_slice(&primary.unwrap_or_default());
                     } else {
@@ -1214,8 +1280,14 @@ impl FD3D12DynamicRHI {
                 Presentation::Offscreen(_) => Ok(()),
             }
         };
+        let optical_tables_used = gpu_optics.is_some();
         self.wait()
             .map_err(|e| format!("Frame synchronization failed: {e}"))?;
+        if optical_tables_used {
+            for table in self.atmosphere_luts.iter_mut().flatten() {
+                table.ready = true;
+            }
+        }
         let labels = frame.map_or(&[][..], |f| f.layout.primitive_labels.as_slice());
         dump.finish(external, labels)
             .map_err(|e| format!("Save GPU frame: {e}"))?;

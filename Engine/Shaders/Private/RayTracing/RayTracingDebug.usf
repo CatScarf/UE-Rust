@@ -240,7 +240,7 @@ float3 AtmosphereView(uint start,uint rows,float3 ray,bool diskVisible)
     float4 sun=Scene[start];
     float4 disk=Scene[start+1];
     float mu=clamp(dot(sun.xyz,ray),-1.0,1.0);
-    uint last=(rows-2)/3-1;
+    uint last=(rows-2-22)/3-1;
     float t=(0.5+0.5*sign(ray.z)*sqrt(saturate(abs(ray.z))))*last;
     uint lo=start+2+3*min((uint)t,last-1);
     float w=t-min((uint)t,last-1);

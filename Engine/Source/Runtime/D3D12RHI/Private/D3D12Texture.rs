@@ -8,6 +8,90 @@ pub struct FD3D12Texture {
     pub(super) copy_format: DXGI_FORMAT,
 }
 
+pub(super) struct FAtmosphereLut {
+    pub image: FD3D12Texture,
+    pub ready: bool,
+    pub name: &'static str,
+    source: std::sync::Arc<Vec<[f32; 3]>>,
+}
+
+impl FAtmosphereLut {
+    pub const NAMES: [&'static str; 2] = [
+        "SkyAtmosphere.TransmittanceLut",
+        "SkyAtmosphere.MultiScatteredLuminanceLut",
+    ];
+    const EXTENTS: [[u32; 2]; 2] = [[256, 64], [32, 32]];
+
+    /// Execute one optical table producer and expose it for filtered sampling.
+    pub(super) fn integrate(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &ID3D12PipelineState,
+    ) {
+        let [width, height] = self.image.desc.extent;
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.image.resource,
+            D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The matching typed UAV and dimensions are bound for this retained texture.
+        unsafe {
+            list.SetPipelineState(pipeline);
+            list.Dispatch(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.image.resource,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+        );
+    }
+
+    /// Record extinction before multiple scattering and capture the actual GPU texture contents.
+    pub(super) fn record(
+        list: &ID3D12GraphicsCommandList,
+        tables: &[Option<Self>; 2],
+        pipelines: &[ID3D12PipelineState; 2],
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let [Some(transmission), Some(multiple)] = tables else {
+            return Err("Missing atmosphere lookup pair".into());
+        };
+        let rebuild = !transmission.ready || !multiple.ready;
+        for (i, table) in [transmission, multiple].into_iter().enumerate() {
+            if rebuild {
+                let inputs = ["Scene", Self::NAMES[0]];
+                let event = if i == 0 {
+                    "Scene/SkyAtmosphere/RenderTransmittanceLut"
+                } else {
+                    "Scene/SkyAtmosphere/RenderMultiScatteredLuminanceLut"
+                };
+                dump.begin(event, &inputs[..=i]);
+                table.integrate(list, &pipelines[i]);
+                dump.end();
+            } else if dump.active() {
+                dump.begin(&format!("Scene/SkyAtmosphere/Reuse/{}", table.name), &[]);
+                dump.end();
+            }
+            dump.texture(
+                table.name,
+                &table.image.resource,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+            )
+            .map_err(|e| format!("Read back {}: {e}", table.name))?;
+        }
+        Ok(())
+    }
+
+    /// Identify immutable scattering tables shared across frames and cube faces.
+    fn matches(&self, input: &rhi::FRHIExternalImage) -> bool {
+        self.image.desc.extent == input.extent
+            && std::sync::Arc::ptr_eq(&self.source, &input.texels)
+    }
+}
+
 impl FD3D12Texture {
     /// Return the immutable storage descriptor.
     pub fn desc(&self) -> FRHITextureDesc {
@@ -35,6 +119,72 @@ impl FD3D12Texture {
 }
 
 impl FD3D12DynamicRHI {
+    /// Retain immutable optical textures until the scene changes atmosphere.
+    pub(super) fn prepare_atmosphere_luts(
+        &mut self,
+        images: &[rhi::FRHIExternalImage],
+    ) -> Result<(), String> {
+        let inputs =
+            FAtmosphereLut::NAMES.map(|name| images.iter().find(|image| image.name == name));
+        match inputs {
+            [None, None] => {
+                self.atmosphere_luts = [None, None];
+                return Ok(());
+            }
+            [Some(_), Some(_)] => {}
+            _ => return Err("Incomplete optical lookup pair".into()),
+        }
+        for (index, source) in inputs.into_iter().flatten().enumerate() {
+            if source.extent != FAtmosphereLut::EXTENTS[index] {
+                return Err(format!(
+                    "Unexpected {} extent {:?}",
+                    source.name, source.extent
+                ));
+            }
+            if self.atmosphere_luts[index]
+                .as_ref()
+                .is_some_and(|cached| cached.matches(source))
+            {
+                continue;
+            }
+            let image = self
+                .allocate_atmosphere_lut(source)
+                .map_err(|e| format!("Create {}: {e}", source.name))?;
+            self.atmosphere_luts[index] = Some(FAtmosphereLut {
+                image,
+                ready: false,
+                name: source.name,
+                source: source.texels.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Reserve a packed optical target for the native shader producer.
+    fn allocate_atmosphere_lut(
+        &self,
+        source: &rhi::FRHIExternalImage,
+    ) -> Result<FD3D12Texture, String> {
+        let extent = source.extent;
+        let [w, h] = extent;
+        let count = u64::from(w) * u64::from(h);
+        if count == 0 || count != source.texels.len() as u64 {
+            return Err(format!(
+                "Expected {w}x{h} optical texels, got {}",
+                source.texels.len()
+            ));
+        }
+        self.allocate_texture_2d(
+            FRHITextureDesc {
+                extent,
+                num_mips: 1,
+            },
+            DXGI_FORMAT_R11G11B10_FLOAT,
+            1,
+        )
+        .map_err(|e| format!("Allocate optical texture: {e}"))
+    }
+
     /// Reserve typeless storage for color views and typed storage for UAV operations.
     fn allocate_texture_2d(
         &self,
@@ -61,7 +211,10 @@ impl FD3D12DynamicRHI {
                 Count: 1,
                 Quality: 0,
             },
-            Flags: if format != DXGI_FORMAT_R8G8B8A8_UNORM {
+            Flags: if !matches!(
+                format,
+                DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R11G11B10_FLOAT
+            ) {
                 D3D12_RESOURCE_FLAG_NONE
             } else {
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS

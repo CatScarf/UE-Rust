@@ -1,10 +1,85 @@
-use core_uobject::property::FPropertyTag;
+use core_uobject::{package::FPackage, property::FPropertyTag};
+use ue_core::archive::FArchive;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ESkyAtmosphereTransformMode {
+    #[default]
+    PlanetTopAtAbsoluteWorldOrigin,
+    PlanetTopAtComponentTransform,
+    PlanetCenterAtComponentTransform,
+}
+
+impl ESkyAtmosphereTransformMode {
+    /// Read the reflected enum from an uncooked component export.
+    fn read(package: &FPackage, field: &FPropertyTag<'_>) -> Result<Self, String> {
+        if field.data.len() != 8
+            || !matches!(
+                field.types.first().map(String::as_str),
+                Some("EnumProperty" | "ByteProperty")
+            )
+        {
+            return Err("Expected an atmosphere transform mode name".into());
+        }
+        let name = package
+            .names
+            .resolve(&mut FArchive::new(field.data))
+            .map_err(|e| format!("Resolve atmosphere transform mode: {e}"))?;
+        match name.rsplit("::").next() {
+            Some("PlanetTopAtAbsoluteWorldOrigin") => Ok(Self::PlanetTopAtAbsoluteWorldOrigin),
+            Some("PlanetTopAtComponentTransform") => Ok(Self::PlanetTopAtComponentTransform),
+            Some("PlanetCenterAtComponentTransform") => Ok(Self::PlanetCenterAtComponentTransform),
+            _ => Err(format!("Unknown atmosphere transform mode {name}")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FTentDistribution {
+    pub tip_altitude: f32,
+    pub tip_value: f32,
+    pub width: f32,
+}
+
+impl FTentDistribution {
+    /// Apply tagged overrides without losing default values omitted by delta serialization.
+    fn apply(&mut self, package: &FPackage, field: &FPropertyTag<'_>) -> Result<(), String> {
+        if field.types.first().map(String::as_str) != Some("StructProperty")
+            || field.types.get(1).map(String::as_str) != Some("TentDistribution")
+        {
+            return Err("Expected FTentDistribution".into());
+        }
+        let mut data = FArchive::new(field.data);
+        let fields = FPropertyTag::fields(&mut data, &package.names, package.summary.ue5)
+            .map_err(|e| format!("Read absorption tent fields: {e}"))?;
+        if data.position != field.data.len() {
+            return Err("Trailing absorption tent data".into());
+        }
+        for f in fields {
+            let dest = match f.name.as_str() {
+                "TipAltitude" => &mut self.tip_altitude,
+                "TipValue" => &mut self.tip_value,
+                "Width" => &mut self.width,
+                _ => continue,
+            };
+            if f.types.first().map(String::as_str) != Some("FloatProperty") {
+                return Err(format!("Expected absorption tent float {}", f.name));
+            }
+            *dest = USkyAtmosphereComponent::coefficient(&f.name, f.data)
+                .map_err(|e| format!("Decode absorption distribution: {e}"))?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, core_uobject_macros::UClass)]
 pub struct USkyAtmosphereComponent {
     pub owner: usize,
     pub visible: bool,
     pub main_pass: bool,
+    pub other_tent_distribution: FTentDistribution,
+    pub transform_mode: ESkyAtmosphereTransformMode,
+    pub trace_sample_count_scale: f32,
+    pub sky_and_aerial_perspective_luminance_factor: [f32; 3],
     pub bottom_radius: f32,
     pub atmosphere_height: f32,
     pub rayleigh_height: f32,
@@ -22,10 +97,32 @@ pub struct USkyAtmosphereComponent {
 impl USkyAtmosphereComponent {
     /// Load the root component from a native external actor.
     pub fn read(bytes: &[u8], guid: [u32; 4], owner: usize) -> Result<Self, String> {
-        let fields =
-            crate::AActor::root_fields(bytes, guid, "SkyAtmosphere", "SkyAtmosphereComponent")
-                .map_err(|e| format!("Sky atmosphere root failed: {e}"))?;
-        Self::from_fields(&fields, owner).map_err(|e| format!("Atmosphere settings failed: {e}"))
+        let package =
+            FPackage::read(bytes).map_err(|e| format!("Read sky atmosphere package: {e}"))?;
+        let fields = crate::AActor::root_fields_in(
+            &package,
+            bytes,
+            guid,
+            "SkyAtmosphere",
+            "SkyAtmosphereComponent",
+        )
+        .map_err(|e| format!("Sky atmosphere root failed: {e}"))?;
+        let mut sky = Self::from_fields(&fields, owner)
+            .map_err(|e| format!("Atmosphere settings failed: {e}"))?;
+        for f in &fields {
+            match f.name.as_str() {
+                "TransformMode" => {
+                    sky.transform_mode = ESkyAtmosphereTransformMode::read(&package, f)
+                        .map_err(|e| format!("Read atmosphere placement: {e}"))?
+                }
+                "OtherTentDistribution" => sky
+                    .other_tent_distribution
+                    .apply(&package, f)
+                    .map_err(|e| format!("Apply atmosphere absorption: {e}"))?,
+                _ => {}
+            }
+        }
+        Ok(sky)
     }
 
     /// Resolve optical coefficients in inverse kilometres after reading all color and scale overrides.
@@ -34,6 +131,14 @@ impl USkyAtmosphereComponent {
             owner,
             visible: true,
             main_pass: true,
+            other_tent_distribution: FTentDistribution {
+                tip_altitude: 25.,
+                tip_value: 1.,
+                width: 15.,
+            },
+            transform_mode: ESkyAtmosphereTransformMode::default(),
+            trace_sample_count_scale: 1.,
+            sky_and_aerial_perspective_luminance_factor: [1.; 3],
             bottom_radius: 6360.,
             atmosphere_height: 60.,
             rayleigh_height: 8.,
@@ -64,8 +169,12 @@ impl USkyAtmosphereComponent {
                     }
                     continue;
                 }
-                "RayleighScattering" | "MieScattering" | "MieAbsorption" | "OtherAbsorption"
-                | "SkyLuminanceFactor" => {
+                "RayleighScattering"
+                | "MieScattering"
+                | "MieAbsorption"
+                | "OtherAbsorption"
+                | "SkyLuminanceFactor"
+                | "SkyAndAerialPerspectiveLuminanceFactor" => {
                     if kind != Some("StructProperty")
                         || f.types.get(1).map(String::as_str) != Some("LinearColor")
                         || f.data.len() != 16
@@ -77,6 +186,9 @@ impl USkyAtmosphereComponent {
                         "MieScattering" => &mut sky.mie,
                         "MieAbsorption" => &mut sky.absorption,
                         "OtherAbsorption" => &mut sky.ozone,
+                        "SkyAndAerialPerspectiveLuminanceFactor" => {
+                            &mut sky.sky_and_aerial_perspective_luminance_factor
+                        }
                         _ => &mut sky.luminance,
                     };
                     for (channel, bytes) in color.iter_mut().zip(f.data.as_chunks::<4>().0) {
@@ -98,6 +210,7 @@ impl USkyAtmosphereComponent {
                     sky.ground_albedo = Self::ground_color(bgra);
                     continue;
                 }
+                "TraceSampleCountScale" => &mut sky.trace_sample_count_scale,
                 "MultiScatteringFactor" => &mut sky.multi_scattering_factor,
                 "BottomRadius" => &mut sky.bottom_radius,
                 "AtmosphereHeight" => &mut sky.atmosphere_height,

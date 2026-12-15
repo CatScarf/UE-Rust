@@ -24,6 +24,8 @@ mod int_point;
 pub mod internationalization;
 #[path = "../../Private/Misc/Paths.rs"]
 pub mod paths;
+#[path = "RandomStream.rs"]
+pub mod random_stream;
 #[path = "SHMath.rs"]
 pub mod sh_math;
 #[path = "../../Private/Misc/ObjectThumbnail.rs"]

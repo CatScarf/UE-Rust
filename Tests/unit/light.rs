@@ -2,6 +2,45 @@ use core_uobject::property::FPropertyTag;
 use ue_core::{color::FLinearColor, transform::FQuat};
 use ue_engine::directional_light::UDirectionalLightComponent;
 
+/// Exercise the planet transforms, minimum observer radius and absorption profile.
+fn check_atmosphere_setup(sky: &ue_engine::sky_atmosphere::USkyAtmosphereComponent) {
+    use ue_engine::sky_atmosphere::ESkyAtmosphereTransformMode;
+    use ue_engine::sky_atmosphere_common_data::FAtmosphereSetup;
+    let mut stream = ue_core::random_stream::FRandomStream::new(0xde4d_c0de_u32 as i32);
+    let first = stream.get_unsigned_int();
+    stream.reset();
+    assert_eq!(stream.get_current_seed(), stream.get_initial_seed());
+    assert_eq!(
+        stream.get_fraction().to_bits(),
+        (f32::from_bits(0x3f80_0000 | (first >> 9)) - 1.).to_bits()
+    );
+    let mut setup = FAtmosphereSetup::new(sky, [0.; 3]);
+    assert_eq!(
+        setup.planet_center_km,
+        [0., 0., -f64::from(sky.bottom_radius)]
+    );
+    let observer = setup.sky_camera_position([0., 0., -1500.]);
+    assert!((observer[2] - sky.bottom_radius - 0.005).abs() < 0.001);
+    let frame = FAtmosphereSetup::sky_view_lut_referential(observer, [0., 0., 1.]);
+    assert_eq!(frame, [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+    for (height, expected) in [(10., 0.), (17.5, 0.5), (25., 1.), (32.5, 0.5), (40., 0.)] {
+        assert!((setup.absorption_density(height) - expected).abs() < 1e-6);
+    }
+    let location = [100_000., -100_000., 200_000.];
+    setup.update_transform(
+        location,
+        ESkyAtmosphereTransformMode::PlanetTopAtComponentTransform,
+    );
+    assert!((setup.planet_center_km[2] + f64::from(sky.bottom_radius) - 2.).abs() < 1e-6);
+    setup.update_transform(
+        location,
+        ESkyAtmosphereTransformMode::PlanetCenterAtComponentTransform,
+    );
+    assert!((setup.planet_center_km[2] - 2.).abs() < 1e-6);
+    let horizon = FAtmosphereSetup::sky_view_lut_referential([0., 1., 0.], [1., 0., 0.]);
+    assert_eq!(horizon, [[1., 0., 0.], [0., 0., 1.], [0., 1., 0.]]);
+}
+
 /// Apply a saved quality level and override the group budget before applying volume speed.
 pub fn scalability() {
     let mut settings = ue_engine::scalability::FQualityLevels::default();
@@ -174,6 +213,7 @@ pub fn component() {
         panic!("Valid sky rejected")
     };
     assert!(!sky.visible);
+    check_atmosphere_setup(&sky);
     let Ok(mut light) = ue_engine::sky_light::USkyLightComponent::from_fields(&[], 0) else {
         panic!("Sky light unavailable");
     };

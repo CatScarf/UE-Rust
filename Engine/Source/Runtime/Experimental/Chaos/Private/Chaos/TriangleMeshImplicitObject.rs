@@ -39,10 +39,22 @@ pub use box3::FImplicitBox3;
 pub use bvh_particles::FBVHParticles;
 pub use collision_one_shot_manifolds::{FCollisionShape, FContactPoint, FContactPointManifold};
 pub use convex::FConvex;
-use geometry_core::TMeshAABBTree3;
 pub use island_manager::{FPBDIsland, FPBDIslandManager};
 pub use particle_handle::{FPBDRigidParticle, FPBDRigidParticles};
 pub use pbd_rigids_evolution::FPBDRigidsEvolution;
+#[path = "PBDJointConstraintUtilities.rs"]
+mod pbd_joint_constraint_utilities;
+#[path = "../../Public/Chaos/PBDJointConstraints.rs"]
+pub mod pbd_joint_constraints;
+#[path = "Joint/PBDJointSolverGaussSeidel.rs"]
+pub mod pbd_joint_solver_gauss_seidel;
+pub use pbd_joint_constraints::{
+    EJointMotionType, FPBDJointConstraint, FPBDJointConstraints, FPBDJointSettings,
+};
+pub use pbd_joint_constraints::{FPBDJointSolverSettings, FPBDJointState};
+pub use pbd_joint_solver_gauss_seidel::{FPBDJointSolver, solve_joint_constraints};
+
+use geometry_core::TMeshAABBTree3;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FCapsule {

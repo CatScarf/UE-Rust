@@ -24,75 +24,152 @@ pub(crate) struct FAsyncCardRepresentationTask {
 
 pub(crate) struct FMeshCardBuild {
     task: Arc<FAsyncCardRepresentationTask>,
+    pub range: std::ops::Range<usize>,
+    pub local: FTransform,
     pub transform: FTransform,
 }
 
-impl FCardRepresentationAsyncQueue {
-    /// Share derived data only when both local triangles and section sidedness match.
-    pub fn enqueue(
-        &mut self,
-        mesh: &FMeshDescription,
-        instance: &FStaticMeshInstance,
-        transform: FTransform,
-        settings: &crate::engine_types::FMeshBuildSettings,
-    ) -> Option<FMeshCardBuild> {
-        let budget = settings.max_lumen_mesh_cards;
-        if mesh.triangles.is_empty() || budget == 0 {
-            return None;
+/// Preserve asset coordinates and instance ordering across merged draw sections.
+pub(crate) struct FCardSource {
+    pub path: String,
+    pub range: std::ops::Range<usize>,
+    pub poses: Vec<FTransform>,
+}
+
+impl FCardSource {
+    /// Collect the nondegenerate transforms actually submitted by the component.
+    pub fn new(path: &str, range: std::ops::Range<usize>, poses: &[FTransform]) -> Self {
+        Self {
+            path: path.to_owned(),
+            range,
+            poses: poses
+                .iter()
+                .copied()
+                .filter(|pose| !pose.scale.iter().any(|v| v.abs() < 1e-8))
+                .collect(),
         }
-        let mut two_sided =
-            vec![settings.generate_distance_field_as_if_two_sided; mesh.triangles.len()];
-        for section in instance.sections() {
-            if section
-                .surface
-                .as_ref()
-                .and_then(|value| value.as_ref().ok())
-                .is_some_and(|m| m.two_sided)
-            {
-                for &index in section.triangles() {
-                    two_sided[index] = true;
+    }
+}
+
+impl FCardRepresentationAsyncQueue {
+    /// Preserve per-material two-sidedness without merging unrelated child assets into a single budget.
+    fn material_flags(
+        instance: &FStaticMeshInstance,
+        range: &std::ops::Range<usize>,
+        force: bool,
+    ) -> Vec<bool> {
+        let mut flags = vec![force; range.len()];
+        if !force {
+            for section in instance.sections() {
+                if !section
+                    .surface
+                    .as_ref()
+                    .and_then(|v| v.as_ref().ok())
+                    .is_some_and(|m| m.two_sided)
+                {
+                    continue;
+                }
+                let indices = section.triangles();
+                let begin = indices.partition_point(|i| *i < range.start);
+                for &i in indices[begin..].iter().take_while(|i| **i < range.end) {
+                    flags[i - range.start] = true;
                 }
             }
         }
+        flags
+    }
+
+    /// Share the immutable source by path, build settings and effective material sidedness.
+    fn task(
+        &mut self,
+        path: &str,
+        mesh: &FMeshDescription,
+        budget: usize,
+        flags: Vec<bool>,
+    ) -> Arc<FAsyncCardRepresentationTask> {
         let mut key = blake3::Hasher::new();
         key.update(&budget.to_le_bytes());
-        key.update(&(mesh.positions.len() as u64).to_le_bytes());
-        for point in &mesh.positions {
-            for value in point {
-                key.update(&value.to_bits().to_le_bytes());
-            }
-        }
-        for (face, flag) in mesh.triangles.iter().zip(&two_sided) {
-            for index in face {
-                key.update(&index.to_le_bytes());
-            }
-            key.update(&[u8::from(*flag)]);
+        key.update(&flags.len().to_le_bytes());
+        key.update(&(path.len() as u64).to_le_bytes());
+        key.update(path.as_bytes());
+        for word in flags.chunks(64) {
+            let bits = word
+                .iter()
+                .enumerate()
+                .fold(0u64, |bits, (i, &flag)| bits | (u64::from(flag) << i));
+            key.update(&bits.to_le_bytes());
         }
         let task = self
             .pending
             .entry(key.finalize().into())
             .or_insert_with(|| {
-                let source = mesh
+                let faces = mesh
                     .triangles
                     .iter()
                     .map(|face| face.map(|i| mesh.positions[i]))
                     .collect();
                 Arc::new(FAsyncCardRepresentationTask {
                     source: Mutex::new(Some(FGenerateCardMeshContext {
-                        faces: source,
-                        flags: two_sided,
+                        faces,
+                        flags,
                         budget,
                     })),
                     data: OnceLock::new(),
                 })
             });
-        Some(FMeshCardBuild {
-            task: Arc::clone(task),
-            transform,
-        })
+        Arc::clone(task)
+    }
+
+    /// Resolve each source instance against its original triangle interval after material assignment.
+    pub fn enqueue(
+        &mut self,
+        source: FCardSource,
+        mesh: &FMeshDescription,
+        instance: &mut FStaticMeshInstance,
+        parent: FTransform,
+        settings: &crate::engine_types::FMeshBuildSettings,
+    ) -> Result<(), String> {
+        let budget = settings.max_lumen_mesh_cards;
+        let count = mesh.triangles.len();
+        if count == 0 || budget == 0 {
+            return Ok(());
+        }
+        if count.checked_mul(source.poses.len()) != Some(source.range.len())
+            || source.range.end > instance.faces.len()
+        {
+            return Err(format!(
+                "Invalid card ranges for {} with {} poses and {count} faces",
+                source.path,
+                source.poses.len()
+            ));
+        }
+        if instance
+            .card_build
+            .last()
+            .is_some_and(|prior| prior.range.end > source.range.start)
+        {
+            return Err(format!("Overlapping component ranges for {}", source.path));
+        }
+        let mut first = source.range.start;
+        for pose in source.poses {
+            let range = first..first + count;
+            let flags = Self::material_flags(
+                instance,
+                &range,
+                settings.generate_distance_field_as_if_two_sided,
+            );
+            let task = self.task(&source.path, mesh, budget, flags);
+            instance.card_build.push(FMeshCardBuild {
+                task,
+                range,
+                local: pose,
+                transform: parent.child(pose, [false; 3]),
+            });
+            first += count;
+        }
+        Ok(())
     }
 }
-
 impl FAsyncCardRepresentationTask {
     /// Resolve a source once even when multiple material sections request it concurrently.
     fn resolve(&self) -> Result<&FCardRepresentationData, String> {
@@ -128,11 +205,10 @@ impl FStaticMeshInstance {
         let mut seen = std::collections::BTreeSet::new();
         let mut pending = Vec::new();
         for mesh in meshes {
-            if let Some(build) = &mesh.card_build
-                && build.task.data.get().is_none()
-                && seen.insert(Arc::as_ptr(&build.task))
-            {
-                pending.push((build.task.as_ref(), mesh.package.as_str()));
+            for build in &mesh.card_build {
+                if build.task.data.get().is_none() && seen.insert(Arc::as_ptr(&build.task)) {
+                    pending.push((build.task.as_ref(), mesh.package.as_str()));
+                }
             }
         }
         if pending.len() < 2 {
@@ -169,15 +245,32 @@ impl FStaticMeshInstance {
         })
     }
 
-    /// Expose local-space derived data separately from the current instance transform.
-    pub fn mesh_cards(&self) -> Result<Option<(&FCardRepresentationData, FTransform)>, String> {
-        let Some(build) = &self.card_build else {
-            return Ok(None);
-        };
-        let asset = build
-            .task
-            .resolve()
-            .map_err(|e| format!("Resolve cards for {}: {e}", self.package))?;
-        Ok(Some((asset, build.transform)))
+    /// Find the component-local instance before ray geometry is reordered by the BVH.
+    pub fn card_instance(&self, triangle: usize) -> Option<usize> {
+        let index = self
+            .card_build
+            .partition_point(|build| build.range.end <= triangle);
+        self.card_build
+            .get(index)
+            .filter(|build| build.range.contains(&triangle))
+            .map(|_| index)
+    }
+
+    /// Enumerate local derived records in the same order used by raster draws and ray hits.
+    pub fn mesh_cards(
+        &self,
+    ) -> impl ExactSizeIterator<Item = Result<(&FCardRepresentationData, FTransform), String>> {
+        self.card_build.iter().map(|build| {
+            build
+                .task
+                .resolve()
+                .map(|asset| (asset, build.transform))
+                .map_err(|e| {
+                    format!(
+                        "Resolve cards for {} at {:?}: {e}",
+                        self.package, build.range
+                    )
+                })
+        })
     }
 }

@@ -18,6 +18,7 @@ struct FMaterialPipeline {
 }
 
 pub(super) struct FBasePass {
+    card_copy: Option<render_target::FCardCopyPipeline>,
     pub(super) editor: editor_primitives::FEditorPrimitives,
     root: ID3D12RootSignature,
     geometry: [ID3D12PipelineState; 3],
@@ -65,6 +66,7 @@ struct FSharedResources {
 }
 
 struct FSection {
+    card: Option<FMaterialPipeline>,
     nanite: bool,
     opaque: bool,
     spans: Vec<std::ops::Range<u32>>,
@@ -94,7 +96,207 @@ impl FSection {
     }
 }
 
+struct FCardPass {
+    clear: bool,
+    tables: [[usize; 2]; 5],
+    lighting: [[usize; 2]; 9],
+    diffuse_color_boost: f32,
+    physical: render_target::FSurfaceCacheAtlas,
+    copy: render_target::FCardCopyBindings,
+    atlas: render_target::FCardCaptureAtlas,
+    cameras: FD3D12UniformBuffer,
+    pages: Vec<rhi::FRHICardPage>,
+}
+
+impl FCardPass {
+    /// Retain capture targets across frames while refreshing camera constants as needed.
+    fn prepare(
+        rhi: &FD3D12DynamicRHI,
+        source: &rhi::FRHICardCapture,
+        previous: Option<Self>,
+    ) -> Result<Option<Self>, String> {
+        let tables = [
+            source.card_data,
+            source.mesh_data,
+            source.page_table,
+            source.instance_map,
+            source.primitive_map,
+        ];
+        if source.pages.is_empty() {
+            if source.reset || source.page_table[1] == 0 {
+                return Ok(None);
+            }
+            return Ok(previous.map(|mut cache| {
+                cache.pages.clear();
+                cache.clear = false;
+                cache.tables = tables;
+                cache.lighting = source.lighting;
+                cache.diffuse_color_boost = source.diffuse_color_boost;
+                cache
+            }));
+        }
+        let (atlas, retained) = match previous {
+            Some(old) if old.atlas.size == source.size => (old.atlas, Some(old.physical)),
+            _ => (
+                render_target::FCardCaptureAtlas::new(&rhi.device, source.size)
+                    .map_err(|e| format!("Prepare capture atlas: {e}"))?,
+                None,
+            ),
+        };
+        for page in &source.pages {
+            if page.transform.as_flattened().iter().any(|v| !v.is_finite()) {
+                return Err(format!("Non-finite transform for card {}", page.card_index));
+            }
+        }
+        let cameras = FD3D12UniformBuffer::card_views(rhi, &source.pages)
+            .map_err(|e| format!("Bind capture views: {e}"))?;
+        let (physical, clear) = match retained {
+            Some(atlas) if atlas.size == source.atlas_size => (atlas, source.reset),
+            _ => (
+                render_target::FSurfaceCacheAtlas::new(&rhi.device, source.atlas_size)
+                    .map_err(|e| format!("Prepare physical card atlas: {e}"))?,
+                true,
+            ),
+        };
+        let copy = render_target::FCardCopyBindings::new(rhi, source, &atlas)
+            .map_err(|e| format!("Prepare card copies: {e}"))?;
+        Ok(Some(Self {
+            tables,
+            lighting: source.lighting,
+            diffuse_color_boost: source.diffuse_color_boost,
+            clear,
+            atlas,
+            cameras,
+            pages: source.pages.clone(),
+            physical,
+            copy,
+        }))
+    }
+
+    /// Submit the full mesh section under the page's material and reverse-Z projection.
+    fn draw(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        view: &FPassView,
+        white: &ID3D12DescriptorHeap,
+        index: usize,
+    ) -> Result<(), String> {
+        let page = &self.pages[index];
+        self.atlas
+            .viewport(list, page.rect)
+            .map_err(|e| format!("Set card page {} bounds: {e}", page.page_index))?;
+        for draw in &page.sections {
+            let section_index = draw.section;
+            let section = view
+                .sections
+                .get(section_index)
+                .ok_or_else(|| format!("Invalid card section {section_index}"))?;
+            if draw.first < section.first
+                || draw.count == 0
+                || !draw.count.is_multiple_of(3)
+                || !draw.first.is_multiple_of(3)
+                || draw
+                    .first
+                    .checked_add(draw.count)
+                    .is_none_or(|v| v > section.first + section.count)
+            {
+                return Err(format!(
+                    "Card draw {draw:?} exceeds section {section_index}"
+                ));
+            }
+            let pso = section
+                .card
+                .as_ref()
+                .ok_or_else(|| format!("No card PSO for {section_index}"))?;
+            view.bind_section(list, section_index);
+            let heap = pso.heap.as_ref().unwrap_or(white);
+            #[allow(unsafe_code)]
+            // SAFETY: The signature belongs to the card PSO and the page retains both matrix payloads.
+            unsafe {
+                list.SetGraphicsRootSignature(&pso.root);
+                list.SetPipelineState(&pso.state);
+                for offset in [0, 16] {
+                    list.SetGraphicsRoot32BitConstants(
+                        0,
+                        16,
+                        page.transform.as_ptr().cast(),
+                        offset,
+                    );
+                }
+            }
+            self.cameras
+                .bind_card(list, index)
+                .map_err(|e| format!("Bind page camera {index}: {e}"))?;
+            if let Some(constants) = &pso.uniforms {
+                constants.bind(list);
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: The section range was checked against the full stream during pass preparation.
+            unsafe {
+                list.SetDescriptorHeaps(&[Some(heap.clone())]);
+                list.SetGraphicsRootDescriptorTable(1, heap.GetGPUDescriptorHandleForHeapStart());
+                list.DrawIndexedInstanced(draw.count, 1, draw.first, 0, 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Rasterize the capture pages before the main view restores its own targets.
+    fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        view: &FPassView,
+        white: &ID3D12DescriptorHeap,
+        dump: &mut dump_gpu::FDump,
+        pipeline: &render_target::FCardCopyPipeline,
+    ) -> Result<(), String> {
+        dump.card_tables(self.tables, self.lighting, &self.pages);
+        if self.pages.is_empty() {
+            dump.begin("LumenScene/RetainSurfaceCache", &["Lumen.PageTable"]);
+            dump.end();
+            return self
+                .physical
+                .dump(dump)
+                .map_err(|e| format!("Dump retained Lumen surface: {e}"));
+        }
+        dump.begin(
+            "LumenScene/RenderCardCapture",
+            &[
+                "Scene",
+                "Lumen.Cards",
+                "Lumen.MeshCards",
+                "Lumen.PageBuffer",
+            ],
+        );
+        self.atlas.begin(list);
+        for index in 0..self.pages.len() {
+            self.draw(list, view, white, index)
+                .map_err(|e| format!("Draw surface cache page {index}: {e}"))?;
+        }
+        dump.end();
+        self.atlas
+            .dump(dump)
+            .map_err(|e| format!("Capture surface atlas outputs: {e}"))?;
+        dump.begin(
+            "LumenScene/CopyCapturedCardPages",
+            &[
+                "Lumen.CardCaptureAlbedoAtlas",
+                "Lumen.CardCaptureNormalAtlas",
+                "Lumen.CardCaptureEmissiveAtlas",
+                "Lumen.CardCaptureDepthStencilAtlas",
+            ],
+        );
+        self.physical
+            .copy(list, pipeline, &self.atlas, &self.copy, self.clear);
+        dump.end();
+        self.physical
+            .dump(dump)
+            .map_err(|e| format!("Capture physical surface layers: {e}"))
+    }
+}
+
 struct FPassView {
+    card_capture: Option<FCardPass>,
     shadows: rhi::FRHIShadowAtlas,
     cached_shadows: Vec<bool>,
     shadow_valid: bool,
@@ -176,6 +378,7 @@ impl FBasePass {
         vs: &[u8],
         ps: &[u8],
         hit: &[u8],
+        copies: Option<&[Vec<u8>; 5]>,
     ) -> Result<Self, String> {
         let root = FSimpleElementBuffers::signature(device, true)
             .map_err(|e| format!("GBuffer signature: {e}"))?;
@@ -223,6 +426,10 @@ impl FBasePass {
             root,
             geometry,
             geometry_root,
+            card_copy: copies
+                .map(|code| render_target::FCardCopyPipeline::new(device, code))
+                .transpose()
+                .map_err(|e| format!("Create card copy passes: {e}"))?,
             editor: editor_primitives::FEditorPrimitives::new(device, vs, hit)
                 .map_err(|e| format!("Editor overlay: {e}"))?,
             vertex_code: vs.to_vec(),
@@ -284,7 +491,7 @@ impl FBasePass {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         index: usize,
-        previous: Option<FPassView>,
+        mut previous: Option<FPassView>,
         pass: &FRHIBasePass,
     ) -> Result<FPassView, String> {
         let [l, t, w, h] = pass.rect;
@@ -381,6 +588,12 @@ impl FBasePass {
                 reusable.is_some_and(|old| old.matches_shadow(index, face, &shadow_materials))
             })
             .collect();
+        let card_capture = FCardPass::prepare(
+            rhi,
+            &pass.card_capture,
+            previous.as_mut().and_then(|v| v.card_capture.take()),
+        )
+        .map_err(|e| format!("Prepare card capture for view {index}: {e}"))?;
         let mut textures = match previous {
             Some(old) if old.textures.color.sizes == [w, h] => old.textures,
             _ => {
@@ -388,6 +601,10 @@ impl FBasePass {
             }
         };
         textures.near_clip = pass.transform[3][2];
+        textures.set_surface_cache(
+            &rhi.device,
+            card_capture.as_ref().map(|cards| &cards.physical),
+        );
         textures
             .prepare_shadow(&rhi.device, pass.shadows.extent)
             .map_err(|e| format!("Prepare hardware shadows: {e}"))?;
@@ -413,6 +630,7 @@ impl FBasePass {
             .collect();
         translucent.sort_by(|a, b| b.1.total_cmp(&a.1));
         Ok(FPassView {
+            card_capture,
             dynamic,
             shadows: pass.shadows.clone(),
             cached_shadows,
@@ -495,7 +713,10 @@ impl FBasePass {
         }
         let count = u32::try_from(code.resources.len() + usize::from(scene_depth.is_some()))
             .map_err(|e| format!("Texture count: {e}"))?;
-        let root = if count <= 1 {
+        let root = if code.attachment == 6 {
+            FSimpleElementBuffers::material_signature(&rhi.device, true, true, count.max(1), true)
+                .map_err(|e| format!("Card root signature: {e}"))?
+        } else if count <= 1 {
             self.geometry_root.clone()
         } else {
             FSimpleElementBuffers::texture_signature(&rhi.device, true, true, count)
@@ -514,6 +735,10 @@ impl FBasePass {
                 if depth_only {
                     desc.NumRenderTargets = 0;
                     desc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+                } else if code.attachment == 6 {
+                    let formats = render_target::FCardCaptureAtlas::FORMATS;
+                    desc.NumRenderTargets = formats.len() as u32;
+                    desc.RTVFormats[..formats.len()].copy_from_slice(&formats);
                 } else if code.attachment == 5 {
                     desc.RTVFormats[0] = FSceneTextures::FORMATS[FSceneTextures::SELECTION];
                 } else if code.attachment == 4 {
@@ -539,7 +764,11 @@ impl FBasePass {
                 } else {
                     D3D12_DEPTH_WRITE_MASK_ALL
                 };
-                desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+                desc.DepthStencilState.DepthFunc = if code.attachment == 6 {
+                    D3D12_COMPARISON_FUNC_GREATER
+                } else {
+                    D3D12_COMPARISON_FUNC_GREATER_EQUAL
+                };
             },
         )
         .map_err(|e| format!("Create material PSO: {e}"))?;
@@ -684,7 +913,19 @@ impl FBasePass {
             } else {
                 None
             };
+            let card = if let Some(code) = &section.card_shader {
+                if code.attachment != 6 || section.translucent_distance.is_some() {
+                    return Err(format!("Invalid card shader at {}", section.first));
+                }
+                Some(
+                    self.material_pipeline(rhi, code, None, false)
+                        .map_err(|e| format!("Card material {}: {e}", section.first))?,
+                )
+            } else {
+                None
+            };
             sections.push(FSection {
+                card,
                 nanite: section.nanite,
                 shadow,
                 selection,
@@ -871,6 +1112,63 @@ impl FBasePass {
             .map(|v| &v.textures)
     }
 
+    /// Use row addresses from the same immutable scene upload as the tracing descriptors.
+    pub(super) fn light_cards(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &ID3D12PipelineState,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let Some(cards) = self
+            .views
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|v| v.card_capture.as_ref())
+        else {
+            return Ok(());
+        };
+        let [first, rows] = cards.tables[0];
+        let [updates, words] = cards.lighting[0];
+        let [tiles, count] = cards.lighting[8];
+        if !rows.is_multiple_of(7) || !words.is_multiple_of(4) || count > words / 4 * 256 {
+            return Err(format!(
+                "Invalid lighting tables: {rows} card rows, {words} update words, {count} tiles"
+            ));
+        }
+        let address =
+            |n: usize| u32::try_from(n).map_err(|e| format!("Card lighting address {n}: {e}"));
+        let [width, height] = cards.physical.size;
+        let constants = [
+            address(first + rows)?,
+            address(updates)?,
+            address(tiles)?,
+            0,
+            width,
+            height,
+            address(rows / 7)?,
+            cards.diffuse_color_boost.to_bits(),
+        ];
+        cards
+            .physical
+            .shade_tiles(list, pipeline, constants, address(count)?, dump)
+            .map_err(|e| format!("Shade {count} surface tiles: {e}"))
+    }
+
+    /// Bind the card tables to the scene allocation selected for this submission.
+    pub(super) fn bind_card_tables(
+        &self,
+        device: &ID3D12Device,
+        scene: &ID3D12Resource,
+    ) -> Result<(), String> {
+        if let Some(Some(view)) = self.views.first() {
+            let ranges = view.card_capture.as_ref().map_or([[0; 2]; 5], |c| c.tables);
+            view.textures
+                .set_card_tables(device, scene, ranges)
+                .map_err(|e| format!("Bind Lumen card tables: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Report the number of local shadow views and the subset reused without rendering.
     pub(super) fn shadow_stats(&self) -> (usize, usize) {
         let Some(Some(view)) = self.views.first() else {
@@ -913,6 +1211,15 @@ impl FBasePass {
         let shared = self.shared.as_ref().ok_or("Missing BasePass resources")?;
         if view.sections.iter().any(|s| s.pipeline.is_none()) {
             return Err("Missing MRT shader".into());
+        }
+        if let Some(cards) = &view.card_capture {
+            let pipeline = self
+                .card_copy
+                .as_ref()
+                .ok_or("Missing native card copy stages")?;
+            cards
+                .record(list, view, &shared.srv, dump, pipeline)
+                .map_err(|e| format!("Render Lumen cards: {e}"))?;
         }
         view.stream.bind(list);
         dump.begin("Scene/BasePass", &["Scene"]);

@@ -29,12 +29,29 @@ impl FDrawBounds {
 }
 
 pub(super) struct FMeshDrawCommand {
+    pub(super) card_ranges: Vec<rhi::FRHICardRange>,
     first: u32,
     count: u32,
     bounds: Vec<FDrawBounds>,
 }
 
 impl FMeshDrawCommand {
+    /// Coalesce adjacent triangles of the same source without reordering the shared index buffer.
+    pub(super) fn track_card(ranges: &mut Vec<rhi::FRHICardRange>, instance: usize, first: u32) {
+        if let Some(last) = ranges.last_mut()
+            && last.instance == instance
+            && last.first + last.count == first
+        {
+            last.count += 3;
+        } else {
+            ranges.push(rhi::FRHICardRange {
+                instance,
+                first,
+                count: 3,
+            });
+        }
+    }
+
     /// Return the original contiguous index interval before per-view culling.
     pub(super) fn range(&self) -> (u32, u32) {
         (self.first, self.count)
@@ -148,6 +165,7 @@ impl FMeshDrawCommandBuilder {
             first: start as u32,
             count: indices.len() as u32,
             bounds: Vec::new(),
+            card_ranges: Vec::new(),
         };
         if !cull || indices.is_empty() {
             return command;

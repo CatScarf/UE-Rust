@@ -11,6 +11,7 @@ type Resource = ID3D12Resource;
 pub(super) struct FRayTracingPipeline {
     device: ID3D12Device5,
     pub radiance_cache: ID3D12PipelineState,
+    pub card_direct_lighting: Option<ID3D12PipelineState>,
     pub probes: ID3D12PipelineState,
     pub reflections: ID3D12PipelineState,
     scene: Option<FScene>,
@@ -291,12 +292,19 @@ impl FRayTracingPipeline {
             .map_err(|e| format!("Inline Lumen probes: {e}"))?;
         let reflections = uav::compute_pso(device, root, &shaders.inline_reflections)
             .map_err(|e| format!("Inline Lumen reflections: {e}"))?;
+        let device_as_base = device;
         let device = device
             .cast()
             .map_err(|e| format!("Query ID3D12Device5: {e}"))?;
         Ok(Some(Self {
             device,
             radiance_cache,
+            card_direct_lighting: shaders
+                .card_direct_lighting
+                .as_ref()
+                .map(|shader| uav::compute_pso(device_as_base, root, shader))
+                .transpose()
+                .map_err(|e| format!("Create Lumen direct lighting pipeline: {e}"))?,
             probes,
             reflections,
             scene: None,

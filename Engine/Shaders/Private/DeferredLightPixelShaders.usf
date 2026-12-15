@@ -1,5 +1,5 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=8)), RootConstants(num32BitConstants=12,b6), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=19), UAV(u1,numDescriptors=2)), RootConstants(num32BitConstants=12,b6), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
 #if !UE_EXTERNAL_BRDF
 Texture2D<float2> PreIntegratedGF : register(t18);
 SamplerState PreIntegratedGFSampler : register(s0);
@@ -105,6 +105,62 @@ float ScreenNoiseScalar(uint2 pixel,uint frameIndex)
 }
 
 #include "RayTracing/RayTracingDebug.usf"
+
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+RWTexture2D<float3> RWDirectLightingAtlas : register(u1);
+RWTexture2D<float3> RWFinalLightingAtlas : register(u2);
+
+// Evaluate scene lights at a reconstructed card texel using the shared inline shadow query.
+float3 CardIrradiance(FLumenSurfaceCacheData surface)
+{
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint lights=header+35+(uint)Scene[header].z+(uint)Scene[header].w;
+    uint localStart=lights+(uint)Scene[header].x*2;
+    uint first=localStart+4*(uint)Scene[lights-1].w;
+    uint count=(uint)Scene[4].x;
+    float3 irradiance=0;
+    [loop] for(uint k=lights;k<first;k+=(k<localStart?2:4))
+    {
+        FIncidentLight light=IncidentLight(k,lights,localStart,count,count,surface.WorldPosition);
+        float weight=saturate(dot(surface.WorldNormal,light.direction))*light.indirect;
+        if(weight<=0 || !any(light.energy>0))continue;
+        if(light.shadow && LumenShadowRay(first,surface.WorldPosition,surface.WorldNormal,light))
+        {
+            if(k>=localStart || Scene[k].w<=1)continue;
+            weight*=1-Scene[(uint)Scene[k].w+4].w;
+        }
+        irradiance+=light.energy*weight;
+    }
+    return irradiance;
+}
+
+// Process one mapped tile per group with the native surface and floating point encoders.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void LumenCardBatchDirectLightingCS(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID)
+{
+    uint index=ViewExtent.y+group.x;
+    uint packed=asuint(Scene[ViewExtent.x+(index>>2)][index&3]);
+    FCardTileData tile=UnpackCardTileData(packed);
+    Surface_PhysicalAtlasSize=float2(PrimaryExtent);
+    Surface_InvPhysicalAtlasSize=rcp(Surface_PhysicalAtlasSize);
+    Surface_NumCards=ProbeSpacing;
+    DiffuseColorBoost=asfloat(IntegrateProbes);
+    FLumenCardPageData page=GetLumenCardPageData(tile.CardPageIndex);
+    uint2 offset=tile.TileCoord*CARD_TILE_SIZE+thread.xy;
+    uint2 pixel=page.PhysicalAtlasCoord+offset;
+    float2 center=offset+0.5f;
+    float2 uv=page.CardUVRect.xy+center*page.CardUVTexelScale;
+    float2 atlasUV=page.PhysicalAtlasUVRect.xy+center*page.PhysicalAtlasUVTexelScale;
+    FLumenSurfaceCacheData material=GetSurfaceCacheData(GetLumenCardData(page.CardIndex),uv,atlasUV);
+    float3 direct=0;
+    if(material.bValid)direct=CardIrradiance(material)/OneOverCachedLightingPreExposure;
+    float3 outgoing=CombineFinalLighting(material,direct,float3(0,0,0));
+    int3 seed=int3(pixel,page.DirectLightingTemporalIndex);
+    RWDirectLightingAtlas[pixel]=QuantizeForFloatRenderTarget(direct,seed);
+    RWFinalLightingAtlas[pixel]=QuantizeForFloatRenderTarget(outgoing,seed);
+}
+#endif
 
 struct FDeferredSurface
 {

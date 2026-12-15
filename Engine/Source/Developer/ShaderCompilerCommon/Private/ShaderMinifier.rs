@@ -153,8 +153,8 @@ fn matches_parameters(words: &[&str], parameters: &[&str]) -> bool {
             }
             cursor += 1;
         }
-        // Explicit input qualifiers do not change the HLSL overload.
-        if words.get(cursor) == Some(&"in") {
+        // HLSL direction qualifiers do not change the parameter type.
+        if matches!(words.get(cursor), Some(&"in" | &"inout" | &"out")) {
             cursor += 1;
         }
         if words.get(cursor) != Some(parameter) {
@@ -260,6 +260,7 @@ impl<'a> FShaderDefinitions<'a> {
                 || !(matches!(
                     head[0],
                     "void"
+                        | "bool"
                         | "float"
                         | "float2"
                         | "float3"
@@ -329,6 +330,259 @@ fn group(out: &mut Vec<u8>, source: &str, start: &str, end: &str) -> Result<(), 
     out.extend_from_slice(&block.as_bytes()[..stop]);
     out.push(b'\n');
     Ok(())
+}
+
+/// Resolve native page projection, material decoding and output quantization for the tile pass.
+fn lumen_card_lighting(
+    out: &mut Vec<u8>,
+    cards: &str,
+    surface: &[u8],
+    tiles: &[u8],
+    quantization: &[u8],
+    boost: &[u8],
+) -> Result<(), String> {
+    let tiles = std::str::from_utf8(tiles).map_err(|e| format!("Decode card tiles: {e}"))?;
+    let data = std::str::from_utf8(surface).map_err(|e| format!("Decode surface material: {e}"))?;
+    let quantization =
+        std::str::from_utf8(quantization).map_err(|e| format!("Decode quantization: {e}"))?;
+    let boost = std::str::from_utf8(boost).map_err(|e| format!("Decode diffuse color: {e}"))?;
+    group(out, tiles, "struct FCardTileData", "uint PackCardTileData")
+        .map_err(|e| format!("Bind packed card tiles: {e}"))?;
+    group(
+        out,
+        cards,
+        "struct FLumenCardPageData",
+        "RWStructuredBuffer<uint4> RWLumenCardPageUpdateData",
+    )
+    .map_err(|e| format!("Link card page declaration: {e}"))?;
+    let pages = cards
+        .replace(
+            "LumenCardPageDataBuffer[BaseOffset",
+            "Scene[ViewMin.x + BaseOffset",
+        )
+        .replace(
+            "LumenCardPageUpdateDataBuffer[CardPageId]",
+            "asuint(Scene[ViewMin.y + CardPageId])",
+        );
+    group(
+        out,
+        &pages,
+        "FLumenCardPageData GetLumenCardPageData(",
+        "void SetCardPageUpdateData",
+    )
+    .map_err(|e| format!("Bind card page stream: {e}"))?;
+    group(
+        out,
+        cards,
+        "float3 GetCardLocalPosition(",
+        "void GetCardLocalBBox(",
+    )
+    .map_err(|e| format!("Bind local surface coordinates: {e}"))?;
+    group(
+        out,
+        cards,
+        "float3 GetCardWorldPosition(",
+        "uint2 GetCardPageSizeInTexels(",
+    )
+    .map_err(|e| format!("Bind world surface coordinates: {e}"))?;
+    out.extend_from_slice(
+        br#"
+#define Texture2DSampleLevel(tex,samp,coord,lod) tex.SampleLevel(samp,coord,lod)
+#define length2(v) dot(v,v)
+#define Luminance(v) dot(v,float3(0.2126390059f,0.7151686788f,0.0721923154f))
+// Match the finite color domain before storing a persistent cache entry.
+float3 CardFiniteColor(float3 c)
+{
+    return float3(isfinite(c.x)?c.x:0,isfinite(c.y)?c.y:0,isfinite(c.z)?c.z:0);
+}
+#define MakeFinite(v) CardFiniteColor(v)
+"#,
+    );
+    let diffuse = boost
+        .split_once("float3 ApplyDiffuseColorBoost(")
+        .ok_or("Missing diffuse color operator")?
+        .1;
+    out.extend_from_slice(b"float3 ApplyDiffuseColorBoost(");
+    out.extend_from_slice(
+        diffuse
+            .replace("View.DiffuseOverrideParameter", "float4(0,0,0,1)")
+            .as_bytes(),
+    );
+    let material = data
+        .find("float3 DecodeSurfaceCacheCardSpaceNormal(")
+        .ok_or("Missing surface normal decoder")?;
+    out.push(b'\n');
+    out.extend_from_slice(
+        data[material..]
+            .replace("LumenCardScene.", "")
+            .replace(
+                "float DiffuseColorBoost;",
+                "static float DiffuseColorBoost;",
+            )
+            .as_bytes(),
+    );
+    out.extend_from_slice(
+        b"\n#undef MakeFinite\n#undef Luminance\n#undef length2\n#undef Texture2DSampleLevel\n",
+    );
+    let start = quantization
+        .find("float3 TargetFormatQuantizationError;")
+        .ok_or("Missing target format quantization parameter")?;
+    out.extend_from_slice(
+        quantization[start..]
+            .replace(
+                "float3 TargetFormatQuantizationError;",
+                "static const float3 TargetFormatQuantizationError=float3(1./64.,1./64.,1./32.);",
+            )
+            .as_bytes(),
+    );
+    out.push(b'\n');
+    Ok(())
+}
+
+/// Link the mounted card accessors and visibility-weighted sampling path for locked pages.
+pub fn lumen_surface_sampling(
+    cards: &str,
+    sampling: &str,
+    surface: &[u8],
+    tiles: &[u8],
+    quantization: &[u8],
+    boost: &[u8],
+) -> Result<Vec<u8>, String> {
+    let mut result = br#"
+Texture2D DepthAtlas : register(t20);
+Texture2D AlbedoAtlas : register(t21);
+Texture2D NormalAtlas : register(t22);
+Texture2D EmissiveAtlas : register(t23);
+StructuredBuffer<float4> Surface_CardData : register(t24);
+StructuredBuffer<float4> Surface_MeshCardsData : register(t25);
+ByteAddressBuffer Surface_PageTableBuffer : register(t26);
+ByteAddressBuffer Surface_SceneInstanceIndexToMeshCardsIndexBuffer : register(t27);
+ByteAddressBuffer PrimitiveInstanceOffsets : register(t28);
+SamplerState GlobalPointClampedSampler : register(s1);
+static float2 Surface_PhysicalAtlasSize;
+static float2 Surface_InvPhysicalAtlasSize;
+static uint Surface_NumCards;
+static uint Surface_NumMeshCards;
+static const float OneOverCachedLightingPreExposure=16.0f;
+#define MakeDFVector3(high,low) ((high)+(low))
+#define DFHackToFloat(value) (value)
+#define USE_LUMEN_CARD_DATA_BUFFER 0
+#define SURFACE_CACHE_FEEDBACK 0
+#define SURFACE_CACHE_HIGH_RES_PAGES 0
+#define ENABLE_VISUALIZE_MODE 0
+Texture2D FinalLightingAtlas : register(t29);
+Texture2D DirectLightingAtlas : register(t30);
+Texture2D IndirectLightingAtlas;
+static bool Surface_EmissionOnly;
+"#
+    .to_vec();
+    FShaderDefinitions::parse(surface)
+        .map_err(|e| format!("Parse Lumen surface data: {e}"))?
+        .append(&mut result, &[("IsSurfaceCacheDepthValid", &["float"])])
+        .map_err(|e| format!("Bind surface cache depth predicate: {e}"))?;
+    let cards = cards.replace("LumenCardScene.", "Surface_");
+    for (start, end) in [
+        ("#define CARD_TILE_SIZE", "struct FLumenCardPageData"),
+        (
+            "#define LUMEN_MESH_CARDS_DATA_STRIDE",
+            "#define LUMEN_HEIGHTFIELD_DATA_STRIDE",
+        ),
+        (
+            "float2 SamplePositonToCardUV(",
+            "struct FLumenSceneDebugData",
+        ),
+    ] {
+        result.push(b'\n');
+        group(&mut result, &cards, start, end)
+            .map_err(|e| format!("Link Lumen accessor {start}: {e}"))?;
+    }
+    lumen_card_lighting(&mut result, &cards, surface, tiles, quantization, boost)
+        .map_err(|e| format!("Link card lighting functions: {e}"))?;
+    let start = sampling
+        .find("struct FLumenCardSample")
+        .ok_or("Missing surface cache sampling definitions")?;
+    if !sampling[start..].contains("FSurfaceCacheSample EvaluateRayHitFromSurfaceCache(") {
+        return Err("Missing hardware surface cache entry".into());
+    }
+    result.push(b'\n');
+    result.extend_from_slice(
+        sampling[start..]
+            .replace("LumenCardScene.", "Surface_")
+            .replace("SampleSurfaceCacheAtlas(FinalLightingAtlas, CardSample.PhysicalAtlasUV, TexelWeights)", "(Surface_EmissionOnly ? SampleSurfaceCacheAtlas(EmissiveAtlas, CardSample.PhysicalAtlasUV, TexelWeights) : SampleSurfaceCacheAtlas(FinalLightingAtlas, CardSample.PhysicalAtlasUV, TexelWeights))")
+            .as_bytes(),
+    );
+    result.extend_from_slice(br#"
+#undef DFHackToFloat
+#undef MakeDFVector3
+// Read the dimensions of the resident table views before indexing an instance.
+bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 normal,float radius,bool emissionOnly,out float3 emission)
+{
+    emission=0;
+    uint bytes;
+    PrimitiveInstanceOffsets.GetDimensions(bytes);
+    if(primitive>=bytes/4 || localInstance==0xffffffffu)return false;
+    uint firstInstance=PrimitiveInstanceOffsets.Load(4*primitive);
+    if(firstInstance==0xffffffffu)return false;
+    uint instance=firstInstance+localInstance;
+    Surface_SceneInstanceIndexToMeshCardsIndexBuffer.GetDimensions(bytes);
+    if(instance>=bytes/4)return false;
+    uint mesh=GetMeshCardsIndexFromSceneInstanceIndex(instance);
+    uint rows,stride,width,height;
+    Surface_MeshCardsData.GetDimensions(rows,stride);
+    Surface_NumMeshCards=rows/LUMEN_MESH_CARDS_DATA_STRIDE;
+    if(mesh>=Surface_NumMeshCards)return false;
+    Surface_CardData.GetDimensions(rows,stride);
+    Surface_NumCards=rows/LUMEN_CARD_DATA_STRIDE;
+    DepthAtlas.GetDimensions(width,height);
+    if(width==0 || height==0)return false;
+    Surface_PhysicalAtlasSize=float2(width,height);
+    Surface_InvPhysicalAtlasSize=rcp(Surface_PhysicalAtlasSize);
+    Surface_EmissionOnly=emissionOnly;
+    FSurfaceCacheSample sampleData=EvaluateRayHitFromSurfaceCache(uint2(0,0),mesh,position,normal,radius,10.0f,false);
+    emission=sampleData.Radiance;
+    return sampleData.bValid;
+}
+"#);
+    Ok(result)
+}
+
+/// Keep the native layer branches for DXC while binding the four capture inputs explicitly.
+pub fn lumen_card_copy(pass: &str, sampling: &str, depth: &[u8]) -> Result<Vec<u8>, String> {
+    let mut result = br#"
+#define TS_FN(Name) Name
+#define TS_VECTOR4 float4
+#define TS_TEXTURE2D Texture2D
+#define MaterialFloat float
+Texture2D SourceAlbedoAtlas : register(t0);
+Texture2D SourceNormalAtlas : register(t1);
+Texture2D SourceEmissiveAtlas : register(t2);
+Texture2D SourceDepthAtlas : register(t3);
+SamplerState GlobalPointClampedSampler : register(s0);
+"#
+    .to_vec();
+    group(
+        &mut result,
+        sampling,
+        "TS_VECTOR4 TS_FN(Texture2DSampleLevel)",
+        "TS_VECTOR4 TS_FN(Texture2DSampleBias)",
+    )
+    .map_err(|e| format!("Link card point sampling: {e}"))?;
+    FShaderDefinitions::parse(depth)
+        .map_err(|e| format!("Parse surface depth: {e}"))?
+        .append(
+            &mut result,
+            &[("EncodeSurfaceCacheDepth", &["float", "bool"])],
+        )
+        .map_err(|e| format!("Link valid depth encoding: {e}"))?;
+    result.push(b'\n');
+    group(
+        &mut result,
+        pass,
+        "#define SURFACE_LAYER_DEPTH",
+        "Buffer<uint4> SourceCardData;",
+    )
+    .map_err(|e| format!("Isolate Lumen card layer entry: {e}"))?;
+    Ok(result)
 }
 
 /// Retain the original masked entry and reachable SDR, HDR and color conversion definitions.

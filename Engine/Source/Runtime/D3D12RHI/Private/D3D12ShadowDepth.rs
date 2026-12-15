@@ -70,6 +70,15 @@ impl FShadowDepthAtlas {
         }
     }
 
+    /// Expose the depth handle for passes attaching color outputs alongside it.
+    pub(super) fn depth_handle(&self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        #[allow(unsafe_code)]
+        // SAFETY: The depth atlas retains its single populated descriptor.
+        unsafe {
+            self.heap.GetCPUDescriptorHandleForHeapStart()
+        }
+    }
+
     /// Bind the atlas without invalidating unaffected local lights.
     pub(super) fn begin(&self, list: &ID3D12GraphicsCommandList) {
         #[allow(unsafe_code)]

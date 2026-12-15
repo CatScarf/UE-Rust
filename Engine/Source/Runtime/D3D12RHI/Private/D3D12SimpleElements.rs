@@ -53,12 +53,24 @@ impl FSimpleElementBuffers {
         wrap: bool,
         count: u32,
     ) -> Result<ID3D12RootSignature, String> {
+        Self::material_signature(device, pixel_constants, wrap, count, false)
+            .map_err(|e| format!("Build texture signature: {e}"))
+    }
+
+    /// Use a root CBV when card camera parameters exceed the inline DWORD budget.
+    pub(super) fn material_signature(
+        device: &ID3D12Device,
+        pixel_constants: bool,
+        wrap: bool,
+        count: u32,
+        card_capture: bool,
+    ) -> Result<ID3D12RootSignature, String> {
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
             NumDescriptors: count,
             ..Default::default()
         };
-        let params = [
+        let mut params = [
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
@@ -100,6 +112,18 @@ impl FSimpleElementBuffers {
                 },
             },
         ];
+        if card_capture {
+            params[2] = D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR {
+                        ShaderRegister: 0,
+                        RegisterSpace: 0,
+                    },
+                },
+            };
+        }
         let address = if wrap {
             D3D12_TEXTURE_ADDRESS_MODE_WRAP
         } else {

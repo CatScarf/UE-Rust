@@ -14,6 +14,7 @@ pub struct FShaderMap {
     pub gather_temporal: Vec<u8>,
     pub gather_history_fix: Vec<u8>,
     pub inline_radiance_cache: Vec<u8>,
+    pub card_direct_lighting: Option<Vec<u8>>,
     pub inline_probes: Vec<u8>,
     pub inline_reflections: Vec<u8>,
     pub hzb: Vec<u8>,
@@ -36,6 +37,7 @@ pub struct FShaderMap {
     pub reflection_filter: Vec<u8>,
     pub diffuse_indirect_composite: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
+    pub card_copy: Option<[Vec<u8>; 5]>,
     pub color_mask: Option<Vec<u8>>,
     pub masked: Option<Vec<u8>>,
     pub particle_fade: Option<Vec<u8>>,
@@ -109,6 +111,10 @@ impl FShaderMap {
                 .map_err(|e| format!("Load history fix shader: {e}"))?,
             radiance_cache: load(FGlobalShader::radiance_cache())
                 .map_err(|e| format!("Load radiance cache: {e}"))?,
+            card_direct_lighting: FGlobalShader::external_root()
+                .map(|_| load(FGlobalShader::lumen_card_direct_lighting()))
+                .transpose()
+                .map_err(|e| format!("Load card direct lighting: {e}"))?,
             inline_radiance_cache: load(FGlobalShader::radiance_cache().inline_rays())
                 .map_err(|e| format!("Load inline radiance cache: {e}"))?,
             inline_probes: load(FGlobalShader::deferred_probes().inline_rays())
@@ -140,6 +146,20 @@ impl FShaderMap {
                 .map(|_| load(FGlobalShader::simple_element_masked()))
                 .transpose()
                 .map_err(|e| format!("Masked geometry shader: {e}"))?,
+            card_copy: FGlobalShader::external_root()
+                .map(|_| -> Result<_, String> {
+                    let [depth, albedo, normal, emission] = FGlobalShader::lumen_card_copy();
+                    Ok([
+                        load(FGlobalShader::rasterize_to_rects())
+                            .map_err(|e| format!("Load rectangle vertex shader: {e}"))?,
+                        load(depth).map_err(|e| format!("Load card depth copy: {e}"))?,
+                        load(albedo).map_err(|e| format!("Load card albedo copy: {e}"))?,
+                        load(normal).map_err(|e| format!("Load card normal copy: {e}"))?,
+                        load(emission).map_err(|e| format!("Load card emission copy: {e}"))?,
+                    ])
+                })
+                .transpose()
+                .map_err(|e| format!("Load Lumen page shaders: {e}"))?,
             color_mask: FGlobalShader::external_root()
                 .map(|_| load(FGlobalShader::simple_element_color_mask()))
                 .transpose()

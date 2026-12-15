@@ -493,7 +493,20 @@ pub(super) fn opaque(
         } else {
             None
         };
-        for shader in [&mut material.pixel_shader, &mut depth]
+        let mut card_shader = if primary
+            && deferred
+            && view.post_process.lumen_hardware_ray_tracing
+            && view.surface_override.is_none()
+            && !batch.is_transient()
+            && let Some(resource) = batch.resource()
+        {
+            processor
+                .card_material(resource)
+                .map_err(|e| format!("Card capture primitive {primitive}: {e}"))?
+        } else {
+            None
+        };
+        for shader in [&mut material.pixel_shader, &mut depth, &mut card_shader]
             .into_iter()
             .flatten()
         {
@@ -562,6 +575,9 @@ pub(super) fn opaque(
                     );
                 }
                 sections.push(rhi::FRHIGBufferSection {
+                    card_ranges: command.card_ranges.clone(),
+                    primitive,
+                    card_shader,
                     nanite: deferred && translucent_distance.is_none() && batch.uses_nanite(),
                     shadow_depth,
                     selection_depth,
@@ -596,11 +612,19 @@ pub(super) fn opaque(
         vertices
             .reserve(batch.triangles().len())
             .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
+        let mut card_ranges = Vec::new();
         for triangle in batch.triangles() {
             let face = shape.render_faces()[triangle];
             let Some(flat) = geometric_normal(face) else {
                 continue;
             };
+            if !dynamic && let Some(instance) = shape.card_instance(triangle) {
+                mesh_draw_commands::FMeshDrawCommand::track_card(
+                    &mut card_ranges,
+                    instance,
+                    vertices.len() as u32,
+                );
+            }
             let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
             let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
             let interpolants = if let Some(shader) = material
@@ -678,7 +702,8 @@ pub(super) fn opaque(
                 });
             }
         }
-        let command = vertices.command(start, deferred);
+        let mut command = vertices.command(start, deferred);
+        command.card_ranges = card_ranges;
         let (first, count) = command.range();
         if count != 0 {
             if translucent_distance.is_some() {
@@ -695,6 +720,9 @@ pub(super) fn opaque(
                 );
             }
             sections.push(rhi::FRHIGBufferSection {
+                card_ranges: command.card_ranges.clone(),
+                primitive,
+                card_shader,
                 nanite: deferred && translucent_distance.is_none() && batch.uses_nanite(),
                 shadow_depth,
                 selection_depth,
@@ -812,6 +840,8 @@ pub(super) fn opaque(
         Vec::new()
     };
     Ok(Some(rhi::FRHIBasePass {
+        geometry_origin: origin,
+        card_capture: Default::default(),
         editor_triangles,
         dynamic_geometry,
         shadows,

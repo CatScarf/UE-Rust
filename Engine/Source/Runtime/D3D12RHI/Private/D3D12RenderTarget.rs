@@ -14,6 +14,7 @@ pub(super) struct FSceneTextures {
     srv: ID3D12DescriptorHeap,
     rtv_stride: usize,
     srv_stride: u64,
+    surface_cache: Option<[ID3D12Resource; 6]>,
 }
 
 impl FSceneTextures {
@@ -35,11 +36,27 @@ impl FSceneTextures {
         DXGI_FORMAT_R8G8B8A8_UNORM,
     ];
 
-    /// Allow display-encoded targets to be sampled without applying a second gamma conversion.
+    /// Allocate an attachment that never receives compute writes.
     fn image(
+        device: &ID3D12Device,
+        size: [u32; 2],
+        format: DXGI_FORMAT,
+    ) -> Result<ID3D12Resource, String> {
+        Self::create_image(
+            device,
+            size,
+            format,
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        )
+        .map_err(|e| format!("Allocate render target: {e}"))
+    }
+
+    /// Preserve typed UAV access for persistent lighting and typeless display views.
+    fn create_image(
         device: &ID3D12Device,
         [width, height]: [u32; 2],
         format: DXGI_FORMAT,
+        flags: D3D12_RESOURCE_FLAGS,
     ) -> Result<ID3D12Resource, String> {
         let storage = if format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB {
             DXGI_FORMAT_R8G8B8A8_TYPELESS
@@ -63,7 +80,7 @@ impl FSceneTextures {
                 Count: 1,
                 Quality: 0,
             },
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            Flags: flags,
             ..Default::default()
         };
         let mut image = None;
@@ -119,7 +136,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            19,
+            32,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -176,6 +193,7 @@ impl FSceneTextures {
         };
         let result = Self {
             shadow: None,
+            surface_cache: None,
             color,
             images,
             depth,
@@ -306,6 +324,117 @@ impl FSceneTextures {
                 device.CreateRenderTargetView(resource, Some(&rtv), self.target(index));
             }
         }
+    }
+
+    /// Publish the physical atlas after the previous frame has retired.
+    pub(super) fn set_surface_cache(
+        &mut self,
+        device: &ID3D12Device,
+        atlas: Option<&FSurfaceCacheAtlas>,
+    ) {
+        self.surface_cache = atlas.map(|a| a.images.clone());
+        #[allow(unsafe_code)]
+        // SAFETY: The heap reserves four material SRVs, five buffer SRVs and four lighting views.
+        unsafe {
+            let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
+            slot.ptr += 19 * self.srv_stride as usize;
+            for (i, format) in FSurfaceCacheAtlas::FORMATS.into_iter().enumerate() {
+                let mut desc = Self::depth_view();
+                desc.Format = format;
+                device.CreateShaderResourceView(
+                    self.surface_cache.as_ref().map(|layers| &layers[i]),
+                    Some(&desc),
+                    slot,
+                );
+                slot.ptr += self.srv_stride as usize;
+            }
+            slot.ptr += 5 * self.srv_stride as usize;
+            let mut desc = Self::depth_view();
+            desc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+            for index in [5, 4] {
+                device.CreateShaderResourceView(
+                    self.surface_cache.as_ref().map(|a| &a[index]),
+                    Some(&desc),
+                    slot,
+                );
+                slot.ptr += self.srv_stride as usize;
+            }
+            let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: desc.Format,
+                ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_UAV::default(),
+                },
+            };
+            for index in [4, 5] {
+                device.CreateUnorderedAccessView(
+                    self.surface_cache.as_ref().map(|a| &a[index]),
+                    None,
+                    Some(&uav),
+                    slot,
+                );
+                slot.ptr += self.srv_stride as usize;
+            }
+        }
+    }
+
+    /// Expose card and mesh rows as structured float4 data and the address maps as byte buffers.
+    pub(super) fn set_card_tables(
+        &self,
+        device: &ID3D12Device,
+        scene: &ID3D12Resource,
+        ranges: [[usize; 2]; 5],
+    ) -> Result<(), String> {
+        #[allow(unsafe_code)]
+        // SAFETY: Only descriptor metadata is read from the live device buffer.
+        let (capacity, mut slot) = unsafe {
+            (
+                scene.GetDesc().Width,
+                self.srv.GetCPUDescriptorHandleForHeapStart(),
+            )
+        };
+        slot.ptr += 23 * self.srv_stride as usize;
+        for (i, [row, count]) in ranges.into_iter().enumerate() {
+            let raw = i >= 2;
+            let stride = if raw { 4u64 } else { 16 };
+            let offset = (row as u64)
+                .checked_mul(16)
+                .ok_or("Card table offset overflow")?;
+            let len = u32::try_from(count)
+                .map_err(|e| format!("Card table {i} exceeds SRV length: {e}"))?;
+            if offset > capacity || u64::from(len) * stride > capacity - offset {
+                return Err(format!(
+                    "Card table {i} exceeds scene allocation at {offset} with {len} elements"
+                ));
+            }
+            let buffer = D3D12_BUFFER_SRV {
+                FirstElement: offset / stride,
+                NumElements: len.max(1),
+                StructureByteStride: if raw { 0 } else { 16 },
+                Flags: if raw {
+                    D3D12_BUFFER_SRV_FLAG_RAW
+                } else {
+                    D3D12_BUFFER_SRV_FLAG_NONE
+                },
+            };
+            let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                Format: if raw {
+                    DXGI_FORMAT_R32_TYPELESS
+                } else {
+                    DXGI_FORMAT_UNKNOWN
+                },
+                ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Buffer: buffer },
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: Slots 23 through 27 use validated ranges of the retained scene or typed null descriptors.
+            unsafe {
+                device.CreateShaderResourceView((len != 0).then_some(scene), Some(&desc), slot);
+            }
+            slot.ptr += self.srv_stride as usize;
+        }
+        Ok(())
     }
 
     /// Keep a shadow target across camera updates while its layout remains compatible.
@@ -468,6 +597,11 @@ impl FSceneTextures {
         if let Some(shadow) = &self.shadow {
             shadow.transition(list, read)
         }
+        if let Some(layers) = &self.surface_cache {
+            for layer in layers {
+                FD3D12DynamicRHI::transition(list, layer, before, after);
+            }
+        }
         FD3D12DynamicRHI::transition(list, &self.depth, from, to);
         for index in Self::DEFERRED
             .into_iter()
@@ -530,5 +664,562 @@ impl FSceneTextures {
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
         );
+    }
+}
+
+pub(super) struct FCardCaptureAtlas {
+    pub(super) size: [u32; 2],
+    pub(super) images: [ID3D12Resource; 3],
+    pub(super) depth: shadow_depth::FShadowDepthAtlas,
+    rtv: ID3D12DescriptorHeap,
+    stride: usize,
+}
+
+impl FCardCaptureAtlas {
+    pub(super) const FORMATS: [DXGI_FORMAT; 3] = [
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R11G11B10_FLOAT,
+    ];
+
+    /// Create a compact capture atlas with separate albedo, normal and radiance targets.
+    pub(super) fn new(device: &ID3D12Device, size: [u32; 2]) -> Result<Self, String> {
+        if size.iter().any(|&n| n == 0 || n > 16384) {
+            return Err(format!("Invalid capture atlas {size:?}"));
+        }
+        let depth = shadow_depth::FShadowDepthAtlas::new(device, size)
+            .map_err(|e| format!("Create card depth: {e}"))?;
+        let [a, n, e] = Self::FORMATS.map(|format| FSceneTextures::image(device, size, format));
+        let images = [
+            a.map_err(|e| format!("Create card albedo: {e}"))?,
+            n.map_err(|e| format!("Create card normal: {e}"))?,
+            e.map_err(|e| format!("Create card emissive: {e}"))?,
+        ];
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            NumDescriptors: images.len() as u32,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+            NodeMask: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The descriptor count equals the number of textures and each format supports an RTV.
+        let (rtv, stride) = unsafe {
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&desc)
+                .map_err(|e| format!("Create card descriptors: {e}"))?;
+            let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
+            let mut handle = heap.GetCPUDescriptorHandleForHeapStart();
+            for image in &images {
+                device.CreateRenderTargetView(image, None, handle);
+                handle.ptr += stride;
+            }
+            (heap, stride)
+        };
+        Ok(Self {
+            size,
+            images,
+            depth,
+            rtv,
+            stride,
+        })
+    }
+
+    /// Clear the transient surfaces once before emitting any page rectangles.
+    pub(super) fn begin(&self, list: &ID3D12GraphicsCommandList) {
+        let depth = self.depth.depth_handle();
+        #[allow(unsafe_code)]
+        // SAFETY: The atlas retains three contiguous render targets and a matching writable DSV.
+        unsafe {
+            let mut handle = self.rtv.GetCPUDescriptorHandleForHeapStart();
+            list.OMSetRenderTargets(3, Some(&handle), true, Some(&depth));
+            list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 0., 0, &[]);
+            for clear in [[0.; 4], [0.5, 0.5, 0., 0.], [0.; 4]] {
+                list.ClearRenderTargetView(handle, &clear, None);
+                handle.ptr += self.stride;
+            }
+        }
+    }
+
+    /// Restrict card rasterization to a half-open rectangle, including nonsquare suballocations.
+    pub(super) fn viewport(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        rect: [[u32; 2]; 2],
+    ) -> Result<(), String> {
+        let [[x, y], [end_x, end_y]] = rect;
+        if x >= end_x || y >= end_y || end_x > self.size[0] || end_y > self.size[1] {
+            return Err(format!(
+                "Invalid capture region {rect:?} for {:?}",
+                self.size
+            ));
+        }
+        let viewport = D3D12_VIEWPORT {
+            TopLeftX: x as f32,
+            TopLeftY: y as f32,
+            Width: (end_x - x) as f32,
+            Height: (end_y - y) as f32,
+            MinDepth: 0.,
+            MaxDepth: 1.,
+        };
+        let scissor = RECT {
+            left: x as i32,
+            top: y as i32,
+            right: end_x as i32,
+            bottom: end_y as i32,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The validated pixel bounds lie within the dimensions of every bound target.
+        unsafe {
+            list.RSSetViewports(&[viewport]);
+            list.RSSetScissorRects(&[scissor]);
+        }
+        Ok(())
+    }
+
+    /// Capture native page outputs before reusing the temporary atlas.
+    pub(super) fn dump(&self, dump: &mut dump_gpu::FDump) -> Result<(), String> {
+        for (name, image) in [
+            "Lumen.CardCaptureAlbedoAtlas",
+            "Lumen.CardCaptureNormalAtlas",
+            "Lumen.CardCaptureEmissiveAtlas",
+        ]
+        .into_iter()
+        .zip(&self.images)
+        {
+            dump.texture(name, image, D3D12_RESOURCE_STATE_RENDER_TARGET)
+                .map_err(|e| format!("Read {name}: {e}"))?;
+        }
+        dump.texture(
+            "Lumen.CardCaptureDepthStencilAtlas",
+            &self.depth.resource,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+        )
+        .map_err(|e| format!("Read Lumen card capture depth: {e}"))
+    }
+}
+
+pub(super) struct FCardCopyPipeline {
+    root: ID3D12RootSignature,
+    layers: [ID3D12PipelineState; 4],
+}
+
+impl FCardCopyPipeline {
+    /// Bind destination and source rectangles in VS space and capture layers in PS space.
+    fn signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
+        let range = |count| D3D12_DESCRIPTOR_RANGE {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: count,
+            ..Default::default()
+        };
+        let rectangles = range(2);
+        let textures = range(4);
+        let table = |visibility, range: &D3D12_DESCRIPTOR_RANGE| D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            ShaderVisibility: visibility,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: range,
+                },
+            },
+        };
+        let params = [
+            table(D3D12_SHADER_VISIBILITY_VERTEX, &rectangles),
+            table(D3D12_SHADER_VISIBILITY_PIXEL, &textures),
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Constants: D3D12_ROOT_CONSTANTS {
+                        Num32BitValues: 7,
+                        ..Default::default()
+                    },
+                },
+            },
+        ];
+        let sampler = D3D12_STATIC_SAMPLER_DESC {
+            Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
+            AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+            MaxAnisotropy: 1,
+            ComparisonFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+            MaxLOD: f32::MAX,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+            ..Default::default()
+        };
+        let signature = D3D12_ROOT_SIGNATURE_DESC {
+            NumParameters: params.len() as u32,
+            pParameters: params.as_ptr(),
+            NumStaticSamplers: 1,
+            pStaticSamplers: &sampler,
+            Flags: D3D12_ROOT_SIGNATURE_FLAG_NONE,
+        };
+        let mut serialized = None;
+        #[allow(unsafe_code)]
+        // SAFETY: Parameter ranges and the sampler outlive serialization and retain stage-specific visibility.
+        unsafe {
+            D3D12SerializeRootSignature(
+                &signature,
+                D3D_ROOT_SIGNATURE_VERSION_1,
+                &mut serialized,
+                None,
+            )
+        }
+        .map_err(|e| format!("Serialize surface copy signature: {e}"))?;
+        let blob = serialized.ok_or("Missing surface copy signature")?;
+        #[allow(unsafe_code)]
+        // SAFETY: The blob owns the entire byte slice until root creation returns.
+        unsafe {
+            device.CreateRootSignature(
+                0,
+                std::slice::from_raw_parts(
+                    blob.GetBufferPointer().cast::<u8>(),
+                    blob.GetBufferSize(),
+                ),
+            )
+        }
+        .map_err(|e| format!("Create surface copy signature: {e}"))
+    }
+
+    /// Build one native LumenCardCopyPS pipeline for each uncompressed atlas layer.
+    pub(super) fn new(device: &ID3D12Device, shaders: &[Vec<u8>; 5]) -> Result<Self, String> {
+        let root = Self::signature(device).map_err(|e| format!("Bind surface copy: {e}"))?;
+        let create = |layer: usize| {
+            FD3D12DynamicRHI::graphics_pipeline(
+                device,
+                &root,
+                &shaders[0],
+                &shaders[layer + 1],
+                |desc| {
+                    desc.RTVFormats[0] = FSurfaceCacheAtlas::FORMATS[layer];
+                },
+            )
+            .map_err(|e| format!("Create surface layer {layer}: {e}"))
+        };
+        let layers = [create(0)?, create(1)?, create(2)?, create(3)?];
+        Ok(Self { root, layers })
+    }
+}
+
+pub(super) struct FSurfaceCacheAtlas {
+    pub(super) size: [u32; 2],
+    images: [ID3D12Resource; 6],
+    rtv: ID3D12DescriptorHeap,
+    stride: usize,
+}
+
+impl FSurfaceCacheAtlas {
+    const FORMATS: [DXGI_FORMAT; 4] = [
+        DXGI_FORMAT_R16_UNORM,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R8G8_UNORM,
+        DXGI_FORMAT_R11G11B10_FLOAT,
+    ];
+
+    /// Allocate persistent uncompressed depth, albedo, normal and emissive cache layers.
+    pub(super) fn new(device: &ID3D12Device, size: [u32; 2]) -> Result<Self, String> {
+        if size.iter().any(|&n| n == 0 || n > 8192) {
+            return Err(format!("Invalid physical card atlas {size:?}"));
+        }
+        let lighting = || {
+            FSceneTextures::create_image(
+                device,
+                size,
+                DXGI_FORMAT_R11G11B10_FLOAT,
+                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                    | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
+        };
+        let [d, a, n, e] = Self::FORMATS.map(|format| FSceneTextures::image(device, size, format));
+        let images = [
+            d.map_err(|e| format!("Allocate surface depth: {e}"))?,
+            a.map_err(|e| format!("Allocate surface albedo: {e}"))?,
+            n.map_err(|e| format!("Allocate surface normals: {e}"))?,
+            e.map_err(|e| format!("Allocate surface emissive: {e}"))?,
+            lighting().map_err(|e| format!("Allocate direct lighting atlas: {e}"))?,
+            lighting().map_err(|e| format!("Allocate final lighting atlas: {e}"))?,
+        ];
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            NumDescriptors: 6,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+            NodeMask: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The heap contains one matching target descriptor per retained layer.
+        let (rtv, stride) = unsafe {
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&desc)
+                .map_err(|e| format!("Create physical card targets: {e}"))?;
+            let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
+            let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
+            for image in &images {
+                device.CreateRenderTargetView(image, None, slot);
+                slot.ptr += stride;
+            }
+            (heap, stride)
+        };
+        Ok(Self {
+            size,
+            images,
+            rtv,
+            stride,
+        })
+    }
+
+    /// Set up one instance of the mounted six-vertex rectangle shader per mapped page.
+    pub(super) fn copy(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCopyPipeline,
+        source: &FCardCaptureAtlas,
+        bindings: &FCardCopyBindings,
+        clear: bool,
+    ) {
+        let [w, h] = self.size;
+        let [u, v] = source.size;
+        let constants = [
+            1.,
+            1. / w as f32,
+            1. / h as f32,
+            0.,
+            1. / u as f32,
+            1. / v as f32,
+            0.,
+        ];
+        source.transition(list, true);
+        #[allow(unsafe_code)]
+        // SAFETY: The descriptor table, rectangle buffer and four source textures survive submission.
+        unsafe {
+            list.SetGraphicsRootSignature(&pipeline.root);
+            list.SetDescriptorHeaps(&[Some(bindings.heap.clone())]);
+            let mut slot = bindings.heap.GetGPUDescriptorHandleForHeapStart();
+            list.SetGraphicsRootDescriptorTable(0, slot);
+            slot.ptr += 2 * bindings.stride;
+            list.SetGraphicsRootDescriptorTable(1, slot);
+            list.SetGraphicsRoot32BitConstants(2, 7, constants.as_ptr().cast(), 0);
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                Width: w as f32,
+                Height: h as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]);
+            list.RSSetScissorRects(&[RECT {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            }]);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            let mut target = self.rtv.GetCPUDescriptorHandleForHeapStart();
+            for (layer, state) in pipeline.layers.iter().enumerate() {
+                list.OMSetRenderTargets(1, Some(&target), false, None);
+                if clear {
+                    let value = if layer == 0 {
+                        [1., 0., 0., 0.]
+                    } else {
+                        [0.; 4]
+                    };
+                    list.ClearRenderTargetView(target, &value, None);
+                }
+                list.SetPipelineState(state);
+                list.DrawInstanced(6, bindings.count, 0, 0);
+                target.ptr += self.stride;
+            }
+            if clear {
+                for _ in &self.images[4..] {
+                    list.ClearRenderTargetView(target, &[0.; 4], None);
+                    target.ptr += self.stride;
+                }
+            }
+        }
+        source.transition(list, false);
+    }
+
+    /// Dispatch packed direct-lighting tiles and restore both atlases for probe lookup.
+    pub(super) fn shade_tiles(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &ID3D12PipelineState,
+        mut constants: [u32; 8],
+        count: u32,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        dump.begin(
+            "LumenScene/DirectLighting/LumenCardBatchDirectLighting",
+            &[
+                "Lumen.CardTiles",
+                "Lumen.Cards",
+                "Lumen.PageBuffer",
+                "Lumen.CardPageUpdateDataBuffer",
+                "Lumen.SurfaceCache.Depth",
+                "Lumen.SurfaceCache.Albedo",
+                "Lumen.SurfaceCache.Normal",
+                "Lumen.SurfaceCache.Emissive",
+                "Scene",
+            ],
+        );
+        if count != 0 {
+            for layer in &self.images[4..] {
+                FD3D12DynamicRHI::transition(list, layer, read, write);
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: Each group writes a distinct resident tile and root constants are copied immediately.
+            unsafe {
+                list.SetPipelineState(pipeline);
+                let mut first = 0;
+                while first < count {
+                    let groups = (count - first).min(65535);
+                    constants[3] = first;
+                    list.SetComputeRoot32BitConstants(4, 8, constants.as_ptr().cast(), 0);
+                    list.Dispatch(groups, 1, 1);
+                    first += groups;
+                }
+            }
+            for layer in &self.images[4..] {
+                FD3D12DynamicRHI::transition(list, layer, write, read);
+            }
+        }
+        dump.end();
+        for (name, image) in ["Lumen.SceneDirectLighting", "Lumen.SceneFinalLighting"]
+            .into_iter()
+            .zip(&self.images[4..])
+        {
+            dump.texture(name, image, read)
+                .map_err(|e| format!("Dump {name}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Snapshot the physical atlas after encoding the new rows of the page table.
+    pub(super) fn dump(&self, dump: &mut dump_gpu::FDump) -> Result<(), String> {
+        let names = [
+            "Lumen.SurfaceCache.Depth",
+            "Lumen.SurfaceCache.Albedo",
+            "Lumen.SurfaceCache.Normal",
+            "Lumen.SurfaceCache.Emissive",
+        ];
+        for (name, layer) in names.into_iter().zip(&self.images) {
+            dump.texture(name, layer, D3D12_RESOURCE_STATE_RENDER_TARGET)
+                .map_err(|e| format!("Dump {name}: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct FCardCopyBindings {
+    _rectangles: ID3D12Resource,
+    heap: ID3D12DescriptorHeap,
+    stride: u64,
+    count: u32,
+}
+
+impl FCardCopyBindings {
+    /// Serialize destination bounds followed by the corresponding capture rectangle array.
+    fn rectangles(source: &rhi::FRHICardCapture) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::with_capacity(source.pages.len() * 32);
+        for destination in [true, false] {
+            for page in &source.pages {
+                let (rect, size) = if destination {
+                    (page.destination, source.atlas_size)
+                } else {
+                    (page.rect, source.size)
+                };
+                for (axis, limit) in size.into_iter().enumerate() {
+                    if rect[1][axis] > limit
+                        || rect[0][axis] >= rect[1][axis]
+                        || page.destination[1][axis].checked_sub(page.destination[0][axis])
+                            != page.rect[1][axis].checked_sub(page.rect[0][axis])
+                    {
+                        return Err(format!(
+                            "Mismatched card copy region {}: {rect:?}",
+                            page.page_index
+                        ));
+                    }
+                }
+                for v in rect.into_iter().flatten() {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Upload two typed rectangle arrays and assign consecutive SRVs for the pixel stage.
+    pub(super) fn new(
+        rhi: &FD3D12DynamicRHI,
+        source: &rhi::FRHICardCapture,
+        atlas: &FCardCaptureAtlas,
+    ) -> Result<Self, String> {
+        let count =
+            u32::try_from(source.pages.len()).map_err(|e| format!("Count page copies: {e}"))?;
+        let bytes =
+            Self::rectangles(source).map_err(|e| format!("Encode page copy coordinates: {e}"))?;
+        let rectangles = rhi
+            .buffer(bytes.len(), D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Create card rectangles: {e}"))?;
+        FD3D12DynamicRHI::upload_regions(&rectangles, &[(0, &bytes)])
+            .map_err(|e| format!("Upload card rectangles: {e}"))?;
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 6,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            NodeMask: 0,
+        };
+        let device = &rhi.device;
+        #[allow(unsafe_code)]
+        // SAFETY: Both typed buffer ranges are contained in the upload and all texture slots are populated.
+        unsafe {
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&desc)
+                .map_err(|e| format!("Create card copy SRVs: {e}"))?;
+            let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
+            let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
+            for first in [0, count] {
+                let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32G32B32A32_UINT,
+                    ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_SRV {
+                            FirstElement: u64::from(first),
+                            NumElements: count,
+                            ..Default::default()
+                        },
+                    },
+                };
+                device.CreateShaderResourceView(&rectangles, Some(&srv), slot);
+                slot.ptr += stride;
+            }
+            for image in &atlas.images {
+                device.CreateShaderResourceView(image, None, slot);
+                slot.ptr += stride;
+            }
+            shadow_depth::FShadowDepthAtlas::install(Some(&atlas.depth), device, slot);
+            Ok(Self {
+                _rectangles: rectangles,
+                heap,
+                stride: stride as u64,
+                count,
+            })
+        }
+    }
+}
+
+impl FCardCaptureAtlas {
+    /// Move capture outputs between render and pixel sampling states.
+    fn transition(&self, list: &ID3D12GraphicsCommandList, read: bool) {
+        let change = |image: &ID3D12Resource, write| {
+            let pixel = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            let (before, after) = if read { (write, pixel) } else { (pixel, write) };
+            FD3D12DynamicRHI::transition(list, image, before, after);
+        };
+        for image in &self.images {
+            change(image, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
+        change(&self.depth.resource, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
 }

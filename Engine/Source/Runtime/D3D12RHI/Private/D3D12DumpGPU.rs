@@ -22,6 +22,9 @@ struct FFrame {
     copies: Vec<FReadback>,
     metering: Option<(rhi::FRHIEyeAdaptationParameters, f32)>,
     output: FCapture,
+    card_tables: Option<[[usize; 2]; 5]>,
+    lighting: [[usize; 2]; 9],
+    card_rects: Vec<u8>,
 }
 
 struct FReadback {
@@ -72,6 +75,9 @@ impl FDump {
             times,
             frequency,
             metering: None,
+            card_tables: None,
+            lighting: Default::default(),
+            card_rects: Vec::new(),
             used: 0,
             passes: Vec::new(),
             copies: Vec::new(),
@@ -86,11 +92,48 @@ impl FDump {
         }
     }
 
+    /// Retain scene ranges for the single captured frame without extra GPU copies.
+    pub(super) fn card_tables(
+        &mut self,
+        tables: [[usize; 2]; 5],
+        lighting: [[usize; 2]; 9],
+        pages: &[rhi::FRHICardPage],
+    ) {
+        if let Some(frame) = &mut self.0 {
+            frame.card_tables = Some(tables);
+            frame.lighting = lighting;
+            frame.card_rects = pages
+                .iter()
+                .flat_map(|page| page.rect.into_iter().flatten())
+                .flat_map(u32::to_le_bytes)
+                .collect();
+        }
+    }
+
     /// Associate precomputed inputs with the scene upload without attributing CPU work to the GPU.
     pub(super) fn begin_upload(&mut self, images: &[rhi::FRHIExternalImage]) {
         if self.active() {
             let inputs: Vec<_> = images.iter().map(|image| image.name).collect();
             self.begin("Frame/Upload", &inputs);
+        }
+    }
+
+    /// Record only the table views that were captured for this frame.
+    pub(super) fn begin_probe_trace(&mut self, event: &str, inputs: &[&str]) {
+        if self.0.as_ref().is_some_and(|f| f.card_tables.is_some()) {
+            let mut bindings = inputs.to_vec();
+            bindings.extend([
+                "Lumen.Cards",
+                "Lumen.MeshCards",
+                "Lumen.PageTable",
+                "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",
+                "Lumen.SurfaceCache.Depth",
+                "Lumen.SurfaceCache.Emissive",
+                "Lumen.SceneFinalLighting",
+            ]);
+            self.begin(event, &bindings);
+        } else {
+            self.begin(event, inputs);
         }
     }
 
@@ -134,6 +177,9 @@ impl FDump {
             DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_FLOAT => {
                 ("PF_R32_FLOAT", 4)
             }
+            DXGI_FORMAT_R11G11B10_FLOAT => ("PF_FloatR11G11B10", 4),
+            DXGI_FORMAT_R16_UNORM => ("PF_G16", 2),
+            DXGI_FORMAT_R8G8_UNORM => ("PF_R8G8", 2),
             DXGI_FORMAT_R16G16_UNORM => ("PF_G16R16", 4),
             DXGI_FORMAT_R10G10B10A2_UNORM => ("PF_A2B10G10R10", 4),
             DXGI_FORMAT_R32G32B32A32_FLOAT => ("PF_A32B32G32R32F", 16),
@@ -493,6 +539,31 @@ impl FDump {
         for copy in f.copies {
             let data = read_rows(&copy.resource, copy.pitch, copy.row, copy.height)
                 .map_err(|e| format!("Map {}: {e}", copy.info.name))?;
+            if copy.info.name == "Scene"
+                && let Some(tables) = f.card_tables
+            {
+                let index = copy
+                    .info
+                    .pass
+                    .checked_sub(1)
+                    .ok_or("No producer for Lumen card tables")?;
+                let producer = f
+                    .passes
+                    .get_mut(index)
+                    .ok_or("Missing scene upload for Lumen cards")?;
+                if !f.card_rects.is_empty() {
+                    let mut rectangles =
+                        FResource::new("Lumen.CardCaptureRects", "StructuredUint4", [0, 0]);
+                    rectangles.pass = copy.info.pass;
+                    producer.outputs.push(rectangles.name.clone());
+                    f.output
+                        .write(rectangles, &f.card_rects)
+                        .map_err(|e| format!("Export capture bounds: {e}"))?;
+                }
+                f.output
+                    .write_card_tables(&data, tables, f.lighting, copy.info.pass, producer)
+                    .map_err(|e| format!("Export surface cache scene tables: {e}"))?;
+            }
             f.output
                 .write(copy.info, &data)
                 .map_err(|e| format!("Write GPU resource: {e}"))?;

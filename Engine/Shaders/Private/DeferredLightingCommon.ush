@@ -57,7 +57,7 @@ FIncidentLight IncidentLight(uint index,uint lights,uint localStart,uint count,u
         return result;
     }
     uint masks=(uint)Scene[lights-2].w;
-    if(masks!=0)
+    if(masks!=0 && receiver<count)
     {
         uint chunks=(count+127)/128;
         result.mask=masks+((index-localStart)/4)*chunks;

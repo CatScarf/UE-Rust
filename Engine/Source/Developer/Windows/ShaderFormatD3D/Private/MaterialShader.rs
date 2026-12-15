@@ -8,6 +8,7 @@ use std::{
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 struct FMaterialInterface {
+    card_capture: bool,
     scene_depth: bool,
     translated_position: bool,
     tangent_space: bool,
@@ -51,6 +52,7 @@ impl FCompilerSession {
     /// Reuse the parsed native interface while keeping material expression bodies independent.
     fn assemble(&mut self, expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
         let interface = FMaterialInterface {
+            card_capture: expressions.contains("LumenCardBasePass("),
             scene_depth: expressions.contains("OpaqueDepth.Load("),
             translated_position: expressions.contains("SvPositionToResolvedTranslatedWorld"),
             tangent_space: expressions.contains("AssembleTangentToWorld("),
@@ -70,6 +72,104 @@ impl FCompilerSession {
         source.extend_from_slice(&module.suffix);
         Ok(source)
     }
+}
+
+/// Link the native card material and capture routines without importing their source into Git.
+fn link_card(
+    source: &mut Vec<u8>,
+    mount: &Path,
+    common: &[u8],
+    template: &[u8],
+) -> Result<(), String> {
+    let read = |stem: &str| {
+        let path = native::source_file(mount, &format!("/Engine/Private/{stem}.ush"))
+            .map_err(|e| format!("Mount card shader {stem}: {e}"))?;
+        fs::read(&path).map_err(|e| format!("Read card dependency {}: {e}", path.display()))
+    };
+    let common = std::str::from_utf8(common).map_err(|e| format!("Decode card math: {e}"))?;
+    let start = common
+        .find("#define IsAndMakeFinite_Def(")
+        .ok_or("Missing finite-vector macro")?;
+    let end = common[start..]
+        .find("IsAndMakeFinite_Def(float,")
+        .ok_or("Missing finite-vector specializations")?;
+    source.push(b'\n');
+    source.extend_from_slice(&common.as_bytes()[start..start + end]);
+    source.extend_from_slice(b"\nIsAndMakeFinite_Def(float3, bool3)\n");
+    let brdf = read("BRDF").map_err(|e| format!("Card BRDF: {e}"))?;
+    FShaderDefinitions::parse(&brdf)
+        .map_err(|e| format!("Parse card BRDF: {e}"))?
+        .append(source, &[("EnvBRDFApproxFullyRough", &["half3", "half3"])])
+        .map_err(|e| format!("Link rough environment response: {e}"))?;
+    let accessors =
+        FShaderDefinitions::parse(template).map_err(|e| format!("Parse card inputs: {e}"))?;
+    let shading = read("ShadingCommon").map_err(|e| format!("Load shading model IDs: {e}"))?;
+    let constants =
+        std::str::from_utf8(&shading).map_err(|e| format!("Decode shading model IDs: {e}"))?;
+    for line in constants
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("#define SHADINGMODELID_"))
+    {
+        source.push(b'\n');
+        source.extend_from_slice(line.as_bytes());
+    }
+    source.extend_from_slice(
+        br#"
+static float CardMaskThreshold;
+// Supply the material instance threshold to the mounted mask accessor.
+half GetMaterialOpacityMaskClipValue(){return CardMaskThreshold;}
+"#,
+    );
+    accessors
+        .append(
+            source,
+            &[
+                ("GetMaterialMask", &["FPixelMaterialInputs"]),
+                ("GetMaterialSubsurfaceDataRaw", &["FPixelMaterialInputs"]),
+                ("GetMaterialSubsurfaceData", &["FPixelMaterialInputs"]),
+            ],
+        )
+        .map_err(|e| format!("Bind masked and subsurface card data: {e}"))?;
+    accessors
+        .append(
+            source,
+            &[
+                ("GetMaterialEmissiveRaw", &["FPixelMaterialInputs"]),
+                ("GetMaterialShadingModel", &["FPixelMaterialInputs"]),
+            ],
+        )
+        .map_err(|e| format!("Link card inputs: {e}"))?;
+    source.push(b'\n');
+    source.extend_from_slice(
+        accessors
+            .conditional("GetMaterialEmissive", &["FPixelMaterialInputs"])
+            .map_err(|e| format!("Link capture emission: {e}"))?,
+    );
+    source.extend_from_slice(
+        br#"
+struct FMaterialPixelParameters {float3 WorldNormal;};
+"#,
+    );
+    let material =
+        read("Lumen/LumenCardMaterial").map_err(|e| format!("Load surface material: {e}"))?;
+    let pass = read("Lumen/LumenCardBasePass").map_err(|e| format!("Load surface pass: {e}"))?;
+    for (file, dependencies) in [
+        (&material, &[][..]),
+        (&pass, &["LumenCardMaterial.ush"][..]),
+    ] {
+        source.push(b'\n');
+        let header = std::str::from_utf8(file).map_err(|e| format!("Decode card include: {e}"))?;
+        let (_, body) = header
+            .split_once("#pragma once")
+            .or_else(|| header.split_once("#pragma  once"))
+            .ok_or("Missing card include guard")?;
+        source.extend_from_slice(
+            minifier::standalone_body(body.as_bytes(), dependencies)
+                .map_err(|e| format!("Resolve card shader dependencies: {e}"))?,
+        );
+    }
+    Ok(())
 }
 
 /// Assemble the generated material interface and unmodified mounted pixel-output entry.
@@ -118,10 +218,20 @@ fn link(mount: &Path, interface: FMaterialInterface) -> Result<FLinkedMaterial, 
             );
         }
     }
-    source.extend_from_slice(
-        br#"
+    if interface.card_capture {
+        source.extend_from_slice(br#"
+struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; row_major float4x4 TranslatedWorldToView; };
+struct FCardPassParameters {float CachedLightingPreExposure;};
+cbuffer ViewParameters:register(b0){FMaterialView View; FCardPassParameters LumenCardPass;};
+"#);
+    } else {
+        source.extend_from_slice(br#"
 struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; };
 cbuffer ViewParameters : register(b0) { FMaterialView View; };
+"#);
+    }
+    source.extend_from_slice(
+        br#"
 cbuffer MaterialParameters : register(b1) { float4 MaterialUniforms[1024]; };
 static FMaterialView ResolvedView;
 FMaterialView ResolveView(){return View;}
@@ -154,7 +264,11 @@ FMaterialView ResolveView(){return View;}
     source.extend_from_slice(
         minifier::texture_sample_2d(&sampling).map_err(|e| format!("Link sampler: {e}"))?,
     );
-    source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; float Metallic; float Specular; float Roughness; float OpacityMask; float AmbientOcclusion; };\n");
+    if interface.card_capture {
+        source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; float Metallic; float Specular; float Roughness; float OpacityMask; float AmbientOcclusion; float3 EmissiveColor; uint ShadingModel; float4 Subsurface; };\n");
+    } else {
+        source.extend_from_slice(b"\nstruct FPixelMaterialInputs { float3 BaseColor; float Metallic; float Specular; float Roughness; float OpacityMask; float AmbientOcclusion; };\n");
+    }
     let template = read("MaterialTemplate").map_err(|e| format!("Material template: {e}"))?;
     let accessors = FShaderDefinitions::parse(&template)
         .map_err(|e| format!("Parse material accessors: {e}"))?;
@@ -210,6 +324,10 @@ FMaterialView ResolveView(){return View;}
             .conditional("UnpackNormalMap", &["MaterialFloat4"])
             .map_err(|e| format!("Unpack normal: {e}"))?,
     );
+    if interface.card_capture {
+        link_card(&mut source, mount, &common, &template)
+            .map_err(|e| format!("Link Lumen capture: {e}"))?;
+    }
     if interface.scene_depth {
         source.extend_from_slice(
             format!(
@@ -292,7 +410,15 @@ impl FMaterialShaderCompiler {
             "-DINPUT_POSITION_QUALIFIERS=",
             "-DOPTIONAL_IsFrontFace=, in bool bIsFrontFace : SV_IsFrontFace",
         ];
-        if expressions.contains("Out.MRT[3]") {
+        if expressions.contains("LumenCardBasePass(") {
+            args.extend(["-DPIXELSHADEROUTPUT_MRT1=1", "-DPIXELSHADEROUTPUT_MRT2=1"]);
+            if expressions.contains("PixelMaterialInputs.Subsurface=") {
+                args.push("-DMATERIAL_SHADINGMODEL_SUBSURFACE=1");
+            }
+            if expressions.contains("CardMaskThreshold=") {
+                args.push("-DMATERIALBLENDING_MASKED=1");
+            }
+        } else if expressions.contains("Out.MRT[3]") {
             args.extend([
                 "-DPIXELSHADEROUTPUT_MRT1=1",
                 "-DPIXELSHADEROUTPUT_MRT2=1",

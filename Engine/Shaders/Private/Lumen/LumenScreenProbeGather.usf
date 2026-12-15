@@ -1,4 +1,7 @@
 #ifdef DEFERRED_SCREEN_PROBES
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+#include "/Engine/Generated/LumenCardScene.ush"
+#endif
 #include "../HZB.usf"
 #include "../ShadowProjectionCommon.ush"
 #include "../ShadowProjectionPixelShader.usf"
@@ -127,7 +130,7 @@ float3 DiffuseDirection(uint probe,uint lane,uint bounce,float3 normal)
 // Evaluate diffuse radiance leaving a secondary surface towards the probe.
 float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 origin,float3 direction,
                       out float travel,out float3 throughput,out float3 position,out float3 surfaceNormal,
-                      out uint surfaceId,out float3 emissive,float minimum,float maximum,bool cacheTrace,bool emissiveOnly)
+                      out uint surfaceId,out float3 emissive,float minimum,float maximum,bool cacheTrace,bool emissiveOnly,float coneSpread=0.0f)
 {
     surfaceId=0;
     emissive=0;
@@ -177,6 +180,21 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     uint program=(uint)Scene[hit+4].y;
     float3 base=Scene[hit+3].rgb;
     float3 properties=float3(Scene[hit+3].w,Scene[hit+4].x,Scene[hit+4].w-1);
+#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    // Project the geometric hit before applying the material's tangent-space normal.
+    float3 cachedRadiance=0;
+    bool projected=false;
+    if(cacheTrace && !screen && face!=0 && Scene[hit+2].z==5)
+    {
+        uint instance=asuint(Scene[face+4].z);
+        projected=ReadCardRadiance((hit-begin)/5,instance,p,LumenFaceNormal(face,direction),tan(coneSpread)*travel,emissiveOnly,cachedRadiance);
+    }
+    if(projected)
+    {
+        if(emissiveOnly)emissive=cachedRadiance;
+        return cachedRadiance;
+    }
+#endif
     bool mappedNormal=program!=0 && ((uint)Scene[program].w&254)!=0;
     float3 emission=0;
     bool evaluate=program!=0 && (mappedNormal || ((uint)Scene[program].w&0x7f0000)!=0);

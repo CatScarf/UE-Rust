@@ -176,6 +176,8 @@ pub struct FPostProcessOverrides {
     pub lumen_final_gather_quality: Option<f32>,
     pub lumen_final_gather_lighting_update_speed: Option<f32>,
     pub lumen_scene_detail: Option<f32>,
+    pub lumen_diffuse_color_boost: Option<f32>,
+    pub lumen_scene_lighting_update_speed: Option<f32>,
     pub lumen_max_trace_distance: Option<f32>,
     pub lumen_reflection_quality: Option<f32>,
     pub reflection_method: Option<crate::EReflectionMethod>,
@@ -313,6 +315,14 @@ impl FPostProcessOverrides {
                     defaults.lumen_reflection_quality,
                 ),
                 "LumenSceneDetail" => (&mut values.lumen_scene_detail, defaults.lumen_scene_detail),
+                "LumenDiffuseColorBoost" => (
+                    &mut values.lumen_diffuse_color_boost,
+                    defaults.lumen_diffuse_color_boost,
+                ),
+                "LumenSceneLightingUpdateSpeed" => (
+                    &mut values.lumen_scene_lighting_update_speed,
+                    defaults.lumen_scene_lighting_update_speed,
+                ),
                 "LumenMaxTraceDistance" => (
                     &mut values.lumen_max_trace_distance,
                     defaults.lumen_max_trace_distance,
@@ -422,6 +432,14 @@ impl FPostProcessOverrides {
                 self.lumen_reflection_quality,
             ),
             (&mut settings.lumen_scene_detail, self.lumen_scene_detail),
+            (
+                &mut settings.lumen_diffuse_color_boost,
+                self.lumen_diffuse_color_boost,
+            ),
+            (
+                &mut settings.lumen_scene_lighting_update_speed,
+                self.lumen_scene_lighting_update_speed,
+            ),
             (
                 &mut settings.lumen_max_trace_distance,
                 self.lumen_max_trace_distance,

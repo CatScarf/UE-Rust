@@ -277,7 +277,7 @@ impl FPositionVertexBuffer {
 }
 
 pub struct FStaticMeshInstance {
-    pub(crate) card_build: Option<crate::mesh_card_build::FMeshCardBuild>,
+    pub(crate) card_build: Vec<crate::mesh_card_build::FMeshCardBuild>,
     pub landscape: Option<Box<landscape::ALandscapeProxy>>,
     original: Option<Box<Self>>,
     procedural_source: Option<Box<FMeshDescription>>,
@@ -381,7 +381,11 @@ impl FStaticMeshInstance {
 
     /// Count the packed hierarchy and per-triangle rows without materializing an upload.
     pub fn ray_tracing_layout(&self) -> (usize, usize) {
-        let stride = if self.uv0.is_empty() { 3 } else { 5 };
+        let stride = if self.uv0.is_empty() && self.card_build.is_empty() {
+            3
+        } else {
+            5
+        };
         (
             self.render_tree().nodes.len() * 2 + self.faces.len() * stride,
             stride,
@@ -416,9 +420,11 @@ impl FStaticMeshInstance {
                 data.push_vertex(a, na);
                 data.push_vertex(std::array::from_fn(|axis| b[axis] - a[axis]), nb);
                 data.push_vertex(std::array::from_fn(|axis| c[axis] - a[axis]), nc);
-                if let Some([p, q, r]) = self.uv0.get(face) {
+                if stride == 5 {
+                    let [p, q, r] = self.uv0.get(face).copied().unwrap_or_default();
+                    let owner = self.card_instance(face).map_or(u32::MAX, |id| id as u32);
                     data.push([p[0], p[1], q[0]], q[1]);
-                    data.push([r[0], r[1], 0.], 0.);
+                    data.push([r[0], r[1], f32::from_bits(owner)], 0.);
                 }
             }
         }
@@ -556,8 +562,8 @@ impl FStaticMeshInstance {
         self.faces = faces;
         self.normals = normals;
         self.tangents = Self::world_tangents(&self.local_tangents, next);
-        if let Some(build) = &mut self.card_build {
-            build.transform = next;
+        for build in &mut self.card_build {
+            build.transform = next.child(build.local, [false; 3]);
         }
         Ok(())
     }
@@ -630,7 +636,7 @@ impl FStaticMeshInstance {
             package,
             center,
             size,
-            card_build: None,
+            card_build: Vec::new(),
             packed: Default::default(),
             original: None,
             procedural_source: None,
@@ -707,7 +713,7 @@ impl FStaticMeshInstance {
             package,
             center,
             size,
-            card_build: None,
+            card_build: Vec::new(),
             packed: Default::default(),
             original: None,
             procedural_source: None,
@@ -818,6 +824,7 @@ impl FStaticMeshScene {
         default_surface: Option<&str>,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Self, String> {
+        use crate::mesh_card_build::FCardSource;
         use crate::static_mesh_collision::{FComponentShape, FStaticMeshCollision};
         let content = world
             .source
@@ -864,6 +871,7 @@ impl FStaticMeshScene {
             let combined;
             let transform = world.transforms.get(i).ok_or("Missing actor transform")?;
             let mut nanite_ranges = Vec::new();
+            let mut card_sources = Vec::new();
             let mut collision = FStaticMeshCollision::default();
             let mut vertex_colors = Vec::new();
             let mut component_slots = BTreeMap::new();
@@ -885,7 +893,8 @@ impl FStaticMeshScene {
             let landscape = matches!(a.class.as_str(), "Landscape" | "LandscapeStreamingProxy")
                 && world.persistent_level.is_some()
                 && mode == EMeshView::Source;
-            let (name, model, overrides) = if attached.is_some() || labels.is_some() || landscape {
+            let combined_actor = attached.is_some() || labels.is_some() || landscape;
+            let (name, model, overrides) = if combined_actor {
                 let children = attached.into_iter().flatten();
                 let mut merged = instance_data::FActorMesh {
                     dynamic_materials: dynamic.cloned(),
@@ -917,24 +926,30 @@ impl FStaticMeshScene {
                             )
                             .map_err(|e| format!("Root collision {}: {e}", a.label))?;
                         let start = merged.mesh.triangles.len();
+                        let pose = if *nanite {
+                            instance_data::FActorMesh::render_local(
+                                *transform,
+                                FTransform::identity(),
+                            )
+                            .map_err(|e| format!("Pack root {}: {e}", a.label))?
+                        } else {
+                            FTransform::identity()
+                        };
                         merged
                             .append(
                                 (component.export, &component.root.name),
                                 mesh,
                                 slots,
                                 &component.overrides,
-                                &[if *nanite {
-                                    instance_data::FActorMesh::render_local(
-                                        *transform,
-                                        FTransform::identity(),
-                                    )
-                                    .map_err(|e| format!("Pack root {}: {e}", a.label))?
-                                } else {
-                                    FTransform::identity()
-                                }],
+                                &[pose],
                                 &[],
                             )
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
+                        card_sources.push(FCardSource::new(
+                            &component.mesh,
+                            start..merged.mesh.triangles.len(),
+                            &[pose],
+                        ));
                         if *nanite {
                             nanite_ranges.push(start..merged.mesh.triangles.len());
                         }
@@ -1023,6 +1038,7 @@ impl FStaticMeshScene {
                         cache.get(&path)
                     {
                         let deformed;
+                        let deforming = spline.is_some();
                         let mesh = if let Some(params) = spline {
                             let desc=crate::spline_mesh_scene_proxy_desc::FSplineMeshSceneProxyDesc::new(&params,mesh).map_err(|e|format!("Spline {} bounds: {e}",child.name))?;
                             deformed = desc
@@ -1077,6 +1093,13 @@ impl FStaticMeshScene {
                                 &child.custom_data,
                             )
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
+                        if !deforming {
+                            card_sources.push(FCardSource::new(
+                                &path,
+                                start..merged.mesh.triangles.len(),
+                                poses,
+                            ));
+                        }
                         if *nanite {
                             nanite_ranges.push(start..merged.mesh.triangles.len());
                         }
@@ -1254,11 +1277,28 @@ impl FStaticMeshScene {
                     instance.component_materials.slots = component_slots;
                     instance.landscape = terrain;
                     instance.spline_sources = spline_sources;
-                    if instance.landscape.is_none()
-                        && instance.labels.is_empty()
-                        && instance.spline_sources.is_empty()
-                    {
-                        instance.card_build = card_queue.enqueue(mesh, &instance, render, settings);
+                    if combined_actor {
+                        for source in card_sources {
+                            let Some(Some(Geometry::Source(asset, _, _, _, build))) =
+                                cache.get(&source.path)
+                            else {
+                                return Err(format!("Missing Lumen source mesh {}", source.path));
+                            };
+                            card_queue
+                                .enqueue(source, asset, &mut instance, render, build)
+                                .map_err(|e| {
+                                    format!("Build component cards on {}: {e}", a.label)
+                                })?;
+                        }
+                    } else {
+                        let source = FCardSource::new(
+                            &instance.package,
+                            0..mesh.triangles.len(),
+                            &[FTransform::identity()],
+                        );
+                        card_queue
+                            .enqueue(source, mesh, &mut instance, render, settings)
+                            .map_err(|e| format!("Build asset cards on {}: {e}", a.label))?;
                     }
                     for section in &mut instance.sections {
                         section.dynamic_material = section

@@ -157,7 +157,26 @@ pub struct FRHIMaterialShader {
     pub resources: Vec<std::sync::Arc<FRHIGBufferTexture>>,
 }
 
+/// A contiguous source-instance interval inside a shared GBuffer command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FRHICardRange {
+    pub instance: usize,
+    pub first: u32,
+    pub count: u32,
+}
+
+/// An indexed section clipped to one surface cache owner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FRHICardDraw {
+    pub section: usize,
+    pub first: u32,
+    pub count: u32,
+}
+
 pub struct FRHIGBufferSection {
+    pub card_ranges: Vec<FRHICardRange>,
+    pub primitive: u32,
+    pub card_shader: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub nanite: bool,
     pub shadow_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub selection_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
@@ -219,7 +238,37 @@ pub struct FRHIShadowAtlas {
     pub projections: Vec<FRHIProjectedShadow>,
 }
 
+/// Orthographic draw ranges and material constants for a single Lumen page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FRHICardPage {
+    pub card_index: usize,
+    pub page_index: u32,
+    pub rect: [[u32; 2]; 2],
+    pub destination: [[u32; 2]; 2],
+    pub transform: [[f32; 4]; 4],
+    pub view: [[f32; 4]; 12],
+    pub sections: Vec<FRHICardDraw>,
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct FRHICardCapture {
+    pub reset: bool,
+    /// Scene buffer slices in float4 rows and element counts for the two raw tables.
+    pub card_data: [usize; 2],
+    pub mesh_data: [usize; 2],
+    pub page_table: [usize; 2],
+    pub instance_map: [usize; 2],
+    pub primitive_map: [usize; 2],
+    pub lighting: [[usize; 2]; 9],
+    pub diffuse_color_boost: f32,
+    pub size: [u32; 2],
+    pub atlas_size: [u32; 2],
+    pub pages: Vec<FRHICardPage>,
+}
+
 pub struct FRHIBasePass {
+    pub geometry_origin: [f32; 3],
+    pub card_capture: FRHICardCapture,
     pub editor_triangles: Vec<FSimpleElementVertex>,
     pub dynamic_geometry: Option<FRHIDynamicGeometry>,
     pub shadows: FRHIShadowAtlas,

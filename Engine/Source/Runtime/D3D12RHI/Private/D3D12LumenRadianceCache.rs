@@ -281,7 +281,11 @@ impl FRadianceCache {
                     | (phase << 16)
                     | (schedule.budget.min(PROBES - 1) << 20);
                 list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                dump.begin(event, inputs);
+                if phase == 7 && inline.is_some() {
+                    dump.begin_probe_trace(event, inputs);
+                } else {
+                    dump.begin(event, inputs);
+                }
                 list.Dispatch(groups[0], groups[1], 1);
                 dump.end();
                 list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {

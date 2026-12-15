@@ -376,6 +376,23 @@ float4 ParticleDepthFadePS(float2 uv:TEXCOORD0,float4 tint:TEXCOORD1,float4 key:
 "#);
 }
 
+/// Link the uncompressed page-copy permutations to the mounted texture and depth functions.
+fn card_copy_source(mount: &Path, source: &[u8]) -> Result<Vec<u8>, String> {
+    let read = |name: &str| {
+        let path = source_file(mount, name)
+            .map_err(|e| format!("Resolve card copy shader {name}: {e}"))?;
+        fs::read_to_string(&path).map_err(|e| format!("Read {}: {e}", path.display()))
+    };
+    let sampling = read("/Engine/Private/TextureSampleFunctions.ush")
+        .map_err(|e| format!("Read texture sampling: {e}"))?;
+    let depth = read("/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCache.ush")
+        .map_err(|e| format!("Read depth codec: {e}"))?;
+    let pass =
+        std::str::from_utf8(source).map_err(|e| format!("Decode surface cache copy pass: {e}"))?;
+    shader_compiler_common::minifier::lumen_card_copy(pass, &sampling, depth.as_bytes())
+        .map_err(|e| format!("Link surface cache copy: {e}"))
+}
+
 /// Compile a mounted global permutation and cache its actual DXC dependencies.
 pub(super) fn compile(
     root: &Path,
@@ -406,6 +423,17 @@ pub(super) fn compile(
     args.extend_from_slice(shader.defines);
     let mut linked = Vec::new();
     let input = match shader.profile {
+        "vs_6_0" if shader.entry == "RasterizeToRectsVS" => {
+            args.push("-DVERTEXSHADER=1");
+            shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
+                .map_err(|e| format!("Prepare card rectangles: {e}"))?
+        }
+        "ps_6_0" if shader.entry == "LumenCardCopyPS" => {
+            args.push("-DPIXELSHADER=1");
+            linked = card_copy_source(&mount, &source)
+                .map_err(|e| format!("Build card copy shader: {e}"))?;
+            linked.as_slice()
+        }
         "vs_6_0" if shader.source == FGlobalShader::simple_element_vertex().source => {
             args.push("-DVERTEXSHADER=1");
             shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])

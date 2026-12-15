@@ -77,7 +77,7 @@ pub fn material_shader(root: &Path, code: &str) -> Result<Vec<u8>, String> {
         shader,
         &output,
         Some(code),
-        library.as_deref(),
+        library.as_ref(),
     )
     .map_err(|e| format!("Compile material permutation: {e}"))?;
     fs::read(&output).map_err(|e| format!("Read {}: {e}", output.display()))
@@ -100,7 +100,11 @@ pub fn compile(root: &Path) -> Result<(), String> {
             FGlobalShader::simple_element_color_mask(),
             FGlobalShader::simple_element_masked(),
             FGlobalShader::particle_depth_fade(),
-        ] {
+            FGlobalShader::rasterize_to_rects(),
+        ]
+        .into_iter()
+        .chain(FGlobalShader::lumen_card_copy())
+        {
             native::compile(root, mount, &dxc, &compiler_key, &shader)
                 .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;
         }
@@ -110,6 +114,20 @@ pub fn compile(root: &Path) -> Result<(), String> {
         .map(scene_library)
         .transpose()
         .map_err(|e| format!("Global lighting library: {e}"))?;
+    if let Some(scene) = library.as_ref() {
+        let shader = FGlobalShader::lumen_card_direct_lighting();
+        let output = shader.output(root);
+        compile_stage(
+            root,
+            &dxc,
+            &compiler_key,
+            shader,
+            &output,
+            None,
+            Some(scene),
+        )
+        .map_err(|e| format!("Compile Lumen direct lighting: {e}"))?;
+    }
     for shader in FGlobalShader::scene().into_iter().chain([
         FGlobalShader::deferred(),
         FGlobalShader::gather_temporal(),
@@ -151,15 +169,20 @@ pub fn compile(root: &Path) -> Result<(), String> {
             shader,
             &output,
             None,
-            library.as_deref(),
+            library.as_ref(),
         )
         .map_err(|e| format!("Compile global stage: {e}"))?;
     }
     Ok(())
 }
 
+struct FSceneShaderLibrary {
+    lighting: Vec<u8>,
+    surface_sampling: Vec<u8>,
+}
+
 /// Build the scene library from the mounted color header and exact UE lighting overloads.
-fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
+fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
     let mount = root
         .canonicalize()
         .map_err(|e| format!("Resolve UE shader mount: {e}"))?;
@@ -342,7 +365,28 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
         );
     }
     bytes.push(b'\n');
-    Ok(bytes)
+    let cards = read("/Engine/Private/Lumen/LumenCardCommon.ush")
+        .map_err(|e| format!("Load mesh card accessors: {e}"))?;
+    let sampling = read("/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCacheSampling.ush")
+        .map_err(|e| format!("Load hardware surface lookup: {e}"))?;
+    let surface = read("/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCache.ush")
+        .map_err(|e| format!("Load surface data: {e}"))?;
+    let surface_sampling = shader_compiler_common::minifier::lumen_surface_sampling(
+        std::str::from_utf8(&cards).map_err(|e| format!("Decode card accessors: {e}"))?,
+        std::str::from_utf8(&sampling).map_err(|e| format!("Decode surface sampling: {e}"))?,
+        &surface,
+        &read("/Engine/Private/Lumen/LumenCardTile.ush")
+            .map_err(|e| format!("Load card tiles: {e}"))?,
+        &read("/Engine/Private/Lumen/LumenFloatQuantization.ush")
+            .map_err(|e| format!("Load cache quantization: {e}"))?,
+        &read("/Engine/Private/Lumen/LumenDiffuseColorBoost.ush")
+            .map_err(|e| format!("Load cache albedo: {e}"))?,
+    )
+    .map_err(|e| format!("Link hardware surface sampling: {e}"))?;
+    Ok(FSceneShaderLibrary {
+        lighting: bytes,
+        surface_sampling,
+    })
 }
 
 /// Resolve dependencies and compile one DXIL entry with optional generated material code.
@@ -353,7 +397,7 @@ fn compile_stage(
     shader: FGlobalShader,
     output: &Path,
     material_code: Option<&str>,
-    library: Option<&[u8]>,
+    library: Option<&FSceneShaderLibrary>,
 ) -> Result<(), String> {
     let source =
         resolve(root, shader.source).map_err(|e| format!("Failed to resolve scene pass: {e}"))?;
@@ -475,7 +519,8 @@ fn compile_stage(
     let mut key = compiler_key.clone();
     key.append(b"scene-virtual-includes-v1");
     if let Some(bytes) = library {
-        key.append(bytes);
+        key.append(&bytes.lighting);
+        key.append(&bytes.surface_sampling);
     }
     for arg in &args {
         key.append(arg.as_bytes());
@@ -542,7 +587,14 @@ fn compile_stage(
     let mut input = String::new();
     if let Some(library) = library {
         input.push_str("#include \"/Engine/Generated/Lighting.ush\"\n");
-        generated.push(("/Engine/Generated/Lighting.ush".into(), library.to_vec()));
+        generated.push((
+            "/Engine/Generated/Lighting.ush".into(),
+            library.lighting.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenCardScene.ush".into(),
+            library.surface_sampling.clone(),
+        ));
     }
     input.push_str(&format!("#include \"{}\"\n", shader.source));
     let local = root

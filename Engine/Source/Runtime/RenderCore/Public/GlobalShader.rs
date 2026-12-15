@@ -187,6 +187,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Shade mapped surface tiles with hardware visibility queries.
+    pub fn lumen_card_direct_lighting() -> Self {
+        Self {
+            entry: "LumenCardBatchDirectLightingCS",
+            ..Self::deferred().inline_rays()
+        }
+    }
+
     /// Update sparse world-space lighting probes using the deferred scene bindings.
     pub fn radiance_cache() -> Self {
         Self {
@@ -254,6 +262,48 @@ impl FGlobalShader {
                 profile: "cs_6_0",
             },
         ]
+    }
+
+    /// Rasterize card rectangles with independent source and destination coordinates.
+    pub fn rasterize_to_rects() -> Self {
+        Self {
+            source: "/Engine/Private/RenderGraphUtilities.usf",
+            entry: "RasterizeToRectsVS",
+            profile: "vs_6_0",
+            defines: &["-DRECT_UV=1"],
+        }
+    }
+
+    /// Select native uncompressed card copies in depth, albedo, normal and emissive order.
+    pub fn lumen_card_copy() -> [Self; 4] {
+        let permutations: [&'static [&'static str]; 4] = [
+            &[
+                "-DSURFACE_LAYER=0",
+                "-DCOMPRESS=0",
+                "-DCULL_UNDERGROUND_TEXELS=0",
+            ],
+            &[
+                "-DSURFACE_LAYER=1",
+                "-DCOMPRESS=0",
+                "-DCULL_UNDERGROUND_TEXELS=0",
+            ],
+            &[
+                "-DSURFACE_LAYER=2",
+                "-DCOMPRESS=0",
+                "-DCULL_UNDERGROUND_TEXELS=0",
+            ],
+            &[
+                "-DSURFACE_LAYER=3",
+                "-DCOMPRESS=0",
+                "-DCULL_UNDERGROUND_TEXELS=0",
+            ],
+        ];
+        permutations.map(|defines| Self {
+            defines,
+            source: "/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCache.usf",
+            entry: "LumenCardCopyPS",
+            profile: "ps_6_0",
+        })
     }
 
     /// Select the vertex-id triangle permutation from the mounted wide resolve pass.

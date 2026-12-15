@@ -178,7 +178,11 @@ impl FLumenCard {
     ) {
         let [high, low] = split(self.world_origin);
         let [x, y] = self.res_level_bias;
-        let flags = x | (y << 8) | (u32::from(self.direction) << 16) | ((channels & 15) << 20);
+        let flags = x
+            | (y << 8)
+            | (u32::from(self.direction) << 16)
+            | ((channels & 15) << 20)
+            | (u32::from(mip.is_some()) << 24);
         data.push(high, f32::from_bits(flags));
         for (axis, remainder) in transpose(self.world_axes).into_iter().zip(low) {
             data.push(axis, remainder);
@@ -319,6 +323,7 @@ impl FLumenMeshCards {
 pub(super) struct FLumenSceneData {
     instances: Vec<FLumenMeshCards>,
     primitive_indices: Vec<u32>,
+    instance_indices: Vec<u32>,
     card_count: usize,
 }
 
@@ -339,22 +344,25 @@ impl FLumenSceneData {
             let index = match entry {
                 std::collections::btree_map::Entry::Occupied(slot) => *slot.get(),
                 std::collections::btree_map::Entry::Vacant(slot) => {
-                    let source = mesh
-                        .mesh_cards()
-                        .map_err(|e| format!("Collect surface cache: {e}"))?;
-                    let cards = source.and_then(|(asset, t)| {
-                        FLumenMeshCards::initialize(&asset.mesh_cards_build_data, t, false)
-                    });
-                    let index = if let Some(instance) = cards {
-                        let id = u32::try_from(scene.instances.len())
-                            .map_err(|e| format!("Mesh card index overflow: {e}"))?;
-                        scene.card_count += instance.cards.len();
-                        scene.instances.push(instance);
-                        id
-                    } else {
-                        u32::MAX
-                    };
-                    *slot.insert(index)
+                    let offset = u32::try_from(scene.instance_indices.len())
+                        .map_err(|e| format!("Lumen instance offset: {e}"))?;
+                    for source in mesh.mesh_cards() {
+                        let (asset, t) =
+                            source.map_err(|e| format!("Collect mesh card source: {e}"))?;
+                        let index = if let Some(instance) =
+                            FLumenMeshCards::initialize(&asset.mesh_cards_build_data, t, false)
+                        {
+                            let index = u32::try_from(scene.instances.len())
+                                .map_err(|e| format!("Mesh card index overflow: {e}"))?;
+                            scene.card_count += instance.cards.len();
+                            scene.instances.push(instance);
+                            index
+                        } else {
+                            u32::MAX
+                        };
+                        scene.instance_indices.push(index);
+                    }
+                    *slot.insert(offset)
                 }
             };
             scene.primitive_indices.push(index);
@@ -370,16 +378,18 @@ pub(crate) struct FLumenSceneFrameTemporaries {
     detail: f32,
     scene: FLumenSceneData,
     renderer: crate::lumen_scene_rendering::FLumenCardRenderer,
+    lighting: crate::lumen_scene_lighting::FLumenSceneLighting,
 }
 
 impl FLumenSceneFrameTemporaries {
     /// Reuse the capture plan for an unchanged view and primitive stream.
-    pub fn prepare<'b>(
-        state: &mut Option<Self>,
+    pub fn prepare<'a, 'b>(
+        state: &'a mut Option<Self>,
         draws: impl Iterator<Item = Option<FStaticMeshBatch<'b>>> + Clone,
-        origin: Vector,
-        detail: f32,
-    ) -> Result<&Self, String> {
+        view: &ue_engine::FSceneView,
+    ) -> Result<&'a Self, String> {
+        let origin = view.origin;
+        let detail = view.post_process.lumen_scene_detail;
         let ids = draws.clone().map(|draw| {
             draw.filter(|b| !b.is_empty() && !b.is_transient())
                 .map(|b| (b.mesh.render_id(), b.mesh.position_revision()))
@@ -389,7 +399,12 @@ impl FLumenSceneFrameTemporaries {
                 && cache.detail == detail
                 && cache.ids.iter().copied().eq(ids.clone())
         });
-        if !reuse {
+        if reuse && let Some(cache) = state.as_mut() {
+            cache
+                .renderer
+                .advance(&cache.scene.instances)
+                .map_err(|e| format!("Advance locked Lumen pages: {e}"))?;
+        } else {
             let pending = draws
                 .clone()
                 .flatten()
@@ -413,11 +428,104 @@ impl FLumenSceneFrameTemporaries {
                 detail,
                 scene,
                 renderer,
+                lighting: Default::default(),
             });
         }
-        state
-            .as_ref()
-            .ok_or_else(|| "Lumen view cache was not initialized".to_owned())
+        let cache = state
+            .as_mut()
+            .ok_or_else(|| "Lumen view cache was not initialized".to_owned())?;
+        let camera = crate::lumen_scene_lighting::FLumenViewOrigin::new(view);
+        cache
+            .lighting
+            .build_update_lists(
+                &cache.renderer,
+                &cache.scene.instances,
+                &[camera],
+                view.post_process.lumen_scene_lighting_update_speed,
+                reuse,
+            )
+            .map_err(|e| format!("Schedule surface lighting: {e}"))?;
+        Ok(cache)
+    }
+
+    /// Match page owners to the original primitive IDs after resident draw sorting.
+    pub fn capture(
+        &self,
+        pass: &rhi::FRHIBasePass,
+        base: usize,
+        diffuse_color_boost: f32,
+    ) -> Result<rhi::FRHICardCapture, String> {
+        let mut sections = vec![Vec::new(); self.scene.instances.len()];
+        for (i, section) in pass.sections.iter().enumerate() {
+            if section.card_shader.is_none() {
+                continue;
+            }
+            let Some(primitive) = section.primitive.checked_sub(1) else {
+                continue;
+            };
+            let id = *self
+                .scene
+                .primitive_indices
+                .get(primitive as usize)
+                .ok_or_else(|| format!("No Lumen primitive {primitive} for section {i}"))?;
+            if id == u32::MAX {
+                continue;
+            }
+            for span in &section.card_ranges {
+                let offset = (id as usize)
+                    .checked_add(span.instance)
+                    .ok_or("Lumen source offset overflow")?;
+                let &mesh = self.scene.instance_indices.get(offset).ok_or_else(|| {
+                    format!(
+                        "No card instance {} for primitive {primitive}",
+                        span.instance
+                    )
+                })?;
+                if let Some(group) = sections.get_mut(mesh as usize) {
+                    group.push(rhi::FRHICardDraw {
+                        section: i,
+                        first: span.first,
+                        count: span.count,
+                    });
+                }
+            }
+        }
+        let owners: Vec<_> = self
+            .scene
+            .instances
+            .iter()
+            .enumerate()
+            .flat_map(|(index, mesh)| std::iter::repeat_n(index, mesh.cards.len()))
+            .collect();
+        let mut pages = Vec::with_capacity(self.renderer.pages.len());
+        for page in &self.renderer.pages {
+            let owner = *owners
+                .get(page.card_index)
+                .ok_or_else(|| format!("Card {} has no owner", page.card_index))?;
+            if !sections[owner].is_empty() {
+                pages.push(page.draw(pass, &sections[owner]));
+            }
+        }
+        let instance_start = base + self.scene.primitive_indices.len().div_ceil(4);
+        let mesh_start = instance_start + self.scene.instance_indices.len().div_ceil(4);
+        let card_start = mesh_start + 6 * self.scene.instances.len();
+        let page_start = card_start + 7 * self.scene.card_count;
+        let count = self.renderer.resident_pages();
+        Ok(rhi::FRHICardCapture {
+            diffuse_color_boost: diffuse_color_boost.max(1.).recip(),
+            lighting: self
+                .lighting
+                .ranges(page_start + 4 * count + count.div_ceil(2)),
+            card_data: [card_start, 7 * self.scene.card_count],
+            mesh_data: [mesh_start, 6 * self.scene.instances.len()],
+            page_table: [page_start + 4 * count, 2 * count],
+            primitive_map: [base, self.scene.primitive_indices.len()],
+            instance_map: [instance_start, self.scene.instance_indices.len()],
+            reset: self.renderer.frame == 1,
+            size: self.renderer.capture_size,
+            atlas_size: self.renderer.atlas_size,
+            pages,
+        })
     }
 
     /// Report scheduled work separately from submitted raster draws.
@@ -427,26 +535,32 @@ impl FLumenSceneFrameTemporaries {
 
     /// Reserve primitive indirection, card tables, page rows and paired sampling entries.
     pub fn row_count(&self) -> usize {
-        let pages = self.planned_pages();
+        let pages = self.renderer.resident_pages();
         self.scene.primitive_indices.len().div_ceil(4)
+            + self.scene.instance_indices.len().div_ceil(4)
             + self.scene.instances.len() * 6
             + self.scene.card_count * 7
             + pages * 4
             + pages.div_ceil(2)
-            + 2
+            + self.lighting.row_count()
     }
 
     /// Emit physical page descriptors and packed sample addresses in virtual order.
     fn upload_pages(&self, data: &mut FShaderParameters) {
         let mut pair: Option<[f32; 2]> = None;
-        for (index, mip) in self.renderer.locked_mips.iter().enumerate() {
-            if let Some(mip) = mip {
+        for &index in &self.renderer.allocation_order {
+            if let Some(mip) = &self.renderer.locked_mips[index] {
                 for row in mip.card_page_data(index as u32, self.renderer.atlas_size) {
                     data.append_vectors(&row);
                 }
             }
         }
-        for mip in self.renderer.locked_mips.iter().flatten() {
+        for mip in self
+            .renderer
+            .allocation_order
+            .iter()
+            .filter_map(|&i| self.renderer.locked_mips[i].as_ref())
+        {
             for entry in mip.entries() {
                 let address = entry
                     .sample
@@ -465,23 +579,15 @@ impl FLumenSceneFrameTemporaries {
         }
     }
 
-    /// Append the surface cache tables before the unchanged ray hierarchy.
-    pub fn upload(&self, data: &mut FShaderParameters, base: usize) -> Result<(), String> {
+    /// Append SRV payloads after geometry and verify their exact logical length.
+    pub fn upload(&self, data: &mut FShaderParameters) -> Result<(), String> {
+        let initial = data.bytes().len();
         let scene = &self.scene;
-        let address = |offset| {
-            u32::try_from(offset).map_err(|e| format!("Surface cache address overflow: {e}"))
-        };
-        let mesh_start = base + scene.primitive_indices.len().div_ceil(4);
-        let card_start = mesh_start + 6 * scene.instances.len();
-        let page_start = card_start + 7 * scene.card_count;
-        let sample_start = page_start + 4 * self.planned_pages();
-        let header = [
-            address(base)?,
-            address(mesh_start)?,
-            address(card_start)?,
-            address(scene.instances.len())?,
-        ];
-        for indices in scene.primitive_indices.chunks(4) {
+        for indices in scene
+            .primitive_indices
+            .chunks(4)
+            .chain(scene.instance_indices.chunks(4))
+        {
             let values: [f32; 4] =
                 from_fn(|i| f32::from_bits(indices.get(i).copied().unwrap_or(u32::MAX)));
             data.push([values[0], values[1], values[2]], values[3]);
@@ -500,16 +606,14 @@ impl FLumenSceneFrameTemporaries {
             card.upload(data, 1, mip.as_ref());
         }
         self.upload_pages(data);
-        let [p, s, n, count] = [
-            address(page_start)?,
-            address(sample_start)?,
-            address(self.planned_pages())?,
-            address(scene.card_count)?,
-        ]
-        .map(f32::from_bits);
-        data.push([p, s, n], count);
-        let [x, y, z, w] = header.map(f32::from_bits);
-        data.push([x, y, z], w);
+        self.lighting.upload(data);
+        let actual = data.bytes().len() - initial;
+        if actual != self.row_count() * 16 {
+            return Err(format!(
+                "Lumen table size {actual} disagrees with {} float4 rows",
+                self.row_count()
+            ));
+        }
         Ok(())
     }
 }

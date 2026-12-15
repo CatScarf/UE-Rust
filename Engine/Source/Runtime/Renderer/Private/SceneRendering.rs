@@ -33,6 +33,8 @@ mod lumen_reflections;
 pub mod lumen_scene;
 #[path = "Lumen/LumenSceneCardCapture.rs"]
 pub mod lumen_scene_card_capture;
+#[path = "Lumen/LumenSceneLighting.rs"]
+pub mod lumen_scene_lighting;
 #[path = "Lumen/LumenSceneRendering.rs"]
 pub mod lumen_scene_rendering;
 #[path = "Lumen/LumenScreenProbeGather.rs"]
@@ -338,24 +340,21 @@ impl FSceneRenderer {
         ray_scene
             .update(&candidates)
             .map_err(|e| format!("Build ray tracing scene: {e}"))?;
-        let card_base = offset;
-        let cards = if ray_scene.row_count() != 0
-            && view.post_process.lumen_hardware_ray_tracing
-            && start == 0
+        if start == 0
+            && (ray_scene.row_count() == 0 || !view.post_process.lumen_hardware_ray_tracing)
+        {
+            state.surface_cache = None;
+        }
+        if ray_scene.row_count() != 0 && view.post_process.lumen_hardware_ray_tracing && start == 0
         {
             let scene = lumen_mesh_cards::FLumenSceneFrameTemporaries::prepare(
                 &mut state.surface_cache,
                 draws.iter().map(|(_, _, batch)| *batch),
-                view.origin,
-                view.post_process.lumen_scene_detail,
+                view,
             )
             .map_err(|e| format!("Prepare Lumen mesh cards: {e}"))?;
             timings.planned_card_pages += scene.planned_pages();
-            offset += scene.row_count();
-            Some(scene)
-        } else {
-            None
-        };
+        }
         let root = if ray_scene.row_count() == 0 {
             0
         } else {
@@ -648,11 +647,6 @@ impl FSceneRenderer {
             }
             data.push(face.origin, 0.);
         }
-        if let Some(cards) = cards {
-            cards
-                .upload(data, card_base)
-                .map_err(|e| format!("Upload Lumen mesh cards: {e}"))?;
-        }
         ray_scene.upload(data);
         if fog.is_some_and(|(layer, _)| layer.volumetric) {
             let mut values = lights
@@ -872,7 +866,7 @@ impl FSceneRenderer {
         let local = light_rendering::FLocalLightSceneProxy::collect(world, candidate)
             .map_err(|e| format!("Primary scene lights: {e}"))?;
         self.mesh_pass.begin();
-        let base_pass = if hardware {
+        let mut base_pass = if hardware {
             base_pass::opaque(
                 candidate,
                 world,
@@ -921,6 +915,25 @@ impl FSceneRenderer {
             size,
         )
         .map_err(|e| format!("Scene upload preparation failed: {e}"))?;
+        if deferred
+            && view.post_process.lumen_hardware_ray_tracing
+            && let Some(pass) = &mut base_pass
+            && let Some(cache) = &self.states[0].surface_cache
+        {
+            // Append variable-size cache data after immutable geometry so page growth cannot relocate material inputs.
+            let base = layout.byte_count() / 16;
+            if cache.row_count() != 0 {
+                cache
+                    .upload(&mut self.upload)
+                    .map_err(|e| format!("Upload Lumen mesh cards: {e}"))?;
+                layout
+                    .parameters(&self.upload)
+                    .map_err(|e| format!("Append Lumen card ranges: {e}"))?;
+            }
+            pass.card_capture = cache
+                .capture(pass, base, view.post_process.lumen_diffuse_color_boost)
+                .map_err(|e| format!("Build card page draws: {e}"))?;
+        }
         let mut additional_views = Vec::with_capacity(others.len());
         for (other, state) in others.iter().zip(&mut self.states[1..]) {
             let r = other.rect;

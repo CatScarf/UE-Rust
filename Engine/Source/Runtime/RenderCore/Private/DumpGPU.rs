@@ -215,7 +215,7 @@ pub fn stride(format: &str) -> Option<usize> {
         "PF_FloatRGB" | "PF_FloatR11G11B10" | "PF_R8G8B8A8" | "PF_B8G8R8A8" | "PF_A2B10G10R10"
         | "PF_G16R16" | "PF_R16G16_UINT" | "PF_DepthStencil" | "PF_R32_FLOAT"
         | "PF_ShadowDepth" | "PF_R32_UINT" => Some(4),
-        "PF_R16F" | "PF_R16_UINT" | "PF_R8G8" => Some(2),
+        "PF_G16" | "PF_R16F" | "PF_R16_UINT" | "PF_R8G8" => Some(2),
         "PF_G8" | "PF_R8" => Some(1),
         _ => None,
     }
@@ -262,6 +262,7 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
         "PF_R32_UINT" => [u(0) as f32; 4],
         "PF_R16_UINT" => [f32::from(u16::from_le_bytes([bytes[0], bytes[1]])); 4],
         "PF_R16F" => [h(0); 4],
+        "PF_G16" => [f32::from(u16::from_le_bytes([bytes[0], bytes[1]])) / 65535.; 4],
         "PF_R8G8" => [c(0), c(1), 0., 1.],
         "PF_G8" | "PF_R8" => [c(0); 4],
         _ => return None,
@@ -303,6 +304,86 @@ fn pointer(index: usize) -> String {
 }
 
 impl FCapture {
+    /// Slice the GPU scene readback using the same float4 offsets and element counts as the bound SRVs.
+    pub fn write_card_tables(
+        &mut self,
+        scene: &[u8],
+        tables: [[usize; 2]; 5],
+        lighting: [[usize; 2]; 9],
+        pass: usize,
+        producer: &mut FPass,
+    ) -> Result<(), String> {
+        let [cards, meshes, addresses, instances, primitives] = tables;
+        let first_page = cards[0]
+            .checked_add(cards[1])
+            .ok_or("Card page base overflow")?;
+        let page_rows = addresses[0]
+            .checked_sub(first_page)
+            .ok_or("Card page data overlaps card records")?;
+        if addresses[1].checked_mul(2) != Some(page_rows)
+            || !cards[1].is_multiple_of(7)
+            || !meshes[1].is_multiple_of(6)
+        {
+            return Err(format!("Mismatched Lumen table extents {tables:?}"));
+        }
+        let updates = [
+            "Lumen.CardPageUpdateDataBuffer",
+            "Lumen.PriorityHistogram",
+            "Lumen.PriorityBucketIndices",
+            "Lumen.CardPageTileAllocator",
+            "Lumen.DirectLighting.CardPageIndexAllocator",
+            "Lumen.DirectLighting.CardPageIndexData",
+            "Lumen.IndirectLighting.CardPageIndexAllocator",
+            "Lumen.IndirectLighting.CardPageIndexData",
+            "Lumen.CardTiles",
+        ]
+        .into_iter()
+        .zip(lighting)
+        .map(|(name, range)| (name, range, 4));
+        for (name, [row, count], stride) in [
+            ("Lumen.Cards", cards, 16),
+            ("Lumen.PrimitiveInstanceOffsets", primitives, 4),
+            ("Lumen.MeshCards", meshes, 16),
+            ("Lumen.PageBuffer", [first_page, page_rows], 16),
+            ("Lumen.PageTable", addresses, 4),
+            (
+                "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",
+                instances,
+                4,
+            ),
+        ]
+        .into_iter()
+        .chain(updates)
+        {
+            if count == 0 {
+                continue;
+            }
+            let start = row
+                .checked_mul(16)
+                .ok_or_else(|| format!("{name} byte offset overflow"))?;
+            let end = count
+                .checked_mul(stride)
+                .and_then(|n| n.checked_add(start))
+                .ok_or_else(|| format!("{name} byte range overflow"))?;
+            let bytes = scene
+                .get(start..end)
+                .ok_or_else(|| format!("{name} extends beyond the scene readback"))?;
+            let format = if name == "Lumen.CardPageUpdateDataBuffer" {
+                "StructuredUint4"
+            } else if stride == 16 {
+                "StructuredFloat4"
+            } else {
+                "ByteAddressBuffer"
+            };
+            let mut resource = FResource::new(name, format, [0, 0]);
+            resource.pass = pass;
+            self.write(resource, bytes)
+                .map_err(|e| format!("Write {name}: {e}"))?;
+            producer.outputs.push(name.to_owned());
+        }
+        Ok(())
+    }
+
     /// Refuse to mix a new frame with any previously exported resources.
     pub fn open(path: &Path) -> Result<Self, String> {
         if path.as_os_str().is_empty() {
@@ -1343,14 +1424,18 @@ impl FCapture {
             }
         } else {
             desc["Desc"] = json!("FRDGBufferDesc");
-            let stride = if r.format == "StructuredFloat4" {
+            let stride = if matches!(r.format.as_str(), "StructuredFloat4" | "StructuredUint4") {
                 16
             } else {
                 4
             };
             desc["BytesPerElement"] = json!(stride);
             desc["NumElements"] = json!(bytes.len() / stride);
-            desc["Usage"] = json!(["StructuredBuffer"]);
+            desc["Usage"] = if r.format == "ByteAddressBuffer" {
+                json!(["ByteAddressBuffer", "ShaderResource"])
+            } else {
+                json!(["StructuredBuffer"])
+            };
             if matches!(
                 r.name.as_str(),
                 "EyeAdaptationBuffer" | "PreviousEyeAdaptationBuffer"

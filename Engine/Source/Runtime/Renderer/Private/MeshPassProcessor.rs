@@ -392,6 +392,7 @@ pub(super) struct FMeshPassProcessor {
     pub(super) moving_stream: Option<super::base_pass::FDeferredStream>,
     pub(super) deferred_stream: Option<super::base_pass::FDeferredStream>,
     selection: Option<Arc<rhi::FRHIMaterialShader>>,
+    card_constants: std::collections::BTreeMap<[u32; 6], FMeshMaterialShader>,
     constants: std::collections::BTreeMap<[u32; 6], FMeshMaterialShader>,
 }
 
@@ -401,9 +402,46 @@ impl FMeshPassProcessor {
         &mut self,
         inputs: FMaterialInputs,
     ) -> Result<Option<FMeshMaterialShader>, String> {
+        self.uniform_pass(inputs, 3)
+            .map_err(|e| format!("Deferred uniform: {e}"))
+    }
+
+    /// Build the capture shader independently of the camera GBuffer permutation.
+    pub fn card_material(
+        &mut self,
+        resource: &ue_engine::material_input::FMaterialResource,
+    ) -> Result<Option<Arc<rhi::FRHIMaterialShader>>, String> {
+        let shader = if let Some(program) = &resource.program {
+            if matches!(
+                program.blend,
+                ue_engine::material_compiler::EBlendMode::Additive
+                    | ue_engine::material_compiler::EBlendMode::Translucent
+            ) {
+                return Ok(None);
+            }
+            self.permutation(program, 6)
+                .map_err(|e| format!("Card graph: {e}"))?
+        } else {
+            self.uniform_pass(resource.inputs, 6)
+                .map_err(|e| format!("Card constants: {e}"))?
+        };
+        Ok(shader.and_then(|s| s.pixel_shader))
+    }
+
+    /// Cache the uniform shader by pass and all six material properties.
+    fn uniform_pass(
+        &mut self,
+        inputs: FMaterialInputs,
+        attachment: usize,
+    ) -> Result<Option<FMeshMaterialShader>, String> {
+        let cache = if attachment == 6 {
+            &mut self.card_constants
+        } else {
+            &mut self.constants
+        };
         let [r, g, b] = inputs.base_color;
         let key = [r, g, b, inputs.metallic, inputs.specular, inputs.roughness].map(f32::to_bits);
-        if let Some(shader) = self.constants.get(&key) {
+        if let Some(shader) = cache.get(&key) {
             return Ok(Some(shader.clone()));
         }
         let program = FMaterialProgram {
@@ -414,12 +452,12 @@ impl FMeshPassProcessor {
             roughness: inputs.roughness,
             ..Default::default()
         };
-        let Some(shader) = FMeshMaterialShader::build(&program, 3, &mut self.textures)
+        let Some(shader) = FMeshMaterialShader::build(&program, attachment, &mut self.textures)
             .map_err(|e| format!("Constant deferred material: {e}"))?
         else {
             return Ok(None);
         };
-        self.constants.insert(key, shader.clone());
+        cache.insert(key, shader.clone());
         Ok(Some(shader))
     }
 

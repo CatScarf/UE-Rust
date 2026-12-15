@@ -16,6 +16,48 @@ impl FHLSLMaterialTranslator {
         format!("Out.MRT[0]=float4(EncodeNormal(normalize({normal})),0);\n")
     }
 
+    /// Feed the generated material values to the mounted Lumen card base pass.
+    fn card_outputs(
+        code: &mut String,
+        program: &FMaterialProgram,
+        outputs: [(&str, Option<usize>, f32); 3],
+        normal: &str,
+    ) -> Result<(), String> {
+        for (name, output, default) in outputs {
+            if !default.is_finite() {
+                return Err(format!("Non-finite {name} fallback"));
+            }
+            let expression = output.map_or_else(|| format!("{default:?}"), |r| format!("r{r}.x"));
+            code.push_str(&format!("PixelMaterialInputs.{name}={expression};\n"));
+        }
+        let emission = program
+            .emissive_output
+            .map_or_else(|| "float3(0,0,0)".to_owned(), |r| format!("r{r}"));
+        let color = program.color;
+        let model = if let Some(scatter) = program.subsurface_output {
+            code.push_str(&format!(
+                "PixelMaterialInputs.Subsurface=float4(r{scatter},0);\n"
+            ));
+            "SHADINGMODELID_SUBSURFACE"
+        } else {
+            "SHADINGMODELID_DEFAULT_LIT"
+        };
+        code.push_str(&format!(
+            r#"
+PixelMaterialInputs.BaseColor=r{color};
+PixelMaterialInputs.EmissiveColor={emission};
+PixelMaterialInputs.ShadingModel={model};
+FMaterialPixelParameters Surface;
+Surface.WorldNormal={normal};
+FLumenCardBasePassOutput Capture=LumenCardBasePass(PixelMaterialInputs,Surface,In.SvPosition);
+Out.MRT[0]=Capture.Target0;
+Out.MRT[1]=Capture.Target1;
+Out.MRT[2]=Capture.Target2;
+"#
+        ));
+        Ok(())
+    }
+
     /// Walk backwards from the requested attachment, ignoring expressions used only by other passes.
     pub fn gbuffer(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
         let shader = FMaterialShader::translate(program)
@@ -45,7 +87,7 @@ impl FHLSLMaterialTranslator {
                     live[r] = true;
                 }
             }
-            3 => {
+            3 | 6 => {
                 live[program.color] = true;
                 for output in [
                     program.normal_output,
@@ -100,7 +142,7 @@ impl FHLSLMaterialTranslator {
                 .iter()
                 .zip(&live)
                 .any(|((op, _), used)| *used && *op == 48)
-                || matches!(attachment, 0 | 3)
+                || matches!(attachment, 0 | 3 | 6)
                     && program.normal_output.is_some()
                     && !program.world_space_normal,
         };
@@ -275,7 +317,14 @@ impl FHLSLMaterialTranslator {
             let value = program
                 .opacity_output
                 .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
-            code.push_str(&format!("PixelMaterialInputs.OpacityMask={value};\nclip(GetMaterialMaskInputRaw(PixelMaterialInputs)-({clip:?}));\n"));
+            code.push_str(&format!("PixelMaterialInputs.OpacityMask={value};\n"));
+            if attachment == 6 {
+                code.push_str(&format!("CardMaskThreshold={clip:?};\n"));
+            } else {
+                code.push_str(&format!(
+                    "clip(GetMaterialMaskInputRaw(PixelMaterialInputs)-({clip:?}));\n"
+                ));
+            }
         }
         if attachment == 5 {
             if matches!(
@@ -287,7 +336,7 @@ impl FHLSLMaterialTranslator {
             }
             code.push_str("Out.MRT[0]=float4(In.SvPosition.z,0,0,0);\n");
         }
-        if matches!(attachment, 0 | 3) {
+        if matches!(attachment, 0 | 3 | 6) {
             let normal = program.normal_output.map_or_else(
                 || "DecodeNormal(Parameters.Normal.xyz)".to_owned(),
                 |r| format!("r{r}"),
@@ -299,6 +348,11 @@ impl FHLSLMaterialTranslator {
             } else {
                 normal
             };
+            if attachment == 6 {
+                Self::card_outputs(code, program, outputs, &normal)
+                    .map_err(|e| format!("Translate Lumen card: {e}"))?;
+                return Ok(Some(result));
+            }
             code.push_str(&Self::encode_normal(&normal));
             if attachment == 3 {
                 code.push_str("Out.MRT[5]=float4(round(Parameters.Normal.w),0,0,0);\n");

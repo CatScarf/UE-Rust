@@ -37,6 +37,7 @@ impl FLumenCardClipSphereCulling {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct FSurfaceCacheRequest {
     pub card_index: usize,
     pub res_level: u32,
@@ -190,14 +191,115 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
 use crate::lumen_scene_card_capture::FCardPageRenderData;
 
 pub struct FLumenCardRenderer {
+    pub(super) frame: u32,
+    pending: Vec<FSurfaceCacheRequest>,
+    last_capture: ue_core::binary_heap::FBinaryHeap<u32>,
+    page_owners: Vec<(usize, usize)>,
+    pub(super) allocation_order: Vec<usize>,
     pub pages: Vec<FCardPageRenderData>,
     pub capture_texels: u64,
     pub locked_mips: Vec<Option<FLumenSurfaceMipMap>>,
     pub atlas: FLumenSurfaceCacheAllocator,
     pub atlas_size: [u32; 2],
+    pub capture_size: [u32; 2],
 }
 
 impl FLumenCardRenderer {
+    const CAPTURES: usize = 300;
+    /// Count virtual pages independently of the transient list of scheduled captures.
+    pub fn resident_pages(&self) -> usize {
+        self.page_owners.len()
+    }
+
+    /// Schedule pending locked pages before assigning spare capacity to recaptures.
+    pub fn advance(&mut self, meshes: &[FLumenMeshCards]) -> Result<(), String> {
+        let cards: Vec<_> = meshes.iter().flat_map(|mesh| &mesh.cards).collect();
+        if cards.len() != self.locked_mips.len() {
+            return Err("Surface cache topology changed during capture".into());
+        }
+        self.frame = self.frame.wrapping_add(1).max(1);
+        self.pages.clear();
+        self.capture_texels = 0;
+        let size = self.capture_size.map(|v| v / PHYSICAL_PAGE_SIZE);
+        let mut temporary = FLumenSurfaceCacheAllocator::new(size)
+            .map_err(|e| format!("Reset temporary capture pages: {e}"))?;
+        self.allocate_pending(&cards, &mut temporary)
+            .map_err(|e| format!("Continue surface capture: {e}"))?;
+        self.refresh(&cards, &mut temporary)
+            .map_err(|e| format!("Refresh surface capture: {e}"))
+    }
+
+    /// Rebuild the distance histogram from outstanding requests only.
+    fn allocate_pending(
+        &mut self,
+        cards: &[&FLumenCard],
+        temporary: &mut FLumenSurfaceCacheAllocator,
+    ) -> Result<(), String> {
+        let mut requests = self.pending.clone();
+        FLumenSurfaceCacheUpdateMeshCardsTask::select(&mut requests, Self::CAPTURES);
+        for request in requests {
+            self.lock(cards[request.card_index], request, temporary)
+                .map_err(|e| format!("Allocate surface mip: {e}"))?;
+            if self.pages.len() >= Self::CAPTURES {
+                break;
+            }
+        }
+        self.pending
+            .retain(|request| self.locked_mips[request.card_index].is_none());
+        Ok(())
+    }
+
+    /// Revisit the least recently captured pages within both refresh budgets.
+    fn refresh(
+        &mut self,
+        cards: &[&FLumenCard],
+        temporary: &mut FLumenSurfaceCacheAllocator,
+    ) -> Result<(), String> {
+        let fraction = 0.125;
+        let area = self.capture_size[0] * self.capture_size[1];
+        let mut texels =
+            ((area as f32 * fraction) as u32).max(PHYSICAL_PAGE_SIZE * PHYSICAL_PAGE_SIZE);
+        let count = ((Self::CAPTURES as f32 * fraction) as usize).clamp(1, Self::CAPTURES);
+        let remaining = Self::CAPTURES.saturating_sub(self.pages.len());
+        for _ in 0..count.min(remaining) {
+            let Some((index, frame)) = self.last_capture.top() else {
+                break;
+            };
+            if self.frame.wrapping_sub(frame) == 0 {
+                break;
+            }
+            let (card_index, local) = self.page_owners[index];
+            let mip = self.locked_mips[card_index]
+                .as_ref()
+                .ok_or_else(|| format!("Missing mip for page {index}"))?;
+            let entry = &mip.entries()[local];
+            let rect = entry
+                .physical_rect()
+                .ok_or_else(|| format!("No atlas mapping for page {index}"))?;
+            let cost = (rect[1][0] - rect[0][0]) * (rect[1][1] - rect[0][1]);
+            if cost > texels || !temporary.is_space_available(mip, true) {
+                break;
+            }
+            let capture = temporary
+                .capture_rect(mip)
+                .ok_or("Failed to reserve card refresh rectangle")?;
+            texels -= cost;
+            self.capture_texels += u64::from(cost);
+            self.pages.push(FCardPageRenderData::new(
+                cards[card_index],
+                card_index,
+                index as u32,
+                entry.card_uv_rect,
+                capture,
+                rect,
+            ));
+            self.last_capture
+                .update(self.frame, index)
+                .map_err(|e| format!("Touch surface page {index}: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Size the temporary atlas to admit at least one maximum resolution card.
     fn capture_size(size: [u32; 2], factor: f32, limit: u32) -> [u32; 2] {
         let mult = factor.clamp(1., 1024.).sqrt().recip();
@@ -225,8 +327,7 @@ impl FLumenCardRenderer {
     ) -> Result<Self, String> {
         let task =
             FLumenSurfaceCacheUpdateMeshCardsTask::new(max_distance, detail, resolution, false);
-        let budget = 300;
-        let requests = task.gather(meshes, origins, budget);
+        let pending = task.gather(meshes, origins, usize::MAX);
         let pages =
             ((4096u32.div_ceil(PHYSICAL_PAGE_SIZE) as f32 * resolution) as u32).clamp(1, 64);
         let atlas_size = [pages * PHYSICAL_PAGE_SIZE; 2];
@@ -237,20 +338,21 @@ impl FLumenCardRenderer {
             .map_err(|e| format!("Create capture cache: {e}"))?;
         let cards: Vec<_> = meshes.iter().flat_map(|mesh| &mesh.cards).collect();
         let mut renderer = Self {
+            frame: 1,
+            pending,
+            last_capture: Default::default(),
+            page_owners: Vec::new(),
+            allocation_order: Vec::new(),
             pages: Vec::new(),
             capture_texels: 0,
             locked_mips: (0..cards.len()).map(|_| None).collect(),
             atlas,
             atlas_size,
+            capture_size: size.map(|n| n * PHYSICAL_PAGE_SIZE),
         };
-        for request in requests {
-            renderer
-                .lock(cards[request.card_index], request, &mut temporary)
-                .map_err(|e| format!("Allocate locked Lumen mip: {e}"))?;
-            if renderer.pages.len() >= budget {
-                break;
-            }
-        }
+        renderer
+            .allocate_pending(&cards, &mut temporary)
+            .map_err(|e| format!("Schedule initial card captures: {e}"))?;
         Ok(renderer)
     }
 
@@ -262,7 +364,7 @@ impl FLumenCardRenderer {
         temporary: &mut FLumenSurfaceCacheAllocator,
     ) -> Result<(), String> {
         let card_index = request.card_index;
-        let first = self.pages.len() as u32;
+        let first = self.resident_pages() as u32;
         let mut level = request.res_level;
         let mut mip = loop {
             let candidate = FLumenSurfaceMipMap::new(card, level, first)
@@ -291,6 +393,11 @@ impl FLumenCardRenderer {
             let [width, height]: [u32; 2] =
                 from_fn(|axis| capture_rect[1][axis] - capture_rect[0][axis]);
             self.capture_texels += u64::from(width) * u64::from(height);
+            let page_index = self.page_owners.len();
+            self.last_capture
+                .add(self.frame, page_index)
+                .map_err(|e| format!("Track page {page_index}: {e}"))?;
+            self.page_owners.push((card_index, i));
             self.pages.push(FCardPageRenderData::new(
                 card,
                 card_index,
@@ -300,6 +407,7 @@ impl FLumenCardRenderer {
                 physical_rect,
             ));
         }
+        self.allocation_order.push(card_index);
         self.locked_mips[card_index] = Some(mip);
         Ok(())
     }

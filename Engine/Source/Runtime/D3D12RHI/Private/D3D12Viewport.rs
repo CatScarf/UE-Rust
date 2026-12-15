@@ -620,6 +620,8 @@ impl FD3D12DynamicRHI {
                     {
                         dimensions[2..4].copy_from_slice(&[x, y]);
 
+                        pass.bind_card_tables(&self.device, &scene.device)
+                            .map_err(|e| format!("Set surface cache descriptors: {e}"))?;
                         pass.record_deferred(&list, &mut dump)
                             .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
                         textures.transition_deferred(&list, true);
@@ -686,6 +688,13 @@ impl FD3D12DynamicRHI {
                                 pair[2].GetGPUVirtualAddress(),
                             );
                             list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
+                            if let Some(pipeline) =
+                                inline.and_then(|p| p.card_direct_lighting.as_ref())
+                                && let Some(base) = self.base_pass.as_ref()
+                            {
+                                base.light_cards(&list, pipeline, &mut dump)
+                                    .map_err(|e| format!("Update Lumen direct lighting: {e}"))?;
+                            }
                             self.radiance_cache
                                 .record(
                                     &list,

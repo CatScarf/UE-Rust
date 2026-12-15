@@ -275,7 +275,13 @@ impl FD3D12DynamicRHI {
             .as_deref()
             .zip(shaders.hit_proxy.as_ref())
             .map(|(pixel, stages)| {
-                base_pass::FBasePass::new(&device, &stages[0], pixel, &stages[1])
+                base_pass::FBasePass::new(
+                    &device,
+                    &stages[0],
+                    pixel,
+                    &stages[1],
+                    shaders.card_copy.as_ref(),
+                )
             })
             .transpose()
             .map_err(|e| format!("GBuffer PSOs: {e}"))?;

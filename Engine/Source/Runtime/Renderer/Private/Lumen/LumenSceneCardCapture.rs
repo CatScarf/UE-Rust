@@ -66,3 +66,73 @@ impl FCardPageRenderData {
         })
     }
 }
+
+impl FCardPageRenderData {
+    /// Translate the indexed stream's origin before composing the card projection.
+    pub fn translated_world_to_clip(&self, origin: [f32; 3]) -> [[f32; 4]; 4] {
+        let mut matrix = [[0.; 4]; 4];
+        for (i, row) in matrix[..3].iter_mut().enumerate() {
+            for (axis, element) in row[..3].iter_mut().enumerate() {
+                *element =
+                    (f64::from(self.view_rotation[i][axis]) * self.projection[axis][axis]) as f32;
+            }
+        }
+        let [x, y, z] = self.project(origin.map(f64::from)).map(|v| v as f32);
+        matrix[3] = [x, y, z, 1.];
+        matrix
+    }
+
+    /// Invert the page viewport and projection at pixel centers in the capture atlas.
+    pub fn sv_position_to_translated_world(&self) -> [[f32; 4]; 4] {
+        let [[left, top], [right, bottom]] = self.capture_rect;
+        let dx = 2. / f64::from(right - left);
+        let dy = -2. / f64::from(bottom - top);
+        let scale = [dx, dy, 1.];
+        let bias = [-1. - f64::from(left) * dx, 1. - f64::from(top) * dy, 0.];
+        let mut inverse = [[0.; 4]; 4];
+        for (i, rotation) in self.view_rotation.iter().enumerate() {
+            let mut translation = 0.;
+            for (axis, &coefficient) in rotation.iter().enumerate() {
+                let basis = f64::from(coefficient) / self.projection[axis][axis];
+                inverse[axis][i] = (basis * scale[axis]) as f32;
+                translation += basis * (bias[axis] - self.projection[3][axis]);
+            }
+            inverse[3][i] = translation as f32;
+        }
+        inverse[3][3] = 1.;
+        inverse
+    }
+
+    /// Fill the shader's camera constants, rotation and cached-lighting exposure.
+    fn material_view(&self, clock: [f32; 2], cached_ev: f32) -> [[f32; 4]; 12] {
+        let mut view = [[0.; 4]; 12];
+        let [x, y, z] = self.view_origin.map(|v| v as f32);
+        view[0] = [x, y, z, clock[0]];
+        let [fx, fy, fz] = self.view_rotation.map(|axis| axis[2]);
+        view[1] = [fx, fy, fz, clock[1]];
+        view[2..6].copy_from_slice(&self.sv_position_to_translated_world());
+        for (out, axis) in view[7..10].iter_mut().zip(self.view_rotation) {
+            out[..3].copy_from_slice(&axis);
+        }
+        view[10][3] = 1.;
+        view[11][0] = cached_ev.clamp(-16., 16.).exp2().recip();
+        view
+    }
+
+    /// Retain the full primitive section ranges instead of camera-visible spans.
+    pub(super) fn draw(
+        &self,
+        pass: &rhi::FRHIBasePass,
+        sections: &[rhi::FRHICardDraw],
+    ) -> rhi::FRHICardPage {
+        rhi::FRHICardPage {
+            card_index: self.card_index,
+            page_index: self.page_index,
+            rect: self.capture_rect,
+            destination: self.physical_rect,
+            transform: self.translated_world_to_clip(pass.geometry_origin),
+            view: self.material_view(pass.clock, 4.),
+            sections: sections.to_vec(),
+        }
+    }
+}

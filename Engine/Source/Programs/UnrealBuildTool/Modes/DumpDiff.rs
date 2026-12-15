@@ -151,6 +151,57 @@ fn semantic(name: &str) -> &str {
 }
 
 impl Frame {
+    /// Restrict transient card targets to the rectangles submitted by the capture pass.
+    fn card_mask(&self, width: usize, height: usize) -> Outcome<Option<Vec<bool>>> {
+        let Some((desc, file, _)) = self.locate("Lumen.CardCaptureRects") else {
+            return Ok(None);
+        };
+        let bytes = fs::read(self.folder.join("Resources").join(file))
+            .map_err(|e| format!("Read Lumen capture rectangles: {e}"))?;
+        let (rects, tail) = bytes.as_chunks::<16>();
+        if !tail.is_empty() {
+            return Err("Truncated Lumen rectangle list".into());
+        }
+        let count = if desc["Format"] == "StructuredUint4" {
+            rects.len()
+        } else {
+            self.passes
+                .iter()
+                .filter_map(|p| p["ParentEventScopes"].as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|label| label.strip_prefix("LumenSceneUpdate: "))
+                .find_map(|s| s.split_once(" card captures").map(|v| v.0))
+                .ok_or("Missing LumenSceneUpdate capture count")?
+                .parse::<usize>()
+                .map_err(|e| format!("Decode Lumen card count: {e}"))?
+        };
+        let active = rects
+            .get(..count)
+            .ok_or_else(|| format!("Expected {count} Lumen rectangles, got {}", rects.len()))?;
+        let mut mask = vec![
+            false;
+            width
+                .checked_mul(height)
+                .ok_or("Card capture mask overflow")?
+        ];
+        for (i, rect) in active.iter().enumerate() {
+            let [x, y, r, b]: [usize; 4] = std::array::from_fn(|axis| {
+                let at = axis * 4;
+                u32::from_le_bytes([rect[at], rect[at + 1], rect[at + 2], rect[at + 3]]) as usize
+            });
+            if x >= r || y >= b || r > width || b > height {
+                return Err(format!(
+                    "Invalid Lumen capture rectangle {i} [{x},{y},{r},{b}] for {width}x{height}"
+                ));
+            }
+            for row in y..b {
+                mask[row * width + x..row * width + r].fill(true);
+            }
+        }
+        Ok(Some(mask))
+    }
+
     /// Require completed metadata before looking up pass versions.
     fn open(dir: &str) -> Outcome<Self> {
         let folder = PathBuf::from(dir);
@@ -544,6 +595,14 @@ impl Frame {
                 *keep &= bit != 0;
             }
             view.valid_trace = Some(valid);
+        }
+        if name.starts_with("Lumen.CardCapture")
+            && name.ends_with("Atlas")
+            && let Some(view) = field.as_mut()
+        {
+            view.valid_trace = self
+                .card_mask(view.width, view.height)
+                .map_err(|e| format!("Resolve {name} capture domain: {e}"))?;
         }
         Ok(field)
     }
@@ -939,6 +998,10 @@ fn measure(
     attribution: Option<&mut regions::Attribution>,
 ) -> Outcome<()> {
     let [w, h] = left.active;
+    let card_capture = name.starts_with("Lumen.CardCapture") && name.ends_with("Atlas");
+    if card_capture && left.active != right.active {
+        return Err(format!("Incompatible card capture extents for {name}"));
+    }
     let mut sum = [0f64; 3];
     let mut means = [[0f64; 3]; 2];
     let mut regions = attribution
@@ -995,6 +1058,15 @@ fn measure(
     };
     for y in 0..h {
         for x in 0..w {
+            if card_capture
+                && [left, right].iter().any(|s| {
+                    s.valid_trace
+                        .as_ref()
+                        .is_some_and(|mask| !mask[y * s.width + x])
+                })
+            {
+                continue;
+            }
             let a = left
                 .sample(x, y, [w, h])
                 .map_err(|e| format!("Reference: {e}"))?;

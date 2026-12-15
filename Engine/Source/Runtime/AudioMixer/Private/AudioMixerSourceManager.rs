@@ -9,6 +9,8 @@ pub mod audio_generator;
 pub mod audio_mixer_clock;
 #[path = "AudioMixerCVars.rs"]
 pub mod audio_mixer_cvars;
+#[path = "AudioMixerGeneratorSource.rs"]
+pub mod audio_mixer_generator_source;
 #[path = "AudioMixerBus.rs"]
 pub mod bus;
 #[path = "AudioMixerChannelMaps.rs"]

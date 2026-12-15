@@ -124,6 +124,8 @@ pub mod linkwitz_riley_band_splitter;
 pub mod lkfs_utils;
 #[path = "LongDelayAPF.rs"]
 pub mod long_delay_apf;
+#[path = "LoudnessAnalyzer.rs"]
+pub mod loudness_analyzer;
 #[path = "MelScale.rs"]
 pub mod mel_scale;
 #[path = "MidiNoteQuantizer.rs"]
@@ -172,6 +174,8 @@ pub mod sin_osc;
 pub mod sine_wave_table_osc;
 #[path = "SlidingWindow.rs"]
 pub mod sliding_window;
+#[path = "SpectralPitchShifter.rs"]
+pub mod spectral_pitch_shifter;
 #[path = "../SpectralPitchShifterInternal.rs"]
 pub mod spectral_pitch_shifter_internal;
 #[path = "STFTProcessor.rs"]
@@ -192,6 +196,8 @@ pub mod voice_processing;
 pub mod volume_fader;
 #[path = "Encoders/WavEncoder.rs"]
 pub mod wav_encoder;
+#[path = "WavFormatUtils.rs"]
+pub mod wav_format_utils;
 #[path = "WaveShaper.rs"]
 pub mod wave_shaper;
 #[path = "WaveTableOsc.rs"]

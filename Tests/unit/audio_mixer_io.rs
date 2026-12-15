@@ -581,6 +581,71 @@ impl audio_mixer::render_step::IAudioMixerRenderStep for FTestRenderStep {
     }
 }
 
+struct FTestGeneratorManager {
+    calls: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl audio_mixer::audio_mixer_generator_source::IGeneratorSourceManager for FTestGeneratorManager {
+    /// Allocate source identifier seven.
+    fn allocate_generator_source(&mut self) -> i32 {
+        let mut calls = self
+            .calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        calls.push("allocate");
+        7
+    }
+
+    /// Record source release.
+    fn free_generator_source(&mut self, _source_id: i32) {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push("free");
+        }
+    }
+
+    /// Record source play.
+    fn play_generator_source(&mut self, _source_id: i32) {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push("play");
+        }
+    }
+
+    /// Record source stop.
+    fn stop_generator_source(&mut self, _source_id: i32) {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push("stop");
+        }
+    }
+
+    /// Record source completion query.
+    fn is_generator_source_done(&mut self, _source_id: i32) -> bool {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push("is_done");
+        }
+        true
+    }
+}
+
+/// Verify generator source allocation, play/stop and release.
+fn audio_mixer_generator_source() -> Result<(), String> {
+    use std::sync::{Arc, Mutex};
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let manager = FTestGeneratorManager {
+        calls: Arc::clone(&calls),
+    };
+    {
+        let mut source =
+            audio_mixer::audio_mixer_generator_source::FAudioMixerGeneratorSource::new(manager);
+        assert_eq!(source.get_source_id(), 7);
+        source.play();
+        source.stop();
+        assert!(source.is_done());
+    }
+    let calls = calls.lock().map_err(|e| format!("Lock calls: {e}"))?;
+    assert_eq!(*calls, vec!["allocate", "play", "stop", "is_done", "free"]);
+    Ok(())
+}
+
 /// Verify audio generator delegates and lifecycle metadata.
 fn audio_generator() -> Result<(), String> {
     use std::sync::Arc;
@@ -815,6 +880,7 @@ pub fn run() -> Result<(), String> {
     sound_file_io_enums().map_err(|e| format!("Sound file IO enums: {e}"))?;
     sound_file().map_err(|e| format!("Sound file metadata: {e}"))?;
     audio_generator().map_err(|e| format!("Audio generator: {e}"))?;
+    audio_mixer_generator_source().map_err(|e| format!("Audio mixer generator source: {e}"))?;
     audio_mixer_interfaces().map_err(|e| format!("Audio mixer interfaces: {e}"))?;
     audio_mixer_cvars().map_err(|e| format!("Audio mixer CVars: {e}"))?;
     Ok(())

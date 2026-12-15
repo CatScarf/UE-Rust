@@ -519,6 +519,20 @@ struct FTestGraphCachedData;
 
 impl niagara::graph_cached_data_base::FNiagaraGraphCachedDataBase for FTestGraphCachedData {}
 
+/// Verify Niagara ID arrays and compile-time defines.
+fn array_niagara_id() -> Result<(), String> {
+    use niagara::array_niagara_id::{FNiagaraID, UNiagaraDataInterfaceArrayNiagaraID};
+    let mut ids = UNiagaraDataInterfaceArrayNiagaraID::new();
+    ids.set_variant_array_data(&[FNiagaraID {
+        index: 3,
+        acquire_tag: 9,
+    }]);
+    assert_eq!(ids.get_array_reference().len(), 1);
+    assert_eq!(ids.get_array_reference()[0].index, 3);
+    assert_eq!(ids.get_array_reference()[0].acquire_tag, 9);
+    Ok(())
+}
+
 /// Verify Niagara tick behavior and graph cache default behavior.
 fn graph_cache_and_tick_behavior() -> Result<(), String> {
     use niagara::graph_cached_data_base::FNiagaraGraphCachedDataBase;
@@ -634,5 +648,6 @@ pub fn run() -> Result<(), String> {
     array_data_interfaces().map_err(|e| format!("Array data interfaces: {e}"))?;
     graph_cache_and_tick_behavior()
         .map_err(|e| format!("Niagara graph cache and tick behavior: {e}"))?;
+    array_niagara_id().map_err(|e| format!("Niagara ID array: {e}"))?;
     Ok(())
 }

@@ -924,6 +924,91 @@ fn uniform_partition_convolution() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify spectral pitch shifter settings and bounded processing.
+fn spectral_pitch_shifter() -> Result<(), String> {
+    use signal_processing::spectral_pitch_shifter::{
+        EFormantMode, FSettings, FSpectralPitchShifter,
+    };
+    let settings = FSettings {
+        sample_rate: 48000.0,
+        num_channels: 1,
+        window_size: 8,
+        zero_pad_factor: 4,
+        overlap_factor: 4,
+    };
+    let mut shifter =
+        FSpectralPitchShifter::with_fft(settings, Some(Box::new(FTestDft { size: 32 })));
+    assert_eq!(shifter.get_latency_frames(), 8);
+    shifter.set_pitch_shift(12.0);
+    close(shifter.get_pitch_shift_semitones(), 12.0, 1.0e-6);
+    shifter.set_speed(2.0);
+    close(shifter.get_speed(), 2.0, 1.0e-6);
+    shifter.set_formant_mode(EFormantMode::Smoothed);
+    shifter.set_formant_base_hz(220.0);
+    assert_eq!(shifter.get_input_frames_needed(0), 0);
+    shifter.reset();
+    let input = vec![0.0f32; 32];
+    let mut output = vec![0.0f32; 64];
+    let result = shifter.process(&input, &mut output);
+    assert!(result.num_input_frames_consumed >= 0);
+    assert!(result.num_output_frames_produced >= 0);
+    assert!(output.iter().all(|value| value.is_finite()));
+    Ok(())
+}
+
+/// Verify loudness weighting, energy and multichannel analysis.
+fn loudness_analyzer() -> Result<(), String> {
+    use signal_processing::loudness_analyzer::{
+        ELoudnessAnalyzerScalingMethod, ELoudnessCurveType, FLoudnessAnalyzer,
+        FLoudnessAnalyzerSettings, FMultichannelLoudnessAnalyzer,
+    };
+    let settings = FLoudnessAnalyzerSettings {
+        fft_size: 16,
+        window_type: EWindowType::None,
+        loudness_curve_type: ELoudnessCurveType::None,
+        min_analysis_frequency: 0.0,
+        max_analysis_frequency: 24000.0,
+        window_size: 16,
+        scaling_method: ELoudnessAnalyzerScalingMethod::Corrected,
+    };
+    let mut analyzer = FLoudnessAnalyzer::with_fft(
+        48000.0,
+        settings.clone(),
+        Some(Box::new(FTestDft { size: 16 })),
+    );
+    assert_eq!(analyzer.get_settings().window_size, 16);
+    let input = vec![0.5f32; 16];
+    let energy = analyzer.calculate_perceptual_energy(&input);
+    assert!(energy.is_finite() && energy > 0.0);
+    assert!(analyzer.calculate_loudness(&input).is_finite());
+    close(
+        FLoudnessAnalyzer::convert_perceptual_energy_to_loudness(1.0),
+        0.0,
+        1.0e-5,
+    );
+    close(
+        FLoudnessAnalyzer::convert_perceptual_energy_to_lkfs(1.0),
+        -0.691,
+        1.0e-5,
+    );
+    assert_eq!(
+        signal_processing::loudness_analyzer::get_equal_loudness_k_weight_for_frequency(30000.0),
+        0.0
+    );
+    let mut multichannel = FMultichannelLoudnessAnalyzer::with_fft(
+        48000.0,
+        settings,
+        Some(Box::new(FTestDft { size: 16 })),
+    );
+    let stereo_input = vec![0.5f32; 32];
+    let mut channel_energies = vec![0.0f32; 2];
+    let overall_energy =
+        multichannel.calculate_perceptual_energy(&stereo_input, 2, &mut channel_energies);
+    assert!(overall_energy.is_finite() && overall_energy > 0.0);
+    assert!(channel_energies.iter().all(|value| *value > 0.0));
+    Ok(())
+}
+
 /// Verify STFT push, analysis/synthesis and output popping.
 fn stft_processor() -> Result<(), String> {
     use signal_processing::stft_processor::FSTFTProcessor;
@@ -1445,6 +1530,8 @@ pub fn run() -> Result<(), String> {
     granulator().map_err(|error| format!("Granulator: {error}"))?;
     modified_real_fft().map_err(|error| format!("Modified real FFT: {error}"))?;
     stft_processor().map_err(|error| format!("STFT processor: {error}"))?;
+    loudness_analyzer().map_err(|error| format!("Loudness analyzer: {error}"))?;
+    spectral_pitch_shifter().map_err(|error| format!("Spectral pitch shifter: {error}"))?;
     uniform_partition_convolution()
         .map_err(|error| format!("Uniform partition convolution: {error}"))?;
     wav_encoder().map_err(|error| format!("WAV encoder: {error}"))?;

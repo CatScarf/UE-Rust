@@ -5,6 +5,8 @@ use ue_core::archive::FArchive;
 pub mod array_float;
 #[path = "../Classes/NiagaraDataInterfaceArrayInt.rs"]
 pub mod array_int;
+#[path = "../Classes/NiagaraDataInterfaceArrayNiagaraID.rs"]
+pub mod array_niagara_id;
 #[path = "NiagaraDataInterfaceAudioOscilloscope.rs"]
 pub mod audio_oscilloscope;
 #[path = "NiagaraDataInterfaceAudioSpectrum.rs"]
@@ -35,6 +37,8 @@ pub mod grid3d;
 pub mod mesh_common;
 #[path = "NiagaraDataInterfaceNeighborGrid3D.rs"]
 pub mod neighbor_grid3d;
+#[path = "../Public/NiagaraDefines.rs"]
+pub mod niagara_defines;
 #[path = "NiagaraResourceArrayWriter.rs"]
 pub mod resource_array_writer;
 #[path = "NiagaraScriptExecutionContext.rs"]

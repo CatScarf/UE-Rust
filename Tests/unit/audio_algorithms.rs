@@ -501,6 +501,73 @@ fn constant_q() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify WAV channel masks, common formats and pretty printing.
+fn wav_format_utils() -> Result<(), String> {
+    use signal_processing::audio_channel_utils::EAudioMixerChannel;
+    use signal_processing::wav_format_utils;
+    let mask = wav_format_utils::channel_mask_to_mixer_channels(0x3);
+    assert_eq!(
+        mask,
+        vec![
+            EAudioMixerChannel::FrontLeft,
+            EAudioMixerChannel::FrontRight
+        ]
+    );
+    assert_eq!(wav_format_utils::mixer_channels_to_channel_mask(&mask), 0x3);
+    assert_eq!(wav_format_utils::lex_to_string_common_format(0x3), "Stereo");
+    assert_eq!(
+        wav_format_utils::num_channels_to_common_channel_mask(2),
+        Some(0x3)
+    );
+    assert_eq!(
+        wav_format_utils::num_channels_to_mixer_channels_ref(2),
+        mask.as_slice()
+    );
+    assert_eq!(
+        wav_format_utils::channel_mask_to_mixer_channel(0x200),
+        EAudioMixerChannel::SideLeft
+    );
+    assert_eq!(
+        wav_format_utils::lex_to_string_wav_channel_mask(0x200),
+        "UE_SPEAKER_SIDE_LEFT"
+    );
+    assert_eq!(
+        wav_format_utils::make_pretty_short_string_channels(&mask),
+        "FL, FR"
+    );
+    let mut channels = Vec::new();
+    assert!(wav_format_utils::channel_id_to_mixer_channels(
+        &["FrontLeft", "SideRight"],
+        &mut channels
+    ));
+    let mut names = Vec::new();
+    wav_format_utils::mixer_channel_to_channel_ids(&channels, &mut names);
+    assert_eq!(names, vec!["FrontLeft", "SideRight"]);
+    let speakers = wav_format_utils::channel_mask_to_speakers(0x3);
+    assert_eq!(
+        speakers,
+        vec![
+            wav_format_utils::EAudioSpeakers::FrontLeft,
+            wav_format_utils::EAudioSpeakers::FrontRight
+        ]
+    );
+    assert_eq!(wav_format_utils::speakers_to_channel_mask(&speakers), 0x3);
+    let mut converted = Vec::new();
+    assert!(wav_format_utils::mixer_channels_to_speakers(
+        &mask,
+        &mut converted
+    ));
+    assert_eq!(converted, speakers);
+    assert_eq!(
+        wav_format_utils::speakers_to_mixer_channels(&speakers),
+        vec![
+            EAudioMixerChannel::FrontLeft,
+            EAudioMixerChannel::FrontRight
+        ]
+    );
+    Ok(())
+}
+
 /// Verify audio channel ordering, weights and ambisonic weights.
 fn audio_channel_utils() -> Result<(), String> {
     use signal_processing::audio_channel_utils::{
@@ -1002,6 +1069,7 @@ pub fn run() -> Result<(), String> {
     audio_debugging_utilities().map_err(|e| format!("Audio debugging utilities: {e}"))?;
     audio_channel_format_converter().map_err(|e| format!("Audio channel format converter: {e}"))?;
     audio_channel_utils().map_err(|e| format!("Audio channel utils: {e}"))?;
+    wav_format_utils().map_err(|e| format!("WAV format utils: {e}"))?;
     constant_q().map_err(|e| format!("Constant Q: {e}"))?;
     directed_graph_algo().map_err(|e| format!("Directed graph algorithms: {e}"))?;
     checked_audio_buffer().map_err(|e| format!("Checked audio buffer: {e}"))?;

@@ -1,4 +1,9 @@
-use ue_core::transform::FVector;
+use ue_core::transform::{FTransform, FVector};
+
+use crate::box3::FImplicitBox3;
+use crate::contact_point::{EContactPointType, FContactPoint as ShapeContactPoint};
+use crate::sphere::TSphere;
+use crate::sphere_convex_contact_point::sphere_convex_contact_point;
 
 /// Interpret a GJK hit time and distance into swept-contact TOI and phi.
 fn compute_swept_contact_phi_and_toi_helper(
@@ -168,5 +173,69 @@ pub fn legacy_compute_swept_contact_toi_and_phi_at_target_penetration(
         } else {
             -target_penetration
         };
+    }
+}
+
+/// Compute the world center of a sphere under a rigid transform.
+fn sphere_world_center(sphere: &TSphere, transform: &FTransform) -> FVector {
+    let rotated = transform.rotation.rotate(sphere.center);
+    std::array::from_fn(|axis| rotated[axis] + transform.translation[axis])
+}
+
+/// Generate a sphere-sphere contact point in shape-local coordinates.
+pub fn sphere_sphere_contact_point(
+    sphere1: &TSphere,
+    transform1: &FTransform,
+    sphere2: &TSphere,
+    transform2: &FTransform,
+    cull_distance: f64,
+) -> ShapeContactPoint {
+    let center1 = sphere_world_center(sphere1, transform1);
+    let center2 = sphere_world_center(sphere2, transform2);
+    let delta: FVector = std::array::from_fn(|axis| center2[axis] - center1[axis]);
+    let distance = delta[0].hypot(delta[1]).hypot(delta[2]);
+    let phi = distance - sphere1.radius - sphere2.radius;
+    if phi > cull_distance {
+        return ShapeContactPoint::default();
+    }
+    let normal = if distance > 1e-12 {
+        delta.map(|value| value / distance)
+    } else {
+        [0., 0., 1.]
+    };
+    let world_point1: FVector =
+        std::array::from_fn(|axis| center1[axis] + normal[axis] * sphere1.radius);
+    let world_point2: FVector =
+        std::array::from_fn(|axis| center2[axis] - normal[axis] * sphere2.radius);
+    let local_point = |point: FVector, transform: &FTransform| -> FVector {
+        let offset: FVector = std::array::from_fn(|axis| point[axis] - transform.translation[axis]);
+        transform.rotation.inverse().rotate(offset)
+    };
+    ShapeContactPoint {
+        shape_contact_points: [
+            local_point(world_point1, transform1),
+            local_point(world_point2, transform2),
+        ],
+        shape_contact_normal: transform2.rotation.inverse().rotate(normal),
+        phi,
+        face_index: -1,
+        contact_type: EContactPointType::VertexVertex,
+        local_triangle_edge_index: -1,
+    }
+}
+
+/// Generate a sphere-box contact point using the convex contact helper.
+pub fn sphere_box_contact_point(
+    sphere: &TSphere,
+    sphere_transform: &FTransform,
+    box_shape: &FImplicitBox3,
+    box_transform: &FTransform,
+    cull_distance: f64,
+) -> ShapeContactPoint {
+    let contact = sphere_convex_contact_point(sphere, sphere_transform, box_shape, box_transform);
+    if contact.is_set() && contact.phi <= cull_distance {
+        contact
+    } else {
+        ShapeContactPoint::default()
     }
 }

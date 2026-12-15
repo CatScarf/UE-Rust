@@ -1,5 +1,6 @@
 use chaos::FCapsule;
 use chaos::FCollisionShape;
+use chaos::FContactPointManifold;
 use chaos::FImplicitBox3;
 use chaos::capsule_convex_contact_point::capsule_convex_contact_point;
 use chaos::collision_constraint_flags::{ECollisionConstraintFlags, FIgnoreCollisionManager};
@@ -7,8 +8,11 @@ use chaos::contact_point::{EContactPointType, TContactPoint};
 use chaos::contact_points_misc_shapes::{
     compute_swept_contact_toi_and_phi_at_target_penetration,
     compute_swept_contact_toi_and_phi_at_target_penetration_from_vectors,
-    legacy_compute_swept_contact_toi_and_phi_at_target_penetration,
+    legacy_compute_swept_contact_toi_and_phi_at_target_penetration, sphere_box_contact_point,
+    sphere_sphere_contact_point,
 };
+use chaos::convex_contact_point::TConvexContactPoint;
+use chaos::convex_feature::{EConvexFeatureType, FConvexFeature};
 use chaos::epa::{EEPAResult, epa};
 use chaos::external_collision_data::{FBreakingData, FCollidingData};
 use chaos::geometry_queries::make_pose;
@@ -19,6 +23,7 @@ use chaos::gjk_simplex_data::TGJKSimplexData;
 use chaos::pbd_collision_constraints_util::compute_hash_table;
 use chaos::sphere::TSphere;
 use chaos::sphere_convex_contact_point::sphere_convex_contact_point;
+use chaos::sphere_triangle_contact_point::construct_sphere_triangle_one_shot_manifold;
 use chaos::stats_data::{FStatData, FStatHelper};
 
 /// Compare two floating point values with an absolute tolerance.
@@ -375,6 +380,94 @@ fn contact_point_shapes() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify convex features, sphere triangle and misc shape contact points.
+fn convex_contacts_and_triangles() -> Result<(), String> {
+    let feature = FConvexFeature::default();
+    assert_eq!(feature.object_index, -1);
+    assert_eq!(feature.feature_type, EConvexFeatureType::Unknown);
+    let mut convex = TConvexContactPoint::default();
+    assert!(!convex.is_set());
+    assert_eq!(convex.get_contact_point_type(), EContactPointType::Unknown);
+    convex.phi = -0.1;
+    convex.features[0].feature_type = EConvexFeatureType::Vertex;
+    convex.features[1].feature_type = EConvexFeatureType::Plane;
+    assert!(convex.is_set());
+    assert_eq!(
+        convex.get_contact_point_type(),
+        EContactPointType::VertexPlane
+    );
+    convex.features[0].feature_type = EConvexFeatureType::Plane;
+    convex.features[1].feature_type = EConvexFeatureType::Vertex;
+    assert_eq!(
+        convex.get_contact_point_type(),
+        EContactPointType::PlaneVertex
+    );
+    convex.features[0].feature_type = EConvexFeatureType::Vertex;
+    assert_eq!(convex.get_contact_point_type(), EContactPointType::EdgeEdge);
+    convex.features[0].feature_type = EConvexFeatureType::Unknown;
+    assert_eq!(convex.get_contact_point_type(), EContactPointType::Unknown);
+
+    let sphere =
+        TSphere::new([0.; 3], 0.5).map_err(|error| format!("Build triangle sphere: {error}"))?;
+    let triangle = [[-1., -1., -0.3], [1., -1., -0.3], [0., 1., -0.3]];
+    let mut manifold = FContactPointManifold {
+        normal: [0.; 3],
+        points: Vec::new(),
+    };
+    construct_sphere_triangle_one_shot_manifold(&sphere, &triangle, 0., &mut manifold);
+    assert_eq!(manifold.points.len(), 1);
+    assert!(close(manifold.points[0].separation, -0.2, 1e-9));
+    assert!(close(manifold.points[0].location[2], -0.3, 1e-9));
+    assert!(manifold.normal[2] > 0.9);
+    construct_sphere_triangle_one_shot_manifold(&sphere, &triangle, -0.5, &mut manifold);
+    assert!(manifold.points.is_empty());
+
+    let first_sphere = TSphere::new([0.; 3], 0.5)
+        .map_err(|error| format!("Build first contact sphere: {error}"))?;
+    let second_sphere = TSphere::new([0.; 3], 0.5)
+        .map_err(|error| format!("Build second contact sphere: {error}"))?;
+    let identity_pose = make_pose([0.; 3]);
+    let contact = sphere_sphere_contact_point(
+        &first_sphere,
+        &identity_pose,
+        &second_sphere,
+        &make_pose([0.8, 0., 0.]),
+        0.,
+    );
+    assert!(contact.is_set());
+    assert!(close(contact.phi, -0.2, 1e-9));
+    assert_eq!(contact.contact_type, EContactPointType::VertexVertex);
+    let miss = sphere_sphere_contact_point(
+        &first_sphere,
+        &identity_pose,
+        &second_sphere,
+        &make_pose([2., 0., 0.]),
+        0.,
+    );
+    assert!(!miss.is_set());
+
+    let box_shape = FImplicitBox3::axis_aligned([0.; 3], [1.; 3])
+        .map_err(|error| format!("Build sphere box: {error}"))?;
+    let box_contact = sphere_box_contact_point(
+        &first_sphere,
+        &make_pose([1.3, 0., 0.]),
+        &box_shape,
+        &identity_pose,
+        0.,
+    );
+    assert!(box_contact.is_set());
+    assert!(box_contact.phi < 0.);
+    let box_miss = sphere_box_contact_point(
+        &first_sphere,
+        &make_pose([3., 0., 0.]),
+        &box_shape,
+        &identity_pose,
+        0.,
+    );
+    assert!(!box_miss.is_set());
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
@@ -384,5 +477,7 @@ pub fn run() -> Result<(), String> {
     gjk_data_shapes_flags_stats()
         .map_err(|error| format!("GJK data shapes flags stats: {error}"))?;
     contact_point_shapes().map_err(|error| format!("Contact point shapes: {error}"))?;
+    convex_contacts_and_triangles()
+        .map_err(|error| format!("Convex contacts and triangles: {error}"))?;
     Ok(())
 }

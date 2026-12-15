@@ -117,6 +117,10 @@ pub mod collision_constraint_flags;
 pub mod contact_point;
 #[path = "Collision/ContactPointsMiscShapes.rs"]
 pub mod contact_points_misc_shapes;
+#[path = "../../Public/Chaos/Collision/ConvexContactPoint.rs"]
+pub mod convex_contact_point;
+#[path = "../../Public/Chaos/Collision/ConvexFeature.rs"]
+pub mod convex_feature;
 #[path = "../../Public/Chaos/Cylinder.rs"]
 pub mod cylinder;
 #[path = "../../Public/Chaos/EPA.rs"]
@@ -185,6 +189,8 @@ pub mod spatial_acceleration_collection;
 pub mod sphere;
 #[path = "../../Public/Chaos/Collision/SphereConvexContactPoint.rs"]
 pub mod sphere_convex_contact_point;
+#[path = "Collision/SphereTriangleContactPoint.rs"]
+pub mod sphere_triangle_contact_point;
 #[path = "../../Public/Chaos/Collision/StatsData.rs"]
 pub mod stats_data;
 #[path = "VelocityField.rs"]

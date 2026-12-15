@@ -319,10 +319,56 @@ impl FLumenMeshCards {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct FPrimitiveCardKey {
+    mesh: u64,
+    revision: u64,
+    two_sided: bool,
+}
+
+impl FPrimitiveCardKey {
+    /// Invalidate material hit flags independently of transformed geometry.
+    fn new(batch: FStaticMeshBatch<'_>) -> Self {
+        Self {
+            mesh: batch.mesh.render_id(),
+            revision: batch.mesh.position_revision(),
+            two_sided: batch.resource().is_some_and(|material| material.two_sided),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FPrimitiveCardReference {
+    first_instance: u32,
+    two_sided: bool,
+}
+
+impl FPrimitiveCardReference {
+    const INSTANCE_MASK: u32 = (1 << 30) - 1;
+
+    /// Reserve the same two-sided flag bit used by the inline hit group metadata.
+    fn new(index: u32, batch: FStaticMeshBatch<'_>) -> Result<Self, String> {
+        if index > Self::INSTANCE_MASK {
+            return Err(format!(
+                "Card instance base {index} exceeds packed reference range"
+            ));
+        }
+        Ok(Self {
+            first_instance: index,
+            two_sided: batch.resource().is_some_and(|m| m.two_sided),
+        })
+    }
+
+    /// Pack only for the GPU stream, preserving the full source offset in CPU storage.
+    fn word(self) -> u32 {
+        self.first_instance | (u32::from(self.two_sided) << 30)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FLumenSceneData {
     instances: Vec<FLumenMeshCards>,
-    primitive_indices: Vec<u32>,
+    primitive_indices: Vec<Option<FPrimitiveCardReference>>,
     instance_indices: Vec<u32>,
     card_count: usize,
 }
@@ -336,7 +382,7 @@ impl FLumenSceneData {
         let mut indices = BTreeMap::new();
         for draw in draws {
             let Some(batch) = draw.filter(|b| !b.is_empty() && !b.is_transient()) else {
-                scene.primitive_indices.push(u32::MAX);
+                scene.primitive_indices.push(None);
                 continue;
             };
             let mesh = batch.mesh;
@@ -365,7 +411,9 @@ impl FLumenSceneData {
                     *slot.insert(offset)
                 }
             };
-            scene.primitive_indices.push(index);
+            let reference = FPrimitiveCardReference::new(index, batch)
+                .map_err(|e| format!("Bind Lumen hit group: {e}"))?;
+            scene.primitive_indices.push(Some(reference));
         }
         Ok(scene)
     }
@@ -373,9 +421,10 @@ impl FLumenSceneData {
 
 /// Keep projection data and locked page mappings with the rendering view.
 pub(crate) struct FLumenSceneFrameTemporaries {
-    ids: Vec<Option<(u64, u64)>>,
+    ids: Vec<Option<FPrimitiveCardKey>>,
     origin: Vector,
     detail: f32,
+    radiosity: rhi::FRHIRadiosityParameters,
     scene: FLumenSceneData,
     renderer: crate::lumen_scene_rendering::FLumenCardRenderer,
     lighting: crate::lumen_scene_lighting::FLumenSceneLighting,
@@ -390,13 +439,15 @@ impl FLumenSceneFrameTemporaries {
     ) -> Result<&'a Self, String> {
         let origin = view.origin;
         let detail = view.post_process.lumen_scene_detail;
+        let radiosity = crate::lumen_radiosity::parameters(view);
         let ids = draws.clone().map(|draw| {
             draw.filter(|b| !b.is_empty() && !b.is_transient())
-                .map(|b| (b.mesh.render_id(), b.mesh.position_revision()))
+                .map(FPrimitiveCardKey::new)
         });
         let reuse = state.as_ref().is_some_and(|cache| {
             cache.origin == origin
                 && cache.detail == detail
+                && cache.radiosity == radiosity
                 && cache.ids.iter().copied().eq(ids.clone())
         });
         if reuse && let Some(cache) = state.as_mut() {
@@ -426,6 +477,7 @@ impl FLumenSceneFrameTemporaries {
                 ids: ids.collect(),
                 origin,
                 detail,
+                radiosity,
                 scene,
                 renderer,
                 lighting: Default::default(),
@@ -442,7 +494,7 @@ impl FLumenSceneFrameTemporaries {
                 &cache.scene.instances,
                 &[camera],
                 view.post_process.lumen_scene_lighting_update_speed,
-                reuse,
+                reuse && cache.renderer.frame > 2,
             )
             .map_err(|e| format!("Schedule surface lighting: {e}"))?;
         Ok(cache)
@@ -468,11 +520,11 @@ impl FLumenSceneFrameTemporaries {
                 .primitive_indices
                 .get(primitive as usize)
                 .ok_or_else(|| format!("No Lumen primitive {primitive} for section {i}"))?;
-            if id == u32::MAX {
+            let Some(reference) = id else {
                 continue;
-            }
+            };
             for span in &section.card_ranges {
-                let offset = (id as usize)
+                let offset = (reference.first_instance as usize)
                     .checked_add(span.instance)
                     .ok_or("Lumen source offset overflow")?;
                 let &mesh = self.scene.instance_indices.get(offset).ok_or_else(|| {
@@ -512,6 +564,7 @@ impl FLumenSceneFrameTemporaries {
         let page_start = card_start + 7 * self.scene.card_count;
         let count = self.renderer.resident_pages();
         Ok(rhi::FRHICardCapture {
+            radiosity: self.radiosity,
             diffuse_color_boost: diffuse_color_boost.max(1.).recip(),
             lighting: self
                 .lighting
@@ -583,11 +636,18 @@ impl FLumenSceneFrameTemporaries {
     pub fn upload(&self, data: &mut FShaderParameters) -> Result<(), String> {
         let initial = data.bytes().len();
         let scene = &self.scene;
-        for indices in scene
-            .primitive_indices
-            .chunks(4)
-            .chain(scene.instance_indices.chunks(4))
-        {
+        for group in scene.primitive_indices.chunks(4) {
+            let values: [f32; 4] = from_fn(|i| {
+                let word = group
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .map_or(u32::MAX, FPrimitiveCardReference::word);
+                f32::from_bits(word)
+            });
+            data.push([values[0], values[1], values[2]], values[3]);
+        }
+        for indices in scene.instance_indices.chunks(4) {
             let values: [f32; 4] =
                 from_fn(|i| f32::from_bits(indices.get(i).copied().unwrap_or(u32::MAX)));
             data.push([values[0], values[1], values[2]], values[3]);

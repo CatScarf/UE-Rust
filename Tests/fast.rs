@@ -1,5 +1,6 @@
 #[path = "integration/main.rs"]
 mod integration;
+mod sky;
 #[path = "unit/main.rs"]
 mod unit;
 

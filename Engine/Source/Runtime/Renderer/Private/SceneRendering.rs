@@ -27,6 +27,8 @@ mod eye_adaptation;
 mod hit_proxy_rendering;
 #[path = "Lumen/LumenMeshCards.rs"]
 pub mod lumen_mesh_cards;
+#[path = "Lumen/LumenRadiosity.rs"]
+mod lumen_radiosity;
 #[path = "Lumen/LumenReflections.rs"]
 mod lumen_reflections;
 #[path = "Lumen/LumenScene.rs"]

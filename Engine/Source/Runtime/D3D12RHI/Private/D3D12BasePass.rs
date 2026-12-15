@@ -99,7 +99,8 @@ impl FSection {
 struct FCardPass {
     clear: bool,
     tables: [[usize; 2]; 5],
-    lighting: [[usize; 2]; 9],
+    lighting: [[usize; 2]; 10],
+    radiosity: rhi::FRHIRadiosityParameters,
     diffuse_color_boost: f32,
     physical: render_target::FSurfaceCacheAtlas,
     copy: render_target::FCardCopyBindings,
@@ -151,10 +152,18 @@ impl FCardPass {
         let cameras = FD3D12UniformBuffer::card_views(rhi, &source.pages)
             .map_err(|e| format!("Bind capture views: {e}"))?;
         let (physical, clear) = match retained {
-            Some(atlas) if atlas.size == source.atlas_size => (atlas, source.reset),
+            Some(atlas)
+                if atlas.size == source.atlas_size && atlas.radiosity == source.radiosity =>
+            {
+                (atlas, source.reset)
+            }
             _ => (
-                render_target::FSurfaceCacheAtlas::new(&rhi.device, source.atlas_size)
-                    .map_err(|e| format!("Prepare physical card atlas: {e}"))?,
+                render_target::FSurfaceCacheAtlas::new(
+                    &rhi.device,
+                    source.atlas_size,
+                    source.radiosity,
+                )
+                .map_err(|e| format!("Prepare physical card atlas: {e}"))?,
                 true,
             ),
         };
@@ -163,6 +172,7 @@ impl FCardPass {
         Ok(Some(Self {
             tables,
             lighting: source.lighting,
+            radiosity: source.radiosity,
             diffuse_color_boost: source.diffuse_color_boost,
             clear,
             atlas,
@@ -1152,6 +1162,54 @@ impl FBasePass {
             .physical
             .shade_tiles(list, pipeline, constants, address(count)?, dump)
             .map_err(|e| format!("Shade {count} surface tiles: {e}"))
+    }
+
+    /// Dispatch the indirect page list against the same immutable table version used by direct light.
+    pub(super) fn light_radiosity(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipelines: &ray_tracing::FRadiosityPipelines,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let Some(cards) = self
+            .views
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|view| view.card_capture.as_ref())
+        else {
+            return Ok(());
+        };
+        let [first, rows] = cards.tables[0];
+        let [updates, words] = cards.lighting[0];
+        let [tiles, scheduled] = cards.lighting[9];
+        // A cleared atlas has no previous bounce for the first gather.
+        let count = if cards.clear { 0 } else { scheduled };
+        if !rows.is_multiple_of(7) || !words.is_multiple_of(4) || count > words / 4 * 256 {
+            return Err(format!(
+                "Inconsistent radiosity page table: {count} tiles for {words} words"
+            ));
+        }
+        let address = |value: usize| {
+            u32::try_from(value).map_err(|e| format!("Radiosity table value {value}: {e}"))
+        };
+        let params = cards.radiosity;
+        let [width, height] = cards.physical.size;
+        let constants = [
+            address(first + rows)?,
+            address(updates)?,
+            address(tiles)?,
+            if pipelines.temporal { 4 } else { 1 },
+            width | (height << 16),
+            params
+                .sampling_word(address(count)?)
+                .map_err(|e| format!("Pack radiosity lattice: {e}"))?,
+            params.max_trace_distance.to_bits(),
+            cards.diffuse_color_boost.to_bits(),
+        ];
+        cards
+            .physical
+            .update_radiosity(list, &pipelines.stages, constants, address(count)?, dump)
+            .map_err(|e| format!("Update {count} indirect card tiles: {e}"))
     }
 
     /// Bind the card tables to the scene allocation selected for this submission.

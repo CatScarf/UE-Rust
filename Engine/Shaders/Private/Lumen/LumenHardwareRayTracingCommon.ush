@@ -106,4 +106,129 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
     }
     return primitive;
 }
+
+#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF
+struct FLumenMinimalRayResult
+{
+    uint primitive;
+    uint face;
+    float distance;
+    bool frontFace;
+    bool twoSided;
+    bool completed;
+};
+
+struct FRayTracedLightingResult
+{
+    float3 radiance;
+    float travel;
+    bool hit;
+    bool valid;
+    bool frontFace;
+    bool twoSided;
+};
+
+// Retrieve section flags without interpreting an unmapped primitive as a two-sided material.
+bool LumenTwoSided(uint primitive)
+{
+    uint bytes;
+    PrimitiveInstanceOffsets.GetDimensions(bytes);
+    if(primitive>=bytes/4)return false;
+    uint flags=PrimitiveInstanceOffsets.Load(4*primitive);
+    return flags!=0xffffffffu && (flags&0x40000000u)!=0;
+}
+
+// Trace a minimal payload while preserving geometric orientation independently of shading normals.
+FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray)
+{
+    FLumenMinimalRayResult result=(FLumenMinimalRayResult)0;
+    result.distance=ray.TMax;
+    if(ray.TMin>=ray.TMax)
+    {
+        result.completed=true;
+        return result;
+    }
+    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,255,ray);
+    uint iterations=0;
+    while(query.Proceed())
+    {
+        if(++iterations>asuint(ExposurePercentiles.y))
+        {
+            query.Abort();
+            break;
+        }
+        if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+        float3 pointOnRay=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
+        if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),
+            query.CandidateTriangleBarycentrics(),pointOnRay,ray.Direction))
+            query.CommitNonOpaqueTriangleHit();
+    }
+    result.completed=iterations<=asuint(ExposurePercentiles.y);
+    if(query.CommittedStatus()==COMMITTED_TRIANGLE_HIT)
+    {
+        uint primitive;
+        result.face=LumenTriangleAddress(first,query.CommittedPrimitiveIndex(),primitive);
+        result.primitive=primitive;
+        result.distance=query.CommittedRayT();
+        result.frontFace=query.CommittedTriangleFrontFace();
+        result.twoSided=LumenTwoSided((primitive-first)/5);
+    }
+    return result;
+}
+
+// Retrace once when a nearby back face or thin two-sided section intersects its own receiver.
+FLumenMinimalRayResult RetraceLumenReceiver(uint first,RayDesc ray,FLumenMinimalRayResult hit)
+{
+    if(hit.primitive==0)return hit;
+    float skip=-1;
+    if(hit.twoSided)
+    {
+        if(hit.distance<ExposureLuminance.y)skip=hit.distance+0.01;
+    }
+    else if(!hit.frontFace && hit.distance<ExposureLuminance.x)
+    {
+        skip=ExposureLuminance.x;
+    }
+    if(skip>0)
+    {
+        ray.TMin=skip;
+        return TraceLumenMinimalRay(first,ray);
+    }
+    return hit;
+}
+
+// Sample the committed instance using the footprint at the actual intersection distance.
+bool SampleLumenMinimalRayHit(uint first,RayDesc ray,FLumenMinimalRayResult hit,
+                             float cone,float minimumSampleDistance,out float3 radiance)
+{
+    radiance=0;
+    if(!hit.frontFace && !hit.twoSided)return false;
+    if(hit.distance<minimumSampleDistance)return true;
+    if(hit.face==0 || Scene[hit.primitive+2].z!=5)return false;
+    uint owner=asuint(Scene[hit.face+4].z);
+    float3 position=ray.Origin+ray.Direction*hit.distance;
+    float3 normal=LumenFaceNormal(hit.face,ray.Direction);
+    float footprint=tan(cone)*hit.distance;
+    return ReadCardRadiance((hit.primitive-first)/5,owner,position,normal,footprint,radiance);
+}
+
+// Distinguish a geometric miss from a black occluder with no resident lighting sample.
+FRayTracedLightingResult TraceSurfaceCacheRay(uint first,RayDesc ray,float cone,
+                                             float minimumSampleDistance,bool avoidSelf)
+{
+    FLumenMinimalRayResult hit=TraceLumenMinimalRay(first,ray);
+    if(avoidSelf)hit=RetraceLumenReceiver(first,ray,hit);
+    FRayTracedLightingResult result=(FRayTracedLightingResult)0;
+    result.travel=hit.distance;
+    result.hit=hit.primitive!=0 || !hit.completed;
+    result.frontFace=hit.frontFace;
+    result.twoSided=hit.twoSided;
+    if(hit.primitive!=0 && hit.completed)
+    {
+        result.valid=SampleLumenMinimalRayHit(first,ray,hit,cone,minimumSampleDistance,result.radiance);
+    }
+    return result;
+}
+#endif
 #endif

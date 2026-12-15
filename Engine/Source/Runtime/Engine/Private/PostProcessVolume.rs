@@ -177,6 +177,7 @@ pub struct FPostProcessOverrides {
     pub lumen_final_gather_lighting_update_speed: Option<f32>,
     pub lumen_scene_detail: Option<f32>,
     pub lumen_diffuse_color_boost: Option<f32>,
+    pub lumen_scene_lighting_quality: Option<f32>,
     pub lumen_scene_lighting_update_speed: Option<f32>,
     pub lumen_max_trace_distance: Option<f32>,
     pub lumen_reflection_quality: Option<f32>,
@@ -319,6 +320,10 @@ impl FPostProcessOverrides {
                     &mut values.lumen_diffuse_color_boost,
                     defaults.lumen_diffuse_color_boost,
                 ),
+                "LumenSceneLightingQuality" => (
+                    &mut values.lumen_scene_lighting_quality,
+                    defaults.lumen_scene_lighting_quality,
+                ),
                 "LumenSceneLightingUpdateSpeed" => (
                     &mut values.lumen_scene_lighting_update_speed,
                     defaults.lumen_scene_lighting_update_speed,
@@ -435,6 +440,10 @@ impl FPostProcessOverrides {
             (
                 &mut settings.lumen_diffuse_color_boost,
                 self.lumen_diffuse_color_boost,
+            ),
+            (
+                &mut settings.lumen_scene_lighting_quality,
+                self.lumen_scene_lighting_quality,
             ),
             (
                 &mut settings.lumen_scene_lighting_update_speed,

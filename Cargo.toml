@@ -2,6 +2,7 @@
 members = [
     "Engine/Plugins/Runtime/ProceduralMeshComponent/Source/ProceduralMeshComponent",
     "Engine/Plugins/FX/Niagara/Source/Niagara",
+    "Engine/Source/Runtime/VectorVM",
     "Engine/Source/Runtime/AIModule",
     "Engine/Source/Runtime/UMG",
     "Engine/Source/Runtime/AudioMixer",

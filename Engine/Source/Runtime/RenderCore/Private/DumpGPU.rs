@@ -309,7 +309,7 @@ impl FCapture {
         &mut self,
         scene: &[u8],
         tables: [[usize; 2]; 5],
-        lighting: [[usize; 2]; 9],
+        lighting: [[usize; 2]; 10],
         pass: usize,
         producer: &mut FPass,
     ) -> Result<(), String> {
@@ -336,6 +336,7 @@ impl FCapture {
             "Lumen.IndirectLighting.CardPageIndexAllocator",
             "Lumen.IndirectLighting.CardPageIndexData",
             "Lumen.CardTiles",
+            "Lumen.Radiosity.CardTiles",
         ]
         .into_iter()
         .zip(lighting)
@@ -441,6 +442,65 @@ impl FCapture {
             .map_err(|e| format!("Save primitive labels: {e}"))
     }
 
+    /// Split the compact counter from the live prefix and exclude stale data from older frames.
+    fn write_radiosity_tiles(&mut self, pass: usize, data: &[u8]) -> Result<(), String> {
+        let (head, tail) = data
+            .split_first_chunk::<4>()
+            .ok_or("Missing radiosity allocator")?;
+        let count = u32::from_le_bytes(*head);
+        let required = (count as usize)
+            .checked_mul(4)
+            .ok_or("Radiosity byte count overflow")?;
+        let entries = tail.get(..required).ok_or_else(|| {
+            format!(
+                "Radiosity allocator reports {count} tiles for {} bytes",
+                tail.len()
+            )
+        })?;
+        let mut counter =
+            FResource::new("Lumen.RadiosityTileAllocator", "ByteAddressBuffer", [0, 0]);
+        counter.pass = pass;
+        self.record(&counter, head)
+            .map_err(|e| format!("Record tile allocator: {e}"))?;
+        if count > 0 {
+            let mut queue = FResource::new("Lumen.RadiosityTiles", "ByteAddressBuffer", [0, 0]);
+            queue.pass = pass;
+            self.record(&queue, entries)
+                .map_err(|e| format!("Record {count} tiles: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Separate the four native radiosity commands from the card integration dispatch.
+    fn write_radiosity_dispatch(&mut self, pass: usize, data: &[u8]) -> Result<(), String> {
+        let records = data
+            .first_chunk::<60>()
+            .ok_or("Missing radiosity dispatch commands")?;
+        for (index, record) in records.as_chunks::<12>().0.iter().enumerate() {
+            let [x, y, z] = record
+                .as_chunks::<4>()
+                .0
+                .first_chunk::<3>()
+                .ok_or("Truncated dispatch group")?
+                .map(u32::from_le_bytes);
+            if x > 65535 || !(1..=65535).contains(&y) || z != 1 {
+                return Err(format!(
+                    "Invalid radiosity dispatch {index} dimensions {x}x{y}x{z}"
+                ));
+            }
+        }
+        for (name, bytes) in [
+            ("Lumen.RadiosityIndirectArgs", &records[..48]),
+            ("Lumen.DispatchCardTilesIndirectArgs", &records[48..]),
+        ] {
+            let mut args = FResource::new(name, "ByteAddressBuffer", [0, 0]);
+            args.pass = pass;
+            self.record(&args, bytes)
+                .map_err(|e| format!("Record {name}: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Save the original allocation and expose fused outputs as separate lossless planes.
     pub fn write(&mut self, resource: FResource, data: &[u8]) -> Result<(), String> {
         if resource.name.is_empty()
@@ -465,6 +525,16 @@ impl FCapture {
             probe_width: None,
             pass,
         };
+        if resource.name == "Lumen.RadiosityTiles" {
+            return self
+                .write_radiosity_tiles(pass, data)
+                .map_err(|e| format!("Publish radiosity queue: {e}"));
+        }
+        if resource.name == "Lumen.RadiosityIndirectArgs" {
+            return self
+                .write_radiosity_dispatch(pass, data)
+                .map_err(|e| format!("Publish indirect dispatch: {e}"));
+        }
         if resource.format == "AdaptivePlacement" {
             let headers = data.get(..count * 8).ok_or("Truncated placement grid")?;
             if resource.name != "AdaptiveScreenProbeData" {
@@ -534,6 +604,22 @@ impl FCapture {
             );
             if !(1..=32).contains(&samples) {
                 return Err(format!("Invalid history sample count {samples}"));
+            }
+            if let Some(pair) = data.get(552..560) {
+                let [current, pending] = pair
+                    .as_chunks::<4>()
+                    .0
+                    .first_chunk::<2>()
+                    .ok_or("Invalid sky exposure record")?
+                    .map(f32::from_le_bytes);
+                if !current.is_finite() || current <= 0. || !pending.is_finite() || pending < 0. {
+                    return Err(format!("Invalid sky exposure {current}, pending {pending}"));
+                }
+                self.record(
+                    &plane("SkyAtmosphere.LUTPreExposure", "PF_G32R32F", [1, 1]),
+                    pair,
+                )
+                .map_err(|e| format!("Record LUT exposure: {e}"))?;
             }
             let records = data
                 .get(40..40 + samples as usize * 16)

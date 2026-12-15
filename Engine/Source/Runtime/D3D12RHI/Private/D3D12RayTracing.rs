@@ -11,6 +11,7 @@ type Resource = ID3D12Resource;
 pub(super) struct FRayTracingPipeline {
     device: ID3D12Device5,
     pub radiance_cache: ID3D12PipelineState,
+    pub radiosity: Option<FRadiosityPipelines>,
     pub card_direct_lighting: Option<ID3D12PipelineState>,
     pub probes: ID3D12PipelineState,
     pub reflections: ID3D12PipelineState,
@@ -139,7 +140,10 @@ impl FScene {
             instance[i..i + 4].copy_from_slice(&1f32.to_le_bytes());
         }
         instance[51] = 255;
-        instance[55] = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE.0 as u8;
+        // The merged geometry uses the engine's default counterclockwise front winding.
+        instance[55] = (D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE
+            | D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE)
+            .0 as u8;
         instance[56..].copy_from_slice(&address(&bottom).to_le_bytes());
         let instances =
             upload(rhi, &instance).map_err(|e| format!("Stage identity instance: {e}"))?;
@@ -275,6 +279,62 @@ impl FScene {
     }
 }
 
+pub(super) struct FRadiosityPipelines {
+    pub stages: [ID3D12PipelineState; 7],
+    pub temporal: bool,
+}
+
+impl FRadiosityPipelines {
+    /// Verify both history formats before selecting the typed load permutation.
+    fn temporal_support(device: &ID3D12Device) -> Result<bool, String> {
+        for format in [DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R8_UNORM] {
+            let mut info = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+                Format: format,
+                ..Default::default()
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: The query points to a live format support record of exactly the supplied size.
+            unsafe {
+                device.CheckFeatureSupport(
+                    D3D12_FEATURE_FORMAT_SUPPORT,
+                    std::ptr::from_mut(&mut info).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                )
+            }
+            .map_err(|e| format!("Query typed UAV support for {format:?}: {e}"))?;
+            if !info.Support2.contains(D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Build the selected integration permutation alongside the common card and probe pipelines.
+    fn new(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        code: &[Vec<u8>; 8],
+    ) -> Result<Self, String> {
+        let temporal = Self::temporal_support(device)
+            .map_err(|e| format!("Select radiosity accumulation: {e}"))?;
+        let create = |slot: usize| {
+            uav::compute_pso(device, root, &code[slot])
+                .map_err(|e| format!("Create radiosity stage {slot}: {e}"))
+        };
+        let stages = [
+            create(0).map_err(|e| format!("Trace radiosity: {e}"))?,
+            create(1).map_err(|e| format!("Filter ray atlas: {e}"))?,
+            create(2).map_err(|e| format!("Project probe SH: {e}"))?,
+            create(if temporal { 3 } else { 7 })
+                .map_err(|e| format!("Integrate probe lighting: {e}"))?,
+            create(4).map_err(|e| format!("Clear tile allocator: {e}"))?,
+            create(5).map_err(|e| format!("Build probe tiles: {e}"))?,
+            create(6).map_err(|e| format!("Generate indirect arguments: {e}"))?,
+        ];
+        Ok(Self { stages, temporal })
+    }
+}
+
 impl FRayTracingPipeline {
     /// Create SM 6.5 pipelines only on devices exposing inline ray queries.
     pub(super) fn new(
@@ -299,6 +359,12 @@ impl FRayTracingPipeline {
         Ok(Some(Self {
             device,
             radiance_cache,
+            radiosity: shaders
+                .radiosity
+                .as_ref()
+                .map(|stages| FRadiosityPipelines::new(device_as_base, root, stages))
+                .transpose()
+                .map_err(|e| format!("Create radiosity pipelines: {e}"))?,
             card_direct_lighting: shaders
                 .card_direct_lighting
                 .as_ref()

@@ -130,7 +130,7 @@ float3 DiffuseDirection(uint probe,uint lane,uint bounce,float3 normal)
 // Evaluate diffuse radiance leaving a secondary surface towards the probe.
 float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 origin,float3 direction,
                       out float travel,out float3 throughput,out float3 position,out float3 surfaceNormal,
-                      out uint surfaceId,out float3 emissive,float minimum,float maximum,bool cacheTrace,bool emissiveOnly,float coneSpread=0.0f)
+                      out uint surfaceId,out float3 emissive,float minimum,float maximum,bool cacheTrace)
 {
     surfaceId=0;
     emissive=0;
@@ -180,21 +180,7 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     uint program=(uint)Scene[hit+4].y;
     float3 base=Scene[hit+3].rgb;
     float3 properties=float3(Scene[hit+3].w,Scene[hit+4].x,Scene[hit+4].w-1);
-#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
-    // Project the geometric hit before applying the material's tangent-space normal.
-    float3 cachedRadiance=0;
-    bool projected=false;
-    if(cacheTrace && !screen && face!=0 && Scene[hit+2].z==5)
-    {
-        uint instance=asuint(Scene[face+4].z);
-        projected=ReadCardRadiance((hit-begin)/5,instance,p,LumenFaceNormal(face,direction),tan(coneSpread)*travel,emissiveOnly,cachedRadiance);
-    }
-    if(projected)
-    {
-        if(emissiveOnly)emissive=cachedRadiance;
-        return cachedRadiance;
-    }
-#endif
+
     bool mappedNormal=program!=0 && ((uint)Scene[program].w&254)!=0;
     float3 emission=0;
     bool evaluate=program!=0 && (mappedNormal || ((uint)Scene[program].w&0x7f0000)!=0);
@@ -216,11 +202,7 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
         base=MaterialColorGrad(program,p,n,0,0,float3x2(uv,0,0,0,0),properties,mapped,emission,optics);
         n=MeshMaterialNormal(program,face,Scene[hit+2].z==5,n,mapped);
     }
-    if(emissiveOnly)
-    {
-        emissive=emission;
-        return emission;
-    }
+
     float3 illumination=0;
     uint count=(end-begin)/5;
     uint receiver=(hit-begin)/5;
@@ -484,7 +466,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 #ifdef DEFERRED_SCREEN_PROBES
                 if(bounce==0 && covered)limit=2*sqrt(3.)*grid.cell;
 #endif
-                float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal,surfaceId,emissive,bounce==0?0.1:0.001,limit,false,false);
+                float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal,surfaceId,emissive,bounce==0?0.1:0.001,limit,false);
                 if(bounce==0)
                 {
 #ifdef DEFERRED_SCREEN_PROBES

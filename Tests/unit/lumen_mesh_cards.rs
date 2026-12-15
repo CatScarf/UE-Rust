@@ -73,12 +73,40 @@ pub fn run() -> Result<(), String> {
         }
     }
     let view = ue_engine::FSceneView::orbit(ue_core::FIntRect::new(0, 0, 64, 64), 0., 0., 1.);
+    for (spacing, expected) in [(4, 8), (2, 2)] {
+        let params = rhi::FRHIRadiosityParameters {
+            probe_spacing: spacing,
+            hemisphere_resolution: 4,
+            max_trace_distance: 20000.,
+        };
+        let layout = params
+            .layout([128, 256])
+            .map_err(|e| format!("Plan probe atlas: {e}"))?;
+        let active = layout
+            .dispatch_capacity(2)
+            .map_err(|e| format!("Size tile queue: {e}"))?;
+        let word = params
+            .sampling_word(2)
+            .map_err(|e| format!("Encode tile schedule: {e}"))?;
+        if active != expected
+            || layout.history != [16, 32]
+            || layout.rays != [512 / spacing, 1024 / spacing]
+            || 1 << (word & 3) != spacing
+            || (word >> 2) & 31 != 4
+            || word >> 7 != 2
+        {
+            return Err(format!(
+                "Inconsistent probe layout {layout:?} and sampling word {word:#x}"
+            ));
+        }
+    }
     let camera = renderer::lumen_scene_lighting::FLumenViewOrigin::new(&view);
     let mut lighting = renderer::lumen_scene_lighting::FLumenSceneLighting::default();
     lighting
         .build_update_lists(&plan, std::slice::from_ref(&mesh), &[camera], 1., false)
         .map_err(|e| format!("Schedule plane lighting: {e}"))?;
     if lighting.direct_tiles != [0, 1]
+        || lighting.indirect_tiles != [0, 1]
         || lighting
             .contexts
             .iter()

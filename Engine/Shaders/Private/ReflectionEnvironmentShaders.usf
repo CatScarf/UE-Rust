@@ -156,15 +156,15 @@ float3 SkyWorldDirection(float3 normal,float3 ray)
 }
 
 // Select the convolved mip for a square equal-area probe with the Lumen sky prefilter bias.
-uint ProbeSkyMip(uint side)
+float ProbeSkyMip(uint side)
 {
-    return uint(clamp(7.-1.-log2(float(side)),0.,7.));
+    return clamp(7.-1.-log2(max(float(side),0.00001)),0.,7.);
 }
 
-// Keep only the two trace resolutions used by the cache.
+// Pack convolved mip levels in descending face size.
 uint SkyFilteredBase(uint mip)
 {
-    return SkyCaptureEnd+(mip==ProbeSkyMip(CacheSide)?0:6*64*64);
+    return SkyCaptureEnd+8u*(64u*64u-((128u*128u)>>(2u*mip)));
 }
 
 // Integrate specular radiance using the desktop reflection capture sampling distribution.
@@ -196,12 +196,20 @@ float3 CacheSkyRadiance(float3 ray,uint side)
 {
     uint face;
     float2 uv=SkyFaceUV(ray,face);
-    uint mip=ProbeSkyMip(side);
+    float lod=ProbeSkyMip(side);
+    uint mip=uint(lod);
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint rows=uint(Scene[header].z);
     uint environment=uint(Scene[header].w);
     if(rows==0 || environment<9)return 0;
     uint sh=header+1+rows+environment-9;
     float3 tint=float3(Scene[sh].w,Scene[sh+1].w,Scene[sh+2].w);
-    return SkyBilinear(SkyFilteredBase(mip),128u>>mip,face,uv)*tint;
+    float3 filtered=SkyBilinear(SkyFilteredBase(mip),128u>>mip,face,uv);
+    if(frac(lod)>0)
+    {
+        uint next=mip+1;
+        float3 upper=SkyBilinear(SkyFilteredBase(next),128u>>next,face,uv);
+        filtered=lerp(filtered,upper,frac(lod));
+    }
+    return filtered*tint;
 }

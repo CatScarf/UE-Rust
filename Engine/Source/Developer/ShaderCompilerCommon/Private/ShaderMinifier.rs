@@ -521,6 +521,92 @@ float3 CardFiniteColor(float3 c)
     Ok(())
 }
 
+/// Link a mounted compute body without propagating its platform thread-group attributes.
+fn radiosity_kernel(source: &str, entry: &str) -> Result<String, String> {
+    let marker = format!("void {entry}(");
+    let first = source
+        .find(&marker)
+        .ok_or_else(|| format!("Missing radiosity entry {entry}"))?;
+    let block = &source[first..];
+    let last = block
+        .find("\n}")
+        .ok_or_else(|| format!("Incomplete radiosity kernel {entry}"))?
+        + 2;
+    let body = &block[..last];
+    Ok(body
+        .replace(" : SV_DispatchThreadID", "")
+        .replace(" : SV_GroupID", "")
+        .replace(" : SV_GroupThreadID", ""))
+}
+
+/// Assemble the active card filtering and interpolation permutations from the shader mount.
+pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String> {
+    let common =
+        std::str::from_utf8(common).map_err(|e| format!("Decode radiosity coordinates: {e}"))?;
+    let kernels =
+        std::str::from_utf8(kernels).map_err(|e| format!("Decode radiosity kernels: {e}"))?;
+    let mut output = Vec::new();
+    for (start, end) in [
+        (
+            "uint2 GetProbeJitter(",
+            "FRadiosityTileData GetRadiosityTile(",
+        ),
+        (
+            "void UnswizzleRadiosityTileIndex(",
+            "float2 CosineSampleHemisphereInverseFast(",
+        ),
+        (
+            "#define PROBE_HEMISPHERE_HEMI_OCTAHEDRON",
+            "float CalculateProbeVisibility(",
+        ),
+    ] {
+        group(&mut output, common, start, end)
+            .map_err(|e| format!("Resolve radiosity common block {start}: {e}"))?;
+    }
+    group(
+        &mut output,
+        kernels,
+        "float CalculatePlaneWeight(",
+        "[numthreads",
+    )
+    .map_err(|e| format!("Resolve card plane rejection: {e}"))?;
+    let spatial = radiosity_kernel(kernels, "LumenRadiositySpatialFilterProbeRadiance")
+        .map_err(|e| format!("Load spatial filter: {e}"))?;
+    output.extend_from_slice(spatial.as_bytes());
+    output.push(b'\n');
+    let convert = radiosity_kernel(kernels, "LumenRadiosityConvertToSH")
+        .map_err(|e| format!("Load SH projection: {e}"))?;
+    if !convert.contains("TraceRadianceAtlas[") {
+        return Err("Missing radiance source for SH projection".into());
+    }
+    output.extend_from_slice(
+        convert
+            .replace("TraceRadianceAtlas[", "FilteredTraceRadianceAtlas[")
+            .as_bytes(),
+    );
+    output.push(b'\n');
+    group(
+        &mut output,
+        kernels,
+        "FTwoBandSHVectorRGB GetRadiosityProbeSH(",
+        "#ifdef LumenRadiosityIntegrateCS",
+    )
+    .map_err(|e| format!("Resolve radiosity SH lookup: {e}"))?;
+    let integrate = radiosity_kernel(kernels, "LumenRadiosityIntegrateCS")
+        .map_err(|e| format!("Load radiosity integration: {e}"))?;
+    let tile = "CardTileData[CardTileIndex]";
+    if !integrate.contains(tile) {
+        return Err("Missing indirect page list for radiosity integration".into());
+    }
+    output.extend_from_slice(
+        integrate
+            .replace(tile, "LoadIndirectTile(CardTileIndex)")
+            .as_bytes(),
+    );
+    output.push(b'\n');
+    Ok(output)
+}
+
 /// Link the mounted card accessors and visibility-weighted sampling path for locked pages.
 pub fn lumen_surface_sampling(
     cards: &str,
@@ -554,8 +640,8 @@ static const float OneOverCachedLightingPreExposure=16.0f;
 #define ENABLE_VISUALIZE_MODE 0
 Texture2D FinalLightingAtlas : register(t29);
 Texture2D DirectLightingAtlas : register(t30);
-Texture2D IndirectLightingAtlas;
-static bool Surface_EmissionOnly;
+Texture2D IndirectLightingAtlas : register(t34);
+
 "#
     .to_vec();
     FShaderDefinitions::parse(surface)
@@ -590,14 +676,13 @@ static bool Surface_EmissionOnly;
     result.extend_from_slice(
         sampling[start..]
             .replace("LumenCardScene.", "Surface_")
-            .replace("SampleSurfaceCacheAtlas(FinalLightingAtlas, CardSample.PhysicalAtlasUV, TexelWeights)", "(Surface_EmissionOnly ? SampleSurfaceCacheAtlas(EmissiveAtlas, CardSample.PhysicalAtlasUV, TexelWeights) : SampleSurfaceCacheAtlas(FinalLightingAtlas, CardSample.PhysicalAtlasUV, TexelWeights))")
             .as_bytes(),
     );
     result.extend_from_slice(br#"
 #undef DFHackToFloat
 #undef MakeDFVector3
 // Read the dimensions of the resident table views before indexing an instance.
-bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 normal,float radius,bool emissionOnly,out float3 emission)
+bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 normal,float radius,out float3 emission)
 {
     emission=0;
     uint bytes;
@@ -605,7 +690,9 @@ bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 n
     if(primitive>=bytes/4 || localInstance==0xffffffffu)return false;
     uint firstInstance=PrimitiveInstanceOffsets.Load(4*primitive);
     if(firstInstance==0xffffffffu)return false;
+    firstInstance&=0x3fffffffu;
     uint instance=firstInstance+localInstance;
+    if(instance<firstInstance)return false;
     Surface_SceneInstanceIndexToMeshCardsIndexBuffer.GetDimensions(bytes);
     if(instance>=bytes/4)return false;
     uint mesh=GetMeshCardsIndexFromSceneInstanceIndex(instance);
@@ -619,7 +706,7 @@ bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 n
     if(width==0 || height==0)return false;
     Surface_PhysicalAtlasSize=float2(width,height);
     Surface_InvPhysicalAtlasSize=rcp(Surface_PhysicalAtlasSize);
-    Surface_EmissionOnly=emissionOnly;
+
     FSurfaceCacheSample sampleData=EvaluateRayHitFromSurfaceCache(uint2(0,0),mesh,position,normal,radius,10.0f,false);
     emission=sampleData.Radiance;
     return sampleData.bValid;

@@ -151,6 +151,114 @@ fn semantic(name: &str) -> &str {
 }
 
 impl Frame {
+    /// Read the last produced buffer including imported resources from the native render graph.
+    fn radiosity_buffer(&self, name: &str) -> Outcome<Vec<u8>> {
+        let (_, file, _) = self
+            .locate(name)
+            .ok_or_else(|| format!("Missing radiosity binding {name}"))?;
+        fs::read(self.folder.join("Resources").join(file)).map_err(|e| format!("Read {name}: {e}"))
+    }
+
+    /// Resolve an atlas extent without recursively decoding the texture.
+    fn radiosity_extent(&self, name: &str) -> Outcome<[usize; 2]> {
+        let desc = self
+            .resources
+            .iter()
+            .find(|r| r["Name"] == name)
+            .ok_or_else(|| format!("Missing atlas descriptor {name}"))?;
+        let dimension = |field: &str| {
+            desc[field]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| (1..=16384).contains(&n))
+                .ok_or_else(|| format!("Invalid {field} for {name}"))
+        };
+        Ok([dimension("ExtentX")?, dimension("ExtentY")?])
+    }
+
+    /// Restrict a transient filter target to the sub-tiles actually dispatched for this frame.
+    fn radiosity_mask(&self, extent: [usize; 2]) -> Outcome<Vec<bool>> {
+        let physical = self
+            .radiosity_extent("Lumen.SceneFinalLighting")
+            .map_err(|e| format!("Read card extent: {e}"))?;
+        let probes = self
+            .radiosity_extent("Lumen.Radiosity.ProbeSHRedAtlas")
+            .map_err(|e| format!("Read probe extent: {e}"))?;
+        let spacing = physical[0] / probes[0];
+        let side = extent[0] / probes[0];
+        if !matches!(spacing, 1 | 2 | 4 | 8)
+            || !(1..=16).contains(&side)
+            || probes.map(|n| n * spacing) != physical
+            || probes.map(|n| n * side) != extent
+        {
+            return Err(format!(
+                "Inconsistent radiosity extents {physical:?} {probes:?} {extent:?}"
+            ));
+        }
+        let counter = self
+            .radiosity_buffer("Lumen.RadiosityTileAllocator")
+            .map_err(|e| format!("Read tile counter: {e}"))?;
+        let count = u32::from_le_bytes(
+            *counter
+                .first_chunk::<4>()
+                .ok_or("Truncated radiosity counter")?,
+        ) as usize;
+        let [width, height] = extent;
+        let mut mask = vec![false; width * height];
+        if count == 0 {
+            return Ok(mask);
+        }
+        let tiles = self
+            .radiosity_buffer("Lumen.RadiosityTiles")
+            .map_err(|e| format!("Read tile queue: {e}"))?;
+        let pages = self
+            .radiosity_buffer("Lumen.PageBuffer")
+            .map_err(|e| format!("Read radiosity page table: {e}"))?;
+        let active = tiles
+            .as_chunks::<4>()
+            .0
+            .get(..count)
+            .ok_or_else(|| format!("Truncated queue for {count} radiosity tiles"))?;
+        let span = if spacing >= 4 {
+            side
+        } else {
+            side * (8 / spacing)
+        };
+        for word in active {
+            let packed = u32::from_le_bytes(*word) as usize;
+            let page = packed & 0x3f_ffff;
+            let record = pages
+                .as_chunks::<64>()
+                .0
+                .get(page)
+                .ok_or_else(|| format!("Missing radiosity page {page}"))?;
+            let uv = record[32..40]
+                .as_chunks::<4>()
+                .0
+                .first_chunk::<2>()
+                .ok_or("Missing physical card origin")?
+                .map(f32::from_le_bytes);
+            if uv.iter().any(|v| !(0.0..1.0).contains(v)) {
+                return Err(format!("Invalid page {page} atlas origin {uv:?}"));
+            }
+            let [x, y]: [usize; 2] = std::array::from_fn(|axis| {
+                let coordinate = (packed >> (22 + axis * 5)) & 31;
+                let origin = (uv[axis] * physical[axis] as f32 + 0.5) as usize;
+                origin / spacing * side + coordinate * span
+            });
+            if x + span > width || y + span > height {
+                return Err(format!(
+                    "Radiosity tile {packed:#x} outside {width}x{height}"
+                ));
+            }
+            for row in y..y + span {
+                let offset = row * width + x;
+                mask[offset..offset + span].fill(true);
+            }
+        }
+        Ok(mask)
+    }
+
     /// Restrict transient card targets to the rectangles submitted by the capture pass.
     fn card_mask(&self, width: usize, height: usize) -> Outcome<Option<Vec<bool>>> {
         let Some((desc, file, _)) = self.locate("Lumen.CardCaptureRects") else {
@@ -596,6 +704,18 @@ impl Frame {
             }
             view.valid_trace = Some(valid);
         }
+        if name == "Lumen.Radiosity.FilteredTraceRadianceAtlas"
+            && let Some(view) = field.as_mut()
+        {
+            let mask = self
+                .radiosity_mask([view.width, view.height])
+                .map_err(|e| format!("Resolve filtered trace coverage: {e}"))?;
+            eprintln!(
+                "{name} active physical samples={}",
+                mask.iter().filter(|&&v| v).count()
+            );
+            view.valid_trace = Some(mask);
+        }
         if name.starts_with("Lumen.CardCapture")
             && name.ends_with("Atlas")
             && let Some(view) = field.as_mut()
@@ -998,9 +1118,10 @@ fn measure(
     attribution: Option<&mut regions::Attribution>,
 ) -> Outcome<()> {
     let [w, h] = left.active;
-    let card_capture = name.starts_with("Lumen.CardCapture") && name.ends_with("Atlas");
+    let card_capture = (name.starts_with("Lumen.CardCapture") && name.ends_with("Atlas"))
+        || name == "Lumen.Radiosity.FilteredTraceRadianceAtlas";
     if card_capture && left.active != right.active {
-        return Err(format!("Incompatible card capture extents for {name}"));
+        return Err(format!("Incompatible physical atlas extents for {name}"));
     }
     let mut sum = [0f64; 3];
     let mut means = [[0f64; 3]; 2];

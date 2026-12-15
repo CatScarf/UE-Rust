@@ -16,6 +16,7 @@ pub struct FShaderMap {
     pub gather_temporal: Vec<u8>,
     pub gather_history_fix: Vec<u8>,
     pub inline_radiance_cache: Vec<u8>,
+    pub radiosity: Option<[Vec<u8>; 8]>,
     pub card_direct_lighting: Option<Vec<u8>>,
     pub inline_probes: Vec<u8>,
     pub inline_reflections: Vec<u8>,
@@ -113,6 +114,24 @@ impl FShaderMap {
                 .map_err(|e| format!("Load history fix shader: {e}"))?,
             radiance_cache: load(FGlobalShader::radiance_cache())
                 .map_err(|e| format!("Load radiance cache: {e}"))?,
+            radiosity: FGlobalShader::external_root()
+                .map(|_| {
+                    let [trace, filter, convert, integrate, clear, cull, arguments] =
+                        FGlobalShader::radiosity().map(load);
+                    Ok::<_, String>([
+                        trace.map_err(|e| format!("Load radiosity trace: {e}"))?,
+                        filter.map_err(|e| format!("Load radiosity filter: {e}"))?,
+                        convert.map_err(|e| format!("Load radiosity SH conversion: {e}"))?,
+                        integrate.map_err(|e| format!("Load radiosity integration: {e}"))?,
+                        clear.map_err(|e| format!("Clear tile counter: {e}"))?,
+                        cull.map_err(|e| format!("Build radiosity tiles: {e}"))?,
+                        arguments.map_err(|e| format!("Create indirect dispatch: {e}"))?,
+                        load(FGlobalShader::radiosity_without_history())
+                            .map_err(|e| format!("Load store-only radiosity integration: {e}"))?,
+                    ])
+                })
+                .transpose()
+                .map_err(|e| format!("Load Lumen scene shaders: {e}"))?,
             card_direct_lighting: FGlobalShader::external_root()
                 .map(|_| load(FGlobalShader::lumen_card_direct_lighting()))
                 .transpose()

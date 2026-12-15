@@ -15,7 +15,7 @@ pub(super) struct FSceneTextures {
     srv: ID3D12DescriptorHeap,
     rtv_stride: usize,
     srv_stride: u64,
-    surface_cache: Option<[ID3D12Resource; 6]>,
+    surface_cache: Option<[ID3D12Resource; 13]>,
 }
 
 impl FSceneTextures {
@@ -138,7 +138,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            38,
+            54,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -351,7 +351,7 @@ impl FSceneTextures {
     ) {
         self.surface_cache = atlas.map(|a| a.images.clone());
         #[allow(unsafe_code)]
-        // SAFETY: The heap reserves four material SRVs, five buffer SRVs and four lighting views.
+        // SAFETY: The 54-slot heap retains the complete atlas set, including null views for empty scenes.
         unsafe {
             let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
             slot.ptr += 19 * self.srv_stride as usize;
@@ -392,6 +392,38 @@ impl FSceneTextures {
                 );
                 slot.ptr += self.srv_stride as usize;
             }
+            slot.ptr += 6 * self.srv_stride as usize;
+            for index in [6, 8, 9, 10, 11, 12] {
+                desc.Format = FSurfaceCacheAtlas::RADIOSITY_FORMATS[index - 6];
+                device.CreateShaderResourceView(
+                    self.surface_cache.as_ref().map(|layers| &layers[index]),
+                    Some(&desc),
+                    slot,
+                );
+                slot.ptr += self.srv_stride as usize;
+            }
+            let mut lighting_view = uav;
+            for (offset, format) in FSurfaceCacheAtlas::RADIOSITY_FORMATS
+                .into_iter()
+                .enumerate()
+            {
+                lighting_view.Format = format;
+                device.CreateUnorderedAccessView(
+                    self.surface_cache
+                        .as_ref()
+                        .map(|layers| &layers[offset + 6]),
+                    None,
+                    Some(&lighting_view),
+                    slot,
+                );
+                slot.ptr += self.srv_stride as usize;
+            }
+            FCardRadiosityDispatch::bind(
+                device,
+                atlas.map(|a| &a.dispatch),
+                slot,
+                self.srv_stride as usize,
+            );
         }
     }
 
@@ -428,6 +460,33 @@ impl FSceneTextures {
                 let image = lut.as_ref().map(|entry| &entry.image.resource);
                 device.CreateUnorderedAccessView(image, None, Some(&target), slot);
             }
+        }
+    }
+
+    /// Keep LUT pre-exposure independent from the root SRV reused by reflections and fog.
+    pub(super) fn set_sky_history(
+        &self,
+        device: &ID3D12Device,
+        history: Option<(&ID3D12Resource, u64)>,
+    ) {
+        let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32G32_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_SRV {
+                    FirstElement: history.map_or(0, |(_, index)| index),
+                    NumElements: 1,
+                    ..Default::default()
+                },
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The last descriptor names a retained pair of floats or a zero-reading null buffer.
+        unsafe {
+            let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
+            slot.ptr += 53 * self.srv_stride as usize;
+            device.CreateShaderResourceView(history.map(|(buffer, _)| buffer), Some(&desc), slot);
         }
     }
 
@@ -1020,9 +1079,211 @@ impl FCardCopyPipeline {
     }
 }
 
+struct FCardRadiosityDispatch {
+    tiles: ID3D12Resource,
+    arguments: ID3D12Resource,
+    signature: ID3D12CommandSignature,
+    layout: rhi::FRHIRadiosityLayout,
+}
+
+impl FCardRadiosityDispatch {
+    const ARGUMENT_WORDS: u32 = 15;
+
+    /// Create a dispatch-only signature so indirect execution preserves the deferred root bindings.
+    fn signature(device: &ID3D12Device) -> Result<ID3D12CommandSignature, String> {
+        let argument = D3D12_INDIRECT_ARGUMENT_DESC {
+            Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+            ..Default::default()
+        };
+        let desc = D3D12_COMMAND_SIGNATURE_DESC {
+            ByteStride: std::mem::size_of::<D3D12_DISPATCH_ARGUMENTS>() as u32,
+            NumArgumentDescs: 1,
+            pArgumentDescs: &argument,
+            NodeMask: 0,
+        };
+        let mut result = None;
+        #[allow(unsafe_code)]
+        // SAFETY: The single descriptor lives through creation and contains no root argument.
+        unsafe { device.CreateCommandSignature(&desc, None, &mut result) }
+            .map_err(|e| format!("Create radiosity dispatch signature: {e}"))?;
+        result.ok_or_else(|| "D3D12 returned an empty dispatch signature".into())
+    }
+
+    /// Allocate one entry per possible sub-tile and reserve a separate counter word.
+    fn new(device: &ID3D12Device, layout: rhi::FRHIRadiosityLayout) -> Result<Self, String> {
+        let capacity = layout.tile_capacity;
+        let allocate = |words: u32| {
+            FD3D12DynamicRHI::commit_buffer(
+                device,
+                words as usize * 4,
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            )
+            .map_err(|e| format!("Allocate {words} radiosity words: {e}"))
+        };
+        Ok(Self {
+            tiles: allocate(1 + capacity).map_err(|e| format!("Allocate tile queue: {e}"))?,
+            arguments: allocate(Self::ARGUMENT_WORDS)
+                .map_err(|e| format!("Allocate dispatch records: {e}"))?,
+            signature: Self::signature(device)
+                .map_err(|e| format!("Initialize indirect dispatch: {e}"))?,
+            layout,
+        })
+    }
+
+    /// Publish typed views for the compacted queue and dispatch records.
+    fn bind(
+        device: &ID3D12Device,
+        dispatch: Option<&Self>,
+        mut slot: D3D12_CPU_DESCRIPTOR_HANDLE,
+        stride: usize,
+    ) {
+        for (resource, words) in [
+            (
+                dispatch.map(|work| &work.tiles),
+                dispatch.map_or(1, |work| 1 + work.layout.tile_capacity),
+            ),
+            (dispatch.map(|work| &work.arguments), Self::ARGUMENT_WORDS),
+        ] {
+            let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_UINT,
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Buffer: D3D12_BUFFER_UAV {
+                        NumElements: words,
+                        ..Default::default()
+                    },
+                },
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: The final two slots have matching typed buffer descriptors even in an empty scene.
+            unsafe {
+                device.CreateUnorderedAccessView(resource, None, Some(&view), slot);
+            }
+            slot.ptr += stride;
+        }
+    }
+
+    /// Order allocator reset, work compaction and argument generation on the graphics queue.
+    fn synchronize(list: &ID3D12GraphicsCommandList) {
+        let barrier = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+            },
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: A null UAV resource orders all allocations used by the previous dispatch.
+        unsafe {
+            list.ResourceBarrier(&[barrier]);
+        }
+    }
+
+    /// Validate the upper bound from the page schedule without reading the GPU counter back.
+    fn validate(&self, constants: [u32; 8], tiles: u32) -> Result<u32, String> {
+        if tiles != constants[5] >> 7 {
+            return Err(format!("Mismatched radiosity schedule for {tiles} tiles"));
+        }
+        self.layout
+            .dispatch_capacity(tiles)
+            .map_err(|e| format!("Validate queue size: {e}"))
+    }
+
+    /// Compact valid texels once per probe and generate all dispatch counts on the device.
+    fn prepare(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipelines: &[ID3D12PipelineState; 7],
+        constants: [u32; 8],
+        tiles: u32,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let work = self
+            .validate(constants, tiles)
+            .map_err(|e| format!("Validate radiosity dispatch: {e}"))?;
+        dump.begin(
+            "LumenScene/Radiosity/BuildRadiosityTiles",
+            &[
+                "Lumen.Radiosity.CardTiles",
+                "Lumen.PageBuffer",
+                "Lumen.SurfaceCache.Depth",
+            ],
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: Eight constants describe a validated immutable tile list and its retained output queue.
+        unsafe {
+            list.SetComputeRoot32BitConstants(4, 8, constants.as_ptr().cast(), 0);
+            list.SetPipelineState(&pipelines[4]);
+            list.Dispatch(1, 1, 1);
+            Self::synchronize(list);
+            list.SetPipelineState(&pipelines[5]);
+            list.Dispatch(tiles.div_ceil(64), 1, 1);
+            Self::synchronize(list);
+        }
+        dump.end();
+        dump.buffer(
+            "Lumen.RadiosityTiles",
+            &self.tiles,
+            "PF_R32_UINT",
+            [work + 1, 1],
+        )
+        .map_err(|e| format!("Capture radiosity tile allocator: {e}"))?;
+        dump.begin(
+            "LumenScene/Radiosity/IndirectArgs",
+            &["Lumen.RadiosityTiles"],
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The argument shader writes five non-overlapping dispatch records.
+        unsafe {
+            list.SetPipelineState(&pipelines[6]);
+            list.Dispatch(1, 1, 1);
+        }
+        dump.end();
+        dump.buffer(
+            "Lumen.RadiosityIndirectArgs",
+            &self.arguments,
+            "PF_R32_UINT",
+            [3, 5],
+        )
+        .map_err(|e| format!("Capture radiosity dispatch counts: {e}"))?;
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.arguments,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+        );
+        Ok(())
+    }
+
+    /// Execute the selected record without waiting for CPU visibility of the tile count.
+    fn execute(&self, list: &ID3D12GraphicsCommandList, pipeline: &ID3D12PipelineState, slot: u64) {
+        let offset = slot * std::mem::size_of::<D3D12_DISPATCH_ARGUMENTS>() as u64;
+        #[allow(unsafe_code)]
+        // SAFETY: Each slot addresses one dispatch triple in the indirect argument buffer.
+        unsafe {
+            list.SetPipelineState(pipeline);
+            list.ExecuteIndirect(&self.signature, 1, &self.arguments, offset, None, 0);
+        }
+    }
+
+    /// Restore writable arguments before the next page update.
+    fn finish(&self, list: &ID3D12GraphicsCommandList) {
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.arguments,
+            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+    }
+}
+
 pub(super) struct FSurfaceCacheAtlas {
+    dispatch: FCardRadiosityDispatch,
+    pub(super) radiosity: rhi::FRHIRadiosityParameters,
     pub(super) size: [u32; 2],
-    images: [ID3D12Resource; 6],
+    images: [ID3D12Resource; 13],
     rtv: ID3D12DescriptorHeap,
     stride: usize,
 }
@@ -1035,11 +1296,55 @@ impl FSurfaceCacheAtlas {
         DXGI_FORMAT_R11G11B10_FLOAT,
     ];
 
-    /// Allocate persistent uncompressed depth, albedo, normal and emissive cache layers.
-    pub(super) fn new(device: &ID3D12Device, size: [u32; 2]) -> Result<Self, String> {
+    const RADIOSITY_FORMATS: [DXGI_FORMAT; 7] = [
+        DXGI_FORMAT_R11G11B10_FLOAT,
+        DXGI_FORMAT_R8_UNORM,
+        DXGI_FORMAT_R11G11B10_FLOAT,
+        DXGI_FORMAT_R11G11B10_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+    ];
+
+    /// Respect the device texture dimension limit before allocating any layers.
+    fn radiosity_extents(layout: rhi::FRHIRadiosityLayout) -> Result<[[u32; 2]; 7], String> {
+        let rhi::FRHIRadiosityLayout {
+            physical,
+            history,
+            rays,
+            probes,
+            ..
+        } = layout;
+        if rays.iter().any(|&n| n > 16384) {
+            return Err(format!("Radiosity extent exceeds D3D12 limits: {rays:?}"));
+        }
+        Ok([physical, history, rays, rays, probes, probes, probes])
+    }
+
+    /// Allocate persistent card material, lighting, temporal and per-probe targets.
+    pub(super) fn new(
+        device: &ID3D12Device,
+        size: [u32; 2],
+        radiosity: rhi::FRHIRadiosityParameters,
+    ) -> Result<Self, String> {
         if size.iter().any(|&n| n == 0 || n > 8192) {
             return Err(format!("Invalid physical card atlas {size:?}"));
         }
+        let layout = radiosity
+            .layout(size)
+            .map_err(|e| format!("Compute probe extents: {e}"))?;
+        let extents = Self::radiosity_extents(layout)
+            .map_err(|e| format!("Create surface cache layout: {e}"))?;
+        let layer = |i: usize| {
+            FSceneTextures::create_image(
+                device,
+                extents[i],
+                Self::RADIOSITY_FORMATS[i],
+                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                    | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
+            .map_err(|e| format!("Allocate radiosity layer {i} at {:?}: {e}", extents[i]))
+        };
         let lighting = || {
             FSceneTextures::create_image(
                 device,
@@ -1057,10 +1362,17 @@ impl FSurfaceCacheAtlas {
             e.map_err(|e| format!("Allocate surface emissive: {e}"))?,
             lighting().map_err(|e| format!("Allocate direct lighting atlas: {e}"))?,
             lighting().map_err(|e| format!("Allocate final lighting atlas: {e}"))?,
+            layer(0)?,
+            layer(1)?,
+            layer(2)?,
+            layer(3)?,
+            layer(4)?,
+            layer(5)?,
+            layer(6)?,
         ];
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            NumDescriptors: 6,
+            NumDescriptors: images.len() as u32,
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 0,
         };
@@ -1078,9 +1390,13 @@ impl FSurfaceCacheAtlas {
             }
             (heap, stride)
         };
+        let dispatch = FCardRadiosityDispatch::new(device, layout)
+            .map_err(|e| format!("Create radiosity work queue: {e}"))?;
         Ok(Self {
             size,
+            radiosity,
             images,
+            dispatch,
             rtv,
             stride,
         })
@@ -1181,7 +1497,7 @@ impl FSurfaceCacheAtlas {
             ],
         );
         if count != 0 {
-            for layer in &self.images[4..] {
+            for layer in &self.images[4..6] {
                 FD3D12DynamicRHI::transition(list, layer, read, write);
             }
             #[allow(unsafe_code)]
@@ -1197,17 +1513,122 @@ impl FSurfaceCacheAtlas {
                     first += groups;
                 }
             }
-            for layer in &self.images[4..] {
+            for layer in &self.images[4..6] {
                 FD3D12DynamicRHI::transition(list, layer, write, read);
             }
         }
         dump.end();
-        for (name, image) in ["Lumen.SceneDirectLighting", "Lumen.SceneFinalLighting"]
-            .into_iter()
-            .zip(&self.images[4..])
-        {
-            dump.texture(name, image, read)
-                .map_err(|e| format!("Dump {name}: {e}"))?;
+        dump.texture("Lumen.SceneDirectLighting", &self.images[4], read)
+            .map_err(|e| format!("Dump direct lighting: {e}"))?;
+        Ok(())
+    }
+
+    /// Transition only the writable layers, preserving shader access to previous bounce lighting.
+    fn transition_radiosity(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        outputs: &[(usize, &str)],
+        write: bool,
+    ) {
+        let srv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        let (from, to) = if write { (srv, uav) } else { (uav, srv) };
+        for &(index, _) in outputs {
+            FD3D12DynamicRHI::transition(list, &self.images[index], from, to);
+        }
+    }
+
+    /// Run diffuse interreflection before the radiance cache queries the new outgoing radiance.
+    pub(super) fn update_radiosity(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipelines: &[ID3D12PipelineState; 7],
+        constants: [u32; 8],
+        tiles: u32,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        if tiles > 0 {
+            self.dispatch
+                .prepare(list, pipelines, constants, tiles, dump)
+                .map_err(|e| format!("Build indirect transport work: {e}"))?;
+        }
+        let stages = [
+            (
+                "LumenScene/Radiosity/Trace",
+                &[
+                    "Lumen.RadiosityTiles",
+                    "Lumen.RadiosityIndirectArgs",
+                    "Lumen.SurfaceCache.Depth",
+                    "Lumen.SurfaceCache.Normal",
+                    "Lumen.Cards",
+                    "Lumen.PageBuffer",
+                    "Lumen.CardPageUpdateDataBuffer",
+                    "Lumen.SceneDirectLighting",
+                    "PreviousEyeAdaptationBuffer",
+                ][..],
+                &[(8, "Lumen.Radiosity.TraceRadianceAtlas")][..],
+                3,
+            ),
+            (
+                "LumenScene/Radiosity/SpatialFilterProbeRadiance",
+                &[
+                    "Lumen.Radiosity.TraceRadianceAtlas",
+                    "Lumen.SurfaceCache.Depth",
+                    "Lumen.SurfaceCache.Normal",
+                ][..],
+                &[(9, "Lumen.Radiosity.FilteredTraceRadianceAtlas")][..],
+                0,
+            ),
+            (
+                "LumenScene/Radiosity/ConvertToSH",
+                &[
+                    "Lumen.Radiosity.FilteredTraceRadianceAtlas",
+                    "Lumen.SurfaceCache.Normal",
+                ][..],
+                &[
+                    (10, "Lumen.Radiosity.ProbeSHRedAtlas"),
+                    (11, "Lumen.Radiosity.ProbeSHGreenAtlas"),
+                    (12, "Lumen.Radiosity.ProbeSHBlueAtlas"),
+                ][..],
+                2,
+            ),
+            (
+                "LumenScene/Radiosity/Integrate",
+                &[
+                    "Lumen.Radiosity.ProbeSHRedAtlas",
+                    "Lumen.Radiosity.ProbeSHGreenAtlas",
+                    "Lumen.Radiosity.ProbeSHBlueAtlas",
+                    "Lumen.SceneDirectLighting",
+                    "Lumen.SurfaceCache.Albedo",
+                    "Lumen.SurfaceCache.Emissive",
+                ][..],
+                &[
+                    (6, "Lumen.SceneIndirectLighting"),
+                    (7, "Lumen.Radiosity.NumFramesAccumulatedAtlas"),
+                    (5, "Lumen.SceneFinalLighting"),
+                ][..],
+                4,
+            ),
+        ];
+        for (pipeline, (name, inputs, outputs, slot)) in pipelines.iter().zip(stages) {
+            if tiles != 0 {
+                dump.begin(name, inputs);
+                self.transition_radiosity(list, outputs, true);
+                self.dispatch.execute(list, pipeline, slot);
+                self.transition_radiosity(list, outputs, false);
+                dump.end();
+            }
+            for &(index, label) in outputs {
+                dump.texture(
+                    label,
+                    &self.images[index],
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                )
+                .map_err(|e| format!("Read back {label}: {e}"))?;
+            }
+        }
+        if tiles != 0 {
+            self.dispatch.finish(list);
         }
         Ok(())
     }

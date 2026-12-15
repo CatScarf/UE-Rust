@@ -1,0 +1,137 @@
+Texture2D<float3> TraceRadianceAtlas : register(t35);
+Texture2D<float3> FilteredTraceRadianceAtlas : register(t36);
+Texture2D<float4> RadiosityProbeSHRedAtlas : register(t37);
+Texture2D<float4> RadiosityProbeSHGreenAtlas : register(t38);
+Texture2D<float4> RadiosityProbeSHBlueAtlas : register(t39);
+
+RWTexture2D<float3> RWRadiosityAtlas : register(u6);
+RWTexture2D<unorm float> RWRadiosityNumFramesAccumulatedAtlas : register(u7);
+RWTexture2D<float3> RWTraceRadianceAtlas : register(u8);
+RWTexture2D<float3> RWFilteredTraceRadianceAtlas : register(u9);
+RWTexture2D<float4> RWRadiosityProbeSHRedAtlas : register(u10);
+RWTexture2D<float4> RWRadiosityProbeSHGreenAtlas : register(u11);
+RWTexture2D<float4> RWRadiosityProbeSHBlueAtlas : register(u12);
+
+groupshared float SharedNumFramesAccumulated;
+typedef FCardTileData FRadiosityTileData;
+static uint ProbeSpacingInCardTexels;
+static uint ProbeSpacingInCardTexelsDivideShift;
+static uint CardTileSizeInProbes;
+static uint RadiosityTileSizeInProbes;
+static uint HemisphereProbeResolution;
+static uint NumTracesPerProbe;
+static uint2 RadiosityAtlasSize;
+static const int FixedJitterIndex=-1;
+static uint MaxFramesAccumulated;
+static const uint ViewIndex=0;
+static const float ProbePlaneWeightingDepthScale=-100.0;
+
+// Decode the compact dispatch header without replacing the view's reflection constants.
+void BindRadiosityGrid()
+{
+    Surface_PhysicalAtlasSize=float2(PrimaryExtent.x&65535,PrimaryExtent.x>>16);
+    Surface_InvPhysicalAtlasSize=rcp(Surface_PhysicalAtlasSize);
+    uint rows,stride;
+    Surface_CardData.GetDimensions(rows,stride);
+    Surface_NumCards=rows/LUMEN_CARD_DATA_STRIDE;
+    ProbeSpacingInCardTexelsDivideShift=PrimaryExtent.y&3;
+    ProbeSpacingInCardTexels=1u<<ProbeSpacingInCardTexelsDivideShift;
+    CardTileSizeInProbes=uint(CARD_TILE_SIZE)>>ProbeSpacingInCardTexelsDivideShift;
+    RadiosityTileSizeInProbes=CardTileSizeInProbes<=2?1:CardTileSizeInProbes;
+    HemisphereProbeResolution=(PrimaryExtent.y>>2)&31;
+    MaxFramesAccumulated=ViewExtent.y;
+    NumTracesPerProbe=HemisphereProbeResolution*HemisphereProbeResolution;
+    RadiosityAtlasSize=uint2(Surface_PhysicalAtlasSize);
+    DiffuseColorBoost=asfloat(IntegrateProbes);
+}
+
+// Retrieve the packed card page and tile coordinates for the integration pass.
+uint LoadIndirectTile(uint index)
+{
+    return asuint(Scene[ViewExtent.x+(index>>2)][index&3]);
+}
+
+RWBuffer<uint> RWRadiosityTiles : register(u13);
+RWBuffer<uint> RWDispatchRadiosityTilesIndirectArgs : register(u14);
+
+// The first word is the counter for the view that owns this atlas.
+uint GetRadiosityTileCount(uint view)
+{
+    return RWRadiosityTiles[view];
+}
+
+// Decode the page and the two five-bit probe coordinates of a compact work item.
+FRadiosityTileData GetRadiosityTile(uint index)
+{
+    uint word=RWRadiosityTiles[1+index];
+    FRadiosityTileData tile;
+    tile.CardPageIndex=word&0x3fffffu;
+    tile.TileCoord=uint2((word>>22)&31,word>>27);
+    return tile;
+}
+
+#define BlueNoiseScalar ScreenNoiseScalar
+#define BlueNoiseVec2 ScreenNoiseVector
+#define FILTERING_KERNEL_SIZE 1
+#define FILTERING_PLANE_WEIGHTING 1
+#define INTERPOLATION_PLANE_WEIGHTING 1
+#ifndef TEMPORAL_ACCUMULATION
+#define TEMPORAL_ACCUMULATION 1
+#endif
+#ifndef UNROLL
+#define UNROLL [unroll]
+#endif
+#include "/Engine/Generated/LumenRadiosity.ush"
+#include "LumenRadiosityHardwareRayTracing.usf"
+
+#include "LumenRadiosityCulling.usf"
+
+// Reject only padding lanes after the culling pass has compacted valid probes.
+bool ActiveRadiosityProbe(uint probe)
+{
+    uint perTile=RadiosityTileSizeInProbes*RadiosityTileSizeInProbes;
+    return probe<GetRadiosityTileCount(ViewIndex)*perTile;
+}
+
+// Trace the selected page rays into the persistent packed radiance texture.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(32,1,1)]
+void TraceRadiosityCS(uint3 id:SV_DispatchThreadID)
+{
+    BindRadiosityGrid();
+    uint index=id.x+id.y*(65535u*32u);
+    if(ActiveRadiosityProbe(index/NumTracesPerProbe))TraceRadiositySample(index);
+}
+
+// Apply the mounted plane-aware filter in ray space.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(64,1,1)]
+void FilterRadiosityCS(uint3 id:SV_DispatchThreadID)
+{
+    BindRadiosityGrid();
+    uint index=id.x+id.y*(65535u*64u);
+    if(ActiveRadiosityProbe(index/NumTracesPerProbe))
+        LumenRadiositySpatialFilterProbeRadiance(index);
+}
+
+// Project each valid hemisphere onto two-band spherical harmonics.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(64,1,1)]
+void ConvertRadiosityCS(uint3 id:SV_DispatchThreadID)
+{
+    BindRadiosityGrid();
+    uint index=id.x+id.y*(65535u*64u);
+    if(ActiveRadiosityProbe(index))LumenRadiosityConvertToSH(index);
+}
+
+// Assign the whole card tile to a single group for synchronized history updates.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void IntegrateRadiosityCS(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID)
+{
+    BindRadiosityGrid();
+    group.x+=group.y*65535u;
+    group.y=0;
+    if(group.x>=(PrimaryExtent.y>>7))return;
+    LumenRadiosityIntegrateCS(group*CARD_TILE_SIZE+thread,group,thread);
+}

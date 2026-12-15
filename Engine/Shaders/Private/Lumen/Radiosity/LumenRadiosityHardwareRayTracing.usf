@@ -1,0 +1,48 @@
+// Resolve the primitive stream after all fixed-size and local light records.
+uint RadiosityPrimitiveStart()
+{
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint lights=header+35+uint(Scene[header].z)+uint(Scene[header].w);
+    uint localStart=lights+2*uint(Scene[header].x);
+    return localStart+4*uint(Scene[lights-1].w);
+}
+
+// Read outgoing radiance at the hit footprint or use the convolved environment on a miss.
+float3 RadiosityRayLighting(FRadiosityTexel receiver,float3 direction,float cone)
+{
+    uint first=RadiosityPrimitiveStart();
+    RayDesc ray;
+    ray.Origin=receiver.WorldPosition+receiver.WorldNormal*ExposureLogRange.y;
+    ray.Direction=direction;
+    ray.TMin=ExposureLogRange.x;
+    ray.TMax=asfloat(ProbeSpacing);
+    FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone,AdaptationSpeed.x,true);
+    if(!result.hit)return CacheSkyRadiance(direction,HemisphereProbeResolution);
+    return result.radiance;
+}
+
+// Store incident scene radiance in the fixed exposure domain of the surface cache.
+void TraceRadiositySample(uint index)
+{
+    uint probe=0,tileIndex=0;
+    uint2 inTile=0,rayCoord=0;
+    UnswizzleTexelTraceCoords(index,probe,tileIndex,inTile,rayCoord);
+    FRadiosityTexel receiver=GetRadiosityTexelFromRadiosityTile(tileIndex,inTile);
+    if(!receiver.bInsideAtlas)return;
+    float3 incident=0;
+    if(receiver.bValid)
+    {
+        float3 direction;
+        float cone,pdf;
+        GetRadiosityRay(receiver,receiver.CardCoord/ProbeSpacingInCardTexels,rayCoord,
+                         direction,cone,pdf);
+        incident=RadiosityRayLighting(receiver,direction,cone);
+        float peak=max(max(incident.r,incident.g),incident.b);
+        float limit=AdaptationSpeed.y/LightingPreExposure();
+        if(peak>limit)incident*=limit/peak;
+    }
+    FRadiosityTileData tile=GetRadiosityTile(tileIndex);
+    FLumenCardPageData page=GetLumenCardPageData(tile.CardPageIndex);
+    uint2 probeCoord=GetRadiosityProbeAtlasCoord(page,tile,inTile);
+    RWTraceRadianceAtlas[probeCoord*HemisphereProbeResolution+rayCoord]=incident/OneOverCachedLightingPreExposure;
+}

@@ -102,7 +102,18 @@ void BindSkyAtmosphere(uint base)
 #define WHITE_TRANSMITTANCE 1
 #endif
 #define PER_PIXEL_NOISE 0
-#define OutputPreExposure 1.0f
+Buffer<float2> SkyLutHistory : register(t40);
+static float SkyOutputPreExposure=1.0;
+
+// Apply a pending scale at the scene boundary, shared by both sky observers.
+float SkyLutPreExposure()
+{
+    float2 retained=SkyLutHistory[0];
+    if(retained.y>0)return retained.y;
+    return retained.x>0?retained.x:1.0;
+}
+
+#define OutputPreExposure SkyOutputPreExposure
 #define TransmittanceLutTextureSampler PreIntegratedGFSampler
 #define MultiScatteredLuminanceLutTextureSampler PreIntegratedGFSampler
 #define View SkyCaptureView
@@ -206,6 +217,7 @@ void RenderSkyViewLutCS(uint3 id:SV_DispatchThreadID)
     uint rows=(uint)Scene[header].z;
     if(rows==0)return;
     BindSkyView(header+1+rows-22,DeferredPassMode!=0);
+    SkyOutputPreExposure=SkyLutPreExposure();
     IntegrateSkyViewLut(id);
 }
 
@@ -220,7 +232,7 @@ float3 SampleSkyView(uint base,float3 position,float3 ray,float2 pixel)
     float2 uv;
     SkyViewLutParamsToUv(ground,local.z,local,height,Atmosphere.BottomRadiusKm,
         SkyAtmosphere.SkyViewLutSizeAndInvSize,uv);
-    return SkyViewLutTexture.SampleLevel(PreIntegratedGFSampler,uv,0).rgb*Scene[base+8].xyz;
+    return SkyViewLutTexture.SampleLevel(PreIntegratedGFSampler,uv,0).rgb*Scene[base+8].xyz/SkyLutPreExposure();
 }
 
 // Add the attenuated source disk only to the main sky.

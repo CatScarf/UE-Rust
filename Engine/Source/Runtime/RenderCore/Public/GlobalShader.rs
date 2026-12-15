@@ -213,6 +213,31 @@ impl FGlobalShader {
         }
     }
 
+    /// Keep the card transport pipelines in dependency order.
+    pub fn radiosity() -> [Self; 7] {
+        [
+            "TraceRadiosityCS",
+            "FilterRadiosityCS",
+            "ConvertRadiosityCS",
+            "IntegrateRadiosityCS",
+            "ClearRadiosityTilesCS",
+            "BuildRadiosityTilesCS",
+            "LumenRadiosityIndirectArgsCS",
+        ]
+        .map(|entry| Self {
+            entry,
+            ..Self::deferred().inline_rays()
+        })
+    }
+
+    /// Compile the store-only permutation for adapters without typed history reads.
+    pub fn radiosity_without_history() -> Self {
+        Self {
+            defines: &["-DUE_INLINE_RAY_TRACING=1", "-DTEMPORAL_ACCUMULATION=0"],
+            ..Self::radiosity()[3]
+        }
+    }
+
     /// Shade mapped surface tiles with hardware visibility queries.
     pub fn lumen_card_direct_lighting() -> Self {
         Self {

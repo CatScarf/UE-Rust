@@ -11,12 +11,66 @@ const WORDS: u32 = RAW + PROBES * SIDE * SIDE;
 const SKY_SIDE: u32 = 128;
 const SKY_MIPS: u32 = SKY_SIDE.ilog2() + 1;
 const SKY_FILTERED: u32 = WORDS + 8 * SKY_SIDE * SKY_SIDE - 2;
-const PLACEMENT: u32 = SKY_FILTERED + 6 * (64 * 64 + 32 * 32);
+const PLACEMENT: u32 = SKY_FILTERED + 8 * (64 * 64 - 4);
 
-pub(super) struct FTraceSchedule {
+pub(super) struct FTraceSchedule<'a> {
+    pub radiosity: Option<(
+        &'a base_pass::FBasePass,
+        &'a ray_tracing::FRadiosityPipelines,
+    )>,
+    pub max_trace_distance: f32,
     pub budget: u32,
     pub ordered: bool,
     pub capture_sky: bool,
+}
+
+struct FLumenHardwareRayTracingParameters {
+    max_distance: f32,
+    max_iterations: u32,
+    skip_back_face_distance: f32,
+    skip_two_sided_distance: f32,
+    ray_bias: f32,
+    normal_bias: f32,
+    min_surface_cache_distance: f32,
+    max_radiosity_intensity: f32,
+}
+
+impl FLumenHardwareRayTracingParameters {
+    /// Use one set of near-field traversal limits for radiosity and radiance-cache rays.
+    fn new(max_distance: f32) -> Result<Self, String> {
+        if !max_distance.is_finite() || max_distance <= 0.0 {
+            return Err(format!("Invalid near-field Lumen range {max_distance}"));
+        }
+        Ok(Self {
+            max_distance,
+            max_iterations: 8192,
+            skip_back_face_distance: 5.0,
+            skip_two_sided_distance: 1.0,
+            ray_bias: 0.1,
+            normal_bias: 0.1,
+            min_surface_cache_distance: 10.0,
+            max_radiosity_intensity: 40.0,
+        })
+    }
+
+    /// Reuse the first eight pass constants before the exposure pass owns the root range.
+    fn bind(&self, list: &ID3D12GraphicsCommandList) {
+        let values = [
+            self.max_distance.to_bits(),
+            self.max_iterations,
+            self.skip_back_face_distance.to_bits(),
+            self.skip_two_sided_distance.to_bits(),
+            self.ray_bias.to_bits(),
+            self.normal_bias.to_bits(),
+            self.min_surface_cache_distance.to_bits(),
+            self.max_radiosity_intensity.to_bits(),
+        ];
+        #[allow(unsafe_code)]
+        // SAFETY: The deferred signature reserves twelve words and the history flag stays intact.
+        unsafe {
+            list.SetComputeRoot32BitConstants(14, 8, values.as_ptr().cast(), 0);
+        }
+    }
 }
 
 const TRACE_BLOCKS: u32 = CELLS / 128;
@@ -84,7 +138,10 @@ impl FRadianceCache {
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let mut offset = WORDS;
-        for (phase, mip) in (0..SKY_MIPS).map(|mip| (14, mip)).chain([(15, 1), (15, 2)]) {
+        for (phase, mip) in (0..SKY_MIPS)
+            .map(|mip| (14, mip))
+            .chain((1..=5).map(|mip| (15, mip)))
+        {
             let side = SKY_SIDE >> mip;
             let name = if phase == 14 {
                 format!("SkyLight.SourceMip{mip}")
@@ -111,7 +168,7 @@ impl FRadianceCache {
             );
             dimensions[7] = (phase << 16) | (mip << 20);
             #[allow(unsafe_code)]
-            // SAFETY: The cache reserves the full pyramid and both convolution levels before placement data.
+            // SAFETY: The cache reserves the full pyramid and all convolution levels before placement data.
             unsafe {
                 list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                 list.Dispatch((side * side).div_ceil(64), 6, 1);
@@ -139,9 +196,12 @@ impl FRadianceCache {
         inline: Option<&ID3D12PipelineState>,
         mut dimensions: [u32; 8],
         grid: FScreenProbeAtlas,
-        schedule: FTraceSchedule,
+        schedule: FTraceSchedule<'_>,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
+        let tracing = FLumenHardwareRayTracingParameters::new(schedule.max_trace_distance)
+            .map_err(|e| format!("Configure card transport: {e}"))?;
+        tracing.bind(list);
         let (storage, _) = self
             .storage
             .as_ref()
@@ -160,6 +220,11 @@ impl FRadianceCache {
             if schedule.capture_sky || dump.active() {
                 Self::capture_sky(list, storage, dimensions, dump)
                     .map_err(|e| format!("Convolve probe environment: {e}"))?;
+            }
+            if let Some((base, pipelines)) = schedule.radiosity {
+                base.light_radiosity(list, pipelines, dump)
+                    .map_err(|e| format!("Render Lumen radiosity: {e}"))?;
+                list.SetPipelineState(inline.unwrap_or(&self.pipeline));
             }
             let placement_groups = [(grid.uniform as u32).div_ceil(64), 1];
             let stages = [
@@ -260,7 +325,8 @@ impl FRadianceCache {
                     "Scene/Lumen/RadianceCache/TraceProbes",
                     &[
                         "ProbeTraceCost",
-                        "ShadowDepthAtlas",
+                        "Lumen.SceneFinalLighting",
+                        "Lumen.PageTable",
                         "SkyLight.FilteredMip1",
                         "SkyLight.FilteredMip2",
                     ][..],

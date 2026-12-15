@@ -120,7 +120,11 @@ pub fn compile(root: &Path) -> Result<(), String> {
             FGlobalShader::transmittance_lut(),
             FGlobalShader::multi_scattered_luminance_lut(),
             FGlobalShader::sky_view_lut(),
-        ] {
+        ]
+        .into_iter()
+        .chain(FGlobalShader::radiosity())
+        .chain([FGlobalShader::radiosity_without_history()])
+        {
             let entry = shader.entry;
             let output = shader.output(root);
             compile_stage(
@@ -187,6 +191,7 @@ struct FSceneShaderLibrary {
     lighting: Vec<u8>,
     surface_sampling: Vec<u8>,
     sky_atmosphere: Vec<u8>,
+    radiosity: Vec<u8>,
 }
 
 /// Build the scene library from the mounted color header and exact UE lighting overloads.
@@ -224,6 +229,7 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         (
             "/Engine/Private/OctahedralCommon.ush",
             &[
+                ("HemiOctahedronToUnitVector", &["float2"][..]),
                 ("UnitVectorToOctahedron", &["float3"][..]),
                 ("OctahedronToUnitVector", &["float2"][..]),
             ][..],
@@ -253,6 +259,9 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         (
             "/Engine/Private/MonteCarlo.ush",
             &[
+                ("GetTangentBasisFrisvad", &["float3"][..]),
+                ("UniformSampleHemisphere", &["float2"][..]),
+                ("CosineSampleHemisphere", &["float2"][..]),
                 ("GetTangentBasis", &["float3"][..]),
                 ("ImportanceSampleGGX", &["float2", "float"][..]),
                 ("Hammersley", &["uint", "uint", "uint2"][..]),
@@ -353,7 +362,12 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         .map_err(|e| format!("Load spherical harmonics: {e}"))?;
     let definitions =
         FShaderDefinitions::parse(&sh).map_err(|e| format!("Parse SH shader definitions: {e}"))?;
-    for ty in ["FThreeBandSHVector", "FThreeBandSHVectorRGB"] {
+    for ty in [
+        "FTwoBandSHVector",
+        "FTwoBandSHVectorRGB",
+        "FThreeBandSHVector",
+        "FThreeBandSHVectorRGB",
+    ] {
         bytes.push(b'\n');
         bytes.extend_from_slice(
             definitions
@@ -362,6 +376,15 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         );
     }
     let functions: &[(&str, &[&str])] = &[
+        ("MulSH", &["FTwoBandSHVector", "half"]),
+        ("MulSH", &["FTwoBandSHVectorRGB", "half"]),
+        ("MulSH", &["FTwoBandSHVector", "half3"]),
+        ("AddSH", &["FTwoBandSHVector", "FTwoBandSHVector"]),
+        ("AddSH", &["FTwoBandSHVectorRGB", "FTwoBandSHVectorRGB"]),
+        ("DotSH", &["FTwoBandSHVector", "FTwoBandSHVector"]),
+        ("DotSH", &["FTwoBandSHVectorRGB", "FTwoBandSHVector"]),
+        ("SHBasisFunction", &["half3"]),
+        ("CalcDiffuseTransferSH", &["half3", "half"]),
         ("DotSH3", &["FThreeBandSHVector", "FThreeBandSHVector"]),
         ("DotSH3", &["FThreeBandSHVectorRGB", "FThreeBandSHVector"]),
         ("SHBasisFunction3", &["half3"]),
@@ -398,6 +421,13 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Load cache albedo: {e}"))?,
     )
     .map_err(|e| format!("Link hardware surface sampling: {e}"))?;
+    let radiosity = shader_compiler_common::minifier::lumen_radiosity(
+        &read("/Engine/Private/Lumen/Radiosity/LumenRadiosity.ush")
+            .map_err(|e| format!("Read radiosity sampling: {e}"))?,
+        &read("/Engine/Private/Lumen/Radiosity/LumenRadiosity.usf")
+            .map_err(|e| format!("Read radiosity kernels: {e}"))?,
+    )
+    .map_err(|e| format!("Link Lumen radiosity: {e}"))?;
     let sky_atmosphere = shader_compiler_common::minifier::sky_atmosphere(
         &read("/Engine/Private/Common.ush")
             .map_err(|e| format!("Load sphere intersections: {e}"))?,
@@ -408,6 +438,7 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
     )
     .map_err(|e| format!("Link atmosphere capture: {e}"))?;
     Ok(FSceneShaderLibrary {
+        radiosity,
         sky_atmosphere,
         lighting: bytes,
         surface_sampling,
@@ -482,6 +513,18 @@ fn compile_stage(
         "/Engine/Private/Lumen/LumenScreenProbeImportanceSampling.usf",
     )
     .map_err(|e| format!("Probe importance sampling include: {e}"))?;
+    let radiosity = resolve(root, "/Engine/Private/Lumen/Radiosity/LumenRadiosity.usf")
+        .map_err(|e| format!("Radiosity include: {e}"))?;
+    let culling = resolve(
+        root,
+        "/Engine/Private/Lumen/Radiosity/LumenRadiosityCulling.usf",
+    )
+    .map_err(|e| format!("Radiosity culling: {e}"))?;
+    let transport = resolve(
+        root,
+        "/Engine/Private/Lumen/Radiosity/LumenRadiosityHardwareRayTracing.usf",
+    )
+    .map_err(|e| format!("Radiosity transport: {e}"))?;
     let cache = resolve(root, "/Engine/Private/Lumen/LumenRadianceCache.usf")
         .map_err(|e| format!("Resolve radiance cache: {e}"))?;
     let sky_filter = resolve(root, "/Engine/Private/ReflectionEnvironmentShaders.usf")
@@ -549,6 +592,7 @@ fn compile_stage(
         key.append(&bytes.lighting);
         key.append(&bytes.surface_sampling);
         key.append(&bytes.sky_atmosphere);
+        key.append(&bytes.radiosity);
     }
     for arg in &args {
         key.append(arg.as_bytes());
@@ -568,6 +612,9 @@ fn compile_stage(
         &probes,
         &filter,
         &irradiance,
+        &radiosity,
+        &transport,
+        &culling,
         &atmosphere,
         &hzb,
         &bloom,
@@ -623,6 +670,10 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/LumenCardScene.ush".into(),
             library.surface_sampling.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenRadiosity.ush".into(),
+            library.radiosity.clone(),
         ));
         generated.push((
             "/Engine/Generated/SkyAtmosphere.ush".into(),

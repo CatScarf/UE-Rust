@@ -1,0 +1,69 @@
+// Reset only the allocator because all consumers use the compacted prefix.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(1,1,1)]
+void ClearRadiosityTilesCS()
+{
+    RWRadiosityTiles[0]=0;
+}
+
+// Append a page-local work item in the five-bit sub-tile address space.
+void AppendRadiosityTile(uint page,uint2 coord)
+{
+    uint offset;
+    InterlockedAdd(RWRadiosityTiles[0],1,offset);
+    RWRadiosityTiles[1+offset]=page|(coord.x<<22)|(coord.y<<27);
+}
+
+// Cull jittered probes in the single-probe permutation and retain whole tiles at high density.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(64,1,1)]
+void BuildRadiosityTilesCS(uint3 id:SV_DispatchThreadID)
+{
+    BindRadiosityGrid();
+    if(id.x>=(PrimaryExtent.y>>7))return;
+    FCardTileData card=UnpackCardTileData(LoadIndirectTile(id.x));
+    FLumenCardPageData page=GetLumenCardPageData(card.CardPageIndex);
+    if(page.CardIndex<0)return;
+    if(RadiosityTileSizeInProbes>1)
+    {
+        AppendRadiosityTile(card.CardPageIndex,card.TileCoord);
+        return;
+    }
+    uint2 origin=card.TileCoord*CARD_TILE_SIZE;
+    uint2 jitter=GetProbeJitter(page.IndirectLightingTemporalIndex);
+    for(uint y=0;y<CardTileSizeInProbes;++y)
+    {
+        for(uint x=0;x<CardTileSizeInProbes;++x)
+        {
+            uint2 probe=uint2(x,y);
+            uint2 offset=origin+probe*ProbeSpacingInCardTexels+jitter;
+            FRadiosityTexel texel=GetRadiosityTexel(page,offset);
+            if(texel.bInsideAtlas && texel.bValid)
+                AppendRadiosityTile(card.CardPageIndex,card.TileCoord*CardTileSizeInProbes+probe);
+        }
+    }
+}
+
+// Wrap oversized ray dispatches across rows at the D3D12 group limit.
+void StoreRadiosityDispatch(uint slot,uint groups)
+{
+    uint first=3*slot;
+    RWDispatchRadiosityTilesIndirectArgs[first]=min(groups,65535u);
+    RWDispatchRadiosityTilesIndirectArgs[first+1]=max(1u,(groups+65534u)/65535u);
+    RWDispatchRadiosityTilesIndirectArgs[first+2]=1;
+}
+
+// Generate trace, filter, projection and integration dimensions from the compacted queue.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(1,1,1)]
+void LumenRadiosityIndirectArgsCS()
+{
+    BindRadiosityGrid();
+    uint probes=GetRadiosityTileCount(ViewIndex)*RadiosityTileSizeInProbes*RadiosityTileSizeInProbes;
+    uint rays=probes*NumTracesPerProbe;
+    StoreRadiosityDispatch(0,(rays+63)/64);
+    StoreRadiosityDispatch(1,(rays+31)/32);
+    StoreRadiosityDispatch(2,(probes+63)/64);
+    StoreRadiosityDispatch(3,(rays+31)/32);
+    StoreRadiosityDispatch(4,PrimaryExtent.y>>7);
+}

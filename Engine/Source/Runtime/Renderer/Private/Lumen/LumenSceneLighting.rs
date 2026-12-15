@@ -239,6 +239,7 @@ pub struct FLumenSceneLighting {
     tile_counts: Vec<u32>,
     tile_widths: Vec<u32>,
     pub direct_tiles: Vec<u32>,
+    pub indirect_tiles: Vec<u32>,
     pub contexts: [FLumenCardUpdateContext; 2],
 }
 
@@ -339,31 +340,36 @@ impl FLumenSceneLighting {
             }
         }
         self.build_card_tiles()
-            .map_err(|e| format!("Expand direct lighting pages: {e}"))
+            .map_err(|e| format!("Expand card lighting pages: {e}"))
     }
 
     /// Expand the selected pages in row-major order into packed card tile addresses.
     fn build_card_tiles(&mut self) -> Result<(), String> {
-        self.direct_tiles.clear();
-        self.direct_tiles
-            .reserve(self.contexts[0].allocator[0] as usize);
-        for &index in &self.contexts[0].pages {
-            let page = index as usize;
-            let width = self.tile_widths[page];
-            let count = self.tile_counts[page];
-            if index >= 0x1000000
-                || width == 0
-                || width > 16
-                || count > width * 16
-                || !count.is_multiple_of(width)
-            {
-                return Err(format!(
-                    "Cannot encode page {index} with {count} tiles at width {width}"
-                ));
-            }
-            for y in 0..count / width {
-                for x in 0..width {
-                    self.direct_tiles.push(index | (x << 24) | (y << 28));
+        for (context, output) in self
+            .contexts
+            .iter()
+            .zip([&mut self.direct_tiles, &mut self.indirect_tiles])
+        {
+            output.clear();
+            output.reserve(context.allocator[0] as usize);
+            for &index in &context.pages {
+                let page = index as usize;
+                let width = self.tile_widths[page];
+                let count = self.tile_counts[page];
+                if index >= 0x0040_0000
+                    || width == 0
+                    || width > 16
+                    || count > width * 16
+                    || !count.is_multiple_of(width)
+                {
+                    return Err(format!(
+                        "Cannot encode page {index} with {count} tiles at width {width}"
+                    ));
+                }
+                for y in 0..count / width {
+                    for x in 0..width {
+                        output.push(index | (x << 24) | (y << 28));
+                    }
                 }
             }
         }
@@ -371,7 +377,7 @@ impl FLumenSceneLighting {
     }
 
     /// Describe each packed lighting stream in rows and logical dwords.
-    pub(super) fn ranges(&self, base: usize) -> [[usize; 2]; 9] {
+    pub(super) fn ranges(&self, base: usize) -> [[usize; 2]; 10] {
         let [direct, indirect] = &self.contexts;
         let mut cursor = base;
         [
@@ -384,6 +390,7 @@ impl FLumenSceneLighting {
             1,
             indirect.pages.len(),
             self.direct_tiles.len(),
+            self.indirect_tiles.len(),
         ]
         .map(|words| {
             let range = [cursor, words];
@@ -394,7 +401,7 @@ impl FLumenSceneLighting {
 
     /// Count the aligned scene rows for both page lists.
     pub(super) fn row_count(&self) -> usize {
-        let [row, words] = self.ranges(0)[8];
+        let [row, words] = self.ranges(0)[9];
         row + words.div_ceil(4)
     }
 
@@ -426,5 +433,6 @@ impl FLumenSceneLighting {
             emit(&channel.pages);
         }
         emit(&self.direct_tiles);
+        emit(&self.indirect_tiles);
     }
 }

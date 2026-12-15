@@ -213,6 +213,21 @@ float MeteredAverage(uint lane,float weight)
     return exp2(moments.x/moments.y);
 }
 
+// Stage a scale change for the following scene without altering this frame's sky capture.
+float2 UpdateSkyLutExposure(float viewPreExposure)
+{
+    float current=1.0;
+    if(ExposureHistory!=0)
+    {
+        float2 previous=asfloat(SceneInput[69]);
+        current=previous.y>0?previous.y:previous.x;
+    }
+    float pending=0;
+    if(viewPreExposure>0 && (viewPreExposure>2.0*current || 2.0*viewPreExposure<current))
+        pending=viewPreExposure;
+    return float2(current,pending);
+}
+
 // Publish the exposure state as two float4 records shared by metering and tonemapping.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(64,1,1)]
@@ -243,6 +258,7 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
     SceneOutput[4]=uint2(asuint(previous),count);
     SceneOutput[5]=asuint(compensation*rcp(max(float2(adapted,target),0.0001)));
     SceneOutput[6]=asuint(float2(luminance,ExposureDelta));
+    SceneOutput[69]=asuint(UpdateSkyLutExposure(previous));
 }
 
 #include "PostProcessBloom.usf"

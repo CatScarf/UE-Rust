@@ -84,6 +84,7 @@ fn home_screen() -> Result<(), String> {
 
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
+    crate::sky::view_cache();
     let mut selection = SLevelEditor::new("Headless".into());
     selection.world = ue_engine::UWorld::default();
     for (i, name) in ["First", "Second", "Third"].into_iter().enumerate() {

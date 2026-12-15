@@ -644,6 +644,7 @@ impl FD3D12DynamicRHI {
                     {
                         dimensions[2..4].copy_from_slice(&[x, y]);
 
+                        textures.set_sky_history(&self.device, self.eye.sky_history());
                         textures.set_atmosphere_luts(&self.device, &self.atmosphere_luts);
                         pass.bind_card_tables(&self.device, &scene.device)
                             .map_err(|e| format!("Set surface cache descriptors: {e}"))?;
@@ -751,6 +752,17 @@ impl FD3D12DynamicRHI {
                                     dimensions,
                                     grid,
                                     radiance_cache::FTraceSchedule {
+                                        radiosity: self
+                                            .base_pass
+                                            .as_ref()
+                                            .zip(inline.and_then(|p| p.radiosity.as_ref())),
+                                        max_trace_distance: frame
+                                            .and_then(|f| f.base_pass)
+                                            .map(|base| {
+                                                base.card_capture.radiosity.max_trace_distance
+                                            })
+                                            .filter(|&distance| distance > 0.)
+                                            .unwrap_or(20000.),
                                         capture_sky: self.probe_history.is_none(),
                                         budget: frame.map_or(0, |f| f.radiance_probe_budget),
                                         ordered: frame

@@ -28,6 +28,9 @@ fn storage([width, height]: [u32; 2]) -> Result<[usize; 2], String> {
 }
 
 impl FExposureBuffers {
+    const HISTORY_BYTES: usize = 40 + 32 * 16;
+    const SKY_STATE_BYTES: usize = 8;
+    const ALLOCATION_BYTES: usize = Self::HISTORY_BYTES + Self::SKY_STATE_BYTES;
     /// Reserve distinct UAVs so exposure can consume the previous frame without a host readback.
     fn new(rhi: &FD3D12DynamicRHI, capacity: [usize; 2]) -> Result<Self, String> {
         let allocate = |bytes| {
@@ -44,8 +47,8 @@ impl FExposureBuffers {
             converted: allocate(16 * 2 * 16)
                 .map_err(|e| format!("Histogram reduction storage: {e}"))?,
             history: [
-                allocate(40 + 32 * 16).map_err(|e| format!("Previous exposure: {e}"))?,
-                allocate(40 + 32 * 16).map_err(|e| format!("Next exposure: {e}"))?,
+                allocate(Self::ALLOCATION_BYTES).map_err(|e| format!("Previous exposure: {e}"))?,
+                allocate(Self::ALLOCATION_BYTES).map_err(|e| format!("Next exposure: {e}"))?,
             ],
             capacity,
         })
@@ -154,6 +157,17 @@ impl FEyeAdaptationPass {
             rhi.eye.last = None;
         }
         Ok(())
+    }
+
+    /// Expose the immutable LUT exposure pair to the sky capture and observer passes.
+    pub(super) fn sky_history(&self) -> Option<(&ID3D12Resource, u64)> {
+        self.settings.as_ref()?;
+        self.last?;
+        let history = &self.buffers.as_ref()?.history[0];
+        Some((
+            history,
+            (FExposureBuffers::HISTORY_BYTES / FExposureBuffers::SKY_STATE_BYTES) as u64,
+        ))
     }
 
     /// Make the last completed metering result readable by lighting and histogram conversion.

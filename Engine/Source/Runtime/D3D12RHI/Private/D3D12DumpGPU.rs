@@ -23,7 +23,7 @@ struct FFrame {
     metering: Option<(rhi::FRHIEyeAdaptationParameters, f32)>,
     output: FCapture,
     card_tables: Option<[[usize; 2]; 5]>,
-    lighting: [[usize; 2]; 9],
+    lighting: [[usize; 2]; 10],
     card_rects: Vec<u8>,
 }
 
@@ -96,7 +96,7 @@ impl FDump {
     pub(super) fn card_tables(
         &mut self,
         tables: [[usize; 2]; 5],
-        lighting: [[usize; 2]; 9],
+        lighting: [[usize; 2]; 10],
         pages: &[rhi::FRHICardPage],
     ) {
         if let Some(frame) = &mut self.0 {
@@ -178,6 +178,7 @@ impl FDump {
                 ("PF_R32_FLOAT", 4)
             }
             DXGI_FORMAT_R11G11B10_FLOAT => ("PF_FloatR11G11B10", 4),
+            DXGI_FORMAT_R8_UNORM => ("PF_G8", 1),
             DXGI_FORMAT_R16_UNORM => ("PF_G16", 2),
             DXGI_FORMAT_R8G8_UNORM => ("PF_R8G8", 2),
             DXGI_FORMAT_R16G16_UNORM => ("PF_G16R16", 4),
@@ -420,7 +421,8 @@ impl FDump {
             (_, "GatherHistory") => Some(32),
             (_, "ShortRangeAO") => Some(8),
             (_, "RadianceCache") => Some(8),
-            (_, "PF_FloatRGB") => Some(4),
+            ("Lumen.RadiosityTiles" | "Lumen.RadiosityIndirectArgs", "PF_R32_UINT")
+            | (_, "PF_FloatRGB") => Some(4),
             (_, "ReflectionHistory" | "LightingPair" | "ScreenTraceHistory") => Some(16),
             ("ReflectionSpatial" | "SceneColorBeforeFog" | "SceneColor", _) => Some(8),
             _ => None,

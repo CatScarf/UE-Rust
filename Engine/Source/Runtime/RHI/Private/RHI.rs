@@ -250,8 +250,103 @@ pub struct FRHICardPage {
     pub sections: Vec<FRHICardDraw>,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct FRHIRadiosityParameters {
+    pub probe_spacing: u32,
+    pub hemisphere_resolution: u32,
+    pub max_trace_distance: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FRHIRadiosityLayout {
+    pub physical: [u32; 2],
+    pub history: [u32; 2],
+    pub probes: [u32; 2],
+    pub rays: [u32; 2],
+    pub tile_capacity: u32,
+    pub tiles_per_card_tile: u32,
+    pub probes_per_card_tile: u32,
+    pub rays_per_probe: u32,
+}
+
+impl FRHIRadiosityParameters {
+    /// Derive all atlas extents and dispatch limits from the same sampling lattice.
+    pub fn layout(self, physical: [u32; 2]) -> Result<FRHIRadiosityLayout, String> {
+        let spacing = self.probe_spacing;
+        let side = self.hemisphere_resolution;
+        if !matches!(spacing, 1 | 2 | 4 | 8)
+            || !(1..=16).contains(&side)
+            || !self.max_trace_distance.is_finite()
+            || self.max_trace_distance <= 0.0
+            || physical
+                .iter()
+                .any(|&n| n == 0 || n > 65535 || !n.is_multiple_of(8))
+        {
+            return Err(format!("Invalid Lumen lattice {self:?} at {physical:?}"));
+        }
+        let history = physical.map(|n| n / 8);
+        let probes = physical.map(|n| n / spacing);
+        let rays = probes.map(|n| n * side);
+        let probes_per_card_tile = (8 / spacing).pow(2);
+        let tiles_per_card_tile = if spacing >= 4 {
+            probes_per_card_tile
+        } else {
+            1
+        };
+        let tile_capacity = history[0]
+            .checked_mul(history[1])
+            .and_then(|n| n.checked_mul(tiles_per_card_tile))
+            .filter(|&n| n < u32::MAX)
+            .ok_or_else(|| format!("Radiosity queue overflow at {physical:?}"))?;
+        Ok(FRHIRadiosityLayout {
+            physical,
+            history,
+            probes,
+            rays,
+            tile_capacity,
+            tiles_per_card_tile,
+            probes_per_card_tile,
+            rays_per_probe: side * side,
+        })
+    }
+
+    /// Pack the view constants consumed by all card transport kernels.
+    pub fn sampling_word(self, tiles: u32) -> Result<u32, String> {
+        if tiles > (u32::MAX >> 7)
+            || !(1..=16).contains(&self.hemisphere_resolution)
+            || !matches!(self.probe_spacing, 1 | 2 | 4 | 8)
+        {
+            return Err(format!(
+                "Unrepresentable sampling grid {self:?} with {tiles} tiles"
+            ));
+        }
+        Ok(self.probe_spacing.trailing_zeros() | (self.hemisphere_resolution << 2) | (tiles << 7))
+    }
+}
+
+impl FRHIRadiosityLayout {
+    /// Bound the largest live queue before the GPU rejects uncovered texels.
+    pub fn dispatch_capacity(self, tiles: u32) -> Result<u32, String> {
+        let work = tiles
+            .checked_mul(self.tiles_per_card_tile)
+            .ok_or_else(|| format!("Radiosity tile count overflow for {tiles} tiles"))?;
+        if work > self.tile_capacity {
+            return Err(format!(
+                "Radiosity queue needs {work} entries, reserved {}",
+                self.tile_capacity
+            ));
+        }
+        tiles
+            .checked_mul(self.probes_per_card_tile)
+            .and_then(|n| n.checked_mul(self.rays_per_probe))
+            .ok_or_else(|| format!("Radiosity ray count overflow for {tiles} tiles"))?;
+        Ok(work)
+    }
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub struct FRHICardCapture {
+    pub radiosity: FRHIRadiosityParameters,
     pub reset: bool,
     /// Scene buffer slices in float4 rows and element counts for the two raw tables.
     pub card_data: [usize; 2],
@@ -259,7 +354,7 @@ pub struct FRHICardCapture {
     pub page_table: [usize; 2],
     pub instance_map: [usize; 2],
     pub primitive_map: [usize; 2],
-    pub lighting: [[usize; 2]; 9],
+    pub lighting: [[usize; 2]; 10],
     pub diffuse_color_boost: f32,
     pub size: [u32; 2],
     pub atlas_size: [u32; 2],

@@ -16,7 +16,7 @@ static const uint CacheAtlas=CacheSelection+2;
 static const uint CacheFiltered=CacheAtlas+CacheSlots*CacheSide*CacheSide;
 static const uint SkyCaptureBase=CacheFiltered+CacheSlots*CacheSide*CacheSide;
 static const uint SkyCaptureEnd=SkyCaptureBase+8*128*128-2;
-static const uint PlacementBase=SkyCaptureEnd+6*(64*64+32*32);
+static const uint PlacementBase=SkyCaptureEnd+8*(64*64-4);
 
 struct FCacheCoverage
 {

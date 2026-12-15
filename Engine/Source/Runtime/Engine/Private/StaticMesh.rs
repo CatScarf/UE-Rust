@@ -197,6 +197,7 @@ impl FPositionVertexBuffer {
 }
 
 pub struct FStaticMeshInstance {
+    pub landscape: Option<Box<landscape::ALandscapeProxy>>,
     original: Option<Box<Self>>,
     procedural_source: Option<Box<FMeshDescription>>,
     procedural_revision: u64,
@@ -556,6 +557,7 @@ impl FStaticMeshInstance {
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             labels,
+            landscape: None,
             motion: None,
             component_materials: Default::default(),
             spline_sources: Default::default(),
@@ -630,6 +632,7 @@ impl FStaticMeshInstance {
             tree: geometry_core::TMeshAABBTree3::build(&faces),
             faces,
             labels: Vec::new(),
+            landscape: None,
             motion: None,
             component_materials: Default::default(),
             spline_sources: Default::default(),
@@ -772,6 +775,7 @@ impl FStaticMeshScene {
             let mut collision = FStaticMeshCollision::default();
             let mut vertex_colors = Vec::new();
             let mut component_slots = BTreeMap::new();
+            let mut terrain = None;
             let mut spline_sources = BTreeMap::new();
             let mut custom_rows = Vec::new();
             let labels = world
@@ -786,7 +790,10 @@ impl FStaticMeshScene {
             let mut dynamic_slots = Vec::new();
             let mut text_materials = BTreeMap::new();
             let mut text_sections = Vec::new();
-            let (name, model, overrides) = if attached.is_some() || labels.is_some() {
+            let landscape = matches!(a.class.as_str(), "Landscape" | "LandscapeStreamingProxy")
+                && world.persistent_level.is_some()
+                && mode == EMeshView::Source;
+            let (name, model, overrides) = if attached.is_some() || labels.is_some() || landscape {
                 let children = attached.into_iter().flatten();
                 let mut merged = instance_data::FActorMesh {
                     dynamic_materials: dynamic.cloned(),
@@ -828,6 +835,23 @@ impl FStaticMeshScene {
                             )
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
                     }
+                }
+                if landscape {
+                    let source = world
+                        .source
+                        .get(i)
+                        .and_then(|&index| assets.get(index))
+                        .ok_or("Missing landscape package")?;
+                    let owner = world
+                        .persistent_level
+                        .as_ref()
+                        .and_then(|l| l.actor_exports.get(i))
+                        .ok_or("Missing landscape actor")?;
+                    terrain = Some(Box::new(
+                        merged
+                            .append_landscape(&source.path, *owner, &mut collision, &profiles)
+                            .map_err(|e| format!("Landscape {}: {e}", a.label))?,
+                    ));
                 }
                 for child in children {
                     if let Some(component) = &child.procedural {
@@ -1084,6 +1108,7 @@ impl FStaticMeshScene {
                     }
                     instance.vertex_colors = vertex_colors;
                     instance.component_materials.slots = component_slots;
+                    instance.landscape = terrain;
                     instance.spline_sources = spline_sources;
                     for section in &mut instance.sections {
                         section.dynamic_material = section

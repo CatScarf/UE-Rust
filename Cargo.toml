@@ -17,6 +17,7 @@ members = [
     "Tests",
     "Engine/Source/Runtime/Core",
     "Engine/Source/Runtime/MovieScene",
+    "Engine/Source/Runtime/Landscape",
     "Engine/Source/Runtime/Launch",
     "Engine/Source/Runtime/OodleDataCompression",
     "Engine/Source/Runtime/ApplicationCore",

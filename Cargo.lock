@@ -386,6 +386,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "landscape"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "mesh-description",
+ "render-assets",
+ "ue-core",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1106,6 +1116,7 @@ dependencies = [
  "core-uobject-macros",
  "geometry-core",
  "image-wrapper",
+ "landscape",
  "mesh-description",
  "movie-scene",
  "procedural-mesh-component",
@@ -1141,6 +1152,7 @@ dependencies = [
  "game-project-generation",
  "geometry-core",
  "input-core",
+ "landscape",
  "level-editor",
  "material-editor",
  "movie-scene",

@@ -1421,6 +1421,54 @@ impl<'a> FMaterialCompiler<'a> {
                 }
                 self.push(if kind == "Sine" { 30 } else { 31 }, [angle as f32, 0., 0.])
             }
+            "BumpOffset" if !self.spatial => {
+                let uv =
+                    if connected("Coordinate").map_err(|e| format!("Bump coordinate pin: {e}"))? {
+                        input(self, "Coordinate")
+                    } else {
+                        self.texture_coordinates(&tags)
+                    }
+                    .map_err(|e| format!("Bump coordinates: {e}"))?;
+                let height = input(self, "Height").map_err(|e| format!("Bump height: {e}"))?;
+                let height = self
+                    .push(3, [height as f32, 0., 0.])
+                    .map_err(|e| format!("Height channel: {e}"))?;
+                let ratio =
+                    if connected("HeightRatioInput").map_err(|e| format!("Ratio pin: {e}"))? {
+                        let value = input(self, "HeightRatioInput")
+                            .map_err(|e| format!("Height ratio: {e}"))?;
+                        self.push(3, [value as f32, 0., 0.])
+                    } else {
+                        let value =
+                            scalar("HeightRatio", 0.05).map_err(|e| format!("Bump scale: {e}"))?;
+                        self.push(0, [value; 3])
+                    }
+                    .map_err(|e| format!("Bump ratio: {e}"))?;
+                let reference =
+                    scalar("ReferencePlane", 0.5).map_err(|e| format!("Reference plane: {e}"))?;
+                let plane = self
+                    .push(0, [reference; 3])
+                    .map_err(|e| format!("Plane constant: {e}"))?;
+                let delta = self
+                    .push(5, [height as f32, plane as f32, 0.])
+                    .map_err(|e| format!("Relative height: {e}"))?;
+                let amount = self
+                    .push(6, [ratio as f32, delta as f32, 0.])
+                    .map_err(|e| format!("Scaled bump: {e}"))?;
+                let eye = self
+                    .push(41, [0.; 3])
+                    .map_err(|e| format!("Camera vector: {e}"))?;
+                let tangent = self
+                    .push(48, [eye as f32, 0., 0.])
+                    .map_err(|e| format!("Tangent view: {e}"))?;
+                let xy = self
+                    .push(3, [tangent as f32, 0., 1.])
+                    .map_err(|e| format!("Projected view: {e}"))?;
+                let offset = self
+                    .push(6, [xy as f32, amount as f32, 0.])
+                    .map_err(|e| format!("UV offset: {e}"))?;
+                self.push(4, [uv as f32, offset as f32, 0.])
+            }
             "Panner" => {
                 let time = if connected("Time").map_err(|e| format!("Panner clock: {e}"))? {
                     input(self, "Time")

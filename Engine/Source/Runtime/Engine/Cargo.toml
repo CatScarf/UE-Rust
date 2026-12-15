@@ -27,6 +27,7 @@ geometry-core = { path = "../GeometryCore" }
 core-uobject-macros = { path = "../CoreUObjectMacros" }
 render-assets = { path = "../RenderAssets" }
 mesh-description = { path = "../MeshDescription" }
+landscape = { path = "../Landscape" }
 raw-mesh = { path = "../RawMesh" }
 asset-registry = { path = "../AssetRegistry" }
 ue-core = { path = "../Core" }

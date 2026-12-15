@@ -214,7 +214,7 @@ impl UTexture2D {
             "TSCF_PNG" if compressed.starts_with(b"\x89PNG\r\n\x1a\n") => EThumbnailPayload::Png,
             "TSCF_JPEG" if compressed.starts_with(&[0xff, 0xd8]) => EThumbnailPayload::Jpeg,
             "TSCF_UEDELTA" | "TSCF_None" => {
-                for key in ["NumSlices", "NumMips", "NumLayers"] {
+                for key in ["NumSlices", "NumLayers"] {
                     if count(key)
                         .map_err(|e| format!("Layout: {e}"))?
                         .is_some_and(|n| n != if cube && key == "NumSlices" { 6 } else { 1 })
@@ -228,12 +228,24 @@ impl UTexture2D {
                     "TSF_G8" => (EThumbnailPayload::Gray8, 1),
                     _ => return Err(format!("Unsupported {compression} format {format}")),
                 };
-                if compressed.len() != width * height * channels {
+                let mips = count("NumMips")
+                    .map_err(|e| format!("Mip chain: {e}"))?
+                    .unwrap_or(1);
+                let h = if cube { height / 6 } else { height };
+                if mips == 0 || mips > width.max(h).ilog2() as usize + 1 {
+                    return Err(format!("Invalid mip count {mips}"));
+                }
+                let size = (0..mips)
+                    .map(|i| (width >> i).max(1) * (h >> i).max(1) * channels)
+                    .sum::<usize>();
+                let expected = size * if cube { 6 } else { 1 };
+                if compressed.len() != expected {
                     return Err(format!(
                         "Invalid {format} source length {}",
                         compressed.len()
                     ));
                 }
+                compressed.truncate(width * height * channels);
                 if format == "TSF_RGBA16F" {
                     Self::convert_half_rgba(&mut compressed);
                 }

@@ -1,3 +1,5 @@
+#[path = "landscape.rs"]
+mod landscape;
 #[path = "procedural_mesh.rs"]
 mod procedural_mesh;
 use asset_registry::{FAssetData, FAssetDataTagMap, FAssetRegistry};
@@ -452,6 +454,7 @@ fn grid_settings() -> Result<(), String> {
 
 /// Check hierarchy composition, failed references and editor state restoration.
 pub fn run() -> Result<(), String> {
+    landscape::run().map_err(|e| format!("Heightfield: {e}"))?;
     procedural_mesh::run().map_err(|e| format!("Procedural mesh clipping: {e}"))?;
     map_defaults().map_err(|e| format!("Map defaults: {e}"))?;
     grid_settings().map_err(|e| format!("Snap grids: {e}"))?;

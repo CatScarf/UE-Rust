@@ -158,6 +158,9 @@ impl FMaterialCompiler<'_> {
                 self.attributes(scope, input, depth)
                     .map_err(|e| format!("Layer source: {e}"))
             }
+            "MaterialExpressionBlendMaterialAttributes" => self
+                .blend_attributes(scope, &fields, depth)
+                .map_err(|e| format!("Layer blend: {e}")),
             "MaterialExpressionMakeMaterialAttributes" => {
                 let mut values = FMaterialAttributes::default();
                 for (name, _, _) in FIELDS {
@@ -236,6 +239,12 @@ impl FMaterialCompiler<'_> {
         if let Some(&value) = inputs.0.get(name) {
             return Ok(value);
         }
+        self.default_attribute(name)
+            .map_err(|e| format!("Read {name}: {e}"))
+    }
+
+    /// Resolve native pixel defaults before interpolating partially populated layers.
+    fn default_attribute(&mut self, name: &str) -> Result<Register, String> {
         let default = match name {
             "Normal" => [0., 0., 1.],
             "Specular" | "Roughness" => [0.5; 3],
@@ -244,6 +253,71 @@ impl FMaterialCompiler<'_> {
         };
         self.push(0, default)
             .map_err(|e| format!("Default {name}: {e}"))
+    }
+
+    /// Compile only the selected pixel branch or interpolate the union of both property sets.
+    fn blend_attributes(
+        &mut self,
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<FMaterialAttributes, String> {
+        let p = scope.package;
+        let mode = fields
+            .iter()
+            .find(|tag| tag.name == "PixelAttributeBlendType")
+            .map(|tag| p.names.resolve(&mut FArchive::new(tag.data)))
+            .transpose()
+            .map_err(|e| format!("Pixel blend option: {e}"))?;
+        let layer = |compiler: &mut Self, key: &str| {
+            if !fields.iter().any(|tag| tag.name == key) {
+                return Ok(FMaterialAttributes::default());
+            }
+            let pin = Self::pin(p, fields, key).map_err(|e| format!("Blend {key} pin: {e}"))?;
+            compiler
+                .attributes(scope, pin, depth)
+                .map_err(|e| format!("Blend {key}: {e}"))
+        };
+        match mode.as_deref().and_then(|s| s.rsplit("::").next()) {
+            Some("UseA") => return layer(self, "A"),
+            Some("UseB") => return layer(self, "B"),
+            Some("Blend") | None => {}
+            Some(other) => return Err(format!("Unknown blend option {other}")),
+        }
+        let a = layer(self, "A").map_err(|e| format!("Bottom layer: {e}"))?;
+        let b = layer(self, "B").map_err(|e| format!("Top layer: {e}"))?;
+        let alpha = Self::pin(p, fields, "Alpha").map_err(|e| format!("Layer alpha pin: {e}"))?;
+        let weight = self
+            .emit(scope, alpha, depth)
+            .map_err(|e| format!("Layer alpha: {e}"))?;
+        let mut blended = FMaterialAttributes::default();
+        for (name, _, _) in FIELDS {
+            let left = a.0.get(name).copied();
+            let right = b.0.get(name).copied();
+            if left.is_none() && right.is_none() {
+                continue;
+            }
+            let x = match left {
+                Some(v) => v,
+                None => self
+                    .default_attribute(name)
+                    .map_err(|e| format!("Bottom default: {e}"))?,
+            };
+            let y = match right {
+                Some(v) => v,
+                None => self
+                    .default_attribute(name)
+                    .map_err(|e| format!("Top default: {e}"))?,
+            };
+            let value = if x == y {
+                x
+            } else {
+                self.push(10, [x as f32, y as f32, weight as f32])
+                    .map_err(|e| format!("Blend {name}: {e}"))?
+            };
+            blended.0.insert(name, value);
+        }
+        Ok(blended)
     }
 
     /// Publish material outputs after the complete layer chain has been evaluated.

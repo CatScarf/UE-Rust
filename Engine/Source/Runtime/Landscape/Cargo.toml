@@ -1,0 +1,21 @@
+[package]
+name = "landscape"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/Landscape.rs"
+test = false
+doctest = false
+
+[dependencies]
+core-uobject = { path = "../CoreUObject" }
+mesh-description = { path = "../MeshDescription" }
+render-assets = { path = "../RenderAssets" }
+ue-core = { path = "../Core" }
+
+[lints]
+workspace = true

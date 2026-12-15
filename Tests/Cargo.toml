@@ -33,6 +33,7 @@ shader-format-d3d = { path = "../Engine/Source/Developer/Windows/ShaderFormatD3D
 shader-compiler-common = { path = "../Engine/Source/Developer/ShaderCompilerCommon" }
 material-editor = { path = "../Engine/Source/Editor/MaterialEditor" }
 game-project-generation = { path = "../Engine/Source/Editor/GameProjectGeneration" }
+landscape = { path = "../Engine/Source/Runtime/Landscape" }
 ue-engine = { path = "../Engine/Source/Runtime/Engine" }
 asset-registry = { path = "../Engine/Source/Runtime/AssetRegistry" }
 core-uobject = { path = "../Engine/Source/Runtime/CoreUObject" }

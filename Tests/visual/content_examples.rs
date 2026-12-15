@@ -6,6 +6,7 @@ mod blueprint;
 mod camera;
 mod communication;
 mod enhanced;
+mod landscape;
 mod mouse;
 mod overview;
 mod procedural;
@@ -14,6 +15,7 @@ mod splines;
 /// Load the requested example directly for isolated event playback.
 pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let path = match map.file_name().and_then(|s| s.to_str()) {
+        Some("Blueprint_Input_Examples.umap") => landscape::MAP,
         Some("Blueprint_EnhancedInput.umap") => enhanced::MAP,
         Some("Blueprint_ProceduralMesh.umap") => procedural::MAP,
         Some("Blueprint_Mouse_Interaction.umap") => mouse::MAP,
@@ -41,7 +43,9 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let (mut world, settings) =
         ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(path))
             .map_err(|e| format!("Open {path}: {e}"))?;
-    if path == enhanced::MAP {
+    if path == landscape::MAP {
+        landscape::run(&world).map_err(|e| format!("Landscape: {e}"))?
+    } else if path == enhanced::MAP {
         enhanced::run(content, &mut world).map_err(|e| format!("Enhanced input: {e}"))?
     } else if path == procedural::MAP {
         procedural::run(content, &mut world).map_err(|e| format!("Procedural meshes: {e}"))?
@@ -345,6 +349,7 @@ pub fn run(project: &Path) -> Result<(), String> {
     let config = ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
         .map_err(|e| format!("Map config: {e}"))?;
     for path in [
+        landscape::MAP,
         enhanced::MAP,
         procedural::MAP,
         mouse::MAP,
@@ -356,6 +361,9 @@ pub fn run(project: &Path) -> Result<(), String> {
     ] {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
+        if path == landscape::MAP {
+            landscape::run(&level).map_err(|e| format!("Terrain: {e}"))?
+        }
         if path == enhanced::MAP {
             enhanced::run(&folder.join("Content"), &mut level)
                 .map_err(|e| format!("Enhanced input: {e}"))?

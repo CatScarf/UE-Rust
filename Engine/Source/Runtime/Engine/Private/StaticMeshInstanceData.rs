@@ -154,6 +154,59 @@ pub(super) struct FActorMesh {
 }
 
 impl FActorMesh {
+    /// Build the terrain sections only when the world requests source geometry.
+    pub(super) fn append_landscape(
+        &mut self,
+        path: &std::path::Path,
+        owner: i32,
+        collision: &mut crate::static_mesh_collision::FStaticMeshCollision,
+        profiles: &crate::collision_profile::UCollisionProfile,
+    ) -> Result<landscape::ALandscapeProxy, String> {
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("Read terrain {}: {e}", path.display()))?;
+        let package = core_uobject::package::FPackage::read(&bytes)
+            .map_err(|e| format!("Terrain package: {e}"))?;
+        let proxy = landscape::ALandscapeProxy::read(&bytes, &package, owner)
+            .map_err(|e| format!("Landscape proxy: {e}"))?;
+        let slot = FStaticMaterial {
+            name: "Landscape".into(),
+            imported_name: "Landscape".into(),
+            interface: proxy.material.clone(),
+        };
+        for tile in &proxy.components {
+            let data = proxy.data(tile).map_err(|e| format!("Read grid: {e}"))?;
+            let mesh = data
+                .mesh(
+                    proxy
+                        .component_base(tile)
+                        .map_err(|e| format!("Local grid: {e}"))?,
+                    0,
+                )
+                .map_err(|e| format!("Build tile {}: {e}", tile.export))?;
+            let pose = FTransform::identity();
+            collision
+                .procedural(
+                    self.mesh.triangles.len(),
+                    tile.export,
+                    pose,
+                    profiles.resolve("BlockAll"),
+                    true,
+                    &[(mesh.triangles.len(), true)],
+                )
+                .map_err(|e| format!("Heightfield collision: {e}"))?;
+            self.append(
+                (tile.export, "LandscapeComponent"),
+                &mesh,
+                std::slice::from_ref(&slot),
+                &[],
+                &[pose],
+                &[],
+            )
+            .map_err(|e| format!("Terrain batch: {e}"))?;
+        }
+        Ok(proxy)
+    }
+
     /// Allocate a distinct polygon group only when custom values differ within a component.
     fn allocate_groups(
         &mut self,

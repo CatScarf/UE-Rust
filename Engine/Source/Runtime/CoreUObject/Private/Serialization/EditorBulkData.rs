@@ -91,8 +91,15 @@ impl FEditorBulkData {
             .get(item.offset as usize..end as usize)
             .ok_or("Missing editor export")?;
         let mut ar = FArchive::new(data);
-        FPropertyTag::fields(&mut ar, &package.names, package.summary.ue5)
-            .map_err(|e| format!("Property prefix failed: {e}"))?;
+        if package.summary.ue5 >= 1010 && !item.script.is_empty() {
+            let end =
+                usize::try_from(item.script.end).map_err(|e| format!("Script boundary: {e}"))?;
+            ar.take(end)
+                .map_err(|e| format!("Editor property range: {e}"))?;
+        } else {
+            FPropertyTag::fields(&mut ar, &package.names, package.summary.property_version())
+                .map_err(|e| format!("Property prefix failed: {e}"))?;
+        }
         if ar.boolean().map_err(|e| format!("GUID flag failed: {e}"))? {
             ar.guid().map_err(|e| format!("Object GUID failed: {e}"))?;
         }

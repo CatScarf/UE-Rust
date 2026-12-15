@@ -1,6 +1,7 @@
 mod animation;
 mod audio;
 mod base_pass;
+mod landscape;
 mod material_texture;
 mod movement;
 mod niagara;
@@ -46,6 +47,7 @@ fn compare_reference(median: Duration) -> Result<(), String> {
 fn main() -> Result<(), String> {
     let start = std::time::Instant::now();
     let size = (1920, 1080);
+    landscape::run().map_err(|e| format!("Terrain benchmark: {e}"))?;
     movement::enhanced_actions().map_err(|e| format!("Enhanced input benchmark: {e}"))?;
     movement::convex_casts().map_err(|e| format!("Chaos benchmark: {e}"))?;
     material_texture::measure().map_err(|e| format!("Material texture benchmark: {e}"))?;

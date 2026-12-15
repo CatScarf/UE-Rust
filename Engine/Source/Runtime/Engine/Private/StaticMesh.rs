@@ -48,14 +48,8 @@ impl Geometry {
     /// Decode the single local source model supported by the mesh inspector.
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
         let body = UBodySetup::read(bytes, package).map_err(|e| format!("Source body: {e}"))?;
-        let (mut mesh, slots) =
-            load_source_model(bytes, package).map_err(|e| format!("Static mesh source: {e}"))?;
-        let settings = crate::engine_types::FMeshNaniteSettings::read(bytes, package)
-            .map_err(|e| format!("Static mesh build settings: {e}"))?;
-        if settings.enabled {
-            nanite_builder::FNormalEncoding::new(settings.normal_precision)
-                .build(&mut mesh.normals);
-        }
+        let (mesh, slots) = load_render_model(bytes, package)
+            .map_err(|e| format!("Static mesh render data: {e}"))?;
         Ok(Self::Source(Box::new(mesh), slots, body))
     }
 }
@@ -64,6 +58,53 @@ impl Geometry {
 pub fn load_source_model(
     bytes: &[u8],
     package: &core_uobject::package::FPackage,
+) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
+    source_with_edges(bytes, package, None).map_err(|e| format!("Read source model: {e}"))
+}
+
+/// Build the renderable vertex basis without changing imported geometry or collision data.
+pub(crate) fn load_render_model(
+    bytes: &[u8],
+    package: &core_uobject::package::FPackage,
+) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
+    use crate::engine_types::{FMeshBuildSettings, FMeshNaniteSettings};
+    let nanite = FMeshNaniteSettings::read(bytes, package)
+        .map_err(|e| format!("Read Nanite geometry flags: {e}"))?;
+    let settings = if nanite.enabled || package.summary.ue5 == 0 {
+        None
+    } else {
+        FMeshBuildSettings::base_lod(bytes, package)
+            .map_err(|e| format!("Read render LOD settings: {e}"))?
+    };
+    let mut hard = std::collections::BTreeSet::new();
+    let edges = settings
+        .as_ref()
+        .is_some_and(|s| s.recompute_normals)
+        .then_some(&mut hard);
+    let (mut mesh, slots) = source_with_edges(bytes, package, edges)
+        .map_err(|e| format!("Decode LOD geometry: {e}"))?;
+    if nanite.enabled {
+        nanite_builder::FNormalEncoding::new(nanite.normal_precision).build(&mut mesh.normals);
+    } else if let Some(settings) = settings {
+        if settings.recompute_normals {
+            static_mesh_description::FStaticMeshOperations::recompute_normals(
+                &mut mesh,
+                &hard,
+                settings.weighted_normals,
+            )
+            .map_err(|e| format!("Rebuild smooth normals: {e}"))?;
+        }
+        settings.pack_basis(&mut mesh);
+        settings.pack_uvs(&mut mesh);
+    }
+    Ok((mesh, slots))
+}
+
+/// Decode source data and optionally retain the edge constraints for the mesh builder.
+fn source_with_edges(
+    bytes: &[u8],
+    package: &core_uobject::package::FPackage,
+    hard: Option<&mut std::collections::BTreeSet<[usize; 2]>>,
 ) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
     if package.summary.ue5 == 0 {
         return legacy_source(bytes, package).map_err(|e| format!("Read legacy mesh source: {e}"));
@@ -81,7 +122,7 @@ pub fn load_source_model(
         .map_err(|e| format!("Source decompression failed: {e}"))?;
     let slots = FStaticMaterial::read(bytes, package)
         .map_err(|e| format!("Material bindings failed: {e}"))?;
-    FMeshDescription::read(&raw, package.summary.fortnite_main)
+    FMeshDescription::read_with_edges(&raw, package.summary.fortnite_main, hard)
         .map(|mesh| (mesh, slots))
         .map_err(|e| format!("MeshDescription failed: {e}"))
 }

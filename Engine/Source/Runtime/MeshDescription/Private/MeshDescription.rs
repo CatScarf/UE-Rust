@@ -3,7 +3,7 @@ mod attributes;
 #[path = "MeshDescriptionLegacy.rs"]
 mod legacy;
 use attributes::Attribute;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use ue_core::archive::FArchive;
 
 struct Elements<'a> {
@@ -75,6 +75,16 @@ pub struct FMeshDescription {
 impl FMeshDescription {
     /// Read modern dense element maps and resolve vertex instances to indexed triangles.
     pub fn read(raw: &[u8], fortnite_main: Option<i32>) -> Result<Self, String> {
+        Self::read_with_edges(raw, fortnite_main, None)
+            .map_err(|e| format!("Read mesh elements: {e}"))
+    }
+
+    /// Keep the native hard edge endpoints only for builds that regenerate smooth normals.
+    pub fn read_with_edges(
+        raw: &[u8],
+        fortnite_main: Option<i32>,
+        hard: Option<&mut BTreeSet<[usize; 2]>>,
+    ) -> Result<Self, String> {
         let indexed = fortnite_main.is_some_and(|v| v >= 257);
         let mut ar = FArchive::new(raw);
         let groups = ar
@@ -98,6 +108,33 @@ impl FMeshDescription {
         }
         if ar.position != raw.len() {
             return Err(format!("Trailing mesh bytes: {}", raw.len() - ar.position));
+        }
+        if let Some(output) = hard
+            && let Some(edges) = data.get("Edges")
+            && let Some(mask) = edges
+                .attrs
+                .get("IsHard")
+                .filter(|attr| attr.first.is_some())
+        {
+            let endpoints = edges
+                .field("VertexIndex")
+                .map_err(|e| format!("Read edge endpoints: {e}"))?;
+            for i in 0..edges.count {
+                if mask
+                    .row::<1>(5, 1, i)
+                    .map_err(|e| format!("Read edge {i} hardness: {e}"))?[0]
+                    == 0
+                {
+                    continue;
+                }
+                let pair = endpoints
+                    .row::<8>(4, 2, i)
+                    .map_err(|e| format!("Read edge {i} vertices: {e}"))?;
+                let mut ids =
+                    [0, 1].map(|j| u32::from_le_bytes(pair.as_chunks::<4>().0[j]) as usize);
+                ids.sort_unstable();
+                output.insert(ids);
+            }
         }
         let vertices = data.get("Vertices").ok_or("Missing Vertices")?;
         let instances = data

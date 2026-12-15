@@ -786,6 +786,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "static-mesh-description"
+version = "0.1.0"
+dependencies = [
+ "mesh-description",
+]
+
+[[package]]
 name = "status-bar"
 version = "0.1.0"
 dependencies = [
@@ -960,6 +967,7 @@ dependencies = [
  "raw-mesh",
  "render-assets",
  "render-core",
+ "static-mesh-description",
  "texture-compressor",
  "tracing",
  "ue-core",
@@ -1007,6 +1015,7 @@ dependencies = [
  "slate",
  "slate-core",
  "slate-rhi-renderer",
+ "static-mesh-description",
  "ubt-modes",
  "ue-core",
  "ue-engine",

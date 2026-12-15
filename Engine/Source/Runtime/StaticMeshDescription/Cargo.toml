@@ -1,0 +1,18 @@
+[package]
+name = "static-mesh-description"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/StaticMeshOperations.rs"
+test = false
+doctest = false
+
+[dependencies]
+mesh-description = { path = "../MeshDescription" }
+
+[lints]
+workspace = true

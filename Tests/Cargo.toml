@@ -36,6 +36,7 @@ game-project-generation = { path = "../Engine/Source/Editor/GameProjectGeneratio
 landscape = { path = "../Engine/Source/Runtime/Landscape" }
 nanite-builder = { path = "../Engine/Source/Developer/NaniteBuilder" }
 ue-engine = { path = "../Engine/Source/Runtime/Engine" }
+static-mesh-description = { path = "../Engine/Source/Runtime/StaticMeshDescription" }
 asset-registry = { path = "../Engine/Source/Runtime/AssetRegistry" }
 core-uobject = { path = "../Engine/Source/Runtime/CoreUObject" }
 ue-projects = { path = "../Engine/Source/Runtime/Projects" }

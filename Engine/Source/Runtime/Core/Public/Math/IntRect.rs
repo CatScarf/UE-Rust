@@ -14,6 +14,8 @@ pub mod comparison_utility;
 pub mod compressed;
 #[path = "../../Private/Misc/ConfigCacheIni.rs"]
 pub mod config;
+#[path = "Float16.rs"]
+pub mod float16;
 #[path = "IntPoint.rs"]
 mod int_point;
 #[path = "../../Private/Internationalization/Internationalization.rs"]

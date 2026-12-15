@@ -3,6 +3,46 @@ use ue_engine::materials::{
 };
 use ue_engine::{material_input::FExpressionInput, static_material::FStaticMaterial};
 
+/// Keep hard edges, smoothing islands and vertex storage independent of material slots.
+fn mesh_formats() {
+    use static_mesh_description::FStaticMeshOperations;
+    use ue_core::float16::FFloat16;
+    let mut mesh = ue_engine::mesh::FMeshDescription {
+        positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        triangles: vec![[0, 1, 2], [1, 0, 3]],
+        ..Default::default()
+    };
+    assert!(
+        FStaticMeshOperations::recompute_normals(&mut mesh, &Default::default(), false).is_ok()
+    );
+    assert_eq!(mesh.normals[0][0], mesh.normals[1][1]);
+    assert!(FStaticMeshOperations::recompute_normals(&mut mesh, &[[0, 1]].into(), true).is_ok());
+    assert_eq!(mesh.normals[0][0], [0., 0., -1.]);
+    assert_eq!(mesh.normals[1][1], [0., -1., 0.]);
+    let uv = 1. + 3. / 4096.;
+    assert_eq!(FFloat16::encode(uv, false).value(), 1. + 1. / 1024.);
+    assert_eq!(FFloat16::encode(uv, true).value(), 1.);
+    assert_eq!(FFloat16::encode(1. + 1. / 2048., false).value(), 1.);
+    let codec = nanite_builder::FNormalEncoding::new(-1);
+    for normal in [
+        [0., 0., 1.],
+        [1., 0., 0.],
+        [0., -1., 0.],
+        [0., 0., -1.],
+        [0.6, 0., -0.8],
+    ] {
+        let packed = codec.pack(normal);
+        assert!(packed <= u16::MAX.into());
+        let dot = codec
+            .unpack(packed)
+            .into_iter()
+            .zip(normal)
+            .map(|(x, y)| x * y)
+            .sum::<f32>();
+        assert!(dot > 0.9999);
+    }
+}
+
 /// Resolve scalar and vector overrides independently across a child-first chain.
 pub fn parameters() {
     use ue_engine::materials::FMaterialDefaultPaths as Defaults;
@@ -61,24 +101,7 @@ pub fn parameters() {
         mip.texture_resource(10)
             .is_ok_and(|page| page.mips.len() == 1 && page.mips[0].len() == 16)
     );
-    let codec = nanite_builder::FNormalEncoding::new(-1);
-    for normal in [
-        [0., 0., 1.],
-        [1., 0., 0.],
-        [0., -1., 0.],
-        [0., 0., -1.],
-        [0.6, 0., -0.8],
-    ] {
-        let packed = codec.pack(normal);
-        assert!(packed <= u16::MAX.into());
-        let dot = codec
-            .unpack(packed)
-            .into_iter()
-            .zip(normal)
-            .map(|(x, y)| x * y)
-            .sum::<f32>();
-        assert!(dot > 0.9999);
-    }
+    mesh_formats();
     let parameter = |value| FMaterialOverride {
         info: FMaterialParameterInfo {
             name: "Tint".into(),

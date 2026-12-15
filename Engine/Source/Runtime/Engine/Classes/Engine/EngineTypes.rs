@@ -52,3 +52,100 @@ impl FMeshNaniteSettings {
         Ok(settings)
     }
 }
+
+pub struct FMeshBuildSettings {
+    pub recompute_normals: bool,
+    pub weighted_normals: bool,
+    pub high_precision_basis: bool,
+    pub full_precision_uv: bool,
+    pub truncate_uv: bool,
+}
+
+impl Default for FMeshBuildSettings {
+    /// Use the source model's build defaults before applying serialized overrides.
+    fn default() -> Self {
+        Self {
+            recompute_normals: true,
+            weighted_normals: false,
+            high_precision_basis: false,
+            full_precision_uv: false,
+            truncate_uv: false,
+        }
+    }
+}
+
+impl FMeshBuildSettings {
+    /// Read the LOD zero build flags from the native static mesh source model array.
+    pub fn base_lod(bytes: &[u8], package: &FPackage) -> Result<Option<Self>, String> {
+        let Some(mesh) = package
+            .exports
+            .iter()
+            .find(|e| e.asset && package.object(e.class) == Ok("StaticMesh"))
+        else {
+            return Ok(None);
+        };
+        let tags = FPropertyTag::read(bytes, package, mesh)
+            .map_err(|e| format!("Read source properties: {e}"))?;
+        let Some(models) = tags.iter().find(|t| t.name == "SourceModels") else {
+            return Ok(None);
+        };
+        let version = package.summary.property_version();
+        let lods = models
+            .structures(&package.names, version, "StaticMeshSourceModel")
+            .map_err(|e| format!("Read source LODs: {e}"))?;
+        let Some(build) = lods
+            .first()
+            .and_then(|fields| fields.iter().find(|p| p.name == "BuildSettings"))
+        else {
+            return Ok(None);
+        };
+        let fields = FPropertyTag::fields(&mut FArchive::new(build.data), &package.names, version)
+            .map_err(|e| format!("Read build settings: {e}"))?;
+        let mut result = Self::default();
+        for field in fields {
+            let value = field.flags & 16 != 0;
+            match field.name.as_str() {
+                "bRecomputeNormals" => result.recompute_normals = value,
+                "bComputeWeightedNormals" => result.weighted_normals = value,
+                "bUseHighPrecisionTangentBasis" => result.high_precision_basis = value,
+                "bUseFullPrecisionUVs" => result.full_precision_uv = value,
+                "bUseBackwardsCompatibleF16TruncUVs" => result.truncate_uv = value,
+                _ => {}
+            }
+        }
+        Ok(Some(result))
+    }
+
+    /// Apply the selected static vertex UV format to every source texture coordinate.
+    pub fn pack_uvs(&self, mesh: &mut mesh_description::FMeshDescription) {
+        if self.full_precision_uv {
+            return;
+        }
+        for channel in std::iter::once(&mut mesh.uv0).chain(&mut mesh.extra_uvs) {
+            for value in channel.as_flattened_mut().as_flattened_mut() {
+                *value = ue_core::float16::FFloat16::encode(*value, self.truncate_uv).value();
+            }
+        }
+    }
+
+    /// Round signed tangent components to the vertex buffer's normalized integer grid.
+    pub fn pack_basis(&self, mesh: &mut mesh_description::FMeshDescription) {
+        let scale = if self.high_precision_basis {
+            32767.
+        } else {
+            127.
+        };
+        let quantize =
+            |x: &mut f32| *x = (*x * scale + 0.5_f32).floor().clamp(-scale, scale) / scale;
+        mesh.normals
+            .as_flattened_mut()
+            .as_flattened_mut()
+            .iter_mut()
+            .for_each(quantize);
+        mesh.tangents
+            .as_flattened_mut()
+            .as_flattened_mut()
+            .iter_mut()
+            .for_each(quantize);
+    }
+}

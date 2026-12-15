@@ -53,6 +53,7 @@ fn main() -> Result<(), String> {
     landscape::run().map_err(|e| format!("Terrain benchmark: {e}"))?;
     movement::enhanced_actions().map_err(|e| format!("Enhanced input benchmark: {e}"))?;
     movement::convex_casts().map_err(|e| format!("Chaos benchmark: {e}"))?;
+    scene_upload::measure_build().map_err(|e| format!("Static mesh benchmark: {e}"))?;
     material_texture::measure().map_err(|e| format!("Material texture benchmark: {e}"))?;
     slate_core::font::FCompositeFont::initialize()
         .map_err(|e| format!("Load benchmark fonts: {e}"))?;

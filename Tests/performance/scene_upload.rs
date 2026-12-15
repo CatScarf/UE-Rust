@@ -29,6 +29,35 @@ fn plane(side: usize) -> mesh::FMeshDescription {
     }
 }
 
+/// Exercise smooth islands and vertex storage on a shared-index plane outside the draw timing.
+pub(super) fn measure_build() -> Result<(), String> {
+    let mut source = plane(32);
+    let begin = std::time::Instant::now();
+    static_mesh_description::FStaticMeshOperations::recompute_normals(
+        &mut source,
+        &Default::default(),
+        true,
+    )
+    .map_err(|e| format!("Build weighted plane: {e}"))?;
+    let smooth = begin.elapsed();
+    if source.normals.len() != source.triangles.len()
+        || source.normals.as_flattened().iter().any(|n| n[1] < 0.9999)
+    {
+        return Err("Invalid shared normals in mesh build".into());
+    }
+    let encode = std::time::Instant::now();
+    nanite_builder::FNormalEncoding::new(-1).build(&mut source.normals);
+    let packed = encode.elapsed();
+    if source.normals.as_flattened().iter().any(|n| n[1] < 0.9999) {
+        return Err("Normal packing changed plane direction".into());
+    }
+    eprintln!(
+        "Mesh build triangles={} smooth={smooth:?} octahedral={packed:?}",
+        source.triangles.len()
+    );
+    Ok(())
+}
+
 /// Give every component a separate immutable allocation of equal byte length.
 fn scene() -> Result<UWorld, String> {
     let source = plane(32);

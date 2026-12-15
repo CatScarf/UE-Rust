@@ -1,19 +1,194 @@
+use niagara::audio_oscilloscope::{
+    FNDIAudioOscilloscopeInstanceData, FNiagaraDataInterfaceAudioOscilloscope,
+    sample_interleaved_audio_buffer,
+};
+use niagara::audio_spectrum::{
+    FNDIAudioSpectrumInstanceData, FNiagaraDataInterfaceAudioSpectrum, sample_planar_audio_buffer,
+};
 use niagara::color_curve::FNiagaraDataInterfaceColorCurve;
 use niagara::compiled_data::FNiagaraVariableBase;
 use niagara::curl_noise::FNiagaraDataInterfaceCurlNoise;
+use niagara::emitter_properties::{
+    FNDIEmitterPropertiesInstanceData, FNiagaraDataInterfaceEmitterProperties,
+};
 use niagara::grid2d::FNiagaraDataInterfaceGrid2DCollection;
 use niagara::grid3d::{ESetResolutionMethod, FNiagaraDataInterfaceGrid3DCollection};
+use niagara::neighbor_grid3d::{
+    FNDINeighborGrid3DInstanceData_GT, FNiagaraDataInterfaceNeighborGrid3D,
+};
+use niagara::simple_counter::{FNDISimpleCounterInstanceData, FNiagaraDataInterfaceSimpleCounter};
 use niagara::simplex_noise::{jacobian_simplex_alu, simplex_noise_offset_from_seed};
 use niagara::simulation_stage_base::FNiagaraSimulationStageGeneric;
 use niagara::simulation_stage_compile_data::ENiagaraIterationSource;
 use niagara::skeletal_mesh::{FNDISkeletalMesh_InstanceData, FNiagaraDataInterfaceSkeletalMesh};
 use niagara::static_mesh::{FNDISectionInfo, FStaticMeshCpuHelper};
+use niagara::system_properties::{
+    FNDISystemPropertiesInstanceData, FNiagaraDataInterfaceSystemProperties,
+};
 use niagara::vector_vm::FVectorVMRandomStream;
 use ue_core::transform::FTransform;
 
 /// Compare two floats with a small tolerance.
 fn close(left: f32, right: f32) -> bool {
     (left - right).abs() <= 1.0e-5 * (1.0 + left.abs().max(right.abs()))
+}
+
+/// Verify audio spectrum planar sampling and interface settings.
+fn audio_spectrum() -> Result<(), String> {
+    let interface = FNiagaraDataInterfaceAudioSpectrum::new();
+    assert_eq!(interface.resolution, 512);
+    assert!(close(interface.minimum_frequency, 55.0));
+    assert!(close(interface.maximum_frequency, 10000.0));
+    assert!(close(interface.noise_floor_db, -60.0));
+    let channel_count = 2;
+    let frame_count = 4;
+    let samples = vec![0.0f32, 1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 40.0];
+    assert!(close(
+        sample_planar_audio_buffer(&samples, channel_count, frame_count, 0, 0.5),
+        1.5
+    ));
+    assert!(close(
+        sample_planar_audio_buffer(&samples, channel_count, frame_count, 1, 0.5),
+        25.0
+    ));
+    assert!(close(
+        sample_planar_audio_buffer(&samples, channel_count, frame_count, 0, 1.0),
+        3.0
+    ));
+    assert!(close(
+        sample_planar_audio_buffer(&samples, channel_count, frame_count, 2, 0.5),
+        0.0
+    ));
+    let mut instance_data = FNDIAudioSpectrumInstanceData::new(channel_count, frame_count);
+    instance_data.data = samples;
+    assert_eq!(instance_data.data.len(), 8);
+    let mut copied = FNiagaraDataInterfaceAudioSpectrum::default();
+    interface.copy_to(&mut copied);
+    assert!(interface.equals(&copied));
+    Ok(())
+}
+
+/// Verify audio oscilloscope interleaved sampling and interface settings.
+fn audio_oscilloscope() -> Result<(), String> {
+    let interface = FNiagaraDataInterfaceAudioOscilloscope::new();
+    assert_eq!(interface.resolution, 512);
+    assert!(close(interface.scope_in_milliseconds, 20.0));
+    let channel_count = 2;
+    let frame_count = 4;
+    let samples = vec![0.0f32, 10.0, 1.0, 20.0, 2.0, 30.0, 3.0, 40.0];
+    assert!(close(
+        sample_interleaved_audio_buffer(&samples, channel_count, frame_count, 0, 0.5),
+        1.5
+    ));
+    assert!(close(
+        sample_interleaved_audio_buffer(&samples, channel_count, frame_count, 1, 0.5),
+        25.0
+    ));
+    assert!(close(
+        sample_interleaved_audio_buffer(&samples, channel_count, frame_count, 0, 1.0),
+        3.0
+    ));
+    assert!(close(
+        sample_interleaved_audio_buffer(&samples, channel_count, frame_count, 2, 0.5),
+        0.0
+    ));
+    let mut instance_data = FNDIAudioOscilloscopeInstanceData::new(channel_count, frame_count);
+    instance_data.data = samples;
+    assert_eq!(instance_data.data.len(), 8);
+    let mut copied = FNiagaraDataInterfaceAudioOscilloscope::default();
+    interface.copy_to(&mut copied);
+    assert!(interface.equals(&copied));
+    Ok(())
+}
+
+/// Verify atomic simple counter operations and interface configuration.
+fn simple_counter() -> Result<(), String> {
+    let instance = FNDISimpleCounterInstanceData::new(5);
+    assert_eq!(instance.get(), 5);
+    instance.set(9);
+    assert_eq!(instance.get(), 9);
+    assert_eq!(instance.exchange(10), 9);
+    assert_eq!(instance.get(), 10);
+    assert_eq!(instance.add(2), 10);
+    assert_eq!(instance.get(), 12);
+    assert_eq!(instance.increment(), 12);
+    assert_eq!(instance.get(), 13);
+    assert_eq!(instance.decrement(), 13);
+    assert_eq!(instance.get(), 12);
+    assert_eq!(instance.subtract(4), 12);
+    assert_eq!(instance.get(), 8);
+    let mut interface = FNiagaraDataInterfaceSimpleCounter::new();
+    interface.initial_value = 7;
+    let mut copied = FNiagaraDataInterfaceSimpleCounter::default();
+    interface.copy_to(&mut copied);
+    assert!(interface.equals(&copied));
+    assert_eq!(copied.initial_value, 7);
+    Ok(())
+}
+
+/// Verify system properties bounds storage and interface identity.
+fn system_properties() -> Result<(), String> {
+    let mut instance = FNDISystemPropertiesInstanceData::new();
+    assert_eq!(instance.get_bounds(), None);
+    assert_eq!(instance.get_fixed_bounds(), None);
+    instance.set_bounds(true, [-1.0, 2.0, 3.0], [4.0, 5.0, 6.0]);
+    assert_eq!(
+        instance.get_bounds(),
+        Some(([-1.0, 2.0, 3.0], [4.0, 5.0, 6.0]))
+    );
+    instance.set_bounds(false, [0.0; 3], [0.0; 3]);
+    assert_eq!(instance.get_bounds(), None);
+    instance.set_fixed_bounds(true, [7.0, 8.0, 9.0], [10.0, 11.0, 12.0]);
+    assert_eq!(
+        instance.get_fixed_bounds(),
+        Some(([7.0, 8.0, 9.0], [10.0, 11.0, 12.0]))
+    );
+    let interface = FNiagaraDataInterfaceSystemProperties::new();
+    assert_eq!(interface, FNiagaraDataInterfaceSystemProperties);
+    Ok(())
+}
+
+/// Verify emitter properties local-space and bounds storage.
+fn emitter_properties() -> Result<(), String> {
+    let mut instance = FNDIEmitterPropertiesInstanceData::new();
+    assert!(!instance.local_space);
+    assert_eq!(instance.get_bounds(), None);
+    instance.local_space = true;
+    instance.set_bounds(true, [-2.0, 0.0, 1.0], [2.0, 4.0, 5.0]);
+    assert_eq!(
+        instance.get_bounds(),
+        Some(([-2.0, 0.0, 1.0], [2.0, 4.0, 5.0]))
+    );
+    instance.set_fixed_bounds(true, [3.0, 3.0, 3.0], [6.0, 6.0, 6.0]);
+    assert_eq!(
+        instance.get_fixed_bounds(),
+        Some(([3.0, 3.0, 3.0], [6.0, 6.0, 6.0]))
+    );
+    instance.set_fixed_bounds(false, [0.0; 3], [0.0; 3]);
+    assert_eq!(instance.get_fixed_bounds(), None);
+    let interface = FNiagaraDataInterfaceEmitterProperties::new();
+    assert_eq!(interface, FNiagaraDataInterfaceEmitterProperties);
+    Ok(())
+}
+
+/// Verify neighbor grid CPU layout and cell-size update handling.
+fn neighbor_grid3d() -> Result<(), String> {
+    let interface = FNiagaraDataInterfaceNeighborGrid3D::new();
+    assert_eq!(interface.max_neighbors_per_cell, 8);
+    let mut instance = FNDINeighborGrid3DInstanceData_GT::new();
+    assert_eq!(instance.num_cells, [0, 0, 0]);
+    assert!(!instance.is_valid_layout());
+    instance.num_cells = [2, 4, 5];
+    instance.max_neighbors_per_cell = 4;
+    instance.world_bbox_size = [10.0, 20.0, 30.0];
+    instance.b_needs_realloc = true;
+    assert!(instance.is_valid_layout());
+    assert!(!interface.per_instance_tick_post_simulate(&mut instance));
+    assert!(close(instance.cell_size, 5.0));
+    assert!(!instance.b_needs_realloc);
+    let other = FNiagaraDataInterfaceNeighborGrid3D::default();
+    assert!(interface.equals(&other));
+    Ok(())
 }
 
 /// Verify simplex noise offset and Jacobian determinism.
@@ -287,6 +462,12 @@ fn simulation_stage() -> Result<(), String> {
 
 /// Run all Niagara data interface checks.
 pub fn run() -> Result<(), String> {
+    audio_spectrum().map_err(|e| format!("Audio spectrum: {e}"))?;
+    audio_oscilloscope().map_err(|e| format!("Audio oscilloscope: {e}"))?;
+    simple_counter().map_err(|e| format!("Simple counter: {e}"))?;
+    system_properties().map_err(|e| format!("System properties: {e}"))?;
+    emitter_properties().map_err(|e| format!("Emitter properties: {e}"))?;
+    neighbor_grid3d().map_err(|e| format!("Neighbor grid 3D: {e}"))?;
     simplex_noise().map_err(|e| format!("Simplex noise: {e}"))?;
     curl_noise().map_err(|e| format!("Curl noise: {e}"))?;
     color_curve().map_err(|e| format!("Color curve: {e}"))?;

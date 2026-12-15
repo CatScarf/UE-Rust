@@ -1,6 +1,10 @@
 use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use ue_core::archive::FArchive;
 
+#[path = "NiagaraDataInterfaceAudioOscilloscope.rs"]
+pub mod audio_oscilloscope;
+#[path = "NiagaraDataInterfaceAudioSpectrum.rs"]
+pub mod audio_spectrum;
 #[path = "NiagaraDataInterfaceColorCurve.rs"]
 pub mod color_curve;
 #[path = "../Classes/NiagaraDataSetCompiledData.rs"]
@@ -11,12 +15,18 @@ pub mod curl_noise;
 pub mod dataset;
 #[path = "NiagaraEmitter.rs"]
 mod emitter;
+#[path = "DataInterface/NiagaraDataInterfaceEmitterProperties.rs"]
+pub mod emitter_properties;
 #[path = "NiagaraDataInterfaceGrid2DCollection.rs"]
 pub mod grid2d;
 #[path = "NiagaraDataInterfaceGrid3DCollection.rs"]
 pub mod grid3d;
+#[path = "NiagaraDataInterfaceNeighborGrid3D.rs"]
+pub mod neighbor_grid3d;
 #[path = "NiagaraScriptExecutionContext.rs"]
 pub mod script_execution;
+#[path = "DataInterface/NiagaraDataInterfaceSimpleCounter.rs"]
+pub mod simple_counter;
 #[path = "NiagaraSimplexNoise.rs"]
 pub mod simplex_noise;
 #[path = "NiagaraSimulationStageBase.rs"]
@@ -29,6 +39,8 @@ pub mod skeletal_mesh;
 mod stateless;
 #[path = "DataInterface/NiagaraDataInterfaceStaticMesh.rs"]
 pub mod static_mesh;
+#[path = "DataInterface/NiagaraDataInterfaceSystemProperties.rs"]
+pub mod system_properties;
 #[path = "../../../../../../Source/Runtime/VectorVM/Private/VectorVM.rs"]
 pub mod vector_vm;
 pub use stateless::{FParticle, UNiagaraStatelessEmitter};

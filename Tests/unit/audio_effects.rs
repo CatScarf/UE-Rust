@@ -1,10 +1,14 @@
 use signal_processing::amp::FAmp;
 use signal_processing::bit_crusher::FBitCrusher;
 use signal_processing::channel_map;
+use signal_processing::delay::FDelay;
 use signal_processing::dsp;
 use signal_processing::eq::FEqualizer;
 use signal_processing::filter::EBiquadFilter;
 use signal_processing::foldback_distortion::FFoldbackDistortion;
+use signal_processing::grain_delay::FGrainDelay;
+use signal_processing::grain_envelope;
+use signal_processing::interpolated_multi_tap_delay::FInterpolatedMultiTapDelay;
 use signal_processing::lfo::ELFO;
 use signal_processing::linkwitz_riley_band_splitter::{
     FLinkwitzRileyBandSplitter, FMultibandBuffer,
@@ -14,10 +18,13 @@ use signal_processing::mel_scale::{
 };
 use signal_processing::midi_note_quantizer::{EMusicalScale, FMidiNoteQuantizer, ScaleDegreeSet};
 use signal_processing::multi_mono as multi;
+use signal_processing::osc::EOsc;
 use signal_processing::perlin_noise::{perlin_value_noise_1d, perlin_value_noise_1d_buffer};
 use signal_processing::phaser::FPhaser;
+use signal_processing::ring_modulation::FRingModulation;
 use signal_processing::sin_osc::FSineOsc;
 use signal_processing::sine_wave_table_osc::{FSineWaveTableOsc, get_wave_table};
+use signal_processing::tap_delay_pitch_shifter::FTapDelayPitchShifter;
 use signal_processing::variable_pole_filter::{EFilterOrder, FVariablePoleFilter};
 use signal_processing::volume_fader::{EFaderCurve, FVolumeFader};
 use signal_processing::wave_shaper::{EWaveShaperType, FWaveShaper};
@@ -464,6 +471,117 @@ fn channel_maps() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify tap delay pitch shifting and grain delay synthesis.
+fn tap_delay_and_grain_delay() -> Result<(), String> {
+    let mut delay = FDelay::new();
+    delay.init(48000.0, 2.0);
+    for index in 0..64 {
+        delay.write_delay_and_inc(if index == 0 { 1.0 } else { 0.0 });
+    }
+    let mut shifter = FTapDelayPitchShifter::new();
+    shifter.init(48000.0, 0.0, 50.0);
+    let input = vec![0.0f32; 32];
+    let mut output = vec![0.0f32; 32];
+    shifter.process_audio(&mut delay, &input, 32, &mut output);
+    assert!(output.iter().all(|sample| sample.is_finite()));
+    shifter.set_delay_length(40.0);
+    shifter.set_pitch_shift(2.0);
+    shifter.set_pitch_shift_ratio(1.01);
+    assert!(
+        shifter
+            .read_doppler_shifted_tap_from_delay(&delay, 0.0)
+            .is_finite()
+    );
+    let mut grain_delay = FGrainDelay::new(48000.0, 2.0);
+    assert!(close(grain_delay.get_grain_delay_clamped(2500.0), 2000.0));
+    assert!(close(grain_delay.get_grain_duration_clamped(-1.0), 0.0));
+    assert!(close(grain_delay.get_grain_delay_ratio_clamped(2.0), 1.0));
+    assert!(close(
+        grain_delay.get_grain_pitch_shift_frame_ratio(12.0),
+        2.0
+    ));
+    assert!(close(
+        grain_delay.get_grain_pitch_shift_clamped(1000.0),
+        72.0
+    ));
+    grain_delay.set_max_grains(4);
+    grain_delay.set_feedback_amount(0.5);
+    grain_delay.set_grain_envelope(grain_envelope::grain::EEnvelope::Triangle);
+    grain_delay.set_grain_base_pitch_shift_ratio(1.0);
+    grain_delay.spawn_grain(0.0, 100.0, 1.0);
+    let frames = 4096usize;
+    let audio: Vec<f32> = (0..frames)
+        .map(|index| (index as f32 * 0.05).sin() * 0.1)
+        .collect();
+    let mut grain_output = vec![0.0f32; frames];
+    grain_delay.synthesize_audio(0, frames as i32 - 1, &audio, &mut grain_output);
+    assert!(grain_output.iter().all(|sample| sample.is_finite()));
+    assert!(grain_output.iter().any(|sample| *sample != 0.0));
+    grain_delay.reset();
+    grain_delay.spawn_grain(10.0, 50.0, 1.0);
+    let mut reset_output = vec![0.0f32; frames];
+    grain_delay.synthesize_audio(0, frames as i32 - 1, &audio, &mut reset_output);
+    assert!(reset_output.iter().all(|sample| sample.is_finite()));
+    Ok(())
+}
+
+/// Verify interpolated multi-tap delay reads and fractional continuation.
+fn interpolated_multi_tap_delay() -> Result<(), String> {
+    let mut delay = FInterpolatedMultiTapDelay::new();
+    assert!(!delay.is_initialized());
+    delay.init(64);
+    assert!(delay.is_initialized());
+    let input: Vec<f32> = (0..32).map(|index| (index as f32 * 0.1).sin()).collect();
+    delay.advance(&input);
+    let mut output = vec![0.0f32; 8];
+    let fraction = delay.read(0, 0, 16, &mut output);
+    assert!(output.iter().all(|sample| sample.is_finite()));
+    let mut continued = vec![0.0f32; 8];
+    delay.read(16, fraction, 32, &mut continued);
+    assert!(continued.iter().all(|sample| sample.is_finite()));
+    delay.reset();
+    let mut small = FInterpolatedMultiTapDelay::new();
+    small.init(4);
+    small.advance(&[1.0, 2.0, 3.0, 4.0]);
+    let mut expanded = vec![0.0f32; 8];
+    small.read(0, 0, 4, &mut expanded);
+    assert!(expanded.iter().all(|sample| sample.is_finite()));
+    let mut wrapped = FInterpolatedMultiTapDelay::new();
+    wrapped.init(8);
+    wrapped.advance(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+    let mut wrapped_output = vec![0.0f32; 4];
+    wrapped.read(7, 0, 0, &mut wrapped_output);
+    assert!(wrapped_output.iter().all(|sample| sample.is_finite()));
+    Ok(())
+}
+
+/// Verify ring modulation dry/wet mix, depth and queued external patch audio.
+fn ring_modulation() -> Result<(), String> {
+    let mut ring = FRingModulation::new();
+    ring.init(48000.0, 2);
+    ring.set_modulator_wave_type(EOsc::Sine);
+    ring.set_modulation_frequency(100.0);
+    ring.set_modulation_depth(0.0);
+    ring.set_dry_level(1.0);
+    ring.set_wet_level(1.0);
+    let input = vec![0.25f32; 64];
+    let mut output = vec![0.0f32; 64];
+    ring.process_audio(&input, 64, &mut output);
+    assert!(output.iter().all(|sample| close(*sample, 0.25)));
+    ring.set_modulation_depth(1.0);
+    ring.set_dry_level(0.5);
+    ring.set_wet_level(1.0);
+    ring.set_external_patch_source(Some(vec![2.0f32; 128]));
+    output.fill(0.0);
+    ring.process_audio(&input, 64, &mut output);
+    assert!(output.iter().all(|sample| close(*sample, 0.625)));
+    ring.set_external_patch_source(None);
+    output.fill(0.0);
+    ring.process_audio(&input, 64, &mut output);
+    assert!(output.iter().all(|sample| sample.is_finite()));
+    Ok(())
+}
+
 /// Run all audio effect checks.
 pub fn run() -> Result<(), String> {
     amp_effect().map_err(|e| format!("Amp: {e}"))?;
@@ -482,5 +600,8 @@ pub fn run() -> Result<(), String> {
     variable_pole_filter().map_err(|e| format!("Variable pole filter: {e}"))?;
     linkwitz_riley_band_splitter().map_err(|e| format!("Linkwitz-Riley band splitter: {e}"))?;
     channel_maps().map_err(|e| format!("Channel maps: {e}"))?;
+    tap_delay_and_grain_delay().map_err(|e| format!("Tap and grain delay: {e}"))?;
+    interpolated_multi_tap_delay().map_err(|e| format!("Interpolated multi-tap delay: {e}"))?;
+    ring_modulation().map_err(|e| format!("Ring modulation: {e}"))?;
     Ok(())
 }

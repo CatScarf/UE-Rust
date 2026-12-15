@@ -1,0 +1,117 @@
+use niagara::vector_vm;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+const GOLDEN_DIRECTORIES: [&str; 8] = [
+    "Chunking",
+    "Fused",
+    "IDs",
+    "Input",
+    "Ops",
+    "Optimizer",
+    "Output",
+    "Step13",
+];
+
+/// Build the set of opcode names implemented by the VectorVM table.
+fn known_opcode_names() -> BTreeSet<&'static str> {
+    let mut names = BTreeSet::new();
+    for value in 0..=u8::MAX {
+        if let Some(op) = vector_vm::op_from_u8(value) {
+            names.insert(vector_vm::get_op_name(op));
+        }
+    }
+    names
+}
+
+/// Extract the opcode name from one golden bytecode disassembly line.
+fn instruction_name(line: &str) -> Option<&str> {
+    let (_, code) = line.split_once('|')?;
+    let code = code.trim();
+    let call = code
+        .rsplit_once('=')
+        .map(|(_, call)| call.trim())
+        .unwrap_or(code);
+    let name = call.split_once('(')?.0.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Verify all bytecode instructions listed in one golden file.
+fn check_golden_file(path: &Path, known: &BTreeSet<&str>) -> Result<usize, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("Read VectorVM golden {}: {e}", path.display()))?;
+    let mut snapshots = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || trimmed.is_empty() {
+            continue;
+        }
+        if let Some(name) = instruction_name(line)
+            && !known.contains(name)
+        {
+            return Err(format!(
+                "Golden {} uses unknown VectorVM opcode {name}",
+                path.display()
+            ));
+        }
+        if trimmed.starts_with("Optimized bytecode") {
+            snapshots += 1;
+        }
+    }
+    Ok(snapshots)
+}
+
+/// Cross-check all UE6 VectorVM golden directories when their engine root is provided.
+pub fn run() -> Result<(), String> {
+    let Some(engine_dir) = std::env::var_os("UE_ENGINE_DIR") else {
+        return Ok(());
+    };
+    let golden_root = Path::new(&engine_dir)
+        .join("Engine")
+        .join("Source")
+        .join("Runtime")
+        .join("VectorVM")
+        .join("Private")
+        .join("Tests")
+        .join("Golden");
+    if !golden_root.is_dir() {
+        return Err(format!(
+            "UE_ENGINE_DIR does not contain VectorVM Golden data at {}",
+            golden_root.display()
+        ));
+    }
+    let known = known_opcode_names();
+    let mut total_snapshots = 0usize;
+    let mut total_files = 0usize;
+    for directory_name in GOLDEN_DIRECTORIES {
+        let directory = golden_root.join(directory_name);
+        if !directory.is_dir() {
+            return Err(format!(
+                "Missing VectorVM golden directory {directory_name}: {}",
+                directory.display()
+            ));
+        }
+        let mut files_in_directory = 0usize;
+        for entry in std::fs::read_dir(&directory)
+            .map_err(|e| format!("Read golden directory {}: {e}", directory.display()))?
+        {
+            let entry = entry.map_err(|e| format!("Golden entry: {e}"))?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("txt") {
+                continue;
+            }
+            total_snapshots += check_golden_file(&path, &known)?;
+            files_in_directory += 1;
+            total_files += 1;
+        }
+        if files_in_directory == 0 {
+            return Err(format!(
+                "VectorVM golden directory {directory_name} contains no snapshots"
+            ));
+        }
+    }
+    if total_snapshots == 0 || total_files == 0 {
+        return Err("No VectorVM golden snapshots were checked".into());
+    }
+    Ok(())
+}

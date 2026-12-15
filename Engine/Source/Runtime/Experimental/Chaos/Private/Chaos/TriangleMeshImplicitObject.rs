@@ -109,8 +109,12 @@ pub mod blended_xpbd_corotated_constraints;
 pub mod chaos_marshalling_manager;
 #[path = "Collision/CollisionConstraintAllocator.rs"]
 pub mod collision_constraint_allocator;
+#[path = "Collision/ContactPointsMiscShapes.rs"]
+pub mod contact_points_misc_shapes;
 #[path = "../../Public/Chaos/Cylinder.rs"]
 pub mod cylinder;
+#[path = "../../Public/Chaos/EPA.rs"]
+pub mod epa;
 #[path = "../../Public/Chaos/ExternalCollisionData.rs"]
 pub mod external_collision_data;
 #[path = "GeometryParticles.rs"]

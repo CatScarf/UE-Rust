@@ -15,6 +15,7 @@ mod chaos_deformable;
 mod chaos_dynamics;
 mod chaos_implicit_suspension;
 mod chaos_joints;
+mod chaos_narrowphase;
 mod chaos_particles_evolution;
 mod chaos_queries_mass;
 mod chaos_softs;
@@ -364,6 +365,7 @@ pub fn run() -> Result<(), String> {
     chaos_cloth_constraints::run().map_err(|e| format!("Chaos cloth constraints: {e}"))?;
     chaos_deformable::run().map_err(|e| format!("Chaos deformable: {e}"))?;
     chaos_particles_evolution::run().map_err(|e| format!("Chaos particles and evolution: {e}"))?;
+    chaos_narrowphase::run().map_err(|e| format!("Chaos narrowphase: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
     reference_skeleton::run().map_err(|e| format!("Reference hierarchy: {e}"))?;
     movie_scene::run().map_err(|e| format!("MovieScene: {e}"))?;

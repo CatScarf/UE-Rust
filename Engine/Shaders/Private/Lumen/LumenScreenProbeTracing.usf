@@ -20,7 +20,8 @@ bool ProjectProbeRay(float3 origin,float3 direction,out float3 start,out float3 
 float NextCell(float2 pixel,float2 slope,uint level)
 {
     float width=(float)(1u<<level);
-    float2 boundary=(floor(pixel/width)+step(0,slope))*width;
+    float2 signStep=step(0,slope);
+    float2 boundary=(floor(pixel/width)+lerp(-0.005,1.005,signStep))*width;
     float2 distance=abs(boundary-pixel)/max(abs(slope),1e-8);
     if(abs(slope.x)<1e-8)distance.x=1e9;
     if(abs(slope.y)<1e-8)distance.y=1e9;
@@ -36,48 +37,47 @@ bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float re
     primitive=0;
     float3 start,slope;
     if(!ProjectProbeRay(origin,direction,start,slope))return false;
-    float walked=1.0;
-    uint level=1;
-    [loop] for(uint stepIndex=0;stepIndex<maxIterations;stepIndex++)
+    float walked=NextCell(start.xy,slope.xy,0);
+    uint level=0;
+    [loop]for(uint stepIndex=0;stepIndex<maxIterations;stepIndex++)
     {
         float3 cursor=start+walked*slope;
         if(cursor.z<=0 || any(cursor.xy<0) || any(cursor.xy>=ViewExtent))return false;
-        float advance=NextCell(cursor.xy,slope.xy,level);
-        float next=cursor.z+advance*slope.z;
-        if(next<=0)return false;
-        float2 span=rcp(float2(cursor.z,next));
-        float2 bounds;
-        if(level>0)
+        at=int3(uint2(cursor.xy),0);
+        float closest;
+        if(level==0)closest=SceneViewDepth(at);
+        else closest=asfloat(SceneInput[HierarchyAddress(uint2(cursor.xy),level)].x);
+        float tileZ=closest>0?rcp(closest):0;
+        bool visible=cursor.z>tileZ;
+        if(visible)
         {
-            bounds=asfloat(SceneInput[HierarchyAddress((uint2)cursor.xy,level)]);
-        }
-        else
-        {
-            at=int3((uint2)cursor.xy,0);
-            bounds=SceneViewDepth(at).xx;
-        }
-        float thickness=bounds.x*relativeThickness;
-        if(bounds.y>0 && max(span.x,span.y)>=bounds.x-thickness && min(span.x,span.y)<=bounds.y+thickness)
-        {
-            if(level>0)
+            float edge=NextCell(cursor.xy,slope.xy,level);
+            float toDepth=slope.z<0?(tileZ-cursor.z)/slope.z:1e30;
+            if(edge<toDepth)
             {
-                level--;
+                walked+=edge;
+                level=min(level+1,4u);
                 continue;
             }
-            float4 value=LoadNormalAndPrimitive(at);
-            if(value.w<=0 || value.w>Scene[4].x)return false;
-            normal=normalize(value.xyz*2-1);
-            float2 delta=float2(ViewMin+at.xy)+0.5-float2(Scene[1].w,Scene[2].w);
-            float3 axis=Scene[3].xyz+(Scene[1].xyz*delta.x-Scene[2].xyz*delta.y)/Scene[0].w;
-            if(dot(normal,axis)>0)normal=-normal;
-            if(dot(normal,direction)>=0)return false;
-            travel=dot(Scene[0].xyz-origin+axis*bounds.x,direction);
-            if(travel<=thickness)return false;
-            primitive=(uint)value.w-1;
-            return true;
+            walked+=toDepth;
         }
-        walked+=advance+0.001;
-        level=min(4u,level+1);
+        if(level>0)
+        {
+            level--;
+            continue;
+        }
+        float3 crossing=start+walked*slope;
+        if(crossing.z<=0 || closest<=0 || rcp(crossing.z)-closest>=relativeThickness*closest)return false;
+        float4 value=LoadNormalAndPrimitive(at);
+        if(value.w<=0 || value.w>Scene[4].x)return false;
+        normal=normalize(value.xyz*2-1);
+        float2 delta=ViewMin+crossing.xy-float2(Scene[1].w,Scene[2].w);
+        float3 axis=Scene[3].xyz+(Scene[1].xyz*delta.x-Scene[2].xyz*delta.y)/Scene[0].w;
+        if(dot(normal,axis)>0)normal=-normal;
+        if(dot(normal,direction)>=0)return false;
+        travel=length(Scene[0].xyz-origin+axis*closest);
+        primitive=(uint)value.w-1;
+        return true;
     }
     return false;
 }

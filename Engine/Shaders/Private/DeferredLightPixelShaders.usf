@@ -339,4 +339,7 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
 
 #include "Lumen/LumenReflectionTracing.usf"
 #include "Lumen/LumenReflectionResolve.usf"
+#include "Lumen/LumenReflectionDenoiserTemporal.usf"
+#include "Lumen/LumenReflectionDenoiserSpatial.usf"
+#include "DiffuseIndirectComposite.usf"
 #include "PostProcessEyeAdaptation.usf"

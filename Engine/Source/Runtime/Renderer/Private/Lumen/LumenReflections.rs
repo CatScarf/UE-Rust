@@ -30,7 +30,15 @@ pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIReflec
     if !(roughness > 0. && intensity > 0.) {
         return None;
     }
+    let reconstruction_samples = if settings.reflection_method == EReflectionMethod::Lumen {
+        (5. * settings.lumen_reflection_quality)
+            .round()
+            .clamp(5., 64.) as u32
+    } else {
+        0
+    };
     Some(FRHIReflectionParameters {
+        reconstruction_samples,
         downsample: settings.reflection_method == EReflectionMethod::Lumen
             && settings.lumen_reflection_quality <= 0.25,
         world_trace_distance: if settings.reflection_method == EReflectionMethod::Lumen {

@@ -123,7 +123,9 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::reflections(),
         FGlobalShader::reflection_world(),
         FGlobalShader::reflection_resolve(),
+        FGlobalShader::reflection_temporal(),
         FGlobalShader::reflection_filter(),
+        FGlobalShader::diffuse_indirect_composite(),
     ]) {
         if external.is_some() && shader.profile.starts_with("vs_") {
             continue;
@@ -185,7 +187,16 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
                 ("GetTangentBasis", &["float3"][..]),
                 ("Hammersley", &["uint", "uint", "uint2"][..]),
                 ("Hammersley16", &["uint", "uint", "uint2"][..]),
+                ("ConcentricDiskSamplingHelper", &["float2"][..]),
+                ("UniformSampleDiskConcentric", &["float2"][..]),
                 ("CosineSampleHemisphereWorld", &["float2", "float3"][..]),
+            ][..],
+        ),
+        (
+            "/Engine/Private/StochasticLighting/StochasticLightingCommon.ush",
+            &[
+                ("LumenRGBToYCoCg", &["half3"][..]),
+                ("LumenYCoCgToRGB", &["half3"][..]),
             ][..],
         ),
         (
@@ -286,6 +297,18 @@ fn compile_stage(
         .map_err(|e| format!("Probe filter include failed: {e}"))?;
     let eye = resolve(root, "/Engine/Private/PostProcessEyeAdaptation.usf")
         .map_err(|e| format!("Exposure include: {e}"))?;
+    let reflection_temporal = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenReflectionDenoiserTemporal.usf",
+    )
+    .map_err(|e| format!("Resolve temporal reflection shader: {e}"))?;
+    let reflection_spatial = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenReflectionDenoiserSpatial.usf",
+    )
+    .map_err(|e| format!("Resolve spatial reflection shader: {e}"))?;
+    let composite = resolve(root, "/Engine/Private/DiffuseIndirectComposite.usf")
+        .map_err(|e| format!("Resolve indirect lighting composite: {e}"))?;
     let reflection_resolve = resolve(root, "/Engine/Private/Lumen/LumenReflectionResolve.usf")
         .map_err(|e| format!("Resolve reflection reconstruction: {e}"))?;
     let reflection = resolve(root, "/Engine/Private/Lumen/LumenReflectionTracing.usf")
@@ -358,6 +381,9 @@ fn compile_stage(
         &eye,
         &reflection,
         &reflection_resolve,
+        &composite,
+        &reflection_temporal,
+        &reflection_spatial,
         &tracing,
         &temporal,
         &bent_normal,

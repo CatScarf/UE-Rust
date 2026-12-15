@@ -19,7 +19,9 @@ pub struct FShaderMap {
     pub reflections: Vec<u8>,
     pub reflection_world: Vec<u8>,
     pub reflection_resolve: Vec<u8>,
+    pub reflection_temporal: Vec<u8>,
     pub reflection_filter: Vec<u8>,
+    pub diffuse_indirect_composite: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
     pub color_mask: Option<Vec<u8>>,
     pub masked: Option<Vec<u8>>,
@@ -60,6 +62,10 @@ impl FShaderMap {
                 .map_err(|e| format!("EyeAdaptationCS shader: {e}"))?,
             tonemap: load(FGlobalShader::tonemap())
                 .map_err(|e| format!("TonemapCS shader: {e}"))?,
+            reflection_temporal: load(FGlobalShader::reflection_temporal())
+                .map_err(|e| format!("Load reflection temporal shader: {e}"))?,
+            diffuse_indirect_composite: load(FGlobalShader::diffuse_indirect_composite())
+                .map_err(|e| format!("Indirect composite shader: {e}"))?,
             reflection_filter: load(FGlobalShader::reflection_filter())
                 .map_err(|e| format!("Reflection bilateral shader: {e}"))?,
             reflection_world: load(FGlobalShader::reflection_world())

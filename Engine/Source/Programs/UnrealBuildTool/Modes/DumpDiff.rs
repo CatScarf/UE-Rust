@@ -20,6 +20,7 @@ struct Frame {
 }
 
 struct Surface {
+    valid_trace: Option<Vec<bool>>,
     eye: Option<dump_gpu::FEyeAdaptationBuffer>,
     bytes: Vec<u8>,
     format: String,
@@ -55,7 +56,12 @@ fn semantic(name: &str) -> &str {
         "Lumen.ScreenProbeGather.ShortRangeAO" => "ScreenSpaceBentNormal",
         "Lumen.ScreenProbeGather.DiffuseIndirect" => "DiffuseIndirect",
         "Lumen.ScreenProbeGather.RoughSpecularIndirect" => "RoughSpecularIndirect",
+        "Lumen.Reflections.ReflectionDownsampledDepth" => "ReflectionTraceDepth",
+        "Lumen.Reflections.ReflectionRayBuffer" => "ReflectionScreenRayData",
+        "Lumen.Reflections.SpecularAndSecondMoment" => "ReflectionTemporal",
+        "Lumen.Reflections.SpecularIndirect" => "ReflectionSpatial",
         "Lumen.Reflections.TraceRadiance" => "ReflectionWorld",
+        "Lumen.Reflections.ResolvedSpecularIndirectDepth" => "ReflectionResolveDepth",
         "Lumen.Reflections.ResolvedSpecularIndirect" => "ReflectionResolve",
         "Translucency.AfterDOF.Color" => "Translucency",
         "EyeAdaptationBuffer" => "EyeAdaptation",
@@ -253,6 +259,54 @@ impl Frame {
             .map_err(|e| format!("Decode {name}: {e}"))
     }
 
+    /// Ignore unwritten RDG tiles using the signed depth emitted by reflection ray generation.
+    fn trace_mask(&self, extent: [usize; 2], name: &str) -> Outcome<Option<Vec<bool>>> {
+        let Some(depth) = self
+            .surface("ReflectionTraceDepth")
+            .map_err(|e| format!("Read reflection depth: {e}"))?
+        else {
+            return Ok(None);
+        };
+        if extent != [depth.width, depth.height] {
+            if !matches!(name, "ReflectionSpatial" | "ReflectionResolveDepth") {
+                return Err(format!("Mismatched trace depth for {extent:?}"));
+            }
+            let Some(temporal) = self
+                .surface("ReflectionTemporal")
+                .map_err(|e| format!("Read temporal coverage: {e}"))?
+            else {
+                return Ok(None);
+            };
+            if [temporal.width, temporal.height] != extent {
+                return Err("Mismatched temporal reflection extent".into());
+            }
+            return temporal
+                .bytes
+                .chunks_exact(temporal.stride)
+                .take(extent[0] * extent[1])
+                .map(|b| {
+                    let v =
+                        dump_gpu::pixel(&temporal.format, b).ok_or("Invalid temporal sample")?;
+                    Ok(v[..3] != [65024., 65024., 64512.] && v[..3] != [65504.; 3])
+                })
+                .collect::<Outcome<Vec<_>>>()
+                .map(Some);
+        }
+        if depth.format != "PF_R32_FLOAT" {
+            return Err(format!("Unsupported trace depth {}", depth.format));
+        }
+        Ok(Some(
+            depth
+                .bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .take(extent[0] * extent[1])
+                .map(|v| f32::from_le_bytes(*v) > 0.)
+                .collect(),
+        ))
+    }
+
     /// Decode one producer version using the allocation format declared by RDG.
     fn decode(
         &self,
@@ -328,7 +382,23 @@ impl Frame {
                 x > 0 && y > 0 && x <= width && y <= height && width - x < 8 && height - y < 8
             })
             .unwrap_or([width, height]);
+        let valid_trace = if matches!(
+            name,
+            "ReflectionScreenRayData"
+                | "ReflectionSpatial"
+                | "ReflectionWorld"
+                | "ReflectionResolveDepth"
+        ) && desc["Name"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Lumen.Reflections."))
+        {
+            self.trace_mask([width, height], name)
+                .map_err(|e| format!("Validate {name} coverage: {e}"))?
+        } else {
+            None
+        };
         Ok(Some(Surface {
+            valid_trace,
             eye,
             bytes,
             format,
@@ -356,7 +426,11 @@ impl Surface {
     fn sample(&self, x: usize, y: usize, size: [usize; 2]) -> Outcome<[f32; 4]> {
         let sx = (2 * x + 1) * self.active[0] / (2 * size[0]);
         let sy = (2 * y + 1) * self.active[1] / (2 * size[1]);
-        let start = (sy * self.width + sx) * self.stride;
+        let index = sy * self.width + sx;
+        if self.valid_trace.as_ref().is_some_and(|mask| !mask[index]) {
+            return Ok([65024., 65024., 64512., 0.]);
+        }
+        let start = index * self.stride;
         dump_gpu::pixel(&self.format, &self.bytes[start..])
             .ok_or_else(|| format!("Invalid {} pixel at {sx},{sy}", self.format))
     }
@@ -379,6 +453,8 @@ fn radiance(name: &str) -> bool {
             | "RoughSpecularIndirect"
             | "ReflectionWorld"
             | "ReflectionResolve"
+            | "ReflectionSpatial"
+            | "ReflectionTemporal"
             | "ReflectionScreen"
             | "SceneColor"
             | "Emissive"
@@ -422,10 +498,26 @@ fn measure(
     let mut count = 0u64;
     let reflection = matches!(
         name,
-        "ReflectionWorld" | "ReflectionResolve" | "ReflectionScreen"
+        "ReflectionWorld"
+            | "ReflectionResolve"
+            | "ReflectionScreen"
+            | "ReflectionSpatial"
+            | "ReflectionTemporal"
+            | "ReflectionScreenRayData"
+            | "ReflectionResolveDepth"
     );
     let valid = |surface: &Surface, rgb: [f32; 4]| {
-        rgb[..3] != [65024., 65024., 64512.]
+        if name == "ReflectionScreenRayData" {
+            return rgb[3] != 0.;
+        }
+        if name == "ReflectionResolveDepth" && rgb[0] == 0. {
+            return false;
+        }
+        if name == "ReflectionSpatial" && surface.format == "PF_FloatRGBA" && rgb[3] == 0. {
+            return false;
+        }
+        rgb[..3] != [65504.; 3]
+            && rgb[..3] != [65024., 65024., 64512.]
             && (!matches!(
                 surface.format.as_str(),
                 "ReflectionTrace" | "ReflectionHistory"

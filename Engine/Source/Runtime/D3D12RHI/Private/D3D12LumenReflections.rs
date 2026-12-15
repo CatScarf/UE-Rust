@@ -5,7 +5,10 @@ pub(super) struct FReflectionPass {
     pipeline: ID3D12PipelineState,
     world: ID3D12PipelineState,
     reconstruct: ID3D12PipelineState,
+    temporal: ID3D12PipelineState,
+    resolved: Option<ID3D12Resource>,
     bilateral: ID3D12PipelineState,
+    composite: ID3D12PipelineState,
     history: Option<[ID3D12Resource; 2]>,
     previous: [[f32; 4]; 4],
     phase: u32,
@@ -14,6 +17,7 @@ pub(super) struct FReflectionPass {
     parameters: Option<FRHIReflectionParameters>,
     size: [u32; 2],
     bytes: usize,
+    layout: rhi::FRHIReflectionTraceLayout,
     trace_capacity: usize,
 }
 
@@ -22,21 +26,23 @@ impl FReflectionPass {
     pub(super) fn new(
         device: &ID3D12Device,
         root: &ID3D12RootSignature,
-        code: &[u8],
-        world: &[u8],
-        resolve: &[u8],
-        filter: &[u8],
+        shaders: &FShaderMap,
     ) -> Result<Self, String> {
-        let pipeline = uav::compute_pso(device, root, code)
-            .map_err(|e| format!("Create reflection resolve: {e}"))?;
+        let pipeline = |code: &[u8], label: &str| {
+            uav::compute_pso(device, root, code)
+                .map_err(|e| format!("Create reflection {label}: {e}"))
+        };
         Ok(Self {
-            pipeline,
-            world: uav::compute_pso(device, root, world)
-                .map_err(|e| format!("Create reflection scene traversal: {e}"))?,
-            reconstruct: uav::compute_pso(device, root, resolve)
-                .map_err(|e| format!("Create reflection reconstruction: {e}"))?,
-            bilateral: uav::compute_pso(device, root, filter)
-                .map_err(|e| format!("Create reflection filter: {e}"))?,
+            pipeline: pipeline(&shaders.reflections, "screen trace")?,
+            world: pipeline(&shaders.reflection_world, "world trace")?,
+            reconstruct: pipeline(&shaders.reflection_resolve, "reconstruction")?,
+            resolved: None,
+            temporal: pipeline(&shaders.reflection_temporal, "temporal filter")?,
+            bilateral: pipeline(&shaders.reflection_filter, "spatial filter")?,
+            composite: pipeline(
+                &shaders.diffuse_indirect_composite,
+                "indirect lighting composite",
+            )?,
             history: None,
             previous: [[0.; 4]; 4],
             phase: 0,
@@ -45,6 +51,7 @@ impl FReflectionPass {
             parameters: None,
             size: [0; 2],
             bytes: 0,
+            layout: Default::default(),
             trace_capacity: 0,
         })
     }
@@ -63,12 +70,15 @@ impl FReflectionPass {
                 || !(0.0..=1.).contains(&p.intensity)
                 || !(0.0..=1.).contains(&p.fade_length)
                 || p.iterations > 100
+                || p.reconstruction_samples > 64
                 || !p.world_trace_distance.is_finite()
                 || p.world_trace_distance < 0.
                 || (p.iterations == 0 && p.world_trace_distance == 0.)
             {
                 return Err(format!("Invalid reflection settings {p:?}"));
             }
+            self.layout = rhi::FRHIReflectionTraceLayout::new(size, p.downsample)
+                .map_err(|e| format!("Configure reflection grid: {e}"))?;
             self.bytes = (size[0] as usize)
                 .checked_mul(size[1] as usize)
                 .and_then(|pixels| pixels.checked_mul(16))
@@ -82,10 +92,9 @@ impl FReflectionPass {
         self.parameters.is_some()
     }
 
-    /// Allocate a hit per texel and one count plus 256 indices per padded dispatch tile.
+    /// Allocate radiance, direction with inverse PDF, hit data and compacted tile queues.
     pub(super) fn trace_bytes(&self) -> usize {
-        let [w, h] = self.size.map(|v| v as usize);
-        (w * h + 257 * w.div_ceil(16) * h.div_ceil(16)) * 8
+        self.layout.bytes
     }
 
     /// Reuse the high-water allocation when the view shrinks.
@@ -100,11 +109,13 @@ impl FReflectionPass {
         &mut self,
         buffer: ID3D12Resource,
         traces: ID3D12Resource,
+        resolved: ID3D12Resource,
         history: [ID3D12Resource; 2],
         bytes: usize,
     ) {
         self.trace_capacity = self.trace_bytes();
         self.traces = Some(traces);
+        self.resolved = Some(resolved);
         self.history = Some(history);
         self.phase = 0;
         self.linear = Some((buffer, bytes));
@@ -147,7 +158,7 @@ impl FReflectionPass {
                 p.max_roughness.to_bits(),
                 p.fade_length.to_bits(),
                 p.intensity.to_bits(),
-                p.iterations | (u32::from(p.downsample) << 8),
+                p.iterations | (u32::from(p.downsample) << 8) | (p.reconstruction_samples << 9),
                 p.world_trace_distance.to_bits(),
             ];
             let (radiance, _) = self
@@ -203,6 +214,16 @@ impl FReflectionPass {
             .traces
             .as_ref()
             .ok_or("Missing reflection hit buffer")?;
+        let resolved = self
+            .resolved
+            .as_ref()
+            .ok_or("Missing resolved reflection storage")?;
+        FD3D12DynamicRHI::transition(
+            list,
+            resolved,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
         let [current, previous] = self.history.as_ref().ok_or("Missing reflection history")?;
         FD3D12DynamicRHI::transition(
             list,
@@ -216,11 +237,7 @@ impl FReflectionPass {
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         );
-        let scale = if self.parameters.is_some_and(|p| p.downsample) {
-            2
-        } else {
-            1
-        };
+        let extent = self.layout.extent;
         FD3D12DynamicRHI::transition(
             list,
             traces,
@@ -235,8 +252,7 @@ impl FReflectionPass {
             list.SetPipelineState(&self.pipeline);
             list.SetComputeRootShaderResourceView(8, radiance.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, traces.GetGPUVirtualAddress());
-            let [x, y] = self.size.map(|v| v.div_ceil(16 * scale));
-            let extent = self.size.map(|v| v.div_ceil(scale));
+            let [x, y] = self.layout.groups;
             dump.begin(
                 "Scene/Lumen/ReflectionTraceScreen",
                 &[
@@ -269,6 +285,7 @@ impl FReflectionPass {
                     "Scene/Lumen/ReflectionTraceWorld",
                     &[
                         "ReflectionScreen",
+                        "ReflectionScreenRayData",
                         "PreviousEyeAdaptationBuffer",
                         "BlueNoiseVec2",
                         "Scene",
@@ -288,37 +305,106 @@ impl FReflectionPass {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             );
-            list.SetComputeRootShaderResourceView(8, radiance.GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(8, exposure_input);
             list.SetPipelineState(&self.reconstruct);
             list.SetComputeRootShaderResourceView(6, traces.GetGPUVirtualAddress());
-            list.SetComputeRootUnorderedAccessView(5, current.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, resolved.GetGPUVirtualAddress());
             dump.begin(
                 "Scene/Lumen/ReflectionResolve",
                 &[
                     "ReflectionWorld",
+                    "ReflectionWorldRayData",
+                    "ReflectionWorldHit",
                     "ReflectionScreen",
+                    "ReflectionScreenRayData",
+                    "ReflectionScreenHit",
+                    "PreviousEyeAdaptationBuffer",
+                    "GBufferB",
                     "GBufferA",
                     "SceneDepth",
                 ],
             );
             list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
             dump.end();
-            dump.buffer("ReflectionResolve", current, "ReflectionHistory", self.size)
-                .map_err(|e| format!("Dump resolved reflection: {e}"))?;
+            dump.buffer(
+                "ReflectionResolve",
+                resolved,
+                "ReflectionHistory",
+                self.size,
+            )
+            .map_err(|e| format!("Dump resolved reflection: {e}"))?;
+            FD3D12DynamicRHI::transition(
+                list,
+                resolved,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+            list.SetPipelineState(&self.temporal);
+            list.SetComputeRootShaderResourceView(6, resolved.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, current.GetGPUVirtualAddress());
+            dump.begin(
+                "Scene/Lumen/ReflectionDenoiserTemporal",
+                &[
+                    "ReflectionResolve",
+                    "PreviousEyeAdaptationBuffer",
+                    "GBufferA",
+                    "GBufferB",
+                    "SceneDepth",
+                ],
+            );
+            list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
+            dump.end();
+            dump.buffer(
+                "ReflectionTemporal",
+                current,
+                "ReflectionHistory",
+                self.size,
+            )
+            .map_err(|e| format!("Capture reflection history: {e}"))?;
             FD3D12DynamicRHI::transition(
                 list,
                 current,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             );
+            FD3D12DynamicRHI::transition(
+                list,
+                resolved,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
             list.SetPipelineState(&self.bilateral);
             list.SetComputeRootShaderResourceView(6, current.GetGPUVirtualAddress());
-            list.SetComputeRootUnorderedAccessView(5, output);
+            list.SetComputeRootUnorderedAccessView(5, resolved.GetGPUVirtualAddress());
             dump.begin(
-                "Scene/Lumen/ReflectionBilateralFilter",
+                "Scene/Lumen/ReflectionDenoiserSpatial",
+                &[
+                    "ReflectionTemporal",
+                    "ReflectionMoments",
+                    "GBufferA",
+                    "GBufferB",
+                    "SceneDepth",
+                ],
+            );
+            list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
+            dump.end();
+            dump.buffer("ReflectionSpatial", resolved, "PF_FloatRGBA", self.size)
+                .map_err(|e| format!("Capture spatially filtered reflections: {e}"))?;
+            FD3D12DynamicRHI::transition(
+                list,
+                resolved,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+            list.SetComputeRootShaderResourceView(8, radiance.GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(6, resolved.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, output);
+            list.SetPipelineState(&self.composite);
+            dump.begin(
+                "Scene/DiffuseIndirectComposite",
                 &[
                     "DeferredLighting",
-                    "ReflectionResolve",
+                    "ReflectionSpatial",
                     "PreintegratedGF",
                     "GBufferB",
                     "GBufferC",

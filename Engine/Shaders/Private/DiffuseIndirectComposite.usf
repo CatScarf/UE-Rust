@@ -1,0 +1,21 @@
+// Apply the receiver BRDF once before exposure and display conversion.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void DiffuseIndirectCompositeCS(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    uint index=id.y*PrimaryExtent.x+id.x;
+    uint2 coord=ReflectionCoord(id.xy);
+    float3 indirect=ReadLighting(index,1);
+    uint2 bits=SceneInput[index];
+    if((bits.y>>16)!=0)
+    {
+        FReflectionRay ray=MakeReflectionRay(coord);
+        float3 incoming=UnpackReflectionRay(bits).rgb;
+        indirect=lerp(indirect,ray.throughput*incoming,ray.weight);
+    }
+    float3 color=ReadLighting(index,0)+indirect;
+    float2 pixel=ViewMin+(id.xy+0.5)*ViewExtent/PrimaryExtent;
+    if(MeterScene!=0)SceneOutput[index]=EncodeSceneColor(color);
+    else SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color,1));
+}

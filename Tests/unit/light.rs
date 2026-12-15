@@ -213,6 +213,13 @@ pub fn component() {
 /// Verify GPU frame decoding across native packed data and uncompressed D3D12 targets.
 pub fn dump_gpu() {
     use render_core::dump_gpu::pixel;
+    let Ok(layout) = rhi::FRHIReflectionTraceLayout::new([33, 31], true) else {
+        panic!("Valid half-resolution trace grid rejected");
+    };
+    assert_eq!(layout.extent, [17, 16]);
+    assert_eq!(layout.groups, [2, 1]);
+    assert_eq!(layout.bytes, (17 * 16 * 3 + 2 * 257) * 8);
+    assert!(rhi::FRHIReflectionTraceLayout::new([u32::MAX; 2], false).is_err());
     let packed = 1023u32 | (1023 << 20) | (3 << 30);
     assert_eq!(
         pixel("PF_A2B10G10R10", &packed.to_le_bytes()),

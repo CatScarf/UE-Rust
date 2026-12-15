@@ -99,7 +99,7 @@ float3 ReflectionSkyLighting(FDeferredSurface surface,uint header,uint first,uin
 }
 
 // Continue through the scene hierarchy when screen depth cannot represent the reflected surface.
-float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel)
+float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel,out float distanceToHit)
 {
     uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
@@ -111,6 +111,7 @@ float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel)
     float2 uv;
     uint face;
     uint hit=TraceLumenScene(first,end,origin,direction,ReflectionTraceDistance,position,normal,uv,face);
+    distanceToHit=hit==0?ReflectionTraceDistance:length(position-origin);
     float3 radiance;
     if(hit==0)
         radiance=ProbeSky(header,direction);
@@ -129,6 +130,7 @@ float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel)
 struct FReflectionRay
 {
     float3 origin;
+    float3 screenOrigin;
     float3 direction;
     float3 throughput;
     float weight;
@@ -160,22 +162,26 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     ray.normal=n;
     ray.view=v;
     ray.direction=reflect(-v,n);
-    ray.origin=ShadowOrigin(Scene[0].xyz+ray.depth*axis,n,ray.direction);
+    float3 position=Scene[0].xyz+ray.depth*axis;
+    ray.origin=ShadowOrigin(position,n,ray.direction);
+    // Project the texel corner onto the normal before closest-depth traversal.
+    float3 diagonal=(Scene[1].xyz-Scene[2].xyz)*(ray.depth/Scene[0].w);
+    ray.screenOrigin=position+n*abs(dot(diagonal,n));
     ray.throughput=EnvBRDF(f0,ray.roughness,saturate(dot(n,v)))*albedo.a;
     return ray;
 }
 
 // Keep screen-only reflections independent of off-screen continuation.
-bool TraceReflection(FReflectionRay ray,out float3 incoming)
+bool TraceReflection(FReflectionRay ray,out float3 incoming,out float travel)
 {
+    travel=0;
     incoming=0;
     if(ray.weight<=0)return false;
     int3 hit;
-    float travel;
     float3 normal;
     uint primitive;
     uint iterations=ReflectionTraceFlags&255;
-    if(iterations>0 && TraceProbeScreen(ray.origin,ray.direction,iterations,0.005,hit,travel,normal,primitive)
+    if(iterations>0 && TraceProbeScreen(ray.screenOrigin,ray.direction,iterations,0.005,hit,travel,normal,primitive)
         && (ReflectionTraceDistance<=0 || travel<=ReflectionTraceDistance))
     {
         incoming=FilterReflection(hit,travel,ray.roughness);
@@ -185,8 +191,9 @@ bool TraceReflection(FReflectionRay ray,out float3 incoming)
 }
 
 // Select a stratified visible microfacet from the mounted engine sampling library.
-float3 SampleReflectionDirection(FReflectionRay ray,uint2 pixel)
+float3 SampleReflectionDirection(FReflectionRay ray,uint2 pixel,out float inversePdf)
 {
+    inversePdf=0.00001;
 #if UE_EXTERNAL_BRDF
     if(ReflectionTraceDistance>0 && ray.roughness>=0.001 && ray.weight>0)
     {
@@ -195,9 +202,9 @@ float3 SampleReflectionDirection(FReflectionRay ray,uint2 pixel)
         float3x3 basis=GetTangentBasis(ray.normal);
         float3 wo=mul(basis,ray.view);
         float2 alpha=Pow2(ray.roughness).xx;
-        float3 h=ImportanceSampleVisibleGGX(xi,alpha,wo,true).xyz;
-        float3 direction=reflect(-ray.view,mul(h,basis));
-        return direction;
+        float4 sampleGGX=ImportanceSampleVisibleGGX(xi,alpha,wo,true);
+        inversePdf=max(rcp(max(sampleGGX.w,0.0001)),0.00001);
+        return reflect(-ray.view,mul(sampleGGX.xyz,basis));
     }
 #endif
     return ray.direction;
@@ -217,7 +224,7 @@ groupshared uint DirectionBase[64];
 // Keep compacted work local to each screen tile for coherent scene traversal.
 uint ReflectionTileOffset(uint2 tile,uint2 extent)
 {
-    return extent.x*extent.y+257*(tile.y*((extent.x+15)/16)+tile.x);
+    return 3*extent.x*extent.y+257*(tile.y*((extent.x+15)/16)+tile.x);
 }
 
 // Bin nearby rays in octahedral direction space before traversing the instance hierarchy.
@@ -249,6 +256,19 @@ void AppendReflectionRays(bool pending,uint index,float3 direction,uint lane)
     if(pending)PendingIndices[DirectionBase[bin]+slot]=index;
 }
 
+// Share the sampled microfacet and its inverse probability with off-screen tracing and resolve.
+uint2 PackReflectionRay(float3 direction,float inversePdf)
+{
+    uint4 encoded=f32tof16(float4(direction,inversePdf));
+    return encoded.xz|(encoded.yw<<16);
+}
+
+// Decode the exact quantized ray traced for this sample.
+float4 UnpackReflectionRay(uint2 encoded)
+{
+    return f16tof32(uint4(encoded.x&65535,encoded.x>>16,encoded.y&65535,encoded.y>>16));
+}
+
 // Retire screen hits and compact only the rays that need off-screen continuation.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(16,16,1)]
@@ -265,10 +285,17 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
     if(all(id.xy<extent))
     {
         FReflectionRay ray=MakeReflectionRay(ReflectionCoord(id.xy*scale));
-        ray.direction=SampleReflectionDirection(ray,id.xy);
+        float inversePdf;
+        float3 sampled=SampleReflectionDirection(ray,id.xy,inversePdf);
+        uint area=extent.x*extent.y;
+        uint2 packedRay=ray.weight>0?PackReflectionRay(sampled,inversePdf):uint2(0,0);
+        SceneOutput[area+index]=packedRay;
+        ray.direction=UnpackReflectionRay(packedRay).xyz;
         direction=ray.direction;
         float3 incoming;
-        bool valid=TraceReflection(ray,incoming);
+        float distanceToHit;
+        bool valid=TraceReflection(ray,incoming,distanceToHit);
+        SceneOutput[2*area+index]=asuint(float2(valid?distanceToHit:0,ray.weight>0?ray.depth:0));
         uint2 encoded=EncodeSceneColor(incoming);
         encoded.y|=valid?0x10000u:0;
         SceneOutput[index]=encoded;
@@ -281,7 +308,7 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
     if(lane<PendingRayCount)SceneOutput[start+1+lane]=uint2(PendingIndices[lane],0);
 }
 
-// Recover the deterministic microfacet direction without storing a second ray buffer.
+// Continue unresolved rays with the same directions used during screen tracing.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(64,1,1)]
 void LumenReflectionTraceWorldCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
@@ -294,8 +321,11 @@ void LumenReflectionTraceWorldCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint index=SceneOutput[start+1+slot].x;
     uint2 q=uint2(index%extent.x,index/extent.x);
     FReflectionRay ray=MakeReflectionRay(ReflectionCoord(q*scale));
-    float3 direction=SampleReflectionDirection(ray,q);
-    float3 incoming=TraceReflectionWorld(ray.origin,direction,q);
+    uint area=extent.x*extent.y;
+    float3 direction=UnpackReflectionRay(SceneOutput[area+index]).xyz;
+    float distanceToHit;
+    float3 incoming=TraceReflectionWorld(ray.origin,direction,q,distanceToHit);
+    SceneOutput[2*area+index]=asuint(float2(distanceToHit,ray.depth));
     uint2 encoded=EncodeSceneColor(incoming);
     encoded.y|=0x10000u;
     SceneOutput[index]=encoded;

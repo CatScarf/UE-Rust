@@ -263,6 +263,51 @@ impl FCapture {
             }
         }
         match resource.format.as_str() {
+            "ReflectionHistory" if resource.name == "ReflectionResolve" => {
+                let depths = data
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .take(count)
+                    .flat_map(|item| item[8..12].iter().copied())
+                    .collect::<Vec<_>>();
+                self.record(
+                    &plane("ReflectionResolveDepth", "PF_R32_FLOAT", size),
+                    &depths,
+                )
+                .map_err(|e| format!("Dump nearest reflected hit: {e}"))?;
+            }
+            "ReflectionHistory" if resource.name == "ReflectionTemporal" => {
+                let offset = count.checked_mul(16).ok_or("History size overflow")?;
+                let tail = data.get(offset..).ok_or("Truncated reflection history")?;
+                let moments = tail
+                    .get(..count * 8)
+                    .ok_or("Truncated reflection moments")?;
+                self.record(&plane("ReflectionMoments", "PF_G32R32F", size), moments)
+                    .map_err(|e| format!("Dump temporal variance inputs: {e}"))?;
+            }
+            "ReflectionTrace" => {
+                let length = count
+                    .checked_mul(8)
+                    .ok_or("Reflection plane size overflow")?;
+                let (_, tail) = data
+                    .split_at_checked(length)
+                    .ok_or("Short reflection lighting")?;
+                let (rays, tail) = tail
+                    .split_at_checked(length)
+                    .ok_or("Short reflection directions")?;
+                let hits = tail.get(..length).ok_or("Short reflection hit distances")?;
+                self.record(
+                    &plane(&format!("{}RayData", resource.name), "PF_FloatRGBA", size),
+                    rays,
+                )
+                .map_err(|e| format!("Dump reflection directions: {e}"))?;
+                self.record(
+                    &plane(&format!("{}Hit", resource.name), "PF_G32R32F", size),
+                    hits,
+                )
+                .map_err(|e| format!("Dump reflection distances: {e}"))?;
+            }
             "LightingPair" => {
                 let mut diffuse = Vec::with_capacity(count * 8);
                 let mut glossy = Vec::with_capacity(count * 8);

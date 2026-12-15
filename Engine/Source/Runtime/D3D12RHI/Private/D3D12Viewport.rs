@@ -242,16 +242,31 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                     )
                     .map_err(|e| format!("Allocate reflection hits: {e}"))?;
+                let resolved = self
+                    .allocate_buffer(
+                        bytes,
+                        D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    )
+                    .map_err(|e| format!("Allocate reflection reconstruction: {e}"))?;
+                let history_bytes = bytes
+                    .checked_add(bytes / 2)
+                    .ok_or("Reflection moments overflow")?;
                 let history = || {
                     self.allocate_buffer(
-                        bytes,
+                        history_bytes,
                         D3D12_HEAP_TYPE_DEFAULT,
                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                     )
                     .map_err(|e| format!("Allocate reflection history: {e}"))
                 };
-                self.reflections
-                    .install(resource, traces, [history()?, history()?], bytes);
+                self.reflections.install(
+                    resource,
+                    traces,
+                    resolved,
+                    [history()?, history()?],
+                    bytes,
+                );
             }
             self.reflections.reproject(
                 self.probe_history

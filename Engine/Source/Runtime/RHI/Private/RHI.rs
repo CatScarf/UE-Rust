@@ -250,11 +250,46 @@ pub struct FRHIEyeAdaptationParameters {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIReflectionParameters {
     pub world_trace_distance: f32,
+    pub reconstruction_samples: u32,
     pub downsample: bool,
     pub max_roughness: f32,
     pub fade_length: f32,
     pub intensity: f32,
     pub iterations: u32,
+}
+
+/// Size the three ray planes and the compacted continuation queues in units of uint2.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FRHIReflectionTraceLayout {
+    pub extent: [u32; 2],
+    pub groups: [u32; 2],
+    pub bytes: usize,
+}
+
+impl FRHIReflectionTraceLayout {
+    /// Round odd edges independently and reject addresses outside the shader index range.
+    pub fn new(size: [u32; 2], downsample: bool) -> Result<Self, String> {
+        let scale = if downsample { 2 } else { 1 };
+        let extent = size.map(|v| v.div_ceil(scale));
+        let groups = extent.map(|v| v.div_ceil(16));
+        let planes = extent[0]
+            .checked_mul(extent[1])
+            .and_then(|v| v.checked_mul(3));
+        let queues = groups[0]
+            .checked_mul(groups[1])
+            .and_then(|v| v.checked_mul(257));
+        let bytes = planes
+            .zip(queues)
+            .and_then(|(a, b)| a.checked_add(b))
+            .and_then(|n| (n as usize).checked_mul(size_of::<[u32; 2]>()))
+            .filter(|&n| n != 0)
+            .ok_or_else(|| format!("Invalid reflection trace grid {extent:?}"))?;
+        Ok(Self {
+            extent,
+            groups,
+            bytes,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -193,7 +193,20 @@ impl FDump {
         #[allow(unsafe_code)]
         // SAFETY: The dispatch owns the buffer through completion of this frame.
         let desc = unsafe { source.GetDesc() };
-        let bytes = desc.Width as usize;
+        // Reused allocations can contain an older, larger viewport and compacted trace queues.
+        let bytes = match (name, format) {
+            ("ReflectionTemporal", _) | (_, "ReflectionTrace") => Some(24usize),
+            (_, "ReflectionHistory" | "LightingPair") => Some(16),
+            ("ReflectionSpatial", _) => Some(8),
+            _ => None,
+        }
+        .map_or(Ok(desc.Width as usize), |step| {
+            extent
+                .into_iter()
+                .try_fold(step, |n, v| n.checked_mul(v as usize))
+                .filter(|&n| n <= desc.Width as usize)
+                .ok_or_else(|| format!("Invalid {name} readback extent {extent:?}"))
+        })?;
         if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER {
             return Err(format!("{name} is not a buffer"));
         }
@@ -337,7 +350,7 @@ impl FFrame {
             );
         } else {
             #[allow(unsafe_code)]
-            // SAFETY: The full source buffer and matching readback have identical byte sizes.
+            // SAFETY: The validated source range fits both the producer and readback allocations.
             unsafe {
                 self.list
                     .CopyBufferRegion(&resource, 0, src, 0, size as u64);

@@ -1,0 +1,173 @@
+// Store compressed colors with a two-texel apron around the workgroup.
+groupshared float4 ReflectionNeighborhood[144];
+
+// Measure linear Rec.709 luminance for variance tracking.
+float ReflectionLuma(float3 value)
+{
+    return dot(value,float3(0.2126,0.7152,0.0722));
+}
+
+// Convert the denoiser input to its luminance and chroma axes.
+float3 ReflectionChannels(float3 color)
+{
+#if UE_EXTERNAL_BRDF
+    return LumenRGBToYCoCg(color);
+#else
+    return color;
+#endif
+}
+
+// Recover nonnegative radiance from a clipped history sample.
+float3 ReflectionColor(float3 channels)
+{
+#if UE_EXTERNAL_BRDF
+    return max(0,LumenYCoCgToRGB(channels));
+#else
+    return channels;
+#endif
+}
+
+// Cache each valid reconstructed texel once per group, including off-tile neighbors.
+void LoadReflectionTile(uint2 group,uint lane,float exposure,float compression)
+{
+    [loop]for(uint i=lane;i<144;i+=64)
+    {
+        int2 q=int2(group*8+uint2(i%12,i/12))-2;
+        float4 value=0;
+        if(all(q>=0)&&all(q<int2(PrimaryExtent)))
+        {
+            uint2 packed=SceneInput[2*(q.y*PrimaryExtent.x+q.x)];
+            if((packed.y>>16)!=0)
+            {
+                float3 color=UnpackReflectionRay(packed).rgb*exposure;
+                value=float4(ReflectionChannels(CompressReflection(color,compression)),1);
+            }
+        }
+        ReflectionNeighborhood[i]=value;
+    }
+}
+
+// Compute the first two moments over the corner-trimmed five-texel window.
+void ReflectionBounds(int center,out float3 mean,out float3 sigma)
+{
+    float4 total=0;
+    float3 squared=0;
+    [unroll]for(int y=-2;y<=2;y++)
+    {
+        [unroll]for(int x=-2;x<=2;x++)
+        {
+            if(abs(x)+abs(y)==4)continue;
+            float4 sampleValue=ReflectionNeighborhood[center+12*y+x];
+            total+=sampleValue;
+            squared+=sampleValue.xyz*sampleValue.xyz;
+        }
+    }
+    mean=total.rgb/max(total.w,1);
+    sigma=sqrt(max(0,squared/max(total.w,1)-mean*mean));
+}
+
+// Validate a projected sample against the stored surface and previous linear view depth.
+float ReflectionHistoryWeight(uint2 data,FReflectionRay ray,float expected)
+{
+    float z=asfloat(data.x);
+    float error=abs(z-expected)/max(expected,1e-5);
+    if(z<=0||error>=0.03)return 0;
+    float3 n=float3(data.y&255,(data.y>>8)&255,(data.y>>16)&255)/127.5-1;
+    float roughness=(data.y>>24)/255.0;
+    if(dot(normalize(n),ray.normal)<0.98||abs(roughness-ray.roughness)>0.05)return 0;
+    return saturate(1-error/0.03);
+}
+
+// Normalize surviving bilinear history samples and their luminance moments.
+float4 PreviousReflection(FReflectionRay ray,out float moment)
+{
+    moment=0;
+    if(PreviousForward.w<=0)return 0;
+    float3 offset=Scene[0].xyz-ray.view*(ray.depth/max(1e-5,dot(-ray.view,Scene[3].xyz)))-PreviousEye.xyz;
+    float z=dot(offset,PreviousForward.xyz);
+    if(z<=0)return 0;
+    float2 projected=float2(PreviousRight.w,PreviousUp.w)
+        +float2(dot(offset,PreviousRight.xyz),-dot(offset,PreviousUp.xyz))*(PreviousEye.w/z);
+    float2 p=projected*PrimaryExtent/ViewExtent-0.5;
+    if(any(p< -1)||any(p>=PrimaryExtent))return 0;
+    int2 base=int2(floor(p));
+    float2 f=frac(p);
+    float4 old=0;
+    float weight=0;
+    [unroll]for(int y=0;y<2;y++)
+    {
+        [unroll]for(int x=0;x<2;x++)
+        {
+            int2 q=base+int2(x,y);
+            if(any(q<0)||any(q>=int2(PrimaryExtent)))continue;
+            uint i=2*(q.y*PrimaryExtent.x+q.x);
+            uint2 surface=PreviousProbeAtlas[i+1];
+            float2 pair=lerp(1-f,f,float2(x,y));
+            float w=pair.x*pair.y*ReflectionHistoryWeight(surface,ray,z);
+            if(w<=0)continue;
+            uint2 sampleBits=PreviousProbeAtlas[i];
+            float4 sampleColor=f16tof32(uint4(sampleBits.x&65535,sampleBits.x>>16,sampleBits.y&65535,sampleBits.y>>16));
+            uint priorIndex=2*PrimaryExtent.x*PrimaryExtent.y+i/2;
+            moment+=asfloat(PreviousProbeAtlas[priorIndex].x)*w;
+            old+=sampleColor*w;
+            weight+=w;
+        }
+    }
+    if(weight<=1e-5)return 0;
+    old/=weight;
+    moment/=weight;
+    return old;
+}
+
+// Reduce trust in outlying history and retain the temporal luminance second moment.
+float4 AccumulateReflection(FReflectionRay ray,int center,float exposure,float compression,out float moment)
+{
+    float3 current=ReflectionColor(ReflectionNeighborhood[center].rgb);
+    float y=ReflectionLuma(current);
+    moment=y*y;
+    float oldMoment;
+    float4 previous=PreviousReflection(ray,oldMoment);
+    float frames=1;
+    if(previous.w>0)
+    {
+        float3 mean,sigma;
+        ReflectionBounds(center,mean,sigma);
+        float3 prior=ReflectionChannels(CompressReflection(previous.rgb*exposure,compression));
+        float3 bounded=clamp(prior,mean-sigma,mean+sigma);
+        float confidence=saturate(1-length((prior-bounded)/max(sigma,0.1)));
+        float limit=lerp(2,12,saturate(ray.roughness/0.05));
+        frames=min(limit,1+previous.w*confidence);
+        float alpha=rcp(frames);
+        current=lerp(ReflectionColor(bounded),current,alpha);
+        moment=lerp(oldMoment,moment,alpha);
+    }
+    return float4(ExpandReflection(current,compression)/exposure,frames);
+}
+
+// Publish unexposed lighting while retaining denoiser-space statistics separately.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void LumenReflectionDenoiserTemporalCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    float exposure=LightingPreExposure();
+    float compression=ReflectionTraceDistance>0?0.1:0;
+    LoadReflectionTile(group.xy,lane,exposure,compression);
+    GroupMemoryBarrierWithGroupSync();
+    if(any(id.xy>=PrimaryExtent))return;
+    uint pixel=id.y*PrimaryExtent.x+id.x;
+    int center=26+(lane/8)*12+lane%8;
+    float4 history=0;
+    float moment=0;
+    uint2 surface=0;
+    if(ReflectionNeighborhood[center].w>0)
+    {
+        FReflectionRay ray=MakeReflectionRay(ReflectionCoord(id.xy));
+        history=AccumulateReflection(ray,center,exposure,compression,moment);
+        surface=uint2(asuint(ray.depth),PackReflectionSurface(ray));
+    }
+    uint2 packed=EncodeSceneColor(history.rgb);
+    packed.y|=f32tof16(history.w)<<16;
+    SceneOutput[2*pixel]=packed;
+    SceneOutput[2*pixel+1]=surface;
+    SceneOutput[2*PrimaryExtent.x*PrimaryExtent.y+pixel]=asuint(float2(moment,exposure));
+}

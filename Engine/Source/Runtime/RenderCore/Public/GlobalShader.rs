@@ -83,10 +83,26 @@ impl FGlobalShader {
         }
     }
 
+    /// Reproject the reflection history and constrain it to the current neighborhood.
+    pub fn reflection_temporal() -> Self {
+        Self {
+            entry: "LumenReflectionDenoiserTemporalCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Bilaterally filter newly visible reflection samples before compositing.
     pub fn reflection_filter() -> Self {
         Self {
-            entry: "LumenReflectionBilateralFilterCS",
+            entry: "LumenReflectionDenoiserSpatialCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Combine filtered reflections with the deferred light and rough specular planes.
+    pub fn diffuse_indirect_composite() -> Self {
+        Self {
+            entry: "DiffuseIndirectCompositeCS",
             ..Self::deferred()
         }
     }

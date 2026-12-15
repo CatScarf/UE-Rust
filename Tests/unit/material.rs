@@ -71,6 +71,21 @@ pub fn parameters() {
         ],
     };
     let mut chain = [child, parent];
+    chain[0].parameters.push(parameter(Value::TextureExport {
+        index: 7,
+        object: "RenderTarget".to_owned(),
+    }));
+    chain[1]
+        .parameters
+        .push(parameter(Value::Texture(Some("/Game/Source".into()))));
+    assert_eq!(UMaterialInstance::texture_parameter(&chain, "Tint"), None);
+    assert_eq!(
+        UMaterialInstance::texture_override(&chain, "Tint"),
+        Some(&Value::TextureExport {
+            index: 7,
+            object: "RenderTarget".to_owned()
+        })
+    );
     assert_eq!(
         UMaterialInstance::resolve(&chain, "tint", false),
         Some(&Value::Scalar(0.24))

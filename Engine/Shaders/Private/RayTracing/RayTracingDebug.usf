@@ -527,7 +527,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         if(ProbeSpacing>0)
         {
             float3 roughSpecular;
-            float4 gathered=GatherIndirect(pixel,p,normal,depth,roughSpecular);
+            float4 gathered=GatherIndirect(pixel,p,normal,depth,roughness,roughSpecular);
             if(hasSkyLight) color*=1-gathered.w;
             color+=base*(1-metallic)*gathered.rgb;
             float3 f0=MaterialF0(base,metallic,specular);

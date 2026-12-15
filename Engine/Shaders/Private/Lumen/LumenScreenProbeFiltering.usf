@@ -1,39 +1,113 @@
-// Read a world-space probe center from the input atlas.
+// Read the world position shared by all octahedral directions.
 float3 ProbeCenter(uint id)
 {
-    return asfloat(uint3(SceneInput[id*ProbeHeaderSize],SceneInput[id*ProbeHeaderSize+1].x));
+    uint index=id*ProbeHeaderSize;
+    return asfloat(uint3(SceneInput[index],SceneInput[index+1].x));
 }
 
-// Filter a single direction using four depth and hit-angle weighted neighbors.
-float4 FilterRay(uint2 size,int2 tile,uint lane,float3 direction)
+struct FProbeNeighbor
 {
-    uint id=tile.y*size.x+tile.x;
-    uint start=ProbeRayIndex(size,id,lane);
+    uint id;
+    float3 delta;
+    float weight;
+};
+
+groupshared FProbeNeighbor Nearby[12];
+groupshared uint NeighborCount;
+groupshared uint RelaxHitAngle;
+groupshared int2 ReceiverTile;
+groupshared float ReceiverDepth;
+
+// Find the uniform tile beneath either an adaptive or a uniform receiver.
+void PrepareFilter(uint2 size,uint probe,uint index)
+{
+    float3 relative=ProbeCenter(probe)-Scene[0].xyz;
+    ReceiverDepth=dot(relative,Scene[3].xyz);
+    float2 offset=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
+    float2 pixel=float2(Scene[1].w,Scene[2].w)+offset*(Scene[0].w/max(1e-5,ReceiverDepth));
+    float2 primary=(pixel-ViewMin)*PrimaryExtent/ViewExtent;
+    ReceiverTile=int2(floor(primary/ProbeSpacing));
+    if(probe<size.x*size.y)ReceiverTile=int2(probe%size.x,probe/size.x);
+    uint2 stability=SceneInput[index+6];
+    bool moving=stability.y>0;
+    RelaxHitAngle=(moving || stability.x<4)?1:0;
+    NeighborCount=moving?12:4;
+}
+
+// Extend the cross support for probes with moving hits.
+int2 NeighborOffset(uint lane)
+{
+    int signStep=(lane&1)?1:-1;
+    if(lane>=8)return int2(signStep,(lane&2)?-1:1);
+    int stepSize=lane<4?signStep:2*signStep;
+    return (lane&2)?int2(0,stepSize):int2(stepSize,0);
+}
+
+// Reuse depth and position comparisons across all rays in the thread group.
+float CandidateWeight(uint probe,float3 origin,out float3 delta)
+{
+    delta=ProbeCenter(probe)-origin;
+    float difference=dot(delta,Scene[3].xyz);
+    if(ReceiverDepth<=0 || ReceiverDepth+difference<=0)return 0;
+    float relative=difference/ReceiverDepth;
+    return exp2(-1000*relative*relative);
+}
+
+// Select an adaptive sample when the adjacent uniform receiver lies beyond a depth edge.
+void SelectNeighbor(uint2 size,uint probe,uint lane)
+{
+    int2 tile=ReceiverTile+NeighborOffset(lane);
+    FProbeNeighbor item=(FProbeNeighbor)0;
+    if(all(tile>=0) && all(tile<int2(size)))
+    {
+        uint count=size.x*size.y;
+        uint other=tile.y*size.x+tile.x;
+        float3 origin=ProbeCenter(probe);
+        item.id=other;
+        item.weight=CandidateWeight(other,origin,item.delta);
+        if(item.weight<=0 && other/2<count/2)
+        {
+            uint adaptive=count+other/2;
+            if(adaptive!=probe && SceneInput[adaptive*ProbeHeaderSize+3].y!=0)
+            {
+                item.id=adaptive;
+                item.weight=CandidateWeight(adaptive,origin,item.delta);
+            }
+        }
+    }
+    Nearby[lane]=item;
+}
+
+// Reproject neighbor hits to the receiver while preserving the nearer occluder.
+float HitWeight(float3 delta,float3 direction,float distance)
+{
+    if(RelaxHitAngle!=0)return 1;
+    float3 displacement=delta+distance*direction;
+    float cosine=dot(displacement,direction)*rsqrt(max(1e-10,dot(displacement,displacement)));
+    return saturate(1-acos(clamp(cosine,-1,1))/radians(10));
+}
+
+// Filter a single solid angle without crossing unrelated receiver planes.
+float4 FilterRay(uint2 size,uint probe,uint lane,float3 direction)
+{
+    uint start=ProbeRayIndex(size,probe,lane);
     float4 source=asfloat(uint4(SceneInput[start],SceneInput[start+1]));
     if(source.w<0)return source;
-    float3 p=ProbeCenter(id);
-    float depth=max(1e-4,dot(p-Scene[0].xyz,Scene[3].xyz));
     float4 sum=float4(source.rgb,1);
-    [unroll] for(uint i=0;i<4;++i)
+    [loop]for(uint i=0;i<NeighborCount;i++)
     {
-        int signStep=(i&1)?1:-1;
-        int2 neighbor=tile+(i<2?int2(signStep,0):int2(0,signStep));
-        if(any(neighbor<0) || any(neighbor>=int2(size)))continue;
-        uint other=neighbor.y*size.x+neighbor.x;
-        uint base=ProbeRayIndex(size,other,lane);
-        float4 sampleRay=asfloat(uint4(SceneInput[base],SceneInput[base+1]));
-        if(sampleRay.w<0)continue;
-        float3 delta=ProbeCenter(other)-p;
-        float relative=dot(delta,Scene[3].xyz)/depth;
-        float3 displacement=delta+min(sampleRay.w,source.w)*direction;
-        float cosine=dot(displacement,direction)*rsqrt(max(1e-10,dot(displacement,displacement)));
-        float angular=saturate(1-acos(clamp(cosine,-1,1))/radians(10));
-        sum+=float4(sampleRay.rgb,1)*(angular*exp2(-1000*relative*relative));
+        FProbeNeighbor item=Nearby[i];
+        if(item.weight<=0)continue;
+        uint base=ProbeRayIndex(size,item.id,lane);
+        float4 other=asfloat(uint4(SceneInput[base],SceneInput[base+1]));
+        if(other.w<0)continue;
+        float angle=HitWeight(item.delta,direction,min(source.w,other.w));
+        sum+=float4(other.rgb,1)*(angle*item.weight);
     }
     return float4(sum.rgb/sum.w,source.w);
 }
 
-// Alternate the input and output atlases, integrating only on the last pass.
+// Ping-pong directional traces and project the last pass into the irradiance atlas.
 [RootSignature(SCENE_ROOT)]
 [numthreads(8,8,1)]
 void SpatialFilterCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
@@ -43,62 +117,30 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     uint count=size.x*size.y;
     if(probe>=count+count/2)return;
     uint index=ProbeHeaderSize*probe;
-    if(lane<3)SceneOutput[index+lane]=SceneInput[index+lane];
+    if(lane<ProbeHeaderSize)SceneOutput[index+lane]=SceneInput[index+lane];
+    if(lane==0)PrepareFilter(size,probe,index);
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<NeighborCount)SelectNeighbor(size,probe,lane);
+    GroupMemoryBarrierWithGroupSync();
     bool integrate=(IntegrateProbes&1)!=0;
-    if(!integrate && lane==3)SceneOutput[index+3]=SceneInput[index+3];
-    float3 normal=asfloat(uint3(SceneInput[index+1].y,SceneInput[index+2]));
-    float3 incident=ProbeCenter(probe)-Scene[0].xyz;
-    float r=asfloat(SceneInput[index+3].x);
-    float remaining=1-r*r;
-    float shift=remaining*(sqrt(remaining)+r*r);
-    float3 reflected=reflect(incident*rsqrt(max(1e-8,dot(incident,incident))),normal);
-    float3 axis=lerp(normal,reflected,shift);
-    axis*=rsqrt(max(1e-8,dot(axis,axis)));
-    float4 irradiance=0;
-    float4 specular=0;
     uint rays=ProbeDirectionWidth()*ProbeDirectionWidth();
-    [loop] for(uint sampleIndex=lane;sampleIndex<rays;sampleIndex+=64)
+    [loop]for(uint sampleIndex=lane;sampleIndex<rays;sampleIndex+=64)
     {
         float3 direction=ProbeDirection(sampleIndex);
-        uint address=ProbeRayIndex(size,probe,sampleIndex);
-        float4 filtered;
-        if(probe<count)filtered=FilterRay(size,int2(tile.xy),sampleIndex,direction);
-        else
-        {
-            // Adaptive slots are not screen neighbors in atlas order.
-            filtered=asfloat(uint4(SceneInput[address],SceneInput[address+1]));
-        }
+        float4 filtered=FilterRay(size,probe,sampleIndex,direction);
         if(integrate)
         {
-            irradiance+=float4(filtered.rgb,1)*saturate(dot(normal,direction));
-            specular+=float4(filtered.rgb,1)*max(0,dot(direction,axis));
+            IncomingRadiance[sampleIndex]=filtered.rgb;
+            IncomingDirection[sampleIndex]=direction;
         }
         else
         {
+            uint address=ProbeRayIndex(size,probe,sampleIndex);
             SceneOutput[address]=asuint(filtered.xy);
             SceneOutput[address+1]=asuint(filtered.zw);
         }
     }
     if(!integrate)return;
-    ProbeSamples[lane]=irradiance;
-    ProbeReflection[lane]=specular;
     GroupMemoryBarrierWithGroupSync();
-    [unroll] for(uint stepSize=32;stepSize>0;stepSize>>=1)
-    {
-        if(lane<stepSize)
-        {
-            ProbeSamples[lane]+=ProbeSamples[lane+stepSize];
-            ProbeReflection[lane]+=ProbeReflection[lane+stepSize];
-        }
-        GroupMemoryBarrierWithGroupSync();
-    }
-    if(lane==0)
-    {
-        float4 sum=ProbeSamples[0];
-        float3 rgb=sum.xyz/max(sum.w,1e-6);
-        SceneOutput[index+3]=asuint(rgb.xy);
-        float3 gloss=ProbeReflection[0].rgb/max(ProbeReflection[0].w,1e-6);
-        SceneOutput[index+4]=asuint(float2(rgb.z,gloss.x));
-        SceneOutput[index+5]=asuint(gloss.yz);
-    }
+    ConvertToIrradiance(size,probe,lane,rays);
 }

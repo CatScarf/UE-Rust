@@ -1,7 +1,7 @@
 use super::*;
 use std::time::Duration;
 
-type FProbeHeader = [[u32; 2]; 6];
+type FProbeHeader = [[u32; 2]; super::screen_probe::HEADER_WORDS];
 const COUNT: u32 = 11;
 const BYTES: usize = COUNT as usize * size_of::<u64>();
 
@@ -140,7 +140,7 @@ impl FD3D12QueryHeap {
         let mut oldest = 0;
         let mut adaptive = 0;
         #[allow(unsafe_code)]
-        // SAFETY: The fence completed and each aligned six-uint2 header contains only plain integers.
+        // SAFETY: The fence completed and each aligned probe header contains only plain integers.
         unsafe {
             source
                 .Map(0, None, Some(&mut ptr))

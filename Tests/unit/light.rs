@@ -29,6 +29,8 @@ pub fn film() {
         }),
         overrides: FPostProcessOverrides {
             auto_exposure_bias: Some(2.),
+            auto_exposure_low_percent: Some(30.),
+            histogram_log_max: Some(8.),
             reflection_method: Some(ue_engine::EReflectionMethod::Lumen),
             lumen_max_roughness_to_trace_reflections: Some(0.8),
             lumen_reflections_screen_traces: Some(false),
@@ -39,6 +41,8 @@ pub fn film() {
     let mut view = settings;
     volume.apply([60., 0., 0.], &mut view);
     assert_eq!(view.auto_exposure_bias, 1.);
+    assert_eq!(view.auto_exposure_low_percent, 20.);
+    assert_eq!(view.histogram_log_max, 6.);
     assert_eq!(view.reflection_method, ue_engine::EReflectionMethod::Lumen);
     assert!(!view.lumen_reflections_screen_traces);
     assert!((view.lumen_max_roughness_to_trace_reflections - 0.6).abs() < 1e-6);

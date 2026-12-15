@@ -1,0 +1,243 @@
+use super::*;
+use rhi::FRHIEyeAdaptationParameters;
+use std::time::Instant;
+
+struct FExposureBuffers {
+    scene: ID3D12Resource,
+    histogram: ID3D12Resource,
+    history: [ID3D12Resource; 2],
+    capacity: [usize; 2],
+}
+
+/// Calculate independent capacities for linear scene pixels and per-tile histogram pairs.
+fn storage([width, height]: [u32; 2]) -> Result<[usize; 2], String> {
+    let bytes = |w: u32, h: u32, stride: usize| {
+        (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(stride))
+    };
+    let pixels = bytes(width, height, 8).ok_or("Exposure scene buffer overflow")?;
+    let histogram =
+        bytes(width.div_ceil(32), height.div_ceil(32), 64 * 4).ok_or("Histogram overflow")?;
+    Ok([pixels, histogram])
+}
+
+impl FExposureBuffers {
+    /// Reserve distinct UAVs so exposure can consume the previous frame without a host readback.
+    fn new(rhi: &FD3D12DynamicRHI, capacity: [usize; 2]) -> Result<Self, String> {
+        let allocate = |bytes| {
+            rhi.allocate_buffer(
+                bytes,
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            )
+        };
+        Ok(Self {
+            scene: allocate(capacity[0]).map_err(|e| format!("Metering source: {e}"))?,
+            histogram: allocate(capacity[1]).map_err(|e| format!("Per-tile histogram: {e}"))?,
+            history: [
+                allocate(8).map_err(|e| format!("Previous exposure: {e}"))?,
+                allocate(8).map_err(|e| format!("Next exposure: {e}"))?,
+            ],
+            capacity,
+        })
+    }
+}
+
+pub(super) struct FEyeAdaptationPass {
+    histogram: ID3D12PipelineState,
+    adapt: ID3D12PipelineState,
+    tonemap: ID3D12PipelineState,
+    settings: Option<FRHIEyeAdaptationParameters>,
+    buffers: Option<FExposureBuffers>,
+    extent: [u32; 2],
+    last: Option<Instant>,
+    pending: Option<Instant>,
+}
+
+impl FEyeAdaptationPass {
+    /// Construct the metering, temporal adaptation and display pipelines with the deferred root.
+    pub(super) fn new(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        shaders: &FShaderMap,
+    ) -> Result<Self, String> {
+        let pipeline = |code: &[u8]| uav::compute_pso(device, root, code);
+        Ok(Self {
+            histogram: pipeline(&shaders.histogram).map_err(|e| format!("Histogram PSO: {e}"))?,
+            adapt: pipeline(&shaders.eye_adaptation).map_err(|e| format!("Adaptation PSO: {e}"))?,
+            tonemap: pipeline(&shaders.tonemap).map_err(|e| format!("Tonemap PSO: {e}"))?,
+            settings: None,
+            buffers: None,
+            extent: [0; 2],
+            last: None,
+            pending: None,
+        })
+    }
+
+    /// Reuse larger allocations but reset the adaptation history on view changes.
+    pub(super) fn configure(
+        rhi: &mut FD3D12DynamicRHI,
+        parameters: Option<FRHIEyeAdaptationParameters>,
+        extent: [u32; 2],
+    ) -> Result<(), String> {
+        let previous = rhi.eye.settings;
+        let adaptive = |p: FRHIEyeAdaptationParameters| p.luminance[0] < p.luminance[1];
+        if rhi.eye.extent != extent
+            || previous.map(adaptive) != parameters.map(adaptive)
+            || parameters.is_none()
+        {
+            rhi.eye.last = None;
+        }
+        rhi.eye.pending = None;
+        rhi.eye.extent = extent;
+        rhi.eye.settings = parameters;
+        let Some(p) = parameters else { return Ok(()) };
+        if [p.percentiles, p.luminance, p.log_range, p.speed]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite())
+            || p.log_range[1] <= p.log_range[0]
+            || p.luminance[1] < p.luminance[0]
+            || p.percentiles[1] < p.percentiles[0]
+        {
+            return Err(format!("Invalid exposure settings {p:?}"));
+        }
+        let needed = storage(extent).map_err(|e| format!("Exposure extent: {e}"))?;
+        if rhi
+            .eye
+            .buffers
+            .as_ref()
+            .is_none_or(|b| needed.iter().zip(b.capacity).any(|(&n, c)| n > c))
+        {
+            rhi.eye.buffers = Some(
+                FExposureBuffers::new(rhi, needed).map_err(|e| format!("Exposure storage: {e}"))?,
+            );
+            rhi.eye.last = None;
+        }
+        Ok(())
+    }
+
+    /// Select the radiance target and bind the metering controls for the current camera.
+    pub(super) fn begin(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        display: u64,
+    ) -> Result<u64, String> {
+        let mut words = [0u32; 12];
+        let target = if let Some(p) = self.settings {
+            let buffers = self.buffers.as_ref().ok_or("No exposure color")?;
+            let now = Instant::now();
+            self.pending = Some(now);
+            let dt = self
+                .last
+                .map_or(0., |last| now.duration_since(last).as_secs_f32());
+            let floats = [
+                p.percentiles[0],
+                p.percentiles[1],
+                p.luminance[0],
+                p.luminance[1],
+                p.log_range[0],
+                p.log_range[1],
+                p.speed[0],
+                p.speed[1],
+                dt,
+            ];
+            words[..9].copy_from_slice(&floats.map(f32::to_bits));
+            words[9] = u32::from(self.last.is_some());
+            words[10] = 1;
+            FD3D12DynamicRHI::transition(
+                list,
+                &buffers.scene,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
+            #[allow(unsafe_code)]
+            // SAFETY: The frame retains the scene UAV through the graphics fence.
+            unsafe {
+                buffers.scene.GetGPUVirtualAddress()
+            }
+        } else {
+            display
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The deferred root reserves twelve DWORDs at b6.
+        unsafe {
+            list.SetComputeRoot32BitConstants(14, 12, words.as_ptr().cast(), 0)
+        }
+        Ok(target)
+    }
+
+    /// Order producer writes before a compute shader reads the same buffer.
+    fn readable(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource) {
+        FD3D12DynamicRHI::transition(
+            list,
+            resource,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+    }
+
+    /// Dispatch metering and adaptation entirely on the graphics queue before the final display pass.
+    pub(super) fn finish(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        display: u64,
+    ) -> Result<(), String> {
+        if self.settings.is_none() {
+            return Ok(());
+        }
+        let buffers = self
+            .buffers
+            .as_ref()
+            .ok_or("Missing adaptation resources")?;
+        let [w, h] = self.extent;
+        let [previous, next] = &buffers.history;
+        Self::readable(list, &buffers.scene);
+        for resource in [&buffers.histogram, next] {
+            FD3D12DynamicRHI::transition(
+                list,
+                resource,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
+        }
+        FD3D12DynamicRHI::transition(
+            list,
+            previous,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: The root descriptors reference disjoint, transitioned allocations sized for these dispatches.
+        unsafe {
+            list.SetPipelineState(&self.histogram);
+            list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, buffers.histogram.GetGPUVirtualAddress());
+            list.Dispatch(w.div_ceil(32), h.div_ceil(32), 1);
+            Self::readable(list, &buffers.histogram);
+            list.SetPipelineState(&self.adapt);
+            list.SetComputeRootShaderResourceView(8, buffers.histogram.GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(6, previous.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
+            list.Dispatch(1, 1, 1);
+            Self::readable(list, next);
+            list.SetPipelineState(&self.tonemap);
+            list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(6, next.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, display);
+            list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        Ok(())
+    }
+
+    /// Publish the latest exposure only after a successful frame, leaving idle Slate frames untouched.
+    pub(super) fn complete(&mut self) {
+        if let Some(now) = self.pending.take()
+            && let Some(buffers) = &mut self.buffers
+        {
+            buffers.history.swap(0, 1);
+            self.last = Some(now);
+        }
+    }
+}

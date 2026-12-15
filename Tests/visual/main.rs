@@ -77,7 +77,8 @@ fn main() -> Result<(), String> {
             matches!(
                 name.to_str(),
                 Some(
-                    "Blueprint_Input_Examples.umap"
+                    "ExampleProjectWelcome.umap"
+                        | "Blueprint_Input_Examples.umap"
                         | "Blueprint_EnhancedInput.umap"
                         | "Blueprint_ProceduralMesh.umap"
                         | "Blueprint_Mouse_Interaction.umap"
@@ -1680,6 +1681,9 @@ fn staged_scene(
         metallic: 0.,
         specular: 0.5,
     });
+    // Keep scene luminance fixed when comparing film curve permutations.
+    view.post_process.auto_exposure_min_brightness = 1.;
+    view.post_process.auto_exposure_max_brightness = 1.;
     let mut colors = Vec::new();
     for (bias, expand, blue) in [(0., 0., 0.), (0., 1., 0.), (0., 1., 0.6), (-3., 1., 0.6)] {
         view.post_process.auto_exposure_bias = bias;

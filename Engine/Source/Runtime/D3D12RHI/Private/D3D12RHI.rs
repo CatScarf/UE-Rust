@@ -25,6 +25,8 @@ use buffer::FD3D12Buffer;
 mod base_pass;
 #[path = "D3D12Commands.rs"]
 mod commands;
+#[path = "D3D12EyeAdaptation.rs"]
+mod eye_adaptation;
 #[path = "D3D12HitProxy.rs"]
 mod hit_proxy;
 #[path = "D3D12HZB.rs"]
@@ -76,6 +78,7 @@ struct FPrimaryViewState {
     probes: bool,
     probe_resolution: rhi::ERHIProbeResolution,
     reflections: Option<rhi::FRHIReflectionParameters>,
+    exposure: Option<rhi::FRHIEyeAdaptationParameters>,
 }
 
 pub struct FD3D12DynamicRHI {
@@ -94,6 +97,7 @@ pub struct FD3D12DynamicRHI {
     deferred_probe_pipeline: ID3D12PipelineState,
     depth_hierarchy: hzb::FHierarchicalZBuffer,
     reflections: reflections::FReflectionPass,
+    eye: eye_adaptation::FEyeAdaptationPass,
     probe_pipeline: ID3D12PipelineState,
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 3], usize)>,
@@ -203,6 +207,8 @@ impl FD3D12DynamicRHI {
         // SAFETY: The deferred DXIL container embeds the scene signature extended by the scene texture table.
         let deferred_root = unsafe { device.CreateRootSignature(0, &shaders.deferred) }
             .map_err(|e| format!("Deferred root: {e}"))?;
+        let eye = eye_adaptation::FEyeAdaptationPass::new(&device, &deferred_root, shaders)
+            .map_err(|e| format!("Exposure pipelines: {e}"))?;
         let reflections =
             reflections::FReflectionPass::new(&device, &deferred_root, &shaders.reflections)
                 .map_err(|e| format!("Reflection pipeline: {e}"))?;
@@ -288,6 +294,7 @@ impl FD3D12DynamicRHI {
             deferred_probe_pipeline,
             depth_hierarchy,
             reflections,
+            eye,
             probe_pipeline,
             filter_pipeline,
             probes: None,

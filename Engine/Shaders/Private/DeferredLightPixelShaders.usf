@@ -1,5 +1,16 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=4,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=2))"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=4,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=2)), RootConstants(num32BitConstants=12,b6)"
+cbuffer ExposureParameters:register(b6)
+{
+    float2 ExposurePercentiles;
+    float2 ExposureLuminance;
+    float2 ExposureLogRange;
+    float2 AdaptationSpeed;
+    float ExposureDelta;
+    uint ExposureHistory;
+    uint MeterScene;
+    uint ExposurePadding;
+};
 StructuredBuffer<uint2> ReflectionSceneColor:register(t10);
 Texture2D<float> SceneDepthTexture:register(t9);
 cbuffer DepthConversion:register(b4){float NearClip;};
@@ -86,7 +97,7 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
     if(ProbeSpacing>0)
     {
         float3 reflection;
-        float4 irradiance=GatherIndirect(pixel,s.position,s.normal,depth,reflection);
+        float4 irradiance=GatherIndirect(pixel,s.position,s.normal,depth,s.roughness,reflection);
         float3 f0=MaterialF0(s.base,s.metallic,s.specular);
         lighting=lighting*(1-irradiance.a)+diffuse*irradiance.rgb;
         specular=reflection*EnvBRDFApprox(f0,s.roughness,dot(s.normal,v))*s.occlusion;
@@ -172,7 +183,7 @@ float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
 }
 
 // Apply transmission, atmospheric extinction and display conversion once after reflection resolve.
-float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color)
+float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color,float exposure)
 {
     uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint environment=(uint)Scene[header].w;
@@ -189,7 +200,7 @@ float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color)
         color=color*layer.a+layer.rgb;
     }
     if(environment%9!=0)color=HeightFog(color,fog,ray.z,depth);
-    float3 display=ApplyEditorGrid(pixel,depth,FilmDisplay(film,color,pixel));
+    float3 display=ApplyEditorGrid(pixel,depth,FilmDisplay(film,color*exposure,pixel));
     return DeferredSelectionOutline(display,coord,pixel,SceneDepthTexture.Load(at));
 }
 
@@ -217,7 +228,9 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
         SceneOutput[index*2]=EncodeSceneColor(sceneColor);
         SceneOutput[index*2+1]=EncodeSceneColor(specular);
     }
-    else SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,sceneColor+specular));
+    else if(MeterScene!=0)SceneOutput[index]=EncodeSceneColor(sceneColor+specular);
+    else SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,sceneColor+specular,1));
 }
 
 #include "Lumen/LumenReflectionTracing.usf"
+#include "PostProcessEyeAdaptation.usf"

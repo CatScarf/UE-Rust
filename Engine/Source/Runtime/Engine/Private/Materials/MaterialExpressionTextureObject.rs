@@ -1,5 +1,5 @@
 use super::{FMaterialArgument, FMaterialCompiler, Pin, Scope};
-use crate::materials::UMaterialInstance;
+use crate::materials::{FMaterialParameterValue, UMaterialInstance};
 use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use ue_core::archive::FArchive;
 
@@ -25,9 +25,17 @@ impl FMaterialCompiler<'_> {
                 .resolve(&mut FArchive::new(field.data))
                 .map_err(|e| format!("Texture parameter: {e}"))?;
             if name != "None"
-                && let Some(value) = UMaterialInstance::texture_parameter(self.instances, &name)
+                && let Some(value) = UMaterialInstance::texture_override(self.instances, &name)
             {
-                path = value;
+                match value {
+                    FMaterialParameterValue::Texture(Some(import)) => path = import,
+                    FMaterialParameterValue::TextureExport { index, object } => {
+                        return Err(format!(
+                            "Texture {name} requires level resource {object} ({index})"
+                        ));
+                    }
+                    _ => return Err(format!("Invalid texture binding for {name}")),
+                }
             }
         }
         let normal = if let Some(tag) = fields.iter().find(|t| t.name == "SamplerType") {

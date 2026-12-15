@@ -43,22 +43,31 @@ impl UMaterialInstance {
             .map(|p| &p.value)
     }
 
-    /// Resolve a non-null global texture override from the most derived instance first.
+    /// Keep map-local render targets distinct from imported texture packages.
+    pub fn texture_override<'a>(
+        instances: &'a [Self],
+        name: &str,
+    ) -> Option<&'a FMaterialParameterValue> {
+        instances.iter().flat_map(|i| &i.parameters).find_map(|p| {
+            let info = &p.info;
+            (info.association == "GlobalParameter"
+                && info.index == -1
+                && info.name.eq_ignore_ascii_case(name)
+                && matches!(
+                    p.value,
+                    FMaterialParameterValue::Texture(Some(_))
+                        | FMaterialParameterValue::TextureExport { .. }
+                ))
+            .then_some(&p.value)
+        })
+    }
+
+    /// Resolve imported packages without falling through a local render target override.
     pub fn texture_parameter<'a>(instances: &'a [Self], name: &str) -> Option<&'a str> {
-        instances
-            .iter()
-            .flat_map(|instance| &instance.parameters)
-            .find_map(|parameter| {
-                let info = &parameter.info;
-                if info.association == "GlobalParameter"
-                    && info.index == -1
-                    && info.name.eq_ignore_ascii_case(name)
-                    && let FMaterialParameterValue::Texture(Some(path)) = &parameter.value
-                {
-                    return Some(path.as_str());
-                }
-                None
-            })
+        match Self::texture_override(instances, name)? {
+            FMaterialParameterValue::Texture(path) => path.as_deref(),
+            _ => None,
+        }
     }
 
     /// Decode the exposed parameter overrides of an editor material instance.
@@ -76,6 +85,20 @@ impl UMaterialInstance {
                 .map_err(|e| format!("{} values failed: {e}", export.name));
         }
         Err("No MaterialInstanceConstant asset".into())
+    }
+
+    /// Read a map-local instance without requiring a top-level material asset.
+    pub fn read_dynamic(
+        bytes: &[u8],
+        package: &FPackage,
+        export: &core_uobject::resource::FObjectExport,
+    ) -> Result<Self, String> {
+        if package.object(export.class) != Ok("MaterialInstanceDynamic") {
+            return Err(format!("{} is not a dynamic material", export.name));
+        }
+        let fields = FPropertyTag::read(bytes, package, export)
+            .map_err(|e| format!("MID {} tags: {e}", export.name))?;
+        Self::decode(&fields, package).map_err(|e| format!("MID {} parameters: {e}", export.name))
     }
 
     /// Extract the parent and ordered native arrays without matching parameter names heuristically.
@@ -194,6 +217,25 @@ impl UMaterialInstance {
                 let index = v
                     .object_index()
                     .map_err(|e| format!("Texture {} failed: {e}", info.name))?;
+                if index > 0 {
+                    let target = package
+                        .exports
+                        .get(index as usize - 1)
+                        .ok_or_else(|| format!("Missing texture export {index}"))?;
+                    let class = package
+                        .object(target.class)
+                        .map_err(|e| format!("Texture {index} class: {e}"))?;
+                    if !class.starts_with("Texture") {
+                        return Err(format!("Unexpected texture export {class}"));
+                    }
+                    return Ok(FMaterialOverride {
+                        info,
+                        value: Value::TextureExport {
+                            index,
+                            object: target.name.clone(),
+                        },
+                    });
+                }
                 Value::Texture(
                     package
                         .imported_package(index)

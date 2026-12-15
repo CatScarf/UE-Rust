@@ -10,6 +10,9 @@ pub struct FShaderMap {
     pub deferred: Vec<u8>,
     pub deferred_probes: Vec<u8>,
     pub hzb: Vec<u8>,
+    pub histogram: Vec<u8>,
+    pub eye_adaptation: Vec<u8>,
+    pub tonemap: Vec<u8>,
     pub reflections: Vec<u8>,
     pub clear_structured: Option<[Vec<u8>; 2]>,
     pub color_mask: Option<Vec<u8>>,
@@ -43,6 +46,12 @@ impl FShaderMap {
             vs
         };
         Ok(Self {
+            histogram: load(FGlobalShader::histogram())
+                .map_err(|e| format!("HistogramCS shader: {e}"))?,
+            eye_adaptation: load(FGlobalShader::eye_adaptation())
+                .map_err(|e| format!("EyeAdaptationCS shader: {e}"))?,
+            tonemap: load(FGlobalShader::tonemap())
+                .map_err(|e| format!("TonemapCS shader: {e}"))?,
             reflections: load(FGlobalShader::reflections())
                 .map_err(|e| format!("Reflection tracing shader: {e}"))?,
             hzb: load(FGlobalShader::hzb()).map_err(|e| format!("Hierarchy shader: {e}"))?,

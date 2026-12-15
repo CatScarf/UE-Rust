@@ -679,6 +679,7 @@ impl FMaterialGraph {
         file: &Path,
         custom: &[f32],
         root: &str,
+        local: &UMaterialInstance,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<FMaterialResource, String> {
         let (_, _, program) = Self::load_chain(
@@ -686,8 +687,9 @@ impl FMaterialGraph {
             Some(root),
             resolve,
             |bytes, package, instances, resolve| {
+                let chain: Vec<_> = std::iter::once(local).chain(instances).cloned().collect();
                 crate::material_compiler::FMaterialCompiler::compile_dynamic(
-                    bytes, package, instances, resolve, custom,
+                    bytes, package, &chain, resolve, custom,
                 )
             },
         )

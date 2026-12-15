@@ -73,6 +73,12 @@ pub(super) fn run(
         ..FTransform::identity()
     });
     world.partition = Some(partition);
+    let mut metered = view.clone();
+    let defaults = ue_engine::FPostProcessSettings::default();
+    metered.post_process.auto_exposure_min_brightness = defaults.auto_exposure_min_brightness;
+    metered.post_process.auto_exposure_max_brightness = defaults.auto_exposure_max_brightness;
+    let adapted =
+        sample(renderer, &metered, &world).map_err(|e| format!("Meter local light: {e}"))?;
     let mut samples = Vec::new();
     for (distance, cone, yaw) in [
         (100., false, 0.),
@@ -90,7 +96,10 @@ pub(super) fn run(
                 .map_err(|e| format!("Light at {distance} yaw {yaw}: {e}"))?,
         );
     }
-    eprintln!("Local light response {samples:?}");
+    eprintln!("Local light response {samples:?} metered={adapted:?}");
+    if adapted == samples[0] {
+        return Err("Automatic exposure did not change the light meter response".into());
+    }
     if samples[0][0] <= samples[1][0]
         || samples[1][0] <= samples[2][0]
         || samples[0][0] <= samples[0][2]

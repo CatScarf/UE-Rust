@@ -122,6 +122,11 @@ fn selection(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Re
 
 /// Verify depth ownership, attachment format conversions and channel selection on the adapter.
 pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
+    // Isolate material, transmission and light comparisons from frame-dependent exposure.
+    let mut fixed = camera.clone();
+    fixed.post_process.auto_exposure_min_brightness = 1.;
+    fixed.post_process.auto_exposure_max_brightness = 1.;
+    let camera = &fixed;
     lumen_reflections::run(renderer, camera).map_err(|e| format!("Screen reflections: {e}"))?;
     selection(renderer, camera).map_err(|e| format!("Deferred outline: {e}"))?;
     local_lights::run(renderer, camera).map_err(|e| format!("Local lights: {e}"))?;

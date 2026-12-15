@@ -12,6 +12,8 @@ static const float ProbeHistoryDistanceThreshold=30;
 static const float ProbeHistoryWeight=0.5;
 groupshared uint HistoryProbe;
 groupshared uint HistoryAge;
+groupshared uint StableFrames;
+groupshared uint ChangedRays;
 groupshared uint ReceiverId;
 groupshared float3 TraceAnchor;
 
@@ -54,12 +56,15 @@ void MatchPreviousProbe(uint previous,inout float best)
     HistoryProbe=previous;
     TraceAnchor=anchor;
     HistoryAge=tail.y;
+    StableFrames=min(10u,PreviousProbeAtlas[index+6].x+1);
 }
 
 // Select one coherent path set for all directions in a probe.
 void ReprojectScreenProbe(uint2 size,uint2 tile)
 {
     HistoryProbe=InvalidHistoryProbe;
+    StableFrames=0;
+    ChangedRays=0;
     HistoryAge=0;
     TraceAnchor=ProbePosition;
     float2 grid;
@@ -75,7 +80,7 @@ void ReprojectScreenProbe(uint2 size,uint2 tile)
         uint count=size.x*size.y;
         if(id/2<count/2)MatchPreviousProbe(count+id/2,best);
     }
-    uint phase=(uint)PreviousForward.w-1;
+    uint phase=((uint)PreviousForward.w-1u)&3u;
     if(HistoryProbe!=InvalidHistoryProbe && HistoryAge<3 && ((tile.x&1)+2*(tile.y&1))!=phase)
         HistoryAge++;
     else
@@ -97,9 +102,13 @@ float4 PreviousProbeRay(uint2 size,uint lane)
 float3 AccumulateProbeRay(float4 history,float3 current,float distanceToHit)
 {
     if(history.w<0 || distanceToHit<0)return current;
-    if((history.w>=1e9)!=(distanceToHit>=1e9))return current;
+
     float threshold=min(ProbeHistoryDistanceThreshold,0.1*distanceToHit);
-    if(abs(history.w-distanceToHit)>threshold)return current;
+    if((history.w>=1e9)!=(distanceToHit>=1e9) || abs(history.w-distanceToHit)>threshold)
+    {
+        InterlockedAdd(ChangedRays,1);
+        return current;
+    }
     return lerp(current,history.rgb,ProbeHistoryWeight);
 }
 
@@ -109,4 +118,7 @@ void SaveProbeHistory(uint index)
     SceneOutput[index+3]=uint2(asuint(ProbeRoughness),ReceiverId);
     SceneOutput[index+4]=asuint(TraceAnchor.xy);
     SceneOutput[index+5]=uint2(asuint(TraceAnchor.z),HistoryAge);
+    uint width=ProbeDirectionWidth();
+    bool moving=ChangedRays*100>width*width;
+    SceneOutput[index+6]=uint2(moving?0:StableFrames,ChangedRays);
 }

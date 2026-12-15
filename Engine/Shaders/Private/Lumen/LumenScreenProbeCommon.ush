@@ -1,0 +1,111 @@
+// Store an octahedral irradiance map in the final filter destination.
+static const uint IrradianceWidth=6;
+static const uint IrradiancePitch=IrradianceWidth+2;
+static const uint IrradianceStride=IrradiancePitch*IrradiancePitch;
+groupshared float3 IncomingRadiance[256];
+groupshared float3 IncomingDirection[256];
+
+// Fold the equal-area projection across the equator without introducing an azimuth seam.
+float3 ProbeToWorld(float2 uv)
+{
+    float2 q=uv*2-1;
+    float side=1-dot(abs(q),1.0.xx);
+    float radius=1-abs(side);
+    float z=sign(side)*(1-radius*radius);
+    float angle=0.7853981634*(radius+abs(q.y)-abs(q.x))/max(1e-6,radius);
+    float2 circle=float2(cos(angle),sin(angle));
+    return float3(sign(q)*abs(circle)*sqrt(saturate(1-z*z)),z);
+}
+
+// Invert the equal-area map on a normalized world direction.
+float2 WorldToProbe(float3 direction)
+{
+    float3 v=abs(direction);
+    float radius=sqrt(saturate(1-v.z));
+    float turn=atan2(v.y,max(v.x,1e-10))*0.63661977237;
+    float2 q=radius*float2(1-turn,turn);
+    if(direction.z<0)q=1-q.yx;
+    float2 quadrant=float2(direction.x<0?-1:1,direction.y<0?-1:1);
+    return 0.5+0.5*quadrant*q;
+}
+
+// Reflect edge samples across the opposite octant for hardware-style bilinear interpolation.
+uint2 WrapIrradianceTexel(uint2 coord)
+{
+    int2 local=int2(coord)-1;
+    int high=int(IrradianceWidth)-1;
+    if(local.x<0 || local.x>high)
+    {
+        local.x=clamp(local.x,0,high);
+        local.y=high-local.y;
+    }
+    if(local.y<0 || local.y>high)
+    {
+        local.y=clamp(local.y,0,high);
+        local.x=high-local.x;
+    }
+    return uint2(local);
+}
+
+// Separate the integrated atlas from the compact probe positions in the same UAV.
+uint IrradianceAddress(uint2 size,uint probe,uint2 coord)
+{
+    uint count=size.x*size.y;
+    return ProbeHeaderSize*(count+count/2)+probe*IrradianceStride+coord.y*IrradiancePitch+coord.x;
+}
+
+// Evaluate the three-band clamped cosine convolution using the spherical harmonic addition theorem.
+float3 ProjectIrradiance(float3 axis,uint samples)
+{
+    float3 result=0;
+    [loop]for(uint i=0;i<samples;i++)
+    {
+        float c=dot(axis,IncomingDirection[i]);
+        float transfer=1+2*c+0.625*(3*c*c-1);
+        result+=IncomingRadiance[i]*transfer;
+    }
+    return max(0,result/samples);
+}
+
+// Convert the complete directional trace set to a border-padded diffuse lobe.
+void ConvertToIrradiance(uint2 size,uint probe,uint lane,uint rays)
+{
+    uint2 coord=uint2(lane%IrradiancePitch,lane/IrradiancePitch);
+    float2 uv=(WrapIrradianceTexel(coord)+0.5)/IrradianceWidth;
+    float3 rgb=ProjectIrradiance(ProbeToWorld(uv),rays);
+    uint3 encoded=f32tof16(min(rgb,65504));
+    SceneOutput[IrradianceAddress(size,probe,coord)]=uint2(encoded.x|(encoded.y<<16),encoded.z);
+}
+
+// Unpack scene-linear radiance without applying display transfer or exposure.
+float3 ReadIrradiance(uint address)
+{
+    uint2 value=SceneInput[address];
+    return f16tof32(uint3(value.x&65535,value.x>>16,value.y));
+}
+
+struct FIrradianceLookup
+{
+    uint2 coord;
+    float2 blend;
+};
+
+// Compute the directional footprint once per shaded receiver.
+FIrradianceLookup IrradianceFootprint(float3 axis)
+{
+    float2 texel=WorldToProbe(axis)*IrradianceWidth+0.5;
+    FIrradianceLookup result;
+    result.coord=uint2(texel);
+    result.blend=frac(texel);
+    return result;
+}
+
+// Sample the directional field using the receiver normal rather than the probe's placement normal.
+float3 SampleIrradiance(uint2 size,uint probe,FIrradianceLookup lookup)
+{
+    uint first=IrradianceAddress(size,probe,lookup.coord);
+    float3 a=lerp(ReadIrradiance(first),ReadIrradiance(first+1),lookup.blend.x);
+    uint second=first+IrradiancePitch;
+    float3 b=lerp(ReadIrradiance(second),ReadIrradiance(second+1),lookup.blend.x);
+    return lerp(a,b,lookup.blend.y);
+}

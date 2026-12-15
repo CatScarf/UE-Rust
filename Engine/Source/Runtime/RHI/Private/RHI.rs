@@ -239,6 +239,14 @@ pub struct FRHIView {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIEyeAdaptationParameters {
+    pub percentiles: [f32; 2],
+    pub luminance: [f32; 2],
+    pub log_range: [f32; 2],
+    pub speed: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIReflectionParameters {
     pub max_roughness: f32,
     pub fade_length: f32,
@@ -283,6 +291,7 @@ pub struct FRHIFrame<'a> {
     pub height: u32,
     pub screen_probes: bool,
     pub reflections: Option<FRHIReflectionParameters>,
+    pub eye_adaptation: Option<FRHIEyeAdaptationParameters>,
     pub primary_view: Option<[u32; 6]>,
     pub additional_views: &'a [FRHIView],
     pub wireframes: &'a [FRHIWireframe],

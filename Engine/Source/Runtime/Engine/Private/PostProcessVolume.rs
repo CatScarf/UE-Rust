@@ -186,6 +186,15 @@ pub struct FPostProcessOverrides {
     pub film_black_clip: Option<f32>,
     pub film_white_clip: Option<f32>,
     pub auto_exposure_bias: Option<f32>,
+    pub histogram_exposure: Option<bool>,
+    pub auto_exposure_low_percent: Option<f32>,
+    pub auto_exposure_high_percent: Option<f32>,
+    pub auto_exposure_min_brightness: Option<f32>,
+    pub auto_exposure_max_brightness: Option<f32>,
+    pub auto_exposure_speed_up: Option<f32>,
+    pub auto_exposure_speed_down: Option<f32>,
+    pub histogram_log_min: Option<f32>,
+    pub histogram_log_max: Option<f32>,
     pub vignette_intensity: Option<f32>,
     pub blue_correction: Option<f32>,
     pub expand_gamut: Option<f32>,
@@ -204,6 +213,22 @@ impl FPostProcessOverrides {
                 continue;
             }
             let value = fields.iter().find(|p| p.name == key);
+            if key == "AutoExposureMethod" {
+                values.histogram_exposure = Some(if let Some(method) = value {
+                    let name = package
+                        .names
+                        .resolve(&mut FArchive::new(method.data))
+                        .map_err(|e| format!("Exposure method: {e}"))?;
+                    match name.rsplit("::").next() {
+                        Some("AEM_Histogram") => true,
+                        Some("AEM_Basic" | "AEM_Manual") => false,
+                        _ => return Err(format!("Unknown exposure method {name}")),
+                    }
+                } else {
+                    defaults.histogram_exposure
+                });
+                continue;
+            }
             if key == "ReflectionMethod" {
                 let method = if let Some(field) = value {
                     let name = package
@@ -266,6 +291,32 @@ impl FPostProcessOverrides {
                 "FilmShoulder" => (&mut values.film_shoulder, defaults.film_shoulder),
                 "FilmBlackClip" => (&mut values.film_black_clip, defaults.film_black_clip),
                 "FilmWhiteClip" => (&mut values.film_white_clip, defaults.film_white_clip),
+                "AutoExposureLowPercent" => (
+                    &mut values.auto_exposure_low_percent,
+                    defaults.auto_exposure_low_percent,
+                ),
+                "AutoExposureHighPercent" => (
+                    &mut values.auto_exposure_high_percent,
+                    defaults.auto_exposure_high_percent,
+                ),
+                "AutoExposureMinBrightness" => (
+                    &mut values.auto_exposure_min_brightness,
+                    defaults.auto_exposure_min_brightness,
+                ),
+                "AutoExposureMaxBrightness" => (
+                    &mut values.auto_exposure_max_brightness,
+                    defaults.auto_exposure_max_brightness,
+                ),
+                "AutoExposureSpeedUp" => (
+                    &mut values.auto_exposure_speed_up,
+                    defaults.auto_exposure_speed_up,
+                ),
+                "AutoExposureSpeedDown" => (
+                    &mut values.auto_exposure_speed_down,
+                    defaults.auto_exposure_speed_down,
+                ),
+                "HistogramLogMin" => (&mut values.histogram_log_min, defaults.histogram_log_min),
+                "HistogramLogMax" => (&mut values.histogram_log_max, defaults.histogram_log_max),
                 "AutoExposureBias" => (&mut values.auto_exposure_bias, defaults.auto_exposure_bias),
                 "VignetteIntensity" => {
                     (&mut values.vignette_intensity, defaults.vignette_intensity)
@@ -291,6 +342,9 @@ impl FPostProcessOverrides {
             return;
         }
         let weight = weight.min(1.);
+        if let Some(histogram) = self.histogram_exposure {
+            settings.histogram_exposure = histogram
+        }
         if let Some(lumen) = self.lumen_gi {
             settings.lumen_gi = lumen;
         }
@@ -326,6 +380,32 @@ impl FPostProcessOverrides {
             (&mut settings.film_shoulder, self.film_shoulder),
             (&mut settings.film_black_clip, self.film_black_clip),
             (&mut settings.film_white_clip, self.film_white_clip),
+            (
+                &mut settings.auto_exposure_low_percent,
+                self.auto_exposure_low_percent,
+            ),
+            (
+                &mut settings.auto_exposure_high_percent,
+                self.auto_exposure_high_percent,
+            ),
+            (
+                &mut settings.auto_exposure_min_brightness,
+                self.auto_exposure_min_brightness,
+            ),
+            (
+                &mut settings.auto_exposure_max_brightness,
+                self.auto_exposure_max_brightness,
+            ),
+            (
+                &mut settings.auto_exposure_speed_up,
+                self.auto_exposure_speed_up,
+            ),
+            (
+                &mut settings.auto_exposure_speed_down,
+                self.auto_exposure_speed_down,
+            ),
+            (&mut settings.histogram_log_min, self.histogram_log_min),
+            (&mut settings.histogram_log_max, self.histogram_log_max),
             (&mut settings.auto_exposure_bias, self.auto_exposure_bias),
             (&mut settings.vignette_intensity, self.vignette_intensity),
             (&mut settings.blue_correction, self.blue_correction),

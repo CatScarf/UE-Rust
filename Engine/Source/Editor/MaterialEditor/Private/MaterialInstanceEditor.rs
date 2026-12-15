@@ -371,6 +371,7 @@ impl FMaterialInstanceEditor {
                         format!("Static switch    {v}")
                     }
                 }
+                Value::TextureExport { object, .. } => object.clone(),
                 Value::Texture(path) => path.as_deref().unwrap_or("None").to_owned(),
             };
             ui.draw.text(x + 194, y + 15, value, 13, FG);

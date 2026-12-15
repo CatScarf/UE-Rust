@@ -5,12 +5,11 @@
 #include "LumenScreenProbeTracing.usf"
 #endif
 
-static const uint ProbeHeaderSize=6;
+static const uint ProbeHeaderSize=7;
+#include "LumenScreenProbeCommon.ush"
 groupshared float ProbeRoughness;
-groupshared float4 ProbeReflection[64];
 groupshared float3 ProbePosition;
 groupshared float3 ProbeNormal;
-groupshared float4 ProbeSamples[64];
 
 // Find the nearest opaque surface for either a probe center or a diffuse ray.
 uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 position,out float3 normal,out float2 texcoord,out uint face)
@@ -52,11 +51,19 @@ uint ProbeHit(uint begin,uint end,float3 origin,float3 direction,out float3 posi
 }
 
 float3 ProbeSky(uint header,float3 ray);
+uint ProbeDirectionWidth();
+uint ProbeRayIndex(uint2 size,uint probe,uint lane);
+#ifdef DEFERRED_SCREEN_PROBES
+#include "LumenScreenProbeTemporal.ush"
+#endif
 
 // Stratify a cosine-weighted continuation across the probe's direction lanes.
 float3 DiffuseDirection(uint probe,uint lane,uint bounce,float3 normal)
 {
     uint seed=probe*747796405u+2891336453u+bounce*277803737u;
+    #ifdef DEFERRED_SCREEN_PROBES
+    seed+=((uint)PreviousForward.w/4u)*2246822519u;
+#endif
     uint permutation=((seed>>((seed>>28u)+4u))^seed)*277803737u;
     uint2 rotation=uint2(seed,(permutation>>22u)^permutation);
 #if UE_EXTERNAL_BRDF
@@ -173,13 +180,7 @@ float3 ProbeDirection(uint sampleIndex)
 {
     uint width=ProbeDirectionWidth();
     uint2 texel=uint2(sampleIndex%width,sampleIndex/width);
-    float2 q=(float2(texel)+0.5)*(2.0/width)-1;
-    float side=1-dot(abs(q),1.0.xx);
-    float radius=1-abs(side);
-    float z=sign(side)*(1-radius*radius);
-    float angle=0.7853981634*(radius+abs(q.y)-abs(q.x))/max(1e-6,radius);
-    float2 circle=float2(cos(angle),sin(angle));
-    return float3(sign(q)*abs(circle)*sqrt(saturate(1-z*z)),z);
+    return ProbeToWorld((float2(texel)+0.5)/width);
 }
 
 // Keep per-direction radiance and distance after the compact interpolation records.
@@ -203,7 +204,6 @@ float3 ProbeSky(uint header,float3 ray)
 }
 
 #ifdef DEFERRED_SCREEN_PROBES
-#include "LumenScreenProbeTemporal.ush"
 #include "LumenScreenProbePlacement.ush"
 #endif
 
@@ -288,12 +288,15 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 origin=ShadowOrigin(position,normal,ray);
             }
 #ifdef DEFERRED_SCREEN_PROBES
+            float maximum=max(color.r,max(color.g,color.b))*Scene[lights-1].x;
+            if(maximum>10)color*=10/maximum;
             color=AccumulateProbeRay(previous,color,distanceToHit);
 #endif
         }
         SceneOutput[address]=asuint(color.xy);
         SceneOutput[address+1]=asuint(float2(color.z,distanceToHit));
     }
+    GroupMemoryBarrierWithGroupSync();
     if(lane==0)
     {
         uint index=probe*ProbeHeaderSize;
@@ -301,6 +304,9 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         SaveProbeHistory(index);
 #else
         SceneOutput[index+3]=asuint(float2(ProbeRoughness,0));
+        SceneOutput[index+4]=0;
+        SceneOutput[index+5]=0;
+        SceneOutput[index+6]=uint2(4,0);
 #endif
         SceneOutput[index]=asuint(ProbePosition.xy);
         SceneOutput[index+1]=asuint(float2(ProbePosition.z,ProbeNormal.x));
@@ -311,13 +317,21 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 #include "LumenScreenProbeFiltering.usf"
 
 // Reject probes across depth discontinuities and interpolate on the receiver plane.
-float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,out float3 roughSpecular)
+float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness,out float3 roughSpecular)
 {
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
     float2 grid=((pixel-ViewMin)*PrimaryExtent/ViewExtent)/ProbeSpacing-0.5;
     float2 f=(frac(grid)*ProbeSpacing+1)/(ProbeSpacing+2);
     float4 total=0;
     roughSpecular=0;
+    float3 incident=normalize(p-Scene[0].xyz);
+    float remaining=1-roughness*roughness;
+    float shift=remaining*(sqrt(remaining)+roughness*roughness);
+    float3 reflected=reflect(incident,n);
+    float3 axis=lerp(n,reflected,shift);
+    axis*=rsqrt(max(1e-8,dot(axis,axis)));
+    FIrradianceLookup diffuseUV=IrradianceFootprint(n);
+    FIrradianceLookup glossyUV=IrradianceFootprint(axis);
     [unroll] for(uint i=0;i<4;++i)
     {
         int2 stepXY=int2(i&1,i>>1);
@@ -326,16 +340,19 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,out float3 roug
         float2 pair=asfloat(SceneInput[index+1]);
         float3 center=float3(asfloat(SceneInput[index]),pair.x);
         float3 normal=float3(pair.y,asfloat(SceneInput[index+2]));
-        float3 light=float3(asfloat(SceneInput[index+3]),asfloat(SceneInput[index+4].x));
+        uint id=tile.y*size.x+tile.x;
         float separation=dot(center-p,n)/max(depth,1e-5);
         float2 weights=lerp(1-f,f,float2(stepXY));
         float weight=weights.x*weights.y*saturate(dot(n,normal))*exp2(-10000*separation*separation);
-        total+=float4(light,1)*weight;
-        roughSpecular+=asfloat(uint3(SceneInput[index+4].y,SceneInput[index+5]))*weight;
+        if(weight>0)
+        {
+            total+=float4(SampleIrradiance(size,id,diffuseUV),1)*weight;
+            roughSpecular+=SampleIrradiance(size,id,glossyUV)*weight;
+        }
     }
 #ifdef DEFERRED_SCREEN_PROBES
     if(total.w<MinimumProbeInterpolationWeight)
-        GatherAdaptiveProbes(size,pixel,grid,p,n,depth,total,roughSpecular);
+        GatherAdaptiveProbes(size,pixel,grid,p,n,depth,diffuseUV,glossyUV,total,roughSpecular);
 #endif
     roughSpecular/=max(total.a,1e-4);
     return total/max(total.a,1e-4);

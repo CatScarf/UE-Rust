@@ -12,9 +12,67 @@ mod overview;
 mod procedural;
 mod splines;
 
+/// Check the saved instance values against the registers submitted by each display section.
+fn display_parameters(world: &UWorld) -> Result<(), String> {
+    let level = world
+        .partition
+        .as_ref()
+        .and_then(|p| p.persistent_level.as_ref())
+        .ok_or("Missing saved level")?;
+    let geometry = world.geometry.as_ref().ok_or("Missing display geometry")?;
+    let mut colors = std::collections::BTreeSet::new();
+    for mesh in geometry.components.iter().flatten() {
+        for section in mesh.sections() {
+            let Some(id) = section.dynamic_material else {
+                continue;
+            };
+            let instance = level
+                .material_instances
+                .get(&id)
+                .ok_or_else(|| format!("Missing saved MID {id}"))?;
+            if instance.parent.as_deref() != Some("/Game/Global/DemoRoom/Materials/M_Display") {
+                continue;
+            }
+            let Some(ue_engine::materials::FMaterialParameterValue::Vector([r, g, b, _])) =
+                ue_engine::materials::UMaterialInstance::resolve(
+                    std::slice::from_ref(instance),
+                    "Colour",
+                    true,
+                )
+            else {
+                continue;
+            };
+            let shader = section
+                .surface
+                .as_ref()
+                .and_then(|s| s.as_ref().ok())
+                .and_then(|s| s.program.as_ref())
+                .ok_or("No display shader")?;
+            let binding = shader
+                .parameters
+                .iter()
+                .find(|b| {
+                    b.name.eq_ignore_ascii_case("Colour")
+                        && b.source == ue_engine::material_compiler::EMaterialParameterSource::Rgb
+                })
+                .ok_or("Missing display colour binding")?;
+            let rgb = [*r, *g, *b];
+            if shader.instructions[binding.register][1..] != rgb {
+                return Err(format!("Display MID {id} lost its saved colour"));
+            }
+            colors.insert(rgb.map(f32::to_bits));
+        }
+    }
+    if colors.len() < 2 {
+        return Err("Expected distinct saved display colours".into());
+    }
+    Ok(())
+}
+
 /// Load the requested example directly for isolated event playback.
 pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let path = match map.file_name().and_then(|s| s.to_str()) {
+        Some("ExampleProjectWelcome.umap") => WELCOME,
         Some("Blueprint_Input_Examples.umap") => landscape::MAP,
         Some("Blueprint_EnhancedInput.umap") => enhanced::MAP,
         Some("Blueprint_ProceduralMesh.umap") => procedural::MAP,
@@ -27,7 +85,7 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     };
     let content = map
         .ancestors()
-        .nth(3)
+        .find(|parent| parent.file_name().is_some_and(|name| name == "Content"))
         .ok_or("Missing map content directory")?;
     let folder = content.parent().ok_or("Missing project directory")?;
     let mut project = None;
@@ -43,6 +101,9 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
     let (mut world, settings) =
         ue_launch::load_world(&project.ok_or("No project descriptor")?, Some(path))
             .map_err(|e| format!("Open {path}: {e}"))?;
+    if path == WELCOME {
+        display_parameters(&world).map_err(|e| format!("Welcome instances: {e}"))?
+    }
     if path == landscape::MAP {
         landscape::run(&world).map_err(|e| format!("Landscape: {e}"))?
     } else if path == enhanced::MAP {
@@ -57,7 +118,7 @@ pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
         communication::run(content, &mut world).map_err(|e| format!("Communication: {e}"))?
     } else if path == overview::MAP {
         overview::run(content, &mut world).map_err(|e| format!("Overview events: {e}"))?
-    } else {
+    } else if path == splines::MAP {
         splines::run(content, &mut world).map_err(|e| format!("Spline components: {e}"))?
     }
     check_bindings(&world, path).map_err(|e| format!("Map geometry: {e}"))?;
@@ -109,6 +170,7 @@ pub fn run(project: &Path) -> Result<(), String> {
             editor.world.map_package
         ));
     }
+    display_parameters(&editor.world).map_err(|e| format!("Welcome instances: {e}"))?;
     let scripts = blueprint::run(
         &folder.join("Content"),
         editor

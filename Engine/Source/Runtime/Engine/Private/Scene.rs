@@ -37,6 +37,16 @@ pub struct FPostProcessSettings {
     pub film_black_clip: f32,
     pub film_white_clip: f32,
     pub auto_exposure_bias: f32,
+    pub histogram_exposure: bool,
+    pub extended_luminance_range: bool,
+    pub auto_exposure_low_percent: f32,
+    pub auto_exposure_high_percent: f32,
+    pub auto_exposure_min_brightness: f32,
+    pub auto_exposure_max_brightness: f32,
+    pub auto_exposure_speed_up: f32,
+    pub auto_exposure_speed_down: f32,
+    pub histogram_log_min: f32,
+    pub histogram_log_max: f32,
 }
 
 impl Default for FPostProcessSettings {
@@ -60,6 +70,16 @@ impl Default for FPostProcessSettings {
             film_black_clip: 0.,
             film_white_clip: 0.04,
             auto_exposure_bias: 1.,
+            histogram_exposure: true,
+            extended_luminance_range: false,
+            auto_exposure_low_percent: 10.,
+            auto_exposure_high_percent: 90.,
+            auto_exposure_min_brightness: 0.03,
+            auto_exposure_max_brightness: 8.,
+            auto_exposure_speed_up: 3.,
+            auto_exposure_speed_down: 1.,
+            histogram_log_min: -8.,
+            histogram_log_max: 4.,
         }
     }
 }
@@ -68,6 +88,51 @@ impl FPostProcessSettings {
     /// Read the project exposure compensation from renderer settings.
     pub fn from_config(config: &ue_core::config::FConfigFile) -> Result<Self, String> {
         let mut settings = Self::default();
+        let renderer = "/Script/Engine.RendererSettings";
+        let flag = |key: &str, default: bool| -> Result<bool, String> {
+            match config
+                .values(renderer, key)
+                .last()
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("true" | "1") => Ok(true),
+                Some("false" | "0") => Ok(false),
+                None => Ok(default),
+                Some(value) => Err(format!("Unknown {key} flag {value}")),
+            }
+        };
+        settings.extended_luminance_range = flag(
+            "r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange",
+            false,
+        )
+        .map_err(|e| format!("Exposure range: {e}"))?;
+        if settings.extended_luminance_range {
+            settings.auto_exposure_min_brightness = -10.;
+            settings.auto_exposure_max_brightness = 20.;
+            settings.histogram_log_min = -10.;
+            settings.histogram_log_max = 20.;
+        }
+        settings.histogram_exposure = match config
+            .values(renderer, "r.DefaultFeature.AutoExposure.Method")
+            .last()
+            .copied()
+        {
+            Some("0" | "AEM_Histogram") | None => true,
+            Some("1" | "AEM_Basic" | "2" | "AEM_Manual") => false,
+            Some(other) => return Err(format!("Unknown exposure method {other}")),
+        };
+        if !flag("r.DefaultFeature.AutoExposure", true)
+            .map_err(|e| format!("Default exposure: {e}"))?
+        {
+            let fixed = if settings.extended_luminance_range {
+                0.
+            } else {
+                1.
+            };
+            settings.auto_exposure_min_brightness = fixed;
+            settings.auto_exposure_max_brightness = fixed;
+        }
         if let Some(value) = config
             .values(
                 "/Script/Engine.RendererSettings",

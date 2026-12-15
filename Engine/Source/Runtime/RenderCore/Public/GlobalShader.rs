@@ -18,6 +18,30 @@ impl FGlobalShader {
         }
     }
 
+    /// Bind the HistogramCS kernel to the deferred scene resources.
+    pub fn histogram() -> Self {
+        Self {
+            entry: "HistogramCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Bind the EyeAdaptationCS kernel to the deferred scene resources.
+    pub fn eye_adaptation() -> Self {
+        Self {
+            entry: "EyeAdaptationCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Bind the TonemapCS kernel to the deferred scene resources.
+    pub fn tonemap() -> Self {
+        Self {
+            entry: "TonemapCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Resolve screen reflections against the current frame's linear lighting.
     pub fn reflections() -> Self {
         Self {

@@ -77,5 +77,6 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID)
     uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
     float3 indirect=ScreenSpecular(coord,ReadLighting(index,1));
     float3 color=ReadLighting(index,0)+indirect;
-    SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color));
+    if(MeterScene!=0)SceneOutput[index]=EncodeSceneColor(color);
+    else SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color,1));
 }

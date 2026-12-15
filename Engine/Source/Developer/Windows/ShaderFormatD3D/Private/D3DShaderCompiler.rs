@@ -114,6 +114,9 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::deferred(),
         FGlobalShader::deferred_probes(),
         FGlobalShader::hzb(),
+        FGlobalShader::histogram(),
+        FGlobalShader::eye_adaptation(),
+        FGlobalShader::tonemap(),
         FGlobalShader::reflections(),
     ]) {
         if external.is_some() && shader.profile.starts_with("vs_") {
@@ -221,8 +224,12 @@ fn compile_stage(
         .map_err(|e| format!("Material include failed: {e}"))?;
     let selection = resolve(root, "/Engine/Private/PostProcessSelectionOutline.usf")
         .map_err(|e| format!("Selection shader failed: {e}"))?;
+    let irradiance = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeCommon.ush")
+        .map_err(|e| format!("Probe irradiance include: {e}"))?;
     let filter = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeFiltering.usf")
         .map_err(|e| format!("Probe filter include failed: {e}"))?;
+    let eye = resolve(root, "/Engine/Private/PostProcessEyeAdaptation.usf")
+        .map_err(|e| format!("Exposure include: {e}"))?;
     let reflection = resolve(root, "/Engine/Private/Lumen/LumenReflectionTracing.usf")
         .map_err(|e| format!("Resolve reflection shader: {e}"))?;
     let hzb =
@@ -279,7 +286,9 @@ fn compile_stage(
         &tonemap,
         &probes,
         &filter,
+        &irradiance,
         &hzb,
+        &eye,
         &reflection,
         &tracing,
         &temporal,

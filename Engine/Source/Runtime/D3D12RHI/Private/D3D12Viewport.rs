@@ -157,6 +157,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             unchanged
                 && Some(state.rect) == frame.primary_view
                 && state.probes == frame.screen_probes
+                && state.exposure == frame.eye_adaptation
                 && state.reflections == frame.reflections
                 && state.deferred == deferred
         });
@@ -179,6 +180,8 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     frame.primary_view
                 ));
             }
+            eye_adaptation::FEyeAdaptationPass::configure(self, frame.eye_adaptation, [x, y])
+                .map_err(|e| format!("Configure eye adaptation: {e}"))?;
             self.reflections
                 .configure(frame.reflections, [x, y])
                 .map_err(|e| format!("Configure reflections: {e}"))?;
@@ -260,19 +263,25 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         for buffer in self.uploads.iter_mut().flatten() {
             buffer.complete();
         }
+        self.eye.complete();
         if !reuse && frame.primary_view.is_some() && frame.screen_probes {
             let (atlases, _) = self
                 .probes
                 .as_mut()
                 .ok_or("Missing completed probe atlas")?;
             atlases.swap(0, 2);
-            self.probe_phase = (self.probe_phase + 1) % 4;
+            self.probe_phase = if self.probe_history.is_some() {
+                (self.probe_phase + 1) % 64
+            } else {
+                0
+            };
         }
         self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
             rect,
             probes: frame.screen_probes,
             probe_resolution: frame.probe_resolution,
             reflections: frame.reflections,
+            exposure: frame.eye_adaptation,
             deferred,
         });
         Ok(result)
@@ -545,8 +554,12 @@ impl FD3D12DynamicRHI {
                             list.SetPipelineState(&self.deferred_pipeline);
                             list.SetComputeRootShaderResourceView(6, input);
                         }
-                        self.reflections
+                        let linear = self
+                            .eye
                             .begin(&list, source)
+                            .map_err(|e| format!("Prepare exposure: {e}"))?;
+                        self.reflections
+                            .begin(&list, linear)
                             .map_err(|e| format!("Begin linear lighting: {e}"))?;
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
                         stamp();
@@ -555,10 +568,13 @@ impl FD3D12DynamicRHI {
                                 .bind(&list)
                                 .map_err(|e| format!("Reflection trace inputs: {e}"))?;
                             self.reflections
-                                .resolve(&list, source)
+                                .resolve(&list, linear)
                                 .map_err(|e| format!("Resolve linear radiance: {e}"))?;
                         }
                         stamp();
+                        self.eye
+                            .finish(&list, source)
+                            .map_err(|e| format!("Resolve exposure: {e}"))?;
                         textures.transition_deferred(&list, false);
                     } else {
                         list.SetComputeRootUnorderedAccessView(5, source);

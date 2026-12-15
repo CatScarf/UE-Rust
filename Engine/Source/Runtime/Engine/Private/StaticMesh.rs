@@ -1055,16 +1055,15 @@ impl FStaticMeshScene {
                             default_surface,
                             &custom_rows,
                             |group, slot, material, custom| {
-                                let is_dynamic = slot
-                                    .and_then(|i| dynamic_slots.get(i))
-                                    .is_some_and(Option::is_some);
+                                let dynamic_id =
+                                    slot.and_then(|i| dynamic_slots.get(i).copied().flatten());
                                 if let Some(resource) = text_materials.get(&group) {
                                     return Ok(resource.clone());
                                 }
                                 materials
                                     .entry((
                                         material.to_owned(),
-                                        is_dynamic,
+                                        dynamic_id,
                                         custom.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                                     ))
                                     .or_insert_with(|| {
@@ -1073,9 +1072,16 @@ impl FStaticMeshScene {
                                             .ok_or_else(|| {
                                                 format!("Missing material {material}")
                                             })?;
-                                        if is_dynamic {
+                                        if let Some(id) = dynamic_id {
+                                            let values = world
+                                                .persistent_level
+                                                .as_ref()
+                                                .and_then(|level| level.material_instances.get(&id))
+                                                .ok_or_else(|| {
+                                                    format!("Missing serialized MID {id}")
+                                                })?;
                                             return FMaterialGraph::dynamic_surface(
-                                                &path, custom, material, &resolve,
+                                                &path, custom, material, values, &resolve,
                                             )
                                             .map_err(|e| format!("Compile MID {material}: {e}"));
                                         }

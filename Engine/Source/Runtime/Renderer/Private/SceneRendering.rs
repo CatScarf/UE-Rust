@@ -13,6 +13,8 @@ mod skeletal_mesh;
 mod texture_streaming;
 pub use rhi::FRHIMeshPreview;
 pub use skeletal_mesh::FSkeletalMeshSceneProxy;
+#[path = "PostProcess/PostProcessEyeAdaptation.rs"]
+mod eye_adaptation;
 #[path = "HitProxyRendering.rs"]
 mod hit_proxy_rendering;
 #[path = "Lumen/LumenReflections.rs"]
@@ -729,6 +731,7 @@ impl FSceneRenderer {
                     probe_history: None,
                     probe_resolution: Default::default(),
                     reflections: None,
+                    eye_adaptation: None,
                     primary_view: None,
                     additional_views: &[],
                     wireframes: &[],
@@ -888,6 +891,7 @@ impl FSceneRenderer {
                 probe_history,
                 probe_resolution: lumen_screen_probe_gather::resolution(view),
                 reflections: lumen_reflections::parameters(view, deferred),
+                eye_adaptation: eye_adaptation::parameters(view, deferred),
                 primary_view: {
                     let [x, y] = view.primary_extent();
                     let r = view.rect;

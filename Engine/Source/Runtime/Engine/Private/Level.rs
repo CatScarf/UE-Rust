@@ -10,6 +10,7 @@ pub(crate) type FDynamicSlots = BTreeMap<String, BTreeMap<usize, i32>>;
 
 #[derive(Default)]
 pub struct ULevel {
+    pub material_instances: BTreeMap<i32, crate::materials::UMaterialInstance>,
     pub(crate) dynamic_materials: BTreeMap<usize, FDynamicSlots>,
     pub splines: BTreeMap<i32, std::sync::Arc<crate::spline_component::USplineComponent>>,
     pub actor_exports: Vec<i32>,
@@ -276,6 +277,14 @@ impl ULevel {
             }
             let target = Self::export(package, index).map_err(|e| format!("Slot {slot}: {e}"))?;
             if package.object(target.class) == Ok("MaterialInstanceDynamic") {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    self.material_instances.entry(index)
+                {
+                    let instance =
+                        crate::materials::UMaterialInstance::read_dynamic(bytes, package, target)
+                            .map_err(|e| format!("Read slot {slot} instance {index}: {e}"))?;
+                    entry.insert(instance);
+                }
                 self.dynamic_materials
                     .entry(owner)
                     .or_default()

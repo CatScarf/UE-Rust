@@ -1,4 +1,5 @@
-const HEADER_WORDS: usize = 6;
+pub(super) const HEADER_WORDS: usize = 7;
+const IRRADIANCE_PITCH: usize = 8;
 
 #[derive(Clone, Copy)]
 pub(super) struct FScreenProbeAtlas {
@@ -30,7 +31,8 @@ impl FScreenProbeAtlas {
     /// Include both the fixed-size metadata prefix and all directional path records.
     pub(super) fn bytes(self) -> usize {
         let rays = (self.resolution.direction_width() as usize).pow(2);
-        self.capacity * (HEADER_WORDS + rays * 2) * size_of::<[u32; 2]>()
+        let payload = (rays * 2).max(IRRADIANCE_PITCH.pow(2));
+        self.capacity * (HEADER_WORDS + payload) * size_of::<[u32; 2]>()
     }
 
     /// Reserve the low bit for the last spatial integration pass.

@@ -88,6 +88,7 @@ pub enum FMaterialParameterValue {
     Scalar(f32),
     Vector([f32; 4]),
     Texture(Option<String>),
+    TextureExport { index: i32, object: String },
     StaticSwitch(bool),
 }
 

@@ -357,12 +357,12 @@ impl FAABB3 {
 
 /// Sphere primitive used by broadphase queries and narrowphase distance tests.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FSphere3 {
+pub struct FImplicitSphere3 {
     pub center: FVector,
     pub radius: f64,
 }
 
-impl FSphere3 {
+impl FImplicitSphere3 {
     /// Construct a sphere, rejecting non-finite or negative radii.
     pub fn new(center: FVector, radius: f64) -> Result<Self, String> {
         if !finite(center) || !radius.is_finite() || radius < 0. {

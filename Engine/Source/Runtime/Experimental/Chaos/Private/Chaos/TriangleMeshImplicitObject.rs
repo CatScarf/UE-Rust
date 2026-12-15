@@ -20,23 +20,29 @@ pub mod box3;
 pub mod bvh_particles;
 #[path = "../../Public/Chaos/Capsule.rs"]
 pub mod capsule;
-#[path = "../../Public/Chaos/ConvexContact.rs"]
-mod convex_contact;
-#[path = "../../Public/Chaos/ConvexHull.rs"]
-pub mod convex_hull;
-#[path = "../../Public/Chaos/CollisionOneShotManifolds.rs"]
-pub mod one_shot_manifolds;
+#[path = "CollisionOneShotManifolds.rs"]
+pub mod collision_one_shot_manifolds;
+#[path = "../../Public/Chaos/Convex.rs"]
+pub mod convex;
+#[path = "../../Public/Chaos/Island/IslandManager.rs"]
+pub mod island_manager;
+#[path = "../../Public/Chaos/ParticleHandle.rs"]
+pub mod particle_handle;
+#[path = "../../Public/Chaos/PBDRigidsEvolution.rs"]
+pub mod pbd_rigids_evolution;
 #[path = "TriangleMeshRaycast.rs"]
 mod raycast;
 pub use aabb_tree::{FAABBTree, FAABBTreeConfig, FAABBTreeStats, TAABBTree};
-pub use bounding_volume::{FAABB3, FAABBRaycast, FSphere3};
+pub use bounding_volume::{FAABB3, FAABBRaycast, FImplicitSphere3};
 pub use bounding_volume_hierarchy::{FBVHNode, TBoundingVolumeHierarchy};
-pub use box3::FBox3;
+pub use box3::FImplicitBox3;
 pub use bvh_particles::FBVHParticles;
-pub use convex_hull::FConvexHull;
-pub use one_shot_manifolds::{FCollisionShape, FContactPoint, FManifold};
-
+pub use collision_one_shot_manifolds::{FCollisionShape, FContactPoint, FContactPointManifold};
+pub use convex::FConvex;
 use geometry_core::TMeshAABBTree3;
+pub use island_manager::{FPBDIsland, FPBDIslandManager};
+pub use particle_handle::{FPBDRigidParticle, FPBDRigidParticles};
+pub use pbd_rigids_evolution::FPBDRigidsEvolution;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FCapsule {

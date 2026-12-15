@@ -31,7 +31,7 @@ impl FBVHParticles {
 
     /// Construct an empty particle set with an explicit hierarchy depth.
     pub fn with_max_levels(max_levels: usize) -> Result<Self, String> {
-        let bvh = TBoundingVolumeHierarchy::with_max_levels(max_levels)?;
+        let bvh = TBoundingVolumeHierarchy::with_max_levels(max_levels);
         Ok(Self {
             points: Vec::new(),
             thickness: 0.,

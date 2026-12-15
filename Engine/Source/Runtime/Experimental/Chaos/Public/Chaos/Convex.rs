@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use ue_core::transform::FVector;
 
-use crate::{FAABB3, FBox3};
+use crate::{FAABB3, FImplicitBox3};
 
 /// Dot product of two vectors.
 fn dot(left: FVector, right: FVector) -> f64 {
@@ -97,7 +97,7 @@ fn closest_point_on_triangle(point: FVector, a: FVector, b: FVector, c: FVector)
 
 /// Convex polyhedron with outward-oriented polygon faces and cached normals.
 #[derive(Clone, Debug)]
-pub struct FConvexHull {
+pub struct FConvex {
     points: Vec<FVector>,
     faces: Vec<Vec<usize>>,
     normals: Vec<FVector>,
@@ -105,7 +105,7 @@ pub struct FConvexHull {
     bounds: FAABB3,
 }
 
-impl FConvexHull {
+impl FConvex {
     /// Build a centered box hull from positive half extents.
     pub fn from_box(extent: FVector) -> Result<Self, String> {
         if extent
@@ -114,9 +114,12 @@ impl FConvexHull {
         {
             return Err(format!("Invalid convex box half extents {extent:?}"));
         }
-        let box3 = FBox3::axis_aligned([0.; 3], extent)
+        let box3 = FImplicitBox3::axis_aligned([0.; 3], extent)
             .map_err(|error| format!("Failed to build box hull source: {error}"))?;
-        let faces = FBox3::FACES.iter().map(|face| face.to_vec()).collect();
+        let faces = FImplicitBox3::FACES
+            .iter()
+            .map(|face| face.to_vec())
+            .collect();
         Self::from_faces(box3.vertices().to_vec(), faces)
     }
 

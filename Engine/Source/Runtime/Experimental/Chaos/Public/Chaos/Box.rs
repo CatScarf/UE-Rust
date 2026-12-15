@@ -31,13 +31,13 @@ fn normalize_quaternion(rotation: FQuat) -> Result<FQuat, String> {
 
 /// Oriented box described by a center, half extents and rotation.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FBox3 {
+pub struct FImplicitBox3 {
     pub center: FVector,
     pub extent: FVector,
     pub rotation: FQuat,
 }
 
-impl FBox3 {
+impl FImplicitBox3 {
     /// Local face vertex order matching the Chaos box topology.
     pub const FACES: [[usize; 4]; 6] = [
         [0, 4, 6, 2],

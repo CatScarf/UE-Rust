@@ -1,5 +1,6 @@
 use chaos::{
-    FAABB3, FAABBTree, FAABBTreeConfig, FBVHParticles, FBox3, FSphere3, TBoundingVolumeHierarchy,
+    FAABB3, FAABBTree, FAABBTreeConfig, FBVHParticles, FImplicitBox3, FImplicitSphere3,
+    TBoundingVolumeHierarchy,
 };
 
 /// Compare two floating point values with an absolute tolerance.
@@ -94,8 +95,8 @@ fn aabb_basics() -> Result<(), String> {
 
 /// Verify sphere and oriented box distance, support and ray queries.
 fn primitives() -> Result<(), String> {
-    let sphere =
-        FSphere3::new([0., 0., 0.], 2.).map_err(|error| format!("Build sphere: {error}"))?;
+    let sphere = FImplicitSphere3::new([0., 0., 0.], 2.)
+        .map_err(|error| format!("Build sphere: {error}"))?;
     assert!(close(sphere.signed_distance([3., 0., 0.]), 1., 1e-12));
     let (distance, normal) = sphere.phi_with_normal([3., 0., 0.]);
     assert!(close(distance, 1., 1e-12));
@@ -122,11 +123,11 @@ fn primitives() -> Result<(), String> {
         1e-12
     ));
 
-    let cube = FBox3::axis_aligned([0.; 3], [1., 2., 3.])
+    let cube = FImplicitBox3::axis_aligned([0.; 3], [1., 2., 3.])
         .map_err(|error| format!("Build cube: {error}"))?;
     assert_eq!(cube.vertices()[0], [-1., -2., -3.]);
     assert_eq!(cube.vertices()[7], [1., 2., 3.]);
-    assert_eq!(FBox3::FACES[5], [4, 5, 7, 6]);
+    assert_eq!(FImplicitBox3::FACES[5], [4, 5, 7, 6]);
     assert_eq!(cube.support([1., 0., 0.]), [1., 2., 3.]);
     assert!(close(cube.signed_distance([0., 0., 0.]), -1., 1e-12));
     let (distance, normal) = cube.phi_with_normal([2., 0., 0.]);
@@ -143,7 +144,7 @@ fn primitives() -> Result<(), String> {
     assert!(close(hit.exit, 6., 1e-12));
 
     let angle = std::f64::consts::FRAC_1_SQRT_2;
-    let rotated = FBox3::new(
+    let rotated = FImplicitBox3::new(
         [0.; 3],
         [2., 1., 1.],
         ue_core::transform::FQuat([0., 0., angle, angle]),
@@ -161,7 +162,7 @@ fn primitives() -> Result<(), String> {
     assert!(close(bounds.min[0], -1., 1e-12));
     assert!(close(bounds.max[1], 2., 1e-12));
     assert!(
-        FBox3::new(
+        FImplicitBox3::new(
             [0.; 3],
             [-1., 1., 1.],
             ue_core::transform::FQuat([0., 0., 0., 1.])
@@ -173,7 +174,7 @@ fn primitives() -> Result<(), String> {
 
 /// Exercise dynamic insertion, update, removal, queries and validation.
 fn tree_dynamic() -> Result<(), String> {
-    let mut tree = FAABBTree::new();
+    let mut tree = FAABBTree::dynamic().map_err(|error| format!("Build dynamic tree: {error}"))?;
     let one = FAABB3::new([0., 0., 0.], [1., 1., 1.]);
     let two = FAABB3::new([5., 0., 0.], [6., 1., 1.]);
     let three = FAABB3::new([1., 1., 1.], [1., 1., 1.]);
@@ -193,10 +194,10 @@ fn tree_dynamic() -> Result<(), String> {
     let stats = tree
         .validate()
         .map_err(|error| format!("Validate tree: {error}"))?;
-    assert_eq!(stats.leaves, 4);
     assert_eq!(stats.payloads, 4);
-    assert_eq!(stats.nodes, 7);
-    assert!(stats.height >= 2);
+    assert_eq!(stats.dirty_elements, 0);
+    assert!(stats.leaves >= 1);
+    assert!(stats.depth >= 2);
 
     let mut overlaps = Vec::new();
     let query = FAABB3::new([0.5, 0., 0.], [2., 0.5, 0.5]);
@@ -262,6 +263,8 @@ fn tree_dynamic() -> Result<(), String> {
             .update(99, moved)
             .map_err(|error| format!("Update missing box: {error}"))?
     );
+    assert!(tree.contains(&99));
+    assert!(tree.remove(&99));
     assert!(tree.update(2, FAABB3::empty()).is_err());
     assert!(tree.remove(&2));
     assert!(!tree.remove(&2));
@@ -285,22 +288,21 @@ fn tree_dynamic() -> Result<(), String> {
     padded
         .insert(7, one)
         .map_err(|error| format!("Insert padded box: {error}"))?;
-    let stored = padded.get_bounds(&7).ok_or("Missing padded bounds")?;
-    assert!(close(stored.min[0], -5.05, 1e-12));
-    assert!(close(stored.max[0], 6.05, 1e-12));
+    assert_eq!(padded.get_bounds(&7), Some(one));
+    let moved_bounds = FAABB3::new([2., 0., 0.], [3., 1., 1.]);
     assert!(
         padded
-            .update(7, FAABB3::new([2., 0., 0.], [3., 1., 1.]))
+            .update(7, moved_bounds)
             .map_err(|error| format!("Update padded box: {error}"))?
     );
-    assert_eq!(padded.get_bounds(&7), Some(stored));
+    assert_eq!(padded.get_bounds(&7), Some(moved_bounds));
     padded
         .validate()
         .map_err(|error| format!("Validate padded tree: {error}"))?;
     assert!(
         FAABBTree::with_config(FAABBTreeConfig {
-            padding: -1.,
-            enlarge_percent: 0.
+            max_payload_bounds: -1.,
+            ..FAABBTreeConfig::default()
         })
         .is_err()
     );
@@ -352,8 +354,8 @@ impl Lcg {
 fn tree_queries_match_bruteforce() -> Result<(), String> {
     let mut rng = Lcg::new(0x5eed_1234);
     let mut items: Vec<(usize, FAABB3)> = (0..120).map(|id| (id, rng.bounds(50., 5.))).collect();
-    let mut tree =
-        FAABBTree::build(items.iter().copied()).map_err(|error| format!("Build tree: {error}"))?;
+    let mut tree = FAABBTree::build_dynamic(items.iter().copied())
+        .map_err(|error| format!("Build tree: {error}"))?;
     tree.validate()
         .map_err(|error| format!("Validate built tree: {error}"))?;
     for query_index in 0..25 {
@@ -423,7 +425,7 @@ fn tree_queries_match_bruteforce() -> Result<(), String> {
         .validate()
         .map_err(|error| format!("Validate moved tree: {error}"))?;
     assert_eq!(stats.nodes, 2 * stats.leaves - 1);
-    assert!(stats.height < 40);
+    assert!(stats.depth < 40);
     for &id in &[0_usize, 5, 30, 95, 119] {
         let query = items[id].1;
         let mut found = Vec::new();
@@ -450,7 +452,7 @@ fn tree_queries_match_bruteforce() -> Result<(), String> {
     let stats = tree
         .validate()
         .map_err(|error| format!("Validate pruned tree: {error}"))?;
-    assert_eq!(stats.leaves, remaining.len());
+    assert_eq!(stats.payloads, remaining.len());
     tree.clear();
     assert!(tree.is_empty());
     assert_eq!(tree.overlap(&FAABB3::full(), |_, _| true), 0);
@@ -550,9 +552,15 @@ fn hierarchy_queries() -> Result<(), String> {
         vec![22]
     );
 
-    assert!(TBoundingVolumeHierarchy::with_max_levels(0).is_err());
+    assert_eq!(TBoundingVolumeHierarchy::with_max_levels(0).max_levels(), 0);
     let invalid = FAABB3::new([1., 0., 0.], [0., 0., 0.]);
-    assert!(TBoundingVolumeHierarchy::build(&[invalid], 4).is_err());
+    let invalid_hierarchy = TBoundingVolumeHierarchy::build(&[invalid], 4)
+        .map_err(|error| format!("Build invalid hierarchy: {error}"))?;
+    assert_eq!(invalid_hierarchy.global_objects(), &[0]);
+    assert_eq!(
+        invalid_hierarchy.find_all_intersections_point([0.5, 0., 0.]),
+        vec![0]
+    );
     let narrow = TBoundingVolumeHierarchy::build(&bounds, 1)
         .map_err(|error| format!("Build shallow hierarchy: {error}"))?;
     assert_eq!(narrow.leaf_count(), 2);
@@ -639,7 +647,72 @@ fn particle_queries() -> Result<(), String> {
         .update_acceleration_structures()
         .map_err(|error| format!("Update custom particles: {error}"))?;
     assert_eq!(custom.bvh().max_levels(), 3);
-    assert!(FBVHParticles::with_max_levels(0).is_err());
+    assert!(FBVHParticles::with_max_levels(0).is_ok());
+    Ok(())
+}
+
+/// Verify static build, dirty-element updates and explicit reoptimization.
+fn static_tree_updates() -> Result<(), String> {
+    let items: Vec<(usize, FAABB3)> = (0..24)
+        .map(|id| {
+            let x = (id % 6) as f64 * 3.;
+            let y = (id / 6) as f64 * 3.;
+            (id, FAABB3::new([x, y, 0.], [x + 1., y + 1., 1.]))
+        })
+        .collect();
+    let mut tree = FAABBTree::build(items.iter().copied())
+        .map_err(|error| format!("Build static tree: {error}"))?;
+    let stats = tree
+        .validate()
+        .map_err(|error| format!("Validate static tree: {error}"))?;
+    assert_eq!(stats.payloads, 24);
+    assert_eq!(stats.dirty_elements, 0);
+    assert!(stats.leaves >= 1);
+    let old_query = FAABB3::new([2.5, 0., 0.], [3.5, 1., 1.]);
+    let mut hits = Vec::new();
+    tree.overlap(&old_query, |payload, _| {
+        hits.push(payload);
+        true
+    });
+    assert_eq!(hits, vec![1]);
+    let moved = FAABB3::new([100., 0., 0.], [101., 1., 1.]);
+    assert!(
+        tree.update(1, moved)
+            .map_err(|error| format!("Update static box: {error}"))?
+    );
+    assert_eq!(tree.get_bounds(&1), Some(moved));
+    let stats = tree
+        .validate()
+        .map_err(|error| format!("Validate dirty static tree: {error}"))?;
+    assert_eq!(stats.dirty_elements, 1);
+    let mut old_hits = Vec::new();
+    tree.overlap(&old_query, |payload, _| {
+        old_hits.push(payload);
+        true
+    });
+    assert!(old_hits.is_empty());
+    let mut moved_hits = Vec::new();
+    tree.overlap(&moved, |payload, _| {
+        moved_hits.push(payload);
+        true
+    });
+    assert_eq!(moved_hits, vec![1]);
+    assert!(tree.remove(&2));
+    tree.reoptimize_tree()
+        .map_err(|error| format!("Reoptimize static tree: {error}"))?;
+    let stats = tree
+        .validate()
+        .map_err(|error| format!("Validate rebuilt static tree: {error}"))?;
+    assert_eq!(stats.payloads, 23);
+    assert_eq!(stats.dirty_elements, 0);
+    let mut moved_hits = Vec::new();
+    tree.overlap(&moved, |payload, _| {
+        moved_hits.push(payload);
+        true
+    });
+    assert_eq!(moved_hits, vec![1]);
+    assert!(tree.remove(&1));
+    assert_eq!(tree.len(), 22);
     Ok(())
 }
 
@@ -648,6 +721,7 @@ pub fn run() -> Result<(), String> {
     aabb_basics().map_err(|error| format!("AABB basics: {error}"))?;
     primitives().map_err(|error| format!("Primitives: {error}"))?;
     tree_dynamic().map_err(|error| format!("Dynamic tree: {error}"))?;
+    static_tree_updates().map_err(|error| format!("Static tree updates: {error}"))?;
     tree_queries_match_bruteforce().map_err(|error| format!("Tree brute force: {error}"))?;
     hierarchy_queries().map_err(|error| format!("Hierarchy queries: {error}"))?;
     particle_queries().map_err(|error| format!("Particle queries: {error}"))?;

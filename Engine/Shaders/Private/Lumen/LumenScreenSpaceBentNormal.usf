@@ -17,7 +17,7 @@ float HorizonCandidate(float2 source,float2 offset,float3 axis,float depth,float
     float dz=z-depth;
     float attenuation=saturate(1-abs(dz)/(depth*0.3));
     float2 snapped=floor(samplePixel)+0.5-source;
-    float3 delta=axis*dz+float3(snapped.x,-snapped.y,0)*(z/Scene[0].w);
+    float3 delta=axis*dz+float3(float2(snapped.x,-snapped.y)*Scene[5].zw,0)*z;
     float projection=dot(delta,view)*rsqrt(max(1e-12,dot(delta,delta)));
     return lerp(low,clamp(projection,-1,1),attenuation);
 }

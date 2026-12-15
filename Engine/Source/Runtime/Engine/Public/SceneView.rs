@@ -23,6 +23,7 @@ pub struct FSceneView {
     pub rect: FIntRect,
     pub center: [f32; 2],
     pub focal: f32,
+    raster_aspect: f32,
     pub near_clip_plane: f32,
     pub parallel: bool,
     pub origin: [f32; 3],
@@ -73,6 +74,38 @@ impl FSceneView {
         Ok(plane)
     }
 
+    /// Resolve the optical center in the integer viewport before applying screen percentage.
+    pub fn set_display_rect(&mut self, rect: FIntRect) {
+        let axis = |center: f32, start: i32, length: i32, dest: i32, span: i32| {
+            dest as f32 + (center - start as f32) / length.max(1) as f32 * span as f32
+        };
+        let old = self.rect;
+        self.center = [
+            axis(
+                self.center[0],
+                old.min.x,
+                old.width(),
+                rect.min.x,
+                rect.width(),
+            ),
+            axis(
+                self.center[1],
+                old.min.y,
+                old.height(),
+                rect.min.y,
+                rect.height(),
+            ),
+        ];
+        self.focal = self.focal / old.width().max(1) as f32 * rect.width().max(1) as f32;
+        self.raster_aspect = 1.;
+        self.rect = rect;
+    }
+
+    /// Preserve the display projection when independent extent rounding changes pixel aspect.
+    pub fn focal_y(&self) -> f32 {
+        self.focal * self.raster_aspect
+    }
+
     /// Resize the projection around its local origin while retaining the display camera.
     pub fn primary_projection(&self) -> Option<Self> {
         let [w, h] = self.primary_extent();
@@ -91,6 +124,7 @@ impl FSceneView {
             min.y as f32 + (self.center[1] - min.y as f32) * sy,
         ];
         raster.focal *= sx;
+        raster.raster_aspect *= sy / sx;
         raster.resolution_fraction = None;
         raster.screen_percentage = 100;
         Some(raster)
@@ -209,6 +243,7 @@ impl FSceneView {
             rect,
             center,
             parallel: false,
+            raster_aspect: 1.,
             focal: rect.width().max(1) as f32 * 0.82 * zoom,
             origin: forward.map(|x| -1200. * x),
             right: [c, -s, 0.],
@@ -302,7 +337,7 @@ impl FSceneView {
         }
         let z = if self.parallel { 1. } else { z };
         let x = self.center[0] + dot(self.right) * self.focal / z;
-        let y = self.center[1] - dot(self.up) * self.focal / z;
+        let y = self.center[1] - dot(self.up) * self.focal_y() / z;
         Some(FIntPoint {
             x: x.round() as i32,
             y: y.round() as i32,
@@ -372,7 +407,7 @@ impl FSceneView {
             let z = dot(self.forward);
             let w = if self.parallel { 1. } else { z };
             let x = dot(self.right) * self.focal;
-            let y = -dot(self.up) * self.focal;
+            let y = -dot(self.up) * self.focal_y();
             [
                 z - self.near_plane().next_up(),
                 x + (self.center[0] - self.rect.min.x as f32) * w,
@@ -498,7 +533,7 @@ impl FSceneView {
             return None;
         }
         let x = (point.x as f32 + 0.5 - self.center[0]) / self.focal;
-        let y = (self.center[1] - point.y as f32 - 0.5) / self.focal;
+        let y = (self.center[1] - point.y as f32 - 0.5) / self.focal_y();
         let offset = |i: usize| x * self.right[i] + y * self.up[i];
         let (origin, ray) = if self.parallel {
             (

@@ -76,13 +76,13 @@ impl FHitProxyMesh {
         for (i, row) in m.iter_mut().enumerate().take(3) {
             let z = view.forward[i];
             row[0] = view.right[i] * view.focal * sx + dx * z;
-            row[1] = view.up[i] * view.focal * sy + dy * z;
+            row[1] = view.up[i] * view.focal_y() * sy + dy * z;
             row[3] = z;
         }
         if view.parallel {
             for (i, row) in m.iter_mut().enumerate().take(3) {
                 row[0] = view.right[i] * view.focal * sx;
-                row[1] = view.up[i] * view.focal * sy;
+                row[1] = view.up[i] * view.focal_y() * sy;
             }
             m[3] = [dx, dy, 0.5, 1.];
         } else {

@@ -330,5 +330,18 @@ pub fn primary_camera() -> Result<(), String> {
     assert_eq!(raster.focal, view.focal * 0.75);
     assert_eq!(view.rect.width(), 400);
     assert!(raster.primary_projection().is_none());
+
+    view.center = [212., 108.];
+    view.focal = 200.;
+    view.set_display_rect(ue_core::FIntRect::new(17, 12, 618, 312));
+    assert_eq!(view.center, [317.5, 162.]);
+    assert_eq!(view.focal, 300.5);
+    let raster = view
+        .primary_projection()
+        .ok_or("Missing asymmetric camera")?;
+    assert_eq!(raster.primary_extent(), [451, 225]);
+    assert_eq!(raster.center, [242.5, 124.5]);
+    assert!((raster.focal - 225.5).abs() < 0.0001);
+    assert!((raster.focal_y() - 225.375).abs() < 0.0001);
     Ok(())
 }

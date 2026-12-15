@@ -29,7 +29,7 @@ FFogGrid FogGrid()
 // Address the visible height layer after the view's atmosphere samples.
 uint FogLayerAddress()
 {
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     return header+1+(uint)Scene[header].z;
 }
 
@@ -43,7 +43,7 @@ float FogDepth(FFogGrid grid,float slice)
 float3 FogAxis(float2 uv)
 {
     float2 p=ViewMin+ViewExtent*uv;
-    float2 offset=float2(p.x-Scene[1].w,Scene[2].w-p.y)/Scene[0].w;
+    float2 offset=float2(p.x-Scene[1].w,Scene[2].w-p.y)*Scene[5].zw;
     return Scene[3].xyz+Scene[1].xyz*offset.x+Scene[2].xyz*offset.y;
 }
 
@@ -95,7 +95,7 @@ float FogPhase(float g,float cosine)
 // Inject directional and finite emitters using shadow projections at the volume sample.
 float3 FogIncident(float3 position,float3 view,float phase)
 {
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint fog=FogLayerAddress();
     uint lights=fog+(uint)Scene[header].w+34;
     uint directional=(uint)Scene[header].x;

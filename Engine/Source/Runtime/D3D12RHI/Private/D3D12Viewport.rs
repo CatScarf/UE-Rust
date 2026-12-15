@@ -113,7 +113,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 || r > w as i32
                 || b > h as i32
                 || !view.scene_offset.is_multiple_of(16)
-                || view.scene_offset > frame.layout.byte_count() - 80
+                || view.scene_offset.saturating_add(6 * 16) > frame.layout.byte_count()
             {
                 return Err(format!(
                     "Invalid secondary view {:?} at {}",

@@ -21,7 +21,7 @@ float3 ExpandReflection(float3 color,float range)
 float3 ReflectionReceiver(uint2 coord,float z)
 {
     float2 pixel=ViewMin+coord+0.5;
-    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     return z*(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
 }
 

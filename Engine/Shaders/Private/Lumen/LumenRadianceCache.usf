@@ -16,7 +16,7 @@ void TraceRadianceCache(uint slot,uint ray)
     float minimum=sqrt(3.)*CacheSpacing(level);
     uint2 coord=uint2(ray%side,ray/side);
     float3 direction=ProbeToWorld((coord+0.5)/side);
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
     uint localStart=lights+(uint)Scene[header].x*2;
     uint first=localStart+4*(uint)Scene[lights-1].w;

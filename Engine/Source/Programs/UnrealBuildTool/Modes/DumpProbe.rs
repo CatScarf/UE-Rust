@@ -1,6 +1,123 @@
 use super::{Frame, Outcome, Surface};
 use std::{f64::consts::PI, fs, path::Path};
 
+/// Recover pixel focal lengths from translated receiver positions without assuming camera orientation.
+pub(super) fn projection(frame: &Frame, positions: &Surface, label: &str) -> Outcome<()> {
+    let [w, h] = positions.active;
+    let Some(extent) = frame.view.or_else(|| {
+        let (desc, _, _) = frame.locate("SceneDepth")?;
+        Some([
+            desc["ExtentX"].as_u64()? as usize,
+            desc["ExtentY"].as_u64()? as usize,
+        ])
+    }) else {
+        return Ok(());
+    };
+    let Some(step) = [4usize, 8, 16, 32, 64]
+        .into_iter()
+        .find(|s| extent.map(|d| d.div_ceil(*s)) == [w, h])
+    else {
+        return Ok(());
+    };
+    if w < 3 || h < 3 {
+        return Ok(());
+    }
+    let Some(depth) = frame
+        .surface("ScreenProbeSceneDepth")
+        .map_err(|e| format!("Load {label} projection depths: {e}"))?
+    else {
+        return Ok(());
+    };
+    if depth.active[0] != w || depth.active[1] < h {
+        return Err(format!(
+            "Incompatible {label} depth grid {:?} for {w}x{h}",
+            depth.active
+        ));
+    }
+    let mut rays = Vec::with_capacity((w - 1) * (h - 1));
+    // The last row and column may be clamped to the view after tile jitter.
+    for y in 0..h - 1 {
+        for x in 0..w - 1 {
+            let z = depth
+                .sample(x, y, depth.active)
+                .map_err(|e| format!("Read depth at {x},{y}: {e}"))?[0]
+                .abs();
+            if !z.is_finite() || z == 0. {
+                continue;
+            }
+            let p = positions
+                .sample(x, y, positions.active)
+                .map_err(|e| format!("Read position at {x},{y}: {e}"))?;
+            let ray: [f64; 3] = std::array::from_fn(|i| f64::from(p[i]) / f64::from(z));
+            if ray.iter().all(|v| v.is_finite()) {
+                let coord = [x, y].map(|v| (v * step) as f64 + 0.5);
+                rays.push((
+                    [
+                        coord[0] - extent[0] as f64 * 0.5,
+                        coord[1] - extent[1] as f64 * 0.5,
+                    ],
+                    ray,
+                ));
+            }
+        }
+    }
+    report_projection(&rays, label, step);
+    Ok(())
+}
+
+/// Fit an affine ray field and separate a common tile phase from unequal projection scales.
+fn report_projection(rays: &[([f64; 2], [f64; 3])], label: &str, step: usize) {
+    if rays.len() < 3 {
+        return;
+    }
+    let inv = 1. / rays.len() as f64;
+    let mean = [0, 1].map(|i| rays.iter().map(|(p, _)| p[i]).sum::<f64>() * inv);
+    let center = [0, 1, 2].map(|i| rays.iter().map(|(_, d)| d[i]).sum::<f64>() * inv);
+    let mut xx = 0.;
+    let mut xy = 0.;
+    let mut yy = 0.;
+    let mut u = [0.; 3];
+    let mut v = [0.; 3];
+    for (p, d) in rays {
+        let x = p[0] - mean[0];
+        let y = p[1] - mean[1];
+        xx += x * x;
+        xy += x * y;
+        yy += y * y;
+        for i in 0..3 {
+            u[i] += x * (d[i] - center[i]);
+            v[i] += y * (d[i] - center[i]);
+        }
+    }
+    let det = xx * yy - xy * xy;
+    if det <= 0. {
+        return;
+    }
+    let dx = [0, 1, 2].map(|i| (yy * u[i] - xy * v[i]) / det);
+    let dy = [0, 1, 2].map(|i| (xx * v[i] - xy * u[i]) / det);
+    let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let square = [dot(dx, dx), dot(dy, dy)];
+    if square.iter().any(|&d| d <= 0.) {
+        return;
+    }
+    let focal = square.map(|d| d.sqrt().recip());
+    let phase = [
+        dot(dx, center) / square[0] - mean[0],
+        dot(dy, center) / square[1] - mean[1],
+    ];
+    let mut sum = 0.;
+    for (p, d) in rays {
+        let residual = [0, 1, 2]
+            .map(|i| d[i] - center[i] - dx[i] * (p[0] - mean[0]) - dy[i] * (p[1] - mean[1]));
+        sum += dot(residual, residual);
+    }
+    eprintln!(
+        "Probe projection {label} rays={} spacing={step} focal_px={focal:.6?} phase_px={phase:.6?} ray_rmse={:.9}",
+        rays.len(),
+        (sum * inv).sqrt()
+    );
+}
+
 /// Unfold a two-channel octahedral normal before measuring the angle across seams.
 fn receiver_normal(value: [f32; 4]) -> [f64; 3] {
     let mut x = 2. * f64::from(value[0]) - 1.;

@@ -96,7 +96,7 @@ uint ProbeRayIndex(uint2 size,uint probe,uint lane);
 // Locate the rigid primitive array after the view, lighting and shadow records.
 uint ProbePrimitiveStart()
 {
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+35+(uint)Scene[header].z+(uint)Scene[header].w;
     return lights+(uint)Scene[header].x*2+4*(uint)Scene[lights-1].w;
 }
@@ -364,7 +364,7 @@ float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
 [numthreads(8,8,1)]
 void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 {
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
     uint localStart=lights+(uint)Scene[header].x*2;
     uint first=localStart+4*(uint)Scene[lights-1].w;
@@ -381,7 +381,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         ProbeSampling=0x8080u;
         float2 coord=min((tile.xy+0.5)*ProbeSpacing,PrimaryExtent-0.5);
         float2 pixel=ViewMin+coord*ViewExtent/PrimaryExtent;
-        float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+        float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
         float3 ray=normalize(Scene[3].xyz+delta.x*Scene[1].xyz+delta.y*Scene[2].xyz);
         float2 uv;
         uint face;

@@ -174,7 +174,7 @@ float3 Sky(float3 ray)
 float2 ScreenOffset(float3 position)
 {
     float3 d=position-Scene[0].xyz;
-    float scale=abs(Scene[0].w);
+    float2 scale=Scene[5].xy;
     if(Scene[0].w>0) scale/=max(0.001,dot(d,Scene[3].xyz));
     return float2(dot(d,Scene[1].xyz),dot(d,Scene[2].xyz))*scale;
 }

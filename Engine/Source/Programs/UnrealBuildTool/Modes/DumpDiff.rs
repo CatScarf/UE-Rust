@@ -1199,6 +1199,12 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         {
             continue;
         }
+        if name == "ScreenProbeTranslatedWorldPosition" {
+            for (label, frame, positions) in [("reference", &left, &a), ("candidate", &right, &b)] {
+                probes::projection(frame, positions, label)
+                    .map_err(|e| format!("Recover {label} projection: {e}"))?;
+            }
+        }
         if name == "ScreenProbeWorldNormal" {
             probes::receivers(&left, &right, &a, &b)
                 .map_err(|e| format!("Compare probe receivers: {e}"))?;

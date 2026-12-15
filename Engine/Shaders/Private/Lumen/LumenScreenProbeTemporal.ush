@@ -31,13 +31,13 @@ bool ReadScreenHit(uint2 tracePixel,float2 hitPixel,int3 texel,out float3 radian
     radiance=0;
     if(DeferredPassMode==0 || PreviousForward.w<=0)return false;
     float2 center=float2(Scene[1].w,Scene[2].w);
-    float2 delta=(hitPixel+ViewMin-center)/Scene[0].w;
+    float2 delta=(hitPixel+ViewMin-center)*Scene[5].zw;
     float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x-Scene[2].xyz*delta.y;
     float3 relative=(Scene[0].xyz-PreviousEye.xyz)+axis*SceneViewDepth(texel);
     float depth=dot(relative,PreviousForward.xyz);
     if(depth<=NearClip)return false;
     float2 offset=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
-    float2 previous=(float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w/depth))/ViewExtent;
+    float2 previous=(float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/depth))/ViewExtent;
     float noise=ScreenHitNoise(tracePixel);
     if(any(previous<0) || any(previous>=1) ||
        min(ScreenHitCoverage(hitPixel/ViewExtent),ScreenHitCoverage(previous))<noise)return false;
@@ -72,7 +72,7 @@ bool PreviousProbeGrid(out float2 grid)
     float depth=dot(delta,PreviousForward.xyz);
     if(depth<=0)return false;
     float2 offset=float2(dot(delta,PreviousRight.xyz),-dot(delta,PreviousUp.xyz));
-    float2 pixel=float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w/depth);
+    float2 pixel=float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/depth);
     if(any(pixel<0)||any(pixel>=float2(ViewExtent)))return false;
     float2 offsetPixels=ProbeTileJitter((uint)PreviousForward.w-1u)+0.5;
     grid=(pixel*PrimaryExtent/ViewExtent-offsetPixels)/ProbeSpacing;

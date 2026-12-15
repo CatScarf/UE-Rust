@@ -47,7 +47,7 @@ FProbeReceiver LoadProbeReceiver(float2 primary)
     if(packed.w<=0)return receiver;
     receiver.depth=SceneViewDepth(at);
     float2 pixel=ViewMin+at.xy+0.5;
-    float2 offset=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float2 offset=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     float3 axis=Scene[3].xyz+offset.x*Scene[1].xyz+offset.y*Scene[2].xyz;
     receiver.position=Scene[0].xyz+receiver.depth*axis;
     receiver.normal=normalize(packed.xyz*2-1);
@@ -191,7 +191,7 @@ float2 AdaptiveProbeWeight(uint index,uint2 tile,float2 primary,float3 p,float3 
     float z=dot(relative,Scene[3].xyz);
     if(z<=0)return 0;
     float2 axis=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
-    float2 projected=float2(Scene[1].w,Scene[2].w)+axis*(Scene[0].w/z);
+    float2 projected=float2(Scene[1].w,Scene[2].w)+axis*(Scene[5].xy/z);
     float2 samplePos=(projected-ViewMin)*PrimaryExtent/ViewExtent;
     if(any(uint2(samplePos)/ProbeSpacing!=tile))return 0;
     float2 tent=saturate(1-abs(samplePos-primary)/ProbeSpacing);
@@ -230,7 +230,7 @@ float2 JitterProbeReceiver(float2 primary,float3 position,float3 normal,float de
     float z=SceneViewDepth(int3(min(uint2(coord),ViewExtent-1),0));
     if(z<=0)return primary;
     float2 screen=coord+ViewMin;
-    float2 offset=float2(screen.x-Scene[1].w,Scene[2].w-screen.y)/Scene[0].w;
+    float2 offset=float2(screen.x-Scene[1].w,Scene[2].w-screen.y)*Scene[5].zw;
     float3 ray=Scene[3].xyz+Scene[1].xyz*offset.x+Scene[2].xyz*offset.y;
     float plane=dot(Scene[0].xyz+z*ray-position,normal)/max(depth,1e-5);
     return exp2(-1000000*plane*plane)>MinimumProbeInterpolationWeight?candidate:primary;

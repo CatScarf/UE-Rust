@@ -1,7 +1,7 @@
 // Read the same camera compensation as the non-metered film path.
 float ExposureCompensation()
 {
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
     return Scene[film+33].x;
 }

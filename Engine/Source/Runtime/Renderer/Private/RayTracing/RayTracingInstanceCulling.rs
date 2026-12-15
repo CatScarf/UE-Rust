@@ -124,7 +124,7 @@ impl FRayTracingInstanceCulling {
                 n[u] = -su * q.abs();
                 n[v] = -sv * p.abs();
                 let dx = Self::dot(n, view.right);
-                let dy = -Self::dot(n, view.up);
+                let dy = -Self::dot(n, view.up) * (view.focal / view.focal_y());
                 let center = Self::dot(n, view.forward) * view.focal
                     - dx * view.center[0]
                     - dy * view.center[1];
@@ -141,7 +141,7 @@ impl FRayTracingInstanceCulling {
     fn shadow_planes(view: &FSceneView, x: usize, y: usize, sun: [f32; 3]) -> [[f32; 3]; 8] {
         let corner = |u: usize, v: usize| {
             let dx = (u * Self::TILE) as f32 - view.center[0];
-            let dy = view.center[1] - (v * Self::TILE) as f32;
+            let dy = (view.center[1] - (v * Self::TILE) as f32) * (view.focal / view.focal_y());
             std::array::from_fn(|i| {
                 view.forward[i] * view.focal + view.right[i] * dx + view.up[i] * dy
             })
@@ -209,7 +209,7 @@ impl FRayTracingInstanceCulling {
             let scale = view.focal / z;
             for (axis, p) in [
                 view.center[0] + scale * dot(view.right),
-                view.center[1] - scale * dot(view.up),
+                view.center[1] - view.focal_y() / z * dot(view.up),
             ]
             .into_iter()
             .enumerate()

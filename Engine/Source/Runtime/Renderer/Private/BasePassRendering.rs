@@ -784,7 +784,10 @@ pub(super) fn opaque(
     timings.dynamic_triangles = dynamic_geometry
         .as_ref()
         .map_or(0, |d| d.geometry.indices.len() / 3);
-    if !view.focal.is_finite() || view.focal <= 0. {
+    if [view.focal, view.focal_y()]
+        .into_iter()
+        .any(|v| !v.is_finite() || v <= 0.)
+    {
         return Err("Invalid perspective focal length".into());
     }
     let cx = view.center[0] - r.min.x as f32;
@@ -792,7 +795,7 @@ pub(super) fn opaque(
     let mut inverse = [[0.; 4]; 4];
     for axis in 0..3 {
         let dx = view.right[axis] / view.focal;
-        let dy = -view.up[axis] / view.focal;
+        let dy = -view.up[axis] / view.focal_y();
         inverse[0][axis] = dx;
         inverse[1][axis] = dy;
         inverse[3][axis] = view.forward[axis] - cx * dx - cy * dy;

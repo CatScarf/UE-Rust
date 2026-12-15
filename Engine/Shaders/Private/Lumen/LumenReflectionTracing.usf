@@ -71,7 +71,7 @@ float3 ReflectionSkyLighting(FDeferredSurface surface,uint header,uint first,uin
     if(ProbeSpacing>0 && z>NearClip)
     {
         float2 axis=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
-        float2 projected=float2(Scene[1].w,Scene[2].w)+axis*(Scene[0].w/z);
+        float2 projected=float2(Scene[1].w,Scene[2].w)+axis*(Scene[5].xy/z);
         float2 local=projected-ViewMin;
         if(all(local>=0) && all(local<ViewExtent))
         {
@@ -101,7 +101,7 @@ float3 ReflectionSkyLighting(FDeferredSurface surface,uint header,uint first,uin
 // Continue through the scene hierarchy when screen depth cannot represent the reflected surface.
 float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel,out float distanceToHit)
 {
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
     uint lights=film+34;
     uint localStart=lights+2*(uint)Scene[header].x;
@@ -154,7 +154,7 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     float3 f0=MaterialF0(albedo.xyz,material.x,material.y);
     ray.depth=SceneViewDepth(at);
     float2 pixel=ViewMin+coord+0.5;
-    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y;
     float3 v=-normalize(axis);
     float3 n=normalize(normalId.xyz*2-1);

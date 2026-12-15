@@ -82,15 +82,15 @@ impl FConvexVolume {
         let r = view.rect;
         let [cx, cy] = view.center;
         let [x, y, z] = [view.right, view.up, view.forward];
-        let side = |basis: Vector, sign: f32, edge: f32| FPlane {
-            normal: std::array::from_fn(|i| sign * view.focal * basis[i] + edge * z[i]),
+        let side = |basis: Vector, focal: f32, sign: f32, edge: f32| FPlane {
+            normal: std::array::from_fn(|i| sign * focal * basis[i] + edge * z[i]),
             distance: 0.,
         };
         let mut planes = [
-            side(x, 1., cx - r.min.x as f32),
-            side(x, -1., r.max.x as f32 - cx),
-            side(y, -1., cy - r.min.y as f32),
-            side(y, 1., r.max.y as f32 - cy),
+            side(x, view.focal, 1., cx - r.min.x as f32),
+            side(x, view.focal, -1., r.max.x as f32 - cx),
+            side(y, view.focal_y(), -1., cy - r.min.y as f32),
+            side(y, view.focal_y(), 1., r.max.y as f32 - cy),
             FPlane {
                 normal: z,
                 distance: -split.split_near,

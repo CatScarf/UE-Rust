@@ -64,7 +64,7 @@ void StoreGatherLighting(uint index,FGatherLighting sampleData)
 float3 GatherAxis(uint2 coord)
 {
     float2 pixel=ViewMin+(coord+0.5)*ViewExtent/PrimaryExtent;
-    float2 xy=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float2 xy=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     return Scene[3].xyz+xy.x*Scene[1].xyz+xy.y*Scene[2].xyz;
 }
 
@@ -108,7 +108,7 @@ void ReprojectGatherLighting(float3 position,inout FGatherLighting current)
     float z=dot(delta,PreviousForward.xyz);
     if(z<=0)return;
     float2 offset=float2(dot(delta,PreviousRight.xyz),-dot(delta,PreviousUp.xyz));
-    float2 p=(float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w/z))*PrimaryExtent/ViewExtent-0.5;
+    float2 p=(float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/z))*PrimaryExtent/ViewExtent-0.5;
     if(any(p< -0.5)||any(p>float2(PrimaryExtent)-0.5))return;
     float2 f=frac(p);
     float3 indirect=0,glossy=0;

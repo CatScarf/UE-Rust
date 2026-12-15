@@ -434,10 +434,8 @@ impl<'w> EditorWindow<'w> {
         let transform = self.canvas.transform;
         let mut views = self.editor.views(width, height);
         for view in &mut views {
-            view.rect = transform.rect(view.rect);
+            view.set_display_rect(transform.rect(view.rect));
             self.editor.configure_resolution(view, transform.scale());
-            view.center = view.center.map(|x| x * transform.scale());
-            view.focal *= transform.scale();
             if let Some(preview) = &mut view.material_preview {
                 preview.rect = transform.rect(preview.rect);
             }

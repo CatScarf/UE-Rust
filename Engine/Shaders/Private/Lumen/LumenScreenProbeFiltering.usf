@@ -24,7 +24,7 @@ void PrepareFilter(uint2 size,uint probe,uint index)
     float3 relative=ProbeCenter(probe)-Scene[0].xyz;
     ReceiverDepth=dot(relative,Scene[3].xyz);
     float2 offset=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
-    float2 pixel=float2(Scene[1].w,Scene[2].w)+offset*(Scene[0].w/max(1e-5,ReceiverDepth));
+    float2 pixel=float2(Scene[1].w,Scene[2].w)+offset*(Scene[5].xy/max(1e-5,ReceiverDepth));
     float2 primary=(pixel-ViewMin)*PrimaryExtent/ViewExtent;
     ReceiverTile=int2(floor(primary/ProbeSpacing));
     if(probe<size.x*size.y)ReceiverTile=int2(probe%size.x,probe/size.x);

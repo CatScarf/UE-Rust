@@ -174,7 +174,7 @@ impl FSplit {
         let max_y = (view.center[1] - r.min.y as f32)
             .abs()
             .max((r.max.y as f32 - view.center[1]).abs());
-        let tangent = max_x.hypot(max_y) / view.focal;
+        let tangent = (max_x / view.focal).hypot(max_y / view.focal_y());
         let center =
             (0.5 * (self.start + self.end) * (1. + tangent * tangent)).clamp(self.start, self.end);
         let radius = |depth: f32| (depth - center).hypot(tangent * depth);

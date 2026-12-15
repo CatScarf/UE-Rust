@@ -87,7 +87,7 @@ float4 PreviousReflection(FReflectionRay ray,out float moment)
     float z=dot(offset,PreviousForward.xyz);
     if(z<=0)return 0;
     float2 projected=float2(PreviousRight.w,PreviousUp.w)
-        +float2(dot(offset,PreviousRight.xyz),-dot(offset,PreviousUp.xyz))*(PreviousEye.w/z);
+        +float2(dot(offset,PreviousRight.xyz),-dot(offset,PreviousUp.xyz))*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/z);
     float2 p=projected*PrimaryExtent/ViewExtent-0.5;
     if(any(p< -1)||any(p>=PrimaryExtent))return 0;
     int2 base=int2(floor(p));

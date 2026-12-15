@@ -346,12 +346,12 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
 {
     selected = 0;
     depth=1e9;
-    uint first=5;
+    uint first=6;
     if(Scene[4].w>=2)
     {
-        float2 relative=pixel-Scene[5].xy;
-        if(all(abs(relative)<=Scene[5].zw))
-            return MaterialPreview(relative,Scene[5].zw,Scene[6],Scene[7],Scene[8].x,(uint)Scene[8].y);
+        float2 relative=pixel-Scene[6].xy;
+        if(all(abs(relative)<=Scene[6].zw))
+            return MaterialPreview(relative,Scene[6].zw,Scene[7],Scene[8],Scene[9].x,(uint)Scene[9].y);
         first+=4;
     }
     if(Scene[4].y>1.5) first+=3;
@@ -370,7 +370,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     float3 origin = Scene[0].xyz;
     bool parallel = Scene[0].w < 0;
     float focal = abs(Scene[0].w);
-    float2 delta = float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/focal;
+    float2 delta = float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     float3 offset = Scene[1].xyz*delta.x+Scene[2].xyz*delta.y;
     if(parallel) origin += offset;
     float3 ray = parallel ? Scene[3].xyz : normalize(Scene[3].xyz+offset);
@@ -443,7 +443,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     uint mode=(uint)Scene[3].w;
     float outline=0;
     if(Scene[hit+2].w>0.5)
-        outline=mesh ? MeshEdge(face,delta*focal) : saturate(1-edge/footprint);
+        outline=mesh ? MeshEdge(face,delta*Scene[5].xy) : saturate(1-edge/footprint);
     float3 ink=Scene[hit].w>0.5 ? float3(1.0,0.55,0.035) : float3(0.025,0.03,0.04);
     bool material=Scene[hit+4].w>0.5;
     float4 surface=Scene[hit+3];
@@ -455,7 +455,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     if(program!=0 && (mode==2 || mode==3 || mode==12))
     {
         float distanceScale=parallel ? 1 : depth*dot(ray,Scene[3].xyz);
-        float2 scale=sampleSize*distanceScale/focal;
+        float2 scale=sampleSize*distanceScale*Scene[5].zw;
         float3 dx=Scene[1].xyz*scale.x;
         float3 dy=-Scene[2].xyz*scale.y;
         float3x2 coords=0;
@@ -562,7 +562,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
 // Composite front-to-back editor billboards using forward depth and masked texture coverage.
 float3 CompositeEditorSprites(float2 pixel,float viewDepth,float3 color)
 {
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint table=(uint)Scene[header].y;
     if(table==0)return color;
     uint count=(uint)Scene[table].x;
@@ -595,7 +595,7 @@ float3 TraceScene(float2 pixel,float2 sampleSize,out uint selected)
 {
     float depth;
     float3 color=TraceSceneGeometry(pixel,sampleSize,selected,depth);
-    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/abs(Scene[0].w);
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     float z=Scene[0].w<0?depth:depth*rsqrt(1+dot(delta,delta));
     return CompositeEditorSprites(pixel,z,ApplyEditorGrid(pixel,depth,color));
 }
@@ -606,9 +606,9 @@ float3 ApplyEditorGrid(float2 pixel,float depth,float3 color)
     if(Scene[4].y<1.5)return color;
     bool parallel=Scene[0].w<0;
     float focal=abs(Scene[0].w);
-    uint base=Scene[4].w>=2 ? 9:5;
+    uint base=Scene[4].w>=2 ? 10:6;
     float4 grid=Scene[base],axisX=Scene[base+1],axisY=Scene[base+2];
-    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/focal;
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     float3 offset=Scene[1].xyz*delta.x+Scene[2].xyz*delta.y;
     float3 relative=Scene[0].xyz-grid.xyz;
     if(parallel)

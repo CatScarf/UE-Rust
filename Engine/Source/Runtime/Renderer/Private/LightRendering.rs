@@ -53,7 +53,8 @@ impl FLocalLightSceneProxy {
                 .map(|(a, b)| (a - b) * (a - b))
                 .sum::<f32>()
                 .sqrt();
-            let radius = view.focal * light.attenuation_radius / distance.max(1.);
+            let radius =
+                view.focal.max(view.focal_y()) * light.attenuation_radius / distance.max(1.);
             let shadow_resolution =
                 Self::projected_resolution(radius, spot, light.shadow_resolution_scale);
             let shadow_fade = Self::fade(shadow_resolution);

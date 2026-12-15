@@ -33,6 +33,7 @@ struct FProbeFrame {
     materials: Vec<Weak<FRHIMaterialShader>>,
     projection: FRHIProbeHistory,
     extent: [u32; 2],
+    pixel_aspect: f32,
     rect: [u32; 4],
 }
 
@@ -83,6 +84,7 @@ impl FProbeFrame {
             materials,
             projection,
             extent: view.primary_extent(),
+            pixel_aspect: view.focal_y() / view.focal,
             rect: pass.rect,
         }
     }
@@ -118,7 +120,9 @@ impl FScreenProbeGatherTemporalState {
         let projection = previous
             .as_ref()
             .filter(|frame| {
-                self.lighting == self.pending && frame.matches(pass, view.primary_extent())
+                self.lighting == self.pending
+                    && frame.pixel_aspect == view.focal_y() / view.focal
+                    && frame.matches(pass, view.primary_extent())
             })
             .map(|frame| frame.projection);
         let materials = previous.map(|frame| frame.materials).unwrap_or_default();

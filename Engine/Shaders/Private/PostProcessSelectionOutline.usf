@@ -26,7 +26,7 @@ float3 DeferredSelectionOutline(float3 color,uint2 coord,float2 pixel,float opaq
 // Query selection coverage at a neighboring sample without evaluating its material.
 bool CoversSelection(uint instance, float2 pixel)
 {
-    float2 offset = float2(pixel.x - Scene[1].w, Scene[2].w - pixel.y) / abs(Scene[0].w);
+    float2 offset = float2(pixel.x - Scene[1].w, Scene[2].w - pixel.y) *Scene[5].zw;
     float3 shift = Scene[1].xyz * offset.x + Scene[2].xyz * offset.y;
     bool parallel = Scene[0].w < 0;
     float3 eye = Scene[0].xyz + (parallel ? shift : 0);

@@ -5,7 +5,7 @@ use ue_engine::{AActor, FSceneView, directional_light::UDirectionalLightComponen
 struct Projection {
     size: (u32, u32),
     center: [f32; 2],
-    focal: f32,
+    focal: [f32; 2],
     near_clip_plane: f32,
     parallel: bool,
     basis: [[f32; 3]; 4],
@@ -43,7 +43,7 @@ impl FInstanceCullingHistory {
         let projection = Projection {
             size,
             center: view.center,
-            focal: view.focal,
+            focal: [view.focal, view.focal_y()],
             near_clip_plane: view.near_clip_plane,
             parallel: view.parallel,
             basis: [view.origin, view.forward, view.right, view.up],

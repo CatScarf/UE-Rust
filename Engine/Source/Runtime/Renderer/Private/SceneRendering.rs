@@ -314,7 +314,7 @@ impl FSceneRenderer {
             + sh_rows
             + fog_rows
             + sky_rows
-            + 6
+            + 7
             + count * 5
             + usize::from(preview.is_some()) * 4
             + 2 * lights.len();
@@ -349,6 +349,11 @@ impl FSceneRenderer {
                 width as f32,
             ],
             f32::from(world.geometry.is_some()) + 2. * f32::from(preview.is_some()),
+        );
+        // Keep both projection axes and their inverses available to every scene pass.
+        data.push(
+            [view.focal, view.focal_y(), view.focal.recip()],
+            view.focal_y().recip(),
         );
         if let Some(p) = preview {
             let r = p.rect;

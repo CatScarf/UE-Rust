@@ -1,7 +1,7 @@
 // Project the depth texel diagonal onto the receiver normal for HZB traversal.
 float3 ScreenRayOrigin(float3 position,float3 normal,float depth)
 {
-    float3 diagonal=(Scene[1].xyz-Scene[2].xyz)*(depth/Scene[0].w);
+    float3 diagonal=(Scene[1].xyz*Scene[5].z-Scene[2].xyz*Scene[5].w)*depth;
     return position+normal*abs(dot(diagonal,normal));
 }
 
@@ -13,7 +13,7 @@ bool ProjectProbeRay(float3 origin,float3 direction,out float3 start,out float3 
     float rate=dot(direction,Scene[3].xyz);
     float2 viewXY=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
     float2 stepXY=float2(dot(direction,Scene[1].xyz),-dot(direction,Scene[2].xyz));
-    float focal=Scene[0].w;
+    float2 focal=Scene[5].xy;
     float2 center=float2(Scene[1].w,Scene[2].w)-ViewMin;
     float invDepth=rcp(max(depth,1e-5));
     start=float3(center+viewXY*(focal*invDepth),invDepth);
@@ -81,7 +81,7 @@ bool TraceProbeScreen(float3 origin,float3 direction,uint maxIterations,float re
         if(value.w<=0 || value.w>Scene[4].x)return false;
         normal=normalize(value.xyz*2-1);
         float2 delta=ViewMin+crossing.xy-float2(Scene[1].w,Scene[2].w);
-        float3 axis=Scene[3].xyz+(Scene[1].xyz*delta.x-Scene[2].xyz*delta.y)/Scene[0].w;
+        float3 axis=Scene[3].xyz+Scene[1].xyz*(delta.x*Scene[5].z)-Scene[2].xyz*(delta.y*Scene[5].w);
         if(dot(normal,axis)>0)normal=-normal;
         if(DeferredPassMode==0 && dot(normal,direction)>=0)return false;
         travel=length(Scene[0].xyz-origin+axis*closest);

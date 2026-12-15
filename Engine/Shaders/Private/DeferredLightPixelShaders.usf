@@ -243,7 +243,7 @@ float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,ui
 float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
 {
     specular=0;
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint skyRows=(uint)Scene[header].z;
     uint environment=(uint)Scene[header].w;
     uint fog=header+1+skyRows;
@@ -255,7 +255,7 @@ float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
     uint4 bins=(uint4)Scene[first+count*5];
     uint2 tile=(uint2)pixel/bins.w;
     uint primary=first+count*5+1+(tile.y*bins.x+tile.x)*bins.z;
-    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     float3 ray=normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
     int3 at=int3(coord,0);
     float4 normalId=LoadNormalAndPrimitive(at);
@@ -278,13 +278,13 @@ float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
 // Apply transmission, atmospheric extinction and display conversion once after reflection resolve.
 float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color,float exposure)
 {
-    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint environment=(uint)Scene[header].w;
     uint fog=header+1+(uint)Scene[header].z;
     uint film=fog+environment;
     int3 at=int3(coord,0);
     float viewDepth=SceneViewDepth(at);
-    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     float3 ray=normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
     float depth=viewDepth>0?viewDepth/max(1e-6,dot(ray,Scene[3].xyz)):1e9;
     if((uint)Scene[3].w==3)
@@ -326,7 +326,7 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
         {
             float4 packedNormal=GBufferA.Load(at);
             float3 n=normalize(packedNormal.xyz*2-1);
-            float2 xy=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+            float2 xy=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
             float3 axis=Scene[3].xyz+Scene[1].xyz*xy.x+Scene[2].xyz*xy.y;
             float3 view=-normalize(axis);
             if(dot(n,view)<0)n=-n;

@@ -103,6 +103,16 @@ pub use cluster_union_manager::{FClusterUnion, FClusterUnionManager};
 pub use pbd_clustered_particles::FConnectivityEdge;
 pub use pbd_rigid_clustering::{FClusterDestoryParameters, FRigidClustering};
 pub use pbd_rigid_clustering_types::EDamageEvaluationModel;
+#[path = "PBDAnimDriveConstraint.rs"]
+pub mod pbd_anim_drive_constraint;
+#[path = "../../Public/Chaos/PBDCollisionSpringConstraints.rs"]
+pub mod pbd_collision_spring_constraints;
+#[path = "VelocityField.rs"]
+pub mod velocity_field;
+#[path = "XPBDAnisotropicBendingConstraints.rs"]
+pub mod xpbd_anisotropic_bending_constraints;
+#[path = "XPBDStretchBiasElementConstraints.rs"]
+pub mod xpbd_stretch_bias_element_constraints;
 
 use geometry_core::TMeshAABBTree3;
 

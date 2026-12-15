@@ -1,6 +1,7 @@
 mod audio;
 mod chaos_broadphase;
 mod chaos_ccd_character;
+mod chaos_cloth_advanced;
 mod chaos_cloth_destruction;
 mod chaos_clustering;
 mod chaos_dynamics;
@@ -333,6 +334,7 @@ pub fn run() -> Result<(), String> {
     chaos_cloth_destruction::run().map_err(|e| format!("Chaos cloth and destruction: {e}"))?;
     chaos_ccd_character::run().map_err(|e| format!("Chaos CCD and character: {e}"))?;
     chaos_clustering::run().map_err(|e| format!("Chaos clustering: {e}"))?;
+    chaos_cloth_advanced::run().map_err(|e| format!("Chaos advanced cloth: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
     reference_skeleton::run().map_err(|e| format!("Reference hierarchy: {e}"))?;
     movie_scene::run().map_err(|e| format!("MovieScene: {e}"))?;

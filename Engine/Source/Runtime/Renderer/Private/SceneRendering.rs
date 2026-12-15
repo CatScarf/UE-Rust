@@ -60,6 +60,7 @@ use sky_atmosphere::FSkyAtmosphereSceneProxy;
 use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 
 struct FViewInputs<'a, 'b> {
+    surface_cache: ue_engine::scalability::FSurfaceCacheSettings,
     view: &'a FSceneView,
     opaque: bool,
     clock: [f32; 2],
@@ -177,6 +178,7 @@ impl FSceneRenderer {
         state: &mut FSceneViewState,
         timings: &mut FRenderTimings,
         FViewInputs {
+            surface_cache,
             view,
             opaque,
             clock,
@@ -368,6 +370,7 @@ impl FSceneRenderer {
                 &mut state.surface_cache,
                 draws.iter().map(|(_, _, batch)| *batch),
                 view,
+                surface_cache,
             )
             .map_err(|e| format!("Prepare Lumen mesh cards: {e}"))?;
             timings.planned_card_pages += scene.planned_pages();
@@ -912,6 +915,7 @@ impl FSceneRenderer {
                     screen_probes: false,
                     probe_history: None,
                     probe_resolution: Default::default(),
+                    radiance_cache: Default::default(),
                     radiance_probe_budget: 0,
                     probe_filter: Default::default(),
                     reflections: None,
@@ -980,6 +984,7 @@ impl FSceneRenderer {
             &mut self.states[0],
             timings,
             FViewInputs {
+                surface_cache: self.quality.surface_cache,
                 view,
                 opaque: base_pass.is_some() && !deferred,
                 clock,
@@ -1053,6 +1058,7 @@ impl FSceneRenderer {
                 state,
                 timings,
                 FViewInputs {
+                    surface_cache: self.quality.surface_cache,
                     view: other,
                     opaque: pane.is_some(),
                     clock,
@@ -1169,6 +1175,12 @@ impl FSceneRenderer {
                         repair_constants: [duration, pairs, radius, depth, temporal, 0.]
                             .map(f32::to_bits),
                     }
+                },
+                radiance_cache: rhi::FRHIRadianceCacheParameters {
+                    keep_frames: self.quality.keep_cached_probes,
+                    spatial_filter: self.quality.spatial_filter_probes,
+                    max_hit_angle: self.quality.spatial_filter_max_radiance_hit_angle(),
+                    new_data_weight: self.quality.radiance_cache_new_data_weight(),
                 },
                 radiance_probe_budget: self
                     .quality

@@ -364,6 +364,58 @@ impl FGlobalShader {
         ]
     }
 
+    /// Compile the native BC7, BC5 and BC6H material capture permutations.
+    pub fn lumen_card_compression() -> [Self; 3] {
+        let layers: [&'static [&'static str]; 3] = [
+            &[
+                "-DSURFACE_LAYER=1",
+                "-DCOMPRESS=1",
+                "-DCULL_UNDERGROUND_TEXELS=0",
+            ],
+            &[
+                "-DSURFACE_LAYER=2",
+                "-DCOMPRESS=1",
+                "-DCULL_UNDERGROUND_TEXELS=0",
+            ],
+            &[
+                "-DSURFACE_LAYER=3",
+                "-DCOMPRESS=1",
+                "-DCULL_UNDERGROUND_TEXELS=0",
+            ],
+        ];
+        layers.map(|defines| Self {
+            source: "/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCache.usf",
+            entry: "LumenCardCopyPS",
+            profile: "ps_6_0",
+            defines,
+        })
+    }
+
+    /// Generate an encoded clear block for each persistent color layer.
+    pub fn clear_compressed_atlas() -> [Self; 3] {
+        let layers: [&'static [&'static str]; 3] = [
+            &["-DSURFACE_LAYER=1", "-DTHREADGROUP_SIZE=8"],
+            &["-DSURFACE_LAYER=2", "-DTHREADGROUP_SIZE=8"],
+            &["-DSURFACE_LAYER=3", "-DTHREADGROUP_SIZE=8"],
+        ];
+        layers.map(|defines| Self {
+            source: "/Engine/Private/Lumen/SurfaceCache/LumenSurfaceCache.usf",
+            entry: "ClearCompressedAtlasCS",
+            profile: "cs_6_0",
+            defines,
+        })
+    }
+
+    /// Stage sampled floating-point texture values for offline GPU captures.
+    pub fn dump_texture_float() -> Self {
+        Self {
+            source: "/Engine/Private/Tools/DumpTexture.usf",
+            entry: "MainCS",
+            profile: "cs_6_0",
+            defines: &["-DDIM_TEXTURE_TYPE=0"],
+        }
+    }
+
     /// Sample the old physical layers into the current frame's temporary capture rectangles.
     pub fn lumen_card_resample() -> Self {
         Self {

@@ -765,6 +765,9 @@ impl FD3D12DynamicRHI {
                                             .filter(|&distance| distance > 0.)
                                             .unwrap_or(20000.),
                                         capture_sky: self.probe_history.is_none(),
+                                        parameters: frame
+                                            .map(|f| f.radiance_cache)
+                                            .unwrap_or_default(),
                                         budget: frame.map_or(0, |f| f.radiance_probe_budget),
                                         ordered: frame
                                             .is_some_and(|f| f.probe_filter.ordered_cache),

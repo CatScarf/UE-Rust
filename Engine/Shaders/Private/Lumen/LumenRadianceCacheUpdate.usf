@@ -71,8 +71,9 @@ void UpdateCacheForUsedProbes(uint slot)
     uint flags=SceneOutput[CacheWork+slot].y&CacheLit;
     if(cell<CacheCells)
     {
-        if(SceneOutput[2+cell].x!=0)age.x=frame;
-        if(frame-age.x<8)
+        bool marked=SceneOutput[2+cell].x!=0;
+        if(marked)age.x=frame;
+        if(marked || frame-age.x<asuint(ExposureLogRange.x))
         {
             SetProbeCenter(slot,cell);
             SceneOutput[CacheAge+slot]=age;
@@ -112,10 +113,14 @@ void AllocateUsedProbes(uint cell)
 // Rank existing probes by the age of the last trace relative to their last use.
 uint CachePriority(uint2 age,uint level)
 {
+#if UE_EXTERNAL_BRDF
+    return GetPriorityBucketIndex(age.y,age.x,level);
+#else
     if(age.y==0)return 0;
     uint elapsed=age.x>age.y?age.x-age.y:1;
     float score=log2(float(elapsed)/float(level+1));
     return uint(CacheBuckets-1-clamp(score,0.0,float(CacheBuckets-2)));
+#endif
 }
 
 // Accumulate work in quarter-resolution units and reserve the minimum for new probes.

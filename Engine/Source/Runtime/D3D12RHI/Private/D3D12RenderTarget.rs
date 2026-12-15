@@ -18,6 +18,7 @@ pub(super) struct FSceneTextures {
     rtv_stride: usize,
     srv_stride: u64,
     surface_cache: Option<[ID3D12Resource; 13]>,
+    compressed_surface_cache: bool,
 }
 
 /// Retain seven diffuse polynomial vectors and one average brightness vector.
@@ -349,6 +350,22 @@ impl FSkyLightCapture {
 }
 
 impl FSceneTextures {
+    /// Serialize dependent atomics and tile reads without leaving unordered access state.
+    fn order(list: &ID3D12GraphicsCommandList) {
+        let barrier = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+            },
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: A null UAV resource orders all outstanding writes on this command list.
+        unsafe {
+            list.ResourceBarrier(&[barrier]);
+        }
+    }
+
     /// Recreate the deferred inputs in each table without copying from a shader-visible heap.
     fn init_sky_tables(&self, device: &ID3D12Device) {
         let stride = self.srv_stride as usize;
@@ -687,6 +704,7 @@ impl FSceneTextures {
                 .map_err(|e| format!("Create scene sky targets: {e}"))?,
             shadow: None,
             surface_cache: None,
+            compressed_surface_cache: false,
             color,
             images,
             depth,
@@ -827,12 +845,16 @@ impl FSceneTextures {
         atlas: Option<&FSurfaceCacheAtlas>,
     ) {
         self.surface_cache = atlas.map(|a| a.images.clone());
+        self.compressed_surface_cache = atlas.is_some_and(FSurfaceCacheAtlas::is_compressed);
         #[allow(unsafe_code)]
         // SAFETY: The deferred heap retains the complete atlas set, including null views for empty scenes.
         unsafe {
             let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
             slot.ptr += 19 * self.srv_stride as usize;
-            for (i, format) in FSurfaceCacheAtlas::FORMATS.into_iter().enumerate() {
+            for (i, format) in FSurfaceCacheAtlas::formats(self.compressed_surface_cache)
+                .into_iter()
+                .enumerate()
+            {
                 let mut desc = Self::depth_view();
                 desc.Format = format;
                 device.CreateShaderResourceView(
@@ -1270,7 +1292,10 @@ impl FSceneTextures {
             shadow.transition(list, read)
         }
         if let Some(layers) = &self.surface_cache {
-            for layer in layers {
+            for (index, layer) in layers.iter().enumerate() {
+                if self.compressed_surface_cache && (1..=3).contains(&index) {
+                    continue;
+                }
                 FD3D12DynamicRHI::transition(list, layer, before, after);
             }
         }
@@ -1339,6 +1364,9 @@ impl FSceneTextures {
 }
 
 pub(super) struct FCardCaptureAtlas {
+    pub(super) requested: rhi::ESurfaceCacheCompression,
+    pub(super) compression: rhi::ESurfaceCacheCompression,
+    blocks: Option<ID3D12Resource>,
     lighting: FCardCaptureLightingAtlas,
     pub(super) size: [u32; 2],
     pub(super) images: [ID3D12Resource; 3],
@@ -1355,7 +1383,11 @@ impl FCardCaptureAtlas {
     ];
 
     /// Create a compact capture atlas with separate albedo, normal and radiance targets.
-    pub(super) fn new(device: &ID3D12Device, size: [u32; 2]) -> Result<Self, String> {
+    pub(super) fn new(
+        device: &ID3D12Device,
+        size: [u32; 2],
+        requested: rhi::ESurfaceCacheCompression,
+    ) -> Result<Self, String> {
         if size.iter().any(|&n| n == 0 || n > 16384) {
             return Err(format!("Invalid capture atlas {size:?}"));
         }
@@ -1387,7 +1419,30 @@ impl FCardCaptureAtlas {
             }
             (heap, stride)
         };
+        let compression = FD3D12AdapterDesc::surface_cache_compression(device, requested)
+            .map_err(|e| format!("Select Lumen atlas compression: {e}"))?;
+        tracing::debug!(
+            ?requested,
+            ?compression,
+            ?size,
+            "Created card capture atlas"
+        );
         Ok(Self {
+            requested,
+            compression,
+            blocks: if compression == rhi::ESurfaceCacheCompression::CopyTextureRegion {
+                Some(
+                    FD3D12DynamicRHI::surface_texture(
+                        device,
+                        size.map(|n| n.div_ceil(4)),
+                        DXGI_FORMAT_R32G32B32A32_UINT,
+                        true,
+                    )
+                    .map_err(|e| format!("Create compressed capture blocks: {e}"))?,
+                )
+            } else {
+                None
+            },
             lighting: FCardCaptureLightingAtlas::new(device, size)
                 .map_err(|e| format!("Prepare temporary card lighting: {e}"))?,
             size,
@@ -1475,6 +1530,7 @@ impl FCardCaptureAtlas {
 /// Keep visibility explicit because the rectangle VS and lighting PS both use register zero.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ECardCopyStage {
+    Compress,
     Material,
     Reproject,
     Resample,
@@ -1485,6 +1541,7 @@ impl ECardCopyStage {
     /// Describe exactly the SRVs used by the active entry point.
     fn resource_count(self) -> u32 {
         match self {
+            Self::Compress => 3,
             Self::Material => 4,
             Self::Reproject => 7,
             Self::Resample => 9,
@@ -1497,7 +1554,11 @@ impl ECardCopyStage {
         D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
             BaseShaderRegister: if self == Self::Publish { 3 } else { 0 },
-            NumDescriptors: if self == Self::Publish { 2 } else { 4 },
+            NumDescriptors: match self {
+                Self::Publish => 2,
+                Self::Compress => 1,
+                _ => 4,
+            },
             ..Default::default()
         }
     }
@@ -1527,7 +1588,153 @@ impl ECardCopyStage {
     }
 }
 
+struct FCardBlockEncoder<'a> {
+    list: &'a ID3D12GraphicsCommandList,
+    direct: bool,
+    source_size: [u32; 2],
+    bindings: &'a FCardCopyBindings,
+    pipeline: &'a FCardCompressionPipeline,
+    size: [u32; 2],
+}
+
+impl FCardBlockEncoder<'_> {
+    /// Address a separate alias per layer or the shared temporary block UAV.
+    fn output(&self, index: usize) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        let slot = if self.direct { index as u32 } else { 0 };
+        self.bindings
+            .table(FCardHistoryDescriptors::BLOCK_OUTPUT + slot)
+    }
+
+    /// Encode zero-valued texels with the layer codec to obtain its valid empty block.
+    fn clear(&self, index: usize) {
+        let [w, h] = self.size;
+        let [w, h] = if self.direct { [w * 4, h * 4] } else { [w, h] };
+        let constants = [0, 0, 0, 0, w, h];
+        let output = self.output(index);
+        let list = self.list;
+        #[allow(unsafe_code)]
+        // SAFETY: The clear signature binds one uint4 UAV followed by a padded float3 and uint2.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(self.bindings.heap.clone())]);
+            list.SetComputeRootSignature(&self.pipeline.clear_root);
+            list.SetPipelineState(&self.pipeline.clear[index]);
+            list.SetComputeRootDescriptorTable(0, output);
+            list.SetComputeRoot32BitConstants(1, 6, constants.as_ptr().cast(), 0);
+            list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+    }
+
+    /// Rasterize one fragment per complete block using the capture rectangle stream.
+    fn draw(&self, index: usize) {
+        let [w, h] = self.size;
+        let u = 1. / w as f32;
+        let v = 1. / h as f32;
+        let [s, t] = self.source_size.map(|n| 1. / n as f32);
+        let vertex = [0.25, u, v, 0., s, t, 0.];
+        let pixel = [s * 0.25, t * 0.25];
+        let list = self.list;
+        let rects = self.bindings.table(if self.direct {
+            0
+        } else {
+            FCardHistoryDescriptors::CAPTURE_RECTS
+        });
+        let textures = self.bindings.table(2);
+        let output = self.output(index);
+        #[allow(unsafe_code)]
+        // SAFETY: The captured texture SRVs and disjoint output blocks outlive command execution.
+        unsafe {
+            list.OMSetRenderTargets(0, None, false, None);
+            list.SetDescriptorHeaps(&[Some(self.bindings.heap.clone())]);
+            list.SetGraphicsRootSignature(&self.pipeline.root);
+            list.SetPipelineState(&self.pipeline.encode[index]);
+            list.SetGraphicsRootDescriptorTable(0, rects);
+            list.SetGraphicsRootDescriptorTable(1, textures);
+            list.SetGraphicsRoot32BitConstants(2, 7, vertex.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstants(3, 2, pixel.as_ptr().cast(), 0);
+            list.SetGraphicsRootDescriptorTable(4, output);
+            FCardCopyPipeline::set_viewport(list, [w, h]);
+            list.DrawInstanced(6, self.bindings.count, 0, 0);
+        }
+    }
+
+    /// Synchronize each staging write with the region copies and restore both resources.
+    fn transfer(
+        &self,
+        blocks: &ID3D12Resource,
+        destination: &ID3D12Resource,
+        regions: &[texture_copy::FBlockCopyRegion],
+    ) {
+        let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        let read = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+        let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        let dst = D3D12_RESOURCE_STATE_COPY_DEST;
+        FD3D12DynamicRHI::transition(self.list, blocks, write, src);
+        FD3D12DynamicRHI::transition(self.list, destination, read, dst);
+        FD3D12DynamicRHI::copy_texture_blocks(self.list, blocks, destination, regions);
+        FD3D12DynamicRHI::transition(self.list, destination, dst, read);
+        FD3D12DynamicRHI::transition(self.list, blocks, src, write);
+    }
+}
+
+struct FCardCompressionPipeline {
+    root: ID3D12RootSignature,
+    encode: [ID3D12PipelineState; 3],
+    clear_root: ID3D12RootSignature,
+    clear: [ID3D12PipelineState; 3],
+    staging: texture_copy::FTextureCopy,
+}
+
+impl FCardCompressionPipeline {
+    /// Compile the native block encoders with a single uint4 UAV and no color attachments.
+    fn new(
+        device: &ID3D12Device,
+        shaders: &render_core::shader::FCardCaptureShaders,
+    ) -> Result<Self, String> {
+        let root = FCardCopyPipeline::signature(device, ECardCopyStage::Compress)
+            .map_err(|e| format!("Create capture compression signature: {e}"))?;
+        let encode = |index: usize| {
+            FD3D12DynamicRHI::graphics_pipeline(
+                device,
+                &root,
+                &shaders.rectangles,
+                &shaders.compress[index],
+                |desc| {
+                    desc.NumRenderTargets = 0;
+                    desc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+                },
+            )
+            .map_err(|e| format!("Create encoder for material layer {index}: {e}"))
+        };
+        let encode = [encode(0)?, encode(1)?, encode(2)?];
+        let output = ECardCopyStage::Compress.outputs();
+        let all = D3D12_SHADER_VISIBILITY_ALL;
+        let clear_root = uav::compute_root(
+            device,
+            &[
+                FCardCopyPipeline::table(all, &output),
+                FCardCopyPipeline::constants(all, 6),
+            ],
+        )
+        .map_err(|e| format!("Create compressed clear signature: {e}"))?;
+        let clear = |index: usize| {
+            uav::compute_pso(device, &clear_root, &shaders.clear_compressed[index])
+                .map_err(|e| format!("Create block clear for layer {index}: {e}"))
+        };
+        let clear = [clear(0)?, clear(1)?, clear(2)?];
+        let staging = texture_copy::FTextureCopy::new(device, &shaders.dump_texture)
+            .map_err(|e| format!("Prepare material atlas readback: {e}"))?;
+        Ok(Self {
+            root,
+            encode,
+            clear_root,
+            clear,
+            staging,
+        })
+    }
+}
+
 pub(super) struct FCardCopyPipeline {
+    compression: FCardCompressionPipeline,
     root: ID3D12RootSignature,
     layers: [ID3D12PipelineState; 4],
     material_root: ID3D12RootSignature,
@@ -1539,6 +1746,27 @@ pub(super) struct FCardCopyPipeline {
 }
 
 impl FCardCopyPipeline {
+    /// Match both the scissor and viewport to the destination's texel or block grid.
+    fn set_viewport(list: &ID3D12GraphicsCommandList, [w, h]: [u32; 2]) {
+        #[allow(unsafe_code)]
+        // SAFETY: The allocated destination bounds fit in signed scissor coordinates.
+        unsafe {
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                Width: w as f32,
+                Height: h as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]);
+            list.RSSetScissorRects(&[RECT {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            }]);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+    }
+
     /// Expose one contiguous register range from a descriptor table.
     fn table(
         visibility: D3D12_SHADER_VISIBILITY,
@@ -1592,12 +1820,19 @@ impl FCardCopyPipeline {
                 Self::table(all, &outputs),
                 Self::constants(all, 5),
             ],
-            ECardCopyStage::Material | ECardCopyStage::Publish | ECardCopyStage::Reproject => {
+            ECardCopyStage::Compress
+            | ECardCopyStage::Material
+            | ECardCopyStage::Publish
+            | ECardCopyStage::Reproject => {
                 let mut params = vec![
                     Self::table(vertex, &rectangles),
                     Self::table(pixel, &resources),
                     Self::constants(vertex, 7),
                 ];
+                if stage == ECardCopyStage::Compress {
+                    params.push(Self::constants(pixel, 2));
+                    params.push(Self::table(pixel, &outputs));
+                }
                 if stage == ECardCopyStage::Reproject {
                     params.push(Self::constants(pixel, 5));
                 }
@@ -1706,6 +1941,8 @@ impl FCardCopyPipeline {
         Ok(Self {
             root,
             layers,
+            compression: FCardCompressionPipeline::new(device, shaders)
+                .map_err(|e| format!("Build surface compression passes: {e}"))?,
             material_root,
             material_resample,
             resample_root,
@@ -2373,22 +2610,6 @@ impl FCardDirectLightingDispatch {
         FD3D12DynamicRHI::transition(list, &self.work, source, uav);
     }
 
-    /// Serialize dependent atomics and tile reads without leaving unordered access state.
-    fn order(list: &ID3D12GraphicsCommandList) {
-        let barrier = D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-            Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
-            },
-            ..Default::default()
-        };
-        #[allow(unsafe_code)]
-        // SAFETY: A null UAV resource orders all outstanding writes on this command list.
-        unsafe {
-            list.ResourceBarrier(&[barrier]);
-        }
-    }
-
     /// Reuse immutable scene row addresses and publish the active card range.
     fn bind(&self, list: &ID3D12GraphicsCommandList, constants: [u32; 8], count: u32) {
         #[allow(unsafe_code)]
@@ -2432,7 +2653,7 @@ impl FCardDirectLightingDispatch {
                 },
             );
         } else {
-            Self::order(list);
+            FSceneTextures::order(list);
         }
     }
 
@@ -2472,7 +2693,7 @@ impl FCardDirectLightingDispatch {
             }
             list.SetPipelineState(&pipelines[0]);
         }
-        Self::order(list);
+        FSceneTextures::order(list);
     }
 
     /// Complete each light queue before its memory is reused by the next card range.
@@ -2543,6 +2764,7 @@ impl FCardDirectLightingDispatch {
 }
 
 pub(super) struct FSurfaceCacheAtlas {
+    pub(super) compression: rhi::ESurfaceCacheCompression,
     direct: FCardDirectLightingDispatch,
     shadow: FCardTileShadowAtlas,
     dispatch: FCardRadiosityDispatch,
@@ -2554,6 +2776,25 @@ pub(super) struct FSurfaceCacheAtlas {
 }
 
 impl FSurfaceCacheAtlas {
+    /// Compressed material layers remain sampled outside the block encoder.
+    fn is_compressed(&self) -> bool {
+        self.compression != rhi::ESurfaceCacheCompression::Disabled
+    }
+
+    /// Keep depth uncompressed and store only the three material channels in BC blocks.
+    fn formats(compressed: bool) -> [DXGI_FORMAT; 4] {
+        if compressed {
+            [
+                Self::FORMATS[0],
+                DXGI_FORMAT_BC7_UNORM,
+                DXGI_FORMAT_BC5_UNORM,
+                DXGI_FORMAT_BC6H_UF16,
+            ]
+        } else {
+            Self::FORMATS
+        }
+    }
+
     const FORMATS: [DXGI_FORMAT; 4] = [
         DXGI_FORMAT_R16_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -2591,7 +2832,9 @@ impl FSurfaceCacheAtlas {
         device: &ID3D12Device,
         size: [u32; 2],
         radiosity: rhi::FRHIRadiosityParameters,
+        compression: rhi::ESurfaceCacheCompression,
     ) -> Result<Self, String> {
+        let compressed = compression != rhi::ESurfaceCacheCompression::Disabled;
         if size.iter().any(|&n| n == 0 || n > 8192) {
             return Err(format!("Invalid physical card atlas {size:?}"));
         }
@@ -2619,7 +2862,17 @@ impl FSurfaceCacheAtlas {
                     | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             )
         };
-        let [d, a, n, e] = Self::FORMATS.map(|format| FSceneTextures::image(device, size, format));
+        let [d, a, n, e] = Self::formats(compressed).map(|format| {
+            if compression == rhi::ESurfaceCacheCompression::UAVAliasing
+                && format != Self::FORMATS[0]
+            {
+                FD3D12DynamicRHI::surface_uav_texture(device, size, format)
+            } else if compressed && format != Self::FORMATS[0] {
+                FD3D12DynamicRHI::surface_texture(device, size, format, false)
+            } else {
+                FSceneTextures::image(device, size, format)
+            }
+        });
         let images = [
             d.map_err(|e| format!("Allocate surface depth: {e}"))?,
             a.map_err(|e| format!("Allocate surface albedo: {e}"))?,
@@ -2649,8 +2902,10 @@ impl FSurfaceCacheAtlas {
                 .map_err(|e| format!("Create physical card targets: {e}"))?;
             let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
             let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
-            for image in &images {
-                device.CreateRenderTargetView(image, None, slot);
+            for (index, image) in images.iter().enumerate() {
+                if !compressed || !(1..=3).contains(&index) {
+                    device.CreateRenderTargetView(image, None, slot);
+                }
                 slot.ptr += stride;
             }
             (heap, stride)
@@ -2660,6 +2915,7 @@ impl FSurfaceCacheAtlas {
         let dispatch = FCardRadiosityDispatch::new(device, layout)
             .map_err(|e| format!("Create radiosity work queue: {e}"))?;
         Ok(Self {
+            compression,
             shadow: FCardTileShadowAtlas::new(device, size)
                 .map_err(|e| format!("Prepare physical shadow masks: {e}"))?,
             size,
@@ -2694,21 +2950,13 @@ impl FSurfaceCacheAtlas {
             slot.ptr += 2 * bindings.stride;
             list.SetGraphicsRootDescriptorTable(1, slot);
             list.SetGraphicsRoot32BitConstants(2, 7, constants.as_ptr().cast(), 0);
-            list.RSSetViewports(&[D3D12_VIEWPORT {
-                Width: w as f32,
-                Height: h as f32,
-                MaxDepth: 1.,
-                ..Default::default()
-            }]);
-            list.RSSetScissorRects(&[RECT {
-                left: 0,
-                top: 0,
-                right: w as i32,
-                bottom: h as i32,
-            }]);
-            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            FCardCopyPipeline::set_viewport(list, [w, h]);
             let mut target = self.rtv.GetCPUDescriptorHandleForHeapStart();
             for (layer, state) in pipeline.layers.iter().enumerate() {
+                if self.is_compressed() && layer != 0 {
+                    target.ptr += self.stride;
+                    continue;
+                }
                 list.OMSetRenderTargets(1, Some(&target), false, None);
                 if clear {
                     let value = if layer == 0 {
@@ -2902,16 +3150,158 @@ impl FSurfaceCacheAtlas {
         Ok(())
     }
 
+    /// Read decoded texels for compressed layers and the native storage for all other layers.
+    fn dump_material(
+        &self,
+        dump: &mut dump_gpu::FDump,
+        pipeline: &FCardCopyPipeline,
+        index: usize,
+        name: &str,
+    ) -> Result<(), String> {
+        let image = &self.images[index];
+        if self.is_compressed() && (1..=3).contains(&index) {
+            dump.compressed_texture(name, image, &pipeline.compression.staging)
+                .map_err(|e| format!("Decode material texture {name}: {e}"))
+        } else {
+            dump.texture(name, image, D3D12_RESOURCE_STATE_RENDER_TARGET)
+                .map_err(|e| format!("Read material texture {name}: {e}"))
+        }
+    }
+
+    /// Write compressed blocks directly into their physical page locations through castable views.
+    fn compress_in_place(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCompressionPipeline,
+        source: &FCardCaptureAtlas,
+        bindings: &FCardCopyBindings,
+        dump: &mut dump_gpu::FDump,
+        new_atlas: bool,
+    ) {
+        let encoder = FCardBlockEncoder {
+            list,
+            bindings,
+            pipeline,
+            direct: true,
+            source_size: source.size.map(|n| n / 4),
+            size: self.size.map(|n| n / 4),
+        };
+        let names = ["Albedo", "Normal", "Emissive"];
+        let read = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+        let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        let initial = if new_atlas {
+            D3D12_RESOURCE_STATE_COMMON
+        } else {
+            read
+        };
+        for (index, name) in names.iter().enumerate() {
+            let image = &self.images[index + 1];
+            FD3D12DynamicRHI::transition(list, image, initial, write);
+            if bindings.clear_blocks {
+                dump.begin(&format!("LumenScene/ClearCompressedAtlas {name}"), &[]);
+                encoder.clear(index);
+                dump.end();
+            }
+        }
+        if bindings.clear_blocks {
+            FSceneTextures::order(list);
+        }
+        for (index, name) in names.iter().enumerate() {
+            let image = &self.images[index + 1];
+            let input = format!("Lumen.CardCapture{name}Atlas");
+            dump.begin(
+                &format!("LumenScene/CompressToSurfaceCache {name}"),
+                &["Lumen.CardPhysicalRects", "Lumen.CardCaptureRects", &input],
+            );
+            encoder.draw(index);
+            dump.end();
+            FD3D12DynamicRHI::transition(list, image, write, read);
+        }
+    }
+
+    /// Keep all untouched pages resident while replacing only freshly captured blocks.
+    pub(super) fn compress_materials(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &FCardCopyPipeline,
+        source: &FCardCaptureAtlas,
+        bindings: &FCardCopyBindings,
+        dump: &mut dump_gpu::FDump,
+        new_atlas: bool,
+    ) -> Result<(), String> {
+        if !self.is_compressed() {
+            return Ok(());
+        }
+        if self.compression == rhi::ESurfaceCacheCompression::UAVAliasing {
+            self.compress_in_place(
+                list,
+                &pipeline.compression,
+                source,
+                bindings,
+                dump,
+                new_atlas,
+            );
+            return Ok(());
+        }
+        let blocks = source
+            .blocks
+            .as_ref()
+            .ok_or("Compressed atlas lacks capture storage")?;
+        let encoder = FCardBlockEncoder {
+            list,
+            bindings,
+            pipeline: &pipeline.compression,
+            direct: false,
+            source_size: source.size.map(|n| n / 4),
+            size: source.size.map(|n| n / 4),
+        };
+        let names = ["Albedo", "Normal", "Emissive"];
+        if !bindings.block_clears.is_empty() {
+            for (index, name) in names.iter().enumerate() {
+                dump.begin(&format!("LumenScene/ClearCompressedAtlas {name}"), &[]);
+                encoder.clear(index);
+                encoder.transfer(blocks, &self.images[index + 1], &bindings.block_clears);
+                dump.end();
+            }
+        }
+        if bindings.block_copies.is_empty() {
+            return Ok(());
+        }
+        for (index, name) in names.iter().enumerate() {
+            let input = format!("Lumen.CardCapture{name}Atlas");
+            let encoded = format!("Lumen.Compressed{name}Blocks");
+            dump.begin(
+                &format!("LumenScene/CompressToTemp {name}"),
+                &["Lumen.CardCaptureRects", &input],
+            );
+            encoder.draw(index);
+            dump.end();
+            dump.texture(&encoded, blocks, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+                .map_err(|e| format!("Read compressed {name} blocks: {e}"))?;
+            dump.begin(
+                &format!("LumenScene/CopyTextureRegion {name}"),
+                &[&encoded, "Lumen.CardPhysicalRects"],
+            );
+            encoder.transfer(blocks, &self.images[index + 1], &bindings.block_copies);
+            dump.end();
+        }
+        Ok(())
+    }
+
     /// Snapshot the physical atlas after encoding the new rows of the page table.
-    pub(super) fn dump(&self, dump: &mut dump_gpu::FDump) -> Result<(), String> {
+    pub(super) fn dump(
+        &self,
+        dump: &mut dump_gpu::FDump,
+        pipeline: &FCardCopyPipeline,
+    ) -> Result<(), String> {
         let names = [
             "Lumen.SurfaceCache.Depth",
             "Lumen.SurfaceCache.Albedo",
             "Lumen.SurfaceCache.Normal",
             "Lumen.SurfaceCache.Emissive",
         ];
-        for (name, layer) in names.into_iter().zip(&self.images) {
-            dump.texture(name, layer, D3D12_RESOURCE_STATE_RENDER_TARGET)
+        for (index, name) in names.into_iter().enumerate() {
+            self.dump_material(dump, pipeline, index, name)
                 .map_err(|e| format!("Dump {name}: {e}"))?;
         }
         Ok(())
@@ -3009,6 +3399,9 @@ pub(super) struct FCardCopyBindings {
     upload: FCardHistoryUpload,
     reads_history: bool,
     material_copy_count: u32,
+    clear_blocks: bool,
+    block_copies: Vec<texture_copy::FBlockCopyRegion>,
+    block_clears: Vec<texture_copy::FBlockCopyRegion>,
     diffuse_color_boost: f32,
     lighting_clear: FCardLightingClearRects,
 
@@ -3029,7 +3422,9 @@ impl FCardCopyBindings {
                     (page.rect, source.size)
                 };
                 for (axis, limit) in size.into_iter().enumerate() {
-                    if rect[1][axis] > limit
+                    if !rect[0][axis].is_multiple_of(8)
+                        || !rect[1][axis].is_multiple_of(8)
+                        || rect[1][axis] > limit
                         || rect[0][axis] >= rect[1][axis]
                         || page.destination[1][axis].checked_sub(page.destination[0][axis])
                             != page.rect[1][axis].checked_sub(page.rect[0][axis])
@@ -3114,9 +3509,41 @@ impl FCardCopyBindings {
                     .filter(|p| p.copy_card_index.is_some())
                     .count() as u32
             };
+            let mut block_copies = Vec::new();
+            let mut block_clears = Vec::new();
+            if let Some(blocks) = &atlas.blocks {
+                descriptors.write(FCardHistoryDescriptors::BLOCK_OUTPUT, blocks, None);
+                if clear {
+                    block_clears =
+                        texture_copy::FBlockCopyRegion::clear_regions(atlas.size, physical.size)
+                            .map_err(|e| format!("Build physical surface clear regions: {e}"))?;
+                }
+                block_copies.reserve(source.pages.len());
+                for page in &source.pages {
+                    block_copies.push(
+                        texture_copy::FBlockCopyRegion::new(
+                            page.rect,
+                            page.destination[0],
+                            atlas.size,
+                            physical.size,
+                        )
+                        .map_err(|e| {
+                            format!("Build block transfer for page {}: {e}", page.page_index)
+                        })?,
+                    );
+                }
+            }
+            if physical.compression == rhi::ESurfaceCacheCompression::UAVAliasing {
+                descriptors.block_outputs(physical);
+            }
+            if material_copy_count != 0 || atlas.blocks.is_some() {
+                descriptors
+                    .capture_rectangles(&upload, count)
+                    .map_err(|e| format!("Bind capture rectangle pair: {e}"))?;
+            }
             if material_copy_count != 0 {
                 descriptors
-                    .material_sources(physical, &upload, count)
+                    .material_sources(physical, &upload)
                     .map_err(|e| format!("Bind previous surface materials: {e}"))?;
             }
             descriptors.resample(physical, &atlas.lighting);
@@ -3124,6 +3551,9 @@ impl FCardCopyBindings {
             Ok(Self {
                 upload,
                 material_copy_count,
+                clear_blocks: clear,
+                block_copies,
+                block_clears,
                 reads_history: !clear
                     && source.pages.iter().any(|page| page.resample_last_lighting),
                 diffuse_color_boost: source.diffuse_color_boost,
@@ -3152,7 +3582,8 @@ impl FCardHistoryDescriptors<'_> {
     const PIXEL_UAV: u32 = Self::PIXEL_SRV + 6;
     const CAPTURE_RECTS: u32 = Self::PIXEL_UAV + 2;
     const MATERIAL_SRV: u32 = Self::CAPTURE_RECTS + 2;
-    const COUNT: u32 = Self::MATERIAL_SRV + 7;
+    const BLOCK_OUTPUT: u32 = Self::MATERIAL_SRV + 7;
+    const COUNT: u32 = Self::BLOCK_OUTPUT + 3;
 
     /// Address one slot in the shared capture heap.
     fn slot(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
@@ -3226,14 +3657,22 @@ impl FCardHistoryDescriptors<'_> {
         self.read(first + 6, &upload.buffer, Some(&desc));
         Ok(())
     }
+    /// Publish one writable uint4 per BC block without changing the sampled material format.
+    fn block_outputs(&self, physical: &FSurfaceCacheAtlas) {
+        let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: DXGI_FORMAT_R32G32B32A32_UINT,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_UAV::default(),
+            },
+        };
+        for (index, layer) in physical.images[1..4].iter().enumerate() {
+            self.write(Self::BLOCK_OUTPUT + index as u32, layer, Some(&view));
+        }
+    }
 
-    /// Bind old card geometry and all four physical material layers before any atlas write.
-    fn material_sources(
-        &self,
-        physical: &FSurfaceCacheAtlas,
-        upload: &FCardHistoryUpload,
-        count: u32,
-    ) -> Result<(), String> {
+    /// Bind the temporary page bounds as both vertex input and destination.
+    fn capture_rectangles(&self, upload: &FCardHistoryUpload, count: u32) -> Result<(), String> {
         let bytes = count
             .checked_mul(16)
             .ok_or("Material rectangle range overflow")?;
@@ -3251,6 +3690,15 @@ impl FCardHistoryDescriptors<'_> {
                 Some(&rect_view),
             );
         }
+        Ok(())
+    }
+
+    /// Bind the previous frame only when a shared card has a valid source.
+    fn material_sources(
+        &self,
+        physical: &FSurfaceCacheAtlas,
+        upload: &FCardHistoryUpload,
+    ) -> Result<(), String> {
         let first = Self::MATERIAL_SRV;
         for (index, range, format, stride) in [
             (0, upload.cards, DXGI_FORMAT_UNKNOWN, 16),
@@ -3437,6 +3885,7 @@ impl FCardCopyBindings {
         #[allow(unsafe_code)]
         // SAFETY: Three adjacent RTVs precede UAV registers three and four in the pixel stage.
         unsafe {
+            list.SetDescriptorHeaps(&[Some(self.heap.clone())]);
             list.SetGraphicsRootSignature(&pipeline.publish_root);
             list.SetGraphicsRootDescriptorTable(0, rectangles);
             list.SetGraphicsRootDescriptorTable(1, input);
@@ -3479,8 +3928,8 @@ impl FSurfaceCacheAtlas {
         if dump.active() {
             dump.begin("LumenScene/ImportMaterialHistory", &[]);
             dump.end();
-            for (name, layer) in history.into_iter().zip(&self.images) {
-                dump.texture(name, layer, render)
+            for (index, name) in history.into_iter().enumerate() {
+                self.dump_material(dump, pipeline, index, name)
                     .map_err(|e| format!("Read old material layer {name}: {e}"))?;
             }
         }
@@ -3497,11 +3946,11 @@ impl FSurfaceCacheAtlas {
                 history[3],
             ],
         );
-        for image in &self.images[..4] {
+        for image in &self.images[..if self.is_compressed() { 1 } else { 4 }] {
             FD3D12DynamicRHI::transition(list, image, render, read);
         }
         bindings.draw_materials(list, pipeline, capture.size, self.size);
-        for image in &self.images[..4] {
+        for image in &self.images[..if self.is_compressed() { 1 } else { 4 }] {
             FD3D12DynamicRHI::transition(list, image, read, render);
         }
         dump.end();
@@ -3656,6 +4105,9 @@ impl FSurfaceCacheAtlas {
         let mut first = unsafe { self.rtv.GetCPUDescriptorHandleForHeapStart() };
         first.ptr += 4 * self.stride;
         FD3D12DynamicRHI::transition(list, &self.images[7], render, write);
+        if self.is_compressed() {
+            FCardCopyPipeline::set_viewport(list, self.size);
+        }
         bindings.draw_history(
             list,
             pipeline,

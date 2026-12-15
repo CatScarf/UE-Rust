@@ -455,6 +455,33 @@ pub(super) fn compile(
             .map_err(|e| format!("Link material resampling: {e}"))?;
             linked.as_slice()
         }
+        "cs_6_0" if shader.source == FGlobalShader::dump_texture_float().source => {
+            args.push("-DCOMPUTESHADER=1");
+            shader_compiler_common::minifier::standalone_body(&source, &["../Common.ush"])
+                .map_err(|e| format!("Isolate GPU texture staging: {e}"))?
+        }
+        "ps_6_0" | "cs_6_0"
+            if shader.entry == "ClearCompressedAtlasCS"
+                || (shader.entry == "LumenCardCopyPS"
+                    && shader.defines.contains(&"-DCOMPRESS=1")) =>
+        {
+            let clear = shader.entry == "ClearCompressedAtlasCS";
+            args.push(if clear {
+                "-DCOMPUTESHADER=1"
+            } else {
+                "-DPIXELSHADER=1"
+            });
+            let pass = std::str::from_utf8(&source)
+                .map_err(|e| format!("Decode surface compression pass: {e}"))?;
+            linked =
+                shader_compiler_common::minifier::lumen_compressed_atlas(pass, clear, |name| {
+                    let path = source_file(&mount, name)
+                        .map_err(|e| format!("Resolve block compression dependency {name}: {e}"))?;
+                    fs::read_to_string(&path).map_err(|e| format!("Read encoder {name}: {e}"))
+                })
+                .map_err(|e| format!("Link {}: {e}", shader.entry))?;
+            linked.as_slice()
+        }
         "ps_6_0" if shader.entry == "LumenCardCopyPS" => {
             args.push("-DPIXELSHADER=1");
             linked = card_copy_source(&mount, &source)

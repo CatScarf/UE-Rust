@@ -1001,6 +1001,162 @@ SamplerState GlobalPointClampedSampler : register(s0);
     Ok(result)
 }
 
+/// Link the native probe depth codec, directional offset and priority calculation.
+pub fn lumen_radiance_cache(
+    interpolation: &[u8],
+    tracing: &[u8],
+    update: &[u8],
+) -> Result<Vec<u8>, String> {
+    let interpolation = FShaderDefinitions::parse(interpolation)
+        .map_err(|e| format!("Parse probe interpolation: {e}"))?;
+    let mut output = interpolation
+        .structure("FProbeDepth")
+        .map_err(|e| format!("Link probe depth payload: {e}"))?
+        .to_vec();
+    interpolation
+        .append(
+            &mut output,
+            &[
+                ("InitProbeDepth", &["float", "bool", "bool", "bool"]),
+                ("EncodeProbeDepth", &["FProbeDepth"]),
+                ("DecodeProbeDepth", &["uint"]),
+            ],
+        )
+        .map_err(|e| format!("Link depth atlas encoding: {e}"))?;
+    let tracing = FShaderDefinitions::parse(tracing)
+        .map_err(|e| format!("Parse radiance trace lattice: {e}"))?;
+    output.push(b'\n');
+    output.extend_from_slice(
+        tracing
+            .conditional(
+                "GetProbeTraceTexelOffset",
+                &["uint2", "uint", "uint", "uint"],
+            )
+            .map_err(|e| format!("Link probe texel offset: {e}"))?,
+    );
+    // The host stores zero as the never-traced frame and starts frame numbering at one.
+    output.extend_from_slice(b"\n#undef JITTER_TRACE_DIRECTION\n#define PROBE_FRAME_INDEX_NEVER_TRACED 0u\n#define PRIORITY_HISTOGRAM_SIZE CacheBuckets\n");
+    let update =
+        FShaderDefinitions::parse(update).map_err(|e| format!("Parse probe scheduling: {e}"))?;
+    update
+        .append(
+            &mut output,
+            &[("GetPriorityBucketIndex", &["uint", "uint", "uint"])],
+        )
+        .map_err(|e| format!("Link probe scheduling priority: {e}"))?;
+    output.extend_from_slice(
+        b"\n#undef PROBE_FRAME_INDEX_NEVER_TRACED\n#undef PRIORITY_HISTOGRAM_SIZE\n",
+    );
+    Ok(output)
+}
+
+/// Resolve the engine's block gather and color compression libraries from the shader mount.
+fn link_bcn_library(
+    output: &mut Vec<u8>,
+    read: impl Fn(&str) -> Result<String, String>,
+    gather: bool,
+) -> Result<(), String> {
+    let gamma = read("/Engine/Private/GammaCorrectionCommon.ush")
+        .map_err(|e| format!("Read BC color transfer: {e}"))?;
+    let common =
+        read("/Engine/Private/Common.ush").map_err(|e| format!("Read BC endpoint helpers: {e}"))?;
+    group(
+        output,
+        &common,
+        "#define SwapGeneric(T)",
+        "SwapGeneric(float4)",
+    )
+    .map_err(|e| format!("Link BC6H endpoint exchange: {e}"))?;
+    let encoder = read("/Engine/Private/BCCompressionCommon.ush")
+        .map_err(|e| format!("Read BC block encoders: {e}"))?;
+    output.extend_from_slice(b"#define PLATFORM_PREFER_SRGB_BRANCH 1\n");
+    group(
+        output,
+        &gamma,
+        "half3 LinearToSrgbBranchless(",
+        "half3 sRGBToLinear(",
+    )
+    .map_err(|e| format!("Link BC transfer functions: {e}"))?;
+    let start = encoder
+        .find("#ifndef BCN_COMPRESS_QUALITY")
+        .ok_or("No native BC quality policy")?;
+    output.extend_from_slice(&encoder.as_bytes()[start..]);
+    output.push(b'\n');
+    if gather {
+        let blocks = read("/Engine/Private/BlockCompressionCommon.ush")
+            .map_err(|e| format!("Read native block gathers: {e}"))?;
+        let start = blocks
+            .find("#ifndef BLOCK_COMPRESS_SRC_TEXTURE_ARRAY")
+            .ok_or("Missing block texture policy")?;
+        output.extend_from_slice(&blocks.as_bytes()[start..]);
+        output.push(b'\n');
+    }
+    Ok(())
+}
+
+/// Preserve the mounted compression entry and bind one 128-bit output per physical block.
+pub fn lumen_compressed_atlas(
+    pass: &str,
+    clear: bool,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<u8>, String> {
+    let mut output = Vec::new();
+    link_bcn_library(&mut output, read, !clear)
+        .map_err(|e| format!("Link surface block compression: {e}"))?;
+    output.extend_from_slice(b"RWTexture2D<uint4> RWAtlasBlock4 : register(u0);\n");
+    group(
+        &mut output,
+        pass,
+        "#define SURFACE_LAYER_DEPTH",
+        "void LumenCardCopyPS(",
+    )
+    .map_err(|e| format!("Resolve native layer indices: {e}"))?;
+    if clear {
+        output.extend_from_slice(
+            br#"
+cbuffer ClearParameters : register(b0) {
+    float3 ClearValue;
+    uint2 OutputAtlasSize;
+};
+"#,
+        );
+        let (_, body) = pass
+            .split_once("#ifdef ClearCompressedAtlasCS")
+            .ok_or("Missing surface clear permutation")?;
+        let (kernel, _) = body
+            .split_once("uint DilationTileDataOffset;")
+            .ok_or("Missing end of compressed clear pass")?;
+        let kernel = kernel
+            .trim_end()
+            .strip_suffix("#endif")
+            .ok_or("Unterminated compressed clear pass")?;
+        let entry = kernel
+            .find("[numthreads(")
+            .ok_or("Missing clear group size")?;
+        output.extend_from_slice(&kernel.as_bytes()[entry..]);
+    } else {
+        output.extend_from_slice(
+            br#"
+Texture2D SourceAlbedoAtlas : register(t0);
+Texture2D SourceNormalAtlas : register(t1);
+Texture2D SourceEmissiveAtlas : register(t2);
+SamplerState GlobalPointClampedSampler : register(s0);
+cbuffer CaptureParameters : register(b0) {
+    float2 OneOverSourceAtlasSize;
+};
+"#,
+        );
+        group(
+            &mut output,
+            pass,
+            "void LumenCardCopyPS(",
+            "Buffer<uint4> SourceCardData;",
+        )
+        .map_err(|e| format!("Link compressed material copy: {e}"))?;
+    }
+    Ok(output)
+}
+
 /// Retain the original masked entry and reachable SDR, HDR and color conversion definitions.
 pub fn masked_element(
     source: &[u8],

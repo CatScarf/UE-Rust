@@ -97,6 +97,7 @@ impl FSection {
 }
 
 struct FCardPass {
+    new_physical_atlas: bool,
     clear: bool,
     tables: [[usize; 2]; 5],
     lighting: [[usize; 2]; 10],
@@ -132,6 +133,7 @@ impl FCardPass {
             return Ok(previous.map(|mut cache| {
                 cache.pages.clear();
                 cache.clear = false;
+                cache.new_physical_atlas = false;
                 cache.tables = tables;
                 cache.lighting = source.lighting;
                 cache.direct_lights = source.direct_lights;
@@ -147,9 +149,13 @@ impl FCardPass {
             None => (None, None),
         };
         let atlas = match old_capture {
-            Some(atlas) if atlas.size == source.size => atlas,
-            _ => render_target::FCardCaptureAtlas::new(&rhi.device, source.size)
-                .map_err(|e| format!("Prepare capture atlas: {e}"))?,
+            Some(atlas) if atlas.size == source.size && atlas.requested == source.compression => {
+                atlas
+            }
+            _ => {
+                render_target::FCardCaptureAtlas::new(&rhi.device, source.size, source.compression)
+                    .map_err(|e| format!("Prepare capture atlas: {e}"))?
+            }
         };
         for page in &source.pages {
             if page.transform.as_flattened().iter().any(|v| !v.is_finite()) {
@@ -158,19 +164,24 @@ impl FCardPass {
         }
         let cameras = FD3D12UniformBuffer::card_views(rhi, &source.pages)
             .map_err(|e| format!("Bind capture views: {e}"))?;
-        let (physical, clear) = match retained {
+        let source_compression = atlas.compression;
+        let (physical, clear, new_physical_atlas) = match retained {
             Some(atlas)
-                if atlas.size == source.atlas_size && atlas.radiosity == source.radiosity =>
+                if atlas.size == source.atlas_size
+                    && atlas.radiosity == source.radiosity
+                    && atlas.compression == source_compression =>
             {
-                (atlas, source.reset)
+                (atlas, source.reset, false)
             }
             _ => (
                 render_target::FSurfaceCacheAtlas::new(
                     &rhi.device,
                     source.atlas_size,
                     source.radiosity,
+                    source_compression,
                 )
                 .map_err(|e| format!("Prepare physical card atlas: {e}"))?,
+                true,
                 true,
             ),
         };
@@ -183,6 +194,7 @@ impl FCardPass {
             direct_light_slots: source.direct_light_slots.clone(),
             radiosity: source.radiosity,
             diffuse_color_boost: source.diffuse_color_boost,
+            new_physical_atlas,
             clear,
             atlas,
             cameras,
@@ -275,7 +287,7 @@ impl FCardPass {
             dump.end();
             return self
                 .physical
-                .dump(dump)
+                .dump(dump, pipeline)
                 .map_err(|e| format!("Dump retained Lumen surface: {e}"));
         }
         self.copy
@@ -321,10 +333,20 @@ impl FCardPass {
             .copy(list, pipeline, &self.atlas, &self.copy, self.clear);
         dump.end();
         self.physical
+            .compress_materials(
+                list,
+                pipeline,
+                &self.atlas,
+                &self.copy,
+                dump,
+                self.new_physical_atlas,
+            )
+            .map_err(|e| format!("Encode Lumen card materials: {e}"))?;
+        self.physical
             .publish_history(list, pipeline, &self.atlas, &self.copy, dump)
             .map_err(|e| format!("Restore card lighting: {e}"))?;
         self.physical
-            .dump(dump)
+            .dump(dump, pipeline)
             .map_err(|e| format!("Capture physical surface layers: {e}"))
     }
 }

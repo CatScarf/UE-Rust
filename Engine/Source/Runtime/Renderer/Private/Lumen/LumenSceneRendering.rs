@@ -1,6 +1,7 @@
 use crate::lumen_mesh_cards::{FLumenCard, FLumenMeshCards, MIN_RES_LEVEL, PHYSICAL_PAGE_SIZE};
 use crate::lumen_scene::{FLumenSurfaceCacheAllocator, FLumenSurfaceMipMap};
 use std::array::from_fn;
+use ue_engine::scalability::FSurfaceCacheSettings;
 
 pub struct FLumenCardClipSphereCulling {
     radius: f32,
@@ -11,10 +12,25 @@ pub struct FLumenCardClipSphereCulling {
 impl FLumenCardClipSphereCulling {
     /// Establish the inner and outer bands from the clip sphere diameter.
     pub fn new(radius: f32, guard_fraction: f32, texel_density: f32) -> Option<Self> {
+        Self::with_density_limit(
+            radius,
+            guard_fraction,
+            texel_density,
+            FSurfaceCacheSettings::default().max_texel_density(),
+        )
+    }
+
+    /// Quantize the base density at half the configured level-zero radius.
+    fn with_density_limit(
+        radius: f32,
+        guard_fraction: f32,
+        texel_density: f32,
+        maximum: f32,
+    ) -> Option<Self> {
         (radius > 0.).then(|| Self {
             radius,
             guard: radius * (2. * guard_fraction).clamp(0., 1.),
-            base_density: (texel_density / (0.5 * radius)).min(0.2),
+            base_density: (texel_density / (0.5 * radius)).min(maximum),
         })
     }
 
@@ -74,9 +90,9 @@ impl FLumenSurfaceCacheCullPrimitivesTask {
     }
 
     /// Keep the nearest additions when more than one frame of primitives is waiting.
-    pub fn select(&mut self) -> Vec<FMeshCardsAdd> {
+    pub fn select(&mut self, captures: usize) -> Vec<FMeshCardsAdd> {
         let mut pending = std::mem::take(&mut self.pending);
-        let limit = 2 * FLumenCardRenderer::CAPTURES;
+        let limit = 2 * captures;
         if pending.len() > limit {
             let compare = |a: &FMeshCardsAdd, b: &FMeshCardsAdd| {
                 a.distance_squared
@@ -92,6 +108,7 @@ impl FLumenSurfaceCacheCullPrimitivesTask {
 }
 
 pub struct FLumenSurfaceCacheUpdateMeshCardsTask {
+    pub settings: FSurfaceCacheSettings,
     pub max_distance: f32,
     pub min_resolution: u32,
     pub max_resolution: u32,
@@ -107,20 +124,59 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
         surface_cache_resolution: f32,
         fast_camera: bool,
     ) -> Self {
-        let detail = detail.clamp(0.125, 8.);
-        let min_resolution =
-            ((4. / detail * surface_cache_resolution).round() as u32).clamp(1, 1024);
-        let limit = if fast_camera { 256. } else { 512. };
-        let max_resolution = ((limit * surface_cache_resolution).round() as u32).max(1);
-        let texel_density_scale =
-            100. * surface_cache_resolution * if fast_camera { 0.2 } else { 1. };
-        Self {
+        Self::from_settings(
             max_distance,
+            detail,
+            surface_cache_resolution,
+            false,
+            FSurfaceCacheSettings::for_camera(fast_camera),
+        )
+    }
+
+    /// Derive primitive admission and locked mip settings from the same quality layer.
+    pub fn from_settings(
+        max_distance: f32,
+        detail: f32,
+        surface_cache_resolution: f32,
+        orthographic: bool,
+        settings: FSurfaceCacheSettings,
+    ) -> Self {
+        let detail = detail.clamp(0.125, 8.);
+        let minimum = if orthographic && settings.ortho_min_resolution > 0 {
+            settings.ortho_min_resolution
+        } else {
+            settings.card_min_resolution
+        };
+        let min_resolution =
+            ((minimum as f32 / detail * surface_cache_resolution).round() as u32).clamp(1, 1024);
+        let limit = if settings.fast_camera {
+            settings.card_max_resolution / 2
+        } else {
+            settings.card_max_resolution
+        };
+        let max_resolution = ((limit as f32 * surface_cache_resolution).round() as u32).max(1);
+        let texel_density_scale = settings.texel_density_scale()
+            * surface_cache_resolution
+            * if settings.fast_camera { 0.2 } else { 1. };
+        let clip_spheres = FLumenCardClipSphereCulling::with_density_limit(
+            settings.clip_sphere_radius(),
+            settings.guard_band_fraction(),
+            texel_density_scale,
+            settings.max_texel_density(),
+        );
+        Self {
+            settings,
+            max_distance: max_distance + settings.capture_margin(),
             min_resolution,
             max_resolution,
             texel_density_scale,
-            clip_spheres: None,
+            clip_spheres,
         }
+    }
+
+    /// Fast camera mode doubles the page budget before primitive admission is bounded.
+    pub fn captures_per_frame(&self) -> usize {
+        self.settings.captures_per_frame as usize * if self.settings.fast_camera { 2 } else { 1 }
     }
 
     /// Cull the primitive before asking the mesh card builder to resolve its faces.
@@ -198,7 +254,8 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
         let projected = if let Some(clip) = &self.clip_spheres {
             clip.resolution(distance, extent * scale, current)
         } else {
-            (self.texel_density_scale * extent * scale / distance).min(0.2 * extent)
+            (self.texel_density_scale * extent * scale / distance)
+                .min(self.settings.max_texel_density() * extent)
         };
         let resolution = (projected as u32).min(self.max_resolution);
         if resolution == 0 {
@@ -224,28 +281,47 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
         })
     }
 
-    /// Limit the furthest included bucket while preserving the original mesh traversal.
+    /// Bound a normal camera update by both card admission and tile capture limits.
     pub fn select(requests: &mut Vec<FSurfaceCacheRequest>, budget: usize) {
+        Self::select_with_limits(requests, budget, budget);
+    }
+
+    /// Use the fast camera limit to locate the last bucket and the base limit to trim it.
+    fn select_with_limits(requests: &mut Vec<FSurfaceCacheRequest>, threshold: usize, base: usize) {
+        if requests.len() < threshold {
+            return;
+        }
+        if base == 0 || threshold == 0 {
+            requests.clear();
+            return;
+        }
         let mut histogram = [0usize; 16];
         for request in requests.iter() {
             histogram[request.distance_bin] += 1;
         }
-        let mut left = budget;
-        for (bucket, count) in histogram.into_iter().enumerate() {
-            if count >= left {
-                requests.retain(|request| {
-                    if request.distance_bin < bucket {
-                        return true;
-                    }
-                    if request.distance_bin > bucket || left == 0 {
+        let mut nearer = 0;
+        for (last, count) in histogram.into_iter().enumerate() {
+            if nearer + count < threshold {
+                nearer += count;
+                continue;
+            }
+            // A negative final-bucket quota never reaches zero during the native traversal.
+            let mut boundary = base.wrapping_sub(nearer);
+            let mut accepted = 0;
+            requests.retain(|request| {
+                if accepted == base || request.distance_bin > last {
+                    return false;
+                }
+                if request.distance_bin == last {
+                    if boundary == 0 {
                         return false;
                     }
-                    left -= 1;
-                    true
-                });
-                break;
-            }
-            left -= count;
+                    boundary -= 1;
+                }
+                accepted += 1;
+                true
+            });
+            break;
         }
     }
 
@@ -279,6 +355,9 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
 use crate::lumen_scene_card_capture::FCardPageRenderData;
 
 pub struct FLumenCardRenderer {
+    request_budget: usize,
+    captures_per_frame: usize,
+    refresh_fraction: f32,
     pub(super) frame: u32,
     sharing: crate::lumen_scene::FLumenCardSharingInfoMap,
     pending: Vec<FSurfaceCacheRequest>,
@@ -296,7 +375,6 @@ pub struct FLumenCardRenderer {
 }
 
 impl FLumenCardRenderer {
-    const CAPTURES: usize = 300;
     /// Count virtual pages independently of the transient list of scheduled captures.
     pub fn resident_pages(&self) -> usize {
         self.page_owners.allocated_count()
@@ -433,12 +511,19 @@ impl FLumenCardRenderer {
         cards: &[&FLumenCard],
         temporary: &mut FLumenSurfaceCacheAllocator,
     ) -> Result<(), String> {
+        if self.captures_per_frame == 0 {
+            return Ok(());
+        }
         let mut requests = self.pending.clone();
-        FLumenSurfaceCacheUpdateMeshCardsTask::select(&mut requests, Self::CAPTURES);
+        FLumenSurfaceCacheUpdateMeshCardsTask::select_with_limits(
+            &mut requests,
+            self.captures_per_frame,
+            self.request_budget,
+        );
         for request in requests {
             self.lock(cards[request.card_index], request, temporary)
                 .map_err(|e| format!("Allocate surface mip: {e}"))?;
-            if self.pages.len() >= Self::CAPTURES {
+            if self.pages.len() >= self.captures_per_frame {
                 break;
             }
         }
@@ -553,12 +638,16 @@ impl FLumenCardRenderer {
         cards: &[&FLumenCard],
         temporary: &mut FLumenSurfaceCacheAllocator,
     ) -> Result<(), String> {
-        let fraction = 0.125;
+        let fraction = self.refresh_fraction;
+        if fraction <= 0. || self.captures_per_frame == 0 {
+            return Ok(());
+        }
         let area = self.capture_size[0] * self.capture_size[1];
         let mut texels =
             ((area as f32 * fraction) as u32).max(PHYSICAL_PAGE_SIZE * PHYSICAL_PAGE_SIZE);
-        let count = ((Self::CAPTURES as f32 * fraction) as usize).clamp(1, Self::CAPTURES);
-        let remaining = Self::CAPTURES.saturating_sub(self.pages.len());
+        let count = ((self.captures_per_frame as f32 * fraction) as usize)
+            .clamp(1, self.captures_per_frame);
+        let remaining = self.captures_per_frame.saturating_sub(self.pages.len());
         for _ in 0..count.min(remaining) {
             let Some((index, frame)) = self.last_capture.top() else {
                 break;
@@ -584,10 +673,10 @@ impl FLumenCardRenderer {
         let max_card = limit.div_ceil(PHYSICAL_PAGE_SIZE);
         let mut capture =
             size.map(|n| ((n as f32 * mult + 0.5) as u32).div_ceil(PHYSICAL_PAGE_SIZE));
-        if capture[0] * capture[1] < max_card * max_card {
+        if capture[0] * capture[1] < max_card.saturating_mul(max_card) {
             capture = [max_card; 2];
         }
-        if capture[0] * capture[1] > pages[0] * pages[1] {
+        if capture[0].saturating_mul(capture[1]) > pages[0] * pages[1] {
             pages
         } else {
             capture
@@ -604,17 +693,36 @@ impl FLumenCardRenderer {
     ) -> Result<Self, String> {
         let task =
             FLumenSurfaceCacheUpdateMeshCardsTask::new(max_distance, detail, resolution, false);
+        Self::capture_with_task(meshes, origins, &task, resolution)
+            .map_err(|e| format!("Schedule default surface capture: {e}"))
+    }
+
+    /// Allocate both atlases with the same density policy as this view's culling task.
+    pub fn capture_with_task(
+        meshes: &[FLumenMeshCards],
+        origins: &[[f64; 3]],
+        task: &FLumenSurfaceCacheUpdateMeshCardsTask,
+        resolution: f32,
+    ) -> Result<Self, String> {
         let pending = task.gather(meshes, origins, usize::MAX);
-        let pages =
-            ((4096u32.div_ceil(PHYSICAL_PAGE_SIZE) as f32 * resolution) as u32).clamp(1, 64);
+        let pages = ((task.settings.atlas_size.div_ceil(PHYSICAL_PAGE_SIZE) as f32 * resolution)
+            as u32)
+            .clamp(1, 64);
         let atlas_size = [pages * PHYSICAL_PAGE_SIZE; 2];
         let atlas = FLumenSurfaceCacheAllocator::new([pages; 2])
             .map_err(|e| format!("Create surface cache: {e}"))?;
-        let size = Self::capture_size(atlas_size, 64., task.max_resolution);
+        let size = Self::capture_size(
+            atlas_size,
+            task.settings.capture_factor as f32,
+            task.max_resolution,
+        );
         let mut temporary = FLumenSurfaceCacheAllocator::new(size)
             .map_err(|e| format!("Create capture cache: {e}"))?;
         let cards: Vec<_> = meshes.iter().flat_map(|mesh| &mesh.cards).collect();
         let mut renderer = Self {
+            request_budget: task.settings.captures_per_frame as usize,
+            captures_per_frame: task.captures_per_frame(),
+            refresh_fraction: task.settings.capture_refresh_fraction(),
             frame: 1,
             sharing: Default::default(),
             pending,

@@ -1,3 +1,6 @@
+#if UE_EXTERNAL_BRDF
+#include "/Engine/Generated/LumenRadianceCache.ush"
+#endif
 #include "LumenRadianceCacheUpdate.usf"
 #include "../ReflectionEnvironmentShaders.usf"
 
@@ -34,7 +37,12 @@ void TraceRadianceCache(uint slot,uint ray)
     uint level=(cell/CacheGrid)%CacheLevels;
     float minimum=sqrt(3.)*CacheSpacing(level);
     uint2 coord=uint2(ray%side,ray/side);
+#if UE_EXTERNAL_BRDF
+    float2 offset=GetProbeTraceTexelOffset(coord,slot,side,CacheSide);
+    float3 direction=ProbeToWorld((coord+offset)/float(side));
+#else
     float3 direction=ProbeToWorld((coord*scale+0.5)/CacheSide);
+#endif
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
     uint localStart=lights+(uint)Scene[header].x*2;
@@ -42,6 +50,7 @@ void TraceRadianceCache(uint slot,uint ray)
     uint end=first+5*(uint)Scene[4].x;
     float distance;
     float3 radiance;
+    uint depth;
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
     float coneSpread=acosFast(1.0f-1.0f/float(side*side));
     RayDesc segment;
@@ -51,16 +60,16 @@ void TraceRadianceCache(uint slot,uint ray)
     segment.TMax=max(minimum,ExposurePercentiles.x);
     FRayTracedLightingResult lighting=TraceSurfaceCacheRay(first,segment,coneSpread,0,false);
     distance=lighting.hit?lighting.travel:1e9;
-    if(lighting.hit && !lighting.frontFace && !lighting.twoSided)distance=-distance;
+    depth=EncodeProbeDepth(InitProbeDepth(lighting.travel,lighting.hit,lighting.frontFace,lighting.twoSided));
     radiance=lighting.radiance;
 #else
     float3 position,normal,base,emission;
     uint surface;
     radiance=BounceRadiance(lights,localStart,first,end,origin,direction,
         distance,base,position,normal,surface,emission,minimum,max(minimum,ExposurePercentiles.x),true);
+    depth=distance>=1e9?65535u:((f32tof16(min(abs(distance),65503))&0x7ffe)|(distance>0?32768u:0u));
 #endif
     if(distance>=1e9)radiance=CacheSkyRadiance(direction,side);
-    uint depth=distance>=1e9?65535u:((f32tof16(min(abs(distance),65503))&0x7ffe)|(distance>0?32768u:0u));
     uint2 record=StoreCacheLighting(radiance,slot,coord*scale,scale,false);
     record.y|=depth<<16;
     uint address=CacheAtlas+slot*CacheSide*CacheSide+scale*(coord.y*CacheSide+coord.x);
@@ -82,7 +91,11 @@ uint2 CacheNeighborRay(uint slot,float3 direction)
 // Unpack R16 ray depth while excluding the face and material flags.
 float ProbeDistance(uint2 record)
 {
+#if UE_EXTERNAL_BRDF
+    return DecodeProbeDepth(record.y>>16).HitDistance;
+#else
     return DecodeCacheDepth(record.y>>16);
+#endif
 }
 
 // Test the diagonal segment against the depth atlas of the source cell.
@@ -114,39 +127,48 @@ void FilterRadianceCache(uint slot,uint ray)
     uint2 record=SceneOutput[CacheAtlas+index];
     uint2 coordInProbe=uint2(ray%CacheSide,ray/CacheSide);
     float3 direction=ProbeToWorld((coordInProbe+0.5)/CacheSide);
-    float3 hit=direction*ProbeDistance(record);
+    float3 origin=CacheCenter(cell)-Scene[0].xyz;
+    float3 hit=origin+direction*ProbeDistance(record);
     float3 diagonal=2*minimum*direction;
     float4 sum=float4(CacheColor(record),1);
-    [loop]for(uint axis=0;axis<6;axis++)
+    uint neighbors=asuint(ExposureLogRange.y)!=0?6:0;
+    [loop]for(uint axis=0;axis<neighbors;axis++)
     {
         int3 stepCell=0;
         stepCell[axis/2]=(axis&1)?1:-1;
         int3 other=coord+stepCell;
         if(any(other<0)||any(other>=int(CacheGrid)))continue;
-        uint key=SceneOutput[2+CacheCellID(level,uint3(other))].x;
+        uint otherCell=CacheCellID(level,uint3(other));
+        uint key=SceneOutput[2+otherCell].x;
         if(key==0 || key>CacheSlots)continue;
-        float3 delta=spacing*stepCell;
-        float3 toHit=hit-delta;
+        float3 neighborOrigin=CacheCenter(otherCell)-Scene[0].xyz;
+        float3 toHit=hit-neighborOrigin;
         float distance=length(toHit);
         if(distance<=minimum)continue;
         float3 cone=toHit/distance;
-        uint2 adjacent=CacheNeighborRay(key-1,cone);
+        uint2 adjacent=SceneOutput[CacheDepthAddress(key-1,cone)];
+#if UE_EXTERNAL_BRDF
+        FProbeDepth neighbor=DecodeProbeDepth(adjacent.y>>16);
+        if(!neighbor.bFrontface && !neighbor.bTwoSided)continue;
+#else
         if((adjacent.y&0x80010000u)==0)continue;
-        if(CacheOccluded(slot,diagonal+delta)||CacheOccluded(key-1,diagonal-delta))continue;
-        float3 projected=delta+cone*ProbeDistance(adjacent);
+#endif
+        if(CacheOccluded(slot,neighborOrigin+diagonal-origin))continue;
+        if(CacheOccluded(key-1,origin+diagonal-neighborOrigin))continue;
+        float3 projected=neighborOrigin+cone*ProbeDistance(adjacent)-origin;
         float cosine=clamp(dot(projected,direction)/length(projected),-1,1);
 #if UE_EXTERNAL_BRDF
         float angle=acosFast(cosine);
 #else
         float angle=acos(cosine);
 #endif
-        sum+=float4(CacheColor(adjacent),1)*saturate(1-angle/0.2);
+        sum+=float4(CacheColor(adjacent),1)*(1-saturate(angle/AdaptationSpeed.x));
     }
     float3 filtered=sum.rgb/sum.w;
-    if((flags&CacheLit)!=0)
+    if((flags&CacheLit)!=0 && AdaptationSpeed.y<1.)
     {
         float3 history=CacheColor(SceneOutput[CacheFiltered+index]);
-        filtered=lerp(history,filtered,0.25);
+        filtered=lerp(history,filtered,AdaptationSpeed.y);
     }
     uint2 value=StoreCacheLighting(filtered,slot,coordInProbe,1,true);
     value.y|=record.y&0xffff0000u;

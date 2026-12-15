@@ -477,7 +477,7 @@ impl FLumenSceneData {
         }
         scene.update_surface_cache_primitives(task, origins);
         scene
-            .add_mesh_cards(draws)
+            .add_mesh_cards(draws, task)
             .map_err(|e| format!("Populate initial Lumen scene: {e}"))?;
         Ok(scene)
     }
@@ -538,7 +538,7 @@ impl FLumenSceneData {
                     self.additions
                         .add(index, group.draw, group.instance, distance);
                 }
-            } else if visible && removed < 512 {
+            } else if visible && removed < task.settings.removes_per_frame {
                 let old = std::mem::replace(&mut self.instance_indices[group.slot], u32::MAX);
                 self.instances[old as usize].active = false;
                 removed += 1;
@@ -551,8 +551,9 @@ impl FLumenSceneData {
     fn add_mesh_cards<'a>(
         &mut self,
         draws: impl Iterator<Item = Option<FStaticMeshBatch<'a>>>,
+        task: &crate::lumen_scene_rendering::FLumenSurfaceCacheUpdateMeshCardsTask,
     ) -> Result<(), String> {
-        let selected = self.additions.select();
+        let selected = self.additions.select(task.captures_per_frame());
         if selected.is_empty() {
             return Ok(());
         }
@@ -584,7 +585,9 @@ impl FLumenSceneData {
                 group.info.emissive_light_source,
             ) {
                 cards.lighting_channel_mask = group.lighting_channel_mask;
-                if let Some(key) = mesh.lumen_card_sharing_key(instance) {
+                if task.settings.allow_card_sharing
+                    && let Some(key) = mesh.lumen_card_sharing_key(instance)
+                {
                     let next = u32::try_from(self.sharing_resources.len())
                         .map_err(|e| format!("Count card sharing resources: {e}"))?;
                     let custom_id = *self.sharing_resources.entry(key).or_insert(next);
@@ -621,7 +624,9 @@ pub(crate) struct FLumenSceneFrameTemporaries {
     ids: Vec<Option<FPrimitiveCardKey>>,
     origin: Vector,
     detail: f32,
+    parallel: bool,
     radiosity: rhi::FRHIRadiosityParameters,
+    surface_cache: ue_engine::scalability::FSurfaceCacheSettings,
     scene: FLumenSceneData,
     renderer: crate::lumen_scene_rendering::FLumenCardRenderer,
     lighting: crate::lumen_scene_lighting::FLumenSceneLighting,
@@ -633,6 +638,7 @@ impl FLumenSceneFrameTemporaries {
         state: &'a mut Option<Self>,
         draws: impl Iterator<Item = Option<FStaticMeshBatch<'b>>> + Clone,
         view: &ue_engine::FSceneView,
+        surface_cache: ue_engine::scalability::FSurfaceCacheSettings,
     ) -> Result<&'a Self, String> {
         let origin = view.origin;
         let detail = view.post_process.lumen_scene_detail;
@@ -642,15 +648,20 @@ impl FLumenSceneFrameTemporaries {
                 .map(FPrimitiveCardKey::new)
         });
         let reuse = state.as_ref().is_some_and(|cache| {
-            cache.radiosity == radiosity && cache.ids.iter().copied().eq(ids.clone())
+            cache.surface_cache == surface_cache
+                && cache.parallel == view.parallel
+                && cache.radiosity == radiosity
+                && cache.ids.iter().copied().eq(ids.clone())
         });
         let origins = [origin.map(f64::from)];
-        let task = crate::lumen_scene_rendering::FLumenSurfaceCacheUpdateMeshCardsTask::new(
-            crate::ray_tracing_instance_culling::FRayTracingCullingParameters::CULLING_RADIUS,
-            detail,
-            1.,
-            false,
-        );
+        let task =
+            crate::lumen_scene_rendering::FLumenSurfaceCacheUpdateMeshCardsTask::from_settings(
+                crate::ray_tracing_instance_culling::FRayTracingCullingParameters::CULLING_RADIUS,
+                detail,
+                1.,
+                view.parallel,
+                surface_cache,
+            );
         if reuse && let Some(cache) = state.as_mut() {
             cache
                 .scene
@@ -660,7 +671,7 @@ impl FLumenSceneFrameTemporaries {
             let changed = cache.scene.update_surface_cache_primitives(&task, &origins);
             cache
                 .scene
-                .add_mesh_cards(draws)
+                .add_mesh_cards(draws, &task)
                 .map_err(|e| format!("Advance primitive admission: {e}"))?;
             if moved || changed {
                 cache
@@ -683,11 +694,10 @@ impl FLumenSceneFrameTemporaries {
                 view.post_process.lumen_hardware_ray_tracing,
             )
             .map_err(|e| format!("Build static Lumen scene: {e}"))?;
-            let renderer = crate::lumen_scene_rendering::FLumenCardRenderer::first_capture(
+            let renderer = crate::lumen_scene_rendering::FLumenCardRenderer::capture_with_task(
                 &scene.instances,
                 &origins,
-                task.max_distance,
-                detail,
+                &task,
                 1.,
             )
             .map_err(|e| format!("Prepare near-field captures: {e}"))?;
@@ -696,6 +706,8 @@ impl FLumenSceneFrameTemporaries {
                 origin,
                 detail,
                 radiosity,
+                surface_cache,
+                parallel: view.parallel,
                 scene,
                 renderer,
                 packed_cards: Default::default(),
@@ -790,6 +802,7 @@ impl FLumenSceneFrameTemporaries {
             previous_cards: self.previous_cards.clone(),
             previous_page_table: self.previous_page_table.clone(),
             radiosity: self.radiosity,
+            compression: rhi::ESurfaceCacheCompression::from_setting(self.surface_cache.compress),
             diffuse_color_boost: diffuse_color_boost.max(1.).recip(),
             direct_lights: [0; 2],
             direct_light_slots: Vec::new(),

@@ -11,6 +11,91 @@ pub struct FD3D12AdapterDesc {
 }
 
 impl FD3D12AdapterDesc {
+    /// Require both relaxed format casting and the resource creation interface for BC UAVs.
+    fn supports_uav_format_aliasing(device: &ID3D12Device) -> Result<bool, String> {
+        if device.cast::<ID3D12Device12>().is_err() {
+            return Ok(false);
+        }
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+        #[allow(unsafe_code)]
+        // SAFETY: Options12 has the exact allocation and byte count required by the query.
+        unsafe {
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS12,
+                std::ptr::from_mut(&mut options).cast(),
+                std::mem::size_of_val(&options) as u32,
+            )
+        }
+        .map_err(|e| format!("Query enhanced barriers and format casting: {e}"))?;
+        Ok(options.EnhancedBarriersSupported.as_bool()
+            && options.RelaxedFormatCastingSupported.as_bool())
+    }
+
+    /// Resolve the requested compression permutation once when creating a capture atlas.
+    pub(super) fn surface_cache_compression(
+        device: &ID3D12Device,
+        requested: rhi::ESurfaceCacheCompression,
+    ) -> Result<rhi::ESurfaceCacheCompression, String> {
+        if requested == rhi::ESurfaceCacheCompression::Disabled {
+            return Ok(requested);
+        }
+        let bc = Self::supports_bc_texture_compression(device)
+            .map_err(|e| format!("Check compressed surface formats: {e}"))?;
+        let aliasing = bc
+            && requested == rhi::ESurfaceCacheCompression::UAVAliasing
+            && Self::supports_uav_format_aliasing(device)
+                .map_err(|e| format!("Check aliasable surfaces: {e}"))?;
+        Ok(requested.supported(bc, aliasing))
+    }
+
+    /// Query typed texture support before enabling the compressed surface cache.
+    fn format_support(
+        device: &ID3D12Device,
+        format: DXGI_FORMAT,
+    ) -> Result<D3D12_FEATURE_DATA_FORMAT_SUPPORT, String> {
+        let mut query = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+            Format: format,
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The feature tag and byte count match the writable format-support query.
+        unsafe {
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_FORMAT_SUPPORT,
+                std::ptr::from_mut(&mut query).cast(),
+                std::mem::size_of_val(&query) as u32,
+            )
+        }
+        .map_err(|e| format!("Query format support for {format:?}: {e}"))?;
+        Ok(query)
+    }
+
+    /// Require the full set of sampled BC layers and a writable 128-bit block surface.
+    pub(super) fn supports_bc_texture_compression(device: &ID3D12Device) -> Result<bool, String> {
+        for format in [
+            DXGI_FORMAT_BC7_UNORM,
+            DXGI_FORMAT_BC5_UNORM,
+            DXGI_FORMAT_BC6H_UF16,
+        ] {
+            let support = Self::format_support(device, format)
+                .map_err(|e| format!("Check surface sampling: {e}"))?;
+            let required = D3D12_FORMAT_SUPPORT1_TEXTURE2D
+                | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE
+                | D3D12_FORMAT_SUPPORT1_SHADER_LOAD
+                | D3D12_FORMAT_SUPPORT1_SHADER_GATHER;
+            if !support.Support1.contains(required) {
+                return Ok(false);
+            }
+        }
+        let blocks = Self::format_support(device, DXGI_FORMAT_R32G32B32A32_UINT)
+            .map_err(|e| format!("Check block output: {e}"))?;
+        Ok(blocks.Support1.contains(
+            D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW,
+        ) && blocks
+            .Support2
+            .contains(D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
+    }
+
     /// Query explicit wave-size support before requesting a shader model 6.6 kernel.
     pub(super) fn wave_lane_range(device: &ID3D12Device) -> Option<std::ops::RangeInclusive<u32>> {
         let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {

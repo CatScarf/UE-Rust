@@ -185,6 +185,124 @@ impl FD3D12DynamicRHI {
         .map_err(|e| format!("Allocate optical texture: {e}"))
     }
 
+    /// Create a castable BC texture in COMMON for use with legacy transition barriers.
+    pub(super) fn surface_uav_texture(
+        device: &ID3D12Device,
+        extent: [u32; 2],
+        format: DXGI_FORMAT,
+    ) -> Result<ID3D12Resource, String> {
+        let alias = DXGI_FORMAT_R32G32B32A32_UINT;
+        let formats: &[DXGI_FORMAT] = match format {
+            DXGI_FORMAT_BC7_UNORM => &[DXGI_FORMAT_BC7_UNORM_SRGB, format, alias],
+            DXGI_FORMAT_BC5_UNORM | DXGI_FORMAT_BC6H_UF16 => &[format, alias],
+            _ => return Err(format!("Unsupported block UAV format {format:?}")),
+        };
+        if extent
+            .iter()
+            .any(|&size| size == 0 || size > 16384 || !size.is_multiple_of(4))
+        {
+            return Err(format!("Invalid castable surface extent {extent:?}"));
+        }
+        let device = device
+            .cast::<ID3D12Device12>()
+            .map_err(|e| format!("Open castable resource interface: {e}"))?;
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC1 {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(extent[0]),
+            Height: extent[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut resource = None;
+        #[allow(unsafe_code)]
+        // SAFETY: Each view is compatible with one 128-bit block and the slice lives through creation.
+        unsafe {
+            device.CreateCommittedResource3(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_BARRIER_LAYOUT_COMMON,
+                None,
+                None,
+                Some(formats),
+                &mut resource,
+            )
+        }
+        .map_err(|e| format!("Allocate castable {format:?} surface at {extent:?}: {e}"))?;
+        resource.ok_or_else(|| format!("Missing castable surface {format:?}"))
+    }
+
+    /// Allocate a single-mip sampled texture or typed staging UAV in its first use state.
+    pub(super) fn surface_texture(
+        device: &ID3D12Device,
+        extent: [u32; 2],
+        format: DXGI_FORMAT,
+        writable: bool,
+    ) -> Result<ID3D12Resource, String> {
+        if extent.iter().any(|&n| n == 0 || n > 16384) {
+            return Err(format!("Invalid surface texture extent {extent:?}"));
+        }
+        let (flags, state) = if writable {
+            (
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            )
+        } else {
+            (
+                D3D12_RESOURCE_FLAG_NONE,
+                D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+            )
+        };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(extent[0]),
+            Height: extent[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: flags,
+            ..Default::default()
+        };
+        let mut resource = None;
+        #[allow(unsafe_code)]
+        // SAFETY: The descriptors are live for creation and the initial state matches the UAV flag.
+        unsafe {
+            device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                state,
+                None,
+                &mut resource,
+            )
+        }
+        .map_err(|e| format!("Create surface texture {format:?} at {extent:?}: {e}"))?;
+        resource.ok_or_else(|| format!("No resource for {format:?} at {extent:?}"))
+    }
+
     /// Reserve typeless storage for color views and typed storage for UAV operations.
     fn allocate_texture_2d(
         &self,

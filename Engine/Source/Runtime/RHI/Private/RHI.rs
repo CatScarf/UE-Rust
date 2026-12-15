@@ -376,8 +376,37 @@ impl FRHIRadiosityLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ESurfaceCacheCompression {
+    Disabled,
+    #[default]
+    UAVAliasing,
+    CopyTextureRegion,
+}
+
+impl ESurfaceCacheCompression {
+    /// Decode the surface cache compression selector before applying adapter restrictions.
+    pub fn from_setting(value: u32) -> Self {
+        match value {
+            1 => Self::UAVAliasing,
+            2 => Self::CopyTextureRegion,
+            _ => Self::Disabled,
+        }
+    }
+
+    /// Select only supported encoders without implicitly enabling the slower region copy path.
+    pub fn supported(self, bc: bool, aliasing: bool) -> Self {
+        match self {
+            Self::UAVAliasing if bc && aliasing => self,
+            Self::CopyTextureRegion if bc => self,
+            _ => Self::Disabled,
+        }
+    }
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub struct FRHICardCapture {
+    pub compression: ESurfaceCacheCompression,
     /// Frozen before virtual allocation changes so old addresses still identify the source lighting.
     pub previous_cards: std::sync::Arc<[u8]>,
     pub previous_page_table: std::sync::Arc<[u8]>,
@@ -672,7 +701,28 @@ pub struct FBlueNoiseTexture {
     pub texels: Box<[[u8; 4]]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIRadianceCacheParameters {
+    pub keep_frames: u32,
+    pub spatial_filter: bool,
+    pub max_hit_angle: f32,
+    pub new_data_weight: f32,
+}
+
+impl Default for FRHIRadianceCacheParameters {
+    /// Set the registered probe lifetime and history controls for standalone views.
+    fn default() -> Self {
+        Self {
+            keep_frames: 8,
+            spatial_filter: true,
+            max_hit_angle: 0.2,
+            new_data_weight: 0.25,
+        }
+    }
+}
+
 pub struct FRHIFrame<'a> {
+    pub radiance_cache: FRHIRadianceCacheParameters,
     pub blue_noise: Option<&'static FBlueNoiseTexture>,
     pub preintegrated_gf: Option<&'static FPreintegratedGF>,
     pub probe_history: Option<FRHIProbeHistory>,

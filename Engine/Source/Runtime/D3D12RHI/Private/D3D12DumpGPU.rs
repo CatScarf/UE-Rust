@@ -12,7 +12,15 @@ enum FCopySource {
     Buffer(u64),
 }
 
+struct FStagingTexture {
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    resource: ID3D12Resource,
+}
+
 struct FFrame {
+    staging: Vec<FStagingTexture>,
+    staging_views: Vec<ID3D12DescriptorHeap>,
     device: ID3D12Device,
     list: ID3D12GraphicsCommandList,
     heap: ID3D12QueryHeap,
@@ -70,6 +78,8 @@ impl FDump {
             .buffer(QUERIES as usize * 8, D3D12_HEAP_TYPE_READBACK)
             .map_err(|e| format!("Dump timestamps: {e}"))?;
         Ok(Self(Some(FFrame {
+            staging: Vec::new(),
+            staging_views: Vec::new(),
             device: rhi.device.clone(),
             list: list.clone(),
             heap: heap.ok_or("Missing dump timestamp heap")?,
@@ -155,6 +165,50 @@ impl FDump {
         }
     }
 
+    /// Expand sampled BC values on the GPU with the mounted texture dump shader.
+    pub(super) fn compressed_texture(
+        &mut self,
+        name: &str,
+        source: &ID3D12Resource,
+        copy: &texture_copy::FTextureCopy,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The physical atlas owns this live single-sample texture throughout the frame.
+        let desc = unsafe { source.GetDesc() };
+        let format = match desc.Format {
+            DXGI_FORMAT_BC5_UNORM => DXGI_FORMAT_R16G16_FLOAT,
+            DXGI_FORMAT_BC7_UNORM | DXGI_FORMAT_BC6H_UF16 => DXGI_FORMAT_R16G16B16A16_FLOAT,
+            other => return Err(format!("Unsupported compressed dump {name}: {other:?}")),
+        };
+        let width = u32::try_from(desc.Width).map_err(|e| format!("Read width of {name}: {e}"))?;
+        let size = [width, desc.Height];
+        let texture = if let Some(existing) = frame
+            .staging
+            .iter()
+            .find(|item| item.size == size && item.format == format)
+        {
+            existing.resource.clone()
+        } else {
+            let resource = FD3D12DynamicRHI::surface_texture(&frame.device, size, format, true)
+                .map_err(|e| format!("Allocate staging texture for {name}: {e}"))?;
+            frame.staging.push(FStagingTexture {
+                size,
+                format,
+                resource: resource.clone(),
+            });
+            resource
+        };
+        let heap = copy
+            .stage_texture(&frame.device, &frame.list, source, &texture, size)
+            .map_err(|e| format!("Dispatch texture decoding for {name}: {e}"))?;
+        frame.staging_views.push(heap);
+        self.texture(name, &texture, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+            .map_err(|e| format!("Read staged texture {name}: {e}"))
+    }
+
     /// Copy a single non-MSAA target using the actual D3D12 storage format.
     pub(super) fn texture(
         &mut self,
@@ -181,6 +235,8 @@ impl FDump {
             DXGI_FORMAT_R16_UINT => ("PF_R16_UINT", 2),
             DXGI_FORMAT_R8G8_UNORM => ("PF_R8G8", 2),
             DXGI_FORMAT_R16G16_UNORM => ("PF_G16R16", 4),
+            DXGI_FORMAT_R16G16_FLOAT => ("PF_G16R16F", 4),
+            DXGI_FORMAT_R32G32B32A32_UINT => ("PF_R32G32B32A32_UINT", 16),
             DXGI_FORMAT_R10G10B10A2_UNORM => ("PF_A2B10G10R10", 4),
             DXGI_FORMAT_R32G32B32A32_FLOAT => ("PF_A32B32G32R32F", 16),
             DXGI_FORMAT_R16G16B16A16_FLOAT => ("PF_FloatRGBA", 8),

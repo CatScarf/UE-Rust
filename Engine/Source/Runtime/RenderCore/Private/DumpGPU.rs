@@ -210,7 +210,9 @@ impl FEyeAdaptationBuffer {
 /// Return the byte stride for supported texture dump encodings.
 pub fn stride(format: &str) -> Option<usize> {
     match format {
-        "PF_A32B32G32R32F" | "ReflectionHistory" | "LightingPair" => Some(16),
+        "PF_R32G32B32A32_UINT" | "PF_A32B32G32R32F" | "ReflectionHistory" | "LightingPair" => {
+            Some(16)
+        }
         "PF_FloatRGBA" | "PF_G32R32F" | "ReflectionTrace" => Some(8),
         "PF_FloatRGB" | "PF_FloatR11G11B10" | "PF_R8G8B8A8" | "PF_B8G8R8A8" | "PF_A2B10G10R10"
         | "PF_G16R16F" | "PF_G16R16" | "PF_R16G16_UINT" | "PF_DepthStencil" | "PF_R32_FLOAT"
@@ -260,6 +262,7 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
         }
         "PF_G32R32F" => [f(0), f(4), 0., 1.],
         "PF_R32_FLOAT" | "PF_DepthStencil" | "PF_ShadowDepth" => [f(0); 4],
+        "PF_R32G32B32A32_UINT" => [0, 4, 8, 12].map(|offset| u(offset) as f32),
         "PF_R32_UINT" => [u(0) as f32; 4],
         "PF_R16_UINT" => [f32::from(u16::from_le_bytes([bytes[0], bytes[1]])); 4],
         "PF_R16F" => [h(0); 4],

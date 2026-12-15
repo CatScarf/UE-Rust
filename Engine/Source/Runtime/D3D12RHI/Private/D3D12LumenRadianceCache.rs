@@ -18,8 +18,27 @@ pub(super) struct FTraceSchedule<'a> {
     )>,
     pub max_trace_distance: f32,
     pub budget: u32,
+    pub parameters: rhi::FRHIRadianceCacheParameters,
     pub ordered: bool,
     pub capture_sky: bool,
+}
+
+impl FTraceSchedule<'_> {
+    /// Reuse the traversal constants only in the allocation and filtering passes.
+    fn bind_filter(&self, list: &ID3D12GraphicsCommandList) {
+        let settings = self.parameters;
+        let values = [
+            settings.keep_frames,
+            u32::from(settings.spatial_filter),
+            settings.max_hit_angle.to_bits(),
+            settings.new_data_weight.to_bits(),
+        ];
+        #[allow(unsafe_code)]
+        // SAFETY: Words four through seven lie inside the existing twelve-word pass constants.
+        unsafe {
+            list.SetComputeRoot32BitConstants(14, 4, values.as_ptr().cast(), 4);
+        }
+    }
 }
 
 struct FLumenHardwareRayTracingParameters {
@@ -647,6 +666,9 @@ impl FRadianceCache {
                 } else {
                     dump.begin(event, inputs);
                 }
+                if matches!(phase, 2 | 8) {
+                    schedule.bind_filter(list);
+                }
                 match phase {
                     7 => schedule
                         .textures
@@ -655,6 +677,9 @@ impl FRadianceCache {
                         .textures
                         .dispatch_cache(list, EProbeDispatch::Filter),
                     _ => list.Dispatch(groups[0], groups[1], 1),
+                }
+                if matches!(phase, 2 | 8) {
+                    tracing.bind(list);
                 }
                 dump.end();
                 list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {

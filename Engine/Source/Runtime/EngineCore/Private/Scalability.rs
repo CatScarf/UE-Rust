@@ -90,8 +90,151 @@ impl FEyeAdaptationSettings {
     }
 }
 
+/// Preserve floating-point scalability values as bits for exact view history comparisons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FSurfaceCacheSettings {
+    pub compress: u32,
+    pub atlas_size: u32,
+    pub captures_per_frame: u32,
+    pub removes_per_frame: u32,
+    pub capture_factor: u32,
+    pub card_min_resolution: u32,
+    pub card_max_resolution: u32,
+    pub ortho_min_resolution: u32,
+    pub fast_camera: bool,
+    pub allow_card_sharing: bool,
+    capture_refresh_fraction: u32,
+    texel_density_scale: u32,
+    max_texel_density: u32,
+    clip_sphere_radius: u32,
+    guard_band_fraction: u32,
+    capture_margin: u32,
+}
+
+impl Default for FSurfaceCacheSettings {
+    /// Start from the registered values before loading scalability and project overrides.
+    fn default() -> Self {
+        Self {
+            compress: 1,
+            atlas_size: 4096,
+            captures_per_frame: 300,
+            removes_per_frame: 512,
+            capture_factor: 64,
+            card_min_resolution: 4,
+            card_max_resolution: 512,
+            ortho_min_resolution: 1,
+            fast_camera: false,
+            allow_card_sharing: true,
+            capture_refresh_fraction: 0.125f32.to_bits(),
+            texel_density_scale: 100f32.to_bits(),
+            max_texel_density: 0.2f32.to_bits(),
+            clip_sphere_radius: 0,
+            guard_band_fraction: 0.02f32.to_bits(),
+            capture_margin: 0,
+        }
+    }
+}
+
+impl FSurfaceCacheSettings {
+    /// Initialize a capture policy without loading a project or scalability group.
+    pub fn for_camera(fast_camera: bool) -> Self {
+        Self {
+            fast_camera,
+            ..Self::default()
+        }
+    }
+
+    /// Decode the fraction shared by the page and texel refresh budgets.
+    pub fn capture_refresh_fraction(self) -> f32 {
+        f32::from_bits(self.capture_refresh_fraction).clamp(0., 1.)
+    }
+
+    /// Return the near-field projection factor before applying resolution scaling.
+    pub fn texel_density_scale(self) -> f32 {
+        f32::from_bits(self.texel_density_scale)
+    }
+
+    /// Return the world-space density cap used by both culling policies.
+    pub fn max_texel_density(self) -> f32 {
+        f32::from_bits(self.max_texel_density)
+    }
+
+    /// Return the level-zero radius with nonpositive values disabling quantization.
+    pub fn clip_sphere_radius(self) -> f32 {
+        f32::from_bits(self.clip_sphere_radius)
+    }
+
+    /// Read the clip sphere guard width as a fraction of the diameter.
+    pub fn guard_band_fraction(self) -> f32 {
+        f32::from_bits(self.guard_band_fraction)
+    }
+
+    /// Extend the camera's scene range before culling primitives and cards.
+    pub fn capture_margin(self) -> f32 {
+        f32::from_bits(self.capture_margin)
+    }
+
+    /// Layer surface cache controls without resetting unrelated quality groups.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let count = |name: &str, value: u32| {
+            let key = format!("r.LumenScene.SurfaceCache.{name}");
+            FQualityLevels::number(config, section, &key, value)
+                .map_err(|e| format!("Read {key}: {e}"))
+        };
+        let scalar = |name: &str, value: u32| {
+            let key = format!("r.LumenScene.SurfaceCache.{name}");
+            FQualityLevels::scalar(config, section, &key, value)
+                .map_err(|e| format!("Read {key}: {e}"))
+        };
+        let fast_camera = FQualityLevels::number(
+            config,
+            section,
+            "r.LumenScene.FastCameraMode",
+            u32::from(self.fast_camera),
+        )
+        .map_err(|e| format!("Read fast camera mode: {e}"))?
+            != 0;
+        let ortho_min_resolution = FQualityLevels::number(
+            config,
+            section,
+            "r.Lumen.Ortho.LumenSceneMinCardResolution",
+            self.ortho_min_resolution,
+        )
+        .map_err(|e| format!("Read orthographic card resolution: {e}"))?;
+        Ok(Self {
+            fast_camera,
+            ortho_min_resolution,
+            compress: count("Compress", self.compress)?,
+            atlas_size: count("AtlasSize", self.atlas_size)?,
+            captures_per_frame: count("CardCapturesPerFrame", self.captures_per_frame)?,
+            removes_per_frame: count("RemovesPerFrame", self.removes_per_frame)?,
+            capture_factor: count("CardCaptureFactor", self.capture_factor)?,
+            card_min_resolution: count("CardMinResolution", self.card_min_resolution)?,
+            card_max_resolution: count("CardMaxResolution", self.card_max_resolution)?,
+            allow_card_sharing: count("AllowCardSharing", u32::from(self.allow_card_sharing))? != 0,
+            capture_refresh_fraction: scalar(
+                "CardCaptureRefreshFraction",
+                self.capture_refresh_fraction,
+            )?,
+            texel_density_scale: scalar("CardTexelDensityScale", self.texel_density_scale)?,
+            max_texel_density: scalar("CardMaxTexelDensity", self.max_texel_density)?,
+            clip_sphere_radius: scalar("CardClipSphereCulling.Radius", self.clip_sphere_radius)?,
+            guard_band_fraction: scalar(
+                "CardClipSphereCulling.GuardBandFraction",
+                self.guard_band_fraction,
+            )?,
+            capture_margin: scalar("CardCaptureMargin", self.capture_margin)?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FQualityLevels {
+    pub surface_cache: FSurfaceCacheSettings,
+    pub keep_cached_probes: u32,
+    pub spatial_filter_probes: bool,
+    spatial_filter_max_radiance_hit_angle: u32,
+    radiance_cache_max_frames_accumulated: u32,
     pub gather: FScreenProbeGatherSettings,
     pub eye_adaptation: FEyeAdaptationSettings,
     pub post_process_quality: u32,
@@ -110,6 +253,11 @@ impl Default for FQualityLevels {
     /// Use the Epic preset before any device or project overrides are available.
     fn default() -> Self {
         Self {
+            surface_cache: FSurfaceCacheSettings::default(),
+            keep_cached_probes: 8,
+            spatial_filter_probes: true,
+            spatial_filter_max_radiance_hit_angle: 0.2f32.to_bits(),
+            radiance_cache_max_frames_accumulated: 4f32.to_bits(),
             gather: FScreenProbeGatherSettings::default(),
             eye_adaptation: FEyeAdaptationSettings::default(),
             post_process_quality: 3,
@@ -310,6 +458,18 @@ impl FScreenProbeGatherSettings {
 }
 
 impl FQualityLevels {
+    /// Return the angular width used for neighboring radiance hits.
+    pub fn spatial_filter_max_radiance_hit_angle(self) -> f32 {
+        f32::from_bits(self.spatial_filter_max_radiance_hit_angle)
+    }
+
+    /// Compute the contribution of a new sample when an existing trace is refreshed.
+    pub fn radiance_cache_new_data_weight(self) -> f32 {
+        f32::from_bits(self.radiance_cache_max_frames_accumulated)
+            .max(1.)
+            .recip()
+    }
+
     /// Preserve finite CVar values exactly in the comparable quality state.
     fn scalar(
         config: &FConfigFile,
@@ -379,6 +539,11 @@ impl FQualityLevels {
         }
         if level != self.global_illumination_quality {
             *self = Self {
+                surface_cache: self.surface_cache,
+                keep_cached_probes: self.keep_cached_probes,
+                spatial_filter_probes: self.spatial_filter_probes,
+                spatial_filter_max_radiance_hit_angle: self.spatial_filter_max_radiance_hit_angle,
+                radiance_cache_max_frames_accumulated: self.radiance_cache_max_frames_accumulated,
                 gather: self.gather,
                 eye_adaptation: self.eye_adaptation,
                 post_process_quality: self.post_process_quality,
@@ -410,6 +575,35 @@ impl FQualityLevels {
             Self::number(config, section, name, default)
                 .map_err(|e| format!("Resolve Lumen quality: {e}"))
         };
+        self.keep_cached_probes = read(
+            "r.Lumen.ScreenProbeGather.RadianceCache.NumFramesToKeepCachedProbes",
+            self.keep_cached_probes,
+        )
+        .map_err(|e| format!("Read probe lifetime: {e}"))?;
+        self.spatial_filter_probes = read(
+            "r.Lumen.RadianceCache.SpatialFilterProbes",
+            u32::from(self.spatial_filter_probes),
+        )
+        .map_err(|e| format!("Read spatial filter mode: {e}"))?
+            != 0;
+        self.spatial_filter_max_radiance_hit_angle = Self::scalar(
+            config,
+            section,
+            "r.Lumen.RadianceCache.SpatialFilterMaxRadianceHitAngle",
+            self.spatial_filter_max_radiance_hit_angle,
+        )
+        .map_err(|e| format!("Read probe angular rejection: {e}"))?;
+        self.radiance_cache_max_frames_accumulated = Self::scalar(
+            config,
+            section,
+            "r.Lumen.RadianceCache.MaxFramesAccumulated",
+            self.radiance_cache_max_frames_accumulated,
+        )
+        .map_err(|e| format!("Read radiance cache history length: {e}"))?;
+        self.surface_cache = self
+            .surface_cache
+            .layered(config, section)
+            .map_err(|e| format!("Read Lumen surface cache settings: {e}"))?;
         self.eye_adaptation = self
             .eye_adaptation
             .layered(config, section)

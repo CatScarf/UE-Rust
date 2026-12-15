@@ -5,6 +5,9 @@ use std::{fs, path::Path};
 pub struct FCardCaptureShaders {
     pub rectangles: Vec<u8>,
     pub material_resample: Vec<u8>,
+    pub compress: [Vec<u8>; 3],
+    pub clear_compressed: [Vec<u8>; 3],
+    pub dump_texture: Vec<u8>,
     pub materials: [Vec<u8>; 4],
     pub resample: Vec<u8>,
     pub wave32: Vec<u8>,
@@ -15,11 +18,25 @@ pub struct FCardCaptureShaders {
 impl FCardCaptureShaders {
     /// Keep the lookup keyed by the selected permutation instead of opaque shader indices.
     fn load(load: impl Fn(FGlobalShader) -> Result<Vec<u8>, String>) -> Result<Self, String> {
+        let load_layers = |stages: [FGlobalShader; 3]| -> Result<[Vec<u8>; 3], String> {
+            let [albedo, normal, emissive] = stages;
+            Ok([
+                load(albedo).map_err(|e| format!("Load BC7 albedo: {e}"))?,
+                load(normal).map_err(|e| format!("Load BC5 normal: {e}"))?,
+                load(emissive).map_err(|e| format!("Load BC6H emissive: {e}"))?,
+            ])
+        };
         let [depth, albedo, normal, emission] = FGlobalShader::lumen_card_copy();
         let [resample, wave32, wave64, publish] = FGlobalShader::lumen_card_history();
         Ok(Self {
             rectangles: load(FGlobalShader::rasterize_to_rects())
                 .map_err(|e| format!("Load rectangle vertex shader: {e}"))?,
+            compress: load_layers(FGlobalShader::lumen_card_compression())
+                .map_err(|e| format!("Read surface encoders: {e}"))?,
+            clear_compressed: load_layers(FGlobalShader::clear_compressed_atlas())
+                .map_err(|e| format!("Read compressed clear shaders: {e}"))?,
+            dump_texture: load(FGlobalShader::dump_texture_float())
+                .map_err(|e| format!("Read capture staging shader: {e}"))?,
             material_resample: load(FGlobalShader::lumen_card_resample())
                 .map_err(|e| format!("Load shared card material resampling: {e}"))?,
             materials: [

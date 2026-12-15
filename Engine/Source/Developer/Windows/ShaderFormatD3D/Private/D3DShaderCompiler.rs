@@ -102,10 +102,13 @@ pub fn compile(root: &Path) -> Result<(), String> {
             FGlobalShader::particle_depth_fade(),
             FGlobalShader::rasterize_to_rects(),
             FGlobalShader::lumen_card_resample(),
+            FGlobalShader::dump_texture_float(),
         ]
         .into_iter()
         .chain(FGlobalShader::lumen_card_copy())
         .chain(FGlobalShader::lumen_card_history())
+        .chain(FGlobalShader::lumen_card_compression())
+        .chain(FGlobalShader::clear_compressed_atlas())
         {
             native::compile(root, mount, &dxc, &compiler_key, &shader)
                 .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;
@@ -193,6 +196,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
 struct FSceneShaderLibrary {
     lighting: Vec<u8>,
     surface_sampling: Vec<u8>,
+    radiance_cache: Vec<u8>,
     sky_atmosphere: Vec<u8>,
     reflection_environment: Vec<u8>,
     radiosity: Vec<u8>,
@@ -494,7 +498,17 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Read Lumen sky lookup: {e}"))?,
     )
     .map_err(|e| format!("Link reflection environment: {e}"))?;
+    let radiance_cache = shader_compiler_common::minifier::lumen_radiance_cache(
+        &read("/Engine/Private/Lumen/LumenRadianceCacheInterpolation.ush")
+            .map_err(|e| format!("Read radiance cache depth header: {e}"))?,
+        &read("/Engine/Private/Lumen/LumenRadianceCacheTracingCommon.ush")
+            .map_err(|e| format!("Read radiance cache trace header: {e}"))?,
+        &read("/Engine/Private/Lumen/LumenRadianceCacheUpdate.usf")
+            .map_err(|e| format!("Read radiance cache update pass: {e}"))?,
+    )
+    .map_err(|e| format!("Build mounted probe library: {e}"))?;
     Ok(FSceneShaderLibrary {
+        radiance_cache,
         reflection_environment,
         radiosity,
         sky_atmosphere,
@@ -666,6 +680,7 @@ fn compile_stage(
     if let Some(bytes) = library {
         key.append(&bytes.lighting);
         key.append(&bytes.surface_sampling);
+        key.append(&bytes.radiance_cache);
         key.append(&bytes.sky_atmosphere);
         key.append(&bytes.reflection_environment);
         key.append(&bytes.radiosity);
@@ -750,6 +765,10 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/LumenCardScene.ush".into(),
             library.surface_sampling.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenRadianceCache.ush".into(),
+            library.radiance_cache.clone(),
         ));
         generated.push((
             "/Engine/Generated/LumenRadiosity.ush".into(),

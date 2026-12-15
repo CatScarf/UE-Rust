@@ -1,5 +1,73 @@
 use super::*;
 
+pub(super) struct FBlockCopyRegion {
+    source: D3D12_BOX,
+    destination: [u32; 2],
+}
+
+impl FBlockCopyRegion {
+    /// Validate a capture rectangle and convert only its source to four-by-four block units.
+    pub(super) fn new(
+        rect: [[u32; 2]; 2],
+        destination: [u32; 2],
+        capture_size: [u32; 2],
+        physical_size: [u32; 2],
+    ) -> Result<Self, String> {
+        let [min, max] = rect;
+        for axis in 0..2 {
+            let start = destination[axis];
+            if !min[axis].is_multiple_of(4)
+                || !max[axis].is_multiple_of(4)
+                || !start.is_multiple_of(4)
+                || min[axis] >= max[axis]
+                || max[axis] > capture_size[axis]
+                || start
+                    .checked_add(max[axis] - min[axis])
+                    .is_none_or(|end| end > physical_size[axis])
+            {
+                return Err(format!(
+                    "Invalid block transfer {rect:?} to {destination:?}"
+                ));
+            }
+        }
+        Ok(Self {
+            source: D3D12_BOX {
+                left: min[0] / 4,
+                top: min[1] / 4,
+                front: 0,
+                right: max[0] / 4,
+                bottom: max[1] / 4,
+                back: 1,
+            },
+            destination,
+        })
+    }
+
+    /// Cover the persistent atlas with the temporary clear texture in row-major order.
+    pub(super) fn clear_regions(
+        capture: [u32; 2],
+        physical: [u32; 2],
+    ) -> Result<Vec<Self>, String> {
+        if capture.contains(&0) {
+            return Err("Empty surface clear tile".into());
+        }
+        let mut regions = Vec::new();
+        for y in (0..physical[1]).step_by(capture[1] as usize) {
+            for x in (0..physical[0]).step_by(capture[0] as usize) {
+                let end = [
+                    capture[0].min(physical[0] - x),
+                    capture[1].min(physical[1] - y),
+                ];
+                regions.push(
+                    Self::new([[0, 0], end], [x, y], capture, physical)
+                        .map_err(|e| format!("Tile compressed clear: {e}"))?,
+                );
+            }
+        }
+        Ok(regions)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct FTextureCopy {
     root: ID3D12RootSignature,
@@ -46,6 +114,43 @@ impl FTextureCopy {
         let pipeline = uav::compute_pso(device, &root, code)
             .map_err(|e| format!("CopyTextureCS pipeline: {e}"))?;
         Ok(Self { root, pipeline })
+    }
+
+    /// Expand a sampled texture through the mounted floating-point DumpTexture permutation.
+    pub(super) fn stage_texture(
+        &self,
+        device: &ID3D12Device,
+        list: &ID3D12GraphicsCommandList,
+        source: &ID3D12Resource,
+        output: &ID3D12Resource,
+        extent: [u32; 2],
+    ) -> Result<ID3D12DescriptorHeap, String> {
+        if extent.iter().any(|n| !n.is_multiple_of(8)) {
+            return Err(format!("Invalid texture dump dispatch {extent:?}"));
+        }
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 2,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The two typed textures and the returned descriptor heap survive queue execution.
+        unsafe {
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&desc)
+                .map_err(|e| format!("Allocate dump texture views: {e}"))?;
+            let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
+            device.CreateShaderResourceView(source, None, slot);
+            slot.ptr += device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
+            device.CreateUnorderedAccessView(output, None, None, slot);
+            list.SetDescriptorHeaps(&[Some(heap.clone())]);
+            list.SetComputeRootSignature(&self.root);
+            list.SetPipelineState(&self.pipeline);
+            list.SetComputeRootDescriptorTable(1, heap.GetGPUDescriptorHandleForHeapStart());
+            list.Dispatch(extent[0] / 8, extent[1] / 8, 1);
+            Ok(heap)
+        }
     }
 
     /// Build one immutable view pair per dispatch to prevent descriptor reuse before execution.
@@ -132,6 +237,34 @@ impl FTextureCopy {
 }
 
 impl FD3D12DynamicRHI {
+    /// Copy uint4 source blocks into BC texel coordinates without a host-side conversion.
+    pub(super) fn copy_texture_blocks(
+        list: &ID3D12GraphicsCommandList,
+        source: &ID3D12Resource,
+        destination: &ID3D12Resource,
+        regions: &[FBlockCopyRegion],
+    ) {
+        let location = |resource: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            pResource: ManuallyDrop::new(Some(resource.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: 0,
+            },
+        };
+        let src = location(source);
+        let dst = location(destination);
+        for region in regions {
+            let [x, y] = region.destination;
+            #[allow(unsafe_code)]
+            // SAFETY: Block-aligned copies were bounded against both textures during region creation.
+            unsafe {
+                list.CopyTextureRegion(&dst, x, y, 0, &src, Some(&region.source));
+            }
+        }
+        drop(ManuallyDrop::into_inner(src.pResource));
+        drop(ManuallyDrop::into_inner(dst.pResource));
+    }
+
     /// Copy GPU-resident regions in order with the mounted UE texture compute permutation.
     pub fn copy_texture_2d(
         &mut self,

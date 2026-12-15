@@ -4,6 +4,66 @@ use renderer::lumen_scene::{FLumenSurfaceCacheAllocator, FLumenSurfaceMipMap};
 use renderer::lumen_scene_rendering::FLumenCardRenderer;
 use ue_core::transform::FTransform;
 
+/// Route a quality override through the page allocator and compression capability selection.
+fn check_surface_settings(mesh: &FLumenMeshCards, origin: [f64; 3]) -> Result<(), String> {
+    let config = ue_core::config::FConfigFile::parse(
+        br"[Quality]
+r.LumenScene.SurfaceCache.AtlasSize=2048
+r.LumenScene.SurfaceCache.CardMaxResolution=256
+r.LumenScene.SurfaceCache.CardCapturesPerFrame=1
+r.LumenScene.SurfaceCache.CardCaptureRefreshFraction=0
+r.LumenScene.SurfaceCache.Compress=2
+",
+    )
+    .map_err(|e| format!("Parse surface quality settings: {e}"))?;
+    let mut quality = ue_engine::scalability::FQualityLevels::default();
+    quality
+        .apply_section(&config, "Quality")
+        .map_err(|e| format!("Read surface profile: {e}"))?;
+    let task =
+        renderer::lumen_scene_rendering::FLumenSurfaceCacheUpdateMeshCardsTask::from_settings(
+            30000.,
+            1.,
+            1.,
+            false,
+            quality.surface_cache,
+        );
+    assert_eq!(task.captures_per_frame(), 1);
+    let meshes = std::slice::from_ref(mesh);
+    let mut cache = FLumenCardRenderer::capture_with_task(meshes, &[origin], &task, 1.)
+        .map_err(|e| format!("Create reduced surface cache: {e}"))?;
+    assert_eq!(cache.atlas_size, [2048; 2]);
+    assert_eq!(cache.capture_size, [256; 2]);
+    assert_eq!(cache.pages.len(), 1);
+    cache
+        .advance(meshes)
+        .map_err(|e| format!("Capture second face: {e}"))?;
+    assert_eq!(cache.resident_pages(), 2);
+    cache
+        .advance(meshes)
+        .map_err(|e| format!("Check disabled refresh: {e}"))?;
+    assert!(cache.pages.is_empty());
+    use rhi::ESurfaceCacheCompression;
+    let mode = ESurfaceCacheCompression::from_setting(quality.surface_cache.compress);
+    assert_eq!(
+        mode.supported(false, true),
+        ESurfaceCacheCompression::Disabled
+    );
+    assert_eq!(
+        ESurfaceCacheCompression::default().supported(true, true),
+        ESurfaceCacheCompression::UAVAliasing
+    );
+    assert_eq!(
+        mode.supported(true, false),
+        ESurfaceCacheCompression::CopyTextureRegion
+    );
+    assert_eq!(
+        ESurfaceCacheCompression::default().supported(true, false),
+        ESurfaceCacheCompression::Disabled
+    );
+    Ok(())
+}
+
 /// Project a mirrored, two-sided plane through card fitting, locked capture and mip fallback.
 pub fn run() -> Result<(), String> {
     let [a, b, c, d] = [
@@ -49,6 +109,8 @@ pub fn run() -> Result<(), String> {
     {
         return Err(format!("Unexpected plane lookup {:?}", mesh.card_lookup));
     }
+    check_surface_settings(&mesh, transform.translation)
+        .map_err(|e| format!("Configure surface capture: {e}"))?;
     let mut plan = FLumenCardRenderer::first_capture(
         std::slice::from_ref(&mesh),
         &[transform.translation],

@@ -1,3 +1,4 @@
+use chaos::FCollisionShape;
 use chaos::FImplicitBox3;
 use chaos::contact_points_misc_shapes::{
     compute_swept_contact_toi_and_phi_at_target_penetration,
@@ -5,6 +6,10 @@ use chaos::contact_points_misc_shapes::{
     legacy_compute_swept_contact_toi_and_phi_at_target_penetration,
 };
 use chaos::epa::{EEPAResult, epa};
+use chaos::external_collision_data::{FBreakingData, FCollidingData};
+use chaos::geometry_queries::make_pose;
+use chaos::gjk_contact_point_swept::generic_convex_convex_contact_point_swept;
+use chaos::pbd_collision_constraints_util::compute_hash_table;
 
 /// Compare two floating point values with an absolute tolerance.
 fn close(left: f64, right: f64, tolerance: f64) -> bool {
@@ -103,9 +108,98 @@ fn swept_contact_helpers() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify spatial hashing and swept GJK contact point generation.
+fn constraint_utils_and_swept_contact() -> Result<(), String> {
+    let bounds = chaos::FAABB3::new([0.; 3], [10.; 3]);
+    let points = vec![[0.1, 0., 0.], [0.2, 0., 0.], [5., 0., 0.]];
+    let table = compute_hash_table(&points, &bounds, 1.)
+        .map_err(|error| format!("Point hash table: {error}"))?;
+    assert_eq!(
+        table.values().map(|entries| entries.len()).sum::<usize>(),
+        3
+    );
+    assert!(table.values().any(|entries| entries.len() == 2));
+    assert!(compute_hash_table(&points, &bounds, 0.).is_err());
+    assert!(compute_hash_table(&points, &bounds, f64::NAN).is_err());
+
+    let collision = FCollidingData {
+        location: [1., 1., 1.],
+        ..Default::default()
+    };
+    let collision_table = compute_hash_table(&[collision], &bounds, 1.)
+        .map_err(|error| format!("Collision hash table: {error}"))?;
+    assert_eq!(
+        collision_table
+            .values()
+            .map(|entries| entries.len())
+            .sum::<usize>(),
+        1
+    );
+    let breaking = FBreakingData {
+        location: [2., 2., 2.],
+        ..Default::default()
+    };
+    let breaking_table = compute_hash_table(&[breaking], &bounds, 1.)
+        .map_err(|error| format!("Breaking hash table: {error}"))?;
+    assert_eq!(
+        breaking_table
+            .values()
+            .map(|entries| entries.len())
+            .sum::<usize>(),
+        1
+    );
+
+    let sphere =
+        FCollisionShape::sphere(0.5).map_err(|error| format!("Build swept sphere: {error}"))?;
+    let box_shape = FCollisionShape::box_shape([1., 1., 1.])
+        .map_err(|error| format!("Build swept box: {error}"))?;
+    let start = make_pose([-3., 0., 0.]);
+    let target = make_pose([0., 0., 0.]);
+    let (contact, time) = generic_convex_convex_contact_point_swept(
+        &sphere,
+        &start,
+        &box_shape,
+        &target,
+        [1., 0., 0.],
+        10.,
+        0.01,
+    )
+    .map_err(|error| format!("Swept contact: {error}"))?
+    .ok_or("Swept contact missed the box")?;
+    assert!(time > 0. && time < 0.2);
+    assert!(close(contact.separation, -0.01, 1e-12));
+    assert!(contact.location.iter().all(|value| value.is_finite()));
+    let miss = generic_convex_convex_contact_point_swept(
+        &sphere,
+        &make_pose([-3., 0., 10.]),
+        &box_shape,
+        &target,
+        [1., 0., 0.],
+        10.,
+        0.,
+    )
+    .map_err(|error| format!("Swept contact miss: {error}"))?;
+    assert!(miss.is_none());
+    assert!(
+        generic_convex_convex_contact_point_swept(
+            &sphere,
+            &start,
+            &box_shape,
+            &target,
+            [1., 0., 0.],
+            10.,
+            -1.,
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
     swept_contact_helpers().map_err(|error| format!("Swept contact helpers: {error}"))?;
+    constraint_utils_and_swept_contact()
+        .map_err(|error| format!("Constraint utils and swept contact: {error}"))?;
     Ok(())
 }

@@ -121,6 +121,8 @@ pub mod external_collision_data;
 pub mod geometry_particles;
 #[path = "GeometryQueries.rs"]
 pub mod geometry_queries;
+#[path = "Collision/GJKContactPointSwept.rs"]
+pub mod gjk_contact_point_swept;
 #[path = "../../Public/Chaos/HeightField.rs"]
 pub mod height_field;
 #[path = "../../Public/Chaos/ImplicitObjectScaled.rs"]
@@ -141,6 +143,8 @@ pub mod pbd_anim_drive_constraint;
 pub mod pbd_axial_spring_constraints;
 #[path = "PBDCollisionConstraints.rs"]
 pub mod pbd_collision_constraints;
+#[path = "../../Public/Chaos/PBDCollisionConstraintsUtil.rs"]
+pub mod pbd_collision_constraints_util;
 #[path = "../../Public/Chaos/PBDCollisionSpringConstraints.rs"]
 pub mod pbd_collision_spring_constraints;
 #[path = "PBDPositionConstraints.rs"]

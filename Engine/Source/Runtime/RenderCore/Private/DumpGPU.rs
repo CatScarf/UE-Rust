@@ -485,12 +485,24 @@ impl FCapture {
 
                 if resource.format == "ProbeRays" {
                     let mut moving = Vec::with_capacity(count);
+                    let mut support = Vec::with_capacity(count);
+                    let mut age = Vec::with_capacity(count * 2);
                     for header in data[..count * 56].as_chunks::<56>().0 {
                         let state =
                             u32::from_le_bytes([header[48], header[49], header[50], header[51]]);
+                        let neighbors = header[40] & 15;
+                        support.push((neighbors.count_ones() * 255).div_ceil(4) as u8);
+                        age.extend_from_slice(&header[44..46]);
                         let ratio = (state >> 4) as f32 / width as f32;
                         moving.push((ratio * 255.).round() as u8);
                     }
+                    self.record(
+                        &plane("ScreenProbeHistoryCoverage", "PF_R8", size),
+                        &support,
+                    )
+                    .map_err(|e| format!("Write probe history coverage: {e}"))?;
+                    self.record(&plane("ScreenProbeHistoryAge", "PF_R16_UINT", size), &age)
+                        .map_err(|e| format!("Write probe history age: {e}"))?;
                     self.record(&plane("ScreenProbeMoving", "PF_R8", size), &moving)
                         .map_err(|e| format!("Write moving probe fraction: {e}"))?;
                     let start = offset + length;
@@ -802,13 +814,15 @@ impl FCapture {
         let size = probes.checked_mul(pitch).ok_or("Probe PDF size overflow")?;
         let uniform = data.get(..size).ok_or("Missing probe PDF records")?;
         let mut descriptors = Vec::with_capacity(probes * rays * 2);
-        let mut density = Vec::with_capacity(probes * rays * 4);
+        let mut density = Vec::with_capacity(probes * rays * 2);
+        let mut lighting = Vec::with_capacity(probes * rays * 2);
         let mut sh = Vec::with_capacity(probes * 9 * 4);
         for tile in uniform.chunks_exact(pitch) {
             let (trace, coefficients) = tile.split_at(rays * 8);
             for row in trace.as_chunks::<8>().0 {
                 descriptors.extend_from_slice(&row[..2]);
-                density.extend_from_slice(&row[4..]);
+                density.extend_from_slice(&row[4..6]);
+                lighting.extend_from_slice(&row[6..]);
             }
             for term in coefficients.as_chunks::<8>().0 {
                 sh.extend_from_slice(&term[..4]);
@@ -824,7 +838,8 @@ impl FCapture {
             .map_err(|e| format!("Write probe transfer: {e}"))?;
         for (name, format, step, records) in [
             ("RayInfosForTracing", "PF_R16_UINT", 2, descriptors),
-            ("ScreenProbeTraceDensity", "PF_R32_FLOAT", 4, density),
+            ("ScreenProbeTraceDensity", "PF_R16F", 2, density),
+            ("LightingProbabilityDensityFunction", "PF_R16F", 2, lighting),
         ] {
             let tiles = Self::probe_tiles(&records, grid, side as usize, step)
                 .map_err(|e| format!("Tile {name}: {e}"))?;

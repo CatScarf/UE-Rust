@@ -93,6 +93,14 @@ float3 ProbeSky(uint header,float3 ray);
 uint ProbeDirectionWidth();
 uint ProbeRayIndex(uint2 size,uint probe,uint lane);
 #ifdef DEFERRED_SCREEN_PROBES
+// Locate the rigid primitive array after the view, lighting and shadow records.
+uint ProbePrimitiveStart()
+{
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint lights=header+35+(uint)Scene[header].z+(uint)Scene[header].w;
+    return lights+(uint)Scene[header].x*2+4*(uint)Scene[lights-1].w;
+}
+
 #include "LumenScreenProbeTemporal.ush"
 #endif
 
@@ -365,7 +373,6 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 #ifdef DEFERRED_SCREEN_PROBES
     uint count=size.x*size.y;
     if(probe>=count+count/2)return;
-    SavePrimitiveCenters(size,probe,lane,first);
     SpawnScreenProbe(size,probe,lane);
 #else
     if(lane==0)
@@ -409,21 +416,8 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         float distanceToHit=-1;
         float3 color=0;
 #ifdef DEFERRED_SCREEN_PROBES
-        float4 previous=PreviousProbeRay(size,sampleIndex);
-        FProbeSurfaceLighting cached=LoadSurfaceLighting(size,sampleIndex);
         FProbeSurfaceLighting update=(FProbeSurfaceLighting)0;
-        if(HistoryProbe!=InvalidHistoryProbe && (PreviousProbeAtlas[DirectionAddress(size,HistoryProbe,sampleIndex)].x&65535)!=descriptor)
-        {
-            previous=float4(0,0,0,-1);
-            cached=(FProbeSurfaceLighting)0;
-        }
-        if(HistoryAge>0 && previous.w>=0 && ReceiverId!=0)
-        {
-            update=cached;
-            color=cached.primitive!=0?cached.radiance:previous.rgb;
-            distanceToHit=previous.w;
-        }
-        else if(ReceiverId!=0)
+        if(ReceiverId!=0)
 #else
         if(any(ProbeNormal))
 #endif
@@ -431,8 +425,8 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
             // Bias the origin along the receiver normal even for grazing and inward rays.
             float3 origin=ProbePosition+0.1*ProbeNormal;
             float3 weight=1;
-            float3 uncachedRadiance=0;
             uint firstPrimitive=0;
+            float3 firstHit=0,firstNormal=0,firstEmission=0;
             [loop] for(uint bounce=0;bounce<3;++bounce)
             {
                 float distance;
@@ -453,7 +447,6 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                         if(SampleRadianceCache(grid,ProbePosition,ray,distant))
                         {
                             color=distant.rgb;
-                            uncachedRadiance=color;
                             distanceToHit=distant.w;
                             break;
                         }
@@ -461,15 +454,16 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 #endif
                     distanceToHit=distance;
                     firstPrimitive=surfaceId;
+                    firstHit=position;
+                    firstNormal=normal;
+                    firstEmission=emissive;
                 }
                 if(distance>=1e9)
                 {
                     float3 sky=weight*ProbeSky(header,ray);
                     color+=sky;
-                    uncachedRadiance+=sky;
                     break;
                 }
-                uncachedRadiance+=weight*emissive;
                 color+=weight*incoming;
                 weight*=albedo;
                 if(!any(weight>0) || bounce==2)break;
@@ -477,15 +471,15 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 origin=ShadowOrigin(position,normal,ray);
             }
 #ifdef DEFERRED_SCREEN_PROBES
+            update.primitive=firstPrimitive;
+            update.radiance=color;
             if(firstPrimitive!=0)
             {
-                bool valid=MatchSurfaceLighting(cached,firstPrimitive,distanceToHit,previous.w);
-                update.primitive=firstPrimitive;
-                update.radiance=valid?lerp(color,cached.radiance,ProbeHistoryWeight):color;
-                // Sky visibility and emissive hits do not require a resident direct-lighting sample.
-                color=valid?cached.radiance:uncachedRadiance;
+                float3 lighting;
+                bool resident=ReprojectSurfaceLighting(size,firstHit,firstNormal,firstPrimitive,lighting);
+                // A newly visible opaque surface can emit before its reflected lighting is resident.
+                color=resident?lighting:firstEmission;
             }
-            else color=AccumulateProbeRay(previous,color,distanceToHit);
 #endif
         }
 #ifdef DEFERRED_SCREEN_PROBES

@@ -140,21 +140,15 @@ void SpawnScreenProbe(uint2 size,uint probe,uint lane)
     uint2 tile=PlaceScreenProbe(size,probe,lane);
     if(lane==0)
     {
-        ReprojectScreenProbe(size,tile);
-        // Keep the original angular sample when reusing a path from a previous frame.
-        if(HistoryAge!=0)
-            ProbeSampling=PreviousProbeAtlas[HistoryProbe*ProbeHeaderSize+6].y;
-        else
-        {
-            uint frame=(uint)PreviousForward.w&7u;
-            uint side,height;
-            BlueNoiseSequence.GetDimensions(side,height);
-            uint halfPeriod=side>0 && height>=side?((height/side)-1)/2:0;
-            float2 center=ScreenNoiseVector(tile,frame);
-            float2 random=ScreenNoiseVector(tile,frame+halfPeriod);
-            uint4 encoded=uint4(round(float4(center,random)*255));
-            ProbeSampling=encoded.x|(encoded.y<<8)|(encoded.z<<16)|(encoded.w<<24);
-        }
+        ReprojectScreenProbe(size);
+        uint frame=(uint)PreviousForward.w&7u;
+        uint side,height;
+        BlueNoiseSequence.GetDimensions(side,height);
+        uint halfPeriod=side>0 && height>=side?((height/side)-1)/2:0;
+        float2 center=ScreenNoiseVector(tile,frame);
+        float2 random=ScreenNoiseVector(tile,frame+halfPeriod);
+        uint4 encoded=uint4(round(float4(center,random)*255));
+        ProbeSampling=encoded.x|(encoded.y<<8)|(encoded.z<<16)|(encoded.w<<24);
     }
 }
 

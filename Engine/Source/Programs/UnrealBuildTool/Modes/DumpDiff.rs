@@ -84,6 +84,9 @@ fn semantic(name: &str) -> &str {
         "Lumen.ScreenProbeGather.ScreenProbeRadianceSHDirectional" => {
             "ScreenProbeRadianceSHDirectional"
         }
+        "Lumen.ScreenProbeGather.LightingProbabilityDensityFunction" => {
+            "LightingProbabilityDensityFunction"
+        }
         "Lumen.ScreenProbeGather.RayInfosForTracing" => "RayInfosForTracing",
         "Lumen.ScreenProbeGather.BRDFProbabilityDensityFunctionSH" => {
             "BRDFProbabilityDensityFunctionSH"
@@ -924,6 +927,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         if matches!(
             name,
             "RayInfosForTracing"
+                | "LightingProbabilityDensityFunction"
                 | "ScreenProbeMoving"
                 | "BRDFProbabilityDensityFunctionSH"
                 | "ScreenProbeHitDistance"

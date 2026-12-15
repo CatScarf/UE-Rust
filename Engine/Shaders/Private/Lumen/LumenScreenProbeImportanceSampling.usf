@@ -3,7 +3,7 @@ groupshared uint ProbeRayInfo[256];
 groupshared float DirectionDensity[256];
 groupshared uint SortedDirections[256];
 groupshared float HistoryEnergy[256];
-groupshared float TotalEnergy;
+groupshared uint LightingPDF[256];
 
 static const float MinimumTraceDensity=0.1;
 
@@ -40,47 +40,45 @@ float TraceProbability(uint index)
     return max(0,pdf);
 }
 
-// Reconstruct a coarse incident energy distribution from the reprojected path set.
+// Combine reprojected directional energy with radiance cache coverage at disocclusions.
 void LightingDistribution(uint2 size,uint lane,uint count)
 {
+    FCacheCoverage grid=CacheCoverage(ProbePosition);
     [loop]for(uint i=lane;i<count;i+=64)
     {
-        float energy=0;
-        if(HistoryProbe!=InvalidHistoryProbe)
+        float4 history=HistoryIncidentLighting(size,i);
+        float3 lighting=history.rgb/max(history.w,1.);
+        if(history.w<4)
         {
-            uint key=PreviousProbeAtlas[DirectionAddress(size,HistoryProbe,i)].x;
-            float4 previous=PreviousProbeRay(size,i);
-            if(previous.w>=0)energy=dot(previous.rgb,float3(0.2126,0.7152,0.0722));
-            SortedDirections[i]=(key>>16)&255;
-        }
-        else
-        {
-            SortedDirections[i]=i;
             float4 incoming;
-            FCacheCoverage grid=CacheCoverage(ProbePosition);
-            if(ReceiverId!=0 && SampleRadianceCache(grid,ProbePosition,ProbeDirection(i,ProbeSampleCenter(ProbeSampling)),incoming))
-                energy=dot(incoming.rgb,float3(0.2126,0.7152,0.0722));
+            float3 direction=ProbeDirection(i,ProbeSampleCenter(ProbeSampling));
+            if(ReceiverId!=0 && SampleRadianceCache(grid,ProbePosition,direction,incoming))
+                lighting+=incoming.rgb*(1-history.w*0.25);
+            else lighting=1;
         }
+        float energy=dot(lighting,float3(0.2126,0.7152,0.0722));
         HistoryEnergy[i]=energy;
+        DirectionDensity[i]=energy;
     }
     GroupMemoryBarrierWithGroupSync();
-    if(lane==0)
+    // Reduce four adjacent directions at a time without in-place read/write overlap.
+    [loop]for(uint span=1;span<count;span*=4)
     {
-        float total=0;
-        [loop]for(uint j=0;j<count;j++)total+=HistoryEnergy[j];
-        TotalEnergy=total;
+        uint start=lane*span*4;
+        if(start<count)
+        {
+            float sum=HistoryEnergy[start];
+            [unroll]for(uint j=1;j<4;j++)
+                if(start+j*span<count)sum+=HistoryEnergy[start+j*span];
+            HistoryEnergy[start]=sum;
+        }
+        GroupMemoryBarrierWithGroupSync();
     }
-    GroupMemoryBarrierWithGroupSync();
     [loop]for(uint cell=lane;cell<count;cell+=64)
     {
-        float incident=0;
-        if(TotalEnergy>0)
-        {
-            [loop]for(uint j=0;j<count;j++)
-                if(SortedDirections[j]==cell)incident+=HistoryEnergy[j];
-        }
         float pdf=TraceProbability(cell);
-        float scale=TotalEnergy>0?incident*count/TotalEnergy:1;
+        LightingPDF[cell]=f32tof16(DirectionDensity[cell]/max(HistoryEnergy[0],0.0001));
+        float scale=f16tof32(LightingPDF[cell])*count;
         DirectionDensity[cell]=max(pdf*scale,pdf>=MinimumTraceDensity?MinimumTraceDensity:0);
     }
     GroupMemoryBarrierWithGroupSync();
@@ -119,7 +117,7 @@ uint RefineDirection(uint index,uint count)
     return PackProbeDirection(cell*2+uint2(child&1,child>>1),0);
 }
 
-// Keep the same angular descriptor during temporal reuse and refresh it on retrace.
+// Generate the current frame's angular descriptors from the normalized distribution.
 void GenerateProbeRays(uint2 size,uint probe,uint lane)
 {
     uint count=ProbeDirectionWidth()*ProbeDirectionWidth();
@@ -128,15 +126,10 @@ void GenerateProbeRays(uint2 size,uint probe,uint lane)
     SortDirections(lane,count);
     [loop]for(uint i=lane;i<count;i+=64)
     {
-        uint key;
-        if(HistoryAge>0)key=PreviousProbeAtlas[DirectionAddress(size,HistoryProbe,i)].x;
-        else
-        {
-            uint descriptor=RefineDirection(i,count);
-            key=descriptor|(GatherDestination(descriptor)<<16);
-        }
+        uint descriptor=RefineDirection(i,count);
+        uint key=descriptor|(GatherDestination(descriptor)<<16);
         ProbeRayInfo[i]=key;
-        SceneOutput[DirectionAddress(size,probe,i)]=uint2(key,asuint(DirectionDensity[i]));
+        SceneOutput[DirectionAddress(size,probe,i)]=uint2(key,f32tof16(DirectionDensity[i])|(LightingPDF[i]<<16));
     }
     if(lane<9)
     {

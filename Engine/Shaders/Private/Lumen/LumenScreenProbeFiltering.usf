@@ -194,6 +194,52 @@ void CompositeTraces(uint2 size,uint probe,uint lane,float exposure)
     }
 }
 
+#ifdef DEFERRED_SCREEN_PROBES
+groupshared uint HitSources[256];
+
+// Resolve the frontmost shaded hit in each equal-area cell before rotating history.
+void StoreProbeHits(uint2 size,uint probe,uint lane,uint rays)
+{
+    uint base=ProbeHitBase(size,probe);
+    uint width=ProbeDirectionWidth();
+    [loop]for(uint cell=lane;cell<rays;cell+=64)HitSources[cell]=0xffffffff;
+    GroupMemoryBarrierWithGroupSync();
+    [loop]for(uint src=lane;src<rays;src+=64)
+    {
+        uint id=PreviousProbeAtlas[SurfaceLightingAddress(size,probe,src)+1].y;
+        if(id==0)continue;
+        uint descriptor=PreviousProbeAtlas[DirectionAddress(size,probe,src)].x&65535;
+        uint2 coord=min(uint2(ProbeTraceUV(descriptor)*width),width-1);
+        uint distance=PreviousProbeAtlas[ProbeRayIndex(size,probe,src)+1].y;
+        InterlockedMin(HitSources[coord.y*width+coord.x],(distance&0xffffff00)|src);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint header=probe*ProbeHeaderSize;
+    float3 normal=asfloat(uint3(SceneInput[header+1].y,SceneInput[header+2]));
+    float3 origin=ProbeCenter(probe)+0.1*normal;
+    [loop]for(uint dst=lane;dst<rays;dst+=64)
+    {
+        uint address=base+4*dst;
+        uint chosen=HitSources[dst];
+        if(chosen==0xffffffff)
+        {
+            SceneOutput[address+1]=0;
+            continue;
+        }
+        uint source=chosen&255;
+        uint descriptor=PreviousProbeAtlas[DirectionAddress(size,probe,source)].x&65535;
+        float distance=asfloat(PreviousProbeAtlas[ProbeRayIndex(size,probe,source)+1].y);
+        float3 position=origin+distance*ProbeToWorld(ProbeTraceUV(descriptor));
+        uint surface=SurfaceLightingAddress(size,probe,source);
+        uint2 tail=PreviousProbeAtlas[surface+1];
+        uint3 bits=f32tof16(clamp(asfloat(uint3(PreviousProbeAtlas[surface],tail.x)),0,65504));
+        SceneOutput[address]=asuint(position.xy);
+        SceneOutput[address+1]=uint2(asuint(position.z),tail.y);
+        SceneOutput[address+2]=uint2(bits.x|(bits.y<<16),bits.z);
+    }
+}
+#endif
+
 // Ping-pong directional traces and project the last pass into the irradiance atlas.
 #ifdef DEFERRED_SCREEN_PROBES
 [RootSignature(DEFERRED_ROOT)]
@@ -244,6 +290,10 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         }
     }
     if(!integrate)return;
+#ifdef DEFERRED_SCREEN_PROBES
+    SavePrimitiveCenters(size,probe,lane,SceneInput[index+4].x);
+    StoreProbeHits(size,probe,lane,rays);
+#endif
     GroupMemoryBarrierWithGroupSync();
     ConvertToIrradiance(size,probe,lane,rays);
 }

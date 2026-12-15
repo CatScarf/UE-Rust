@@ -8,14 +8,10 @@ cbuffer ScreenProbeHistory : register(b5)
 };
 
 static const uint InvalidHistoryProbe=0xffffffffu;
-static const float ProbeHistoryDistanceThreshold=30;
-static const float ProbeHistoryWeight=0.5;
-groupshared uint HistoryProbe;
-groupshared uint HistoryAge;
+groupshared uint HistoryNeighbors[4];
 groupshared uint StableFrames;
 groupshared uint ChangedRays;
 groupshared uint ReceiverId;
-groupshared float3 TraceAnchor;
 
 // Rotate the uniform sampling lattice through eight complementary sub-tile locations.
 uint2 ProbeTileJitter(uint frame)
@@ -40,70 +36,43 @@ bool PreviousProbeGrid(out float2 grid)
     return true;
 }
 
-// Reject discontinuities and bound drift against the original trace, even after repeated pans.
-void MatchPreviousProbe(uint previous,inout float best)
+// Select the previous uniform footprint and reject neighbors off the current tangent plane.
+void ReprojectScreenProbe(uint2 size)
 {
-    uint index=previous*ProbeHeaderSize;
-    uint2 surface=PreviousProbeAtlas[index+3];
-    if(surface.y!=ReceiverId || abs(asfloat(surface.x)-ProbeRoughness)>0.05)return;
-    uint2 zx=PreviousProbeAtlas[index+1];
-    float3 normal=asfloat(uint3(zx.y,PreviousProbeAtlas[index+2]));
-    if(dot(normal,ProbeNormal)<0.98)return;
-    float3 position=asfloat(uint3(PreviousProbeAtlas[index],zx.x));
-    float3 delta=position-ProbePosition;
-    float error=dot(delta,delta);
-    float depth=max(1e-5,dot(ProbePosition-Scene[0].xyz,Scene[3].xyz));
-    float plane=dot(delta,ProbeNormal)/depth;
-    if(error>=best || exp2(-10000*plane*plane)<=0.1 || abs(dot(delta,normal))>1)return;
-    uint2 tail=PreviousProbeAtlas[index+5];
-    float3 anchor=asfloat(uint3(PreviousProbeAtlas[index+4],tail.x));
-    float3 displacement=anchor-ProbePosition;
-    if(dot(displacement,displacement)>ProbeHistoryDistanceThreshold*ProbeHistoryDistanceThreshold)return;
-    if(abs(dot(displacement,ProbeNormal))>1)return;
-    best=error;
-    HistoryProbe=previous;
-    TraceAnchor=anchor;
-    HistoryAge=tail.y;
-    StableFrames=min(10u,(PreviousProbeAtlas[index+6].x&15u)+1);
-}
-
-// Select one coherent path set for all directions in a probe.
-void ReprojectScreenProbe(uint2 size,uint2 tile)
-{
-    HistoryProbe=InvalidHistoryProbe;
     StableFrames=0;
     ChangedRays=0;
-    HistoryAge=0;
-    TraceAnchor=ProbePosition;
+    [unroll]for(uint i=0;i<4;i++)HistoryNeighbors[i]=InvalidHistoryProbe;
     float2 grid;
     if(!PreviousProbeGrid(grid))return;
-    int2 base=int2(floor(grid));
-    float best=ProbeHistoryDistanceThreshold*ProbeHistoryDistanceThreshold;
-    [unroll] for(uint i=0;i<4;i++)
+    float depth=max(1e-5,dot(ProbePosition-Scene[0].xyz,Scene[3].xyz));
+    [unroll]for(uint j=0;j<4;j++)
     {
-        int2 neighbor=base+int2(i&1,i>>1);
-        if(any(neighbor<0)||any(neighbor>=int2(size)))continue;
-        uint id=neighbor.y*size.x+neighbor.x;
-        MatchPreviousProbe(id,best);
-        uint count=size.x*size.y;
-        if(id/2<count/2)MatchPreviousProbe(count+id/2,best);
-    }
-    uint phase=((uint)PreviousForward.w-1u)&3u;
-    if(HistoryProbe!=InvalidHistoryProbe && HistoryAge<3 && ((tile.x&1)+2*(tile.y&1))!=phase)
-        HistoryAge++;
-    else
-    {
-        HistoryAge=0;
-        TraceAnchor=ProbePosition;
+        uint2 cell=uint2(clamp(grid+float2(j&1,j>>1),0,float2(size-1)));
+        uint probe=cell.y*size.x+cell.x;
+        uint index=probe*ProbeHeaderSize;
+        if(PreviousProbeAtlas[index+3].y==0)continue;
+        float3 position=asfloat(uint3(PreviousProbeAtlas[index],PreviousProbeAtlas[index+1].x));
+        float relative=dot(position-ProbePosition,ProbeNormal)/depth;
+        if(exp2(-10000*relative*relative)<=0.1)continue;
+        HistoryNeighbors[j]=probe;
+        uint frames=PreviousProbeAtlas[index+6].x&15;
+        StableFrames=max(StableFrames,min(10u,frames+1));
     }
 }
 
-// Read distance and linear HDR radiance in the same world-space octahedral direction.
-float4 PreviousProbeRay(uint2 size,uint lane)
+// Read the integrated atlas in scene units before applying the new view's pre-exposure.
+float4 HistoryIncidentLighting(uint2 size,uint cell)
 {
-    if(HistoryProbe==InvalidHistoryProbe)return float4(0,0,0,-1);
-    uint address=ProbeRayIndex(size,HistoryProbe,lane);
-    return asfloat(uint4(PreviousProbeAtlas[address],PreviousProbeAtlas[address+1]));
+    float4 sum=0;
+    [unroll]for(uint i=0;i<4;i++)
+    {
+        uint probe=HistoryNeighbors[i];
+        if(probe==InvalidHistoryProbe)continue;
+        uint base=ProbeRadianceBase(size,probe,ProbeDirectionWidth());
+        uint2 bits=PreviousProbeAtlas[base+cell];
+        sum+=float4(f16tof32(uint3(bits.x&65535,bits.x>>16,bits.y&65535)),1);
+    }
+    return sum;
 }
 
 // Store world-space primitive centers after the adaptive trace payload.
@@ -114,13 +83,13 @@ uint PreviousCenterBase(uint2 size)
     return (count+count/2)*(16+5*side*side);
 }
 
-// Each trace lane owns a disjoint set of primitive records.
-void SavePrimitiveCenters(uint2 size,uint probe,uint lane,uint first)
+// Retain transforms in the filtered atlas alongside the directions they generated.
+void SavePrimitiveCenters(uint2 size,uint probe,uint lane,uint primitives)
 {
     uint count=size.x*size.y;
     uint stride=64*(count+count/2);
     uint base=PreviousCenterBase(size);
-    uint primitives=min((uint)Scene[4].x,IntegrateProbes>>9);
+    uint first=ProbePrimitiveStart();
     for(uint id=probe*64+lane;id<primitives;id+=stride)
     {
         float3 origin=Scene[first+id*5].xyz;
@@ -150,25 +119,60 @@ void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive)
     if(abs(receiverSpeed-surfaceSpeed)>0.005*max(depth,100.))InterlockedAdd(ChangedRays,1);
 }
 
-// Accumulate only when both paths see sky or reach compatible hit depths.
-float3 AccumulateProbeRay(float4 history,float3 current,float distanceToHit)
-{
-    if(history.w<0 || distanceToHit<0)return current;
-    float threshold=min(ProbeHistoryDistanceThreshold,0.1*distanceToHit);
-    if((history.w>=1e9)!=(distanceToHit>=1e9) || abs(history.w-distanceToHit)>threshold)return current;
-    return lerp(current,history.rgb,ProbeHistoryWeight);
-}
-
-// Keep the trace anchor separate from the current receiver used by the spatial filter.
+// Preserve receiver and motion metadata through every filter pass.
 void SaveProbeHistory(uint index)
 {
     SceneOutput[index+3]=uint2(asuint(ProbeRoughness),ReceiverId);
-    SceneOutput[index+4]=asuint(TraceAnchor.xy);
-    SceneOutput[index+5]=uint2(asuint(TraceAnchor.z),HistoryAge);
+    SceneOutput[index+4]=uint2(min((uint)Scene[4].x,IntegrateProbes>>9),0);
+    SceneOutput[index+5]=uint2((HistoryNeighbors[0]!=InvalidHistoryProbe?1u:0u)
+        |(HistoryNeighbors[1]!=InvalidHistoryProbe?2u:0u)
+        |(HistoryNeighbors[2]!=InvalidHistoryProbe?4u:0u)
+        |(HistoryNeighbors[3]!=InvalidHistoryProbe?8u:0u),StableFrames);
     uint width=ProbeDirectionWidth();
     bool moving=ChangedRays*100>width*width;
     uint state=(moving?0:StableFrames)|(ChangedRays<<4);
     SceneOutput[index+6]=uint2(state,ProbeSampling);
+}
+
+// Place sparse surface hits after the filtered atlas, before the rigid transform records.
+uint ProbeHitBase(uint2 size,uint probe)
+{
+    uint count=size.x*size.y;
+    uint rays=ProbeDirectionWidth()*ProbeDirectionWidth();
+    return (count+count/2)*(ProbeHeaderSize+IrradianceStride+rays)+probe*rays*4;
+}
+
+// Project a world-space hit into each previous receiver and discard unrelated surfaces.
+bool ReprojectSurfaceLighting(uint2 size,float3 hit,float3 normal,uint primitive,out float3 lighting)
+{
+    float total=0;
+    lighting=0;
+    uint width=ProbeDirectionWidth();
+    [unroll]for(uint k=0;k<4;k++)
+    {
+        uint probe=HistoryNeighbors[k];
+        if(probe==InvalidHistoryProbe)continue;
+        uint header=probe*ProbeHeaderSize;
+        float3 receiver=asfloat(uint3(PreviousProbeAtlas[header],PreviousProbeAtlas[header+1].x));
+        float3 delta=hit-receiver;
+        float d2=dot(delta,delta);
+        if(d2<=0)continue;
+        float2 uv=WorldToProbe(delta*rsqrt(d2));
+        uint2 cell=min(uint2(uv*width),width-1);
+        uint record=ProbeHitBase(size,probe)+4*(cell.y*width+cell.x);
+        uint2 surface=PreviousProbeAtlas[record+1];
+        if(surface.y!=primitive)continue;
+        float3 position=asfloat(uint3(PreviousProbeAtlas[record],surface.x));
+        float3 offset=position-hit;
+        float plane=dot(normal,offset);
+        float support=d2*(12.5663706/(width*width));
+        float weight=saturate(1-dot(offset,offset)/support)*exp2(-10000*plane*plane/d2);
+        uint2 packedLight=PreviousProbeAtlas[record+2];
+        lighting+=weight*f16tof32(uint3(packedLight.x&65535,packedLight.x>>16,packedLight.y));
+        total+=weight;
+    }
+    if(total>0)lighting/=total;
+    return total>0;
 }
 
 // Keep evaluated outgoing lighting separate from the direction currently integrated by the gather.
@@ -184,32 +188,10 @@ struct FProbeSurfaceLighting
     float3 radiance;
     uint primitive;
 };
-
-// Fetch only from a reprojected receiver whose geometry and lighting survived invalidation.
-FProbeSurfaceLighting LoadSurfaceLighting(uint2 size,uint lane)
-{
-    FProbeSurfaceLighting result=(FProbeSurfaceLighting)0;
-    if(HistoryProbe!=InvalidHistoryProbe)
-    {
-        uint address=SurfaceLightingAddress(size,HistoryProbe,lane);
-        uint2 tail=PreviousProbeAtlas[address+1];
-        result.radiance=asfloat(uint3(PreviousProbeAtlas[address],tail.x));
-        result.primitive=tail.y;
-    }
-    return result;
-}
-
 // Preserve the sampled hit for the next gather without mixing it into sky visibility.
 void StoreSurfaceLighting(uint2 size,uint probe,uint lane,FProbeSurfaceLighting sampleData)
 {
     uint address=SurfaceLightingAddress(size,probe,lane);
     SceneOutput[address]=asuint(sampleData.radiance.xy);
     SceneOutput[address+1]=uint2(asuint(sampleData.radiance.z),sampleData.primitive);
-}
-
-// Reject a previous shaded hit across disocclusions or transitions between primitives.
-bool MatchSurfaceLighting(FProbeSurfaceLighting previous,uint primitive,float distanceToHit,float previousDistance)
-{
-    if(primitive==0 || previous.primitive!=primitive || previousDistance<=0)return false;
-    return abs(previousDistance-distanceToHit)<=min(ProbeHistoryDistanceThreshold,0.1*distanceToHit);
 }

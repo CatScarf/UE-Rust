@@ -373,7 +373,8 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .probes
                 .as_mut()
                 .ok_or("Missing completed probe atlas")?;
-            atlases.swap(0, 2);
+            // Reproject the final filtered directions, leaving raw traces available for capture.
+            atlases.swap(1, 2);
             self.probe_phase = if self.probe_history.is_some() {
                 (self.probe_phase + 1) % 64
             } else {
@@ -728,8 +729,11 @@ impl FD3D12DynamicRHI {
                         } else {
                             &self.filter_pipeline
                         });
+                        if deferred.is_some() {
+                            list.SetComputeRootShaderResourceView(11, atlas.GetGPUVirtualAddress());
+                        }
                         for pass in 0..4 {
-                            // Slot zero preserves the original jittered paths for temporal reuse.
+                            // Slot one holds the filtered radiance and primitive transforms for the next frame.
                             let read = &pair[[0, 2, 1, 2][pass]];
                             let write = &pair[[2, 1, 2, 1][pass]];
                             let before = if pass == 1 {
@@ -758,8 +762,15 @@ impl FD3D12DynamicRHI {
                                 "SpatialFilter1",
                                 "ScreenProbeIrradiance",
                             ];
-                            let inputs =
-                                [names[pass], "PreviousEyeAdaptationBuffer", "BlueNoiseVec2"];
+                            let inputs = [
+                                names[pass],
+                                "PreviousEyeAdaptationBuffer",
+                                "BlueNoiseVec2",
+                                "ScreenProbeSurfaceLighting",
+                                "ScreenProbeHitPrimitive",
+                                "RayInfosForTracing",
+                                "ScreenProbeTrace",
+                            ];
                             dump.begin(
                                 [
                                     "Scene/Lumen/ScreenProbeGather/CompositeTraces",
@@ -767,7 +778,13 @@ impl FD3D12DynamicRHI {
                                     "Scene/Lumen/ScreenProbeGather/Filter1",
                                     "Scene/Lumen/ScreenProbeGather/Integrate",
                                 ][pass],
-                                &inputs[..if deferred.is_some() { 3 } else { 1 }],
+                                &inputs[..if deferred.is_none() {
+                                    1
+                                } else if pass == 3 {
+                                    inputs.len()
+                                } else {
+                                    3
+                                }],
                             );
                             list.Dispatch(groups_x, groups_y, 1);
                             dump.end();

@@ -416,8 +416,8 @@ impl SStatusBar {
             let children = SHorizontalBox::arrange_horizontal(area, &tools, &widths);
             let parent = arranged[5].leading;
             for index in dividers {
-                let mut line = children[index].rect;
-                line.clip(strip);
+                // Negative separator padding extends through the toolbar background.
+                let line = children[index].rect;
                 let start = ui.draw.elements.len();
                 ui.draw
                     .fill(line, slate_core::style::FStyleColors::RECESSED);

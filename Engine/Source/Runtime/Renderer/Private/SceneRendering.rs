@@ -2,6 +2,8 @@
 mod base_pass;
 #[path = "LightRendering.rs"]
 mod light_rendering;
+#[path = "SimpleElementRenderer.rs"]
+mod simple_elements;
 #[path = "TranslucentLighting.rs"]
 mod translucent_lighting;
 pub use translucent_lighting::FTranslucencyLightingVolume;
@@ -314,6 +316,9 @@ impl FSceneRenderer {
             u32::try_from(offset).map_err(|e| format!("Ray scene address: {e}"))?
         };
         offset += ray_scene.row_count();
+        let sprites = simple_elements::FBatchedElements::collect(view, world);
+        let sprite_base = if sprites.row_count() > 0 { offset } else { 0 };
+        offset += sprites.row_count();
         data.push(
             [
                 count as f32,
@@ -334,7 +339,8 @@ impl FSceneRenderer {
             );
             data.push(p.inputs.base_color, p.inputs.roughness);
             data.push(p.light.map(|v| v * p.exposure), p.inputs.metallic);
-            data.push([p.inputs.specular, 0., 0.], 0.);
+            let program = view.preview_program.as_ref().map_or(0., |_| offset as f32);
+            data.push([p.inputs.specular, program, 0.], 0.);
         }
         if draw_grid {
             let offset = view.grid_transform;
@@ -362,7 +368,7 @@ impl FSceneRenderer {
             0.
         };
         data.push(
-            [lights.len() as f32, preview_start, sky_rows as f32],
+            [lights.len() as f32, sprite_base as f32, sky_rows as f32],
             (fog_rows + sh_rows) as f32,
         );
         let sky_begin = data.bytes().len() - 16;
@@ -584,6 +590,9 @@ impl FSceneRenderer {
             data.push(face.origin, 0.);
         }
         ray_scene.upload(data);
+        let end = sprites
+            .upload(data, offset)
+            .map_err(|e| format!("Pack editor primitives: {e}"))?;
         let code_begin = data.bytes().len();
         for (start, program) in ordered {
             let count = program.instructions.len();
@@ -620,9 +629,12 @@ impl FSceneRenderer {
                     .map_err(|e| format!("Draw geometry: {e}"))?;
             }
         }
-        if layout.byte_count() - start != offset * 16 {
+        sprites
+            .bind(layout)
+            .map_err(|e| format!("Bind editor primitives: {e}"))?;
+        if layout.byte_count() - start != end * 16 {
             return Err(format!(
-                "Packed scene size does not match {offset} shader rows"
+                "Packed scene size does not match {end} shader rows"
             ));
         }
         Ok(())

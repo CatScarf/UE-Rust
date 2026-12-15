@@ -18,6 +18,7 @@ struct FMaterialPipeline {
 }
 
 pub(super) struct FBasePass {
+    pub(super) editor: editor_primitives::FEditorPrimitives,
     root: ID3D12RootSignature,
     geometry: [ID3D12PipelineState; 3],
     vertex_code: Vec<u8>,
@@ -169,7 +170,12 @@ impl FBasePass {
     }
 
     /// Route each material interpolant through the native color mask shader and shared depth.
-    pub(super) fn new(device: &ID3D12Device, vs: &[u8], ps: &[u8]) -> Result<Self, String> {
+    pub(super) fn new(
+        device: &ID3D12Device,
+        vs: &[u8],
+        ps: &[u8],
+        hit: &[u8],
+    ) -> Result<Self, String> {
         let root = FSimpleElementBuffers::signature(device, true)
             .map_err(|e| format!("GBuffer signature: {e}"))?;
         let geometry_root = FSimpleElementBuffers::sampled_signature(device, true, true)
@@ -216,6 +222,8 @@ impl FBasePass {
             root,
             geometry,
             geometry_root,
+            editor: editor_primitives::FEditorPrimitives::new(device, vs, hit)
+                .map_err(|e| format!("Editor overlay: {e}"))?,
             vertex_code: vs.to_vec(),
             dynamic_pipelines: Vec::new(),
             permutations: Vec::new(),
@@ -235,6 +243,12 @@ impl FBasePass {
         primary: Option<&FRHIBasePass>,
         additional: &[rhi::FRHIView],
     ) -> Result<(), String> {
+        self.editor
+            .prepare(
+                rhi,
+                primary.map_or(&[][..], |pass| pass.editor_triangles.as_slice()),
+            )
+            .map_err(|e| format!("Stage editor primitives: {e}"))?;
         self.materials.trim();
         self.dynamic_pipelines
             .retain(|pipeline| pipeline.code.strong_count() > 0);
@@ -859,6 +873,8 @@ impl FBasePass {
                 .ok_or("Missing translucent material PSO")?;
             Self::draw_material(list, view, section, pso, &shared.srv);
         }
+        view.textures.bind_editor(list);
+        self.editor.draw(list, &shared.srv, &view.transform);
         view.textures.bind_selection(list);
         view.textures.finish_translucency(list);
         for (index, section) in view.sections.iter().enumerate() {

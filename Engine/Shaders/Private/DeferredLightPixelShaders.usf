@@ -1,5 +1,5 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=2)), RootConstants(num32BitConstants=12,b6)"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=3)), RootConstants(num32BitConstants=12,b6)"
 cbuffer ExposureParameters:register(b6)
 {
     float2 ExposurePercentiles;
@@ -34,6 +34,7 @@ Texture2D<float4> Translucency : register(t7);
 Texture2D<float4> GBufferA : register(t3);
 Texture2D<float4> GBufferB : register(t4);
 Texture2D<float4> GBufferD : register(t13);
+Texture2D<float4> EditorPrimitiveColor : register(t14);
 Texture2D<float4> GBufferC : register(t5);
 Texture2D<float4> SceneEmission : register(t6);
 
@@ -202,7 +203,9 @@ float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color,float exposure)
     }
     if(environment%9!=0)color=HeightFog(color,fog,ray.z,depth);
     float3 display=ApplyEditorGrid(pixel,depth,FilmDisplay(film,color*exposure,pixel));
-    return DeferredSelectionOutline(display,coord,pixel,SceneDepthTexture.Load(at));
+    display=DeferredSelectionOutline(display,coord,pixel,SceneDepthTexture.Load(at));
+    float4 overlay=EditorPrimitiveColor.Load(at);
+    return CompositeEditorSprites(pixel,viewDepth,lerp(display,overlay.rgb,overlay.a));
 }
 
 

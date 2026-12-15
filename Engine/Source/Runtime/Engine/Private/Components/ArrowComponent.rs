@@ -90,7 +90,19 @@ pub struct FArrowSceneProxy {
 
 impl FArrowSceneProxy {
     /// Apply projection scaling only for components which request a screen-space limit.
-    pub fn project(&self, actor: FTransform, view: &FSceneView, emit: impl FnMut([FIntPoint; 3])) {
+    pub fn project(
+        &self,
+        actor: FTransform,
+        view: &FSceneView,
+        mut emit: impl FnMut([FIntPoint; 3]),
+    ) {
+        self.triangles(actor, view, |points| {
+            UArrowComponent::project_triangle(view, points, &mut emit)
+        });
+    }
+
+    /// Emit the same world geometry for hardware rasterization and fallback projection.
+    pub fn triangles(&self, actor: FTransform, view: &FSceneView, emit: impl FnMut([[f32; 3]; 3])) {
         let component = UArrowComponent {
             transform: actor.child(self.relative, [false; 3]),
             size: self.size,
@@ -100,7 +112,7 @@ impl FArrowSceneProxy {
         let scale = self
             .screen_size
             .map_or(1., |size| component.screen_scale(view, size));
-        component.project_scaled(view, scale, emit);
+        component.triangles_scaled(scale, emit);
     }
 }
 
@@ -170,26 +182,40 @@ impl UArrowComponent {
     }
 
     /// Project the local positive-X shaft and cone into the editor primitive overlay.
-    pub fn project(&self, view: &FSceneView, emit: impl FnMut([FIntPoint; 3])) {
-        self.project_scaled(view, self.view_scale(view), emit);
+    pub fn project(&self, view: &FSceneView, mut emit: impl FnMut([FIntPoint; 3])) {
+        self.triangles(view, |points| {
+            Self::project_triangle(view, points, &mut emit)
+        });
+    }
+
+    /// Submit an editor component in world space before projection and depth clipping.
+    pub fn triangles(&self, view: &FSceneView, emit: impl FnMut([[f32; 3]; 3])) {
+        self.triangles_scaled(self.view_scale(view), emit);
+    }
+
+    /// Project a complete visible triangle for orthographic and diagnostic overlays.
+    fn project_triangle(
+        view: &FSceneView,
+        points: [[f32; 3]; 3],
+        emit: &mut impl FnMut([FIntPoint; 3]),
+    ) {
+        if let [Some(a), Some(b), Some(c)] = points.map(|p| view.project(p)) {
+            emit([a, b, c]);
+        }
     }
 
     /// Build the local shaft and cone using a common scale at the component origin.
-    fn project_scaled(&self, view: &FSceneView, factor: f64, mut emit: impl FnMut([FIntPoint; 3])) {
+    fn triangles_scaled(&self, factor: f64, mut emit: impl FnMut([[f32; 3]; 3])) {
         let scale = self.size * factor;
         let project = |x: f64, y: f64, z: f64| {
             let p = self.transform.position([x * scale, y * scale, z * scale]);
-            view.project(p.map(|v| v as f32))
+            p.map(|v| v as f32)
         };
         let ring = |i: usize, count: usize, x, radius: f64| {
             let (s, c) = (std::f64::consts::TAU * (i % count) as f64 / count as f64).sin_cos();
             project(x, radius * c, radius * s)
         };
-        let mut face = |a, b, c| {
-            if let (Some(a), Some(b), Some(c)) = (a, b, c) {
-                emit([a, b, c]);
-            }
-        };
+        let mut face = |a, b, c| emit([a, b, c]);
         let head = Self::SCALE * 0.2;
         let radius = Self::SCALE * 0.03;
         let end = self.length - head * 0.5;

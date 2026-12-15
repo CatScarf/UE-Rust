@@ -540,6 +540,10 @@ pub fn run() -> Result<(), String> {
         let Ok(mut descriptor) = FProjectDescriptor::parse(raw) else {
             panic!("Valid descriptor rejected");
         };
+        assert!(!descriptor.editor_plugin_enabled("MovieRenderPipeline",false));
+        let Ok(plugins)=FProjectDescriptor::parse(br#"{"FileVersion":3,"Plugins":[{"Name":"MovieRenderPipeline","Enabled":true},{"Name":"Server","Enabled":true,"TargetDenyList":["Editor"]}]}"#)else{panic!("Plugin descriptor failed")};
+        assert!(plugins.editor_plugin_enabled("MovieRenderPipeline",false));
+        assert!(!plugins.editor_plugin_enabled("Server",true));
         descriptor.set_description("Line\nTwo".into());
         let Ok(bytes) = descriptor.encode() else {
             panic!("Descriptor encoding failed");

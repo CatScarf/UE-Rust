@@ -164,6 +164,8 @@ impl Camera {
         }
         view.grid = self.flags.grid;
         view.editor = true;
+        view.sprite_visibility =
+            (self.flags.billboard_sprites && !self.game_view).then_some(self.sprite_visibility);
         view.show_cameras = self.flags.cameras && !self.game_view;
         view.fog = self.flags.fog;
         view.grid_transform = self.alignment.offset();
@@ -387,7 +389,7 @@ impl super::SLevelEditor {
     pub(super) fn load_sprites(
         &self,
         world: &UWorld,
-    ) -> Vec<ue_engine::billboard::UBillboardComponent> {
+    ) -> Vec<ue_engine::billboard::FSpriteSceneProxy> {
         use ue_engine::billboard::UBillboardComponent;
         let mut result = Vec::new();
         let (Some(partition), Some(mounts)) = (&world.partition, &self.mounts) else {
@@ -420,8 +422,7 @@ impl super::SLevelEditor {
                         .ok_or("No editor texture mount")?;
                     let bytes = std::fs::read(&path)
                         .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-                    ue_engine::materials::texture::UTexture2D::source(&bytes)
-                        .map(std::sync::Arc::new)
+                    ue_engine::billboard::FSpriteSceneProxy::texture(&bytes)
                         .map_err(|e| format!("Texture failed: {e}"))
                 };
                 match load() {
@@ -432,11 +433,14 @@ impl super::SLevelEditor {
                     }
                 }
             });
-            if let Some(sprite) = sprite {
-                result.push(UBillboardComponent {
-                    owner,
-                    sprite: sprite.clone(),
-                    scale,
+            if let Some((sprite, mips)) = sprite {
+                result.push(ue_engine::billboard::FSpriteSceneProxy {
+                    mips: mips.clone(),
+                    component: UBillboardComponent {
+                        owner,
+                        sprite: sprite.clone(),
+                        scale,
+                    },
                 });
             }
         }
@@ -527,14 +531,18 @@ impl super::SLevelEditor {
         };
         let view = camera.view(rect, self.selected);
         let mut visible: Vec<_> = self
-            .sprites
+            .world
+            .editor_sprites
             .iter()
-            .filter_map(|s| s.project(&view, &self.world).map(|(z, r)| (z, r, s)))
+            .map(|p| &p.component)
+            .filter_map(|s| s.project_bounds(&view, &self.world).map(|(z, r)| (z, r, s)))
             .collect();
         visible.sort_by(|a, b| b.0.total_cmp(&a.0));
         let saved = ui.draw.clip;
         ui.draw.set_clip(rect);
-        if let Some(level) = &partition.persistent_level {
+        if !view.depth_test_sprites()
+            && let Some(level) = &partition.persistent_level
+        {
             for (&owner, arrows) in &level.arrows {
                 if view.hidden(&self.world, owner) {
                     continue;
@@ -549,13 +557,14 @@ impl super::SLevelEditor {
                 }
             }
         }
-        for (_, r, s) in visible {
+        for (depth, r, s) in visible {
             let class = &partition.actors[s.owner].class;
             let enabled = |arrow| {
                 ue_engine::billboard::FSpriteCategory::for_component(class, arrow)
                     .is_none_or(|category| camera.sprite_visibility[category as usize])
             };
-            if enabled(true)
+            if !view.depth_test_sprites()
+                && enabled(true)
                 && !partition
                     .persistent_level
                     .as_ref()
@@ -565,8 +574,14 @@ impl super::SLevelEditor {
             {
                 arrow.project(&view, |points| ui.draw.triangle(points, arrow.color));
             }
-            if enabled(false) {
-                ui.sprite(r, s.sprite.clone(), Action::Select(s.owner));
+            if enabled(false)
+                && (!r.contains(ui.pointer) || s.visible_at(&view, &self.world, ui.pointer, depth))
+            {
+                if view.depth_test_sprites() {
+                    ui.scene_sprite(r, s.sprite.clone(), Action::Select(s.owner));
+                } else if s.project(&view, &self.world).is_some() {
+                    ui.sprite(r, s.sprite.clone(), Action::Select(s.owner));
+                }
             }
         }
         ui.draw.set_clip(saved);

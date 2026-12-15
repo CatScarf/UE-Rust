@@ -65,8 +65,30 @@ impl UBillboardComponent {
         }
     }
 
-    /// Project a camera-facing sprite and reject pivots hidden behind the nearest visible surface.
+    /// Query visibility at the center for single-point callers.
     pub fn project(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, FIntRect)> {
+        let (depth, rect) = self.project_bounds(view, world)?;
+        let center = ue_core::FIntPoint {
+            x: rect.min.x + rect.width() / 2,
+            y: rect.min.y + rect.height() / 2,
+        };
+        self.visible_at(view, world, center, depth)
+            .then_some((depth, rect))
+    }
+
+    /// Test forward depth along the picking ray through the current pointer.
+    pub fn visible_at(
+        &self,
+        view: &FSceneView,
+        world: &UWorld,
+        point: ue_core::FIntPoint,
+        depth: f32,
+    ) -> bool {
+        view.rect.contains(point) && view.trace(world, point).is_none_or(|(_, z)| z >= depth)
+    }
+
+    /// Preserve the full UV domain across viewport edges and occluders.
+    pub fn project_bounds(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, FIntRect)> {
         if view.hidden(world, self.owner) {
             return None;
         }
@@ -78,18 +100,9 @@ impl UBillboardComponent {
             .translation
             .map(|x| x as f32);
         let center = view.project(pivot)?;
-        if !view.rect.contains(center) {
-            return None;
-        }
         let depth = (0..3)
             .map(|i| (pivot[i] - view.origin[i]) * view.forward[i])
             .sum::<f32>();
-        if view
-            .trace(world, center)
-            .is_some_and(|(_, d)| d + 0.01 < depth)
-        {
-            return None;
-        }
         let radius = if view.parallel {
             view.focal
         } else {
@@ -102,9 +115,48 @@ impl UBillboardComponent {
         if x < 1 || y < 1 {
             return None;
         }
-        Some((
-            depth,
-            FIntRect::new(center.x - x, center.y - y, center.x + x, center.y + y),
-        ))
+        let rect = FIntRect::new(
+            center.x.saturating_sub(x),
+            center.y.saturating_sub(y),
+            center.x.saturating_add(x),
+            center.y.saturating_add(y),
+        );
+        let mut clipped = rect;
+        clipped.clip(view.rect);
+        (clipped.width() > 0 && clipped.height() > 0).then_some((depth, rect))
+    }
+}
+
+pub type FSpriteTexture = (Arc<FObjectThumbnail>, Arc<Vec<[f32; 4]>>);
+
+pub struct FSpriteSceneProxy {
+    pub component: UBillboardComponent,
+    pub mips: Arc<Vec<[f32; 4]>>,
+}
+
+impl FSpriteSceneProxy {
+    /// Share the decoded editor texture and mip chain across actor instances.
+    pub fn texture(bytes: &[u8]) -> Result<FSpriteTexture, String> {
+        let (source, srgb) = crate::materials::texture::UTexture2D::source_with_gamma(bytes)
+            .map_err(|e| format!("Read billboard source: {e}"))?;
+        let image = image_wrapper::FImage::decode(&source)
+            .map_err(|e| format!("Decode billboard pixels: {e}"))?;
+        let mut program = crate::material_compiler::FMaterialProgram::default();
+        program
+            .append_texture(image.width, image.height, &image.pixels, srgb)
+            .map_err(|e| format!("Build billboard mips: {e}"))?;
+        Ok((Arc::new(source), program.textures))
+    }
+
+    /// Filter editor categories before submitting world-space sprites.
+    pub fn visible(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, FIntRect)> {
+        let flags = view.sprite_visibility?;
+        let actor = world.partition.as_ref()?.actors.get(self.component.owner)?;
+        if FSpriteCategory::for_component(&actor.class, false)
+            .is_some_and(|category| !flags[category as usize])
+        {
+            return None;
+        }
+        self.component.project_bounds(view, world)
     }
 }

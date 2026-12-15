@@ -1145,22 +1145,24 @@ impl SLevelEditor {
         assets.button(Some(Icon::PlaceActors), "", None, true, false);
         assets.button(Some(Icon::Blueprint), "", None, true, false);
         assets.button(Some(Icon::Cinematic), "", None, true, false);
-        assets.styled_button(
-            slate::EToolBarBlock::WithOptions,
-            Some(Icon::QuickRender),
-            "",
-            None,
-            false,
-            false,
-        );
-        assets.styled_button(
-            slate::EToolBarBlock::Settings,
-            Some(Icon::More),
-            "",
-            None,
-            false,
-            false,
-        );
+        if self.movie_render_pipeline {
+            assets.styled_button(
+                slate::EToolBarBlock::WithOptions,
+                Some(Icon::QuickRender),
+                "",
+                None,
+                false,
+                false,
+            );
+            assets.styled_button(
+                slate::EToolBarBlock::Settings,
+                Some(Icon::More),
+                "",
+                None,
+                false,
+                false,
+            );
+        }
         let mut play = slate::SMultiBoxWidget::new(slate::FToolBarStyle::SLIM, ui.transform);
         play.divider(false);
         play.styled_button(

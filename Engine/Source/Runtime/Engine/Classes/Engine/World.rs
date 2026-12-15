@@ -183,6 +183,7 @@ pub struct UWorld {
     hidden_editor: std::collections::BTreeSet<usize>,
     pub partition: Option<partition::UWorldPartition>,
     pub geometry: Option<mesh::FStaticMeshScene>,
+    pub editor_sprites: Vec<billboard::FSpriteSceneProxy>,
     pub sprite_lights: Vec<particle_system::FParticleLight>,
     pub mesh_particles: Vec<particle_system::FMeshParticle>,
     pub instance_components:

@@ -25,6 +25,8 @@ use buffer::FD3D12Buffer;
 mod base_pass;
 #[path = "D3D12Commands.rs"]
 mod commands;
+#[path = "D3D12EditorPrimitives.rs"]
+mod editor_primitives;
 #[path = "D3D12EyeAdaptation.rs"]
 mod eye_adaptation;
 #[path = "D3D12HitProxy.rs"]
@@ -229,7 +231,9 @@ impl FD3D12DynamicRHI {
             .color_mask
             .as_deref()
             .zip(shaders.hit_proxy.as_ref())
-            .map(|(pixel, stages)| base_pass::FBasePass::new(&device, &stages[0], pixel))
+            .map(|(pixel, stages)| {
+                base_pass::FBasePass::new(&device, &stages[0], pixel, &stages[1])
+            })
             .transpose()
             .map_err(|e| format!("GBuffer PSOs: {e}"))?;
         let wireframe = shaders

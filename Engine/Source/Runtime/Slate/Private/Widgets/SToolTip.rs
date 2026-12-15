@@ -136,22 +136,45 @@ impl<A: Copy> SCanvas<A> {
         let (icon, title, description) = caption(owner)?;
         let image = proxy.source.clone();
         let element = proxy.element;
-        let clip = self.draw.elements.get(element)?.0;
-        self.draw.elements.insert(
-            element,
-            (
-                clip,
-                slate_core::FSlateDrawElement::RoundedBox(proxy.bounds, Style::HOVER, 4),
-            ),
-        );
+        let clip = proxy
+            .scene_clip
+            .or_else(|| self.draw.elements.get(element).map(|e| e.0))?;
+        if proxy.scene_clip.is_some() {
+            let r = proxy.bounds;
+            let outer = Rect::new(r.min.x - 1, r.min.y - 1, r.max.x + 1, r.max.y + 1);
+            for mut edge in [
+                Rect::new(outer.min.x, outer.min.y, outer.max.x, r.min.y),
+                Rect::new(outer.min.x, r.max.y, outer.max.x, outer.max.y),
+                Rect::new(outer.min.x, r.min.y, r.min.x, r.max.y),
+                Rect::new(r.max.x, r.min.y, outer.max.x, r.max.y),
+            ] {
+                edge.clip(clip);
+                self.draw.elements.insert(
+                    element,
+                    (
+                        edge,
+                        slate_core::FSlateDrawElement::RoundedBox(outer, Style::HOVER, 4),
+                    ),
+                );
+            }
+        } else {
+            self.draw.elements.insert(
+                element,
+                (
+                    clip,
+                    slate_core::FSlateDrawElement::RoundedBox(proxy.bounds, Style::HOVER, 4),
+                ),
+            );
+        }
+        let inserted = if proxy.scene_clip.is_some() { 4 } else { 1 };
         if let Some((first, _, _)) = &mut self.draw.overlay
             && *first > element
         {
-            *first += 1;
+            *first += inserted;
         }
         for other in &mut self.sprites {
             if other.element >= element {
-                other.element += 1;
+                other.element += inserted;
             }
         }
         let tip = SToolTip {

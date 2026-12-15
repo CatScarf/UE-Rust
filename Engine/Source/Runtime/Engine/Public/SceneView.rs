@@ -12,6 +12,7 @@ pub struct FMaterialPreview {
 #[derive(Clone)]
 pub struct FSceneView {
     pub editor: bool,
+    pub sprite_visibility: Option<[bool; crate::billboard::FSpriteCategory::ALL.len()]>,
     pub show_cameras: bool,
     pub screen_percentage: u32,
     pub resolution_fraction: Option<f32>,
@@ -74,6 +75,14 @@ impl FSceneView {
         ordinary.chain(cameras)
     }
 
+    /// Route perspective lit editor sprites through the depth-tested scene compositor.
+    pub fn depth_test_sprites(&self) -> bool {
+        self.editor
+            && !self.parallel
+            && self.mode == crate::EViewModeIndex::Lit
+            && self.sprite_visibility.is_some()
+    }
+
     /// Exclude temporary hides only from editor cameras and their hit tests.
     pub fn hidden(&self, world: &UWorld, index: usize) -> bool {
         self.editor && world.editor_visibility(index) == Some(false)
@@ -132,6 +141,7 @@ impl FSceneView {
         ];
         Self {
             editor: false,
+            sprite_visibility: None,
             show_cameras: false,
             screen_percentage: 100,
             resolution_fraction: None,

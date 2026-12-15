@@ -88,6 +88,91 @@ fn sample(
     Ok([frame[i + 2], frame[i + 1], frame[i]])
 }
 
+/// Clip a green editor sprite where it intersects a tilted card at the pivot.
+fn billboard(renderer: &mut FSceneRenderer, view: &FSceneView) -> Result<(), String> {
+    use ue_engine::billboard::{FSpriteSceneProxy, UBillboardComponent};
+    let mut world = scene(0.02).map_err(|e| format!("Build billboard occluder: {e}"))?;
+    let partition = world.partition.as_mut().ok_or("No billboard partition")?;
+    let relative = ue_core::transform::FTransform::identity();
+    partition.transforms.push(relative);
+    partition
+        .actors
+        .push(ue_engine::partition::FWorldPartitionActorDesc {
+            guid: [1; 4],
+            class: "SkyAtmosphere".into(),
+            label: "Sky".into(),
+            relative,
+            runtime: None,
+            editor: None,
+            parent: [0; 4],
+            folder: [0; 4],
+            absolute: [false; 3],
+        });
+    let mut program = FMaterialProgram::default();
+    let pixels = vec![[0, 255, 0, 255]; 64 * 64];
+    program
+        .append_texture(64, 64, &pixels, true)
+        .map_err(|e| format!("Make sprite mips: {e}"))?;
+    let image = ue_core::thumbnail::FObjectThumbnail {
+        width: 64,
+        height: 64,
+        encoding: ue_core::thumbnail::EThumbnailPayload::Bgra8,
+        swap_red_blue: false,
+        compressed: pixels.into_flattened(),
+    };
+    world.editor_sprites.push(FSpriteSceneProxy {
+        component: UBillboardComponent {
+            owner: 0,
+            sprite: std::sync::Arc::new(image),
+            scale: 12.,
+        },
+        mips: program.textures,
+    });
+    let mut camera = view.clone();
+    camera.editor = true;
+    camera.sprite_visibility = Some([true; 4]);
+    camera.focal = 480.;
+    camera.post_process.reflection_method = EReflectionMethod::None;
+    let mut stats = FRenderTimings::default();
+    let frame = renderer
+        .render_timed(
+            std::slice::from_ref(&camera),
+            &world,
+            (64, 64),
+            &[0; 64 * 64 * 4],
+            true,
+            &mut stats,
+        )
+        .map_err(|e| format!("Render billboard: {e}"))?
+        .ok_or("No billboard readback")?;
+    let green = |x: usize| {
+        let p = 4 * (32 * 64 + x);
+        frame[p + 1] > 240 && frame[p] < 10 && frame[p + 2] < 10
+    };
+    let mut covered = 0;
+    for x in [24, 40] {
+        let visible = world.editor_sprites[0].component.visible_at(
+            &camera,
+            &world,
+            ue_core::FIntPoint { x: x as i32, y: 32 },
+            200.,
+        );
+        if green(x) != visible {
+            return Err(format!(
+                "Sprite depth mismatch at {x}: visible={visible}, green={}",
+                green(x)
+            ));
+        }
+        covered += usize::from(visible);
+    }
+    if !stats.deferred || covered != 1 {
+        return Err(format!(
+            "Expected a partially visible billboard, got {covered} samples"
+        ));
+    }
+    Ok(())
+}
+
 /// Invalidate stationary output when only reflection settings change.
 pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<(), String> {
     let mut world = scene(0.02).map_err(|e| format!("Reflection geometry: {e}"))?;
@@ -98,6 +183,7 @@ pub(super) fn run(renderer: &mut FSceneRenderer, camera: &FSceneView) -> Result<
     view.grid = false;
     view.mode = ue_engine::EViewModeIndex::Lit;
     view.post_process.lumen_gi = false;
+    billboard(renderer, &view).map_err(|e| format!("Occluded sprite: {e}"))?;
     let mut pixels = Vec::new();
     for (method, limit, enabled) in [
         (EReflectionMethod::None, 0.4, true),

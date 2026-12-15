@@ -799,7 +799,13 @@ pub(super) fn opaque(
     }
     inverse[2][3] = transform[3][2].recip();
     timings.shadow_faces += shadows.projections.len();
+    let editor_triangles = if deferred {
+        super::simple_elements::FBatchedElements::arrows(view, world, origin)
+    } else {
+        Vec::new()
+    };
     Ok(Some(rhi::FRHIBasePass {
+        editor_triangles,
         dynamic_geometry,
         shadows,
         sv_position_to_translated_world: inverse,

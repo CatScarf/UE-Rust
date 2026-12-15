@@ -255,7 +255,7 @@ struct FContentBrowserState {
 
 pub struct SLevelEditor {
     pub wireframe_supported: bool,
-    sprites: Vec<ue_engine::billboard::UBillboardComponent>,
+    movie_render_pipeline: bool,
     label_share: f32,
     hierarchy: scene_outliner::FActorHierarchy,
     pub unit_stats: ue_engine::client::FStatUnitData,
@@ -344,7 +344,7 @@ impl SLevelEditor {
     /// Open a new editable scene with the content drawer visible.
     pub fn new(backend: String) -> Self {
         Self {
-            sprites: Vec::new(),
+            movie_render_pipeline: false,
             label_share: 5.0 / 7.0,
             hierarchy: Default::default(),
             unit_stats: Default::default(),
@@ -451,7 +451,7 @@ impl SLevelEditor {
         {
             return Err("Expected a .uproject descriptor".into());
         }
-        ue_projects::FProjectDescriptor::read(path)
+        let descriptor = ue_projects::FProjectDescriptor::read(path)
             .map_err(|e| format!("Project descriptor failed: {e}"))?;
         let name = path
             .file_stem()
@@ -535,6 +535,7 @@ impl SLevelEditor {
             registry,
             map.or_else(|| config.as_ref().and_then(|c| c.startup_map())),
         );
+        self.movie_render_pipeline = descriptor.editor_plugin_enabled("MovieRenderPipeline", false);
         self.home.load(path, &layers);
         for file in &layers {
             self.sound
@@ -621,6 +622,7 @@ impl SLevelEditor {
             })
         });
         self.locked_details.clear();
+        self.movie_render_pipeline = false;
         self.project = Some(name);
         self.watermark.clear();
         self.project_file = None;
@@ -900,7 +902,7 @@ impl SLevelEditor {
         {
             tracing::warn!(reason=%e,"Camera visualization unavailable");
         }
-        self.sprites = self.load_sprites(&world);
+        world.editor_sprites = self.load_sprites(&world);
         self.hierarchy = scene_outliner::FActorHierarchy::load(&world);
         self.collapsed = false;
         self.locked_details.clear();
@@ -966,7 +968,6 @@ impl SLevelEditor {
             self.locked_details.clear();
             self.world = state.world;
             self.transactions = state.transactions;
-            self.sprites.clear();
             self.hierarchy = scene_outliner::FActorHierarchy::load(&self.world);
             self.camera = state.camera;
             self.panes = state.panes;
@@ -3530,6 +3531,7 @@ impl SLevelEditor {
         }
         if self.preview && !self.immersive() {
             let mut view = self.camera.view(Rect::new(0, 0, width, height), None);
+            view.sprite_visibility = None;
             view.post_process = self.view_settings(&self.camera, view.origin);
             return view;
         }

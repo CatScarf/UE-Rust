@@ -219,6 +219,7 @@ pub struct FRHIShadowAtlas {
 }
 
 pub struct FRHIBasePass {
+    pub editor_triangles: Vec<FSimpleElementVertex>,
     pub dynamic_geometry: Option<FRHIDynamicGeometry>,
     pub shadows: FRHIShadowAtlas,
     pub clock: [f32; 2],

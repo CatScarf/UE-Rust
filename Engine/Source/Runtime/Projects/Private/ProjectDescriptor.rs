@@ -41,6 +41,39 @@ impl FProjectDescriptor {
         self.fields.get(name)
     }
 
+    /// Resolve an editor plugin reference against its descriptor default on Win64.
+    pub fn editor_plugin_enabled(&self, name: &str, enabled_by_default: bool) -> bool {
+        let entry = self
+            .field("Plugins")
+            .and_then(Value::as_array)
+            .and_then(|list| {
+                list.iter().find(|p| {
+                    p["Name"]
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+            });
+        let Some(plugin) = entry else {
+            return enabled_by_default
+                && self.fields["DisableEnginePluginsByDefault"].as_bool() != Some(true);
+        };
+        let allows = |field: &str, deny: &str, target: &str| {
+            let matches = |items: &Vec<Value>| {
+                items.iter().any(|s| {
+                    s.as_str()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(target))
+                })
+            };
+            plugin[field]
+                .as_array()
+                .is_none_or(|items| items.is_empty() || matches(items))
+                && !plugin[deny].as_array().is_some_and(matches)
+        };
+        plugin["Enabled"].as_bool() == Some(true)
+            && allows("PlatformAllowList", "PlatformDenyList", "Win64")
+            && allows("TargetAllowList", "TargetDenyList", "Editor")
+    }
+
     /// Edit the standard descriptor description.
     pub fn set_description(&mut self, text: String) {
         self.fields["Description"] = Value::String(text);

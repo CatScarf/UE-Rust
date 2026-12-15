@@ -155,6 +155,10 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         });
         let reuse = previous.as_ref().is_some_and(|state| {
             unchanged
+                && !self
+                    .base_pass
+                    .as_ref()
+                    .is_some_and(|pass| pass.editor.changed)
                 && Some(state.rect) == frame.primary_view
                 && state.probes == frame.screen_probes
                 && state.exposure == frame.eye_adaptation

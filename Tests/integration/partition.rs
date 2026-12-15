@@ -753,6 +753,7 @@ pub fn run() -> Result<(), String> {
         1.,
     );
     assert!(sprite.project(&probe, &editor.world).is_none());
+    assert!(sprite.project_bounds(&probe, &editor.world).is_some());
     editor.execute(Action::Toggle(0));
     check_arrow(&probe).map_err(|e| format!("Arrow projection: {e}"))?;
     let (_, rect) = sprite

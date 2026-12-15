@@ -97,6 +97,7 @@ impl SComplexGradient<'_> {
 struct FSpriteHitProxy {
     index: usize,
     element: usize,
+    scene_clip: Option<Rect>,
     bounds: Rect,
     source: std::sync::Arc<slate_core::FObjectThumbnail>,
 }
@@ -285,8 +286,26 @@ impl<A: Copy> SCanvas<A> {
         self.sprites.push(FSpriteHitProxy {
             index: self.hits.len(),
             element: self.draw.elements.len() - 1,
+            scene_clip: None,
             bounds,
             source,
+        });
+        self.hit(bounds, action);
+    }
+
+    /// Register a scene-rendered sprite for masked hit testing and hover legends.
+    pub fn scene_sprite(
+        &mut self,
+        bounds: Rect,
+        source: std::sync::Arc<slate_core::FObjectThumbnail>,
+        action: A,
+    ) {
+        self.sprites.push(FSpriteHitProxy {
+            index: self.hits.len(),
+            element: self.draw.elements.len(),
+            bounds,
+            source,
+            scene_clip: Some(self.draw.clip),
         });
         self.hit(bounds, action);
     }

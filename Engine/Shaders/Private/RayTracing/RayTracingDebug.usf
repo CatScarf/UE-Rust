@@ -362,7 +362,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     {
         float2 relative=pixel-Scene[5].xy;
         if(all(abs(relative)<=Scene[5].zw))
-            return MaterialPreview(relative,Scene[5].zw,Scene[6],Scene[7],Scene[8].x,(uint)Scene[9].y);
+            return MaterialPreview(relative,Scene[5].zw,Scene[6],Scene[7],Scene[8].x,(uint)Scene[8].y);
         first+=4;
     }
     if(Scene[4].y>1.5) first+=3;
@@ -570,6 +570,28 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     return lerp(shaded,ink,outline);
 }
 
+// Composite front-to-back editor billboards using forward depth and masked texture coverage.
+float3 CompositeEditorSprites(float2 pixel,float viewDepth,float3 color)
+{
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint table=(uint)Scene[header].y;
+    if(table==0)return color;
+    uint count=(uint)Scene[table].x;
+    [loop]for(uint i=0;i<count;i++)
+    {
+        float4 info=Scene[table+2+2*i];
+        if(viewDepth>0 && info.x>viewDepth)break;
+        float4 rect=Scene[table+1+2*i];
+        if(any(pixel<rect.xy)||any(pixel>=rect.zw))continue;
+        float2 inverse=rcp(rect.zw-rect.xy);
+        float2 uv=(pixel-rect.xy)*inverse;
+        uint base=asuint(info.y);
+        float4 texel=SampleSourceGrad(base,uv,float2(inverse.x,0),float2(0,inverse.y));
+        if(texel.a>=0.5)return LinearToDisplay(texel.rgb);
+    }
+    return color;
+}
+
 // Resolve a projected grid line with coverage in screen pixels.
 float GridCoverage(float2 coords,float spacing,float pixelsPerUnit)
 {
@@ -584,7 +606,9 @@ float3 TraceScene(float2 pixel,float2 sampleSize,out uint selected)
 {
     float depth;
     float3 color=TraceSceneGeometry(pixel,sampleSize,selected,depth);
-    return ApplyEditorGrid(pixel,depth,color);
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/abs(Scene[0].w);
+    float z=Scene[0].w<0?depth:depth*rsqrt(1+dot(delta,delta));
+    return CompositeEditorSprites(pixel,z,ApplyEditorGrid(pixel,depth,color));
 }
 
 // Project the editor grid over either a rasterized or traced depth.

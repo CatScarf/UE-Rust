@@ -106,7 +106,7 @@ impl FSceneTextures {
         };
         let rtv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            Self::FORMATS.len() as u32,
+            Self::FORMATS.len() as u32 + 1,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
@@ -118,7 +118,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
         let srv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            13,
+            14,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|e| format!("GBuffer SRV: {e}"))?;
@@ -263,6 +263,18 @@ impl FSceneTextures {
                     linear.Format = format;
                     device.CreateShaderResourceView(resource, Some(&linear), handle);
                 }
+                if index == 3 {
+                    let mut linear = rtv;
+                    linear.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                    device.CreateRenderTargetView(
+                        resource,
+                        Some(&linear),
+                        self.target(Self::FORMATS.len()),
+                    );
+                    handle.ptr = self.srv.GetCPUDescriptorHandleForHeapStart().ptr
+                        + 13 * self.srv_stride as usize;
+                    device.CreateShaderResourceView(resource, Some(&srv), handle);
+                }
                 device.CreateRenderTargetView(resource, Some(&rtv), self.target(index));
             }
         }
@@ -358,6 +370,17 @@ impl FSceneTextures {
         }
     }
 
+    /// Reuse the diagnostic display attachment while the deferred pass holds read-only depth.
+    pub(super) fn bind_editor(&self, list: &ID3D12GraphicsCommandList) {
+        let target = self.target(Self::FORMATS.len());
+        #[allow(unsafe_code)]
+        // SAFETY: The typeless display texture accepts a linear RTV and matches the depth extent.
+        unsafe {
+            list.OMSetRenderTargets(1, Some(&target), false, Some(&self.translucent_dsv));
+            list.ClearRenderTargetView(target, &[0.; 4], None);
+        }
+    }
+
     /// Render selected geometry independently of visible opaque depth.
     pub(super) fn bind_selection(&self, list: &ID3D12GraphicsCommandList) {
         let target = self.target(Self::SELECTION);
@@ -420,7 +443,7 @@ impl FSceneTextures {
         FD3D12DynamicRHI::transition(list, &self.depth, from, to);
         for index in Self::DEFERRED
             .into_iter()
-            .chain([Self::TRANSLUCENCY, Self::SELECTION])
+            .chain([Self::TRANSLUCENCY, Self::SELECTION, 3])
         {
             FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
         }

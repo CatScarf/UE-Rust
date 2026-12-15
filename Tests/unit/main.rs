@@ -1,5 +1,8 @@
 mod audio;
+mod audio_algorithms;
 mod audio_dsp;
+mod audio_effects;
+mod audio_mixer_io;
 mod audio_submix;
 mod chaos_broadphase;
 mod chaos_ccd_character;
@@ -60,6 +63,8 @@ fn screen_percentage() -> Result<(), String> {
 mod localization;
 mod material;
 mod mesh;
+mod niagara_data_interfaces;
+mod niagara_vm;
 use std::time::{Duration, Instant};
 use ubt::{Mode, Suite, Target, audit, test_mode};
 
@@ -334,8 +339,13 @@ fn stacked_geometry() {
 pub fn run() -> Result<(), String> {
     lumen_mesh_cards::run().map_err(|e| format!("Lumen cards: {e}"))?;
     audio::run().map_err(|e| format!("Audio playback: {e}"))?;
+    audio_algorithms::run().map_err(|e| format!("Audio algorithms: {e}"))?;
     audio_dsp::run().map_err(|e| format!("Audio DSP: {e}"))?;
     audio_submix::run().map_err(|e| format!("Audio submix: {e}"))?;
+    audio_mixer_io::run().map_err(|e| format!("Audio mixer I/O: {e}"))?;
+    audio_effects::run().map_err(|e| format!("Audio effects: {e}"))?;
+    niagara_vm::run().map_err(|e| format!("Niagara VM: {e}"))?;
+    niagara_data_interfaces::run().map_err(|e| format!("Niagara data interfaces: {e}"))?;
     rig_vm::run().map_err(|e| format!("RigVM flow: {e}"))?;
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
     chaos_broadphase::run().map_err(|e| format!("Chaos broadphase: {e}"))?;

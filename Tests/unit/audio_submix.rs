@@ -1,10 +1,6 @@
 use audio_mixer::bus::{EBusSendType, FAudioBusKey, FSendFilterSettings};
 use audio_mixer::effects_manager::FAudioMixerEffectsManager;
-use audio_mixer::submix::{
-    EMixerSourceSubmixSendStage, FAudioEQEffect, FAudioEffectParameters, FAudioReverbEffect,
-    FMixerSubmix, FSoundEffectSubmix, FSoundEffectSubmixInputData, FSoundEffectSubmixOutputData,
-    FSoundEffectSubmixPtr,
-};
+use audio_mixer::submix;
 use audio_mixer::{FMixerSourceManager, FPlaybackParameters};
 use signal_processing::ambisonics;
 use signal_processing::audio_fft;
@@ -23,7 +19,7 @@ struct FGainEffect {
     preset_id: u32,
 }
 
-impl FSoundEffectSubmix for FGainEffect {
+impl submix::FSoundEffectSubmix for FGainEffect {
     fn get_parent_preset_id(&self) -> u32 {
         self.preset_id
     }
@@ -34,8 +30,8 @@ impl FSoundEffectSubmix for FGainEffect {
 
     fn on_process_audio(
         &mut self,
-        in_data: &FSoundEffectSubmixInputData,
-        out_data: &mut FSoundEffectSubmixOutputData,
+        in_data: &submix::FSoundEffectSubmixInputData,
+        out_data: &mut submix::FSoundEffectSubmixOutputData,
     ) {
         for (output, input) in out_data
             .audio_buffer
@@ -49,16 +45,16 @@ impl FSoundEffectSubmix for FGainEffect {
 
 struct FLoggingEffect {
     preset_id: u32,
-    log: Arc<Mutex<Vec<FAudioEffectParameters>>>,
+    log: Arc<Mutex<Vec<submix::FAudioEffectParameters>>>,
     accepted: bool,
 }
 
-impl FSoundEffectSubmix for FLoggingEffect {
+impl submix::FSoundEffectSubmix for FLoggingEffect {
     fn get_parent_preset_id(&self) -> u32 {
         self.preset_id
     }
 
-    fn set_parameters(&mut self, parameters: &FAudioEffectParameters) -> bool {
+    fn set_parameters(&mut self, parameters: &submix::FAudioEffectParameters) -> bool {
         self.log
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -76,8 +72,8 @@ impl FSoundEffectSubmix for FLoggingEffect {
 
     fn on_process_audio(
         &mut self,
-        in_data: &FSoundEffectSubmixInputData,
-        out_data: &mut FSoundEffectSubmixOutputData,
+        in_data: &submix::FSoundEffectSubmixInputData,
+        out_data: &mut submix::FSoundEffectSubmixOutputData,
     ) {
         let len = out_data.audio_buffer.len();
         out_data
@@ -128,7 +124,7 @@ fn submix_routing() -> Result<(), String> {
             id,
             master,
             0.0,
-            EMixerSourceSubmixSendStage::PostDistanceAttenuation,
+            submix::EMixerSourceSubmixSendStage::PostDistanceAttenuation,
         )
         .map_err(|e| format!("Mute master send: {e}"))?;
     mixer
@@ -136,13 +132,13 @@ fn submix_routing() -> Result<(), String> {
             id,
             child_id,
             1.0,
-            EMixerSourceSubmixSendStage::PostDistanceAttenuation,
+            submix::EMixerSourceSubmixSendStage::PostDistanceAttenuation,
         )
         .map_err(|e| format!("Route child send: {e}"))?;
     let mut block = [[0.0f32; 2]; 3];
     mixer.mix(&mut block);
     assert_eq!(block, [[0.0, 0.5], [0.25, 0.0], [0.5, -0.5]]);
-    let effect: FSoundEffectSubmixPtr = Arc::new(Mutex::new(FGainEffect {
+    let effect: submix::FSoundEffectSubmixPtr = Arc::new(Mutex::new(FGainEffect {
         gain: 0.5,
         dry_level: 0.0,
         preset_id: 7,
@@ -201,7 +197,7 @@ fn submix_effects() -> Result<(), String> {
             id,
             master,
             0.0,
-            EMixerSourceSubmixSendStage::PostDistanceAttenuation,
+            submix::EMixerSourceSubmixSendStage::PostDistanceAttenuation,
         )
         .map_err(|e| format!("Mute master send: {e}"))?;
     mixer
@@ -209,10 +205,10 @@ fn submix_effects() -> Result<(), String> {
             id,
             child_id,
             1.0,
-            EMixerSourceSubmixSendStage::PostDistanceAttenuation,
+            submix::EMixerSourceSubmixSendStage::PostDistanceAttenuation,
         )
         .map_err(|e| format!("Route child send: {e}"))?;
-    let effect: FSoundEffectSubmixPtr = Arc::new(Mutex::new(FGainEffect {
+    let effect: submix::FSoundEffectSubmixPtr = Arc::new(Mutex::new(FGainEffect {
         gain: 0.0,
         dry_level: 0.25,
         preset_id: 8,
@@ -224,9 +220,13 @@ fn submix_effects() -> Result<(), String> {
     let mut block = [[0.0f32; 2]; 3];
     mixer.mix(&mut block);
     assert_eq!(block, [[0.0, 0.125], [0.0625, 0.0], [0.125, -0.125]]);
-    let reverb_submix = Arc::new(Mutex::new(FMixerSubmix::new(100, "Reverb".to_string(), 2)));
+    let reverb_submix = Arc::new(Mutex::new(submix::FMixerSubmix::new(
+        100,
+        "Reverb".to_string(),
+        2,
+    )));
     let log = Arc::new(Mutex::new(Vec::new()));
-    let effect: FSoundEffectSubmixPtr = Arc::new(Mutex::new(FLoggingEffect {
+    let effect: submix::FSoundEffectSubmixPtr = Arc::new(Mutex::new(FLoggingEffect {
         preset_id: 9,
         log: log.clone(),
         accepted: true,
@@ -237,21 +237,25 @@ fn submix_effects() -> Result<(), String> {
         .add_sound_effect_submix(effect);
     let mut manager = FAudioMixerEffectsManager::new(Some(reverb_submix.clone()), None);
     manager
-        .set_reverb_effect_parameters(&FAudioEffectParameters::Reverb(
-            FAudioReverbEffect::default(),
+        .set_reverb_effect_parameters(&submix::FAudioEffectParameters::Reverb(
+            submix::FAudioReverbEffect::default(),
         ))
         .map_err(|e| format!("Set reverb parameters: {e}"))?;
     assert_eq!(log.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
     assert!(matches!(
         log.lock().unwrap_or_else(|e| e.into_inner())[0],
-        FAudioEffectParameters::Reverb(_)
+        submix::FAudioEffectParameters::Reverb(_)
     ));
     mixer
         .get_effects_manager()
         .set_master_reverb_submix(Some(reverb_submix));
-    let eq_submix = Arc::new(Mutex::new(FMixerSubmix::new(101, "Eq".to_string(), 2)));
+    let eq_submix = Arc::new(Mutex::new(submix::FMixerSubmix::new(
+        101,
+        "Eq".to_string(),
+        2,
+    )));
     let eq_log = Arc::new(Mutex::new(Vec::new()));
-    let eq_effect: FSoundEffectSubmixPtr = Arc::new(Mutex::new(FLoggingEffect {
+    let eq_effect: submix::FSoundEffectSubmixPtr = Arc::new(Mutex::new(FLoggingEffect {
         preset_id: 10,
         log: eq_log.clone(),
         accepted: true,
@@ -262,15 +266,17 @@ fn submix_effects() -> Result<(), String> {
         .add_sound_effect_submix(eq_effect);
     manager.set_master_eq_submix(Some(eq_submix));
     manager
-        .set_eq_effect_parameters(&FAudioEffectParameters::Eq(FAudioEQEffect::default()))
+        .set_eq_effect_parameters(&submix::FAudioEffectParameters::Eq(
+            submix::FAudioEQEffect::default(),
+        ))
         .map_err(|e| format!("Set EQ parameters: {e}"))?;
     assert_eq!(eq_log.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
-    let unsupported = Arc::new(Mutex::new(FMixerSubmix::new(
+    let unsupported = Arc::new(Mutex::new(submix::FMixerSubmix::new(
         102,
         "Unsupported".to_string(),
         2,
     )));
-    let unsupported_effect: FSoundEffectSubmixPtr = Arc::new(Mutex::new(FGainEffect {
+    let unsupported_effect: submix::FSoundEffectSubmixPtr = Arc::new(Mutex::new(FGainEffect {
         gain: 1.0,
         dry_level: 0.0,
         preset_id: 11,
@@ -282,8 +288,8 @@ fn submix_effects() -> Result<(), String> {
     let mut manager = FAudioMixerEffectsManager::new(Some(unsupported), None);
     assert!(
         manager
-            .set_reverb_effect_parameters(&FAudioEffectParameters::Reverb(
-                FAudioReverbEffect::default()
+            .set_reverb_effect_parameters(&submix::FAudioEffectParameters::Reverb(
+                submix::FAudioReverbEffect::default()
             ))
             .is_err()
     );

@@ -1,8 +1,11 @@
+mod audio_ue6_parity;
 mod chaos_ue6_parity;
 mod docking;
 mod material;
+mod niagara_ue6_parity;
 mod partition;
 mod paths;
+mod sim_oracle;
 mod viewport;
 use level_editor::{Action, SLevelEditor};
 use ue_core::FIntPoint;
@@ -191,6 +194,8 @@ pub fn run() -> Result<(), String> {
     docking::run().map_err(|e| format!("Docking: {e}"))?;
     partition::run().map_err(|e| format!("Partition preview: {e}"))?;
     chaos_ue6_parity::run().map_err(|e| format!("Chaos UE6 parity: {e}"))?;
+    audio_ue6_parity::run().map_err(|e| format!("Audio UE6 parity: {e}"))?;
+    niagara_ue6_parity::run().map_err(|e| format!("Niagara UE6 parity: {e}"))?;
     browser().map_err(|e| format!("Content Browser: {e}"))
 }
 

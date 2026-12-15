@@ -3,14 +3,32 @@ use std::sync::{Arc, Mutex};
 use ue_engine::sound_wave::USoundWave;
 
 use signal_processing as resampler;
+#[path = "Quartz/AudioMixerClock.rs"]
+pub mod audio_mixer_clock;
 #[path = "AudioMixerBus.rs"]
 pub mod bus;
+#[path = "AudioMixerChannelMaps.rs"]
+pub mod channel_maps;
 #[path = "AudioMixerEffectsManager.rs"]
 pub mod effects_manager;
+#[path = "AudioMixerDevice.rs"]
+pub mod mixer_device;
 #[path = "AudioMixerSource.rs"]
 mod source;
+#[path = "AudioMixerSourceBuffer.rs"]
+pub mod source_buffer;
+#[path = "AudioMixerSourceDecode.rs"]
+pub mod source_decode;
+#[path = "AudioMixerSourceVoice.rs"]
+pub mod source_voice;
 #[path = "AudioMixerSubmix.rs"]
 pub mod submix;
+#[path = "Effects/AudioMixerSubmixEffectDynamicsProcessor.rs"]
+pub mod submix_effect_dynamics;
+#[path = "Effects/AudioMixerSubmixEffectEQ.rs"]
+pub mod submix_effect_eq;
+#[path = "Effects/AudioMixerSubmixEffectReverb.rs"]
+pub mod submix_effect_reverb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FSourceId(i32);

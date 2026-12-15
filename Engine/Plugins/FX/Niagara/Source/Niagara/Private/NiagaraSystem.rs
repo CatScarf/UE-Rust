@@ -1,10 +1,36 @@
 use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use ue_core::archive::FArchive;
 
+#[path = "NiagaraDataInterfaceColorCurve.rs"]
+pub mod color_curve;
+#[path = "../Classes/NiagaraDataSetCompiledData.rs"]
+pub mod compiled_data;
+#[path = "NiagaraDataInterfaceCurlNoise.rs"]
+pub mod curl_noise;
+#[path = "NiagaraDataSet.rs"]
+pub mod dataset;
 #[path = "NiagaraEmitter.rs"]
 mod emitter;
+#[path = "NiagaraDataInterfaceGrid2DCollection.rs"]
+pub mod grid2d;
+#[path = "NiagaraDataInterfaceGrid3DCollection.rs"]
+pub mod grid3d;
+#[path = "NiagaraScriptExecutionContext.rs"]
+pub mod script_execution;
+#[path = "NiagaraSimplexNoise.rs"]
+pub mod simplex_noise;
+#[path = "NiagaraSimulationStageBase.rs"]
+pub mod simulation_stage_base;
+#[path = "../Public/NiagaraSimulationStageCompileData.rs"]
+pub mod simulation_stage_compile_data;
+#[path = "NiagaraDataInterfaceSkeletalMesh.rs"]
+pub mod skeletal_mesh;
 #[path = "Stateless/NiagaraStatelessEmitter.rs"]
 mod stateless;
+#[path = "DataInterface/NiagaraDataInterfaceStaticMesh.rs"]
+pub mod static_mesh;
+#[path = "../../../../../../Source/Runtime/VectorVM/Private/VectorVM.rs"]
+pub mod vector_vm;
 pub use stateless::{FParticle, UNiagaraStatelessEmitter};
 #[path = "NiagaraRendererMeshes.rs"]
 mod meshes;

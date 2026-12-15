@@ -1,5 +1,17 @@
 use crate::dsp::is_nearly_equal;
 
+/// Convert signed 16-bit PCM samples to normalized floats.
+pub fn array_pcm16_to_float(input: &[i16], output: &mut [f32]) {
+    assert!(
+        output.len() >= input.len(),
+        "Output buffer is shorter than input"
+    );
+    let scale = 1.0 / i16::MAX as f32;
+    for (source, destination) in input.iter().zip(output.iter_mut()) {
+        *destination = *source as f32 * scale;
+    }
+}
+
 /// Apply a linear fade gain to a buffer in place using the UE vector lane pattern.
 pub fn array_fade_in_place(buffer: &mut [f32], start: f32, end: f32) {
     if is_nearly_equal(start, end) {
@@ -190,5 +202,69 @@ pub fn array_mix_in_fade(input: &[f32], destination: &mut [f32], start_gain: f32
 pub fn array_subtract_in_place(left: &mut [f32], right: &[f32]) {
     for (l, r) in left.iter_mut().zip(right.iter()) {
         *l -= *r;
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct FRow {
+    start_index: usize,
+    offset_values: Vec<f32>,
+}
+
+/// Sparse contiguous-row matrix transform used by spectral kernels.
+#[derive(Clone, Debug, Default)]
+pub struct FContiguousSparse2DKernelTransform {
+    num_in: usize,
+    num_out: usize,
+    kernel: Vec<FRow>,
+}
+
+impl FContiguousSparse2DKernelTransform {
+    /// Create a kernel with the requested input and output element counts.
+    pub fn new(num_in_elements: usize, num_out_elements: usize) -> Self {
+        Self {
+            num_in: num_in_elements,
+            num_out: num_out_elements,
+            kernel: vec![FRow::default(); num_out_elements],
+        }
+    }
+
+    /// Return the required input array length.
+    pub fn get_num_in_elements(&self) -> usize {
+        self.num_in
+    }
+
+    /// Return the output array length.
+    pub fn get_num_out_elements(&self) -> usize {
+        self.num_out
+    }
+
+    /// Set the contiguous nonzero values for one kernel row.
+    pub fn set_row(&mut self, row_index: usize, start_index: usize, offset_values: &[f32]) {
+        if row_index >= self.num_out || start_index >= self.num_in {
+            return;
+        }
+        if let Some(row) = self.kernel.get_mut(row_index) {
+            row.start_index = start_index;
+            row.offset_values = offset_values.to_vec();
+        }
+    }
+
+    /// Apply the sparse kernel to an input array.
+    pub fn transform_array(&self, in_view: &[f32], out_array: &mut Vec<f32>) {
+        let mut output = vec![0.0f32; self.num_out];
+        for (row_index, row) in self.kernel.iter().enumerate() {
+            let mut value = 0.0f32;
+            for (offset, weight) in row.offset_values.iter().enumerate() {
+                let index = row.start_index + offset;
+                if let Some(sample) = in_view.get(index) {
+                    value += *sample * *weight;
+                }
+            }
+            if let Some(slot) = output.get_mut(row_index) {
+                *slot = value;
+            }
+        }
+        *out_array = output;
     }
 }

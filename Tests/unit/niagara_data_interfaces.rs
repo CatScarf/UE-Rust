@@ -1,0 +1,299 @@
+use niagara::color_curve::FNiagaraDataInterfaceColorCurve;
+use niagara::compiled_data::FNiagaraVariableBase;
+use niagara::curl_noise::FNiagaraDataInterfaceCurlNoise;
+use niagara::grid2d::FNiagaraDataInterfaceGrid2DCollection;
+use niagara::grid3d::{ESetResolutionMethod, FNiagaraDataInterfaceGrid3DCollection};
+use niagara::simplex_noise::{jacobian_simplex_alu, simplex_noise_offset_from_seed};
+use niagara::simulation_stage_base::FNiagaraSimulationStageGeneric;
+use niagara::simulation_stage_compile_data::ENiagaraIterationSource;
+use niagara::skeletal_mesh::{FNDISkeletalMesh_InstanceData, FNiagaraDataInterfaceSkeletalMesh};
+use niagara::static_mesh::{FNDISectionInfo, FStaticMeshCpuHelper};
+use niagara::vector_vm::FVectorVMRandomStream;
+use ue_core::transform::FTransform;
+
+/// Compare two floats with a small tolerance.
+fn close(left: f32, right: f32) -> bool {
+    (left - right).abs() <= 1.0e-5 * (1.0 + left.abs().max(right.abs()))
+}
+
+/// Verify simplex noise offset and Jacobian determinism.
+fn simplex_noise() -> Result<(), String> {
+    let first = simplex_noise_offset_from_seed(0);
+    let second = simplex_noise_offset_from_seed(0);
+    assert_eq!(first, second);
+    let other = simplex_noise_offset_from_seed(7);
+    assert_ne!(first, other);
+    for value in first.iter().chain(other.iter()) {
+        assert!(value.is_finite());
+    }
+    let jacobian = jacobian_simplex_alu([0.37, 0.11, 0.73]);
+    for row in 0..3 {
+        for column in 0..4 {
+            assert!(jacobian.element(row, column).is_finite());
+        }
+    }
+    Ok(())
+}
+
+/// Verify curl noise seeding, sampling and interface copying.
+fn curl_noise() -> Result<(), String> {
+    let mut interface = FNiagaraDataInterfaceCurlNoise::new();
+    assert_eq!(
+        interface.offset_from_seed,
+        simplex_noise_offset_from_seed(0)
+    );
+    let point = [0.37f32, 0.11, 0.73];
+    let shifted = [
+        point[0] + interface.offset_from_seed[0],
+        point[1] + interface.offset_from_seed[1],
+        point[2] + interface.offset_from_seed[2],
+    ];
+    let jacobian = jacobian_simplex_alu(shifted);
+    let expected = [
+        jacobian.element(1, 2) - jacobian.element(2, 1),
+        jacobian.element(2, 0) - jacobian.element(0, 2),
+        jacobian.element(0, 1) - jacobian.element(1, 0),
+    ];
+    let actual = interface.sample_field(point);
+    for index in 0..3 {
+        assert!(close(actual[index], expected[index]));
+    }
+    interface.set_seed(7);
+    assert_eq!(
+        interface.offset_from_seed,
+        simplex_noise_offset_from_seed(7)
+    );
+    let mut copy = FNiagaraDataInterfaceCurlNoise::new();
+    interface.copy_to(&mut copy);
+    assert!(interface.equals(&copy));
+    let proxy = interface.create_proxy();
+    assert_eq!(proxy.get_offset_from_seed(), interface.offset_from_seed);
+    Ok(())
+}
+
+/// Verify four-channel LUT clamping and interpolation.
+fn color_curve() -> Result<(), String> {
+    let mut curve = FNiagaraDataInterfaceColorCurve::default();
+    assert_eq!(curve.sample_curve(0.5), [0.0; 4]);
+    curve.set_lut(
+        0.0,
+        1.0,
+        vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0],
+    )?;
+    assert_eq!(curve.num_samples(), 2);
+    assert_eq!(curve.sample_curve(-1.0), [10.0, 20.0, 30.0, 40.0]);
+    assert_eq!(curve.sample_curve(0.0), [10.0, 20.0, 30.0, 40.0]);
+    assert_eq!(curve.sample_curve(0.5), [30.0, 40.0, 50.0, 60.0]);
+    assert_eq!(curve.sample_curve(1.0), [50.0, 60.0, 70.0, 80.0]);
+    assert_eq!(curve.sample_curve(2.0), [50.0, 60.0, 70.0, 80.0]);
+    let mut copy = FNiagaraDataInterfaceColorCurve::default();
+    curve.copy_to(&mut copy);
+    assert!(curve.equals(&copy));
+    assert!(curve.set_lut(0.0, 1.0, vec![1.0, 2.0]).is_err());
+    Ok(())
+}
+
+/// Verify two-dimensional grid resolution, scaling and attribute lookup.
+fn grid_2d_collection() -> Result<(), String> {
+    let mut interface = FNiagaraDataInterfaceGrid2DCollection::new();
+    interface.num_cells_x = 10;
+    interface.num_cells_y = 20;
+    interface.world_bbox_size = [100.0, 200.0];
+    let mut instance = interface.init_per_instance_data(1.0);
+    assert_eq!(instance.get_num_cells(), [10, 20]);
+    assert_eq!(instance.get_cell_size(), [10.0, 10.0]);
+    instance.vars.push(FNiagaraVariableBase {
+        name: "MyVector".into(),
+        type_name: "Vector4".into(),
+        ..FNiagaraVariableBase::default()
+    });
+    instance.offsets.push(4);
+    assert_eq!(instance.find_attribute_index_by_name("MyVector", 4), 4);
+    assert_eq!(instance.find_attribute_index_by_name("MyVector", 2), -1);
+    assert!(interface.set_num_cells(&mut Some(instance), 2, 4, true, 2.0));
+    let mut instance = Some(interface.init_per_instance_data(1.0));
+    interface.set_num_cells(&mut instance, 2, 4, true, 2.0);
+    let Some(data) = instance.as_mut() else {
+        return Err("Missing grid instance data".into());
+    };
+    assert_eq!(data.get_num_cells(), [4, 8]);
+    interface.per_instance_tick_post_simulate(data);
+    assert_eq!(data.get_cell_size(), [25.0, 25.0]);
+    let mut max_axis = FNiagaraDataInterfaceGrid2DCollection::new();
+    max_axis.set_grid_from_max_axis = true;
+    max_axis.num_cells_max_axis = 10;
+    max_axis.world_bbox_size = [10.0, 5.0];
+    let instance = max_axis.init_per_instance_data(1.0);
+    assert_eq!(instance.get_num_cells(), [10, 5]);
+    assert_eq!(max_axis.get_texture_size(&instance), [10, 5]);
+    Ok(())
+}
+
+/// Verify three-dimensional grid resolution and float index mapping.
+fn grid_3d_collection() -> Result<(), String> {
+    let mut interface = FNiagaraDataInterfaceGrid3DCollection::new();
+    interface.set_resolution_method = ESetResolutionMethod::MaxAxis;
+    interface.num_cells_max_axis = 10;
+    interface.world_bbox_size = [10.0, 5.0, 2.0];
+    let instance = interface.init_per_instance_data(1.0);
+    assert_eq!(instance.get_num_cells(), [10, 5, 2]);
+    assert_eq!(instance.get_cell_size(), [1.0; 3]);
+    assert_eq!(instance.get_world_bbox_size(), [10.0, 5.0, 2.0]);
+    assert_eq!(
+        instance.unit_to_float_index([0.5, 0.0, 1.0]),
+        [4.5, -0.5, 1.5]
+    );
+    let mut interface = FNiagaraDataInterfaceGrid3DCollection::new();
+    interface.set_resolution_method = ESetResolutionMethod::Independent;
+    interface.num_cells = [4, 6, 8];
+    interface.world_bbox_size = [8.0, 12.0, 16.0];
+    let mut instance = interface.init_per_instance_data(1.0);
+    assert_eq!(instance.get_cell_size(), [2.0; 3]);
+    let mut slot = Some(instance);
+    assert!(interface.set_num_cells(&mut slot, [2, 3, 4], true, 1.0));
+    let Some(data) = slot.as_mut() else {
+        return Err("Missing grid 3D instance".into());
+    };
+    interface.per_instance_tick_post_simulate(data);
+    assert_eq!(data.get_cell_size(), [4.0, 4.0, 4.0]);
+    instance = slot.take().unwrap_or_default();
+    assert_eq!(instance.get_num_cells(), [2, 3, 4]);
+    Ok(())
+}
+
+/// Verify static mesh vertex and triangle accessors.
+fn static_mesh() -> Result<(), String> {
+    let mut helper = FStaticMeshCpuHelper::new();
+    helper.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    helper.tangent_bases = vec![
+        niagara::static_mesh::FNDITangentBasis::identity(),
+        niagara::static_mesh::FNDITangentBasis::identity(),
+        niagara::static_mesh::FNDITangentBasis::identity(),
+    ];
+    helper.uvs = vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]];
+    helper.colors = vec![
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+    ];
+    helper.indices = vec![0, 1, 2];
+    helper.sections = vec![FNDISectionInfo {
+        first_triangle: 0,
+        num_triangles: 1,
+        prob: 1.0,
+        alias: 0,
+    }];
+    helper.delta_seconds = 0.5;
+    assert_eq!(helper.get_num_triangles(), 1);
+    assert_eq!(helper.get_num_position_vertices(), 3);
+    assert_eq!(helper.get_triangle_indices(0), [0, 1, 2]);
+    let bary = [0.5, 0.25, 0.25];
+    let position = helper.get_triangle_position(bary, [0, 1, 2]);
+    assert!(close(position[0], 0.25) && close(position[1], 0.25));
+    let uv = helper.get_triangle_uv(bary, [0, 1, 2], 0);
+    assert!(close(uv[0], 0.25) && close(uv[1], 0.25));
+    let color = helper.get_triangle_color(bary, [0, 1, 2]);
+    assert!(close(color[0], 0.5) && close(color[1], 0.25) && close(color[2], 0.25));
+    helper.build_area_weighted_samplers();
+    helper.b_cpu_uniformly_distributed_sampling = true;
+    let mut rng = FVectorVMRandomStream::new(1234);
+    assert_eq!(helper.random_uniform_triangle(&mut rng), 0);
+    let bary = FStaticMeshCpuHelper::random_barycentric_coord(&mut rng);
+    assert!(close(bary[0] + bary[1] + bary[2], 1.0));
+    assert_eq!(helper.get_inv_delta_seconds(), 2.0);
+    let mut transformed = FStaticMeshCpuHelper::new();
+    transformed.positions = vec![[0.0, 0.0, 0.0]];
+    transformed.transform[12] = 3.0;
+    assert_eq!(transformed.get_position(0), [3.0, 0.0, 0.0]);
+    Ok(())
+}
+
+/// Verify skeletal mesh bone, vertex and socket sampling.
+fn skeletal_mesh() -> Result<(), String> {
+    let mut interface = FNiagaraDataInterfaceSkeletalMesh::new();
+    let mut bone0 = FTransform::identity();
+    bone0.translation = [1.0, 2.0, 3.0];
+    let mut bone1 = FTransform::identity();
+    bone1.translation = [4.0, 5.0, 6.0];
+    let mut previous = FTransform::identity();
+    previous.translation = [0.0, 0.0, 0.0];
+    let instance = interface.get_instance_data_mut();
+    instance.bone_transforms = vec![bone0, bone1];
+    instance.previous_bone_transforms = vec![previous, previous];
+    instance.bone_names = vec!["Root".into(), "Leaf".into()];
+    instance.positions = vec![[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [2.0, 4.0, 6.0]];
+    instance.indices = vec![0, 1, 2];
+    instance.sockets = vec![FTransform::identity()];
+    let mut mesh_transform = FTransform::identity();
+    mesh_transform.translation = [10.0, 0.0, 0.0];
+    instance.transform = mesh_transform;
+    instance.previous_transform = FTransform::identity();
+    instance.delta_seconds = 0.5;
+    assert_eq!(instance.get_num_bones(), 2);
+    assert_eq!(instance.get_num_vertices(), 3);
+    assert_eq!(instance.get_num_triangles(), 1);
+    assert_eq!(instance.get_num_sockets(), 1);
+    assert!(instance.is_valid_bone(1));
+    assert!(!instance.is_valid_bone(2));
+    assert_eq!(instance.get_bone_position(1), [4.0, 5.0, 6.0]);
+    assert_eq!(instance.get_bone_velocity(1), [8.0, 10.0, 12.0]);
+    assert_eq!(instance.get_vertex_position(1), [11.0, 2.0, 3.0]);
+    assert_eq!(instance.get_triangle_indices(0), [0, 1, 2]);
+    assert_eq!(instance.get_socket_transform(0), FTransform::identity());
+    let mut rng = FVectorVMRandomStream::new(99);
+    let bone = instance.random_bone(&mut rng);
+    assert!((0..2).contains(&bone));
+    assert!((0..1).contains(&instance.random_triangle(&mut rng)));
+    instance.filtered_bone_indices = vec![1];
+    assert_eq!(instance.random_bone(&mut rng), 1);
+    let bary = FNDISkeletalMesh_InstanceData::random_barycentric_coord(&mut rng);
+    assert!(close(bary[0] + bary[1] + bary[2], 1.0));
+    Ok(())
+}
+
+/// Verify simulation stage compile data generation.
+fn simulation_stage() -> Result<(), String> {
+    let mut stage = FNiagaraSimulationStageGeneric::default();
+    stage.base.simulation_stage_name = "MyStage".into();
+    stage.base.b_enabled = false;
+    assert!(!stage.base.is_enabled());
+    stage.iteration_source = ENiagaraIterationSource::DirectSet;
+    stage.num_iterations.default_value = 3;
+    stage.num_iterations.resolved_parameter = "MyIterations".into();
+    stage.element_count_x.default_value = 8;
+    stage.element_count_y.default_value = 4;
+    stage.element_count_z.default_value = 2;
+    stage.b_disable_partial_particle_update = true;
+    stage.b_particle_iteration_state_enabled = true;
+    stage.particle_iteration_state_binding.bound_variable.name = "Particles.StateIndex".into();
+    let data = stage.fill_compilation_data([1, 2, 3, 4]);
+    assert_eq!(data.stage_name, "MyStage");
+    assert_eq!(data.stage_guid, [1, 2, 3, 4]);
+    assert_eq!(data.num_iterations, 3);
+    assert_eq!(data.num_iterations_binding, "MyIterations");
+    assert_eq!(data.element_count, [8, 4, 2]);
+    assert_eq!(
+        data.iteration_source_type,
+        ENiagaraIterationSource::DirectSet
+    );
+    assert!(!data.partial_particle_update);
+    assert_eq!(data.particle_iteration_state_binding, "StateIndex");
+    stage.iteration_source = ENiagaraIterationSource::DataInterface;
+    stage.data_interface.bound_variable.name = "MyGrid".into();
+    let data = stage.fill_compilation_data([1, 2, 3, 4]);
+    assert_eq!(data.iteration_data_interface, "MyGrid");
+    Ok(())
+}
+
+/// Run all Niagara data interface checks.
+pub fn run() -> Result<(), String> {
+    simplex_noise().map_err(|e| format!("Simplex noise: {e}"))?;
+    curl_noise().map_err(|e| format!("Curl noise: {e}"))?;
+    color_curve().map_err(|e| format!("Color curve: {e}"))?;
+    grid_2d_collection().map_err(|e| format!("Grid 2D: {e}"))?;
+    grid_3d_collection().map_err(|e| format!("Grid 3D: {e}"))?;
+    static_mesh().map_err(|e| format!("Static mesh: {e}"))?;
+    skeletal_mesh().map_err(|e| format!("Skeletal mesh: {e}"))?;
+    simulation_stage().map_err(|e| format!("Simulation stage: {e}"))?;
+    Ok(())
+}

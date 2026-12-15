@@ -96,6 +96,7 @@ pub enum FSlateDrawElement {
 
 pub struct FSlateWindowElementList {
     translations: std::collections::BTreeMap<usize, [f32; 4]>,
+    clip_bottoms: std::collections::BTreeMap<usize, f32>,
     pub overlay: Option<(usize, Rect, u8)>,
     pub elements: Vec<(Rect, FSlateDrawElement)>,
     pub bounds: Rect,
@@ -129,6 +130,7 @@ impl FSlateWindowElementList {
         Self {
             overlay: None,
             translations: Default::default(),
+            clip_bottoms: Default::default(),
             elements: Vec::new(),
             bounds,
             clip: bounds,
@@ -165,8 +167,44 @@ impl FSlateWindowElementList {
         {
             *first += layer.elements.len()
         }
+        Self::insert_offsets(
+            &mut self.translations,
+            layer.translations,
+            index,
+            layer.elements.len(),
+        );
+        Self::insert_offsets(
+            &mut self.clip_bottoms,
+            layer.clip_bottoms,
+            index,
+            layer.elements.len(),
+        );
         self.elements.splice(index..index, layer.elements.drain(..));
         Ok(())
+    }
+
+    /// Keep layout and clipping data attached to their commands when inserting a viewport layer.
+    fn insert_offsets<T>(
+        dest: &mut std::collections::BTreeMap<usize, T>,
+        source: std::collections::BTreeMap<usize, T>,
+        at: usize,
+        count: usize,
+    ) {
+        let tail = dest.split_off(&at);
+        dest.extend(source.into_iter().map(|(i, v)| (i + at, v)));
+        dest.extend(tail.into_iter().map(|(i, v)| (i + count, v)));
+    }
+
+    /// Preserve a shared fractional clipping edge while respecting tighter descendant clips.
+    pub fn align_clip_bottom(&mut self, start: usize, edge: i32, remainder: f32) {
+        if remainder == 0. || edge >= self.bounds.max.y {
+            return;
+        }
+        for (index, (clip, _)) in self.elements.iter().enumerate().skip(start) {
+            if clip.max.y == edge {
+                self.clip_bottoms.insert(index, remainder);
+            }
+        }
     }
 
     /// Submit a masked editor billboard separately from channel-inspection images.

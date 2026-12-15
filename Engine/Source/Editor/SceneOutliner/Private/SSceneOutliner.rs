@@ -424,6 +424,7 @@ impl SSceneOutliner<'_> {
             slate::RECESSED,
         );
         row.paint_handle(ui, actions.resize);
+        let tree_start = ui.draw.elements.len();
         let tree_top = start_y - row_height;
         let world_scroll = if self.stack_headers {
             0
@@ -683,6 +684,7 @@ impl SSceneOutliner<'_> {
             .map_or(bands[4].height() as f32, |line| line + 2. * 9.);
         let bottom = self.height_remainder;
         let top = bottom + bands[4].height() as f32 - height;
+        ui.draw.align_clip_bottom(tree_start, bar.track.max.y, top);
         if compact {
             let first = ui.draw.elements.len();
             ui.draw.fill(bands[4], HEADER);

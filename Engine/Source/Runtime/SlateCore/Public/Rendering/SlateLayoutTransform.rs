@@ -206,10 +206,12 @@ impl FSlateLayoutTransform {
             (index, rect, alpha)
         });
         let translations = std::mem::take(&mut list.translations);
-        if self.dpi == 96 && self.stack.is_none() && translations.is_empty() {
+        let clips = std::mem::take(&mut list.clip_bottoms);
+        if self.dpi == 96 && self.stack.is_none() && translations.is_empty() && clips.is_empty() {
             return out;
         }
         let size = |v: u16| self.pixel(i32::from(v)).clamp(0, u16::MAX as i32) as u16;
+        let mut clips = clips.into_iter().peekable();
         let mut translations = translations.into_iter().peekable();
         for (index, (clip, element)) in out.elements.iter_mut().enumerate() {
             let offset = translations
@@ -233,7 +235,13 @@ impl FSlateLayoutTransform {
                 min: point(r.min),
                 max: project(r.max, offset[0] + offset[2], offset[1] + offset[3]),
             };
+            let bottom = clips
+                .next_if(|(i, _)| *i == index)
+                .map(|(_, delta)| project(clip.max, 0., delta).y);
             *clip = self.rect(*clip);
+            if let Some(y) = bottom {
+                clip.max.y = y.max(clip.min.y);
+            }
             clip.clip(out.bounds);
             match element {
                 Element::Viewport(r)

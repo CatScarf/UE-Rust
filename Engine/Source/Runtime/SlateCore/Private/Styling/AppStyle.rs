@@ -901,6 +901,11 @@ impl FAppStyle {
                 "Editor/Slate/Starship/Common/TransformMove_16.svg",
                 16,
             ),
+            (
+                "LevelEditor.GameSettings",
+                "Editor/Slate/Starship/MainToolbar/settings.svg",
+                20,
+            ),
             ("Icons.Settings", "Slate/Starship/Common/settings.svg", 16),
             (
                 "HomeScreen.News",

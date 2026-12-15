@@ -15,6 +15,7 @@ struct FFrame {
     used: u32,
     passes: Vec<FPass>,
     copies: Vec<FReadback>,
+    metering: Option<rhi::FRHIEyeAdaptationParameters>,
     output: FCapture,
 }
 
@@ -65,11 +66,19 @@ impl FDump {
             heap: heap.ok_or("Missing dump timestamp heap")?,
             times,
             frequency,
+            metering: None,
             used: 0,
             passes: Vec::new(),
             copies: Vec::new(),
             output,
         })))
+    }
+
+    /// Keep the exact histogram constants with the selected GPU frame.
+    pub(super) fn metering(&mut self, settings: rhi::FRHIEyeAdaptationParameters) {
+        if let Some(frame) = &mut self.0 {
+            frame.metering = Some(settings);
+        }
     }
 
     /// Associate precomputed inputs with the scene upload without attributing CPU work to the GPU.
@@ -228,6 +237,7 @@ impl FDump {
         // Reused allocations can contain an older, larger viewport and compacted trace queues.
         let bytes = match (name, format) {
             ("ReflectionTemporal", _) | (_, "ReflectionTrace") => Some(24usize),
+            (_, "PF_FloatRGB") => Some(4),
             (_, "ReflectionHistory" | "LightingPair") => Some(16),
             ("ReflectionSpatial" | "SceneColorBeforeFog" | "SceneColor", _) => Some(8),
             _ => None,
@@ -297,6 +307,11 @@ impl FDump {
                     .map_err(|e| format!("Pass end: {e}"))?,
             );
             pass.gpu_ms = end.saturating_sub(start) as f64 * 1000. / f.frequency as f64;
+        }
+        if let Some(p) = f.metering {
+            f.output
+                .write_metering(p.log_range, p.percentiles, p.luminance, p.speed)
+                .map_err(|e| format!("Dump histogram constants: {e}"))?;
         }
         f.output
             .write_primitives(labels)

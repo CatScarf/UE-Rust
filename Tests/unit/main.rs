@@ -143,6 +143,23 @@ fn toolbar_geometry() {
     };
     assert_eq!(*rect, Rect::new(0, 4, 24, 30));
     assert_eq!(font.pixels(), 20);
+    let view = Rect::new(0, 0, 100, 20);
+    list.viewport(view);
+    list.set_clip(view);
+    list.fill(view, 0xffffff);
+    list.align_clip_bottom(1, 20, 0.5);
+    let mut overlay = slate_core::FSlateWindowElementList::new(100, 30);
+    overlay.fill(view, 0);
+    overlay.arrange_vertical(0, 0., 0.5);
+    if let Err(e) = list.viewport_layer(view, overlay) {
+        panic!("Insert fractional overlay: {e}");
+    }
+    let layered = transform.physical(&mut list, 150, 45);
+    let slate_core::FSlateDrawElement::Box(rect, _) = &layered.elements[1].1 else {
+        panic!("Missing game layer")
+    };
+    assert_eq!(rect.max.y, 31);
+    assert_eq!(layered.elements[2].0.max.y, rect.max.y);
     let status = FToolBarStyle::STATUS_BAR;
     assert_eq!(status.row_height(), 32);
     let separator = status.section_separator();

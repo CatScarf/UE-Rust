@@ -218,6 +218,19 @@ impl FCapture {
         })
     }
 
+    /// Export scene-referred histogram parameters for offline exposure replay.
+    pub fn write_metering(
+        &self,
+        log_range: [f32; 2],
+        percentiles: [f32; 2],
+        luminance: [f32; 2],
+        speed: [f32; 2],
+    ) -> Result<(), String> {
+        let params = json!({"LogRange":log_range,"Percentiles":percentiles,"Luminance":luminance,"AdaptationSpeed":speed});
+        fs::write(self.root.join("Base/Metering.json"), params.to_string())
+            .map_err(|e| format!("Save histogram constants: {e}"))
+    }
+
     /// Index the one-based material draw IDs used by the visibility attachment.
     pub fn write_primitives(&self, labels: &[(&str, &str)]) -> Result<(), String> {
         let rows: Vec<_> = labels
@@ -395,16 +408,26 @@ impl FCapture {
                 )
                 .map_err(|e| format!("Probe atlas: {e}"))?;
             }
+            "PF_R32_UINT" if resource.name == "Histogram.Scatter32" => {
+                let mut totals = [0u64; 64];
+                let words = data
+                    .get(..512)
+                    .ok_or("Short histogram scatter buffer")?
+                    .as_chunks::<8>()
+                    .0;
+                for (dest, word) in totals.iter_mut().zip(words) {
+                    *dest = u64::from_le_bytes(*word);
+                }
+                let bars = histogram_preview(&totals);
+                self.record(&plane("HistogramBins", "PF_G8", [64, 128]), &bars)
+                    .map_err(|e| format!("Preview histogram scatter: {e}"))?;
+            }
             "Histogram" => {
                 let mut totals = [0u64; 64];
                 for (index, item) in data.as_chunks::<4>().0.iter().take(count).enumerate() {
                     totals[index % 64] += u64::from(u32::from_le_bytes(*item));
                 }
-                let peak = totals.iter().copied().max().unwrap_or(0).max(1);
-                let mut bars = Vec::with_capacity(64 * 128);
-                for row in (1..=128).rev() {
-                    bars.extend(totals.map(|v| if v * 128 >= peak * row { 255 } else { 0 }));
-                }
+                let bars = histogram_preview(&totals);
                 self.record(&plane("HistogramBins", "PF_G8", [64, 128]), &bars)
                     .map_err(|e| format!("Histogram bins: {e}"))?;
             }
@@ -446,6 +469,7 @@ impl FCapture {
             let hdr = matches!(
                 r.format.as_str(),
                 "PF_FloatRGBA"
+                    | "PF_FloatRGB"
                     | "PF_A32B32G32R32F"
                     | "ReflectionHistory"
                     | "ReflectionTrace"
@@ -569,4 +593,20 @@ impl FCapture {
             .map_err(|e| format!("Frame viewer: {e}"))?;
         fs::write(base.join("Status.txt"), "ok").map_err(|e| format!("Complete capture: {e}"))
     }
+}
+
+/// Scale weighted bin counts consistently for tile and atomic captures.
+fn histogram_preview(totals: &[u64; 64]) -> Vec<u8> {
+    let peak = totals.iter().copied().max().unwrap_or(0).max(1);
+    let mut bars = Vec::with_capacity(64 * 128);
+    for row in (1..=128u128).rev() {
+        bars.extend(totals.map(|v| {
+            if u128::from(v) * 128 >= u128::from(peak) * row {
+                255
+            } else {
+                0
+            }
+        }));
+    }
+    bars
 }

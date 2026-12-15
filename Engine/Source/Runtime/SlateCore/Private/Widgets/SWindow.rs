@@ -35,8 +35,8 @@ impl SWindow {
         ] {
             strip.clip(saved);
             draw.set_clip(strip);
-            draw.rounded(bounds, Style::WINDOW_BORDER, 2);
-            draw.rounded(outline, Style::INPUT_OUTLINE, 2);
+            draw.outlined_box(bounds, Style::RECESSED, Style::WINDOW_BORDER, 2., 2.);
+            draw.outlined_box(outline, Style::RECESSED, Style::INPUT_OUTLINE, 2., 1.);
         }
         draw.set_clip(saved);
     }

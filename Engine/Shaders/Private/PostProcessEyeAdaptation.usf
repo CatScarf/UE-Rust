@@ -6,11 +6,71 @@ float ExposureCompensation()
     return Scene[film+33].x;
 }
 
-// One group builds a 64-bin luminance distribution for a 32x32 primary tile.
+// Decode a packed scene-linear color before any display conversion.
+float3 DecodePostColor(uint2 bits)
+{
+    return f16tof32(uint3(bits.x&65535,bits.x>>16,bits.y));
+}
+
+// Scale the packed color to the current lighting range, including the initial camera cut.
+float PostProcessPreExposure()
+{
+    if(ExposureHistory==0)return 1;
+    float value=asfloat(SceneInput[0].x);
+    return value>0 && isfinite(value)?value:1;
+}
+
+// Truncate mantissas to the unsigned R11G11B10 render-target precision.
+uint PackPostProcessRGB(float3 rgb)
+{
+    float3 value=clamp(rgb,0,float3(65024,65024,64512));
+    uint3 bits=f32tof16(value);
+    bits-=uint3(f16tof32(bits)>value);
+    return (bits.x>>4)|((bits.y>>4)<<11)|((bits.z>>5)<<22);
+}
+
+// Decode one packed color from the row-major half-resolution buffer.
+float3 ReadPostProcessRGB(uint index)
+{
+    uint bits=ReflectionSceneColor[index/2][index&1];
+    return f16tof32(uint3((bits&2047)<<4,((bits>>11)&2047)<<4,(bits>>22)<<5));
+}
+
+// Sample the center of a two-by-two bilinear footprint, clamping the last odd row or column.
+uint DownsampleSceneColor(uint index,uint width,float exposure)
+{
+    uint2 first=uint2(index%width,index/width)*2;
+    uint2 last=min(first+1,PrimaryExtent-1);
+    uint top=first.y*PrimaryExtent.x;
+    uint bottom=last.y*PrimaryExtent.x;
+    float3 a=DecodePostColor(ReflectionSceneColor[top+first.x]);
+    float3 b=DecodePostColor(ReflectionSceneColor[top+last.x]);
+    float3 c=DecodePostColor(ReflectionSceneColor[bottom+first.x]);
+    float3 d=DecodePostColor(ReflectionSceneColor[bottom+last.x]);
+    return PackPostProcessRGB(((a+b)+(c+d))*(exposure*0.25));
+}
+
+// Write adjacent texels together to preserve the shared uint2 UAV layout across odd scanlines.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void SceneColorHalfResCS(uint3 id:SV_DispatchThreadID)
+{
+    uint2 extent=(PrimaryExtent+1)/2;
+    if(any(id.xy>=extent))return;
+    uint index=id.y*extent.x+id.x;
+    if((index&1)!=0)return;
+    float exposure=PostProcessPreExposure();
+    uint first=DownsampleSceneColor(index,extent.x,exposure);
+    uint second=0;
+    if(index+1<extent.x*extent.y)second=DownsampleSceneColor(index+1,extent.x,exposure);
+    SceneOutput[index/2]=uint2(first,second);
+}
+
+// Share one distribution per scanline segment before scattering to the global counters.
 groupshared uint HistogramCounts[64];
 groupshared float HistogramWeights[64];
 
-// Preserve sub-bin precision and reject the black bucket before merging tiles.
+// Preserve sub-bin precision and reject the black bucket before reduction.
 void MeterRadiance(float3 value)
 {
     float luminance=dot(value,float3(1.0/3,1.0/3,1.0/3));
@@ -24,51 +84,49 @@ void MeterRadiance(float3 value)
     if(upper>0)InterlockedAdd(HistogramCounts[min(bin+1,63u)],upper);
 }
 
-// Decode a packed scene-linear color before any display conversion.
-float3 DecodePostColor(uint2 bits)
+// Reset the two-word counters without a CPU upload or descriptor heap clear.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(64,1,1)]
+void HistogramClearCS(uint lane:SV_GroupIndex)
 {
-    return f16tof32(uint3(bits.x&65535,bits.x>>16,bits.y));
+    SceneOutput[lane]=0;
 }
 
-// Accumulate the visible scene independently of the surrounding editor and the viewport overlays.
+// Bound each LDS sum below 2^32 even for a uniformly lit ultrawide view.
 [RootSignature(DEFERRED_ROOT)]
-[numthreads(8,8,1)]
-void HistogramCS(uint3 group:SV_GroupID,uint3 local:SV_GroupThreadID,uint lane:SV_GroupIndex)
+[numthreads(64,1,1)]
+void HistogramCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     HistogramCounts[lane]=0;
     GroupMemoryBarrierWithGroupSync();
-    uint2 corner=group.xy*32+local.xy;
-    [loop]for(uint y=0;y<32;y+=8)
-    {
-        [loop]for(uint x=0;x<32;x+=8)
-        {
-            uint2 p=corner+uint2(x,y);
-            if(all(p<PrimaryExtent))
-                MeterRadiance(DecodePostColor(ReflectionSceneColor[p.y*PrimaryExtent.x+p.x]));
-        }
-    }
+    uint2 extent=(PrimaryExtent+1)/2;
+    float inverse=rcp(PostProcessPreExposure());
+    uint start=group.y*4096;
+    uint end=min(start+4096,extent.x);
+    [loop]for(uint x=start+lane;x<end;x+=64)
+        MeterRadiance(ReadPostProcessRGB(group.x*extent.x+x)*inverse);
     GroupMemoryBarrierWithGroupSync();
-    uint tile=group.y*((PrimaryExtent.x+31)/32)+group.x;
-    if(lane<32)SceneOutput[tile*32+lane]=uint2(HistogramCounts[lane*2],HistogramCounts[lane*2+1]);
+    uint contribution=HistogramCounts[lane];
+    if(contribution!=0)
+    {
+        uint old;
+        InterlockedAdd(SceneOutput[lane].x,contribution,old);
+        if(old>0xffffffffu-contribution)InterlockedAdd(SceneOutput[lane].y,1u);
+    }
 }
 
-// Sum tile pairs with explicit carries so each fixed-point bin survives a full-resolution frame.
+// Convert paired low and high counter words to normalized histogram weights.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(32,1,1)]
 void HistogramConvertCS(uint lane:SV_GroupIndex)
 {
-    uint2 groups=(PrimaryExtent+31)/32;
-    uint2 low=0;
-    uint2 high=0;
-    [loop]for(uint i=0;i<groups.x*groups.y;i++)
-    {
-        uint2 addend=ReflectionSceneColor[i*32+lane];
-        uint2 next=low+addend;
-        high+=uint2(next<low);
-        low=next;
-    }
+    uint2 extent=(PrimaryExtent+1)/2;
+    uint2 even=ReflectionSceneColor[2*lane];
+    uint2 odd=ReflectionSceneColor[2*lane+1];
+    uint2 low=uint2(even.x,odd.x);
+    uint2 high=uint2(even.y,odd.y);
     float2 values=(float2(high)*8192.0+float2(low)/524288.0);
-    float norm=0.5/(float(PrimaryExtent.x)*float(PrimaryExtent.y));
+    float norm=0.5/(float(extent.x)*float(extent.y));
     SceneOutput[lane]=asuint(values*norm);
     uint2 history=0;
     if(ExposureHistory!=0)history=SceneInput[lane&1];

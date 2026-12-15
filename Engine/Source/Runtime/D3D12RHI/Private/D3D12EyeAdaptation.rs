@@ -4,13 +4,14 @@ use std::time::Instant;
 
 struct FExposureBuffers {
     scene: ID3D12Resource,
+    half_res: ID3D12Resource,
     histogram: ID3D12Resource,
     converted: ID3D12Resource,
     history: [ID3D12Resource; 2],
     capacity: [usize; 2],
 }
 
-/// Calculate independent capacities for linear scene pixels and per-tile histogram pairs.
+/// Calculate independent capacities for full and packed half-resolution scene pixels.
 fn storage([width, height]: [u32; 2]) -> Result<[usize; 2], String> {
     let bytes = |w: u32, h: u32, stride: usize| {
         (w as usize)
@@ -18,9 +19,13 @@ fn storage([width, height]: [u32; 2]) -> Result<[usize; 2], String> {
             .and_then(|n| n.checked_mul(stride))
     };
     let pixels = bytes(width, height, 8).ok_or("Exposure scene buffer overflow")?;
-    let histogram =
-        bytes(width.div_ceil(32), height.div_ceil(32), 64 * 4).ok_or("Histogram overflow")?;
-    Ok([pixels, histogram])
+    let w = width.div_ceil(2);
+    let h = height.div_ceil(2);
+
+    let packed = bytes(w, h, 4)
+        .and_then(|n| n.checked_next_multiple_of(8))
+        .ok_or("Half-resolution buffer overflow")?;
+    Ok([pixels, packed])
 }
 
 impl FExposureBuffers {
@@ -35,7 +40,8 @@ impl FExposureBuffers {
         };
         Ok(Self {
             scene: allocate(capacity[0]).map_err(|e| format!("Metering source: {e}"))?,
-            histogram: allocate(capacity[1]).map_err(|e| format!("Per-tile histogram: {e}"))?,
+            half_res: allocate(capacity[1]).map_err(|e| format!("Half scene allocation: {e}"))?,
+            histogram: allocate(64 * 8).map_err(|e| format!("Histogram scatter storage: {e}"))?,
             converted: allocate(16 * 2 * 16)
                 .map_err(|e| format!("Histogram reduction storage: {e}"))?,
             history: [
@@ -48,6 +54,8 @@ impl FExposureBuffers {
 }
 
 pub(super) struct FEyeAdaptationPass {
+    downsample: ID3D12PipelineState,
+    clear: ID3D12PipelineState,
     histogram: ID3D12PipelineState,
     convert: ID3D12PipelineState,
     adapt: ID3D12PipelineState,
@@ -68,6 +76,10 @@ impl FEyeAdaptationPass {
     ) -> Result<Self, String> {
         let pipeline = |code: &[u8]| uav::compute_pso(device, root, code);
         Ok(Self {
+            downsample: pipeline(&shaders.scene_half_res)
+                .map_err(|e| format!("Scene color downsample PSO: {e}"))?,
+            clear: pipeline(&shaders.histogram_clear)
+                .map_err(|e| format!("Histogram clear PSO: {e}"))?,
             histogram: pipeline(&shaders.histogram).map_err(|e| format!("Histogram PSO: {e}"))?,
             convert: pipeline(&shaders.histogram_convert)
                 .map_err(|e| format!("Histogram conversion PSO: {e}"))?,
@@ -243,10 +255,19 @@ impl FEyeAdaptationPass {
             .ok_or("Missing adaptation resources")?;
         let [w, h] = self.extent;
         let [previous, next] = &buffers.history;
+        if let Some(settings) = self.settings {
+            dump.metering(settings);
+        }
         dump.buffer("SceneColor", &buffers.scene, "PF_FloatRGBA", [w, h])
             .map_err(|e| format!("Dump HDR scene: {e}"))?;
         Self::readable(list, &buffers.scene);
-        for resource in [&buffers.histogram, &buffers.converted, next] {
+        let [hw, hh] = self.extent.map(|n| n.div_ceil(2));
+        for resource in [
+            &buffers.half_res,
+            &buffers.histogram,
+            &buffers.converted,
+            next,
+        ] {
             FD3D12DynamicRHI::transition(
                 list,
                 resource,
@@ -258,19 +279,54 @@ impl FEyeAdaptationPass {
         #[allow(unsafe_code)]
         // SAFETY: The root descriptors reference disjoint, transitioned allocations sized for these dispatches.
         unsafe {
-            list.SetPipelineState(&self.histogram);
+            list.SetPipelineState(&self.downsample);
             list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
-            list.SetComputeRootUnorderedAccessView(5, buffers.histogram.GetGPUVirtualAddress());
-            dump.begin("PostProcessing/HistogramTiles", &["SceneColor"]);
-            list.Dispatch(w.div_ceil(32), h.div_ceil(32), 1);
+            list.SetComputeRootShaderResourceView(6, previous.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, buffers.half_res.GetGPUVirtualAddress());
+            dump.begin(
+                "PostProcessing/Downsample/Bilinear",
+                &["SceneColor", "PreviousEyeAdaptationBuffer"],
+            );
+            list.Dispatch(hw.div_ceil(8), hh.div_ceil(8), 1);
             dump.end();
             dump.buffer(
-                "HistogramTiles",
-                &buffers.histogram,
-                "Histogram",
-                [64, w.div_ceil(32) * h.div_ceil(32)],
+                "PostProcessing.SceneColor.HalfRes",
+                &buffers.half_res,
+                "PF_FloatRGB",
+                [hw, hh],
             )
-            .map_err(|e| format!("Dump histogram: {e}"))?;
+            .map_err(|e| format!("Capture downsampled scene: {e}"))?;
+            Self::readable(list, &buffers.half_res);
+            list.SetPipelineState(&self.clear);
+            list.SetComputeRootUnorderedAccessView(5, buffers.histogram.GetGPUVirtualAddress());
+            dump.begin("PostProcessing/HistogramClear", &[]);
+            list.Dispatch(1, 1, 1);
+            dump.end();
+            list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+                },
+            }]);
+            list.SetPipelineState(&self.histogram);
+            list.SetComputeRootShaderResourceView(8, buffers.half_res.GetGPUVirtualAddress());
+            dump.begin(
+                "PostProcessing/HistogramAtomic",
+                &[
+                    "PostProcessing.SceneColor.HalfRes",
+                    "PreviousEyeAdaptationBuffer",
+                ],
+            );
+            list.Dispatch(hh, hw.div_ceil(4096), 1);
+            dump.end();
+            dump.buffer(
+                "Histogram.Scatter32",
+                &buffers.histogram,
+                "PF_R32_UINT",
+                [128, 1],
+            )
+            .map_err(|e| format!("Dump histogram counters: {e}"))?;
             Self::readable(list, &buffers.histogram);
             list.SetPipelineState(&self.convert);
             list.SetComputeRootShaderResourceView(8, buffers.histogram.GetGPUVirtualAddress());
@@ -278,7 +334,7 @@ impl FEyeAdaptationPass {
             list.SetComputeRootUnorderedAccessView(5, buffers.converted.GetGPUVirtualAddress());
             dump.begin(
                 "PostProcessing/HistogramConvert",
-                &["HistogramTiles", "PreviousEyeAdaptationBuffer"],
+                &["Histogram.Scatter32", "PreviousEyeAdaptationBuffer"],
             );
             list.Dispatch(1, 1, 1);
             dump.end();

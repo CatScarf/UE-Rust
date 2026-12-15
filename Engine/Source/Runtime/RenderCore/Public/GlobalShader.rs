@@ -59,6 +59,22 @@ impl FGlobalShader {
         }
     }
 
+    /// Downsample HDR scene color into the packed half-resolution post-process input.
+    pub fn scene_half_res() -> Self {
+        Self {
+            entry: "SceneColorHalfResCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Clear both words of every histogram counter before atomic accumulation.
+    pub fn histogram_clear() -> Self {
+        Self {
+            entry: "HistogramClearCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Bind the HistogramCS kernel to the deferred scene resources.
     pub fn histogram() -> Self {
         Self {

@@ -16,6 +16,8 @@ pub struct FShaderMap {
     pub fog_light: Vec<u8>,
     pub fog_integrate: Vec<u8>,
     pub height_fog: Vec<u8>,
+    pub scene_half_res: Vec<u8>,
+    pub histogram_clear: Vec<u8>,
     pub histogram: Vec<u8>,
     pub histogram_convert: Vec<u8>,
     pub eye_adaptation: Vec<u8>,
@@ -66,6 +68,10 @@ impl FShaderMap {
                 .map_err(|e| format!("Load VolumetricFogFinalIntegrationCS: {e}"))?,
             height_fog: load(FGlobalShader::height_fog())
                 .map_err(|e| format!("Load HeightFogCS: {e}"))?,
+            scene_half_res: load(FGlobalShader::scene_half_res())
+                .map_err(|e| format!("Half-resolution shader: {e}"))?,
+            histogram_clear: load(FGlobalShader::histogram_clear())
+                .map_err(|e| format!("Histogram clear shader: {e}"))?,
             histogram: load(FGlobalShader::histogram())
                 .map_err(|e| format!("HistogramCS shader: {e}"))?,
             histogram_convert: load(FGlobalShader::histogram_convert())

@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "DumpHistogram.rs"]
+mod histogram;
 #[path = "DumpParameters.rs"]
 mod parameters;
 #[path = "DumpRegions.rs"]
@@ -337,6 +339,22 @@ impl Frame {
             bytes = rgb;
             format = "PF_A32B32G32R32F".into();
         }
+        if name == "Histogram.Scatter32" && format == "PF_R32_UINT" {
+            if width != 128 || height != 1 || bytes.len() != 512 {
+                return Err(format!("Invalid histogram counters in {}", path.display()));
+            }
+            bytes = bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .flat_map(|word| {
+                    let samples = (u64::from_le_bytes(*word) as f64 / 524288.) as f32;
+                    samples.to_le_bytes()
+                })
+                .collect();
+            width = 64;
+            format = "PF_R32_FLOAT".into();
+        }
         if name == "Histogram" && format == "PF_A32B32G32R32F" && width == 16 && height == 2 {
             bytes = bytes
                 .get(..64 * 4)
@@ -380,6 +398,13 @@ impl Frame {
         }
         let active = self
             .view
+            .map(|extent| {
+                if name == "PostProcessing.SceneColor.HalfRes" {
+                    extent.map(|n| n.div_ceil(2))
+                } else {
+                    extent
+                }
+            })
             .filter(|&[x, y]| {
                 x > 0 && y > 0 && x <= width && y <= height && width - x < 8 && height - y < 8
             })
@@ -409,7 +434,7 @@ impl Frame {
             height,
             active,
             pass,
-            pre_exposure: if slices > 1 {
+            pre_exposure: if slices > 1 || name == "PostProcessing.SceneColor.HalfRes" {
                 self.resources
                     .iter()
                     .find(|r| r["Name"] == "PreviousEyeAdaptationBuffer")
@@ -467,6 +492,7 @@ fn radiance(name: &str) -> bool {
             | "ReflectionSpatial"
             | "ReflectionTemporal"
             | "ReflectionScreen"
+            | "PostProcessing.SceneColor.HalfRes"
             | "SceneColor"
             | "Emissive"
             | "VolumetricFog.LightScattering"
@@ -734,6 +760,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         };
         measure(name, &a, &b, output, attribution.as_mut())
             .map_err(|e| format!("Compare {name}: {e}"))?;
+        if name == "Histogram" {
+            histogram::compare(&left, &right, &a, &b, output)
+                .map_err(|e| format!("Compare histogram distributions: {e}"))?;
+        }
         compared += 1;
     }
     if compared == 0 {

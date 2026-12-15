@@ -729,7 +729,7 @@ impl SLevelEditor {
                 "Choose what appears in the viewport.",
                 "",
             ),
-            Icon::Settings => (
+            Icon::Settings | Icon::Named("LevelEditor.GameSettings") => (
                 main,
                 "QuickSettingsCombo",
                 "Settings",
@@ -1124,7 +1124,7 @@ impl SLevelEditor {
         );
         bar.divider(true);
         bar.button(
-            Some(Icon::Settings),
+            Some(Icon::Named("LevelEditor.GameSettings")),
             FText::localized("LevelEditorToolBar", "QuickSettingsCombo", "Settings"),
             Some(Action::Menu(9)),
             true,
@@ -1525,7 +1525,13 @@ impl SLevelEditor {
                 false,
             );
         }
-        bar.button(Some(Icon::Settings), "", Some(Action::Menu(9)), true, false);
+        bar.button(
+            Some(Icon::Named("LevelEditor.GameSettings")),
+            "",
+            Some(Action::Menu(9)),
+            true,
+            false,
+        );
         bar.styled_button(
             slate::EToolBarBlock::ViewportSizing,
             Some(Icon::More),

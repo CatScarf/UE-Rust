@@ -120,6 +120,8 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::fog_light(),
         FGlobalShader::fog_integrate(),
         FGlobalShader::height_fog(),
+        FGlobalShader::scene_half_res(),
+        FGlobalShader::histogram_clear(),
         FGlobalShader::histogram(),
         FGlobalShader::histogram_convert(),
         FGlobalShader::eye_adaptation(),

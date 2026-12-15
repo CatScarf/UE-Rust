@@ -1,0 +1,151 @@
+struct FGatherLighting
+{
+    float3 diffuse;
+    float3 specular;
+    float age;
+    float fast;
+    float lightMotion;
+    float depth;
+    float3 normal;
+    uint shading;
+    bool valid;
+};
+
+// Use the post-process update speed encoded for this view.
+float MaxGatherFrames()
+{
+    return max(1u,(IntegrateProbes>>16)&255u);
+}
+
+// Preserve zero motion and the upper endpoint of the accumulated frame range.
+uint PackGatherHistory(float age,float fast)
+{
+    float limit=min(15.,MaxGatherFrames());
+    return (uint(ceil(saturate(fast)*15))<<4)|uint(round(saturate(age/limit)*15));
+}
+
+// Decode scene-linear history independently of the display exposure.
+FGatherLighting LoadGatherLighting(uint index)
+{
+    uint2 a=PreviousProbeAtlas[3*index];
+    uint2 b=PreviousProbeAtlas[3*index+1];
+    uint2 c=PreviousProbeAtlas[3*index+2];
+    FGatherLighting result;
+    result.diffuse=f16tof32(uint3(a.x&65535,a.x>>16,a.y&65535));
+    result.specular=f16tof32(uint3(b.x&65535,b.x>>16,b.y&65535));
+    result.valid=(a.y>>16)!=0;
+    uint state=(b.y>>16)&255;
+    result.lightMotion=(b.y>>24)/255.;
+    float frames=MaxGatherFrames();
+    result.age=(state&15)==15?frames:(state&15)*(min(15.,frames)/15.);
+    result.fast=(state>>4)/15.;
+    result.depth=asfloat(c.x);
+    result.normal=(float3(uint3(c.y,c.y>>8,c.y>>16)&255)/127.5)-1;
+    result.normal=normalize(result.normal);
+    result.shading=c.y>>24;
+    return result;
+}
+
+// Store the two radiance planes with their visibility test and temporal confidence.
+void StoreGatherLighting(uint index,FGatherLighting sampleData)
+{
+    uint2 a=EncodeSceneColor(sampleData.diffuse);
+    uint2 b=EncodeSceneColor(sampleData.specular);
+    a.y|=sampleData.valid?0x3c000000u:0;
+    b.y|=PackGatherHistory(sampleData.age,sampleData.fast)<<16;
+    b.y|=uint(round(saturate(sampleData.lightMotion)*255))<<24;
+    uint3 n=uint3(round(saturate(sampleData.normal*0.5+0.5)*255));
+    SceneOutput[3*index]=a;
+    SceneOutput[3*index+1]=b;
+    SceneOutput[3*index+2]=uint2(asuint(sampleData.depth),n.x|(n.y<<8)|(n.z<<16)|(sampleData.shading<<24));
+}
+
+// Unproject the primary pixel center to a ray scaled by forward depth.
+float3 GatherAxis(uint2 coord)
+{
+    float2 pixel=ViewMin+(coord+0.5)*ViewExtent/PrimaryExtent;
+    float2 xy=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
+    return Scene[3].xyz+xy.x*Scene[1].xyz+xy.y*Scene[2].xyz;
+}
+
+// Integrate one receiver and recover its changing-ray fraction from the trace headers.
+FGatherLighting IntegrateGatherLighting(uint2 coord,out float3 position)
+{
+    FGatherLighting value=(FGatherLighting)0;
+    float2 offset=(coord+0.5)*ViewExtent/PrimaryExtent;
+    int3 texel=int3(min(uint2(offset),ViewExtent-1),0);
+    value.depth=SceneViewDepth(texel);
+    float3 axis=GatherAxis(coord);
+    position=Scene[0].xyz+axis*value.depth;
+    if(value.depth<=0 || PrimitiveIdTexture.Load(texel)<=0)return value;
+    value.normal=normalize(GBufferA.Load(texel).xyz*2-1);
+    if(dot(axis,value.normal)>0)value.normal=-value.normal;
+    float4 material=GBufferB.Load(texel);
+    value.shading=uint(round(material.w*255));
+    uint2 grid=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
+    uint4 ids;
+    float4 weights,coverage;
+    value.valid=SelectScreenProbe(grid,coord+0.5,position,value.normal,ids,weights,coverage);
+    if(!value.valid)return value;
+    value.diffuse=InterpolateProbeSH(grid,ids,weights,value.normal);
+    uint width=ProbeDirectionWidth();
+    uint4 base=ProbeRadianceBase(grid,0,width)+ids*width*width;
+    value.specular=IntegrateRoughSpecular(base,weights,value.diffuse,value.normal,-normalize(axis),material.z,coord);
+    float changing=0;
+    [unroll]for(uint i=0;i<4;i++)
+        changing+=weights[i]*(SceneInput[ids[i]*ProbeHeaderSize+6].x>>4);
+    value.lightMotion=round(255*max(0.004,changing/(width*width)))/255;
+    float movement=saturate(value.lightMotion/0.1);
+    value.fast=clamp((movement-0.2)/0.8,0,0.9);
+    return value;
+}
+
+// Map a static receiver into the previous view and reject disoccluded bilinear taps.
+void ReprojectGatherLighting(float3 position,inout FGatherLighting current)
+{
+    if(PreviousForward.w<=0 || current.depth<=0 || (IntegrateProbes&8192u)==0)return;
+    float3 delta=position-PreviousEye.xyz;
+    float z=dot(delta,PreviousForward.xyz);
+    if(z<=0)return;
+    float2 offset=float2(dot(delta,PreviousRight.xyz),-dot(delta,PreviousUp.xyz));
+    float2 p=(float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w/z))*PrimaryExtent/ViewExtent-0.5;
+    if(any(p< -0.5)||any(p>float2(PrimaryExtent)-0.5))return;
+    float2 f=frac(p);
+    float3 indirect=0,glossy=0;
+    float age=0,fast=0,total=0;
+    [unroll]for(uint i=0;i<4;i++)
+    {
+        int2 stepXY=int2(i&1,i>>1);
+        int2 at=int2(floor(p))+stepXY;
+        float2 pair=lerp(1-f,f,float2(stepXY));
+        float w=pair.x*pair.y;
+        if(w<=0 || any(at<0) || any(at>=int2(PrimaryExtent)))continue;
+        FGatherLighting previous=LoadGatherLighting(at.y*PrimaryExtent.x+at.x);
+        if(!previous.valid || previous.shading!=current.shading)continue;
+        if(abs(previous.depth-z)>z*0.01 || dot(previous.normal,current.normal)<0.70710678)continue;
+        indirect+=previous.diffuse*w;
+        glossy+=previous.specular*w;
+        age+=previous.age*w;
+        fast+=previous.fast*w;
+        total+=w;
+    }
+    if(total<=0)return;
+    float response=max(current.fast,min(fast/total,0.9));
+    current.age=min(age/total+1,MaxGatherFrames()*(1-response));
+    float alpha=rcp(1+current.age*((!current.valid && current.age>=1)?4:1));
+    current.diffuse=lerp(indirect/total,current.diffuse,alpha);
+    current.specular=lerp(glossy/total,current.specular,alpha);
+    current.valid=true;
+}
+
+// Reproject lighting before the spatial history repair and deferred material response.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void ScreenProbeTemporalReprojectionCS(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    float3 position;
+    FGatherLighting current=IntegrateGatherLighting(id.xy,position);
+    ReprojectGatherLighting(position,current);
+    StoreGatherLighting(id.y*PrimaryExtent.x+id.x,current);
+}

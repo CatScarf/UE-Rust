@@ -31,6 +31,8 @@ mod dump_gpu;
 mod editor_primitives;
 #[path = "D3D12EyeAdaptation.rs"]
 mod eye_adaptation;
+#[path = "D3D12LumenScreenProbeGatherTemporal.rs"]
+mod gather_temporal;
 #[path = "D3D12HitProxy.rs"]
 mod hit_proxy;
 #[path = "D3D12HZB.rs"]
@@ -87,6 +89,9 @@ struct FPrimaryViewState {
     deferred: bool,
     rect: [u32; 6],
     probes: bool,
+    probe_filter: rhi::FRHIProbeFilter,
+    probe_primitives: usize,
+    probe_budget: u32,
     probe_resolution: rhi::ERHIProbeResolution,
     reflections: Option<rhi::FRHIReflectionParameters>,
     exposure: Option<rhi::FRHIEyeAdaptationParameters>,
@@ -109,6 +114,7 @@ pub struct FD3D12DynamicRHI {
     ray_tracing: Option<ray_tracing::FRayTracingPipeline>,
     deferred_pipeline: ID3D12PipelineState,
     radiance_cache: radiance_cache::FRadianceCache,
+    gather_temporal: gather_temporal::FScreenProbeGatherTemporalState,
     deferred_probe_pipeline: ID3D12PipelineState,
     depth_hierarchy: hzb::FHierarchicalZBuffer,
     reflections: reflections::FReflectionPass,
@@ -242,6 +248,9 @@ impl FD3D12DynamicRHI {
             .map_err(|e| format!("Reflection pipeline: {e}"))?;
         let radiance_cache = radiance_cache::FRadianceCache::new(&device, &deferred_root, shaders)
             .map_err(|e| format!("Radiance cache pipeline: {e}"))?;
+        let gather_temporal =
+            gather_temporal::FScreenProbeGatherTemporalState::new(&device, &deferred_root, shaders)
+                .map_err(|e| format!("Create gather temporal state: {e}"))?;
         let depth_hierarchy = hzb::FHierarchicalZBuffer::new(&device, &deferred_root, &shaders.hzb)
             .map_err(|e| format!("Depth hierarchy: {e}"))?;
         let deferred_probe_pipeline =
@@ -325,6 +334,7 @@ impl FD3D12DynamicRHI {
             ray_tracing,
             deferred_pipeline,
             radiance_cache,
+            gather_temporal,
             deferred_probe_pipeline,
             depth_hierarchy,
             reflections,

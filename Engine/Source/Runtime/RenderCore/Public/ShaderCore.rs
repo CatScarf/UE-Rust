@@ -10,6 +10,8 @@ pub struct FShaderMap {
     pub deferred: Vec<u8>,
     pub deferred_probes: Vec<u8>,
     pub radiance_cache: Vec<u8>,
+    pub gather_temporal: Vec<u8>,
+    pub gather_history_fix: Vec<u8>,
     pub inline_radiance_cache: Vec<u8>,
     pub inline_probes: Vec<u8>,
     pub inline_reflections: Vec<u8>,
@@ -95,6 +97,10 @@ impl FShaderMap {
             reflections: load(FGlobalShader::reflections())
                 .map_err(|e| format!("Reflection tracing shader: {e}"))?,
             hzb: load(FGlobalShader::hzb()).map_err(|e| format!("Hierarchy shader: {e}"))?,
+            gather_temporal: load(FGlobalShader::gather_temporal())
+                .map_err(|e| format!("Load gather temporal shader: {e}"))?,
+            gather_history_fix: load(FGlobalShader::gather_history_fix())
+                .map_err(|e| format!("Load history fix shader: {e}"))?,
             radiance_cache: load(FGlobalShader::radiance_cache())
                 .map_err(|e| format!("Load radiance cache: {e}"))?,
             inline_radiance_cache: load(FGlobalShader::radiance_cache().inline_rays())

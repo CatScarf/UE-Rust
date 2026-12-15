@@ -328,6 +328,22 @@ pub enum ERHIProbeResolution {
     },
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct FRHIProbeFilter {
+    pub stochastic: bool,
+    pub history_fix: bool,
+    pub history_frames: u32,
+}
+
+impl FRHIProbeFilter {
+    /// Keep interpolation and temporal settings above the directional atlas flags.
+    pub fn flags(self) -> u32 {
+        (u32::from(self.stochastic) << 11)
+            | (u32::from(self.history_fix) << 12)
+            | (self.history_frames.min(255) << 16)
+    }
+}
+
 impl ERHIProbeResolution {
     /// Resolve the directional grid width independently from screen-space density.
     pub fn direction_width(self) -> u32 {
@@ -371,6 +387,7 @@ pub struct FRHIFrame<'a> {
     pub preintegrated_gf: Option<&'static FPreintegratedGF>,
     pub probe_history: Option<FRHIProbeHistory>,
     pub radiance_probe_budget: u32,
+    pub probe_filter: FRHIProbeFilter,
     pub probe_resolution: ERHIProbeResolution,
     pub width: u32,
     pub height: u32,

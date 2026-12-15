@@ -97,8 +97,21 @@ float4 LookupCacheCorner(uint slot,float3 delta,float3 direction,float radius)
     return sampleValue;
 }
 
+// Confirm all eight corners before shortening the hardware ray at a cache boundary.
+bool HasProbeCoverage(FCacheCoverage grid)
+{
+    if(grid.level>=CacheLevels)return false;
+    [unroll]for(uint i=0;i<8;i++)
+    {
+        uint cell=CacheCellID(grid.level,uint3(grid.lower)+CacheCorner(i));
+        uint encoded=ReflectionSceneColor[2+cell].x;
+        if(encoded==0 || encoded>CacheSlots)return false;
+    }
+    return true;
+}
+
 // Blend independently traced probe neighborhoods; uncovered cells fall back to traversal.
-bool SampleRadianceCache(FCacheCoverage grid,float3 position,float3 direction,bool requireLighting,out float4 result)
+bool SampleRadianceCache(FCacheCoverage grid,float3 position,float3 direction,out float4 result)
 {
     result=0;
     if(grid.level>=CacheLevels)return false;
@@ -108,7 +121,7 @@ bool SampleRadianceCache(FCacheCoverage grid,float3 position,float3 direction,bo
         uint cell=CacheCellID(grid.level,uint3(grid.lower)+corner);
         uint2 entry=ReflectionSceneColor[2+cell];
         uint encoded=entry.x;
-        if(encoded==0 || encoded>CacheSlots || (requireLighting && entry.y==0))return false;
+        if(encoded==0 || encoded>CacheSlots)return false;
         float3 weights=lerp(1-grid.blend,grid.blend,float3(corner));
         float3 delta=position-CacheCenter(cell);
         float4 value=LookupCacheCorner(encoded-1,delta,direction,1.5*sqrt(3.)*grid.cell);

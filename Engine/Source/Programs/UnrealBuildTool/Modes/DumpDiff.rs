@@ -76,6 +76,13 @@ fn semantic(name: &str) -> &str {
         "Lumen.ScreenProbeGather.ScreenProbeFilteredRadiance" => "ScreenProbeFilteredRadiance",
         "SceneDepthZ" => "SceneDepth",
         "Lumen.ScreenProbeGather.ShortRangeAO" => "ScreenSpaceBentNormal",
+        "Lumen.ScreenProbeGather.TemporalDiffuseIndirect" => "TemporalDiffuseIndirect",
+        "Lumen.ScreenProbeGather.TemporalRoughSpecularIndirect" => "TemporalRoughSpecularIndirect",
+        "Lumen.ScreenProbeGather.HistoryFastUpdateMode_NumFramesAccumulated" => {
+            "FastUpdateMode_NumFramesAccumulated"
+        }
+        "Lumen.ScreenProbeGather.LightIsMoving" => "LightIsMoving",
+        "Lumen.ScreenProbeGather.ScreenProbeMoving" => "ScreenProbeMoving",
         "Lumen.ScreenProbeGather.DiffuseIndirect" => "DiffuseIndirect",
         "Lumen.ScreenProbeGather.RoughSpecularIndirect" => "RoughSpecularIndirect",
         "Lumen.Reflections.ReflectionDownsampledDepth" => "ReflectionTraceDepth",
@@ -145,7 +152,13 @@ impl Frame {
             };
             let spatial = producer.is_some()
                 && label == "Lumen.ScreenProbeGather.ScreenProbeFilteredRadiance";
-            if !spatial && semantic(label) != name {
+            let gather = matches!(
+                label,
+                "Lumen.ScreenProbeGather.DiffuseIndirect"
+                    | "Lumen.ScreenProbeGather.RoughSpecularIndirect"
+            );
+            let repaired = gather && name.strip_suffix("History") == Some(semantic(label));
+            if !spatial && !repaired && semantic(label) != name {
                 continue;
             }
             let uid = d["UniqueResourceName"].as_str()?;
@@ -158,7 +171,7 @@ impl Frame {
             } else {
                 uid.to_owned()
             };
-            if !spatial && best.is_none() {
+            if !spatial && !gather && best.is_none() {
                 let initial = format!("{single}.v{}.bin", "0".repeat(uid.len()));
                 if self.folder.join("Resources").join(&initial).is_file() {
                     best = Some((d, initial, "External".into()));
@@ -177,6 +190,12 @@ impl Frame {
                     continue;
                 };
                 let event = p["EventName"].as_str()?;
+                if gather
+                    && ((repaired && event != "HistoryFix")
+                        || (!repaired && !event.starts_with("ScreenProbeIntegrate")))
+                {
+                    continue;
+                }
                 let ptr = p["Pointer"].as_str()?;
                 if !ptr.bytes().all(|b| b.is_ascii_hexdigit()) {
                     continue;
@@ -573,6 +592,10 @@ fn radiance(name: &str) -> bool {
             | "RadianceCacheSource"
             | "DiffuseIndirect"
             | "RoughSpecularIndirect"
+            | "TemporalDiffuseIndirect"
+            | "TemporalRoughSpecularIndirect"
+            | "DiffuseIndirectHistory"
+            | "RoughSpecularIndirectHistory"
             | "ReflectionWorld"
             | "ReflectionResolve"
             | "ReflectionSpatial"
@@ -869,6 +892,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         if matches!(
             name,
             "RayInfosForTracing"
+                | "ScreenProbeMoving"
                 | "BRDFProbabilityDensityFunctionSH"
                 | "ScreenProbeHitDistance"
                 | "ScreenProbeRadianceSHAmbient"

@@ -279,7 +279,7 @@ impl FDump {
         let desc = unsafe { source.GetDesc() };
         // Reused allocations can contain an older, larger viewport and compacted trace queues.
         let bytes = match (name, format) {
-            ("ReflectionTemporal", _) | (_, "ReflectionTrace") => Some(24usize),
+            ("ReflectionTemporal", _) | (_, "ReflectionTrace" | "GatherHistory") => Some(24usize),
             (_, "RadianceCache") => Some(8),
             (_, "PF_FloatRGB") => Some(4),
             (_, "ReflectionHistory" | "LightingPair") => Some(16),

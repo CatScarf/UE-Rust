@@ -269,6 +269,54 @@ impl FCapture {
             probe_width: None,
             pass,
         };
+        if resource.format == "GatherHistory" {
+            let (records, tail) = data.as_chunks::<24>();
+            if !tail.is_empty() || records.len() != count {
+                return Err(format!("Invalid gather readback length {}", data.len()));
+            }
+            let temporal = resource.name == "GatherTemporal";
+            let labels = if temporal {
+                ["TemporalDiffuseIndirect", "TemporalRoughSpecularIndirect"]
+            } else {
+                ["DiffuseIndirectHistory", "RoughSpecularIndirectHistory"]
+            };
+            let mut diffuse = Vec::with_capacity(count * 8);
+            let mut glossy = Vec::with_capacity(count * 8);
+            let mut confidence = Vec::with_capacity(count);
+            let mut motion = Vec::with_capacity(count);
+            let mut depth = Vec::with_capacity(count * 4);
+            let mut normal = Vec::with_capacity(count * 4);
+            for record in records {
+                diffuse.extend_from_slice(&record[..8]);
+                glossy.extend_from_slice(&record[8..14]);
+                glossy.extend_from_slice(&record[6..8]);
+                confidence.push(record[14]);
+                motion.push(record[15]);
+                depth.extend_from_slice(&record[16..20]);
+                normal.extend_from_slice(&record[20..24]);
+            }
+            for (name, bytes) in labels.into_iter().zip([diffuse, glossy]) {
+                self.record(&plane(name, "PF_FloatRGBA", size), &bytes)
+                    .map_err(|e| format!("Write {name}: {e}"))?;
+            }
+            if temporal
+                || !self
+                    .descriptors
+                    .iter()
+                    .any(|r| r["Name"] == "FastUpdateMode_NumFramesAccumulated")
+            {
+                for (name, format, bytes) in [
+                    ("FastUpdateMode_NumFramesAccumulated", "PF_G8", confidence),
+                    ("LightIsMoving", "PF_R8", motion),
+                    ("GatherHistoryDepth", "PF_R32_FLOAT", depth),
+                    ("GatherHistoryNormal", "PF_R8G8B8A8", normal),
+                ] {
+                    self.record(&plane(name, format, size), &bytes)
+                        .map_err(|e| format!("Write {name}: {e}"))?;
+                }
+            }
+            return Ok(());
+        }
         if resource.format == "RadianceCache" && resource.name != "RadianceCacheState" {
             return self
                 .record_cache(&resource, data)
@@ -388,6 +436,15 @@ impl FCapture {
                     .ok_or("Short probe atlas")?;
 
                 if resource.format == "ProbeRays" {
+                    let mut moving = Vec::with_capacity(count);
+                    for header in data[..count * 56].as_chunks::<56>().0 {
+                        let state =
+                            u32::from_le_bytes([header[48], header[49], header[50], header[51]]);
+                        let ratio = (state >> 4) as f32 / width as f32;
+                        moving.push((ratio * 255.).round() as u8);
+                    }
+                    self.record(&plane("ScreenProbeMoving", "PF_R8", size), &moving)
+                        .map_err(|e| format!("Write moving probe fraction: {e}"))?;
                     let start = offset + length;
                     let samples = data
                         .get(start..start + length)

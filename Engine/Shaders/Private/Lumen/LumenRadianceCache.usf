@@ -25,7 +25,7 @@ void TraceRadianceCache(uint slot,uint ray)
     float distance;
     uint surface;
     float3 radiance=BounceRadiance(lights,localStart,first,end,origin,direction,
-        distance,base,position,normal,surface,emission,minimum,true,(flags&CacheLit)==0);
+        distance,base,position,normal,surface,emission,minimum,65504,true,(flags&CacheLit)==0);
     if(distance>=1e9)radiance=ProbeSky(header,direction);
     uint depth=distance>=1e9?65535u:((f32tof16(min(abs(distance),65503))&0x7ffe)|(distance>0?32768u:0u));
     uint2 record=EncodeSHRecord(float4(radiance,0));

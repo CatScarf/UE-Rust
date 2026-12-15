@@ -5,6 +5,8 @@ use ue_core::config::FConfigFile;
 pub struct FQualityLevels {
     pub global_illumination_quality: u32,
     pub diffuse_indirect: bool,
+    pub stochastic_interpolation: bool,
+    pub history_fix: bool,
     pub trace_budget: u32,
     pub octahedron_resolution: u32,
     pub downsample_factor: u32,
@@ -16,6 +18,8 @@ impl Default for FQualityLevels {
         Self {
             global_illumination_quality: 3,
             diffuse_indirect: true,
+            stochastic_interpolation: false,
+            history_fix: true,
             trace_budget: 150,
             octahedron_resolution: 8,
             downsample_factor: 16,
@@ -61,6 +65,8 @@ impl FQualityLevels {
             *self = Self {
                 global_illumination_quality: level,
                 diffuse_indirect: level >= 2,
+                stochastic_interpolation: level < 3,
+                history_fix: level >= 3,
                 trace_budget: match level {
                     4 => 350,
                     3 => 150,
@@ -102,6 +108,16 @@ impl FQualityLevels {
         if directions == 0 || spacing == 0 {
             return Err(format!("Invalid probe grid in [{section}]"));
         }
+        let stochastic = read(
+            "r.Lumen.ScreenProbeGather.StochasticInterpolation",
+            u32::from(self.stochastic_interpolation),
+        )?;
+        let history_fix = read(
+            "r.Lumen.ScreenProbeGather.HistoryFix",
+            u32::from(self.history_fix),
+        )?;
+        self.stochastic_interpolation = stochastic != 0;
+        self.history_fix = history_fix != 0;
         self.trace_budget = budget;
         self.diffuse_indirect = enabled != 0;
         self.octahedron_resolution = directions;

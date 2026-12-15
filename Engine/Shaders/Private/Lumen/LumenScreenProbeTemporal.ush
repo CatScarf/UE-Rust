@@ -106,17 +106,56 @@ float4 PreviousProbeRay(uint2 size,uint lane)
     return asfloat(uint4(PreviousProbeAtlas[address],PreviousProbeAtlas[address+1]));
 }
 
+// Store world-space primitive centers after the adaptive trace payload.
+uint PreviousCenterBase(uint2 size)
+{
+    uint count=size.x*size.y;
+    uint side=ProbeDirectionWidth();
+    return (count+count/2)*(16+5*side*side);
+}
+
+// Each trace lane owns a disjoint set of primitive records.
+void SavePrimitiveCenters(uint2 size,uint probe,uint lane,uint first)
+{
+    uint count=size.x*size.y;
+    uint stride=64*(count+count/2);
+    uint base=PreviousCenterBase(size);
+    uint primitives=min((uint)Scene[4].x,IntegrateProbes>>9);
+    for(uint id=probe*64+lane;id<primitives;id+=stride)
+    {
+        float3 origin=Scene[first+id*5].xyz;
+        SceneOutput[base+2*id]=asuint(origin.xy);
+        SceneOutput[base+2*id+1]=uint2(asuint(origin.z),primitives);
+    }
+}
+
+// Use the displacement of a rigid primitive, independent of view motion and probe jitter.
+float ProbePrimitiveSpeed(uint2 size,uint first,uint primitive)
+{
+    if(primitive==0 || PreviousForward.w<=0)return 0;
+    uint base=PreviousCenterBase(size)+2*(primitive-1);
+    if(primitive>(IntegrateProbes>>9))return 0;
+    uint2 tail=PreviousProbeAtlas[base+1];
+    if(tail.y!=(uint)Scene[4].x)return 0;
+    float3 previous=asfloat(uint3(PreviousProbeAtlas[base],tail.x));
+    return length(Scene[first+5*(primitive-1)].xyz-previous);
+}
+
+// A change of path identity alone is not evidence of moving lighting.
+void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive)
+{
+    float receiverSpeed=ProbePrimitiveSpeed(size,first,ReceiverId);
+    float surfaceSpeed=ProbePrimitiveSpeed(size,first,hitPrimitive);
+    float depth=dot(ProbePosition-Scene[0].xyz,Scene[3].xyz);
+    if(abs(receiverSpeed-surfaceSpeed)>0.005*max(depth,100.))InterlockedAdd(ChangedRays,1);
+}
+
 // Accumulate only when both paths see sky or reach compatible hit depths.
 float3 AccumulateProbeRay(float4 history,float3 current,float distanceToHit)
 {
     if(history.w<0 || distanceToHit<0)return current;
-
     float threshold=min(ProbeHistoryDistanceThreshold,0.1*distanceToHit);
-    if((history.w>=1e9)!=(distanceToHit>=1e9) || abs(history.w-distanceToHit)>threshold)
-    {
-        InterlockedAdd(ChangedRays,1);
-        return current;
-    }
+    if((history.w>=1e9)!=(distanceToHit>=1e9) || abs(history.w-distanceToHit)>threshold)return current;
     return lerp(current,history.rgb,ProbeHistoryWeight);
 }
 

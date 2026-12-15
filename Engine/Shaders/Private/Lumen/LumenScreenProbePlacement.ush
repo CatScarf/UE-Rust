@@ -212,15 +212,14 @@ float2 JitterProbeReceiver(float2 primary,float3 position,float3 normal,float de
     return exp2(-1000000*plane*plane)>MinimumProbeInterpolationWeight?candidate:primary;
 }
 
-// Use one shared sample for the irradiance and GGX lookups.
-bool SelectScreenProbe(uint2 size,float2 primary,float3 p,float3 n,out uint selected,out float4 coverage)
+// Share the receiver footprint between diffuse irradiance and GGX integration.
+bool SelectScreenProbe(uint2 size,float2 primary,float3 p,float3 n,out uint4 ids,out float4 weights,out float4 coverage)
 {
     float depth=dot(p-Scene[0].xyz,Scene[3].xyz);
     float2 f;
     float2 footprint=JitterProbeReceiver(primary,p,n,depth);
     uint2 base=ProbeCorners(size,footprint,f);
-    uint4 ids;
-    float4 weights,fallback;
+    float4 fallback;
     [unroll]for(uint i=0;i<4;i++)
     {
         uint2 offset=uint2(i&1,i>>1);
@@ -238,12 +237,17 @@ bool SelectScreenProbe(uint2 size,float2 primary,float3 p,float3 n,out uint sele
         weights=fallback;
         sum=dot(weights,1);
     }
-    selected=0;
-    if(sum<MinimumProbeInterpolationWeight)return false;
-    float threshold=min(ScreenNoiseScalar(uint2(primary),(uint)PreviousForward.w),0.99)*sum;
-    float3 cumulative=float3(weights.x,weights.x+weights.y,dot(weights.xyz,1));
-    selected=ids[uint(threshold>=cumulative.x)+uint(threshold>=cumulative.y)+uint(threshold>=cumulative.z)];
-    coverage.z=selected>=size.x*size.y?1:0;
-    coverage.w=max(max(weights.x,weights.y),max(weights.z,weights.w))/sum;
+    if(sum<MinimumProbeInterpolationWeight){weights=0;return false;}
+    weights/=sum;
+    coverage.w=max(max(weights.x,weights.y),max(weights.z,weights.w));
+    if((IntegrateProbes&2048u)!=0)
+    {
+        float threshold=min(ScreenNoiseScalar(uint2(primary),(uint)PreviousForward.w),0.99);
+        float3 cumulative=float3(weights.x,weights.x+weights.y,dot(weights.xyz,1));
+        uint chosen=uint(threshold>=cumulative.x)+uint(threshold>=cumulative.y)+uint(threshold>=cumulative.z);
+        ids=ids[chosen].xxxx;
+        weights=float4(1,0,0,0);
+    }
+    coverage.z=dot(float4(ids>=size.x*size.y),weights);
     return true;
 }

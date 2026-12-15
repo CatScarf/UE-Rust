@@ -157,6 +157,16 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
 
 #include "Lumen/LumenScreenSpaceBentNormal.usf"
 
+// Preserve signed scene-linear RGB over the representable half-float range.
+uint2 EncodeSceneColor(float3 color)
+{
+    uint3 encoded=f32tof16(clamp(color,-65504,65504));
+    return uint2(encoded.x|(encoded.y<<16),encoded.z);
+}
+
+#include "Lumen/LumenScreenProbeGatherTemporal.usf"
+#include "Lumen/LumenScreenProbeHistoryFix.usf"
+
 // Integrate screen probes and sky irradiance before applying material occlusion.
 float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uint film,bool sky,out float3 specular)
 {
@@ -165,8 +175,10 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
     float3 lighting=sky?diffuse*SkyDiffuse(film-9,s.normal):0;
     if(ProbeSpacing>0)
     {
-        float3 reflection;
-        float4 irradiance=GatherIndirect(pixel,s.position,s.normal,depth,s.roughness,reflection);
+        uint2 primary=min(uint2((pixel-ViewMin)*PrimaryExtent/ViewExtent),PrimaryExtent-1);
+        FGatherLighting gather=LoadGatherLighting(primary.y*PrimaryExtent.x+primary.x);
+        float3 reflection=gather.specular;
+        float4 irradiance=float4(gather.diffuse,gather.valid?1:0);
         float3 f0=MaterialF0(s.base,s.metallic,s.specular);
         lighting=lighting*(1-irradiance.a)+diffuse*irradiance.rgb;
         specular=reflection*EnvBRDF(f0,s.roughness,dot(s.normal,v))*s.occlusion;
@@ -288,12 +300,7 @@ float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color,float exposure)
 }
 
 
-// Preserve signed scene-linear RGB over the representable half-float range.
-uint2 EncodeSceneColor(float3 color)
-{
-    uint3 encoded=f32tof16(clamp(color,-65504,65504));
-    return uint2(encoded.x|(encoded.y<<16),encoded.z);
-}
+
 
 // Consume hardware GBuffer attachments at the scaled primary extent.
 [RootSignature(DEFERRED_ROOT)]
@@ -331,8 +338,9 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
             else if(DumpGPUEnabled==5)
             {
                 uint2 grid=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
-                uint selected;
-                SelectScreenProbe(grid,id.xy+0.5,Scene[0].xyz+axis*z,n,selected,encoded);
+                uint4 selected;
+                float4 weights;
+                SelectScreenProbe(grid,id.xy+0.5,Scene[0].xyz+axis*z,n,selected,weights,encoded);
             }
             else
             {

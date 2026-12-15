@@ -36,6 +36,16 @@ impl FScreenProbeAtlas {
         self.capacity * (HEADER_WORDS + payload) * size_of::<[u32; 2]>()
     }
 
+    /// Append one float3 and a topology count per rigid primitive to the raw trace history.
+    pub(super) fn history_bytes(self, primitives: usize) -> Result<usize, String> {
+        primitives
+            .checked_mul(16)
+            .and_then(|bytes| self.bytes().checked_add(bytes))
+            .ok_or_else(|| {
+                format!("Probe history exceeds addressable memory for {primitives} primitives")
+            })
+    }
+
     /// Reserve the low bit for the last spatial integration pass.
     pub(super) fn filter_flags(self, integrate: bool) -> u32 {
         (self.resolution.direction_width() << 1) | u32::from(integrate)

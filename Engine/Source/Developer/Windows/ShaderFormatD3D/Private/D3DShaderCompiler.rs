@@ -112,6 +112,8 @@ pub fn compile(root: &Path) -> Result<(), String> {
         .map_err(|e| format!("Global lighting library: {e}"))?;
     for shader in FGlobalShader::scene().into_iter().chain([
         FGlobalShader::deferred(),
+        FGlobalShader::gather_temporal(),
+        FGlobalShader::gather_history_fix(),
         FGlobalShader::radiance_cache(),
         FGlobalShader::radiance_cache().inline_rays(),
         FGlobalShader::deferred_probes(),
@@ -379,6 +381,15 @@ fn compile_stage(
     .map_err(|e| format!("Probe importance sampling include: {e}"))?;
     let cache = resolve(root, "/Engine/Private/Lumen/LumenRadianceCache.usf")
         .map_err(|e| format!("Resolve radiance cache: {e}"))?;
+    let cache_update = resolve(root, "/Engine/Private/Lumen/LumenRadianceCacheUpdate.usf")
+        .map_err(|e| format!("Resolve LumenRadianceCacheUpdate.usf: {e}"))?;
+    let gather_temporal = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenScreenProbeGatherTemporal.usf",
+    )
+    .map_err(|e| format!("Resolve LumenScreenProbeGatherTemporal.usf: {e}"))?;
+    let history_fix = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeHistoryFix.usf")
+        .map_err(|e| format!("Resolve LumenScreenProbeHistoryFix.usf: {e}"))?;
     let interpolation = resolve(
         root,
         "/Engine/Private/Lumen/LumenRadianceCacheInterpolation.ush",
@@ -454,6 +465,9 @@ fn compile_stage(
         &bent_normal,
         &placement,
         &cache,
+        &cache_update,
+        &gather_temporal,
+        &history_fix,
         &interpolation,
         &importance,
         &gather_data,

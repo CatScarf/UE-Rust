@@ -1,0 +1,56 @@
+// Accumulate only samples from a compatible receiver plane and shading model.
+void GatherHistoryNeighbor(int2 pixel,FGatherLighting center,float3 centerPosition,
+    inout float3 diffuse,inout float3 glossy,inout float weight)
+{
+    if(any(pixel<0)||any(pixel>=int2(PrimaryExtent)))return;
+    FGatherLighting other=LoadGatherLighting(pixel.y*PrimaryExtent.x+pixel.x);
+    if(!other.valid || other.shading!=center.shading)return;
+    float3 delta=GatherAxis(uint2(pixel))*other.depth-centerPosition;
+    float separation=dot(delta,center.normal)/center.depth;
+    float angular=acos(saturate(dot(other.normal,center.normal)));
+    float contribution=exp2(-10000*separation*separation)*saturate(1-angular);
+    diffuse+=other.diffuse*contribution;
+    glossy+=other.specular*contribution;
+    weight+=contribution;
+}
+
+// Shrink the symmetric disk as the receiver accumulates stable lighting.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void ScreenProbeHistoryFixCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    uint index=id.y*PrimaryExtent.x+id.x;
+    FGatherLighting center=LoadGatherLighting(index);
+    float duration=min(MaxGatherFrames(),4.);
+    if(center.valid && center.depth>0 && center.age<duration)
+    {
+        float strength=1-center.age/duration;
+        float radius=max(16*strength,1.);
+        uint pairs=uint(ceil(4*strength));
+        float3 centerPosition=GatherAxis(id.xy)*center.depth;
+        float3 diffuse=center.diffuse;
+        float3 glossy=center.specular;
+        float weight=1;
+#if UE_EXTERNAL_BRDF
+        uint2 seed=Rand3DPCG16(int3(group.xy,(uint)PreviousForward.w)).xy;
+#endif
+        [loop]for(uint pair=0;pair<pairs;pair++)
+        {
+#if UE_EXTERNAL_BRDF
+            float2 sampleUV=Hammersley16(pair,pairs,seed);
+#else
+            float2 sampleUV=float2((pair+0.5)/pairs,reversebits(pair)*2.3283064365386963e-10);
+#endif
+            float distance=sqrt(lerp(1.,radius*radius,sampleUV.x));
+            float2 direction;
+            sincos(3.14159265*sampleUV.y,direction.y,direction.x);
+            int2 shift=int2(round(direction*distance));
+            GatherHistoryNeighbor(int2(id.xy)+shift,center,centerPosition,diffuse,glossy,weight);
+            GatherHistoryNeighbor(int2(id.xy)-shift,center,centerPosition,diffuse,glossy,weight);
+        }
+        center.diffuse=diffuse/weight;
+        center.specular=glossy/weight;
+    }
+    StoreGatherLighting(index,center);
+}

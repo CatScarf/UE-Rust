@@ -138,6 +138,37 @@ float3 SampleIrradiance(uint2 size,uint probe,float3 normal)
 #endif
 }
 
+// Combine SH coefficients before evaluating the non-negative cosine convolution.
+float3 InterpolateProbeSH(uint2 size,uint4 ids,float4 weights,float3 normal)
+{
+#if UE_EXTERNAL_BRDF
+    FThreeBandSHVectorRGB sum=(FThreeBandSHVectorRGB)0;
+    [unroll]for(uint i=0;i<4;i++)
+    {
+        if(weights[i]<=0)continue;
+        uint base=ProbeSHAddress(size,ids[i]);
+        float3 dc=ReadIrradiance(base);
+        FThreeBandSHVector r=ProbeChannel(base+1,dc.x);
+        FThreeBandSHVector g=ProbeChannel(base+3,dc.y);
+        FThreeBandSHVector b=ProbeChannel(base+5,dc.z);
+        sum.R.V0+=r.V0*weights[i];
+        sum.R.V1+=r.V1*weights[i];
+        sum.R.V2+=r.V2*weights[i];
+        sum.G.V0+=g.V0*weights[i];
+        sum.G.V1+=g.V1*weights[i];
+        sum.G.V2+=g.V2*weights[i];
+        sum.B.V0+=b.V0*weights[i];
+        sum.B.V1+=b.V1*weights[i];
+        sum.B.V2+=b.V2*weights[i];
+    }
+    return 4*EvaluateSHIrradiance(normal,1,sum);
+#else
+    float3 value=0;
+    [unroll]for(uint i=0;i<4;i++)value+=weights[i]*SampleIrradiance(size,ids[i],normal);
+    return value;
+#endif
+}
+
 // Keep filtered directional samples beside the cosine-convolved atlas for glossy lookups.
 uint ProbeRadianceBase(uint2 size,uint probe,uint width)
 {

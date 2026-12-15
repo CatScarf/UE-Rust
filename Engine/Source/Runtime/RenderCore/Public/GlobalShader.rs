@@ -155,6 +155,22 @@ impl FGlobalShader {
         }
     }
 
+    /// Reproject the integrated diffuse and rough specular samples.
+    pub fn gather_temporal() -> Self {
+        Self {
+            entry: "ScreenProbeTemporalReprojectionCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Repair recently disoccluded pixels using a symmetric disk.
+    pub fn gather_history_fix() -> Self {
+        Self {
+            entry: "ScreenProbeHistoryFixCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Update sparse world-space lighting probes using the deferred scene bindings.
     pub fn radiance_cache() -> Self {
         Self {

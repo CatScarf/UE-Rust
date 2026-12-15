@@ -806,6 +806,7 @@ impl FSceneRenderer {
                     probe_history: None,
                     probe_resolution: Default::default(),
                     radiance_probe_budget: 0,
+                    probe_filter: Default::default(),
                     reflections: None,
                     eye_adaptation: None,
                     fog: None,
@@ -992,6 +993,17 @@ impl FSceneRenderer {
                     self.quality,
                     display_view.primary_extent(),
                 ),
+                probe_filter: rhi::FRHIProbeFilter {
+                    stochastic: self.quality.stochastic_interpolation,
+                    history_fix: self.quality.history_fix,
+                    history_frames: (10.
+                        / view
+                            .post_process
+                            .lumen_final_gather_lighting_update_speed
+                            .clamp(0.5, 8.)
+                            .sqrt())
+                    .round() as u32,
+                },
                 radiance_probe_budget: self
                     .quality
                     .probe_budget(view.post_process.lumen_final_gather_lighting_update_speed),

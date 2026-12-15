@@ -179,7 +179,11 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         let near_clip = frame.base_pass.map(|pass| pass.transform[3][2]);
         let previous = self.previous.take().filter(|state| {
             state.near_clip == near_clip
-                && (!frame.screen_probes || state.probe_resolution == frame.probe_resolution)
+                && (!frame.screen_probes
+                    || (state.probe_resolution == frame.probe_resolution
+                        && state.probe_primitives == frame.layout.primitive_labels.len()
+                        && state.probe_filter == frame.probe_filter
+                        && state.probe_budget == frame.radiance_probe_budget))
         });
         self.probe_history = frame.probe_history.filter(|_| {
             deferred
@@ -294,8 +298,13 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     self.radiance_cache
                         .prepare(&self.device)
                         .map_err(|e| format!("Prepare probe cache: {e}"))?;
+                    self.gather_temporal
+                        .prepare(&self.device, [x, y], frame.probe_filter.flags())
+                        .map_err(|e| format!("Allocate integrated lighting: {e}"))?;
                 }
-                let size = FScreenProbeAtlas::new([x, y], frame.probe_resolution).bytes();
+                let size = FScreenProbeAtlas::new([x, y], frame.probe_resolution)
+                    .history_bytes(frame.layout.primitive_labels.len())
+                    .map_err(|e| format!("Size probe motion storage: {e}"))?;
                 if self
                     .probes
                     .as_ref()
@@ -373,6 +382,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             near_clip,
             rect,
             probes: frame.screen_probes,
+            probe_filter: frame.probe_filter,
+            probe_primitives: frame.layout.primitive_labels.len(),
+            probe_budget: frame.radiance_probe_budget,
             probe_resolution: frame.probe_resolution,
             reflections: frame.reflections,
             exposure: frame.eye_adaptation,
@@ -594,6 +606,10 @@ impl FD3D12DynamicRHI {
                         None
                     };
                     stamp();
+                    let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
+                    if self.probe_history.is_some() {
+                        rows[3][3] = (self.probe_phase + 1) as f32;
+                    }
                     let history = if deferred.is_some() {
                         self.eye
                             .prepare_history(&list, &mut dump)
@@ -635,10 +651,7 @@ impl FD3D12DynamicRHI {
                                 history.unwrap_or(scene.device.GetGPUVirtualAddress()),
                             );
                             list.SetComputeRoot32BitConstant(14, u32::from(history.is_some()), 9);
-                            let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
-                            if self.probe_history.is_some() {
-                                rows[3][3] = (self.probe_phase + 1) as f32;
-                            }
+
                             list.SetComputeRootShaderResourceView(
                                 11,
                                 pair[2].GetGPUVirtualAddress(),
@@ -654,6 +667,8 @@ impl FD3D12DynamicRHI {
                                     &mut dump,
                                 )
                                 .map_err(|e| format!("Update radiance cache: {e}"))?;
+                            let primitives = frame.map_or(0, |f| f.layout.primitive_labels.len());
+                            dimensions[7] |= (primitives.min(0x7fffff) as u32) << 9;
                             list.SetPipelineState(
                                 inline.map_or(&self.deferred_probe_pipeline, |p| &p.probes),
                             );
@@ -757,7 +772,8 @@ impl FD3D12DynamicRHI {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                             );
                         }
-                        dimensions[7] = grid.filter_flags(false);
+                        dimensions[7] =
+                            grid.filter_flags(false) | frame.map_or(0, |f| f.probe_filter.flags());
                         list.SetComputeRootShaderResourceView(6, pair[1].GetGPUVirtualAddress());
                         list.SetPipelineState(&self.primary_pipeline);
                     } else {
@@ -772,6 +788,8 @@ impl FD3D12DynamicRHI {
                     if let Some(textures) = deferred {
                         list.SetPipelineState(&self.deferred_pipeline);
                         list.SetComputeRootSignature(&self.deferred_root);
+                        // The spatial filter used a different root signature and invalidated the projection constants.
+                        list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
                         let scene_address = scene.device.GetGPUVirtualAddress();
                         list.SetComputeRootShaderResourceView(0, scene_address);
                         list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
@@ -862,6 +880,13 @@ impl FD3D12DynamicRHI {
                             }
                             list.SetComputeRoot32BitConstant(14, 0, 11);
                         }
+                        if screen_probes {
+                            self.gather_temporal
+                                .record(&list, dimensions, self.probe_history.is_some(), &mut dump)
+                                .map_err(|e| format!("Resolve screen probe lighting: {e}"))?;
+                            list.SetPipelineState(&self.deferred_pipeline);
+                            list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+                        }
                         list.SetComputeRootUnorderedAccessView(5, lighting_target);
                         dump.begin(
                             "Scene/DeferredLighting",
@@ -873,7 +898,8 @@ impl FD3D12DynamicRHI {
                                 "GBufferD",
                                 "SceneDepth",
                                 "ShadowDepthAtlas",
-                                "ScreenProbeIrradiance",
+                                "DiffuseIndirectHistory",
+                                "RoughSpecularIndirectHistory",
                                 "Emissive",
                                 "PreintegratedGF",
                                 "PreviousEyeAdaptationBuffer",
@@ -882,6 +908,11 @@ impl FD3D12DynamicRHI {
                         );
                         list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
                         dump.end();
+                        if screen_probes {
+                            self.gather_temporal
+                                .finish(&list)
+                                .map_err(|e| format!("Finish gather history: {e}"))?;
+                        }
                         if !self.reflections.active() {
                             dump.buffer(
                                 "DeferredLighting",

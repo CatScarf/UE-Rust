@@ -58,6 +58,8 @@ pub mod deinterleave_view;
 pub mod delay;
 #[path = "DelayStereo.rs"]
 pub mod delay_stereo;
+#[path = "DirectedGraphAlgo.rs"]
+pub mod directed_graph_algo;
 #[path = "Dsp.rs"]
 pub mod dsp;
 #[path = "DynamicDelayAPF.rs"]
@@ -94,6 +96,8 @@ pub mod grain_delay;
 pub mod grain_envelope;
 #[path = "Granulator.rs"]
 pub mod granulator;
+#[path = "Encoders/IAudioEncoder.rs"]
+pub mod i_audio_encoder;
 #[path = "IntegerDelay.rs"]
 pub mod integer_delay;
 #[path = "InterpolatedLinearPitchShifter.rs"]
@@ -164,8 +168,12 @@ pub mod sine_wave_table_osc;
 pub mod sliding_window;
 #[path = "../SpectralPitchShifterInternal.rs"]
 pub mod spectral_pitch_shifter_internal;
+#[path = "STFTProcessor.rs"]
+pub mod stft_processor;
 #[path = "TapDelayPitchShifter.rs"]
 pub mod tap_delay_pitch_shifter;
+#[path = "UniformPartitionConvolution.rs"]
+pub mod uniform_partition_convolution;
 #[path = "VariablePoleFilter.rs"]
 pub mod variable_pole_filter;
 #[path = "../VectorLinearResampler.rs"]
@@ -176,6 +184,8 @@ pub mod viterbi;
 pub mod voice_processing;
 #[path = "VolumeFader.rs"]
 pub mod volume_fader;
+#[path = "Encoders/WavEncoder.rs"]
+pub mod wav_encoder;
 #[path = "WaveShaper.rs"]
 pub mod wave_shaper;
 #[path = "WaveTableOsc.rs"]

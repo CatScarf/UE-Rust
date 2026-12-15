@@ -15,6 +15,7 @@ use signal_processing::convert_deinterleave::{
 };
 use signal_processing::convolution_algorithm;
 use signal_processing::deinterleave_view::{TAutoDeinterleaveView, TDeinterleaveView};
+use signal_processing::directed_graph_algo::{FDirectedEdge, FDirectedGraphAlgo, FDirectedTree};
 use signal_processing::event_quantizer::{
     EEventQuantization, FEventQuantizationSettings, FEventQuantizer,
 };
@@ -397,6 +398,68 @@ fn multichannel_buffer() -> Result<(), String> {
         multichannel_buffer::get_multichannel_buffer_num_frames(&circular),
         0
     );
+    Ok(())
+}
+
+/// Verify directed graph traversal, topological sorting and Tarjan components.
+fn directed_graph_algo() -> Result<(), String> {
+    let edges: Vec<FDirectedEdge> = vec![(0, 1), (0, 2), (1, 3)];
+    let mut tree = FDirectedTree::new();
+    FDirectedGraphAlgo::build_directed_tree(&edges, &mut tree);
+    assert_eq!(tree.get(&0).map(|element| element.children.len()), Some(2));
+    let mut depth_order = Vec::new();
+    FDirectedGraphAlgo::depth_first_traversal(0, &tree, |vertex| {
+        depth_order.push(vertex);
+        true
+    });
+    assert_eq!(depth_order, vec![0, 2, 1, 3]);
+    let mut breadth_order = Vec::new();
+    FDirectedGraphAlgo::breadth_first_traversal(0, &tree, |vertex| {
+        breadth_order.push(vertex);
+        true
+    });
+    assert_eq!(breadth_order, vec![0, 1, 2, 3]);
+    let vertices = [0, 1, 2, 3];
+    let mut depth_sort = Vec::new();
+    assert!(FDirectedGraphAlgo::depth_first_topological_sort(
+        &vertices,
+        &edges,
+        &mut depth_sort
+    ));
+    assert_eq!(depth_sort, vec![0, 2, 1, 3]);
+    let mut kahn_sort = Vec::new();
+    assert!(FDirectedGraphAlgo::kahn_topological_sort(
+        &vertices,
+        &edges,
+        &mut kahn_sort
+    ));
+    assert_eq!(kahn_sort, vec![0, 1, 2, 3]);
+    let cycle = vec![(0, 1), (1, 0)];
+    let mut cycle_sort = Vec::new();
+    assert!(!FDirectedGraphAlgo::depth_first_topological_sort(
+        &[0, 1],
+        &cycle,
+        &mut cycle_sort
+    ));
+    let mut cycle_kahn = Vec::new();
+    assert!(!FDirectedGraphAlgo::kahn_topological_sort(
+        &[0, 1],
+        &cycle,
+        &mut cycle_kahn
+    ));
+    let component_edges: std::collections::BTreeSet<FDirectedEdge> =
+        [(0, 1), (1, 0), (2, 3)].into_iter().collect();
+    let mut components = Vec::new();
+    assert!(FDirectedGraphAlgo::tarjan_strongly_connected_components(
+        &component_edges,
+        &mut components,
+        true
+    ));
+    assert_eq!(components.len(), 1);
+    let mut vertices = components[0].vertices.clone();
+    vertices.sort_unstable();
+    assert_eq!(vertices, vec![0, 1]);
+    assert_eq!(components[0].edges.len(), 2);
     Ok(())
 }
 
@@ -841,6 +904,7 @@ pub fn run() -> Result<(), String> {
     audio_buffer_slot_pool().map_err(|e| format!("Audio buffer slot pool: {e}"))?;
     audio_debugging_utilities().map_err(|e| format!("Audio debugging utilities: {e}"))?;
     constant_q().map_err(|e| format!("Constant Q: {e}"))?;
+    directed_graph_algo().map_err(|e| format!("Directed graph algorithms: {e}"))?;
     checked_audio_buffer().map_err(|e| format!("Checked audio buffer: {e}"))?;
     convolution_algorithm_factory().map_err(|e| format!("Convolution algorithm: {e}"))?;
     convert_deinterleave().map_err(|e| format!("Convert deinterleave: {e}"))?;

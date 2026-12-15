@@ -816,6 +816,118 @@ impl IFFTAlgorithm for FTestDft {
     }
 }
 
+/// Verify WAV header encoding, chunk encoding and encoder buffering.
+fn wav_encoder() -> Result<(), String> {
+    use signal_processing::i_audio_encoder::{FSoundQualityInfo, IAudioEncoder};
+    use signal_processing::wav_encoder::FWavEncoder;
+    let quality_info = FSoundQualityInfo {
+        quality: 0,
+        num_channels: 1,
+        sample_rate: 48000,
+        sample_data_size: 8,
+        duration: 0.0,
+        b_streaming: false,
+        debug_name: String::new(),
+    };
+    let mut encoder = FWavEncoder::new(&quality_info, 4);
+    assert_eq!(encoder.get_compressed_packet_size(), 0);
+    assert_eq!(encoder.samples_required_per_encode(), 4);
+    let mut header = vec![0u8; 64];
+    assert_eq!(encoder.pop_data(&mut header), 44);
+    assert_eq!(&header[0..4], b"RIFF");
+    assert_eq!(&header[8..12], b"WAVE");
+    assert_eq!(header[22], 1);
+    assert_eq!(
+        u32::from_le_bytes([header[24], header[25], header[26], header[27]]),
+        48000
+    );
+    assert_eq!(header[34], 16);
+    assert_eq!(
+        u32::from_le_bytes([header[40], header[41], header[42], header[43]]),
+        8
+    );
+    let input = [0.0f32, 0.5, -0.5, 1.0, -1.0];
+    assert!(encoder.push_audio(&input, 5, true));
+    let mut encoded = vec![0u8; 32];
+    assert_eq!(encoder.pop_data(&mut encoded), 8);
+    assert_eq!(i16::from_le_bytes([encoded[0], encoded[1]]), 0);
+    assert_eq!(
+        i16::from_le_bytes([encoded[2], encoded[3]]),
+        (0.5f32 * 32767.0) as i16
+    );
+    assert_eq!(
+        i16::from_le_bytes([encoded[6], encoded[7]]),
+        (1.0f32 * 32767.0) as i16
+    );
+    assert_eq!(encoder.finalize(), 0);
+    Ok(())
+}
+
+/// Verify uniform partition convolution with an impulse response.
+fn uniform_partition_convolution() -> Result<(), String> {
+    use signal_processing::convolution_algorithm::IConvolutionAlgorithm;
+    use signal_processing::uniform_partition_convolution::{
+        FUniformPartitionConvolution, FUniformPartitionConvolutionSettings,
+    };
+    let settings = FUniformPartitionConvolutionSettings {
+        num_input_channels: 1,
+        num_output_channels: 1,
+        num_impulse_responses: 1,
+        max_num_impulse_response_samples: 8,
+    };
+    let mut convolution =
+        FUniformPartitionConvolution::new(settings, Box::new(FTestDft { size: 8 }));
+    assert_eq!(convolution.get_num_samples_in_block(), 4);
+    assert_eq!(convolution.get_num_audio_inputs(), 1);
+    assert_eq!(convolution.get_num_audio_outputs(), 1);
+    convolution.set_impulse_response(0, &[1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(convolution.get_num_impulse_response_samples(0), 4);
+    convolution.set_matrix_gain(0, 0, 0, 1.0);
+    close(convolution.get_matrix_gain(0, 0, 0), 1.0, 1.0e-6);
+    let input = vec![vec![1.0f32, 2.0, 3.0, 4.0]];
+    let mut output = vec![vec![0.0f32; 4]];
+    convolution.process_audio_block(&input, &mut output);
+    for (expected, actual) in [1.0f32, 2.0, 3.0, 4.0].iter().zip(output[0].iter()) {
+        close(*actual, *expected, 1.0e-4);
+    }
+    convolution.reset_audio_history();
+    assert_eq!(convolution.get_num_blocks(), 2);
+    assert_eq!(convolution.get_num_fft_output_floats(), 10);
+    Ok(())
+}
+
+/// Verify STFT push, analysis/synthesis and output popping.
+fn stft_processor() -> Result<(), String> {
+    use signal_processing::stft_processor::FSTFTProcessor;
+    let mut stft = FSTFTProcessor::new();
+    assert!(stft.initialize_with_fft(4, 8, 2, 1, Some(Box::new(FTestDft { size: 8 }))));
+    assert_eq!(stft.get_window_size(), 4);
+    assert_eq!(stft.get_fft_size(), 8);
+    assert_eq!(stft.get_hop_size(), 2);
+    assert_eq!(stft.get_num_bins(), 4);
+    assert_eq!(stft.get_num_channels(), 1);
+    assert_eq!(stft.get_latency_frames(), 4);
+    let input: Vec<f32> = (0..64).map(|index| (index as f32 * 0.1).sin()).collect();
+    let pushed = stft.push_audio(&input);
+    assert!(pushed > 0);
+    let mut processed = 0;
+    while stft.has_next_frame() && processed < 4 {
+        let _ = stft.get_spectrum(0);
+        stft.synthesize_frame(-1);
+        processed += 1;
+    }
+    assert!(processed > 0);
+    let mut output = vec![0.0f32; 32];
+    let popped = stft.pop_output(&mut output, 16);
+    assert!(popped > 0);
+    assert!(
+        output[..popped as usize]
+            .iter()
+            .all(|value| value.is_finite())
+    );
+    Ok(())
+}
+
 /// Verify modified real FFT forward/inverse round trip.
 fn modified_real_fft() -> Result<(), String> {
     use signal_processing::modified_real_fft::FModifiedRealFFT;
@@ -1304,6 +1416,10 @@ pub fn run() -> Result<(), String> {
     constant_q_analyzer().map_err(|error| format!("Constant Q analyzer: {error}"))?;
     granulator().map_err(|error| format!("Granulator: {error}"))?;
     modified_real_fft().map_err(|error| format!("Modified real FFT: {error}"))?;
+    stft_processor().map_err(|error| format!("STFT processor: {error}"))?;
+    uniform_partition_convolution()
+        .map_err(|error| format!("Uniform partition convolution: {error}"))?;
+    wav_encoder().map_err(|error| format!("WAV encoder: {error}"))?;
     passive_filter().map_err(|error| format!("Passive filter: {error}"))?;
     voice_processing().map_err(|error| format!("Voice processing: {error}"))?;
     wavetable_and_distance().map_err(|error| format!("Wavetable and attenuation: {error}"))?;

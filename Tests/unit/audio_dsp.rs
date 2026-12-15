@@ -816,6 +816,32 @@ impl IFFTAlgorithm for FTestDft {
     }
 }
 
+/// Verify grain envelopes and granulator note generation.
+fn granulator() -> Result<(), String> {
+    use signal_processing::granulator::{EGrainEnvelopeType, FGrainEnvelope, FGranularSynth};
+    use signal_processing::sample_buffer::TSampleBuffer;
+    let mut envelope = FGrainEnvelope::new();
+    envelope.generate_envelope(EGrainEnvelopeType::Triangle, 5);
+    close(envelope.get_value(0.0), 0.0, 1.0e-5);
+    close(envelope.get_value(0.5), 1.0, 1.0e-5);
+    close(envelope.get_value(1.0), 0.0, 1.0e-5);
+    let samples: Vec<i16> = (0..4800)
+        .map(|index| ((index as f32 * 0.1).sin() * 16000.0) as i16)
+        .collect();
+    let buffer = TSampleBuffer::<i16>::from_buffer(&samples, 2, 48000);
+    let mut synth = FGranularSynth::new();
+    synth.init(48000, 4);
+    synth.load_sample_buffer(&buffer);
+    close(synth.get_sample_duration(), 0.05, 1.0e-4);
+    synth.note_on(60, 1.0, 0.1);
+    let mut output = vec![0.0f32; 256];
+    synth.generate(&mut output, 128);
+    assert!(output.iter().all(|value| value.is_finite()));
+    assert!(synth.get_num_active_grains() >= 0);
+    synth.note_off(60, true);
+    Ok(())
+}
+
 /// Verify constant-Q analyzer settings, linear output and decibel scaling.
 fn constant_q_analyzer() -> Result<(), String> {
     use signal_processing::audio_fft::ESpectrumType;
@@ -1258,6 +1284,7 @@ pub fn run() -> Result<(), String> {
         .map_err(|error| format!("Spectral pitch shifter internals: {error}"))?;
     sample_buffer_reader().map_err(|error| format!("Sample buffer reader: {error}"))?;
     constant_q_analyzer().map_err(|error| format!("Constant Q analyzer: {error}"))?;
+    granulator().map_err(|error| format!("Granulator: {error}"))?;
     passive_filter().map_err(|error| format!("Passive filter: {error}"))?;
     voice_processing().map_err(|error| format!("Voice processing: {error}"))?;
     wavetable_and_distance().map_err(|error| format!("Wavetable and attenuation: {error}"))?;

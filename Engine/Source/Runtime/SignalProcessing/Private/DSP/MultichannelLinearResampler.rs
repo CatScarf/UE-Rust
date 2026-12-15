@@ -92,6 +92,8 @@ pub mod foldback_distortion;
 pub mod grain_delay;
 #[path = "GrainEnvelope.rs"]
 pub mod grain_envelope;
+#[path = "Granulator.rs"]
+pub mod granulator;
 #[path = "IntegerDelay.rs"]
 pub mod integer_delay;
 #[path = "InterpolatedLinearPitchShifter.rs"]

@@ -116,6 +116,7 @@ impl TSampleBufferValue for i16 {
 }
 
 /// Owned interleaved sample buffer with frame, channel and rate metadata.
+#[derive(Clone)]
 pub struct TSampleBuffer<T> {
     raw_pcm_data: Vec<T>,
     num_samples: i32,

@@ -140,6 +140,7 @@ name = "chaos"
 version = "0.1.0"
 dependencies = [
  "geometry-core",
+ "ue-core",
 ]
 
 [[package]]

@@ -8,8 +8,23 @@ pub use convex_sweep::FConvexSweep;
 #[path = "Collision/MTD.rs"]
 mod mtd;
 pub use mtd::FMTDResult;
+#[path = "../../Public/Chaos/AABBTree.rs"]
+pub mod aabb_tree;
+#[path = "../../Public/Chaos/BoundingVolume.rs"]
+pub mod bounding_volume;
+#[path = "../../Public/Chaos/BoundingVolumeHierarchy.rs"]
+pub mod bounding_volume_hierarchy;
+#[path = "../../Public/Chaos/Box.rs"]
+pub mod box3;
+#[path = "../../Public/Chaos/BVHParticles.rs"]
+pub mod bvh_particles;
 #[path = "TriangleMeshRaycast.rs"]
 mod raycast;
+pub use aabb_tree::{FAABBTree, FAABBTreeConfig, FAABBTreeStats, TAABBTree};
+pub use bounding_volume::{FAABB3, FAABBRaycast, FSphere3};
+pub use bounding_volume_hierarchy::{FBVHNode, TBoundingVolumeHierarchy};
+pub use box3::FBox3;
+pub use bvh_particles::FBVHParticles;
 
 use geometry_core::TMeshAABBTree3;
 

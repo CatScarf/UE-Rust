@@ -13,6 +13,7 @@ doctest = false
 
 [dependencies]
 geometry-core = { path = "../../GeometryCore" }
+ue-core = { path = "../../Core" }
 
 [lints]
 workspace = true

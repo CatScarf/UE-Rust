@@ -1,4 +1,5 @@
 mod audio;
+mod chaos_broadphase;
 mod chaos_sweep;
 mod collision;
 mod compact_binary;
@@ -319,6 +320,7 @@ pub fn run() -> Result<(), String> {
     audio::run().map_err(|e| format!("Audio playback: {e}"))?;
     rig_vm::run().map_err(|e| format!("RigVM flow: {e}"))?;
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
+    chaos_broadphase::run().map_err(|e| format!("Chaos broadphase: {e}"))?;
     script_math::run().map_err(|e| format!("Blueprint transform checks: {e}"))?;
     reference_skeleton::run().map_err(|e| format!("Reference hierarchy: {e}"))?;
     movie_scene::run().map_err(|e| format!("MovieScene: {e}"))?;

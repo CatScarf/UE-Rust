@@ -1,3 +1,38 @@
+#[path = "AllPassFractionalDelay.rs"]
+pub mod all_pass_fractional_delay;
+#[path = "AudioBufferDistanceAttenuation.rs"]
+pub mod audio_buffer_distance_attenuation;
+#[path = "AudioLinearCurve.rs"]
+pub mod audio_linear_curve;
+#[path = "BiQuadFilter.rs"]
+pub mod biquad;
+#[path = "BufferOnePoleLPF.rs"]
+pub mod buffer_one_pole_lpf;
+#[path = "Delay.rs"]
+pub mod delay;
+#[path = "DelayStereo.rs"]
+pub mod delay_stereo;
+#[path = "Dsp.rs"]
+pub mod dsp;
+#[path = "DynamicsProcessor.rs"]
+pub mod dynamics_processor;
+#[path = "Envelope.rs"]
+pub mod envelope;
+#[path = "EnvelopeFollower.rs"]
+pub mod envelope_follower;
+#[path = "Filter.rs"]
+pub mod filter;
+#[path = "FloatArrayMath.rs"]
+pub mod float_array_math;
+#[path = "IntegerDelay.rs"]
+pub mod integer_delay;
+#[path = "InterpolatedOnePole.rs"]
+pub mod interpolated_one_pole;
+#[path = "ModulationMatrix.rs"]
+pub mod modulation_matrix;
+#[path = "WaveTableOsc.rs"]
+pub mod wave_table_osc;
+
 pub struct FMultichannelLinearResampler {
     frame: usize,
     fraction: f64,

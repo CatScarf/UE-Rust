@@ -1,4 +1,5 @@
 mod audio;
+mod audio_dsp;
 mod chaos_broadphase;
 mod chaos_ccd_character;
 mod chaos_cloth_advanced;
@@ -326,6 +327,7 @@ fn stacked_geometry() {
 pub fn run() -> Result<(), String> {
     lumen_mesh_cards::run().map_err(|e| format!("Lumen cards: {e}"))?;
     audio::run().map_err(|e| format!("Audio playback: {e}"))?;
+    audio_dsp::run().map_err(|e| format!("Audio DSP: {e}"))?;
     rig_vm::run().map_err(|e| format!("RigVM flow: {e}"))?;
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
     chaos_broadphase::run().map_err(|e| format!("Chaos broadphase: {e}"))?;

@@ -10,6 +10,7 @@ autotests = false
 mesh-utilities = { path = "../Engine/Source/Developer/MeshUtilities" }
 audio-mixer-xaudio2 = { path = "../Engine/Source/Runtime/Windows/AudioMixerXAudio2" }
 audio-mixer = { path = "../Engine/Source/Runtime/AudioMixer" }
+signal-processing = { path = "../Engine/Source/Runtime/SignalProcessing" }
 niagara = { path = "../Engine/Plugins/FX/Niagara/Source/Niagara" }
 rig-vm = { path = "../Engine/Plugins/Runtime/RigVM/Source/RigVM" }
 rhi = { path = "../Engine/Source/Runtime/RHI" }

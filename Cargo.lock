@@ -1024,6 +1024,7 @@ dependencies = [
  "rig-vm",
  "shader-compiler-common",
  "shader-format-d3d",
+ "signal-processing",
  "skeleton-editor",
  "slate",
  "slate-core",

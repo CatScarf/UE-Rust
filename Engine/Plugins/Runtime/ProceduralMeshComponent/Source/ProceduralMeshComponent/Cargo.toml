@@ -1,0 +1,20 @@
+[package]
+name = "procedural-mesh-component"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[lib]
+path = "Private/ProceduralMeshComponent.rs"
+test = false
+doctest = false
+
+[dependencies]
+ue-core = { path = "../../../../../Source/Runtime/Core" }
+core-uobject = { path = "../../../../../Source/Runtime/CoreUObject" }
+mesh-description = { path = "../../../../../Source/Runtime/MeshDescription" }
+
+[lints]
+workspace = true

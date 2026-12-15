@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+procedural-mesh-component = { path = "../../../Plugins/Runtime/ProceduralMeshComponent/Source/ProceduralMeshComponent" }
 blake3 = { version = "1", features = ["pure"] }
 control-rig = { path = "../../../Plugins/Animation/ControlRig/Source/ControlRig" }
 movie-scene = { path = "../MovieScene" }

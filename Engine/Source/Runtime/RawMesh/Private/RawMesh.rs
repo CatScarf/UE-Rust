@@ -88,6 +88,7 @@ impl FRawMesh {
             }
         }
         let mut uv = &[][..];
+        let mut extra_uvs = Vec::new();
         for channel in 0..8 {
             let coords = Self::rows::<8>(&mut ar, "WedgeTexCoords")
                 .map_err(|e| format!("UV {channel}: {e}"))?;
@@ -96,6 +97,18 @@ impl FRawMesh {
             }
             if channel == 0 {
                 uv = coords;
+            } else if !coords.is_empty() {
+                extra_uvs.resize_with(channel, Vec::new);
+                let stream = &mut extra_uvs[channel - 1];
+                stream.reserve(groups.len());
+                for (face, values) in coords.as_chunks::<3>().0.iter().enumerate() {
+                    let mut triangle = [[0.; 2]; 3];
+                    for (corner, bytes) in triangle.iter_mut().zip(values) {
+                        *corner = Self::vector(bytes)
+                            .map_err(|e| format!("Raw UV {channel} face {face}: {e}"))?;
+                    }
+                    stream.push(triangle);
+                }
             }
         }
         let colors = Self::rows::<4>(&mut ar, "WedgeColors").map_err(|e| format!("Colors: {e}"))?;
@@ -111,6 +124,7 @@ impl FRawMesh {
         }
         let mut out = FMeshDescription {
             materials,
+            extra_uvs,
             ..Default::default()
         };
         for point in points {

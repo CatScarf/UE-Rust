@@ -38,7 +38,11 @@ impl FMeshParticleCollector<'_> {
             .pixel_shader
             .as_ref()
             .ok_or("Particle material requires a translated shader")?;
-        if template.attachment != 4 || template.tangent_space {
+        if template.attachment != 4
+            || template.tangent_space
+            || template.object_bounds
+            || template.extra_uv[0] != 0
+        {
             return Err(format!("Unsupported particle surface {}", p.material));
         }
         let uniforms = program
@@ -46,6 +50,9 @@ impl FMeshParticleCollector<'_> {
             .map_err(|e| format!("Particle data: {e}"))?;
         let pixel_shader = Arc::new(rhi::FRHIMaterialShader {
             attachment: template.attachment,
+            vertex_color: template.vertex_color,
+            extra_uv: template.extra_uv,
+            object_bounds: template.object_bounds,
             tangent_space: template.tangent_space,
             resources: template.resources.clone(),
             code: template.code.clone(),

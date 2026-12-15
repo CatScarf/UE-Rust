@@ -16,6 +16,8 @@ struct FDrawKey {
     revision: u64,
     primitive: u32,
     inputs: [u32; 6],
+    extra_uv: [u8; 2],
+    vertex_color: bool,
     tangent: bool,
     uv: bool,
     triangles: usize,
@@ -380,6 +382,14 @@ pub(super) fn opaque(
                     ]
                     .map(f32::to_bits),
                     primitive,
+                    extra_uv: material
+                        .pixel_shader
+                        .as_ref()
+                        .map_or([0; 2], |s| s.extra_uv),
+                    vertex_color: material
+                        .pixel_shader
+                        .as_ref()
+                        .is_some_and(|shader| shader.vertex_color),
                     tangent: tangent_space,
                     uv: material.uses_uv(),
                     triangles: batch.triangles().len(),
@@ -432,7 +442,7 @@ pub(super) fn opaque(
                 .pixel_shader
                 .as_ref()
                 .is_some_and(|shader| shader.attachment == 3);
-        let depth = if selected || caster {
+        let mut depth = if selected || caster {
             let source = if view.surface_override.is_some() {
                 None
             } else {
@@ -453,6 +463,25 @@ pub(super) fn opaque(
         } else {
             None
         };
+        for shader in [&mut material.pixel_shader, &mut depth]
+            .into_iter()
+            .flatten()
+        {
+            if shader.object_bounds {
+                let shader = std::sync::Arc::make_mut(shader);
+                let (center, _) = batch.mesh.render_bounds();
+                let [x, y, z] = center;
+                let radius = batch
+                    .mesh
+                    .render_faces()
+                    .iter()
+                    .flatten()
+                    .map(|p| (p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2))
+                    .fold(0f32, f32::max)
+                    .sqrt();
+                shader.uniforms.push([x, y, z, radius]);
+            }
+        }
         let selection_depth = depth.clone().filter(|_| selected);
         let shadow_depth = depth.filter(|_| caster);
         let translucent_distance = if material
@@ -509,6 +538,10 @@ pub(super) fn opaque(
             continue;
         }
         let shape = batch.mesh;
+        let vertex_color = material
+            .pixel_shader
+            .as_ref()
+            .is_some_and(|shader| shader.vertex_color);
         let inputs = material.inputs;
         let vertices = if dynamic {
             &mut transient
@@ -532,7 +565,32 @@ pub(super) fn opaque(
             };
             let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
             let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
-            let tangent = if tangent_space {
+            let interpolants = if let Some(shader) = material
+                .pixel_shader
+                .as_ref()
+                .filter(|s| s.extra_uv[0] != 0)
+            {
+                let [a, b] = shader.extra_uv.map(|index| {
+                    if index == 0 {
+                        [[0.; 2]; 3]
+                    } else {
+                        shape
+                            .texture_channel(index)
+                            .get(triangle)
+                            .copied()
+                            .unwrap_or_default()
+                    }
+                });
+                Some(std::array::from_fn(|i| {
+                    [a[i][0], a[i][1], b[i][0], b[i][1]]
+                }))
+            } else if vertex_color {
+                Some(
+                    shape
+                        .vertex_colors(triangle)
+                        .map(|rgba| rgba.map(|v| f32::from(v) / 255.)),
+                )
+            } else if tangent_space {
                 match shape.tangent_frame(triangle) {
                     Some(frame) => Some(frame),
                     None if deferred => Some(triangle_basis(
@@ -576,8 +634,8 @@ pub(super) fn opaque(
                     coordinates,
                     position: std::array::from_fn(|axis| position[axis] - origin[axis]),
                     normal,
-                    // A translated normal pass does not consume uniform surface properties.
-                    properties: tangent.map_or(properties, |basis| basis[corner]),
+                    // Translated material passes reuse the property slot for per-corner attributes.
+                    properties: interpolants.map_or(properties, |basis| basis[corner]),
                     base_color: inputs.base_color,
                 });
             }

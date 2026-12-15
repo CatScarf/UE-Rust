@@ -655,9 +655,16 @@ pub fn graph() {
     bytes.extend([0; 8]);
     source.size = bytes.len() as u64 - source.offset;
     source.script = 0..source.size;
+    let Ok(secondary) = FMaterialCompiler::compile(&bytes, &package, &[], &deny_import) else {
+        panic!("Secondary UV graph rejected")
+    };
+    assert_eq!(secondary.instructions, [[12., 2., 3., 1.]]);
+    bytes.truncate(end - 8);
+    bytes.extend(tag(30, &[(31, 0)], &8i32.to_le_bytes()));
+    bytes.extend([0; 8]);
     assert!(
         FMaterialCompiler::compile(&bytes, &package, &[], &deny_import)
-            .is_err_and(|e| e.contains("coordinate channel 1"))
+            .is_err_and(|e| e.contains("Invalid UV index 8"))
     );
     bytes.truncate(end);
     bytes[end - 8..].fill(0);

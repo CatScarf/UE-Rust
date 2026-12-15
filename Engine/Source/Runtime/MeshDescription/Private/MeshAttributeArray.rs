@@ -3,6 +3,7 @@ use ue_core::archive::FArchive;
 pub struct Attribute<'a> {
     pub kind: usize,
     pub extent: usize,
+    pub extra: Vec<&'a [u8]>,
     pub first: Option<&'a [u8]>,
     pub names: Vec<String>,
 }
@@ -101,6 +102,7 @@ impl<'a> Attribute<'a> {
             ));
         }
         let mut first = None;
+        let mut extra = Vec::new();
         let mut names = Vec::new();
         for c in 0..channels {
             let dims = if legacy {
@@ -140,7 +142,9 @@ impl<'a> Attribute<'a> {
                     .take(width * len)
                     .map_err(|e| format!("Attribute values failed: {e}"))?;
                 if c == 0 {
-                    first = Some(data);
+                    first = Some(data)
+                } else {
+                    extra.push(data)
                 }
             }
         }
@@ -157,6 +161,7 @@ impl<'a> Attribute<'a> {
             kind,
             extent,
             first,
+            extra,
             names,
         })
     }
@@ -179,11 +184,39 @@ impl<'a> Attribute<'a> {
 
     /// Decode a finite vector from the first floating point channel.
     pub fn vector<const N: usize>(&self, kind: usize, index: usize) -> Result<[f32; N], String> {
+        self.vector_at(self.first, kind, index)
+    }
+
+    /// Expand additional UV channels by vertex instance rather than position.
+    pub fn append_uvs(
+        &self,
+        streams: &mut Vec<Vec<[[f32; 2]; 3]>>,
+        indices: [usize; 3],
+    ) -> Result<(), String> {
+        streams.resize_with(self.extra.len(), Vec::new);
+        for (i, (stream, bytes)) in streams.iter_mut().zip(&self.extra).enumerate() {
+            let mut triangle = [[0.; 2]; 3];
+            for (output, index) in triangle.iter_mut().zip(indices) {
+                *output = self
+                    .vector_at(Some(bytes), 2, index)
+                    .map_err(|e| format!("UV channel {} corner {index}: {e}", i + 1))?;
+            }
+            stream.push(triangle);
+        }
+        Ok(())
+    }
+
+    /// Decode one vector at the requested row of a dense channel.
+    fn vector_at<const N: usize>(
+        &self,
+        bytes: Option<&[u8]>,
+        kind: usize,
+        index: usize,
+    ) -> Result<[f32; N], String> {
         if self.kind != kind || self.extent != 1 {
             return Err("Vector channel type mismatch".into());
         }
-        let bytes = self
-            .first
+        let bytes = bytes
             .and_then(|b| b.chunks_exact(4 * N).nth(index))
             .ok_or_else(|| format!("Missing vector {index}"))?;
         let v = std::array::from_fn(|i| {

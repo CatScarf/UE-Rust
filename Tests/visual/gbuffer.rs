@@ -35,6 +35,7 @@ fn scene_with_basis(
             tangents: basis.map(|t| vec![[t; 3]]).unwrap_or_default(),
             materials: vec![],
             polygon_groups: vec![],
+            extra_uvs: Vec::new(),
             uv0: vec![[[0.125, 0.25]; 3]],
         };
         let transform = ue_core::transform::FTransform {

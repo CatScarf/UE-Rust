@@ -77,7 +77,8 @@ fn main() -> Result<(), String> {
             matches!(
                 name.to_str(),
                 Some(
-                    "Blueprint_Mouse_Interaction.umap"
+                    "Blueprint_ProceduralMesh.umap"
+                        | "Blueprint_Mouse_Interaction.umap"
                         | "Blueprint_Advanced.umap"
                         | "Blueprint_Overview.umap"
                         | "Blueprint_Splines.umap"
@@ -1192,6 +1193,7 @@ fn compare_grid(
         tangents: Vec::new(),
         materials: vec![],
         polygon_groups: vec![],
+        extra_uvs: Vec::new(),
         uv0: vec![[[0., 0.], [2., 0.], [0., 2.]]],
     };
     let transform = ue_core::transform::FTransform {
@@ -1545,6 +1547,7 @@ fn staged_scene(
             triangles: vec![[0, 1, 2]],
             normals: Vec::new(),
             tangents: Vec::new(),
+            extra_uvs: Vec::new(),
             uv0: vec![],
             materials: vec![],
             polygon_groups: vec![],
@@ -1706,6 +1709,7 @@ fn staged_scene(
             triangles: vec![[0, 1, 2], [3, 4, 5]],
             normals: vec![],
             tangents: Vec::new(),
+            extra_uvs: Vec::new(),
             uv0: vec![],
             materials: vec![],
             polygon_groups: vec![],

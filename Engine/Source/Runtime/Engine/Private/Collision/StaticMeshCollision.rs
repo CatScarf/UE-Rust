@@ -121,13 +121,48 @@ impl FStaticMeshCollision {
         Ok(())
     }
 
+    /// Register independently enabled triangle sections under a single component identity.
+    pub(crate) fn procedural(
+        &mut self,
+        mut first: usize,
+        component: i32,
+        pose: FTransform,
+        responses: FCollisionResponseContainer,
+        simple: bool,
+        spans: &[(usize, bool)],
+    ) -> Result<(), String> {
+        let responses = std::sync::Arc::new(responses);
+        for &(n, enabled) in spans {
+            let end = first
+                .checked_add(n)
+                .ok_or("Procedural collision span overflow")?;
+            self.source.push(FShapeSpan {
+                first,
+                end,
+                component,
+                instance: -1,
+                pose,
+                responses: responses.clone(),
+                complex: enabled,
+                simple: enabled && simple,
+            });
+            first = end;
+        }
+        Ok(())
+    }
+
     /// Locate one non-instanced component's source triangles and original actor-space pose.
     pub(crate) fn component(&self, id: i32) -> Option<(std::ops::Range<usize>, FTransform)> {
         let span = self
             .source
             .iter()
             .find(|s| s.component == id && s.instance < 0)?;
-        Some((span.first..span.end, span.pose))
+        let end = self
+            .source
+            .iter()
+            .rfind(|s| s.component == id && s.instance < 0)?
+            .end;
+        Some((span.first..end, span.pose))
     }
 
     /// Rebuild collision samples for changed components in the same pose as the render cache.

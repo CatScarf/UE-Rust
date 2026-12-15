@@ -36,6 +36,8 @@ struct FDynamicPipeline {
     code: Weak<Vec<u8>>,
     attachment: usize,
     textures: usize,
+    extra_uv: bool,
+    vertex_color: bool,
     tangent_space: bool,
     depth_only: bool,
     root: ID3D12RootSignature,
@@ -47,6 +49,8 @@ impl FDynamicPipeline {
     fn matches(&self, shader: &rhi::FRHIMaterialShader, depth_only: bool) -> bool {
         self.depth_only == depth_only
             && self.attachment == shader.attachment
+            && self.extra_uv == (shader.extra_uv[0] != 0)
+            && self.vertex_color == shader.vertex_color
             && self.tangent_space == shader.tangent_space
             && self.textures == shader.resources.len()
             && self.code.ptr_eq(&Arc::downgrade(&shader.code))
@@ -414,7 +418,12 @@ impl FBasePass {
         layout[1].AlignedByteOffset = 0;
         layout[2].AlignedByteOffset = if code.attachment >= 3 { 48 } else { 72 };
         layout[3].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-        layout[3].AlignedByteOffset = if code.tangent_space { 32 } else { 0 };
+        layout[3].AlignedByteOffset =
+            if code.tangent_space || code.vertex_color || code.extra_uv[0] != 0 {
+                32
+            } else {
+                0
+            };
         layout[4].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         layout[4].AlignedByteOffset = 16;
         let heap = self
@@ -431,6 +440,8 @@ impl FBasePass {
                     let shader = owner.upgrade()?;
                     (existing.depth_only == depth_only
                         && shader.attachment == code.attachment
+                        && (shader.extra_uv[0] != 0) == (code.extra_uv[0] != 0)
+                        && shader.vertex_color == code.vertex_color
                         && shader.tangent_space == code.tangent_space
                         && shader.resources.len() == code.resources.len()
                         && shader.code == code.code)
@@ -504,6 +515,8 @@ impl FBasePass {
                 code: Arc::downgrade(&code.code),
                 attachment: code.attachment,
                 textures: code.resources.len(),
+                extra_uv: code.extra_uv[0] != 0,
+                vertex_color: code.vertex_color,
                 tangent_space: code.tangent_space,
                 depth_only,
                 root: root.clone(),

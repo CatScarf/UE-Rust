@@ -6,7 +6,12 @@ use ue_core::{
     transform::{FQuat, FTransform},
 };
 
+pub use procedural_mesh_component::{
+    FProcMeshStreams, UKismetProceduralMeshLibrary, UProceduralMeshComponent,
+};
+
 pub struct FLevelMeshComponent {
+    pub procedural: Option<UProceduralMeshComponent>,
     pub name: String,
     pub(crate) export: i32,
     pub(crate) instanced: bool,
@@ -98,11 +103,22 @@ impl FLevelMeshComponent {
         } else {
             None
         };
-        if mesh.is_none() && blueprint.is_none() {
+        let procedural = if class == "ProceduralMeshComponent" {
+            let component = UProceduralMeshComponent::read(package, &fields)
+                .map_err(|e| format!("Read {} sections: {e}", item.name))?;
+            if component.sections().is_empty() {
+                return Ok(None);
+            }
+            Some(component)
+        } else {
+            None
+        };
+        if mesh.is_none() && blueprint.is_none() && procedural.is_none() {
             return Ok(None);
         }
         Ok(Some(Self {
             name: item.name.clone(),
+            procedural,
             export: index,
             instanced: class == "InstancedStaticMeshComponent",
             spline: if class == "SplineMeshComponent" {

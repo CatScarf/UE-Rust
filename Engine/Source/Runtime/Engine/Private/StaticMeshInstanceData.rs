@@ -152,7 +152,14 @@ impl FActorMesh {
         custom: &[f32],
     ) -> usize {
         let first = self.mesh.materials.len();
-        for (i, group) in source.materials.iter().enumerate() {
+        // A raw mesh with no imported slots still owns polygon group zero.
+        let implicit = [String::new()];
+        let names = if source.materials.is_empty() && !source.triangles.is_empty() {
+            implicit.as_slice()
+        } else {
+            source.materials.as_slice()
+        };
+        for (i, group) in names.iter().enumerate() {
             let slot = FStaticMaterial::slot_index(slots, group);
             if export > 0
                 && let Some(index) = slot
@@ -229,9 +236,15 @@ impl FActorMesh {
             self.mesh
                 .triangles
                 .extend(source.triangles.iter().map(|face| face.map(|i| base + i)));
-            self.mesh
-                .polygon_groups
-                .extend(source.polygon_groups.iter().map(|g| first + *g));
+            if source.polygon_groups.is_empty() {
+                self.mesh
+                    .polygon_groups
+                    .resize(self.mesh.triangles.len(), first);
+            } else {
+                self.mesh
+                    .polygon_groups
+                    .extend(source.polygon_groups.iter().map(|g| first + *g));
+            }
             let count = source.triangles.len();
             let prior = self.mesh.triangles.len() - count;
             Self::channel(
@@ -247,6 +260,12 @@ impl FActorMesh {
                 count,
             );
             Self::channel(&mut self.mesh.uv0, &source.uv0, prior, count);
+            let streams = &mut self.mesh.extra_uvs;
+            streams.resize_with(streams.len().max(source.extra_uvs.len()), Vec::new);
+            for (index, stream) in streams.iter_mut().enumerate() {
+                let values = source.extra_uvs.get(index).map_or(&[][..], Vec::as_slice);
+                Self::channel(stream, values, prior, count);
+            }
         }
         Ok(())
     }

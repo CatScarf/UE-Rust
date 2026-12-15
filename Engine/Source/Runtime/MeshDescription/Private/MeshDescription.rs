@@ -66,6 +66,7 @@ pub struct FMeshDescription {
     pub triangles: Vec<[usize; 3]>,
     pub normals: Vec<[[f32; 3]; 3]>,
     pub tangents: Vec<[[f32; 4]; 3]>,
+    pub extra_uvs: Vec<Vec<[[f32; 2]; 3]>>,
     pub uv0: Vec<[[f32; 2]; 3]>,
     pub materials: Vec<String>,
     pub polygon_groups: Vec<usize>,
@@ -146,6 +147,7 @@ impl FMeshDescription {
         let mut triangles = Vec::new();
         let mut normals = Vec::new();
         let mut tangents = Vec::new();
+        let mut extra_uvs = Vec::new();
         let mut uv0 = Vec::new();
         for i in 0..faces.count {
             let row = corners
@@ -154,6 +156,7 @@ impl FMeshDescription {
             let mut indices = [0; 3];
             let mut directions = [[0.; 3]; 3];
             let mut basis = [[0.; 4]; 3];
+            let mut instances = [0; 3];
             let mut tex = [[0.; 2]; 3];
             for (j, word) in row.as_chunks::<4>().0.iter().enumerate() {
                 let index = u32::from_le_bytes(*word) as usize;
@@ -179,6 +182,7 @@ impl FMeshDescription {
                     basis[j] = [x, y, z, w];
                 }
                 if let Some(channel) = uv {
+                    instances[j] = index;
                     tex[j] = channel
                         .vector::<2>(2, index)
                         .map_err(|e| format!("UV {index} failed: {e}"))?;
@@ -201,8 +205,11 @@ impl FMeshDescription {
             if normal.is_some() {
                 normals.push(directions);
             }
-            if uv.is_some() {
+            if let Some(channel) = uv {
                 uv0.push(tex);
+                channel
+                    .append_uvs(&mut extra_uvs, instances)
+                    .map_err(|e| format!("Triangle {i} UVs: {e}"))?;
             }
         }
         let mut materials = data
@@ -225,6 +232,7 @@ impl FMeshDescription {
             normals,
             tangents,
             uv0,
+            extra_uvs,
             materials,
         })
     }

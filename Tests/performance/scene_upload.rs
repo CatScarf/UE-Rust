@@ -22,6 +22,7 @@ fn plane(side: usize) -> mesh::FMeshDescription {
         triangles,
         normals: vec![],
         tangents: vec![],
+        extra_uvs: Vec::new(),
         uv0: vec![],
         polygon_groups: vec![],
         materials: vec![],

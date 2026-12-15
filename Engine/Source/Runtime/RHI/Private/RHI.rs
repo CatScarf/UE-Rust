@@ -145,7 +145,11 @@ pub struct FRHIGBufferTexture {
     pub components: [ERHITextureComponent; 4],
 }
 
+#[derive(Clone)]
 pub struct FRHIMaterialShader {
+    pub extra_uv: [u8; 2],
+    pub object_bounds: bool,
+    pub vertex_color: bool,
     pub uniforms: Vec<[f32; 4]>,
     pub tangent_space: bool,
     pub attachment: usize,

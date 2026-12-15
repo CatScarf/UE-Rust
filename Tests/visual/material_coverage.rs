@@ -249,6 +249,7 @@ fn narrow_receiver(
         tangents: Vec::new(),
         materials: Vec::new(),
         polygon_groups: Vec::new(),
+        extra_uvs: Vec::new(),
         uv0: Vec::new(),
     };
     let mut strip = ue_engine::mesh::FStaticMeshInstance::source(
@@ -318,6 +319,7 @@ fn emissive_bounce(
         tangents: Vec::new(),
         materials: Vec::new(),
         polygon_groups: Vec::new(),
+        extra_uvs: Vec::new(),
         uv0: Vec::new(),
     };
     let mut shape = ue_engine::mesh::FStaticMeshInstance::source(

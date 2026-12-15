@@ -20,6 +20,7 @@ fn scene() -> Result<UWorld, String> {
         materials: vec!["ImportedRight".into(), "ImportedLeft".into()],
         normals: vec![],
         tangents: Vec::new(),
+        extra_uvs: Vec::new(),
         uv0: vec![],
     };
     let pose = FTransform {

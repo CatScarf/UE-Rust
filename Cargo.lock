@@ -613,6 +613,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "procedural-mesh-component"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "mesh-description",
+ "ue-core",
+]
+
+[[package]]
 name = "property-editor"
 version = "0.1.0"
 dependencies = [
@@ -1099,6 +1108,7 @@ dependencies = [
  "image-wrapper",
  "mesh-description",
  "movie-scene",
+ "procedural-mesh-component",
  "raw-mesh",
  "render-assets",
  "render-core",

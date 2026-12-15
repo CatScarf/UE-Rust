@@ -5,6 +5,9 @@ pub struct FHLSLMaterialTranslator {
     pub textures: Vec<usize>,
     pub uses_uv: bool,
     pub tangent_space: bool,
+    pub vertex_color: bool,
+    pub extra_uv: [u8; 2],
+    pub object_bounds: bool,
 }
 
 impl FHLSLMaterialTranslator {
@@ -81,6 +84,17 @@ impl FHLSLMaterialTranslator {
             expressions: String::new(),
             textures: Vec::new(),
             uses_uv: false,
+            extra_uv: [0; 2],
+            object_bounds: shader
+                .expressions
+                .iter()
+                .zip(&live)
+                .any(|((op, _), used)| *used && matches!(op, 52 | 53)),
+            vertex_color: shader
+                .expressions
+                .iter()
+                .zip(&live)
+                .any(|((op, _), used)| *used && *op == 51),
             tangent_space: shader
                 .expressions
                 .iter()
@@ -90,6 +104,30 @@ impl FHLSLMaterialTranslator {
                     && program.normal_output.is_some()
                     && !program.world_space_normal,
         };
+        for (row, used) in program.instructions.iter().zip(&live) {
+            if !used || row[0] != 12. || row[3] == 0. {
+                continue;
+            }
+            let channel = row[3] as u8;
+            if channel > 7 || f32::from(channel) != row[3] {
+                return Err(format!("Invalid mesh UV {}", row[3]));
+            }
+            if result.extra_uv.contains(&channel) {
+                continue;
+            }
+            let slot = result
+                .extra_uv
+                .iter_mut()
+                .find(|c| **c == 0)
+                .ok_or("Too many UV interpolants")?;
+            *slot = channel;
+        }
+        if result.extra_uv[0] != 0 && (result.tangent_space || result.vertex_color) {
+            return Err("Secondary UVs overlap the tangent or color interpolant".into());
+        }
+        if result.tangent_space && result.vertex_color {
+            return Err("Vertex color and tangent frame require separate interpolants".into());
+        }
         for (i, &(op, [a, b, t])) in shader.expressions.iter().enumerate() {
             if !live[i] {
                 continue;
@@ -98,7 +136,11 @@ impl FHLSLMaterialTranslator {
             if ![x, y, z].iter().all(|v| v.is_finite()) {
                 return Err(format!("Invalid expression {i}"));
             }
-            let position = if result.tangent_space || attachment >= 3 {
+            let position = if result.tangent_space
+                || result.vertex_color
+                || result.extra_uv[0] != 0
+                || attachment >= 3
+            {
                 "SvPositionToResolvedTranslatedWorld(In.SvPosition)"
             } else {
                 "Parameters.Position.xyz"
@@ -108,6 +150,13 @@ impl FHLSLMaterialTranslator {
                     Some(slot) => format!("MaterialUniforms[{slot}].xyz"),
                     None => format!("float3({x:?},{y:?},{z:?})"),
                 },
+                41 => format!("normalize(-({position}))"),
+                52 => format!("MaterialUniforms[{}].xyz", program.parameters.len()),
+                53 => format!("MaterialUniforms[{}].www", program.parameters.len()),
+                51 => format!(
+                    "Parameters.Position.{}",
+                    ["rgb", "rrr", "ggg", "bbb", "aaa"][a]
+                ),
                 1 => format!("{position} + ResolvedView.Origin"),
                 2 => "normalize(DecodeNormal(Parameters.Normal.xyz))".to_owned(),
                 3 => format!("float3(r{a}[{b}],r{a}[{t}],r{a}[{b}])"),
@@ -147,8 +196,15 @@ impl FHLSLMaterialTranslator {
                     }
                 }
                 12 => {
-                    result.uses_uv = true;
-                    format!("float3(Parameters.UV*float2({x:?},{y:?}),0)")
+                    let uv = if z == 0. {
+                        result.uses_uv = true;
+                        "Parameters.UV"
+                    } else if z as u8 == result.extra_uv[0] {
+                        "Parameters.Position.xy"
+                    } else {
+                        "Parameters.Position.zw"
+                    };
+                    format!("float3({uv}*float2({x:?},{y:?}),0)")
                 }
                 13 => format!("dot({position},ResolvedView.Forward).xxx"),
                 26 => format!(

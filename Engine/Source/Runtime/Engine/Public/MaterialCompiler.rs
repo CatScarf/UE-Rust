@@ -178,7 +178,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=36|43|48..=50) || f32::from(op) != row[0] {
+            if !matches!(op,0..=14|21..=36|41|43|48..=53) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -199,6 +199,13 @@ impl FMaterialShader {
                     }
                     inputs[slot] = channel;
                 }
+            }
+            if op == 51 {
+                let channel = row[1] as usize;
+                if channel > 4 || row[1] != channel as f32 {
+                    return Err(format!("Invalid color channel at expression {index}"));
+                }
+                inputs[0] = channel;
             }
             expressions.push((op, inputs));
         }
@@ -793,6 +800,26 @@ impl<'a> FMaterialCompiler<'a> {
             10 | 26 | 27 | 34 => 3,
             _ => 0,
         }
+    }
+
+    /// Resolve the default UV pin used by samplers and panners.
+    fn texture_coordinates(&mut self, tags: &[Tag<'_>]) -> Result<Register, String> {
+        let index = match tags
+            .iter()
+            .find(|t| t.name == "ConstCoordinate")
+            .map(|t| t.data)
+        {
+            None => 0,
+            Some([v]) => i32::from(*v),
+            Some(data) => FArchive::new(data)
+                .i32("ConstCoordinate")
+                .map_err(|e| format!("Read default UV: {e}"))?,
+        };
+        if !(0..8).contains(&index) {
+            return Err(format!("Invalid default UV {index}"));
+        }
+        self.push(12, [1., 1., index as f32])
+            .map_err(|e| format!("Default UV {index}: {e}"))
     }
 
     /// Keep only instructions reachable from material outputs and load live texture sources once.
@@ -1413,13 +1440,7 @@ impl<'a> FMaterialCompiler<'a> {
                     if connected("Coordinate").map_err(|e| format!("Coordinate input: {e}"))? {
                         input(self, "Coordinate")
                     } else {
-                        if tags
-                            .iter()
-                            .any(|t| t.name == "ConstCoordinate" && t.data.iter().any(|&b| b != 0))
-                        {
-                            return Err("Secondary UV set required for panning".into());
-                        }
-                        self.push(12, [1., 1., 0.])
+                        self.texture_coordinates(&tags)
                     }
                     .map_err(|e| format!("Panner UV: {e}"))?;
                 let mut offset = self
@@ -1477,26 +1498,31 @@ impl<'a> FMaterialCompiler<'a> {
                 [scalar("R", 0.).map_err(|e| format!("Constant failed: {e}"))?; 3],
             ),
             "TextureCoordinate" => {
-                if let Some(channel) = tags.iter().find(|t| t.name == "CoordinateIndex") {
-                    let index = FArchive::new(channel.data)
+                let index = if let Some(channel) = tags.iter().find(|t| t.name == "CoordinateIndex")
+                {
+                    FArchive::new(channel.data)
                         .i32("coordinate index")
-                        .map_err(|e| format!("Read texture coordinate channel: {e}"))?;
-                    if index != 0 {
-                        return Err(format!("Unsupported texture coordinate channel {index}"));
-                    }
+                        .map_err(|e| format!("Read texture coordinate channel: {e}"))?
+                } else {
+                    0
+                };
+                if !(0..8).contains(&index) {
+                    return Err(format!("Invalid UV index {index}"));
                 }
                 if flag("UnMirrorU") || flag("UnMirrorV") {
                     return Err("Mirrored texture coordinates require the tangent basis".into());
                 }
                 let u = scalar("UTiling", 1.).map_err(|e| format!("Read U tiling: {e}"))?;
                 let v = scalar("VTiling", 1.).map_err(|e| format!("Read V tiling: {e}"))?;
-                self.push(12, [u, v, 0.])
+                self.push(12, [u, v, index as f32])
             }
             "Length" | "Sign" if self.spatial => {
                 let a = input(self, "Input").map_err(|e| format!("{kind} vector: {e}"))?;
                 self.push(if kind == "Length" { 15 } else { 16 }, [a as f32, 0., 0.])
             }
             "ObjectRadius" if self.spatial => self.push(32, [0.; 3]),
+            "ObjectPositionWS" if !self.spatial && !self.sprite_pixel => self.push(52, [0.; 3]),
+            "ObjectRadius" if !self.spatial && !self.sprite_pixel => self.push(53, [0.; 3]),
             "ObjectPositionWS" if self.spatial => self.push(17, [0.; 3]),
             "IsFirstPerson" if self.spatial => self.push(18, [0.; 3]),
             "WorldPosition" if self.spatial => {
@@ -1838,7 +1864,7 @@ impl<'a> FMaterialCompiler<'a> {
             }
             "CameraPositionWS" if self.sprite_pixel => self.push(47, [0.; 3]),
             "ParticlePositionWS" if self.sprite_pixel => self.push(40, [0.; 3]),
-            "CameraVectorWS" if self.sprite_pixel => self.push(41, [0.; 3]),
+            "CameraVectorWS" if !self.spatial => self.push(41, [0.; 3]),
             "PixelNormalWS" if self.sprite_pixel => {
                 if let Some(index) = self.program.normal_output {
                     self.push(42, [index as f32, 0., 0.])
@@ -1916,6 +1942,9 @@ impl<'a> FMaterialCompiler<'a> {
                     },
                 )
             }
+            "VertexColor" if output <= 4 && !self.spatial && !self.sprite_pixel => {
+                self.push(51, [output as f32, 0., 0.])
+            }
             "FontSampleParameter" | "FontSample" if output <= 4 => {
                 let (name, _, _) = self.font.as_ref().ok_or("Missing font binding")?;
                 let next = self.textures.len();
@@ -1968,12 +1997,7 @@ impl<'a> FMaterialCompiler<'a> {
                     self.emit(scope, link, depth)
                         .map_err(|e| format!("Compile texture UV: {e}"))?
                 } else {
-                    if let Some(field) = tags.iter().find(|t| t.name == "ConstCoordinate")
-                        && field.data != [0]
-                    {
-                        return Err(format!("Unsupported default UV channel {:?}", field.data));
-                    }
-                    self.push(12, [1., 1., 0.])
+                    self.texture_coordinates(&tags)
                         .map_err(|e| format!("Bind default mesh UV: {e}"))?
                 };
                 let next = self.textures.len();

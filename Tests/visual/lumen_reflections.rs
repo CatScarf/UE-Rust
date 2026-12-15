@@ -22,6 +22,7 @@ fn scene() -> Result<UWorld, String> {
             triangles: vec![[0, 1, 2], [0, 2, 3]],
             normals: vec![],
             tangents: vec![],
+            extra_uvs: Vec::new(),
             uv0: vec![],
             materials: vec![],
             polygon_groups: vec![],

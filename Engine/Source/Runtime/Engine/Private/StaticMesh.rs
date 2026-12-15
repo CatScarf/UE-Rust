@@ -39,7 +39,7 @@ pub enum EMeshView {
 
 enum Geometry {
     Collision(UBodySetup),
-    Source(FMeshDescription, Vec<FStaticMaterial>, UBodySetup),
+    Source(Box<FMeshDescription>, Vec<FStaticMaterial>, UBodySetup),
 }
 
 impl Geometry {
@@ -47,7 +47,7 @@ impl Geometry {
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
         let body = UBodySetup::read(bytes, package).map_err(|e| format!("Source body: {e}"))?;
         load_source_model(bytes, package)
-            .map(|(mesh, slots)| Self::Source(mesh, slots, body))
+            .map(|(mesh, slots)| Self::Source(Box::new(mesh), slots, body))
             .map_err(|e| format!("Static mesh source: {e}"))
     }
 }
@@ -201,6 +201,8 @@ pub struct FStaticMeshInstance {
     position_revision: u64,
     positions: std::sync::OnceLock<Result<FPositionVertexBuffer, String>>,
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
+    vertex_colors: Vec<[[u8; 4]; 3]>,
+    extra_uvs: Vec<Vec<[[f32; 2]; 3]>>,
     uv0: Vec<[[f32; 2]; 3]>,
     pub root: Option<crate::scene_component::USceneComponent>,
     pub slots: Vec<String>,
@@ -229,6 +231,25 @@ pub struct FStaticMeshInstance {
 }
 
 impl FStaticMeshInstance {
+    /// Resolve a vertex factory texture coordinate stream by its material channel.
+    pub fn texture_channel(&self, channel: u8) -> &[[[f32; 2]; 3]] {
+        if channel == 0 {
+            &self.uv0
+        } else {
+            self.extra_uvs
+                .get(usize::from(channel) - 1)
+                .map_or(&[], Vec::as_slice)
+        }
+    }
+
+    /// Fetch per-corner RGBA values with the default white stream for unpainted triangles.
+    pub fn vertex_colors(&self, face: usize) -> [[u8; 4]; 3] {
+        self.vertex_colors
+            .get(face)
+            .copied()
+            .unwrap_or([[255; 4]; 3])
+    }
+
     /// Allocate a process-local identity independent of recycled CPU addresses.
     fn allocate_render_id() -> u64 {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -476,6 +497,10 @@ impl FStaticMeshInstance {
                 && !mesh.triangles.is_empty())
             || (!mesh.normals.is_empty() && mesh.normals.len() != mesh.triangles.len())
             || (!mesh.tangents.is_empty() && mesh.tangents.len() != mesh.triangles.len())
+            || mesh
+                .extra_uvs
+                .iter()
+                .any(|s| !s.is_empty() && s.len() != mesh.triangles.len())
             || (!mesh.uv0.is_empty() && mesh.uv0.len() != mesh.triangles.len())
         {
             return Err("Invalid source mesh channel counts".into());
@@ -536,7 +561,9 @@ impl FStaticMeshInstance {
             local_tangents: mesh.tangents.clone(),
             tangents: Self::world_tangents(&mesh.tangents, t),
             normals: Self::world_normals(&mesh.normals, t),
+            vertex_colors: Vec::new(),
             uv0: mesh.uv0.clone(),
+            extra_uvs: mesh.extra_uvs.clone(),
             slots: mesh.materials.clone(),
             groups: mesh.polygon_groups.clone(),
             sections: Vec::new(),
@@ -605,7 +632,9 @@ impl FStaticMeshInstance {
             local_tangents: Vec::new(),
             tangents: Vec::new(),
             normals: Vec::new(),
+            vertex_colors: Vec::new(),
             uv0: Vec::new(),
+            extra_uvs: Vec::new(),
             slots: Vec::new(),
             groups: Vec::new(),
             sections: Vec::new(),
@@ -730,6 +759,7 @@ impl FStaticMeshScene {
             };
             let combined;
             let mut collision = FStaticMeshCollision::default();
+            let mut vertex_colors = Vec::new();
             let mut component_slots = BTreeMap::new();
             let mut spline_sources = BTreeMap::new();
             let mut custom_rows = Vec::new();
@@ -789,6 +819,54 @@ impl FStaticMeshScene {
                     }
                 }
                 for child in children {
+                    if let Some(component) = &child.procedural {
+                        let proxy = component.scene_proxy();
+                        if proxy.mesh.triangles.is_empty() {
+                            continue;
+                        }
+                        let [pose] = child.instances.as_slice() else {
+                            return Err(format!(
+                                "Invalid procedural transform count on {}",
+                                child.name
+                            ));
+                        };
+                        let first = merged.mesh.triangles.len();
+                        collision
+                            .procedural(
+                                first,
+                                child.export,
+                                *pose,
+                                child.body.resolve(&profiles, "BlockAll"),
+                                component.use_complex_as_simple,
+                                &proxy.spans,
+                            )
+                            .map_err(|e| format!("Procedural collision {}: {e}", child.name))?;
+                        let slots = proxy
+                            .mesh
+                            .materials
+                            .iter()
+                            .map(|name| FStaticMaterial {
+                                name: name.clone(),
+                                imported_name: name.clone(),
+                                interface: None,
+                            })
+                            .collect::<Vec<_>>();
+                        merged
+                            .append(
+                                (child.export, &child.name),
+                                &proxy.mesh,
+                                &slots,
+                                child.overrides.as_deref().unwrap_or_default(),
+                                &child.instances,
+                                &[],
+                            )
+                            .map_err(|e| format!("Procedural surface {}: {e}", child.name))?;
+                        if merged.mesh.triangles.len() > first {
+                            vertex_colors.resize(first, [[255; 4]; 3]);
+                            vertex_colors.extend(proxy.colors);
+                        }
+                        continue;
+                    }
                     let (path, bindings, body, spline) = match templates.resolve(child, &resolve) {
                         Ok(Some(value)) => value,
                         Ok(None) => continue,
@@ -810,7 +888,7 @@ impl FStaticMeshScene {
                                 child.export,
                                 spline_motion::FSplineMeshSource {
                                     component: params,
-                                    mesh: mesh.clone(),
+                                    mesh: mesh.as_ref().clone(),
                                 },
                             );
                             &deformed
@@ -886,7 +964,8 @@ impl FStaticMeshScene {
                 component_slots = merged.component_slots;
                 dynamic_slots = merged.dynamic_slots;
                 custom_rows = merged.custom_rows;
-                combined = Geometry::Source(merged.mesh, merged.slots, Default::default());
+                combined =
+                    Geometry::Source(Box::new(merged.mesh), merged.slots, Default::default());
                 (a.label.clone(), &combined, merged.overrides)
             } else if let Some(component) = &root {
                 Self::cache_geometry(mode, &component.mesh, &mut cache, &mut unresolved, &resolve)
@@ -986,6 +1065,7 @@ impl FStaticMeshScene {
                             component_slots.insert((component.export, index), vec![index]);
                         }
                     }
+                    instance.vertex_colors = vertex_colors;
                     instance.component_materials.slots = component_slots;
                     instance.spline_sources = spline_sources;
                     for section in &mut instance.sections {

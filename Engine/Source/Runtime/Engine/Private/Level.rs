@@ -183,6 +183,7 @@ impl ULevel {
                     | "StaticMeshComponent"
                     | "InstancedStaticMeshComponent"
                     | "SplineMeshComponent"
+                    | "ProceduralMeshComponent"
             );
             if !spatial {
                 continue;

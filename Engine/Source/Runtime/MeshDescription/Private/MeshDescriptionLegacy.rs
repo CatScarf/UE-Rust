@@ -148,6 +148,7 @@ impl<'a> FTopology<'a> {
             let mut indices = [0; 3];
             let mut normals = [[0.; 3]; 3];
             let mut tangents = [[0.; 4]; 3];
+            let mut instances = [0; 3];
             let mut uv = [[0.; 2]; 3];
             for j in 0..3 {
                 let k = self
@@ -164,6 +165,7 @@ impl<'a> FTopology<'a> {
                     tangents[j] = [x, y, z, w];
                 }
                 if let Some(tex) = texture {
+                    instances[j] = k;
                     uv[j] = tex.vector(2, k).map_err(|e| format!("UV {k}: {e}"))?
                 }
             }
@@ -179,8 +181,10 @@ impl<'a> FTopology<'a> {
             if tangent.is_some() {
                 mesh.tangents.push(tangents)
             }
-            if texture.is_some() {
-                mesh.uv0.push(uv)
+            if let Some(tex) = texture {
+                mesh.uv0.push(uv);
+                tex.append_uvs(&mut mesh.extra_uvs, instances)
+                    .map_err(|e| format!("Legacy face {face}: {e}"))?;
             }
         }
         faces

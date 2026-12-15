@@ -74,7 +74,7 @@ impl Value {
         };
         match op {
             0. => Some(Self::Constant([x, y, z])),
-            12. => Some(Self::Uv(Coordinates {
+            12. if z == 0. => Some(Self::Uv(Coordinates {
                 scale: [x, y],
                 offset: [0.; 2],
             })),
@@ -273,6 +273,9 @@ impl FMeshMaterialShader {
                 .uniform_parameters()
                 .map_err(|e| format!("Material uniform buffer: {e}"))?,
             attachment,
+            vertex_color: graph.vertex_color,
+            extra_uv: graph.extra_uv,
+            object_bounds: graph.object_bounds,
             tangent_space: graph.tangent_space,
         }));
         Ok(Some(shader))
@@ -440,6 +443,9 @@ impl FMeshPassProcessor {
                     resources: Vec::new(),
                     uniforms: Vec::new(),
                     attachment: Channel::WorldNormal.attachment(),
+                    vertex_color: false,
+                    extra_uv: [0; 2],
+                    object_bounds: false,
                     tangent_space: false,
                 }));
             }

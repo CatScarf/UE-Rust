@@ -48,5 +48,26 @@ pub(super) fn run() -> Result<(), String> {
         assert_eq!(proxy.mesh.polygon_groups[14..], [1, 1]);
         assert_eq!(proxy.mesh.uv0.len(), 16);
     }
+    convex_floor().map_err(|e| format!("Continuous contact: {e}"))
+}
+
+/// Sweep a tetrahedron through a thin floor at high speed and check filtering.
+fn convex_floor() -> Result<(), String> {
+    let points = [[-1., -1., 2.], [1., -1., 2.], [0., 1., 2.], [0., 0., 6.]];
+    let indices =
+        chaos::convex_builder::build(&points).map_err(|e| format!("Moving tetrahedron: {e}"))?;
+    let query = chaos::FConvexSweep::new(&points, &indices, [0., 0., -1.])
+        .map_err(|e| format!("Tetrahedron query: {e}"))?;
+    let faces = [[[-10., -10., 0.], [10., -10., 0.], [0., 10., 0.]]];
+    let tree = geometry_core::TMeshAABBTree3::build(&faces);
+    let mesh = chaos::FTriangleMeshImplicitObject {
+        tree: &tree,
+        faces: &faces,
+    };
+    let hit = query
+        .cast(&mesh, 500., |_| true)
+        .ok_or("Crossed the floor")?;
+    assert!((hit.distance - 2.).abs() < 1e-7 && hit.normal[2] > 0.99);
+    assert!(query.cast(&mesh, 500., |_| false).is_none());
     Ok(())
 }

@@ -852,6 +852,9 @@ impl FStaticMeshScene {
                                 &proxy.spans,
                             )
                             .map_err(|e| format!("Procedural collision {}: {e}", child.name))?;
+                        collision
+                            .attach_convex(child.export, *pose, &child.hulls)
+                            .map_err(|e| format!("Body {}: {e}", child.name))?;
                         let slots = proxy
                             .mesh
                             .materials

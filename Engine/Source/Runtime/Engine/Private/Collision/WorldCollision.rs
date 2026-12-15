@@ -2,6 +2,38 @@ use crate::UWorld;
 use ue_core::transform::FVector;
 
 impl UWorld {
+    /// Query simple collision for a detached convex while excluding its owning actor.
+    pub(crate) fn sweep_convex(
+        &self,
+        owner: usize,
+        query: &chaos::FConvexSweep<'_>,
+        dir: FVector,
+        mut length: f64,
+    ) -> Option<chaos::FHit> {
+        let geometry = self.geometry.as_ref()?;
+        let mut best = None;
+        for (index, shape) in geometry.components.iter().enumerate() {
+            if owner == index {
+                continue;
+            }
+            let Some(shape) = shape else { continue };
+            let Some(body) = shape.collision.as_ref() else {
+                continue;
+            };
+            let render = chaos::FTriangleMeshImplicitObject {
+                tree: &shape.tree,
+                faces: &shape.faces,
+            };
+            if let Some(hit) = body.sweep_convex(render, query, dir, length)
+                && best.is_none_or(|old| hit.precedes(old, dir))
+            {
+                length = hit.distance;
+                best = Some(hit)
+            }
+        }
+        best
+    }
+
     /// Select the nearest blocking triangle among the loaded runtime components.
     pub(crate) fn sweep_capsule(
         &self,

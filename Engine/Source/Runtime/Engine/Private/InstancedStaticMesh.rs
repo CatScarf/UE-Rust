@@ -13,6 +13,7 @@ pub use procedural_mesh_component::{
 
 pub struct FLevelMeshComponent {
     pub procedural: Option<UProceduralMeshComponent>,
+    pub(crate) hulls: std::sync::Arc<Vec<crate::convex::FKConvexElem>>,
     pub name: String,
     pub(crate) export: i32,
     pub(crate) instanced: bool,
@@ -119,6 +120,14 @@ impl FLevelMeshComponent {
         }
         Ok(Some(Self {
             name: item.name.clone(),
+            hulls: if procedural.is_some() {
+                std::sync::Arc::new(
+                    crate::body::UBodySetup::procedural(bytes, package, index, &fields)
+                        .map_err(|e| format!("Procedural collision {index}: {e}"))?,
+                )
+            } else {
+                Default::default()
+            },
             procedural,
             export: index,
             instanced: class == "InstancedStaticMeshComponent",

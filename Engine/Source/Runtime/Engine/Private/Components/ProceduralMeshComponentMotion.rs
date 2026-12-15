@@ -108,6 +108,9 @@ impl FStaticMeshInstance {
                     &proxy.spans,
                 )
                 .map_err(|e| format!("Clipped collision {id}: {e}"))?;
+            collision
+                .attach_convex(id, pose, &body.hulls)
+                .map_err(|e| format!("Slice body {id}: {e}"))?;
             let mut slots = Vec::new();
             for (i, name) in proxy.mesh.materials.iter().enumerate() {
                 let binding = materials

@@ -9,11 +9,13 @@ use ue_engine::{
 };
 
 pub(super) struct FControllerAssets {
+    settings: ue_engine::input_settings::UInputSettings,
     bindings: FLevelScriptBindings,
     lights: Vec<ULocalLightComponent>,
 }
 
 pub(super) struct FControllerSession<'a> {
+    pub input: ue_engine::player_input::UPlayerInput,
     pub controller: APlayerController,
     pub level: FLevelScriptRuntime<'a>,
     initial: Vec<ULocalLightComponent>,
@@ -38,6 +40,8 @@ impl FControllerAssets {
         let bindings = FLevelScriptBindings::for_interaction(content, &bytes, partition)
             .map_err(|e| format!("Link controller level: {e}"))?;
         Ok(Self {
+            settings: ue_engine::input_settings::UInputSettings::project(content)
+                .map_err(|e| format!("Controller mappings: {e}"))?,
             bindings,
             lights: partition.local_lights.clone(),
         })
@@ -58,6 +62,7 @@ impl FControllerAssets {
             .bind_pointer(classes)
             .map_err(|e| format!("Bind click events: {e}"))?;
         Ok(FControllerSession {
+            input: ue_engine::player_input::UPlayerInput::new(self.settings.clone()),
             controller: Default::default(),
             level,
             initial,
@@ -79,6 +84,7 @@ impl FControllerSession<'_> {
 
     /// Release the held button at its last location before clearing the hover target.
     pub fn blur(&mut self, point: Option<FIntPoint>) {
+        self.input.flush_pressed_keys();
         if self.pressed {
             self.button(point, false)
         }
@@ -100,7 +106,20 @@ impl FControllerSession<'_> {
         }
         let segment =
             |p: Option<FIntPoint>| p.zip(view).and_then(|(p, v)| v.pointer_segment(p, 100000.));
-        let mut dispatched = 0;
+        self.level
+            .set_frame_delta(dt)
+            .map_err(|e| format!("Input frame: {e}"))?;
+        let fov = view.filter(|v| v.focal > 0.).map_or(90., |v| {
+            2. * (v.rect.width() as f32 * 0.5 / v.focal).atan().to_degrees()
+        });
+        self.input
+            .process_input(dt, fov)
+            .map_err(|e| format!("Controller axes: {e}"))?;
+        let mut dispatched = self
+            .level
+            .process_input(&mut self.input, false)
+            .map_err(|e| format!("Controller actor bindings: {e}"))?;
+        self.input.finish_frame();
         let mut last = None;
         for (at, pressed) in self.events.drain(..) {
             if last != Some(at) {
@@ -124,7 +143,7 @@ impl FControllerSession<'_> {
         }
         self.controller.cursor_hit = self.level.pointer_hit().map(|h| h.result);
         self.level
-            .tick(dt)
+            .tick_world(world, dt)
             .map_err(|e| format!("Controller Tick: {e}"))?;
         Ok(dispatched)
     }
@@ -135,6 +154,8 @@ impl FControllerSession<'_> {
             .reset_components(&self.initial)
             .map_err(|e| format!("Reset controller: {e}"))?;
         self.controller.cursor_hit = None;
+        self.input.flush_pressed_keys();
+        self.input.finish_frame();
         self.events.clear();
         self.pressed = false;
         self.begun = false;

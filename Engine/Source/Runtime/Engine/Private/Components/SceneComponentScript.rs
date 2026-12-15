@@ -54,7 +54,7 @@ impl FSceneComponentBindings {
                 {
                     initial.insert(item.export, *pose);
                     if let Some(mesh) = &item.procedural {
-                        procedural.bind(item.export, mesh)
+                        procedural.bind(item.export, mesh, item.hulls.clone())
                     }
                     if let Some(params) = &item.spline {
                         splines.bind_mesh(item.export, params)

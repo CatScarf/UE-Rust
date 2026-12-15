@@ -117,6 +117,7 @@ pub fn run(content: &std::path::Path, world: &mut ue_engine::UWorld) -> Result<(
             level.component_errors
         ));
     }
+    player_cut(content, world).map_err(|e| format!("Local player: {e}"))?;
     exercise(content, world).map_err(|e| format!("Slice graph: {e}"))
 }
 
@@ -188,7 +189,18 @@ fn exercise(content: &std::path::Path, world: &mut ue_engine::UWorld) -> Result<
         let before = game
             .component_transform(*other)
             .ok_or("Lost detached mesh")?;
-        game.tick(0.016)
+        let hulls = game
+            .procedural_hulls(*other)
+            .ok_or("Missing detached collision")?;
+        eprintln!(
+            "Procedural hulls kept={} detached={}",
+            game.procedural_hulls(138).map_or(0, |v| v.len()),
+            hulls.len()
+        );
+        if hulls.is_empty() {
+            return Err("Empty detached collision".into());
+        }
+        game.tick_world(world, 0.016)
             .map_err(|e| format!("Detached motion: {e}"))?;
         if game
             .component_transform(*other)
@@ -224,6 +236,29 @@ fn exercise(content: &std::path::Path, world: &mut ue_engine::UWorld) -> Result<
         {
             return Err("Detached geometry mismatch".into());
         }
+        for _ in 0..12 {
+            game.tick_world(world, 0.1)
+                .map_err(|e| format!("Falling hull: {e}"))?;
+        }
+        let landed = game.component_transform(*other).ok_or("No settled body")?;
+        eprintln!(
+            "Procedural fall {:?} -> {:?}",
+            before.translation, landed.translation
+        );
+        if landed.translation[2] >= before.translation[2]
+            || landed.translation[2] < before.translation[2] - 500.
+        {
+            return Err("Detached hull missed the level".into());
+        }
+
+        game.tick_world(world, 0.1)
+            .map_err(|e| format!("Resting contact: {e}"))?;
+        let settled = game
+            .component_transform(*other)
+            .ok_or("Lost resting hull")?;
+        if (settled.translation[2] - landed.translation[2]).abs() > 1e-4 {
+            return Err("Unstable contact".into());
+        }
         let detached = game.procedural_mesh(*other).ok_or("No detached sections")?;
         if detached.sections().len() != 2 || shape.component_material_slots(*other, 1).is_empty() {
             return Err("Detached cap binding lost".into());
@@ -232,6 +267,116 @@ fn exercise(content: &std::path::Path, world: &mut ue_engine::UWorld) -> Result<
             "Procedural graph detached sections={} faces={count}",
             detached.sections().len()
         );
+        use core_uobject::frame::Value;
+        let bone = Value::Name("None".into());
+        let Value::Vector(rest) = game
+            .procedural_physics(
+                *other,
+                "GetPhysicsLinearVelocity",
+                std::slice::from_ref(&bone),
+            )
+            .map_err(|e| format!("Pre-impulse speed: {e}"))?
+        else {
+            return Err("Missing speed".into());
+        };
+        let Value::Float(mass) = game
+            .procedural_physics(*other, "GetMass", &[])
+            .map_err(|e| format!("Detached mass: {e}"))?
+        else {
+            return Err("Missing mass".into());
+        };
+        if !mass.is_finite() || mass <= 0. {
+            return Err("Invalid cut mass".into());
+        }
+        game.procedural_physics(
+            *other,
+            "AddImpulse",
+            &[
+                Value::Vector([20. * f64::from(mass), 0., 0.]),
+                bone.clone(),
+                Value::Bool(false),
+            ],
+        )
+        .map_err(|e| format!("Slide: {e}"))?;
+        game.tick_world(world, 0.05)
+            .map_err(|e| format!("Slide contact: {e}"))?;
+        let moved = game
+            .component_transform(*other)
+            .ok_or("Lost sliding hull")?;
+        eprintln!("Procedural mass {mass} kg slide {:?}", moved.translation);
+        if (moved.translation[0] - settled.translation[0] - (rest[0] + 20.) * 0.05).abs() > 1e-4
+            || (moved.translation[2] - settled.translation[2]).abs() > 1e-4
+        {
+            return Err("Lost slide tangent".into());
+        }
+        game.procedural_physics(*other, "SetEnableGravity", &[Value::Bool(false)])
+            .map_err(|e| format!("Disable gravity: {e}"))?;
+        game.procedural_physics(
+            *other,
+            "SetMassOverrideInKg",
+            &[bone.clone(), Value::Float(2.), Value::Bool(true)],
+        )
+        .map_err(|e| format!("Override mass: {e}"))?;
+        game.procedural_physics(
+            *other,
+            "AddImpulse",
+            &[Value::Vector([0., 0., 200.]), bone, Value::Bool(false)],
+        )
+        .map_err(|e| format!("Launch: {e}"))?;
+        game.tick_world(world, 0.05)
+            .map_err(|e| format!("Impulse flight: {e}"))?;
+        let flown = game
+            .component_transform(*other)
+            .ok_or("Lost launched body")?;
+        if (flown.translation[2] - moved.translation[2] - (rest[2] + 100.) * 0.05).abs() > 1e-4 {
+            return Err("Invalid launch height".into());
+        }
+        game.publish(world)
+            .map_err(|e| format!("Publish launched mesh: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Trigger the same cut from local player key delivery and restore the original scene.
+fn player_cut(content: &std::path::Path, world: &mut ue_engine::UWorld) -> Result<(), String> {
+    let config = ue_core::config::FConfigFile::read(&content.join("../Config/DefaultEngine.ini"))
+        .map_err(|e| format!("Game config: {e}"))?;
+    let game = ue_engine::game_mode_base::AGameModeBase::for_world(content, &config, world)
+        .map_err(|e| format!("Procedural game: {e}"))?;
+    let mut assets = ue_launch::FPlayerAssets::load(content, &game, world)
+        .map_err(|e| format!("Procedural player: {e}"))?;
+    let mut player = assets
+        .bind()
+        .map_err(|e| format!("Possess procedural player: {e}"))?;
+    let total = |world: &ue_engine::UWorld| world.geometry.as_ref().map(|scene| scene.triangles());
+    let initial = total(world);
+    player.keyboard(38, true);
+    player
+        .tick_delta(world, 0.016)
+        .map_err(|e| format!("Rotate plane: {e}"))?;
+    player
+        .publish(world)
+        .map_err(|e| format!("BeginPlay scene: {e}"))?;
+    let before = total(world);
+    player.keyboard(38, false);
+    player.keyboard(1, true);
+    player
+        .tick_delta(world, 0.016)
+        .map_err(|e| format!("Click plane: {e}"))?;
+    player
+        .publish(world)
+        .map_err(|e| format!("Player slice: {e}"))?;
+    let after = total(world);
+    player.keyboard(1, false);
+    player
+        .tick_delta(world, 0.016)
+        .map_err(|e| format!("Release slice: {e}"))?;
+    player
+        .restore(world)
+        .map_err(|e| format!("End player slice: {e}"))?;
+    eprintln!("Procedural player triangles {initial:?} -> {before:?} -> {after:?}");
+    if before == after || initial != total(world) {
+        return Err("Player cut or reset failed".into());
     }
     Ok(())
 }

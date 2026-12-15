@@ -1306,18 +1306,17 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .dispatch(id, name, args)
                 .map_err(|e| format!("Call actor: {e}"));
         }
-        if let ("SetSimulatePhysics", [Value::Bool(enabled)]) = (name, &*args) {
-            let scene = &mut self
-                .actors
-                .get_mut(&self.id)
-                .ok_or("Missing body owner")?
+        if let Some(owner) = self.actors.get_mut(&self.id)
+            && owner.data.scene.procedural.meshes.contains_key(&id)
+            && let Some(pose) = owner.data.scene.world(id)
+            && let Some(value) = owner
                 .data
-                .scene;
-            scene
+                .scene
                 .procedural
-                .simulate(id, *enabled)
-                .map_err(|e| format!("Simulate {id}: {e}"))?;
-            return Ok(Value::Void);
+                .physics(id, pose, name, args)
+                .map_err(|e| format!("Physics {id}.{name}: {e}"))?
+        {
+            return Ok(value);
         }
         if let ("SetMaterial", [Value::Int(index), material]) = (name, &*args) {
             let index = usize::try_from(*index).map_err(|e| format!("Material slot: {e}"))?;

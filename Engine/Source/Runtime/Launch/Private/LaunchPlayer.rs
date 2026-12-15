@@ -570,7 +570,7 @@ impl FLocalPlayer<'_> {
             FPlayerRouting::Enhanced { input, .. } => {
                 input.input_key("MouseWheelAxis", [steps.into(), 0., 0.]);
             }
-            FPlayerRouting::Native(_) => {}
+            FPlayerRouting::Native(p) => p.input.input_wheel(steps),
             FPlayerRouting::Legacy(p) => p.input.input_wheel(steps),
         }
     }
@@ -644,6 +644,7 @@ impl FLocalPlayer<'_> {
                 input.input_key(key, [f64::from(u8::from(down)), 0., 0.]);
             }
             FPlayerRouting::Native(p) => {
+                p.input.input_key(key, down);
                 if key == "LeftMouseButton" {
                     p.button(self.cursor, down)
                 }
@@ -658,7 +659,7 @@ impl FLocalPlayer<'_> {
             FPlayerRouting::Enhanced { input, .. } => {
                 input.input_key("Mouse2D", [f64::from(dx), -f64::from(dy), 0.]);
             }
-            FPlayerRouting::Native(_) => {}
+            FPlayerRouting::Native(p) => p.input.mouse_delta(dx as f32, -(dy as f32)),
             FPlayerRouting::Legacy(p) => p.input.mouse_delta(dx as f32, -(dy as f32)),
         }
     }

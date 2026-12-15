@@ -4,7 +4,11 @@ use ue_core::{
     transform::{FQuat, FTransform, FVector},
 };
 
-#[derive(Debug)]
+#[path = "../../Private/PhysicsEngine/ConvexElem.rs"]
+mod clipping;
+pub(crate) use clipping::FCutPlane;
+
+#[derive(Clone, Debug)]
 pub struct FKConvexElem {
     pub vertices: Vec<FVector>,
     pub indices: Vec<[usize; 3]>,

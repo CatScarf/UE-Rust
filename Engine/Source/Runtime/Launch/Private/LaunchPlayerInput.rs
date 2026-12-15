@@ -63,14 +63,8 @@ impl FPlayerInputAssets {
         world: &UWorld,
         classes: Vec<FGeneratedClassData>,
     ) -> Result<Self, String> {
-        let ini = content
-            .parent()
-            .ok_or("Missing project directory")?
-            .join("Config/DefaultInput.ini");
-        let config = ue_core::config::FConfigFile::read(&ini)
-            .map_err(|e| format!("Input configuration: {e}"))?;
         let settings =
-            UInputSettings::read(&config).map_err(|e| format!("Project mappings: {e}"))?;
+            UInputSettings::project(content).map_err(|e| format!("Legacy input settings: {e}"))?;
         let partition = world.partition.as_ref().ok_or("Missing input world")?;
         let path = world.map_package.as_deref().ok_or("Missing map name")?;
         let file = ue_core::paths::FPaths::game_asset(content, path)

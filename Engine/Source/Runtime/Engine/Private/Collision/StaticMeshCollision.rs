@@ -122,6 +122,70 @@ impl FStaticMeshCollision {
         Ok(())
     }
 
+    /// Attach the saved simple convex collision independently of mesh section visibility.
+    pub(crate) fn attach_convex(
+        &mut self,
+        component: i32,
+        pose: FTransform,
+        hulls: &[crate::convex::FKConvexElem],
+    ) -> Result<(), String> {
+        if hulls.is_empty() {
+            return Ok(());
+        }
+        let source = self
+            .source
+            .iter()
+            .rev()
+            .find(|s| s.component == component)
+            .ok_or("No procedural span for hulls")?;
+        let first = self.local.len();
+        for hull in hulls {
+            for face in &hull.indices {
+                self.local
+                    .push(face.map(|i| pose.position(hull.vertices[i])));
+            }
+        }
+        self.simple.push(FShapeSpan {
+            first,
+            end: self.local.len(),
+            component,
+            instance: -1,
+            pose,
+            responses: source.responses.clone(),
+            complex: false,
+            simple: true,
+        });
+        Ok(())
+    }
+
+    /// Test convex bodies against the collision representation chosen by each component.
+    pub(crate) fn sweep_convex(
+        &self,
+        render: chaos::FTriangleMeshImplicitObject<'_>,
+        query: &chaos::FConvexSweep<'_>,
+        direction: [f64; 3],
+        mut limit: f64,
+    ) -> Option<chaos::FHit> {
+        let simple = chaos::FTriangleMeshImplicitObject {
+            tree: &self.tree,
+            faces: &self.faces,
+        };
+        let mut best = None;
+        for (mesh, spans) in [(simple, &self.simple), (render, &self.source)] {
+            if spans.is_empty() {
+                continue;
+            }
+            if let Some(hit) = query.cast(&mesh, limit, |index| {
+                Self::span(spans, index).is_some_and(|s| s.accepts("PhysicsBody", false))
+            }) && best.is_none_or(|old| hit.precedes(old, direction))
+            {
+                limit = hit.distance;
+                best = Some(hit);
+            }
+        }
+        best
+    }
+
     /// Register independently enabled triangle sections under a single component identity.
     pub(crate) fn procedural(
         &mut self,

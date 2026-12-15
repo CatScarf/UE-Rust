@@ -59,6 +59,22 @@ pub struct UInputSettings {
 }
 
 impl UInputSettings {
+    /// Read project input mappings for native and scripted player controllers.
+    pub fn project(content: &std::path::Path) -> Result<Self, String> {
+        let ini = content
+            .parent()
+            .ok_or("Missing project directory")?
+            .join("Config/DefaultInput.ini");
+        if !ini
+            .try_exists()
+            .map_err(|e| format!("Check input configuration: {e}"))?
+        {
+            return Ok(Self::default());
+        }
+        let config = FConfigFile::read(&ini).map_err(|e| format!("Input configuration: {e}"))?;
+        Self::read(&config).map_err(|e| format!("Project mappings: {e}"))
+    }
+
     /// Load game mappings after config array additions, removals and clears.
     pub fn read(config: &FConfigFile) -> Result<Self, String> {
         let mut out = Self {

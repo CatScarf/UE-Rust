@@ -202,6 +202,11 @@ impl UPlayerInput {
         ["MouseX", "MouseY"].map(|key| self.axes.get(key).copied().unwrap_or_default())
     }
 
+    /// Discard unhandled digital edges after the last input component has run.
+    pub fn finish_frame(&mut self) {
+        self.edges.clear()
+    }
+
     /// Return unconsumed edges to lower-priority components in their original order.
     pub(crate) fn restore_events(&mut self, events: Vec<(FInputChord, EInputEvent)>) {
         self.edges = events;

@@ -1,7 +1,10 @@
 #[path = "ConvexBuilder.rs"]
 pub mod convex_builder;
+#[path = "Collision/ConvexTriangleSweep.rs"]
+mod convex_sweep;
 #[path = "../../Public/Chaos/GJK.rs"]
 mod gjk;
+pub use convex_sweep::FConvexSweep;
 #[path = "Collision/MTD.rs"]
 mod mtd;
 pub use mtd::FMTDResult;

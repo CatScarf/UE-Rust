@@ -259,3 +259,59 @@ fn material(project: &std::path::Path) -> Result<(), String> {
     eprintln!("Movement material {textures:?} samples={}", samples.len());
     Ok(())
 }
+
+/// Measure continuous collision through a tiled surface with a shared triangle hierarchy.
+pub fn convex_casts() -> Result<(), String> {
+    let mut faces = Vec::new();
+    for i in 0..32 {
+        for j in 0..32 {
+            let x = i as f32 * 10.;
+            let y = j as f32 * 10.;
+            let a = [x, y, 0.];
+            let b = [x + 10., y, 0.];
+            let c = [x + 10., y + 10., 0.];
+            let d = [x, y + 10., 0.];
+            faces.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    let tree = geometry_core::TMeshAABBTree3::build(&faces);
+    let mesh = chaos::FTriangleMeshImplicitObject {
+        tree: &tree,
+        faces: &faces,
+    };
+    let base = [
+        [-2., -2., 30.],
+        [2., -2., 30.],
+        [0., 2., 30.],
+        [0., 0., 35.],
+    ];
+    let indices =
+        chaos::convex_builder::build(&base).map_err(|e| format!("Benchmark hull: {e}"))?;
+    let mut samples = [std::time::Duration::ZERO; 5];
+    for sample in &mut samples {
+        let start = std::time::Instant::now();
+        for i in 0..128 {
+            let points = base.map(|[x, y, z]| {
+                [
+                    x + f64::from(i % 32) * 10. + 5.,
+                    y + f64::from(i / 32) * 10. + 5.,
+                    z,
+                ]
+            });
+            let query = chaos::FConvexSweep::new(&points, &indices, [0., 0., -1.])
+                .map_err(|e| format!("Benchmark cast: {e}"))?;
+            let hit = query.cast(&mesh, 60., |_| true).ok_or("Missed tile")?;
+            if (hit.distance - 30.).abs() > 1e-6 {
+                return Err("Incorrect tile distance".into());
+            }
+        }
+        *sample = start.elapsed();
+    }
+    samples.sort_unstable();
+    eprintln!(
+        "Chaos convex sweep median {:?} per cast on {} triangles",
+        samples[2] / 128,
+        faces.len()
+    );
+    Ok(())
+}

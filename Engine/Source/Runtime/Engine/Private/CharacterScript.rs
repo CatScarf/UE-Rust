@@ -145,6 +145,13 @@ impl FLevelScriptRuntime<'_> {
         }
         self.tick(seconds)
             .map_err(|e| format!("World scripts: {e}"))?;
+        for actor in self.actors.values_mut().filter(|a| !a.destroyed) {
+            let scene = &mut actor.data.scene;
+            scene
+                .procedural
+                .solve(world, scene.slot)
+                .map_err(|e| format!("Procedural contact {}: {e}", scene.slot))?;
+        }
         if let Some(id) = self.input.controlled {
             let actor = self
                 .actors

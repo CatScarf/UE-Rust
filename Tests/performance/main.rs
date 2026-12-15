@@ -46,6 +46,7 @@ fn compare_reference(median: Duration) -> Result<(), String> {
 fn main() -> Result<(), String> {
     let start = std::time::Instant::now();
     let size = (1920, 1080);
+    movement::convex_casts().map_err(|e| format!("Chaos benchmark: {e}"))?;
     material_texture::measure().map_err(|e| format!("Material texture benchmark: {e}"))?;
     slate_core::font::FCompositeFont::initialize()
         .map_err(|e| format!("Load benchmark fonts: {e}"))?;

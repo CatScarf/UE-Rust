@@ -9,6 +9,7 @@ use ue_core::archive::FArchive;
 #[derive(Clone, Default, Debug)]
 pub struct FBodyInstance {
     profile: Option<String>,
+    object: Option<String>,
     query: Option<bool>,
     channels: BTreeMap<String, ECollisionResponse>,
     custom: bool,
@@ -48,6 +49,9 @@ impl FBodyInstance {
         if self.profile.is_none() {
             self.profile.clone_from(&parent.profile)
         }
+        if self.object.is_none() {
+            self.object.clone_from(&parent.object)
+        }
         self.query = self.query.or(parent.query);
         if !self.custom {
             self.channels.clone_from(&parent.channels);
@@ -63,6 +67,9 @@ impl FBodyInstance {
     ) -> FCollisionResponseContainer {
         let key = self.profile.as_deref().unwrap_or(default);
         let mut result = profiles.resolve(key);
+        if let Some(object) = &self.object {
+            result.object.clone_from(object)
+        }
         if let Some(enabled) = self.query {
             result.query = enabled
         }
@@ -83,6 +90,11 @@ impl FBodyInstance {
         let tags = fields(package, body).map_err(|e| format!("Body properties: {e}"))?;
         for field in &tags {
             match field.name.as_str() {
+                "ObjectType" if field.data.len() == 8 => {
+                    let value = name(package, field).map_err(|e| format!("Object channel: {e}"))?;
+                    let channel = value.rsplit("::").next().unwrap_or(&value);
+                    self.object = Some(channel.strip_prefix("ECC_").unwrap_or(channel).into())
+                }
                 "CollisionProfileName" => {
                     self.profile =
                         Some(name(package, field).map_err(|e| format!("Collision profile: {e}"))?)

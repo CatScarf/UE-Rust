@@ -101,3 +101,107 @@ impl UWorld {
         nearest
     }
 }
+
+pub(crate) struct FBoxQuery<'a> {
+    pub start: FVector,
+    pub end: FVector,
+    pub half: FVector,
+    pub rotation: ue_core::transform::FQuat,
+    pub objects: Vec<&'a str>,
+    pub complex: bool,
+    pub direction: FVector,
+}
+
+impl FBoxQuery<'_> {
+    /// Cast a rotated box against matching object types while retaining the winning primitive.
+    pub fn sweep(
+        &mut self,
+        world: &UWorld,
+        accept: impl Fn(i32) -> bool,
+    ) -> Result<Option<FSceneQueryHit>, String> {
+        let delta: FVector = std::array::from_fn(|i| self.end[i] - self.start[i]);
+        let length = delta[0].hypot(delta[1]).hypot(delta[2]);
+        if !length.is_finite() || self.half.iter().any(|v| !v.is_finite() || *v <= 0.) {
+            return Err("Invalid box trace".into());
+        }
+        if length <= f64::EPSILON {
+            return Err("Stationary box overlap requires a penetration query".into());
+        }
+        self.direction = delta.map(|v| v / length);
+        let points: [FVector; 8] = std::array::from_fn(|index| {
+            let corner = self.rotation.rotate(std::array::from_fn(|i| {
+                if index & (1 << i) == 0 {
+                    -self.half[i]
+                } else {
+                    self.half[i]
+                }
+            }));
+            std::array::from_fn(|i| self.start[i] + corner[i])
+        });
+        let faces = [
+            [0, 1, 3],
+            [0, 3, 2],
+            [4, 6, 7],
+            [4, 7, 5],
+            [0, 4, 5],
+            [0, 5, 1],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 2, 6],
+            [0, 6, 4],
+            [1, 5, 7],
+            [1, 7, 3],
+        ];
+        let cast = chaos::FConvexSweep::new(&points, &faces, self.direction)
+            .map_err(|e| format!("Trace shape: {e}"))?;
+        let level = world
+            .partition
+            .as_ref()
+            .and_then(|p| p.persistent_level.as_ref())
+            .ok_or("Missing collision level")?;
+        let geometry = world
+            .geometry
+            .as_ref()
+            .ok_or("Missing collision geometry")?;
+        let mut limit = length;
+        let mut result = None;
+        for (owner, (component, &actor)) in geometry
+            .components
+            .iter()
+            .zip(&level.actor_exports)
+            .enumerate()
+        {
+            if !accept(actor) {
+                continue;
+            }
+            let Some(shape) = component else { continue };
+            let Some(body) = &shape.collision else {
+                continue;
+            };
+            let render = chaos::FTriangleMeshImplicitObject {
+                tree: &shape.tree,
+                faces: &shape.faces,
+            };
+            if let Some(contact) = body.sweep_objects(render, self, &cast, limit) {
+                limit = contact.hit.distance;
+                let location = std::array::from_fn(|i| self.start[i] + self.direction[i] * limit);
+                result = Some(FSceneQueryHit {
+                    actor,
+                    component: contact.component,
+                    item: contact.item,
+                    face: contact.face,
+                    result: FHitResult {
+                        actor: owner,
+                        start: self.start,
+                        end: self.end,
+                        location,
+                        normal: contact.hit.normal,
+                        time: limit / length,
+                        depth: limit,
+                    },
+                });
+            }
+        }
+        Ok(result)
+    }
+}

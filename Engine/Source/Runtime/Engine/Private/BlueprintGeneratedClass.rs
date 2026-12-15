@@ -50,6 +50,7 @@ pub use trace::{FScriptInteraction, FScriptTraceHit};
 
 #[derive(Default)]
 pub struct FLevelScriptBindings {
+    actor_classes: Vec<(i32, String)>,
     gravity_z: f64,
     sequences: BTreeMap<i32, sequence::FLevelSequencePlayer>,
     pointer: pointer::FPointerBindings,
@@ -91,6 +92,8 @@ struct FScriptActor {
 }
 
 pub struct FLevelScriptRuntime<'a> {
+    actor_classes: &'a [(i32, String)],
+    pub input_content: &'a std::path::Path,
     gravity_z: f64,
     sequences: BTreeMap<i32, sequence::FLevelSequencePlayer>,
     sequence_defaults: &'a BTreeMap<i32, sequence::FLevelSequencePlayer>,
@@ -293,6 +296,14 @@ impl FLevelScriptBindings {
             .map_err(|e| format!("Level collision: {e}"))?;
         let mut linked = self;
         linked.content = content.to_owned();
+        for &id in &level.actor_exports {
+            let actor =
+                ULevel::export(&map, id).map_err(|e| format!("Gameplay actor {id}: {e}"))?;
+            let class = map
+                .object(actor.class)
+                .map_err(|e| format!("Gameplay class {id}: {e}"))?;
+            linked.actor_classes.push((id, class.to_owned()));
+        }
 
         while let Some(id) = pending.pop() {
             if linked.actors.contains_key(&id) {
@@ -539,8 +550,13 @@ impl FLevelScriptBindings {
                     && map
                         .imports
                         .get(index.unsigned_abs() as usize - 1)
-                        .is_some_and(|import| import.class_name.starts_with("Material"))
-                {
+                        .is_some_and(|import| {
+                            import.class_name.starts_with("Material")
+                                || matches!(
+                                    import.class_name.as_str(),
+                                    "InputMappingContext" | "InputAction"
+                                )
+                        }) {
                     Value::ExternalObject(
                         map.imported_package(index)
                             .map_err(|e| format!("Material reference: {e}"))?
@@ -875,10 +891,12 @@ impl FLevelScriptBindings {
             view_mode: None,
             templates: &self.templates,
             sequences: self.sequences.clone(),
+            input_content: &self.content,
             sequence_defaults: &self.sequences,
             pointer: &self.pointer,
             placed: &self.placed,
             systems: Default::default(),
+            actor_classes: &self.actor_classes,
             sources: &self.classes,
             particles: Default::default(),
             script_materials: crate::mesh::script_material::FScriptMaterials::open(&self.content)
@@ -929,12 +947,27 @@ impl FLevelScriptRuntime<'_> {
         name: &str,
         args: &mut [Value],
     ) -> Result<Value, String> {
+        self.process_world_event(None, id, name, args)
+            .map_err(|e| format!("Dispatch {name}: {e}"))
+    }
+
+    /// Expose collision and component bounds only during synchronous world callbacks.
+    pub fn process_world_event(
+        &mut self,
+        world: Option<&crate::UWorld>,
+        id: i32,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
         let mut receiver = actor_script::FActorReceiver {
+            world,
             sequences: &mut self.sequences,
             random: &mut self.random,
             overlaps: &self.overlaps,
             delta_seconds: self.delta_seconds,
             next_component: &mut self.next_component,
+            actor_classes: self.actor_classes,
+            profiles: self.profiles,
             sources: self.sources,
             particles: &mut self.particles,
             input: &mut self.input,

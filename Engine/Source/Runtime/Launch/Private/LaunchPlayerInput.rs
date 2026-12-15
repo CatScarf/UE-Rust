@@ -36,6 +36,7 @@ pub(super) struct FPlayerInputAssets {
 pub(super) struct FPlayerInputSession<'a> {
     pub controller: APlayerController,
     pub input: UPlayerInput,
+    enhanced: enhanced_input::FEnhancedActorInput,
     ui: &'a ue_engine::user_interface_settings::UUserInterfaceSettings,
     component: UInputComponent<'a>,
     state: FPlayerScriptState<'a>,
@@ -135,6 +136,7 @@ impl FPlayerInputAssets {
         Ok(FPlayerInputSession {
             controller: Default::default(),
             state,
+            enhanced: Default::default(),
             input: UPlayerInput::new(self.settings.clone()),
             ui: &self.ui,
             component,
@@ -250,6 +252,7 @@ impl FPlayerInputSession<'_> {
 
     /// Discard transient material and light edits on leaving play.
     pub fn restore(&mut self, world: &mut UWorld) -> Result<(), String> {
+        self.enhanced = Default::default();
         self.state
             .level
             .reset_components(&self.initial)
@@ -377,11 +380,16 @@ impl FPlayerInputSession<'_> {
             .level
             .set_frame_delta(dt)
             .map_err(|e| format!("Input time: {e}"))?;
-        let actor_calls = receiver
-            .state
-            .level
-            .process_input(&mut self.input, false)
-            .map_err(|e| format!("Level input: {e}"))?;
+        let enhanced = self
+            .enhanced
+            .tick(world, &mut receiver.state.level, &self.input, dt)
+            .map_err(|e| format!("Enhanced actor input: {e}"))?;
+        let actor_calls = enhanced
+            + receiver
+                .state
+                .level
+                .process_input(&mut self.input, false)
+                .map_err(|e| format!("Level input: {e}"))?;
         receiver
             .state
             .level

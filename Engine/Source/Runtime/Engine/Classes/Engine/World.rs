@@ -29,7 +29,7 @@ pub mod client;
 #[path = "../../Private/KismetArrayLibrary.rs"]
 mod kismet_array;
 #[path = "../../Private/KismetMathLibrary.rs"]
-mod kismet_math;
+pub mod kismet_math;
 #[path = "../../Private/LatentActionManager.rs"]
 pub mod latent;
 #[path = "../../Private/PlayerCameraManager.rs"]

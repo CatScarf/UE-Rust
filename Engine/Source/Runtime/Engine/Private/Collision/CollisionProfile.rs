@@ -5,6 +5,7 @@ use ue_core::config::{FConfigFile, FConfigStruct};
 #[derive(Clone, Debug)]
 pub struct FCollisionResponseContainer {
     pub(crate) query: bool,
+    pub(crate) object: String,
     fallback: Response,
     channels: BTreeMap<String, Response>,
 }
@@ -14,6 +15,7 @@ impl FCollisionResponseContainer {
     pub(crate) fn new(fallback: Response) -> Self {
         Self {
             query: true,
+            object: "WorldStatic".into(),
             fallback,
             channels: Default::default(),
         }
@@ -70,6 +72,9 @@ impl FCollisionResponseContainer {
 
     /// Overlay channel entries on a new or edited collision profile.
     fn apply(&mut self, record: &FConfigStruct<'_>) -> Result<(), String> {
+        if let Some(channel) = record.member("ObjectTypeName").filter(|s| !s.is_empty()) {
+            self.object = channel.to_owned()
+        }
         if let Some(enabled) = record.member("CollisionEnabled") {
             self.query = Self::queries(enabled).map_err(|e| format!("Profile mode: {e}"))?;
         }
@@ -93,6 +98,7 @@ pub struct UCollisionProfile {
     profiles: BTreeMap<String, FCollisionResponseContainer>,
     redirects: BTreeMap<String, String>,
     traces: Vec<String>,
+    objects: Vec<String>,
 }
 
 impl UCollisionProfile {
@@ -124,6 +130,17 @@ impl UCollisionProfile {
         };
         let mut defaults = FCollisionResponseContainer::new(Response::Block);
         let mut traces = vec!["Visibility".to_string(), "Camera".to_string()];
+        let mut objects = [
+            "WorldStatic",
+            "WorldDynamic",
+            "Pawn",
+            "PhysicsBody",
+            "Vehicle",
+            "Destructible",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut object_slots = BTreeMap::new();
         let mut game = BTreeMap::new();
         for raw in entries("DefaultChannelResponses") {
             let row = FConfigStruct::parse(raw).map_err(|e| format!("Channel declaration: {e}"))?;
@@ -133,9 +150,9 @@ impl UCollisionProfile {
             )
             .map_err(|e| format!("Default {name}: {e}"))?;
             defaults.set(name, response);
-            if row
+            let trace = row
                 .flag("bTraceType")
-                .map_err(|e| format!("Channel {name}: {e}"))?
+                .map_err(|e| format!("Channel {name}: {e}"))?;
             {
                 let channel = row
                     .get("Channel")
@@ -144,11 +161,16 @@ impl UCollisionProfile {
                     let index = suffix
                         .parse::<u8>()
                         .map_err(|e| format!("Trace channel {channel}: {e}"))?;
-                    game.insert(index, name.to_owned());
+                    if trace {
+                        game.insert(index, name.to_owned());
+                    } else {
+                        object_slots.insert(index, name.to_owned());
+                    }
                 }
             }
         }
         traces.extend(game.into_values());
+        objects.extend(object_slots.into_values());
         let mut profiles: BTreeMap<String, FCollisionResponseContainer> = BTreeMap::new();
         for key in ["Profiles", "EditProfiles"] {
             for raw in entries(key) {
@@ -192,7 +214,15 @@ impl UCollisionProfile {
             profiles,
             redirects,
             traces,
+            objects,
         })
+    }
+
+    /// Resolve the object query ordinal independently of trace channels.
+    pub fn object_channel(&self, index: i32) -> Option<&str> {
+        self.objects
+            .get(usize::try_from(index).ok()?)
+            .map(String::as_str)
     }
 
     /// Map Blueprint trace query ordinals to the active project's channel names.
@@ -210,7 +240,10 @@ impl UCollisionProfile {
             return value.clone();
         }
         match key.as_str() {
-            "nocollision" => FCollisionResponseContainer::new(Response::Ignore),
+            "nocollision" => FCollisionResponseContainer {
+                query: false,
+                ..FCollisionResponseContainer::new(Response::Ignore)
+            },
             "overlapall" | "overlapalldynamic" | "trigger" => {
                 FCollisionResponseContainer::new(Response::Overlap)
             }

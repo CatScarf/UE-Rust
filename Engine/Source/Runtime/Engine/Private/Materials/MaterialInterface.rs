@@ -75,7 +75,11 @@ impl FMaterialCompiler<'_> {
             .ok_or("Missing material owner")?;
         let tags = Tag::read(scope.bytes, scope.package, asset)
             .map_err(|e| format!("Material settings: {e}"))?;
-        let Some(tag) = tags.iter().find(|t| t.name == "ShadingModel") else {
+        let Some(tag) = tags
+            .iter()
+            .rev()
+            .find(|t| matches!(t.name.as_str(), "ShadingModel" | "LightingModel"))
+        else {
             return Ok(false);
         };
         let name = scope
@@ -83,7 +87,10 @@ impl FMaterialCompiler<'_> {
             .names
             .resolve(&mut FArchive::new(tag.data))
             .map_err(|e| format!("Shading model name: {e}"))?;
-        Ok(name.ends_with("MSM_Subsurface"))
+        Ok(matches!(
+            name.rsplit("::").next(),
+            Some("MSM_Subsurface" | "MLM_Subsurface")
+        ))
     }
 
     /// Connect only the optical properties consumed by the selected blend policy.

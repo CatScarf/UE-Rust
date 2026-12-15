@@ -77,7 +77,8 @@ fn main() -> Result<(), String> {
             matches!(
                 name.to_str(),
                 Some(
-                    "Blueprint_ProceduralMesh.umap"
+                    "Blueprint_EnhancedInput.umap"
+                        | "Blueprint_ProceduralMesh.umap"
                         | "Blueprint_Mouse_Interaction.umap"
                         | "Blueprint_Advanced.umap"
                         | "Blueprint_Overview.umap"

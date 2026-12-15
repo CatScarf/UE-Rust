@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
+    pub profiles: Option<&'a crate::collision_profile::UCollisionProfile>,
+    pub actor_classes: &'a [(i32, String)],
+    pub world: Option<&'a crate::UWorld>,
     pub sequences: &'a mut BTreeMap<i32, super::sequence::FLevelSequencePlayer>,
     pub delta_seconds: f32,
     pub random: &'a mut u32,
@@ -25,6 +28,82 @@ pub(super) struct FActorReceiver<'a, 'b> {
 }
 
 impl FActorReceiver<'_, '_> {
+    /// Resolve mounted input assets without retaining package-local import numbers.
+    fn input_asset(&self, reference: &Value) -> Result<String, String> {
+        match reference {
+            Value::ExternalObject(path, _) => Ok(path.clone()),
+            Value::Object(index) => self
+                .active_package()
+                .ok_or("Missing input source")?
+                .imported_package(*index)
+                .map_err(|e| format!("Input asset {index}: {e}"))?
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Missing input import {index}")),
+            _ => Err(format!("Invalid input reference {reference:?}")),
+        }
+    }
+
+    /// Queue local subsystem changes for the next input evaluation.
+    fn enhanced_input(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        match (name, args) {
+            ("AddMappingContext", [reference, Value::Int(priority), Value::Struct(kind, _)])
+                if kind == "ModifyContextOptions" =>
+            {
+                let path = self
+                    .input_asset(reference)
+                    .map_err(|e| format!("Add context: {e}"))?;
+                if let Some((_, current)) = self
+                    .input
+                    .contexts
+                    .iter_mut()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(&path))
+                {
+                    *current = *priority
+                } else {
+                    self.input.contexts.push((path, *priority))
+                }
+            }
+            ("RemoveMappingContext", [reference, Value::Struct(kind, _)])
+                if kind == "ModifyContextOptions" =>
+            {
+                let path = self
+                    .input_asset(reference)
+                    .map_err(|e| format!("Remove context: {e}"))?;
+                self.input
+                    .contexts
+                    .retain(|(key, _)| !key.eq_ignore_ascii_case(&path));
+            }
+            ("ClearAllMappings", []) => self.input.contexts.clear(),
+            ("HasMappingContext", [reference]) => {
+                let path = self
+                    .input_asset(reference)
+                    .map_err(|e| format!("Lookup context: {e}"))?;
+                return Ok(Value::Bool(
+                    self.input
+                        .contexts
+                        .iter()
+                        .any(|(key, _)| key.eq_ignore_ascii_case(&path)),
+                ));
+            }
+            (
+                "InjectInputForAction",
+                [
+                    reference,
+                    Value::InputAction(value),
+                    Value::Array(modifiers),
+                    Value::Array(triggers),
+                ],
+            ) if modifiers.values().is_empty() && triggers.values().is_empty() => {
+                let path = self
+                    .input_asset(reference)
+                    .map_err(|e| format!("Injection target: {e}"))?;
+                self.input.injections.push((path, *value));
+            }
+            _ => return Err(format!("Unsupported subsystem call {name} {args:?}")),
+        }
+        Ok(Value::Void)
+    }
+
     /// Locate the package responsible for native argument layouts and component templates.
     pub(super) fn active_package(&self) -> Option<&core_uobject::package::FPackage> {
         let &(id, index) = self.stack.last()?;
@@ -414,6 +493,9 @@ impl FActorReceiver<'_, '_> {
 
 impl ScriptObject for FActorReceiver<'_, '_> {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
+        ("GetComponentBounds", &[1, 2, 3]),
+        ("BoxTraceSingleForObjects", &[9]),
+        ("K2_AddActorWorldOffset", &[2]),
         ("K2_SetActorLocation", &[2]),
         ("GetHitResultUnderCursorByChannel", &[2]),
         ("K2_SetActorTransform", &[2]),
@@ -801,7 +883,15 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                     .imported_package(*class)
                     .map_err(|e| format!("Actor query package: {e}"))?;
                 let mut ordered = Vec::new();
+                for (slot, (id, class)) in self.actor_classes.iter().enumerate() {
+                    if class == kind && !self.actors.contains_key(id) {
+                        ordered.push((slot, *id))
+                    }
+                }
                 for (&id, actor) in self.actors.iter() {
+                    if actor.destroyed {
+                        continue;
+                    }
                     let layers = self
                         .sources
                         .get(&actor.data.class)
@@ -909,6 +999,157 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                     }
                 }
                 Ok(Value::Bool(true))
+            }
+            (
+                "GetLocalPlayerSubSystemFromPlayerController",
+                [Value::ExternalObject(controller, _), Value::Object(class)],
+            ) if controller == "PlayerController"
+                && self.active_package().is_some_and(|p| {
+                    p.object(*class) == Ok("EnhancedInputLocalPlayerSubsystem")
+                }) =>
+            {
+                Ok(Value::Subsystem(*class))
+            }
+            (
+                "MakeInputActionValueOfType",
+                [
+                    Value::Double(x),
+                    Value::Double(y),
+                    Value::Double(z),
+                    Value::Int(kind),
+                ],
+            ) if (0..=3).contains(kind) => {
+                let mut value = [*x, *y, *z];
+                value[(*kind as usize).max(1)..].fill(0.);
+                Ok(Value::InputAction(value))
+            }
+            ("Conv_InputActionValueToBool", [Value::InputAction(v)]) => {
+                Ok(Value::Bool(v.iter().any(|x| *x != 0.)))
+            }
+            ("Conv_InputActionValueToAxis1D", [Value::InputAction(v)]) => Ok(Value::Double(v[0])),
+            ("Conv_InputActionValueToAxis2D", [Value::InputAction(v)]) => {
+                Ok(Value::Vector2([v[0], v[1]]))
+            }
+            ("Conv_InputActionValueToAxis3D", [Value::InputAction(v)]) => Ok(Value::Vector(*v)),
+            ("K2_AddActorWorldOffset", [Value::Vector(delta), sweep, hit, teleport]) => {
+                let start = self
+                    .actors
+                    .get(&self.id)
+                    .ok_or("Missing offset actor")?
+                    .data
+                    .scene
+                    .parent
+                    .translation;
+                let mut pins = [
+                    Value::Vector(std::array::from_fn(|i| start[i] + delta[i])),
+                    sweep.clone(),
+                    Value::Void,
+                    teleport.clone(),
+                ];
+                self.invoke("K2_SetActorLocation", &mut pins)
+                    .map_err(|e| format!("World offset: {e}"))?;
+                *hit = std::mem::replace(&mut pins[2], Value::Void);
+                Ok(Value::Void)
+            }
+            ("K2_SetActorRotation", [Value::Rotator(rot), Value::Bool(teleport)]) => {
+                let mut pose = self
+                    .actors
+                    .get(&self.id)
+                    .ok_or("Missing rotation actor")?
+                    .data
+                    .scene
+                    .parent;
+                pose.rotation = ue_core::transform::FQuat::from_rotator(*rot);
+                self.invoke(
+                    "K2_SetActorTransform",
+                    &mut [
+                        Value::Transform(Box::new(pose)),
+                        Value::Bool(false),
+                        Value::Void,
+                        Value::Bool(*teleport),
+                    ],
+                )
+                .map_err(|e| format!("Rotate actor: {e}"))
+            }
+            (
+                "BoxTraceSingleForObjects",
+                [
+                    _,
+                    Value::Vector(start),
+                    Value::Vector(end),
+                    Value::Vector(half),
+                    Value::Rotator(rotation),
+                    Value::Array(types),
+                    Value::Bool(complex),
+                    Value::Array(ignore),
+                    _,
+                    out,
+                    Value::Bool(skip),
+                    ..,
+                ],
+            ) => {
+                let profiles = self.profiles.ok_or("No collision profiles")?;
+                let objects = types
+                    .values()
+                    .iter()
+                    .map(|value| {
+                        let Value::Int(index) = value else {
+                            return Err(format!("Invalid object type {value:?}"));
+                        };
+                        profiles
+                            .object_channel(*index)
+                            .ok_or_else(|| format!("Unknown query type {index}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("Object filter: {e}"))?;
+                let mut query = crate::scene_query::FBoxQuery {
+                    start: *start,
+                    end: *end,
+                    half: *half,
+                    rotation: ue_core::transform::FQuat::from_rotator(*rotation),
+                    objects,
+                    complex: *complex,
+                    direction: [0.; 3],
+                };
+                let contact = query
+                    .sweep(self.world.ok_or("No active trace world")?, |id| {
+                        (!*skip || id != self.id) && !ignore.values().contains(&Value::Object(id))
+                    })
+                    .map_err(|e| format!("Box sweep: {e}"))?;
+                *out = match contact {
+                    Some(h) => h.result.placed(h.actor, h.component, false),
+                    None => Value::Struct(
+                        "HitResult".into(),
+                        crate::pawn::controller::FHitResult::pins(None),
+                    ),
+                };
+                Ok(Value::Bool(contact.is_some()))
+            }
+            ("GetComponentBounds", [Value::Object(id), center, extent, radius]) => {
+                let owner = self.actors.get(&self.id).ok_or("Missing bounds actor")?;
+                let shape = self
+                    .world
+                    .and_then(|w| w.geometry.as_ref())
+                    .and_then(|s| s.components.get(owner.data.scene.slot))
+                    .and_then(|s| s.as_ref())
+                    .ok_or("Missing component geometry")?;
+                let faces = shape
+                    .component_faces(*id)
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("Missing bounds for {id}"))?;
+                let mut low = [f64::INFINITY; 3];
+                let mut high = [f64::NEG_INFINITY; 3];
+                for p in faces.iter().flatten() {
+                    for i in 0..3 {
+                        low[i] = low[i].min(p[i].into());
+                        high[i] = high[i].max(p[i].into())
+                    }
+                }
+                let half: [f64; 3] = std::array::from_fn(|i| (high[i] - low[i]) * 0.5);
+                *center = Value::Vector(std::array::from_fn(|i| low[i] + half[i]));
+                *extent = Value::Vector(half);
+                *radius = Value::Float(half[0].hypot(half[1]).hypot(half[2]) as f32);
+                Ok(Value::Void)
             }
             ("GetPlayerController", [_, Value::Int(index)]) => Ok(if *index == 0 {
                 Value::ExternalObject("PlayerController".into(), index.to_string())
@@ -1190,6 +1431,15 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .particles
                 .invoke(serial, name, args)
                 .map_err(|e| format!("Particle method {name}: {e}"));
+        }
+        if let Value::Subsystem(class) = target
+            && self
+                .active_package()
+                .is_some_and(|p| p.object(*class) == Ok("EnhancedInputLocalPlayerSubsystem"))
+        {
+            return self
+                .enhanced_input(name, args)
+                .map_err(|e| format!("Player input {name}: {e}"));
         }
         if let (Value::ExternalObject(kind, _), "Possess", [pawn]) = (target, name, &*args)
             && kind == "PlayerController"

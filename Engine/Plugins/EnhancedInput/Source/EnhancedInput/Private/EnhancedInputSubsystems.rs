@@ -195,11 +195,18 @@ impl UEnhancedInputLocalPlayerSubsystem<'_> {
 
     /// Merge active contexts in priority order and share action state across contexts.
     fn rebuild_control_mappings(&mut self, content: &Path) -> Result<UInputMappingContext, String> {
-        self.contexts
-            .sort_by_key(|(_, priority)| std::cmp::Reverse(*priority));
+        UInputMappingContext::merge(content, &mut self.contexts)
+            .map_err(|e| format!("Merge controller contexts: {e}"))
+    }
+}
+
+impl UInputMappingContext {
+    /// Resolve priority and key consumption for both actor and controller contexts.
+    pub(crate) fn merge(content: &Path, contexts: &mut [(String, i32)]) -> Result<Self, String> {
+        contexts.sort_by_key(|(_, priority)| std::cmp::Reverse(*priority));
         let mut context = UInputMappingContext::default();
         let mut consumed = std::collections::BTreeSet::new();
-        for (path, _) in &self.contexts {
+        for (path, _) in contexts.iter() {
             let file = ue_core::paths::FPaths::game_asset(content, path)
                 .map_err(|e| format!("Context package: {e}"))?;
             let loaded = UInputMappingContext::load_mounted(content, &file)

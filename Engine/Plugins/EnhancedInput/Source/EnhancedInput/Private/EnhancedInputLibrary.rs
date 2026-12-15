@@ -4,10 +4,13 @@ mod context;
 #[path = "EnhancedInputSubsystems.rs"]
 mod subsystems;
 pub use subsystems::{FPlayerControllerScript, UEnhancedInputLocalPlayerSubsystem};
+#[path = "EnhancedInputComponent.rs"]
+mod component;
 #[path = "InputModifiers.rs"]
 mod modifiers;
 #[path = "EnhancedPlayerInput.rs"]
 mod player;
+pub use component::FEnhancedActorInput;
 pub use context::{FEnhancedActionKeyMapping, UInputAction, UInputMappingContext};
 pub use modifiers::{DeadZoneType, UInputModifier};
 pub use player::UEnhancedPlayerInput;

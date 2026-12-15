@@ -65,6 +65,11 @@ impl UPlayerInput {
         }
     }
 
+    /// Expose the physical key state before actor or pawn bindings consume the input.
+    pub fn held_keys(&self) -> impl Iterator<Item = &str> {
+        self.held.keys().map(String::as_str)
+    }
+
     /// Record the modifier state at the time of the event rather than at dispatch.
     pub fn input_key(&mut self, key: &str, down: bool) {
         if !down {

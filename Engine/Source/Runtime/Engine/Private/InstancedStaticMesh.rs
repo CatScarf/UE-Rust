@@ -333,6 +333,7 @@ impl UInstancedStaticMeshComponent {
 pub(crate) struct FBlueprintTemplates {
     pub text:
         std::collections::BTreeMap<String, Result<crate::text_render::FTextProperties, String>>,
+    pub inherited: std::collections::BTreeSet<String>,
     pub components: std::collections::BTreeMap<String, Option<UStaticMeshComponent>>,
     pub splines:
         std::collections::BTreeMap<String, crate::spline_mesh_component::USplineMeshComponent>,
@@ -441,6 +442,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
     let mut result = std::collections::BTreeMap::new();
     let construction = construction_templates(&bytes, &package)
         .map_err(|e| format!("AddComponent templates: {e}"))?;
+    let mut inherited = std::collections::BTreeSet::new();
     let mut splines = std::collections::BTreeMap::new();
     let mut text = std::collections::BTreeMap::new();
     let variables =
@@ -489,6 +491,12 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
             }
             splines.insert(name.to_owned(), spline);
         }
+        if component.is_none() && !fields.iter().any(|field| field.name == "StaticMesh") {
+            inherited.insert(name.to_owned());
+            if let Some(variable) = variables.get(&((row + 1) as i32)) {
+                inherited.insert(variable.clone());
+            }
+        }
         result.insert(name.to_owned(), component);
     }
     let mut parent = None;
@@ -511,6 +519,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
         break;
     }
     Ok(FBlueprintTemplates {
+        inherited,
         splines,
         construction,
         components: result,

@@ -315,3 +315,60 @@ pub fn convex_casts() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// Measure held-key evaluation and injected action completion without file or device input.
+pub fn enhanced_actions() -> Result<(), String> {
+    use enhanced_input::{
+        ETriggerEvent, FEnhancedActionKeyMapping, UEnhancedPlayerInput, UInputAction,
+        UInputMappingContext,
+    };
+    let mut context = UInputMappingContext::default();
+    for action in 0..32 {
+        let name = format!("Axis{action}");
+        context.actions.push(UInputAction {
+            name: name.clone(),
+            package: format!("/Game/{name}"),
+            dimensions: 1,
+            cumulative: false,
+            consume_input: true,
+            modifiers: Vec::new(),
+            triggers: Vec::new(),
+        });
+        context.mappings.push(FEnhancedActionKeyMapping {
+            key: name,
+            action,
+            modifiers: Vec::new(),
+            triggers: Vec::new(),
+        })
+    }
+    let mut player = UEnhancedPlayerInput::new(context);
+    player.input_key("Axis0", [1., 0., 0.]);
+    let mut samples = [std::time::Duration::ZERO; 5];
+    for sample in &mut samples {
+        let mut triggers = 0;
+        let start = std::time::Instant::now();
+        for i in 0..256 {
+            if i % 2 == 0 {
+                player
+                    .inject_input_for_action("Axis31", [0.75, 0., 0.])
+                    .map_err(|e| format!("Benchmark injection: {e}"))?
+            }
+            player
+                .evaluate(1. / 60., |_, action| {
+                    triggers += usize::from(action.event == ETriggerEvent::Triggered);
+                    Ok(1)
+                })
+                .map_err(|e| format!("Benchmark input frame {i}: {e}"))?;
+        }
+        *sample = start.elapsed();
+        if triggers != 384 {
+            return Err(format!("Expected 384 triggers, received {triggers}"));
+        }
+    }
+    samples.sort_unstable();
+    eprintln!(
+        "Enhanced input median {:?} per frame across 32 actions",
+        samples[2] / 256
+    );
+    Ok(())
+}

@@ -1,13 +1,13 @@
 use core_uobject::frame::Value;
 use ue_core::transform::{FQuat, FTransform};
 
-pub(crate) struct UKismetMathLibrary;
+pub struct UKismetMathLibrary;
 
 impl UKismetMathLibrary {
     /// Describe writable vector arguments for both native and input-adapted calls.
     pub(crate) fn references(name: &str) -> &'static [usize] {
         match name {
-            "Vector_Normalize" | "Vector_Set" | "Vector_Assign" => &[0],
+            "RandomFloatFromStream" | "Vector_Normalize" | "Vector_Set" | "Vector_Assign" => &[0],
             _ => crate::kismet_array::UKismetArrayLibrary::references(name),
         }
     }
@@ -42,7 +42,44 @@ impl UKismetMathLibrary {
     }
 
     /// Handle arithmetic, split pins and spatial helpers before object-specific functions.
-    pub(crate) fn invoke(name: &str, args: &mut [Value]) -> Option<Value> {
+    pub fn invoke(name: &str, args: &mut [Value]) -> Option<Value> {
+        match (name, &mut *args) {
+            ("MakeRandomStream", [Value::Int(seed)]) => {
+                return Some(Value::Struct(
+                    "RandomStream".into(),
+                    vec![Value::Int(*seed), Value::Int(*seed)],
+                ));
+            }
+            ("RandomFloatFromStream", [Value::Struct(kind, fields)]) if kind == "RandomStream" => {
+                let [_, Value::Int(seed)] = fields.as_mut_slice() else {
+                    return None;
+                };
+                *seed = seed.wrapping_mul(196_314_165).wrapping_add(907_633_515);
+                return Some(Value::Float(
+                    f32::from_bits(0x3f80_0000 | ((*seed as u32) >> 9)) - 1.,
+                ));
+            }
+            ("Now", []) => {
+                let time = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?;
+                let ticks = i64::try_from(time.as_nanos() / 100)
+                    .ok()?
+                    .checked_add(621_355_968_000_000_000)?;
+                return Some(Value::Struct(
+                    "DateTime".into(),
+                    vec![Value::Int(ticks as i32), Value::Int((ticks >> 32) as i32)],
+                ));
+            }
+            ("GetSecond", [Value::Struct(kind, fields)]) if kind == "DateTime" => {
+                let [Value::Int(low), Value::Int(high)] = fields.as_slice() else {
+                    return None;
+                };
+                let ticks = (i64::from(*high) << 32) | i64::from(*low as u32);
+                return Some(Value::Int(((ticks / 10_000_000) % 60) as i32));
+            }
+            _ => {}
+        }
         match (name, &*args) {
             (
                 "FInterpTo",
@@ -71,6 +108,16 @@ impl UKismetMathLibrary {
             }
             ("LessEqual_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
                 return Some(Value::Bool(a <= b));
+            }
+            (
+                "SelectColor",
+                [
+                    a @ Value::Struct(left, _),
+                    b @ Value::Struct(right, _),
+                    Value::Bool(pick),
+                ],
+            ) if left == "LinearColor" && left == right => {
+                return Some(if *pick { a.clone() } else { b.clone() });
             }
             ("SelectFloat", [Value::Float(a), Value::Float(b), Value::Bool(pick)]) => {
                 return Some(Value::Float(if *pick { *a } else { *b }));
@@ -182,6 +229,16 @@ impl UKismetMathLibrary {
             ("Abs", [Value::Double(x)]) => return Some(Value::Double(x.abs())),
             ("EqualEqual_DoubleDouble", [Value::Double(x), Value::Double(y)]) => {
                 return Some(Value::Bool(x == y));
+            }
+            (
+                "SelectColor",
+                [
+                    a @ Value::Struct(left, _),
+                    b @ Value::Struct(right, _),
+                    Value::Bool(pick),
+                ],
+            ) if left == "LinearColor" && left == right => {
+                return Some(if *pick { a.clone() } else { b.clone() });
             }
             ("SelectFloat", [Value::Double(a), Value::Double(b), Value::Bool(pick)]) => {
                 return Some(Value::Double(if *pick { *a } else { *b }));

@@ -118,6 +118,8 @@ pub struct FScreenMessage {
 
 #[derive(Default)]
 pub(super) struct FActorInputStack {
+    pub contexts: Vec<(String, i32)>,
+    pub injections: Vec<(String, [f64; 3])>,
     pub pointer: super::pointer::FPointerState,
     actors: Vec<(i32, i32)>,
     pub delta: [f32; 2],
@@ -162,6 +164,36 @@ impl FActorInputStack {
 }
 
 impl FLevelScriptRuntime<'_> {
+    /// Read mapping contexts managed by placed actor graphs.
+    pub fn mapping_contexts(&self) -> &[(String, i32)] {
+        &self.input.contexts
+    }
+
+    /// Consume one-frame injections submitted by local input subsystem calls.
+    pub fn take_input_injections(&mut self) -> Vec<(String, [f64; 3])> {
+        std::mem::take(&mut self.input.injections)
+    }
+
+    /// Enumerate active input receivers from highest priority down to the first blocker.
+    pub fn input_receivers(&self) -> Vec<i32> {
+        let mut result = Vec::new();
+        for &(id, _) in self.input.actors.iter().rev() {
+            if let Some(actor) = self.actors.get(&id).filter(|a| !a.destroyed) {
+                result.push(id);
+                if actor.data.input.block {
+                    break;
+                }
+            }
+        }
+        result
+    }
+
+    /// Enumerate the generated class packages attached to a placed input receiver.
+    pub fn input_layers(&self, id: i32) -> Option<&[FGeneratedClassData]> {
+        let actor = self.actors.get(&id)?;
+        self.sources.get(&actor.data.class).map(Vec::as_slice)
+    }
+
     /// Transfer pending generic damage events to the separately owned pawn script.
     pub fn take_pawn_damage(&mut self) -> Vec<[Value; 4]> {
         std::mem::take(&mut self.input.damage)

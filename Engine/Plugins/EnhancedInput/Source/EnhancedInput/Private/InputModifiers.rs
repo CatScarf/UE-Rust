@@ -2,8 +2,11 @@ use crate::delegates::name;
 use core_uobject::{package::FPackage, property::FPropertyTag};
 use ue_core::archive::FArchive;
 
+#[path = "InputModifierBlueprint.rs"]
+mod blueprint;
 #[derive(Debug)]
 pub enum UInputModifier {
+    Blueprint(Box<blueprint::UInputModifierBlueprint>),
     Negate([bool; 3]),
     Scalar([f64; 3]),
     SwizzleAxis([usize; 3]),
@@ -30,12 +33,28 @@ pub(crate) fn variant(package: &FPackage, tag: &FPropertyTag<'_>) -> Result<Stri
 impl UInputModifier {
     /// Decode the modifier chain in the order stored on the mapping or action.
     pub(crate) fn chain(
+        content: &std::path::Path,
         bytes: &[u8],
         package: &FPackage,
         tags: &[FPropertyTag<'_>],
     ) -> Result<Vec<Self>, String> {
-        Self::objects(bytes, package, tags, "Modifiers", Self::decode)
-            .map_err(|e| format!("Modifiers: {e}"))
+        Self::objects(
+            bytes,
+            package,
+            tags,
+            "Modifiers",
+            |class, package, fields| {
+                if class.ends_with("_C") {
+                    let graph = blueprint::UInputModifierBlueprint::load(content, package, class)
+                        .map_err(|e| format!("Modifier class {class}: {e}"))?;
+                    Ok(Self::Blueprint(Box::new(graph)))
+                } else {
+                    Self::decode(class, package, fields)
+                        .map_err(|e| format!("Native modifier {class}: {e}"))
+                }
+            },
+        )
+        .map_err(|e| format!("Modifiers: {e}"))
     }
 
     /// Load instanced subobjects using the owning package's export table.
@@ -143,8 +162,16 @@ impl UInputModifier {
     }
 
     /// Transform a key vector while preserving the action's declared dimensions.
-    pub fn modify_raw(&self, v: [f64; 3], dimensions: usize) -> [f64; 3] {
+    pub fn modify_raw(
+        &mut self,
+        v: [f64; 3],
+        dimensions: usize,
+        dt: f32,
+    ) -> Result<[f64; 3], String> {
         let mut out = match *self {
+            Self::Blueprint(ref mut graph) => graph
+                .evaluate(v, dimensions, dt)
+                .map_err(|e| format!("ModifyRaw: {e}"))?,
             Self::Negate(mask) => std::array::from_fn(|i| if mask[i] { -v[i] } else { v[i] }),
             Self::SwizzleAxis(order) => order.map(|i| v[i]),
             Self::Scalar(_) if dimensions == 0 => v,
@@ -174,6 +201,6 @@ impl UInputModifier {
             }
         };
         out[dimensions.clamp(1, 3)..].fill(0.);
-        out
+        Ok(out)
     }
 }

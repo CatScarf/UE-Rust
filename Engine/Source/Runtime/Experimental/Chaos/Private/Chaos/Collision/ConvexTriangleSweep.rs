@@ -188,6 +188,16 @@ impl<'a> FConvexSweep<'a> {
         length: f64,
         accept: impl Fn(usize) -> bool,
     ) -> Option<FHit> {
+        self.cast_indexed(mesh, length, accept).map(|(_, hit)| hit)
+    }
+
+    /// Retain the winning triangle so callers can resolve the owning component.
+    pub fn cast_indexed(
+        &self,
+        mesh: &FTriangleMeshImplicitObject<'_>,
+        length: f64,
+        accept: impl Fn(usize) -> bool,
+    ) -> Option<(usize, FHit)> {
         if !length.is_finite() || length < 0. {
             return None;
         }
@@ -202,9 +212,9 @@ impl<'a> FConvexSweep<'a> {
                 if accept(id)
                     && let Some(face) = mesh.faces.get(id)
                     && let Some(hit) = self.triangle(face.map(|p| p.map(f64::from)), limit)
-                    && best.is_none_or(|old| hit.precedes(old, self.direction))
+                    && best.is_none_or(|(_, old)| hit.precedes(old, self.direction))
                 {
-                    best = Some(hit);
+                    best = Some((id, hit));
                     limit = hit.distance;
                 }
                 limit as f32

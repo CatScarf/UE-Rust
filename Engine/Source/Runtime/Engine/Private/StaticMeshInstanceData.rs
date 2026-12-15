@@ -60,6 +60,7 @@ impl FComponentTemplates {
         component: &FLevelMeshComponent,
         resolve: &impl Fn(&str) -> Result<Option<PathBuf>, String>,
     ) -> Result<Option<FResolvedMesh>, String> {
+        let mut inherited = false;
         let mut template = None;
         let mut spline = component.spline.clone();
         if let Some(class) = &component.blueprint {
@@ -79,6 +80,14 @@ impl FComponentTemplates {
                 match templates {
                     Ok(table) => {
                         if let Some(item) = table.mesh_template(&component.name) {
+                            if item.is_none()
+                                && table.inherited.contains(&component.name)
+                                && let Some(parent) = &table.parent
+                            {
+                                inherited = true;
+                                class = parent.clone();
+                                continue;
+                            }
                             if item.is_none() && component.mesh.is_none() {
                                 return Ok(None);
                             }
@@ -105,6 +114,9 @@ impl FComponentTemplates {
                     }
                 }
             }
+        }
+        if inherited && component.mesh.is_none() && template.is_none() {
+            return Ok(None);
         }
         let path = component
             .mesh

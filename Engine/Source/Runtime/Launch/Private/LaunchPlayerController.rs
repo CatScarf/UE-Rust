@@ -16,6 +16,7 @@ pub(super) struct FControllerAssets {
 
 pub(super) struct FControllerSession<'a> {
     pub input: ue_engine::player_input::UPlayerInput,
+    enhanced: enhanced_input::FEnhancedActorInput,
     pub controller: APlayerController,
     pub level: FLevelScriptRuntime<'a>,
     initial: Vec<ULocalLightComponent>,
@@ -62,6 +63,7 @@ impl FControllerAssets {
             .bind_pointer(classes)
             .map_err(|e| format!("Bind click events: {e}"))?;
         Ok(FControllerSession {
+            enhanced: Default::default(),
             input: ue_engine::player_input::UPlayerInput::new(self.settings.clone()),
             controller: Default::default(),
             level,
@@ -115,10 +117,15 @@ impl FControllerSession<'_> {
         self.input
             .process_input(dt, fov)
             .map_err(|e| format!("Controller axes: {e}"))?;
-        let mut dispatched = self
-            .level
-            .process_input(&mut self.input, false)
-            .map_err(|e| format!("Controller actor bindings: {e}"))?;
+        let enhanced = self
+            .enhanced
+            .tick(world, &mut self.level, &self.input, dt)
+            .map_err(|e| format!("Enhanced actor input: {e}"))?;
+        let mut dispatched = enhanced
+            + self
+                .level
+                .process_input(&mut self.input, false)
+                .map_err(|e| format!("Controller actor bindings: {e}"))?;
         self.input.finish_frame();
         let mut last = None;
         for (at, pressed) in self.events.drain(..) {
@@ -153,6 +160,7 @@ impl FControllerSession<'_> {
         self.level
             .reset_components(&self.initial)
             .map_err(|e| format!("Reset controller: {e}"))?;
+        self.enhanced = Default::default();
         self.controller.cursor_hit = None;
         self.input.flush_pressed_keys();
         self.input.finish_frame();

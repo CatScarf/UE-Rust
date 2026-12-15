@@ -186,6 +186,43 @@ impl FStaticMeshCollision {
         best
     }
 
+    /// Resolve object-filtered sweeps against simple or complex shapes without response masks.
+    pub(crate) fn sweep_objects(
+        &self,
+        render: chaos::FTriangleMeshImplicitObject<'_>,
+        query: &super::scene_query::FBoxQuery<'_>,
+        cast: &chaos::FConvexSweep<'_>,
+        mut limit: f64,
+    ) -> Option<FShapeHit> {
+        let simple = chaos::FTriangleMeshImplicitObject {
+            tree: &self.tree,
+            faces: &self.faces,
+        };
+        let mut best = None;
+        for (mesh, spans) in [(simple, &self.simple), (render, &self.source)] {
+            if spans.is_empty() {
+                continue;
+            }
+            let Some((index, hit)) = cast.cast_indexed(&mesh, limit, |index| {
+                Self::span(spans, index).is_some_and(|s| {
+                    s.responses.query
+                        && (if query.complex { s.complex } else { s.simple })
+                        && query
+                            .objects
+                            .iter()
+                            .any(|key| key.eq_ignore_ascii_case(&s.responses.object))
+                })
+            }) else {
+                continue;
+            };
+            if best.is_none_or(|old: FShapeHit| hit.precedes(old.hit, query.direction)) {
+                limit = hit.distance;
+                best = Some(Self::span(spans, index)?.contact(index, hit, query.complex));
+            }
+        }
+        best
+    }
+
     /// Register independently enabled triangle sections under a single component identity.
     pub(crate) fn procedural(
         &mut self,

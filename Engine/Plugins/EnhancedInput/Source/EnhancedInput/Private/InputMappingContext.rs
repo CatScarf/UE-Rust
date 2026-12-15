@@ -55,7 +55,7 @@ fn properties<'a>(
 
 impl UInputAction {
     /// Resolve an imported action relative to the project's content mount.
-    fn load(content: &Path, path: &str, asset: &str) -> Result<Self, String> {
+    pub(crate) fn load(content: &Path, path: &str, asset: &str) -> Result<Self, String> {
         let file = ue_core::paths::FPaths::game_asset(content, path)
             .map_err(|e| format!("Action package: {e}"))?;
         let bytes = std::fs::read(&file).map_err(|e| format!("Read {}: {e}", file.display()))?;
@@ -102,7 +102,7 @@ impl UInputAction {
                 .is_none_or(|t| t.flags & 0x10 != 0),
             triggers: crate::UInputTrigger::load(&bytes, &package, &tags)
                 .map_err(|e| format!("Action {asset}: {e}"))?,
-            modifiers: UInputModifier::chain(&bytes, &package, &tags)
+            modifiers: UInputModifier::chain(content, &bytes, &package, &tags)
                 .map_err(|e| format!("Action {asset}: {e}"))?,
         })
     }
@@ -189,7 +189,7 @@ impl UInputMappingContext {
                 );
                 context.actions.len() - 1
             };
-            let modifiers = UInputModifier::chain(&bytes, &package, row)
+            let modifiers = UInputModifier::chain(content, &bytes, &package, row)
                 .map_err(|e| format!("Key {key}: {e}"))?;
             let triggers = crate::UInputTrigger::load(&bytes, &package, row)
                 .map_err(|e| format!("Key {key}: {e}"))?;

@@ -10,6 +10,19 @@ struct ActionState {
     elapsed: f32,
 }
 
+impl ActionState {
+    /// Combine input contributions using the action's authored accumulation behavior.
+    fn accumulate(&mut self, value: [f64; 3], cumulative: bool) {
+        for (dst, src) in self.value.iter_mut().zip(value) {
+            if cumulative {
+                *dst += src
+            } else if src.abs() >= dst.abs() {
+                *dst = src
+            }
+        }
+    }
+}
+
 pub struct UEnhancedPlayerInput {
     context: UInputMappingContext,
     keys: Vec<[f64; 3]>,
@@ -17,6 +30,7 @@ pub struct UEnhancedPlayerInput {
     held: std::collections::BTreeMap<String, [f64; 3]>,
     mouse: [f64; 2],
     wheel: f64,
+    injected: Vec<(usize, [f64; 3])>,
 }
 
 impl UEnhancedPlayerInput {
@@ -29,24 +43,49 @@ impl UEnhancedPlayerInput {
             held: Default::default(),
             mouse: [0.; 2],
             wheel: 0.,
+            injected: Vec::new(),
         }
     }
 
     /// Transfer held input and surviving action clocks across a context rebuild.
     pub fn rebuild_control_mappings(&mut self, context: UInputMappingContext) {
         let mut rebuilt = Self::new(context);
-        for (action, state) in rebuilt.context.actions.iter().zip(&mut rebuilt.states) {
+        for (action, state) in rebuilt.context.actions.iter_mut().zip(&mut rebuilt.states) {
             if let Some(i) = self
                 .context
                 .actions
                 .iter()
                 .position(|a| a.package == action.package && a.name == action.name)
             {
+                crate::UInputTrigger::reinstate(
+                    &mut action.triggers,
+                    &self.context.actions[i].triggers,
+                );
                 *state = std::mem::take(&mut self.states[i]);
             }
         }
+        for (index, value) in self.injected.drain(..) {
+            let old = &self.context.actions[index];
+            if let Some(next) = rebuilt
+                .context
+                .actions
+                .iter()
+                .position(|action| action.package == old.package && action.name == old.name)
+            {
+                rebuilt.injected.push((next, value))
+            }
+        }
         rebuilt.held = std::mem::take(&mut self.held);
-        for (mapping, key) in rebuilt.context.mappings.iter().zip(&mut rebuilt.keys) {
+        for (mapping, key) in rebuilt.context.mappings.iter_mut().zip(&mut rebuilt.keys) {
+            let action = &rebuilt.context.actions[mapping.action];
+            if let Some(old) = self.context.mappings.iter().find(|old| {
+                let previous = &self.context.actions[old.action];
+                old.key == mapping.key
+                    && previous.package == action.package
+                    && previous.name == action.name
+            }) {
+                crate::UInputTrigger::reinstate(&mut mapping.triggers, &old.triggers);
+            }
             if let Some(value) = rebuilt.held.get(&mapping.key.to_ascii_lowercase()) {
                 *key = *value
             }
@@ -64,6 +103,7 @@ impl UEnhancedPlayerInput {
     pub fn flush_pressed_keys(&mut self) {
         self.keys.fill([0.; 3]);
         self.held.clear();
+        self.injected.clear();
         self.mouse = [0.; 2];
         self.wheel = 0.;
     }
@@ -128,6 +168,61 @@ impl UEnhancedPlayerInput {
         mapped
     }
 
+    /// Allow an action to be injected even without a physical key in the current contexts.
+    pub(crate) fn ensure_injected_action(
+        &mut self,
+        content: &std::path::Path,
+        path: &str,
+    ) -> Result<(), String> {
+        if self
+            .context
+            .actions
+            .iter()
+            .any(|a| a.package.eq_ignore_ascii_case(path))
+        {
+            return Ok(());
+        }
+        let name = path
+            .rsplit('/')
+            .next()
+            .filter(|v| !v.is_empty())
+            .ok_or("Empty injected action path")?;
+        let action = crate::UInputAction::load(content, path, name)
+            .map_err(|e| format!("Load injected action: {e}"))?;
+        self.context.actions.push(action);
+        self.states.push(Default::default());
+        Ok(())
+    }
+
+    /// Queue one frame of raw action input before the action-level modifiers and triggers.
+    pub fn inject_input_for_action(
+        &mut self,
+        action: &str,
+        mut value: [f64; 3],
+    ) -> Result<(), String> {
+        if !value.iter().all(|v| v.is_finite()) {
+            return Err(format!("Invalid injection for {action}"));
+        }
+        let mut matches = self
+            .context
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| {
+                candidate.package.eq_ignore_ascii_case(action)
+                    || candidate.name.eq_ignore_ascii_case(action)
+            });
+        let (index, matched) = matches
+            .next()
+            .ok_or_else(|| format!("Unmapped action {action}"))?;
+        if matches.next().is_some() {
+            return Err(format!("Ambiguous action {action}"));
+        }
+        value[matched.dimensions.max(1)..].fill(0.);
+        self.injected.push((index, value));
+        Ok(())
+    }
+
     /// Merge held keys, evaluate action modifiers and fire trigger transitions.
     pub fn tick(
         &mut self,
@@ -177,8 +272,10 @@ impl UEnhancedPlayerInput {
                 *key
             };
             value[action.dimensions.max(1)..].fill(0.);
-            for modifier in &mapping.modifiers {
-                value = modifier.modify_raw(value, action.dimensions)
+            for modifier in &mut mapping.modifiers {
+                value = modifier
+                    .modify_raw(value, action.dimensions, dt)
+                    .map_err(|e| format!("Key {}: {e}", mapping.key))?
             }
             let state = &mut self.states[mapping.action];
             let fallback = if value.iter().any(|v| *v != 0.) {
@@ -190,21 +287,26 @@ impl UEnhancedPlayerInput {
                 &mut mapping.triggers,
                 value,
                 fallback,
+                dt,
             ));
-            for (dst, src) in state.value.iter_mut().zip(value) {
-                if action.cumulative {
-                    *dst += src
-                } else if src.abs() >= dst.abs() {
-                    *dst = src
-                }
+            state.accumulate(value, action.cumulative);
+        }
+        for (index, value) in self.injected.drain(..) {
+            let state = &mut self.states[index];
+            if value.iter().any(|v| *v != 0.) {
+                state.current = State::Triggered
             }
+            state.accumulate(value, self.context.actions[index].cumulative);
         }
         let mut count = 0;
         for (action, state) in self.context.actions.iter_mut().zip(&mut self.states) {
-            for modifier in &action.modifiers {
-                state.value = modifier.modify_raw(state.value, action.dimensions)
+            for modifier in &mut action.modifiers {
+                state.value = modifier
+                    .modify_raw(state.value, action.dimensions, dt)
+                    .map_err(|e| format!("Action {}: {e}", action.name))?
             }
-            let current = UInputTrigger::evaluate(&mut action.triggers, state.value, state.current);
+            let current =
+                UInputTrigger::evaluate(&mut action.triggers, state.value, state.current, dt);
             let previous = std::mem::replace(&mut state.previous, current);
             let event = match (previous, current) {
                 (State::None, State::None) => continue,

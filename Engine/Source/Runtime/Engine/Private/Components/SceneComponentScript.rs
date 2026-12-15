@@ -199,7 +199,9 @@ impl FSceneComponentBindings {
             if parent > 0
                 && parent != root
                 && !self.initial.contains_key(&parent)
-                && !self.procedural.meshes.is_empty()
+                && package.exports.get(parent as usize - 1).is_some_and(|e| {
+                    e.outer == item.outer && package.object(e.class) == Ok("SceneComponent")
+                })
             {
                 let owner = crate::level::ULevel::export(package, parent)
                     .map_err(|e| format!("Pivot export: {e}"))?;
@@ -239,7 +241,10 @@ impl FSceneComponentBindings {
 
     /// Reproject from original geometry so root motion does not accumulate vertex drift.
     fn render_poses(&self) -> std::borrow::Cow<'_, BTreeMap<i32, FTransform>> {
-        if self.parent == self.base && (self.overrides.is_empty() || self.parents.is_empty()) {
+        if self.parent == self.base
+            && (self.parents.is_empty()
+                || (self.overrides.is_empty() && self.effects.values().all(|(a, b)| a == b)))
+        {
             return std::borrow::Cow::Borrowed(&self.overrides);
         }
         let mut poses = BTreeMap::new();

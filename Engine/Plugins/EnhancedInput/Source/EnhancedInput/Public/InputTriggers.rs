@@ -9,74 +9,174 @@ pub enum ETriggerState {
     Triggered,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 enum Kind {
     Down,
     Pressed,
     Released,
+    Hold {
+        seconds: f32,
+        once: bool,
+    },
+    HoldAndRelease(f32),
+    Tap(f32),
+    Pulse {
+        interval: f32,
+        start: bool,
+        limit: u32,
+    },
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct FTriggerHistory {
+    actuated: bool,
+    duration: f32,
+    count: u32,
 }
 
 #[derive(Debug)]
 pub struct UInputTrigger {
     kind: Kind,
     threshold: f32,
-    actuated: bool,
+    history: FTriggerHistory,
 }
 
 impl UInputTrigger {
-    /// Instantiate explicit key or action triggers with independent edge history.
+    /// Decode instanced trigger settings without sharing their per-key clocks.
     pub(crate) fn load(
         bytes: &[u8],
         package: &FPackage,
         tags: &[FPropertyTag<'_>],
     ) -> Result<Vec<Self>, String> {
         UInputModifier::objects(bytes, package, tags, "Triggers", |class, _, fields| {
+            let field = |name: &str| fields.iter().find(|tag| tag.name == name);
+            let flag = |name: &str, default: bool| {
+                field(name).map_or(default, |tag| tag.flags & 0x10 != 0)
+            };
+            let number = |name: &str, default: f32| -> Result<f32, String> {
+                let Some(tag) = field(name) else {
+                    return Ok(default);
+                };
+                let value = f32::from_le_bytes(
+                    tag.data
+                        .try_into()
+                        .map_err(|e| format!("Trigger {name}: {e}"))?,
+                );
+                if !value.is_finite() || value < 0. {
+                    return Err(format!("Invalid {name} {value}"));
+                }
+                Ok(value)
+            };
             let kind = match class {
                 "InputTriggerDown" => Kind::Down,
                 "InputTriggerPressed" => Kind::Pressed,
                 "InputTriggerReleased" => Kind::Released,
+                "InputTriggerHold" => Kind::Hold {
+                    seconds: number("HoldTimeThreshold", 1.).map_err(|e| format!("Hold: {e}"))?,
+                    once: flag("bIsOneShot", false),
+                },
+                "InputTriggerHoldAndRelease" => Kind::HoldAndRelease(
+                    number("HoldTimeThreshold", 0.5).map_err(|e| format!("Release: {e}"))?,
+                ),
+                "InputTriggerTap" => Kind::Tap(
+                    number("TapReleaseTimeThreshold", 0.2).map_err(|e| format!("Tap: {e}"))?,
+                ),
+                "InputTriggerPulse" => {
+                    let limit = match field("TriggerLimit") {
+                        Some(tag) => i32::from_le_bytes(
+                            tag.data
+                                .try_into()
+                                .map_err(|e| format!("Pulse limit: {e}"))?,
+                        )
+                        .max(0) as u32,
+                        None => 0,
+                    };
+                    Kind::Pulse {
+                        interval: number("Interval", 1.).map_err(|e| format!("Pulse: {e}"))?,
+                        start: flag("bTriggerOnStart", true),
+                        limit,
+                    }
+                }
                 _ => return Err(format!("Unsupported trigger {class}")),
             };
-            let threshold =
-                if let Some(tag) = fields.iter().find(|t| t.name == "ActuationThreshold") {
-                    f32::from_le_bytes(
-                        tag.data
-                            .try_into()
-                            .map_err(|e| format!("Trigger threshold: {e}"))?,
-                    )
-                } else {
-                    0.5
-                };
             Ok(Self {
                 kind,
-                threshold,
-                actuated: false,
+                threshold: number("ActuationThreshold", 0.5)
+                    .map_err(|e| format!("{class}: {e}"))?,
+                history: Default::default(),
             })
         })
-        .map_err(|e| format!("Triggers: {e}"))
+        .map_err(|e| format!("Load triggers: {e}"))
     }
 
-    /// Advance every trigger even after another explicit trigger has fired.
+    /// Preserve an active hold when an unrelated mapping context changes.
+    pub(crate) fn reinstate(new: &mut [Self], old: &[Self]) {
+        for (next, previous) in new.iter_mut().zip(old) {
+            if next.kind == previous.kind && next.threshold == previous.threshold {
+                next.history = previous.history;
+            }
+        }
+    }
+
+    /// Advance held time and evaluate the edge before clearing a released key.
+    fn update(&mut self, magnitude: f32, dt: f32) -> ETriggerState {
+        use ETriggerState::{None, Ongoing, Triggered};
+        let last = self.history;
+        let down = magnitude >= self.threshold * self.threshold;
+        let duration = last.duration + dt;
+        if down {
+            self.history.actuated = true;
+            self.history.duration = duration;
+        } else {
+            self.history = FTriggerHistory::default();
+        }
+        match self.kind {
+            Kind::Down if down => Triggered,
+            Kind::Pressed if down && !last.actuated => Triggered,
+            Kind::Released if down => Ongoing,
+            Kind::Released if last.actuated => Triggered,
+            Kind::Hold { seconds, once } if down => {
+                if duration < seconds {
+                    Ongoing
+                } else if once && last.count != 0 {
+                    None
+                } else {
+                    self.history.count = 1;
+                    Triggered
+                }
+            }
+            Kind::HoldAndRelease(_) if down => Ongoing,
+            Kind::HoldAndRelease(seconds) if last.actuated && duration >= seconds => Triggered,
+            Kind::Tap(seconds) if down && duration < seconds => Ongoing,
+            Kind::Tap(seconds) if !down && last.actuated && last.duration < seconds => Triggered,
+            Kind::Pulse {
+                interval,
+                start,
+                limit,
+            } if down && (limit == 0 || last.count < limit) => {
+                let tick = last.count.saturating_add(u32::from(!start));
+                if duration > interval * tick as f32 {
+                    self.history.count = last.count.saturating_add(1);
+                    Triggered
+                } else {
+                    Ongoing
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluate every explicit trigger even when a sibling already fired.
     pub(crate) fn evaluate(
         triggers: &mut [Self],
         value: [f64; 3],
         fallback: ETriggerState,
+        dt: f32,
     ) -> ETriggerState {
-        use ETriggerState::{None, Ongoing, Triggered};
-        let magnitude = value.iter().map(|x| x * x).sum::<f64>() as f32;
+        let magnitude = value.iter().map(|v| v * v).sum::<f64>() as f32;
         triggers
             .iter_mut()
-            .map(|trigger| {
-                let down = magnitude >= trigger.threshold * trigger.threshold;
-                let last = std::mem::replace(&mut trigger.actuated, down);
-                match trigger.kind {
-                    Kind::Down if down => Triggered,
-                    Kind::Pressed if down && !last => Triggered,
-                    Kind::Released if down => Ongoing,
-                    Kind::Released if last => Triggered,
-                    _ => None,
-                }
-            })
+            .map(|trigger| trigger.update(magnitude, dt))
             .max()
             .unwrap_or(fallback)
     }

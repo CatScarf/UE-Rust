@@ -179,6 +179,38 @@ impl FDump {
             .map_err(|e| format!("Capture input {name}: {e}"))
     }
 
+    /// Capture the active volume without leaking unused rows from a larger allocation.
+    pub(super) fn volume(
+        &mut self,
+        name: &str,
+        source: &ID3D12Resource,
+        grid: [u32; 3],
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The owning fog pass retains this live D3D12 resource through the queue fence.
+        let capacity = unsafe { source.GetDesc() }.Width;
+        let size = grid
+            .into_iter()
+            .try_fold(8usize, |n, v| n.checked_mul(v as usize))
+            .filter(|&n| n > 0 && n as u64 <= capacity)
+            .ok_or("Invalid fog readback size")?;
+        let mut resource = FResource::new(name, "PF_FloatRGBA", [grid[0], grid[1]]);
+        resource.depth = grid[2];
+        frame
+            .copy(
+                source,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                resource,
+                size,
+                size,
+                None,
+            )
+            .map_err(|e| format!("Read volume {name}: {e}"))
+    }
+
     /// Capture a structured buffer at its producer boundary before aliasing or reuse.
     pub(super) fn buffer(
         &mut self,
@@ -197,7 +229,7 @@ impl FDump {
         let bytes = match (name, format) {
             ("ReflectionTemporal", _) | (_, "ReflectionTrace") => Some(24usize),
             (_, "ReflectionHistory" | "LightingPair") => Some(16),
-            ("ReflectionSpatial", _) => Some(8),
+            ("ReflectionSpatial" | "SceneColorBeforeFog" | "SceneColor", _) => Some(8),
             _ => None,
         }
         .map_or(Ok(desc.Width as usize), |step| {

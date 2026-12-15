@@ -319,7 +319,9 @@ impl Frame {
         let mut bytes = fs::read(&path).map_err(|e| format!("Read {}: {e}", path.display()))?;
         let mut format = desc["Format"].as_str().unwrap_or_default().to_owned();
         let mut width = desc["ExtentX"].as_u64().unwrap_or(0) as usize;
-        let mut height = desc["ExtentY"].as_u64().unwrap_or(0) as usize;
+        let rows = desc["ExtentY"].as_u64().unwrap_or(0) as usize;
+        let slices = desc["Depth"].as_u64().unwrap_or(1).max(1) as usize;
+        let mut height = rows.checked_mul(slices).ok_or("Volume extent overflow")?;
         if name == "ScreenSpaceBentNormal" && format == "PF_R32_UINT" {
             let mut rgb = Vec::with_capacity(bytes.len() * 4);
             for word in bytes.as_chunks::<4>().0 {
@@ -407,7 +409,16 @@ impl Frame {
             height,
             active,
             pass,
-            pre_exposure: self.pre_exposure,
+            pre_exposure: if slices > 1 {
+                self.resources
+                    .iter()
+                    .find(|r| r["Name"] == "PreviousEyeAdaptationBuffer")
+                    .and_then(|r| r["Metering"]["Exposure"].as_f64())
+                    .map(|v| v as f32)
+                    .or(self.pre_exposure)
+            } else {
+                self.pre_exposure
+            },
         }))
     }
 }
@@ -458,6 +469,8 @@ fn radiance(name: &str) -> bool {
             | "ReflectionScreen"
             | "SceneColor"
             | "Emissive"
+            | "VolumetricFog.LightScattering"
+            | "VolumetricFog.IntegratedLightScattering"
             | "DeferredLighting"
             | "DirectLighting"
     )
@@ -641,9 +654,21 @@ fn measure(
                 .map_err(|e| format!("Candidate exposure: {e}"))?[0]
         );
     }
+    let encoded = matches!(name, "SlateOutputTexture" | "Tonemap").then(|| {
+        (
+            255. * sum.iter().sum::<f64>() / n,
+            255. * (squared / n).sqrt(),
+        )
+    });
+    if let Some((mae, rmse)) = encoded {
+        eprintln!("{name} sRGB8_MAE={mae:.6} sRGB8_RMSE={rmse:.6}");
+    }
     if let Some(stats) = regions {
         let source = attribution.as_deref().ok_or("Missing attribution labels")?;
-        let result = stats.report(name, source);
+        let mut result = stats.report(name, source);
+        if let Some((mae, rmse)) = encoded {
+            result["sRGB8"] = serde_json::json!({"MAE":mae,"RMSE":rmse});
+        }
         if let Some(report) = attribution {
             report.resources.push(result);
         }

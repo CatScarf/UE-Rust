@@ -1,0 +1,222 @@
+// The fog dispatch reuses the view-history root constants after reflection reprojection.
+struct FFogGrid
+{
+    float3 zParams;
+    float pixelSize;
+    float3 albedo;
+    float phase;
+    float3 emissive;
+    float extinction;
+    uint3 size;
+    float nearFade;
+};
+
+// Load the four packed fog rows from the shared compute layout.
+FFogGrid FogGrid()
+{
+    FFogGrid grid;
+    grid.zParams=PreviousEye.xyz;
+    grid.pixelSize=PreviousEye.w;
+    grid.albedo=PreviousRight.xyz;
+    grid.phase=PreviousRight.w;
+    grid.emissive=PreviousUp.xyz;
+    grid.extinction=PreviousUp.w;
+    grid.size=uint3(PreviousForward.xyz);
+    grid.nearFade=PreviousForward.w;
+    return grid;
+}
+
+// Address the visible height layer after the view's atmosphere samples.
+uint FogLayerAddress()
+{
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    return header+1+(uint)Scene[header].z;
+}
+
+// Convert a continuous logarithmic slice coordinate to view-space depth.
+float FogDepth(FFogGrid grid,float slice)
+{
+    return (exp2(slice/grid.zParams.z)-grid.zParams.y)/grid.zParams.x;
+}
+
+// Derive the unnormalized view ray through the center of a froxel column.
+float3 FogAxis(float2 uv)
+{
+    float2 p=ViewMin+ViewExtent*uv;
+    float2 offset=float2(p.x-Scene[1].w,Scene[2].w-p.y)/Scene[0].w;
+    return Scene[3].xyz+Scene[1].xyz*offset.x+Scene[2].xyz*offset.y;
+}
+
+// Preserve XYZ slice order in the structured volume allocation.
+uint FogAddress(uint3 cell,uint3 size)
+{
+    return (cell.z*size.y+cell.y)*size.x+cell.x;
+}
+
+// Store the scattering source and extinction or integrated transmission as FP16.
+uint2 PackFog(float4 value)
+{
+    uint4 h=f32tof16(clamp(value,0,65504));
+    return h.xz|(h.yw<<16);
+}
+
+// Sample a tightly packed volume element in linear light.
+float4 LoadFog(uint address)
+{
+    uint2 v=SceneInput[address];
+    return f16tof32(uint4(v.x&65535,v.x>>16,v.y&65535,v.y>>16));
+}
+
+// Evaluate the height distribution at each froxel center before lighting.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(4,4,4)]
+void VolumetricFogMaterialSetupCS(uint3 id:SV_DispatchThreadID)
+{
+    FFogGrid grid=FogGrid();
+    if(any(id>=grid.size))return;
+    float3 axis=FogAxis((id.xy+0.5)*grid.pixelSize/PrimaryExtent);
+    float height=axis.z*FogDepth(grid,id.z+0.5);
+    float4 layer=Scene[FogLayerAddress()];
+    float extinction=0.5*layer.x*grid.extinction*exp2(clamp(-layer.y*height,-100,100));
+    SceneOutput[FogAddress(id,grid.size)]=PackFog(float4(grid.albedo*extinction,extinction));
+}
+
+// Evaluate the phase function using the shader library when mounted.
+float FogPhase(float g,float cosine)
+{
+#if UE_EXTERNAL_BRDF
+    return HenyeyGreensteinPhase(g,cosine);
+#else
+    float denominator=1+g*g+2*g*cosine;
+    return (1-g*g)/(12.5663706144*denominator*sqrt(denominator));
+#endif
+}
+
+// Inject directional and finite emitters using shadow projections at the volume sample.
+float3 FogIncident(float3 position,float3 view,float phase)
+{
+    uint header=5+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint fog=FogLayerAddress();
+    uint lights=fog+(uint)Scene[header].w+34;
+    uint directional=(uint)Scene[header].x;
+    uint localStart=lights+2*directional;
+    uint count=directional+(uint)Scene[lights-1].w;
+    uint factors=(uint)Scene[fog+2].y;
+    float3 total=0;
+    [loop]for(uint i=0;i<count;i++)
+    {
+        float factor=Scene[factors+i/4][i%4];
+        if(factor<=0)continue;
+        float3 l,energy;
+        if(i<directional)
+        {
+            uint index=lights+2*i;
+            l=normalize(Scene[index].xyz);
+            energy=Scene[index+1].rgb;
+            uint projection=(uint)Scene[index].w;
+            if(projection>1)energy*=DirectionalShadowVisibility(projection,position,l);
+        }
+        else
+        {
+            uint index=localStart+4*(i-directional);
+            float3 delta=Scene[index].xyz-position;
+            float squared=dot(delta,delta);
+            l=delta*rsqrt(max(1e-10,squared));
+            energy=Scene[index+1].rgb*LocalLightFalloff(delta,l,squared,index);
+            if(Scene[index+3].w>1)energy*=ProjectedShadowVisibility(index,position,l);
+        }
+        total+=energy*(factor*FogPhase(phase,dot(l,view)));
+    }
+    return total;
+}
+
+// Convert incident light into a pre-exposed volumetric source for each cell.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(4,4,4)]
+void VolumetricFogLightScatteringCS(uint3 id:SV_DispatchThreadID)
+{
+    FFogGrid grid=FogGrid();
+    if(any(id>=grid.size))return;
+    uint address=FogAddress(id,grid.size);
+    float4 medium=LoadFog(address);
+    float3 axis=FogAxis((id.xy+0.5)*grid.pixelSize/PrimaryExtent);
+    float3 pointInWorld=Scene[0].xyz+axis*FogDepth(grid,id.z+0.5);
+    float3 source=grid.emissive;
+    if(any(medium.rgb>0))source+=medium.rgb*FogIncident(pointInWorld,normalize(axis),grid.phase);
+    SceneOutput[address]=PackFog(float4(source*LightingPreExposure(),medium.a));
+}
+
+// Integrate each depth column front to back using Beer-Lambert transmittance.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void VolumetricFogFinalIntegrationCS(uint3 id:SV_DispatchThreadID)
+{
+    FFogGrid grid=FogGrid();
+    if(any(id.xy>=grid.size.xy))return;
+    float scale=length(FogAxis((id.xy+0.5)*grid.pixelSize/PrimaryExtent));
+    float start=FogDepth(grid,0);
+    float previous=start;
+    float4 result=float4(0,0,0,1);
+    [loop]for(uint z=0;z<grid.size.z;z++)
+    {
+        uint address=FogAddress(uint3(id.xy,z),grid.size);
+        float4 source=LoadFog(address);
+        float depth=FogDepth(grid,z+0.5);
+        float transmission=exp(-source.a*scale*(depth-previous));
+        float fade=saturate((depth-start)*scale*grid.nearFade);
+        float absorbed=fade*(1-transmission);
+        result.rgb+=source.rgb*(result.a*absorbed/max(source.a,0.00001));
+        result.a*=1-absorbed;
+        SceneOutput[address]=PackFog(result);
+        previous=depth;
+    }
+}
+
+// Bilinearly interpolate one integrated depth slice at the pixel center.
+float4 FogSlice(uint3 size,uint2 a,uint2 b,float2 f,uint z)
+{
+    uint base=z*size.x*size.y;
+    uint top=base+size.x*a.y;
+    uint bottom=base+size.x*b.y;
+    float4 left=lerp(LoadFog(top+a.x),LoadFog(bottom+a.x),f.y);
+    float4 right=lerp(LoadFog(top+b.x),LoadFog(bottom+b.x),f.y);
+    return lerp(left,right,f.x);
+}
+
+// Trilinearly reconstruct the integrated lighting and transmission at the receiver.
+float4 SampleFog(FFogGrid grid,uint2 pixel,float depth)
+{
+    float z=log2(max(1,depth*grid.zParams.x+grid.zParams.y))*grid.zParams.z;
+    float3 position=clamp(float3((pixel+0.5)/grid.pixelSize,z)-0.5,0,float3(grid.size)-1);
+    uint3 a=uint3(position);
+    uint3 b=min(a+1,grid.size-1);
+    float3 f=frac(position);
+    float4 front=FogSlice(grid.size,a.xy,b.xy,f.xy,a.z);
+    float4 back=FogSlice(grid.size,a.xy,b.xy,f.xy,b.z);
+    return lerp(front,back,f.z);
+}
+
+// Composite the near volume and remaining analytical fog before histogram metering.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void HeightFogCS(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    FFogGrid grid=FogGrid();
+    uint index=id.y*PrimaryExtent.x+id.x;
+    float3 color=DecodePostColor(SceneOutput[index]);
+    float2 uv=(id.xy+0.5)/PrimaryExtent;
+    int3 at=int3(min(uint2(uv*ViewExtent),ViewExtent-1),0);
+    float depth=SceneViewDepth(at);
+    if(depth<=0)depth=1e9;
+    float3 axis=FogAxis(uv);
+    float scale=length(axis);
+    float excluded=grid.size.z>0?FogDepth(grid,grid.size.z)*scale:0;
+    color=HeightFogRange(color,FogLayerAddress(),axis.z/scale,depth*scale,excluded);
+    if(grid.size.z>0)
+    {
+        float4 fog=SampleFog(grid,id.xy,depth);
+        color=color*fog.a+fog.rgb/LightingPreExposure();
+    }
+    SceneOutput[index]=EncodeSceneColor(color);
+}

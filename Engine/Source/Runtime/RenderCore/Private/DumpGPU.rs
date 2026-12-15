@@ -28,6 +28,7 @@ pub struct FResource {
     pub name: String,
     pub format: String,
     pub extent: [u32; 2],
+    pub depth: u32,
     pub pass: usize,
 }
 
@@ -38,6 +39,7 @@ impl FResource {
             name: name.into(),
             format: format.into(),
             extent,
+            depth: 1,
             pass: 0,
         }
     }
@@ -247,6 +249,7 @@ impl FCapture {
             name: name.into(),
             format: format.into(),
             extent,
+            depth: 1,
             pass,
         };
         self.record(&resource, data)
@@ -423,12 +426,15 @@ impl FCapture {
         fs::write(self.root.join(&file), bytes).map_err(|e| format!("Save {file}: {e}"))?;
         let [w, h] = r.extent;
         let mut desc = json!({"Name":r.name,"UniqueResourceName":uid,"ByteSize":bytes.len(),"Format":r.format,
-            "ExtentX":w,"ExtentY":h,"Depth":1,"NumMips":1,"NumSamples":1,"ArraySize":1,
+            "ExtentX":w,"ExtentY":h,"Depth":r.depth,"NumMips":1,"NumSamples":1,"ArraySize":1,
             "File":file,"Subresource":sub,"Pass":r.pass,"Flags":[]});
         if r.pass == 0 {
             desc["Source"] = json!("ExternalCPU");
         }
         if let Some(step) = typed {
+            let h = h
+                .checked_mul(r.depth)
+                .ok_or("Volume preview height overflow")?;
             let count = w as usize * h as usize;
             let payload = bytes
                 .get(..count * step)
@@ -467,12 +473,16 @@ impl FCapture {
                 }
             }
             let image = format!("Previews/{}.png", r.name);
-            preview(&self.root.join(&image), r.extent, &rgb)
+            preview(&self.root.join(&image), [w, h], &rgb)
                 .map_err(|e| format!("Preview {}: {e}", r.name))?;
             desc["Preview"] = json!(image);
             desc["Range"] = json!([minimum, maximum]);
             desc["Desc"] = json!("FRDGTextureDesc");
-            desc["Type"] = json!("Texture2D");
+            desc["Type"] = json!(if r.depth > 1 {
+                "Texture3D"
+            } else {
+                "Texture2D"
+            });
             if r.name == "SlateOutputTexture" {
                 fs::copy(
                     self.root.join(&image),

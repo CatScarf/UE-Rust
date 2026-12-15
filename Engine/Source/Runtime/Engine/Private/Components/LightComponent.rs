@@ -153,6 +153,9 @@ impl FLightTemplate {
                 "ShadowBias" => child.shadow_bias = base.shadow_bias,
                 "ShadowSlopeBias" => child.shadow_slope_bias = base.shadow_slope_bias,
                 "ShadowSharpen" => child.shadow_sharpen = base.shadow_sharpen,
+                "VolumetricScatteringIntensity" => {
+                    child.volumetric_scattering_intensity = base.volumetric_scattering_intensity
+                }
                 "IndirectLightingIntensity" => {
                     child.indirect_lighting_intensity = base.indirect_lighting_intensity
                 }

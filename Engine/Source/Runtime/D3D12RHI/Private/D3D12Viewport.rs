@@ -200,6 +200,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     && Some(state.rect) == frame.primary_view
                     && state.probes == frame.screen_probes
                     && state.exposure == frame.eye_adaptation
+                    && state.fog == frame.fog
                     && state.reflections == frame.reflections
                     && state.deferred == deferred
             });
@@ -222,6 +223,8 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     frame.primary_view
                 ));
             }
+            volumetric_fog::FVolumetricFogPass::configure(self, frame.fog, [x, y])
+                .map_err(|e| format!("Configure view fog: {e}"))?;
             eye_adaptation::FEyeAdaptationPass::configure(self, frame.eye_adaptation, [x, y])
                 .map_err(|e| format!("Configure eye adaptation: {e}"))?;
             self.reflections
@@ -368,6 +371,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             probe_resolution: frame.probe_resolution,
             reflections: frame.reflections,
             exposure: frame.eye_adaptation,
+            fog: frame.fog,
             deferred,
         });
         Ok(result)
@@ -881,6 +885,9 @@ impl FD3D12DynamicRHI {
                                 .map_err(|e| format!("Resolve linear radiance: {e}"))?;
                         }
                         stamp();
+                        self.fog
+                            .apply(&list, self.eye.linear_target(), exposure_input, &mut dump)
+                            .map_err(|e| format!("Compose view fog: {e}"))?;
                         self.eye
                             .finish(&list, source, &mut dump)
                             .map_err(|e| format!("Resolve exposure: {e}"))?;

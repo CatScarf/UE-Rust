@@ -6,6 +6,8 @@ mod light_rendering;
 mod simple_elements;
 #[path = "TranslucentLighting.rs"]
 mod translucent_lighting;
+#[path = "VolumetricFog.rs"]
+pub mod volumetric_fog;
 pub use translucent_lighting::FTranslucencyLightingVolume;
 #[path = "BlueNoise.rs"]
 mod blue_noise;
@@ -238,12 +240,7 @@ impl FSceneRenderer {
         });
         let sky_rows =
             usize::from(atmosphere.is_some()) * (2 + 3 * FSkyAtmosphereSceneProxy::SAMPLES);
-        let fog = world.partition.as_ref().filter(|_| view.fog).and_then(|p| {
-            let layer = p.fogs.iter().find(|f| {
-                f.visible && !view.hidden(world, f.owner) && f.density > 0. && f.opacity > 0.
-            })?;
-            Some((layer, p.transforms.get(layer.owner)?.translation[2] as f32))
-        });
+        let fog = volumetric_fog::visible(world, view);
         let fog_rows = usize::from(fog.is_some()) * 3;
         let sky_light = world.partition.as_ref().and_then(|p| {
             let light = p.sky_lights.iter().find(|l| {
@@ -336,6 +333,10 @@ impl FSceneRenderer {
             u32::try_from(offset).map_err(|e| format!("Ray scene address: {e}"))?
         };
         offset += ray_scene.row_count();
+        let fog_lights = offset;
+        if fog.is_some_and(|(layer, _)| layer.volumetric) {
+            offset += (lights.len() + local.len()).div_ceil(4);
+        }
         let sprites = simple_elements::FBatchedElements::collect(view, world);
         let sprite_base = if sprites.row_count() > 0 { offset } else { 0 };
         offset += sprites.row_count();
@@ -428,7 +429,7 @@ impl FSceneRenderer {
                 std::array::from_fn(|j| layer.luminance[j] + layer.ambient[j] * ambient[j]),
                 layer.cutoff,
             );
-            data.push([layer.end, 0., 0.], 0.);
+            data.push([layer.end, fog_lights as f32, 0.], 0.);
         }
         if sh_rows > 0 {
             let mut capture = [0.; 9];
@@ -613,6 +614,22 @@ impl FSceneRenderer {
             data.push(face.origin, 0.);
         }
         ray_scene.upload(data);
+        if fog.is_some_and(|(layer, _)| layer.volumetric) {
+            let mut values = lights
+                .iter()
+                .map(|l| l.volumetric_scattering_intensity)
+                .chain(local.iter().map(|l| l.scattering));
+            while let Some(a) = values.next() {
+                data.push(
+                    [
+                        a,
+                        values.next().unwrap_or_default(),
+                        values.next().unwrap_or_default(),
+                    ],
+                    values.next().unwrap_or_default(),
+                );
+            }
+        }
         let end = sprites
             .upload(data, offset)
             .map_err(|e| format!("Pack editor primitives: {e}"))?;
@@ -787,6 +804,7 @@ impl FSceneRenderer {
                     probe_resolution: Default::default(),
                     reflections: None,
                     eye_adaptation: None,
+                    fog: None,
                     primary_view: None,
                     additional_views: &[],
                     wireframes: &[],
@@ -942,6 +960,11 @@ impl FSceneRenderer {
                 }));
         let history = &mut self.states[0].probes;
         let probe_history = history.update(view, base_pass.as_ref().filter(|_| deferred && probes));
+        let eye_adaptation = eye_adaptation::parameters(view, deferred);
+        let fog = eye_adaptation.and(base_pass.as_ref()).and_then(|pass| {
+            let [w, h] = display_view.primary_extent();
+            volumetric_fog::parameters(world, view, [w, h], pass.transform[3][2])
+        });
         let needs_system_textures =
             base_pass.is_some() || additional_views.iter().any(|view| view.base_pass.is_some());
         let submit = std::time::Instant::now();
@@ -961,7 +984,8 @@ impl FSceneRenderer {
                 probe_history,
                 probe_resolution: lumen_screen_probe_gather::resolution(view),
                 reflections: lumen_reflections::parameters(view, deferred),
-                eye_adaptation: eye_adaptation::parameters(view, deferred),
+                eye_adaptation,
+                fog,
                 primary_view: {
                     let [x, y] = display_view.primary_extent();
                     let r = display_view.rect;

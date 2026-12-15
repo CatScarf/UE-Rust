@@ -22,6 +22,7 @@ pub struct ULocalLightComponent {
     pub shadow_slope_bias: f32,
     pub shadow_sharpen: f32,
     pub indirect_lighting_intensity: f32,
+    pub volumetric_scattering_intensity: f32,
     pub color: [f32; 3],
     pub temperature: f32,
     pub use_temperature: bool,
@@ -137,6 +138,7 @@ impl ULocalLightComponent {
             shadow_slope_bias: 0.5,
             shadow_sharpen: 0.,
             indirect_lighting_intensity: 1.,
+            volumetric_scattering_intensity: 1.,
             color: [1.; 3],
             temperature: 6500.,
             use_temperature: false,
@@ -157,6 +159,7 @@ impl ULocalLightComponent {
                     continue;
                 }
                 "Temperature" => &mut light.temperature,
+                "VolumetricScatteringIntensity" => &mut light.volumetric_scattering_intensity,
                 "IndirectLightingIntensity" => &mut light.indirect_lighting_intensity,
                 "bVisible"
                 | "bUseInverseSquaredFalloff"

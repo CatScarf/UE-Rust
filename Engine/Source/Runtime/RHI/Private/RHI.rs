@@ -248,6 +248,24 @@ pub struct FRHIEyeAdaptationParameters {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIFogParameters {
+    pub volume: Option<FRHIVolumetricFog>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIVolumetricFog {
+    pub grid: [u32; 3],
+    pub z_params: [f32; 3],
+    pub pixel_size: u32,
+    pub distance: f32,
+    pub fade_inverse: f32,
+    pub albedo: [f32; 3],
+    pub extinction: f32,
+    pub emissive: [f32; 3],
+    pub phase: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIReflectionParameters {
     pub world_trace_distance: f32,
     pub reconstruction_samples: u32,
@@ -347,6 +365,7 @@ pub struct FRHIFrame<'a> {
     pub screen_probes: bool,
     pub reflections: Option<FRHIReflectionParameters>,
     pub eye_adaptation: Option<FRHIEyeAdaptationParameters>,
+    pub fog: Option<FRHIFogParameters>,
     pub primary_view: Option<[u32; 6]>,
     pub additional_views: &'a [FRHIView],
     pub wireframes: &'a [FRHIWireframe],

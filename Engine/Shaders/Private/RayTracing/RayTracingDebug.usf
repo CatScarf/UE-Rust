@@ -265,19 +265,7 @@ float3 SkyDiffuse(uint sh,float3 n)
 }
 
 // Integrate the primary exponential fog layer between camera and surface.
-float3 HeightFog(float3 color,uint fog,float z,float depth)
-{
-    float4 layer=Scene[fog];
-    float4 scatter=Scene[fog+1];
-    float end=Scene[fog+2].x;
-    if(scatter.w>0 && depth>scatter.w) return color;
-    float path=max(0.0,(end>0 ? min(end,depth) : depth)-layer.z);
-    float drop=clamp(layer.y*z*path,-100.0,100.0);
-    float integral=abs(drop)<0.001 ? 0.69314718-0.2402265*drop : (1-exp2(-drop))/drop;
-    float density=layer.x*exp2(clamp(-layer.y*z*layer.z,-100.0,100.0));
-    float opacity=min(layer.w,1-exp2(-density*path*integral));
-    return lerp(color,scatter.rgb,opacity);
-}
+#include "../HeightFogCommon.ush"
 
 // Consume candidates in instance order, including the unbinned fallback.
 uint NextInstance(uint base, uint tileMask, uint chunks, uint count, inout uint word, inout uint bits)

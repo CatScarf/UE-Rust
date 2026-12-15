@@ -12,6 +12,14 @@ pub struct UExponentialHeightFogComponent {
     pub cutoff: f32,
     pub luminance: [f32; 3],
     pub ambient: [f32; 3],
+    pub volumetric: bool,
+    pub distance: f32,
+    pub volume_start: f32,
+    pub near_fade: f32,
+    pub phase_g: f32,
+    pub extinction: f32,
+    pub albedo: [f32; 3],
+    pub emissive: [f32; 3],
 }
 
 impl UExponentialHeightFogComponent {
@@ -40,19 +48,48 @@ impl UExponentialHeightFogComponent {
             cutoff: 0.,
             luminance: [0.; 3],
             ambient: [1.; 3],
+            volumetric: false,
+            distance: 6000.,
+            volume_start: 0.,
+            near_fade: 0.,
+            phase_g: 0.2,
+            extinction: 1.,
+            albedo: [1.; 3],
+            emissive: [0.; 3],
         };
         for f in fields {
             let kind = f.types.first().map(String::as_str);
             let name = f.name.as_str();
             let dest = match name {
-                "bVisible" => {
+                "bVisible" | "bEnableVolumetricFog" => {
                     if kind != Some("BoolProperty") || !f.data.is_empty() {
                         return Err("Invalid fog visibility".into());
                     }
-                    fog.visible = f.flags & 16 != 0;
+                    let enabled = f.flags & 16 != 0;
+                    if name == "bVisible" {
+                        fog.visible = enabled;
+                    } else {
+                        fog.volumetric = enabled;
+                    }
                     continue;
                 }
-                "FogInscatteringLuminance" | "SkyAtmosphereAmbientContributionColorScale" => {
+                "VolumetricFogAlbedo" => {
+                    if kind != Some("StructProperty")
+                        || f.types.get(1).map(String::as_str) != Some("Color")
+                    {
+                        return Err("Expected volumetric albedo color".into());
+                    }
+                    let bytes = f
+                        .data
+                        .try_into()
+                        .map_err(|e| format!("Read volumetric fog albedo: {e}"))?;
+                    let [r, g, b, _] = ue_core::color::FLinearColor::from_bgra(bytes).0;
+                    fog.albedo = [r, g, b];
+                    continue;
+                }
+                "FogInscatteringLuminance"
+                | "SkyAtmosphereAmbientContributionColorScale"
+                | "VolumetricFogEmissive" => {
                     if kind != Some("StructProperty")
                         || f.types.get(1).map(String::as_str) != Some("LinearColor")
                     {
@@ -61,13 +98,20 @@ impl UExponentialHeightFogComponent {
                     let [r, g, b, _] =
                         crate::materials::FMaterialParameterValue::components(f.data)
                             .map_err(|e| format!("Invalid {name} color: {e}"))?;
-                    if name == "FogInscatteringLuminance" {
+                    if name == "VolumetricFogEmissive" {
+                        fog.emissive = [r, g, b];
+                    } else if name == "FogInscatteringLuminance" {
                         fog.luminance = [r, g, b];
                     } else {
                         fog.ambient = [r, g, b];
                     }
                     continue;
                 }
+                "VolumetricFogScatteringDistribution" => &mut fog.phase_g,
+                "VolumetricFogExtinctionScale" => &mut fog.extinction,
+                "VolumetricFogDistance" => &mut fog.distance,
+                "VolumetricFogStartDistance" => &mut fog.volume_start,
+                "VolumetricFogNearFadeInDistance" => &mut fog.near_fade,
                 "FogDensity" => &mut fog.density,
                 "FogHeightFalloff" => &mut fog.falloff,
                 "FogMaxOpacity" => &mut fog.opacity,
@@ -84,10 +128,11 @@ impl UExponentialHeightFogComponent {
                     .try_into()
                     .map_err(|e| format!("Invalid {name}: {e}"))?,
             );
-            if !dest.is_finite() || *dest < 0. {
+            if !dest.is_finite() || (*dest < 0. && name != "VolumetricFogScatteringDistribution") {
                 return Err(format!("Invalid {name} value {dest}"));
             }
         }
+        fog.phase_g = fog.phase_g.clamp(-0.99, 0.99);
         fog.opacity = fog.opacity.min(1.);
         Ok(fog)
     }

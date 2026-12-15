@@ -265,7 +265,7 @@ float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color,float exposure)
         float4 layer=Translucency.Load(at);
         color=color*layer.a+layer.rgb;
     }
-    if(environment%9!=0)color=HeightFog(color,fog,ray.z,depth);
+    if(MeterScene==0 && environment%9!=0)color=HeightFog(color,fog,ray.z,depth);
     float3 display=ApplyEditorGrid(pixel,depth,FilmDisplay(film,color*exposure,pixel));
     display=DeferredSelectionOutline(display,coord,pixel,SceneDepthTexture.Load(at));
     float4 overlay=EditorPrimitiveColor.Load(at);
@@ -343,3 +343,4 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
 #include "Lumen/LumenReflectionDenoiserSpatial.usf"
 #include "DiffuseIndirectComposite.usf"
 #include "PostProcessEyeAdaptation.usf"
+#include "VolumetricFog.usf"

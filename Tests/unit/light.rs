@@ -194,6 +194,11 @@ pub fn component() {
         panic!("Default fog rejected")
     };
     assert!((fog.density_at(5000.) - fog.density_at(0.) * 0.5).abs() < 1e-10);
+    let Some([b, o, s]) = renderer::volumetric_fog::grid_z(10., 6000., 128, 32.) else {
+        panic!("Invalid fog grid")
+    };
+    assert!(((19.5 * b + o).log2() * s).abs() < 1e-4);
+    assert!(((6000. * b + o).log2() * s - 128.).abs() < 1e-4);
     assert!(!sun.cast_shadows);
     assert!((sun.direction[2] - 1.).abs() < 1e-6);
     let [r, g, b] = sun.irradiance();

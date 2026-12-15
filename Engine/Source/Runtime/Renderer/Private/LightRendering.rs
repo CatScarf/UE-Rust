@@ -10,6 +10,7 @@ pub(super) struct FLocalLightSceneProxy {
     pub(super) lateral: [f32; 3],
     pub(super) vertical: [f32; 3],
     indirect: f32,
+    pub(super) scattering: f32,
     pub(super) cone: [f32; 2],
     source_radius: f32,
     pub(super) shadows: bool,
@@ -69,6 +70,7 @@ impl FLocalLightSceneProxy {
                     light.falloff_exponent.max(0.)
                 },
                 indirect: light.indirect_lighting_intensity.max(0.),
+                scattering: light.volumetric_scattering_intensity.max(0.),
                 cone: light.spot_angles().unwrap_or([0.; 2]),
                 source_radius: light.source_radius.max(0.),
                 shadows: light.cast_shadows && shadow_fade > 1. / 256.,
@@ -104,6 +106,7 @@ impl FLocalLightSceneProxy {
                 lateral: [0., 1., 0.],
                 vertical: [0., 0., 1.],
                 indirect: 0.,
+                scattering: 0.,
                 cone: [0.; 2],
                 source_radius: 0.,
                 shadows: false,

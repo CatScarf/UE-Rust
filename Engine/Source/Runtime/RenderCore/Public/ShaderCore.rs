@@ -12,6 +12,10 @@ pub struct FShaderMap {
     pub inline_probes: Vec<u8>,
     pub inline_reflections: Vec<u8>,
     pub hzb: Vec<u8>,
+    pub fog_material: Vec<u8>,
+    pub fog_light: Vec<u8>,
+    pub fog_integrate: Vec<u8>,
+    pub height_fog: Vec<u8>,
     pub histogram: Vec<u8>,
     pub histogram_convert: Vec<u8>,
     pub eye_adaptation: Vec<u8>,
@@ -54,6 +58,14 @@ impl FShaderMap {
             vs
         };
         Ok(Self {
+            fog_material: load(FGlobalShader::fog_material())
+                .map_err(|e| format!("Load VolumetricFogMaterialSetupCS: {e}"))?,
+            fog_light: load(FGlobalShader::fog_light())
+                .map_err(|e| format!("Load VolumetricFogLightScatteringCS: {e}"))?,
+            fog_integrate: load(FGlobalShader::fog_integrate())
+                .map_err(|e| format!("Load VolumetricFogFinalIntegrationCS: {e}"))?,
+            height_fog: load(FGlobalShader::height_fog())
+                .map_err(|e| format!("Load HeightFogCS: {e}"))?,
             histogram: load(FGlobalShader::histogram())
                 .map_err(|e| format!("HistogramCS shader: {e}"))?,
             histogram_convert: load(FGlobalShader::histogram_convert())

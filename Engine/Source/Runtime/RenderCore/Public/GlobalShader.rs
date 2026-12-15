@@ -27,6 +27,38 @@ impl FGlobalShader {
         }
     }
 
+    /// Evaluate scattering coefficients across the view volume.
+    pub fn fog_material() -> Self {
+        Self {
+            entry: "VolumetricFogMaterialSetupCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Inject shadowed lights into the volume.
+    pub fn fog_light() -> Self {
+        Self {
+            entry: "VolumetricFogLightScatteringCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Integrate transmission along the view direction.
+    pub fn fog_integrate() -> Self {
+        Self {
+            entry: "VolumetricFogFinalIntegrationCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Composite analytical and volumetric fog into HDR lighting.
+    pub fn height_fog() -> Self {
+        Self {
+            entry: "HeightFogCS",
+            ..Self::deferred()
+        }
+    }
+
     /// Bind the HistogramCS kernel to the deferred scene resources.
     pub fn histogram() -> Self {
         Self {

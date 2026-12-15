@@ -116,6 +116,10 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::deferred_probes().inline_rays(),
         FGlobalShader::reflection_world().inline_rays(),
         FGlobalShader::hzb(),
+        FGlobalShader::fog_material(),
+        FGlobalShader::fog_light(),
+        FGlobalShader::fog_integrate(),
+        FGlobalShader::height_fog(),
         FGlobalShader::histogram(),
         FGlobalShader::histogram_convert(),
         FGlobalShader::eye_adaptation(),
@@ -198,6 +202,10 @@ fn scene_library(root: &Path) -> Result<Vec<u8>, String> {
                 ("LumenRGBToYCoCg", &["half3"][..]),
                 ("LumenYCoCgToRGB", &["half3"][..]),
             ][..],
+        ),
+        (
+            "/Engine/Private/ParticipatingMediaCommon.ush",
+            &[("HenyeyGreensteinPhase", &["float", "float"][..])][..],
         ),
         (
             "/Engine/Private/ShadingCommon.ush",
@@ -295,6 +303,10 @@ fn compile_stage(
         .map_err(|e| format!("Probe irradiance include: {e}"))?;
     let filter = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeFiltering.usf")
         .map_err(|e| format!("Probe filter include failed: {e}"))?;
+    let height_fog = resolve(root, "/Engine/Private/HeightFogCommon.ush")
+        .map_err(|e| format!("Height fog dependency: {e}"))?;
+    let volume = resolve(root, "/Engine/Private/VolumetricFog.usf")
+        .map_err(|e| format!("Volume shader dependency: {e}"))?;
     let eye = resolve(root, "/Engine/Private/PostProcessEyeAdaptation.usf")
         .map_err(|e| format!("Exposure include: {e}"))?;
     let reflection_temporal = resolve(
@@ -379,6 +391,8 @@ fn compile_stage(
         &irradiance,
         &hzb,
         &eye,
+        &height_fog,
+        &volume,
         &reflection,
         &reflection_resolve,
         &composite,

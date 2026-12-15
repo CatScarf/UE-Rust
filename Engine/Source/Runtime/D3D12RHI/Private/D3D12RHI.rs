@@ -49,6 +49,8 @@ mod reflections;
 mod screen_probe;
 #[path = "D3D12UniformBuffer.rs"]
 mod uniform_buffer;
+#[path = "D3D12VolumetricFog.rs"]
+mod volumetric_fog;
 use screen_probe::FScreenProbeAtlas;
 #[path = "D3D12RenderTarget.rs"]
 mod render_target;
@@ -86,6 +88,7 @@ struct FPrimaryViewState {
     probe_resolution: rhi::ERHIProbeResolution,
     reflections: Option<rhi::FRHIReflectionParameters>,
     exposure: Option<rhi::FRHIEyeAdaptationParameters>,
+    fog: Option<rhi::FRHIFogParameters>,
 }
 
 pub struct FD3D12DynamicRHI {
@@ -107,6 +110,7 @@ pub struct FD3D12DynamicRHI {
     depth_hierarchy: hzb::FHierarchicalZBuffer,
     reflections: reflections::FReflectionPass,
     eye: eye_adaptation::FEyeAdaptationPass,
+    fog: volumetric_fog::FVolumetricFogPass,
     probe_pipeline: ID3D12PipelineState,
     filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 3], usize)>,
@@ -227,6 +231,8 @@ impl FD3D12DynamicRHI {
             adapter.ray_tracing_tier,
         )
         .map_err(|e| format!("Create DXR pipelines: {e}"))?;
+        let fog = volumetric_fog::FVolumetricFogPass::new(&device, &deferred_root, shaders)
+            .map_err(|e| format!("Fog pipelines: {e}"))?;
         let eye = eye_adaptation::FEyeAdaptationPass::new(&device, &deferred_root, shaders)
             .map_err(|e| format!("Exposure pipelines: {e}"))?;
         let reflections = reflections::FReflectionPass::new(&device, &deferred_root, shaders)
@@ -317,6 +323,7 @@ impl FD3D12DynamicRHI {
             depth_hierarchy,
             reflections,
             eye,
+            fog,
             probe_pipeline,
             filter_pipeline,
             probes: None,
